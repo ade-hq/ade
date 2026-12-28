@@ -20,6 +20,7 @@ import { KeyText } from "./parts";
 import { createAnswerView } from "../core/parts";
 import { lateFor, useNotice } from "../shell/notice";
 import { useWaiting } from "../waiting/waiting";
+import { HeldAnswerLine } from "./HeldAnswerLine";
 import { answerWaits, createHeldAnswer } from "./held-answer";
 
 const text = strings.ownerPages;
@@ -329,11 +330,6 @@ export function ProposalCard(props: {
               <Show when={changed()}>
                 <p role="status">{text.stale}</p>
               </Show>
-              <Show when={held.line()}>
-                <p id={lineId} class="answer-held" role="status">
-                  {strings.team.task.answer.silent}
-                </p>
-              </Show>
               <button
                 type="button"
                 class="owner-page-button owner-page-primary"
@@ -349,6 +345,8 @@ export function ProposalCard(props: {
                     ? text.retrySave
                     : text.saveVerdict}
               </button>
+              {/* Below it, so that the button stays where the finger goes. */}
+              <HeldAnswerLine id={lineId} held={held} />
               <Show when={problem()}>
                 {(message) => (
                   <p class="press-answer" role="alert" ref={answer.place}>

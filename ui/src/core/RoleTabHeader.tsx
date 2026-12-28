@@ -86,6 +86,7 @@ import {
   problemText,
 } from "./HookStatusLine";
 import { LettersHeldLine } from "./LettersHeldLine";
+import { WARNING_STANDS_MS } from "./letters-held";
 import { waitsForDecision } from "./waits-for-decision";
 import { strings } from "../strings";
 import { quotaRemaining } from "../i18n/quota";
@@ -182,9 +183,6 @@ import { isRendered } from "../format";
 import { lateFor, useNotice } from "../shell/notice";
 
 const text = strings.terminal.role;
-
-/** How long a new billing warning stands before a press under it counts. */
-const WARNING_STANDS_MS = 500;
 
 /**
  * A held Enter is one press: its repeats can meet a warning, or a control, that

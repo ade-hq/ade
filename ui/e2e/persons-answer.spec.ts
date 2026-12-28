@@ -1,7 +1,7 @@
 // ADE-1066: the person answers an agent's own question while its letters would
 // wait (docs/contracts/tasks.md 3.3): what stands beside the button, what the
 // answer says of it to the core, and what the person reads once it is stored.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Common_LettersHeld } from "../src/ipc/wire.generated";
 import {
   addControlCore,
@@ -16,6 +16,7 @@ import {
   everythingWaits,
   newProposal,
   newQuestion,
+  readyTask,
 } from "./support/waiting-core";
 
 const words = {
@@ -70,11 +71,15 @@ async function open(
   [way, id, role, op]: Way,
   before?: string,
   answerWaits?: Waits,
+  taskId: string | null = null,
 ) {
   const text = words[language];
   await page.setViewportSize({ width: 390, height: 844 });
   const setup = everythingWaits();
   setup.waiting.answerWaits = answerWaits;
+  // Under the question's form then stands the button that opens its task.
+  for (const mail of setup.waiting.questions)
+    if (mail.id === id) mail.task_id = taskId;
   const tab = setup.waiting.terminals.find(
     ({ agent }) => agent?.role_id === role,
   )!;
@@ -101,14 +106,22 @@ async function open(
     name: way === "proposal" ? text.save : text.answer,
     exact: true,
   });
+  const names = (payer_unanswered: string | undefined) =>
+    publishTerminal(page, { ...tab, payer_unanswered });
   return {
     text,
+    row,
     line: row.locator(".answer-held"),
     send,
     said: page.locator(".notice"),
     /** The client stops saying who is signed in. */
-    silent: () =>
-      publishTerminal(page, { ...tab, payer_unanswered: silence.id }),
+    silent: () => names(silence.id),
+    /** It says that the plan pays. */
+    answers: () => names(undefined),
+    /** How many answers have gone. */
+    sent: async () =>
+      (await controlRequests(page)).filter((request) => request.op === op)
+        .length,
     /** What the one answer said of the line. */
     async named() {
       await expect(row, "the answer went").toHaveCount(0);
@@ -141,6 +154,16 @@ for (const language of ["ru", "en"] as const)
           silence.id,
         );
         await expect(line, "beside the button").toHaveText(text.silent);
+        const [stands, button] = [
+          (await line.boundingBox())!,
+          (await send.boundingBox())!,
+        ];
+        const gap =
+          way[0] === "proposal"
+            ? stands.y - (button.y + button.height)
+            : button.y - (stands.y + stands.height);
+        expect(gap, "no other thing between them").toBeGreaterThanOrEqual(0);
+        if (way[0] === "proposal") expect(gap, "directly").toBeLessThan(24);
         await expect(send).toHaveAccessibleDescription(text.silent);
         await send.scrollIntoViewIfNeeded();
         await expect(line, "both in sight").toBeInViewport({ ratio: 1 });
@@ -151,6 +174,8 @@ for (const language of ["ru", "en"] as const)
             `persons-answer-line-${way[0]}-${language}-390.png`,
           ),
         });
+        // A press in its first half second would not count it as read.
+        await page.waitForTimeout(600);
         await send.click();
         expect(await named(), "the line that was read").toBe(silence.id);
         await expect(said.filter({ hasText: text.payer })).toHaveCount(0);
@@ -209,3 +234,100 @@ for (const language of ["ru", "en"] as const)
       },
     );
   }
+
+/** When the line came and when the pointer went down, by the page's own clock. */
+async function watches(page: Page) {
+  await page.evaluate(() => {
+    const seen = window as unknown as { came?: number; down?: number };
+    new MutationObserver(() => {
+      if (document.querySelector(".answer-held:not([data-gone])"))
+        seen.came ??= performance.now();
+    }).observe(document.body, { childList: true, subtree: true });
+    window.addEventListener(
+      "pointerdown",
+      () => (seen.down = performance.now()),
+      true,
+    );
+  });
+  return () =>
+    page.evaluate(() => {
+      const seen = window as unknown as { came: number; down: number };
+      return seen.down - seen.came;
+    });
+}
+
+for (const way of ways) {
+  const aimed = async (page: Page, send: Locator) => {
+    await send.scrollIntoViewIfNeeded();
+    const box = (await send.boundingBox())!;
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.move(x, y);
+    return {
+      box,
+      async press() {
+        await page.mouse.down();
+        await page.mouse.up();
+      },
+    };
+  };
+  test(
+    `the line comes under a finger that aims at the button, ${way[0]}`,
+    { tag: "@chromium" },
+    async ({ page }) => {
+      const { line, send, row, silent, sent, named } = await open(
+        page,
+        "ru",
+        way,
+        undefined,
+        undefined,
+        readyTask,
+      );
+      const { box, press } = await aimed(page, send);
+      const between = await watches(page);
+      const rows = page.locator('[data-waiting] [aria-expanded="true"]');
+      const [opened, address] = [await rows.count(), page.url()];
+      await silent();
+      await expect(line, "the scene").toBeVisible();
+      if (way[0] === "proposal") {
+        expect(await send.boundingBox(), "the button stays").toEqual(box);
+        await press();
+        const read = (await between()) >= 500 ? silence.id : undefined;
+        expect(await named(), "only what had stood there").toBe(read);
+        return;
+      }
+      // The button has gone down, and only the line itself is at its old place.
+      await press();
+      await page.waitForTimeout(300);
+      expect(await sent(), "an answer went from beside the button").toBe(0);
+      expect(await rows.count(), "something opened").toBe(opened);
+      expect(page.url(), "another page opened").toBe(address);
+      await expect(row.getByRole("textbox"), "what was typed").toHaveValue(
+        "14",
+      );
+    },
+  );
+  test(
+    `the line goes under a finger that aims at the button, ${way[0]}`,
+    { tag: "@chromium" },
+    async ({ page }) => {
+      const { line, send, answers, named } = await open(
+        page,
+        "ru",
+        way,
+        silence.id,
+        undefined,
+        readyTask,
+      );
+      await expect(line, "the scene").toBeVisible();
+      const { box, press } = await aimed(page, send);
+      await answers();
+      await expect(line, "the scene").toBeHidden();
+      expect(await send.boundingBox(), "the button stays").toEqual(box);
+      await expect(send, "it describes nothing").toHaveAccessibleDescription(
+        "",
+      );
+      await press();
+      expect(await named(), "a line that is gone").toBeUndefined();
+    },
+  );
+}

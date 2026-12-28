@@ -1,7 +1,8 @@
 // The person's answer to an agent's own question while its letters would wait
 // (docs/contracts/tasks.md 3.3): what stood beside the button, and what the
 // person reads once the answer is stored and waits.
-import { beginsPress, heldLine } from "../core/letters-held";
+import { createEffect, createSignal } from "solid-js";
+import { WARNING_STANDS_MS, beginsPress, heldLine } from "../core/letters-held";
 import type {
   Common_LettersHeld,
   Common_TaskMailKept,
@@ -16,27 +17,40 @@ export interface AnswerWaits {
 }
 
 /**
- * Only a line that stood there before the press began was read: the answer
- * names it, and the core lets the answer through for that one alone.
+ * Only a line that had stood there for a moment as the press began was read: the
+ * answer names it, and the core lets the answer through for that one alone.
  */
 export function createHeldAnswer(tab: () => Common_Terminal | undefined) {
   const line = () => tab()?.payer_unanswered;
-  let before: { line?: string } | undefined;
+  const [placed, setPlaced] = createSignal(false);
+  let drawn: { line: string; at: number } | undefined;
+  createEffect(line, (now) => {
+    drawn = now ? { line: now, at: performance.now() } : undefined;
+    if (now) setPlaced(true);
+  });
+  const read = () =>
+    drawn && performance.now() - drawn.at >= WARNING_STANDS_MS
+      ? drawn.line
+      : undefined;
+  let before: { read?: string } | undefined;
   return {
     line,
+    /** It has been there, and what stands under it keeps its place when it goes. */
+    placed,
     /** Each event of the button with which a press can begin. */
     begins(event: Event) {
-      if (beginsPress(event)) before = { line: line() };
+      if (beginsPress(event)) before = { read: read() };
     },
     /** The line that the person has read, for the answer that goes now. */
     shown(): string | undefined {
-      const now = line();
-      const read = before ? before.line === now : true;
+      const seen = before ? before.read : read();
       before = undefined;
-      return read ? now : undefined;
+      return seen === line() ? seen : undefined;
     },
   };
 }
+
+export type HeldAnswer = ReturnType<typeof createHeldAnswer>;
 
 export function answerWaits(
   { kept, held }: AnswerWaits,

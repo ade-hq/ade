@@ -27,6 +27,7 @@ import { createAnswerDrafts } from "../waiting/answer-drafts";
 import { useWaiting } from "../waiting/waiting";
 import { strings } from "../strings";
 import { answerWaits, createHeldAnswer } from "./held-answer";
+import { HeldAnswerLine } from "./HeldAnswerLine";
 import { PartyLink } from "./PartyLink";
 import { Badge, KeyText, RichText, type Tone } from "./parts";
 import type { TeamSession } from "./session";
@@ -299,11 +300,8 @@ export function AnswerForm(props: {
       <label for={fieldId} class="composer-label">
         <KeyText text={detail.answer.label(props.asker)} />
       </label>
-      <Show when={held.line()}>
-        <p id={lineId} class="answer-held" role="status">
-          {detail.answer.silent}
-        </p>
-      </Show>
+      {/* Above the field: a phone's keyboard covers what stands below it. */}
+      <HeldAnswerLine id={lineId} held={held} />
       <div class="composer-row">
         <textarea
           id={fieldId}

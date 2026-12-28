@@ -32,5 +32,9 @@ export function heldLine(
 
 /** Whether a press of a button begins with this event: of the keys only Enter and Space press it. */
 export const beginsPress = (event: Event) =>
-  !(event instanceof KeyboardEvent) ||
-  (!event.repeat && ["Enter", " "].includes(event.key));
+  !("key" in event) ||
+  (!(event as KeyboardEvent).repeat &&
+    ["Enter", " "].includes((event as KeyboardEvent).key));
+
+/** How long a new billing warning stands before a press beside it counts as made with it read. */
+export const WARNING_STANDS_MS = 500;

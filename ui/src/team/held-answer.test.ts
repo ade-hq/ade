@@ -1,34 +1,56 @@
-import { flush } from "solid-js";
-import { expect, test } from "vitest";
+import { createRoot, createSignal, flush } from "solid-js";
+import { expect, test, vi } from "vitest";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { language, setLanguage, strings } from "../strings";
 import { answerWaits, createHeldAnswer } from "./held-answer";
 
 const silent = "payer_unanswered:1:7";
 
-test("only a line that stood there as the press began was read", () => {
-  let line: string | undefined;
-  const held = createHeldAnswer(
-    () => ({ payer_unanswered: line }) as Common_Terminal,
-  );
+test("only a line that had stood there as the press began was read", () => {
+  vi.useFakeTimers();
+  const { held, setLine, dispose } = createRoot((dispose) => {
+    const [line, setLine] = createSignal<string | undefined>(undefined);
+    const held = createHeldAnswer(
+      () => ({ payer_unanswered: line() }) as Common_Terminal,
+    );
+    return { held, setLine, dispose };
+  });
+  const shows = (line: string | undefined, stands = 500) => {
+    setLine(line);
+    flush();
+    vi.advanceTimersByTime(stands);
+  };
   const press = () => {
     held.begins(new Event("pointerdown"));
   };
-  expect(held.shown(), "no line").toBeUndefined();
-  line = silent;
-  expect(held.shown(), "sent from the field").toBe(silent);
-  press();
-  expect(held.shown(), "it stood there").toBe(silent);
-  line = undefined;
-  press();
-  line = silent;
-  expect(held.shown(), "it came under the press").toBeUndefined();
-  press();
-  line = "payer_unanswered:1:8";
-  expect(held.shown(), "another silence came").toBeUndefined();
-  press();
-  line = undefined;
-  expect(held.shown(), "it went").toBeUndefined();
+  try {
+    flush();
+    expect(held.shown(), "no line").toBeUndefined();
+    expect(held.placed(), "no place").toBe(false);
+    shows(silent, 499);
+    expect(held.shown(), "it has just come").toBeUndefined();
+    press();
+    vi.advanceTimersByTime(1);
+    expect(held.shown(), "it had just come as the press began").toBeUndefined();
+    expect(held.shown(), "sent from the field").toBe(silent);
+    press();
+    expect(held.shown(), "it stood there").toBe(silent);
+
+    shows(undefined);
+    expect(held.placed(), "its place stays").toBe(true);
+    press();
+    shows(silent);
+    expect(held.shown(), "it came under the press").toBeUndefined();
+    press();
+    shows("payer_unanswered:1:8");
+    expect(held.shown(), "another silence came").toBeUndefined();
+    press();
+    shows(undefined);
+    expect(held.shown(), "it went").toBeUndefined();
+  } finally {
+    dispose();
+    vi.useRealTimers();
+  }
 });
 
 test("an answer that waits says why", () => {
