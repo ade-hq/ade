@@ -1,4 +1,4 @@
-name: ADE-1089 real Claude on an exhausted synthetic key
+name: ADE-1089 real Claude on the documented monthly spend cap
 on:
   push:
     branches: [DXVSI/probe-ade-1089-claude-balance]
@@ -45,6 +45,13 @@ jobs:
             --output "$root/claude"
           printf '%s  %s\n' "$CLAUDE_SHA" "$root/claude" | sha256sum --check --strict
           chmod 700 "$root/claude"
+      - name: Read the official Messages API example and inspect the pinned binary
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/ade-924-claude-launch"
+          curl --fail --silent --show-error --location --max-time 30 --proto '=https' \
+            https://platform.claude.com/docs/en/api/rate-limits.md --output "$root/rate-limits.md"
+          python3 .github/probe-924-claude-launch/spend-input.py "$root"
       - name: Install pinned Bun, core build libraries, a user bus and a keyring
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
       - name: Build web assets
@@ -80,7 +87,8 @@ jobs:
           gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
             --method org.freedesktop.Secret.Service.SetAlias default \
             /org/freedesktop/secrets/collection/login >/dev/null
-          exec "$3" "$4" "$5" "$1" balance-start
+          export ADE_1089_SPEND_REPLY="$2/spend-reply.json"
+          exec "$3" "$4" "$5" "$1" spend-limit
           SCRIPT
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -eu -c '

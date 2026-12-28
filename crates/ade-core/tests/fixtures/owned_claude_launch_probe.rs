@@ -82,7 +82,7 @@ fn start_result(stage: &str, reply: &Value) {
 }
 
 // The account's home belongs to this fresh, isolated probe. Report only selected fields.
-fn balance_records(home: &Path) -> Vec<String> {
+fn balance_records(home: &Path, fixture: &str) -> Vec<String> {
     fn category(value: &Value) -> &str {
         match value.as_str() {
             Some(
@@ -94,6 +94,7 @@ fn balance_records(home: &Path) -> Vec<String> {
                 | "billing_error"
                 | "authentication_failed"
                 | "rate_limit"
+                | "rate_limit_error"
                 | "server_error"
                 | "unknown"),
             ) => value,
@@ -117,12 +118,13 @@ fn balance_records(home: &Path) -> Vec<String> {
                 if !credit && row["isApiErrorMessage"] != true && row["subtype"] != "api_error" {
                     return None;
                 }
+                let spend_code = line.contains("enforced_spend_limit_reached");
                 let status = row["apiErrorStatus"]
                     .as_u64()
                     .filter(|status| (100..=599).contains(status))
                     .map_or_else(|| "none".to_owned(), |status| status.to_string());
                 Some(format!(
-                    "balance-start record type={} subtype={} api_status={status} error={} message_error={} is_api_error={} credit_balance={credit}",
+                    "{fixture} record type={} subtype={} api_status={status} error={} message_error={} is_api_error={} credit_balance={credit} spend_code={spend_code}",
                     category(&row["type"]), category(&row["subtype"]), category(&row["error"]),
                     category(&row["message"]["error"]), row["isApiErrorMessage"] == true
                 ))
@@ -195,10 +197,10 @@ fn observe_auth_refusal(
     assert!(rejected > 0, "fixture did not serve a refusal");
     assert_eq!(owned, counter(observed, "A", "messages"));
     assert_eq!(alternate, 0);
-    if row == "balance-start" {
+    if matches!(row, "balance-start" | "spend-limit") {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let records = balance_records(home);
+            let records = balance_records(home, row);
             if !records.is_empty() {
                 for record in records {
                     println!("{record}");
@@ -206,7 +208,7 @@ fn observe_auth_refusal(
                 break;
             }
             if Instant::now() >= deadline {
-                println!("balance-start record=missing");
+                println!("{row} record=missing");
                 break;
             }
             thread::sleep(Duration::from_millis(100));
@@ -253,7 +255,7 @@ fn linked_key_turn_uses_the_real_ade_launch() {
         "provider" => json!({"env":{"CLAUDE_CODE_USE_BEDROCK":"1",
             "AWS_REGION": "us-east-1", "ANTHROPIC_BEDROCK_BASE_URL": B,
             "AWS_BEARER_TOKEN_BEDROCK": format!("fixture-{seed}")}}),
-        "inherited" | "live" | "balance-start" | "auth-live" => json!({}),
+        "inherited" | "live" | "balance-start" | "auth-live" | "spend-limit" => json!({}),
         _ => panic!("unknown fixture row"),
     };
     fs::write(&file, project_override.to_string()).unwrap();
@@ -323,7 +325,7 @@ fn linked_key_turn_uses_the_real_ade_launch() {
     let generation = started["result"]["terminal"]["generation"].clone();
     assert!(terminal.is_string());
     println!("ADE924 stage=first-turn");
-    if matches!(row.as_str(), "balance-start" | "auth-live") {
+    if matches!(row.as_str(), "balance-start" | "auth-live" | "spend-limit") {
         observe_auth_refusal(&mut core, terminal, &generation, &observed, &row, &home);
         fs::remove_file(admission).unwrap();
         return;

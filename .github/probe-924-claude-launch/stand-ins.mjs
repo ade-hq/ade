@@ -54,13 +54,18 @@ function transcripts(request, response) {
   );
 }
 
+const refusalRows = ["balance-start", "auth-live", "spend-limit"];
+
 async function caseRun(executable, binary, mode, row) {
   const dir = await mkdtemp(join(process.env.TMPDIR, "fixture-"));
   const observation = join(dir, "counts.json");
   const admission = join(dir, "admission");
   const hookTrace = join(dir, "hooks.log");
   const revoked = join(dir, "revoked");
-  const authRow = row === "balance-start" || row === "auth-live";
+  const authRow = refusalRows.includes(row);
+  const spendReply = row === "spend-limit"
+    ? await readFile(process.env.ADE_1089_SPEND_REPLY, "utf8")
+    : null;
   const seed = randomUUID();
   const key = `sk-ant-api03-probe-${seed}`;
   const foreign = `sk-ant-api03-foreign-${seed}`;
@@ -117,15 +122,15 @@ async function caseRun(executable, binary, mode, row) {
           if (path === "/v1/messages" && request.method === "POST") {
             count.messages++;
             if (authorized) count.owned++;
-            const reject = !authorized || row === "balance-start" ||
+            const reject = !authorized || row === "balance-start" || spendReply !== null ||
               (row === "auth-live" && existsSync(revoked));
             if (reject) count.rejected++;
             await save();
-            const status = row === "balance-start" && authorized ? 400 : 401;
+            const status = !authorized ? 401 : spendReply !== null ? 429 : row === "balance-start" ? 400 : 401;
             trace("messages", reject ? status : 200);
             if (reject) {
               response.writeHead(status, { "content-type": "application/json" });
-              response.end(JSON.stringify({
+              response.end(status === 429 ? spendReply : JSON.stringify({
                 type: "error",
                 error: status === 400
                   ? { type: "invalid_request_error",
@@ -185,7 +190,7 @@ async function caseRun(executable, binary, mode, row) {
         if (/^at_ms=\d+ hook=[A-Za-z]+ error=[a-z_]+$/u.test(line)) console.log(`${row} ${line}`);
     }
     for (const line of output.split("\n")) {
-      if (/^balance-start record(?:=[a-z_]+| type=[a-z_]+ subtype=[a-z_]+ api_status=(?:none|[1-5][0-9]{2}) error=[a-z_]+ message_error=[a-z_]+ is_api_error=(?:true|false) credit_balance=(?:true|false))$/u.test(line))
+      if (/^(?:balance-start|spend-limit) record(?:=[a-z_]+| type=[a-z_]+ subtype=[a-z_]+ api_status=(?:none|[1-5][0-9]{2}) error=[a-z_]+ message_error=[a-z_]+ is_api_error=(?:true|false) credit_balance=(?:true|false) spend_code=(?:true|false))$/u.test(line))
         console.log(line);
     }
     if (result && /^[a-z0-9_/= -]+$/iu.test(result)) console.log(result);
@@ -222,7 +227,7 @@ async function caseRun(executable, binary, mode, row) {
 
 try {
   const [executable, binary, selection, row] = process.argv.slice(2);
-  const authRow = selection === "balance-start" || selection === "auth-live";
+  const authRow = refusalRows.includes(selection);
   const mode = authRow ? "pinned" : selection;
   if (!binary || !["pinned", "control"].includes(mode) || process.getuid() === 0)
     throw new Error("FixtureArgs");
