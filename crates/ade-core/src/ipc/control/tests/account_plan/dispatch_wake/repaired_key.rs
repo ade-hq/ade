@@ -15,7 +15,6 @@ async fn a_queued_dispatch_reaches_the_same_agent_once_after_its_linked_key_is_r
     let (account, first, _) = team.codex(&core, &launches).await;
     let (worker, launch) = team.resume(&first, &launches).await;
     let terminal = &worker["terminal"];
-    prove_codex(&core, terminal, &launch, true).await;
     let args = team
         .assignment(&worker, "Keep the dispatch until the linked key works")
         .await;
@@ -36,6 +35,9 @@ async fn a_queued_dispatch_reaches_the_same_agent_once_after_its_linked_key_is_r
         queued.is_string(),
         "the original dispatch must be journaled: {response}"
     );
+
+    // The queue is created on the bare resume, before Codex reports SessionStart.
+    prove_codex(&core, terminal, &launch, true).await;
 
     // ADE-924 does not yet admit a new launch with a linked key. Model the already running
     // generation's key hand-out with the same fake store and slot used by the other 401 cases.
