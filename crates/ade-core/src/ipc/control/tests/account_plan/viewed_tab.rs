@@ -177,7 +177,7 @@ async fn visit_tab(core: &Core, terminal: &Value, chunks: &[&[u8]]) {
     .await;
 }
 
-fn pending(core: &Core, terminal: &Value) -> Option<u64> {
+fn pending(core: &Core, terminal: &Value) -> Option<i64> {
     core.db()
         .query_row(
             "SELECT owner_input FROM task_return_stops WHERE terminal_id = ?1 AND generation = 1",
