@@ -18,7 +18,6 @@ impl HeldDispatch {
         let (account, first, _) = team.codex(core, launches).await;
         let (worker, launch) = team.resume(&first, launches).await;
         let terminal = &worker["terminal"];
-        prove_codex(core, terminal, &launch, true).await;
         let args = team
             .assignment(&worker, "Hold the queued work at the balance refusal")
             .await;
@@ -41,6 +40,8 @@ impl HeldDispatch {
             "the original dispatch must be journaled: {response}"
         );
 
+        // Journal the bare resume before its SessionStart report changes its readiness.
+        prove_codex(core, terminal, &launch, true).await;
         mark_linked(core, &account, terminal);
         mark_handoff(core, &account, terminal);
         let rollout = account.home.join(format!(
