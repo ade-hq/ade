@@ -2,6 +2,7 @@
 set -euo pipefail
 
 if [[ ${1:-} == setup ]]; then
+  if [[ $TREE == main ]]; then git restore --source=179fe9c91948140eb70fbabd2bd6403017bae0f7 --worktree -- ui; fi
   node --input-type=module <<'NODE'
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -10,7 +11,7 @@ const audit = `
     await page.evaluate(() => document.fonts.ready);
     const boxes = await page.evaluate(() =>
       Array.from(document.querySelectorAll(
-        "main, .project-terminals, .terminal-head, .role-tab-header, .role-tab-row, .terminal-tabs-row, .terminal-panel, .role-views, .role-view-terminal, .stopped-role, .stopped-role button, .stopped-role time, .stopped-role p, .stopped-role-notes, .previous-messages",
+        "main, header, footer, nav, .project-head, .project-body, .project-terminals > *, .terminal-tabs, .terminal-tab.is-active, .project-terminals, .terminal-head, .role-tab-header, .role-tab-row, .terminal-tabs-row, .terminal-panel, .role-views, .role-view-terminal, .terminal-display, .terminal-screen, .transcript-drawer, .stopped-role, .stopped-role button, .stopped-role time, .stopped-role p, .stopped-role-notes, .previous-messages",
       )).map((element) => {
         const b = element.getBoundingClientRect();
         const style = getComputedStyle(element);
@@ -21,7 +22,9 @@ const audit = `
         };
       }),
     );
-    console.info("ADE-1092 stopped geometry", JSON.stringify(boxes));
+    console.info("ADE-1092 stopped geometry", JSON.stringify({
+      viewport: page.viewportSize(), scroll: await page.evaluate(() => window.scrollY), boxes,
+    }));
     await page.screenshot({ path: info.outputPath("stopped-layout.png"), animations: "disabled" });
 `;
 for (const [path, title, point] of [

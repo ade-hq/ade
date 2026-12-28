@@ -1,7 +1,7 @@
-name: ADE-1092 short stopped card layout diagnostics
+name: ADE-1092 main and stopped-card geometry
 on:
   push:
-    branches: ["DXVSI/probe-ade-1092-card-layout"]
+    branches: ["DXVSI/probe-ade-1092-layout-baseline"]
 defaults:
   run:
     shell: bash
@@ -11,7 +11,11 @@ permissions:
 
 jobs:
   types:
-    name: Page types
+    name: Page types · ${{ matrix.tree }}
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [main, card]
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -35,27 +39,29 @@ jobs:
         name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Check types against the selected tree
+        env:
+          TREE: ${{ matrix.tree }}
         run: |
           bash scripts/ci/probe-ade-1092-card-layout.sh setup
           bun run types
 
   browser:
-    name: ${{ matrix.engine }} · ${{ matrix.arm }}
+    name: ${{ matrix.engine }} · ${{ matrix.arm }} · ${{ matrix.tree }}
     needs: types
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {engine: chromium, arm: short}
-          - {engine: webkit, arm: short}
-          - {engine: webkit, arm: long}
+        engine: [webkit]
+        arm: [short, long]
+        tree: [main, card]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
       ENGINE: ${{ matrix.engine }}
       ARM: ${{ matrix.arm }}
+      TREE: ${{ matrix.tree }}
     steps:
       - *checkout
       - *node
@@ -72,6 +78,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
         with:
-          name: stopped-start-${{ matrix.engine }}-${{ matrix.arm }}
+          name: stopped-start-${{ matrix.engine }}-${{ matrix.arm }}-${{ matrix.tree }}
           path: artifacts/browser/
           retention-days: 3
