@@ -35,6 +35,7 @@ mod recovery;
 mod restoration;
 pub(crate) mod search;
 mod slow;
+pub(crate) mod spending;
 mod sprints;
 mod strictness;
 pub mod tasks;

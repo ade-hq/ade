@@ -1523,7 +1523,7 @@ fn removing_an_account_deletes_its_selected_and_staged_entries() {
     vendor.finish();
 }
 
-fn database_before_key_binding(root: &Path, version: i64) -> PathBuf {
+fn database_before_spending(root: &Path, version: i64) -> PathBuf {
     let empty_vendor = Vendor::start(Vec::new());
     let (mut original, _, mut stream) = start(root, &empty_vendor);
     let database = original.client.paths.dirs().state.join("ade.sqlite3");
@@ -1534,8 +1534,17 @@ fn database_before_key_binding(root: &Path, version: i64) -> PathBuf {
     {
         let connection = rusqlite::Connection::open(&database).unwrap();
         connection
-            .execute_batch("ALTER TABLE accounts DROP COLUMN key_binding;")
+            .execute_batch(
+                "DROP TABLE spending_charges;
+                 DROP TABLE spending_holds;
+                 DROP TABLE account_spending;",
+            )
             .unwrap();
+        if version < 44 {
+            connection
+                .execute_batch("ALTER TABLE accounts DROP COLUMN key_binding;")
+                .unwrap();
+        }
         connection
             .pragma_update(None, "user_version", version)
             .unwrap();
@@ -1545,7 +1554,7 @@ fn database_before_key_binding(root: &Path, version: i64) -> PathBuf {
 
 fn migrated_key_database(from: i64, steps: &[(i64, i64)]) {
     let root = tempfile::tempdir().unwrap();
-    let database = database_before_key_binding(root.path(), from);
+    let database = database_before_spending(root.path(), from);
 
     let key = synthetic_key();
     let vendor = Vendor::start(vec![(&key, 200)]);
@@ -1558,7 +1567,7 @@ fn migrated_key_database(from: i64, steps: &[(i64, i64)]) {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 44);
+    assert_eq!(version, 45);
     let bindings: i64 = connection
         .query_row(
             "SELECT count(*) FROM accounts WHERE key_binding IS NOT NULL",
@@ -1567,6 +1576,12 @@ fn migrated_key_database(from: i64, steps: &[(i64, i64)]) {
         )
         .unwrap();
     assert_eq!(bindings, 1);
+    let policies: i64 = connection
+        .query_row("SELECT count(*) FROM account_spending", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(policies, 0, "migrating and adding a key grant no consent");
 
     let mut statement = connection
         .prepare("SELECT path, from_version, to_version FROM backups ORDER BY from_version")
@@ -1603,29 +1618,35 @@ fn migrated_key_database(from: i64, steps: &[(i64, i64)]) {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(bindings, 0);
+        assert_eq!(bindings, i64::from(version >= 44));
     }
 }
 
 #[test]
-fn migration_44_allows_key_add_after_a_version_42_store() {
-    migrated_key_database(42, &[(42, 43), (43, 44)]);
+fn migration_45_allows_key_add_after_a_version_42_store() {
+    migrated_key_database(42, &[(42, 43), (43, 44), (44, 45)]);
 }
 
 #[test]
-fn migration_44_allows_key_add_after_a_version_43_store() {
-    migrated_key_database(43, &[(43, 44)]);
+fn migration_45_allows_key_add_after_a_version_43_store() {
+    migrated_key_database(43, &[(43, 44), (44, 45)]);
+}
+
+#[test]
+fn migration_45_allows_key_add_after_a_version_44_store() {
+    migrated_key_database(44, &[(44, 45)]);
 }
 
 #[test]
 fn a_migrated_store_and_its_backups_and_wal_hold_only_the_key_reference() {
-    check_key_storage_after_upgrade(42, &[42, 43]);
-    check_key_storage_after_upgrade(43, &[43]);
+    check_key_storage_after_upgrade(42, &[42, 43, 44]);
+    check_key_storage_after_upgrade(43, &[43, 44]);
+    check_key_storage_after_upgrade(44, &[44]);
 }
 
 fn check_key_storage_after_upgrade(from: i64, backup_versions: &[i64]) {
     let root = tempfile::tempdir().unwrap();
-    let database = database_before_key_binding(root.path(), from);
+    let database = database_before_spending(root.path(), from);
     let state = database.parent().unwrap();
 
     let stand_in = synthetic_key();

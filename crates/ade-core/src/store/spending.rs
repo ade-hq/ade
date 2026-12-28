@@ -1,0 +1,316 @@
+//! Spending policies, reservations and upper-priced charges (accounts.md 4.6).
+
+use rusqlite::{Connection, Transaction, params};
+
+use super::{
+    DAY, Millis, StoreError,
+    entities::{sqlite_integer, unsigned},
+};
+use crate::wire::{
+    accounts::{AccountSpendCap, SpendPeriod},
+    agents::AdapterTokens,
+    usage::UsageMicros,
+};
+
+pub(super) fn install_v45(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(include_str!("schema-v45.sql"))?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Line<'a> {
+    pub(crate) terminal_id: &'a str,
+    pub(crate) generation: i64,
+    pub(crate) id: &'a str,
+}
+
+#[derive(Debug)]
+pub(crate) struct Hold<'a> {
+    pub(crate) line: Line<'a>,
+    pub(crate) account_id: &'a str,
+    pub(crate) key_slot: Option<&'a str>,
+    pub(crate) project_id: Option<&'a str>,
+    pub(crate) task_id: Option<&'a str>,
+    pub(crate) model: &'a str,
+    pub(crate) amount_minor: u64,
+    pub(crate) created_at: Millis,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scope<'a> {
+    Account,
+    Project(&'a str),
+    Task(&'a str),
+}
+
+pub(crate) struct Caps<'a> {
+    pub(crate) account: &'a AccountSpendCap,
+    pub(crate) project: Option<&'a AccountSpendCap>,
+    pub(crate) task: Option<&'a AccountSpendCap>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Totals {
+    pub(crate) spent: u64,
+    pub(crate) held: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Block {
+    TooSmall,
+    Held,
+    Limit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Refusal<'a> {
+    pub(crate) scope: Scope<'a>,
+    pub(crate) reason: Block,
+    pub(crate) limit: u64,
+    pub(crate) needed: u64,
+    pub(crate) totals: Totals,
+}
+
+pub(crate) fn period_start(period: &SpendPeriod, at: Millis) -> Millis {
+    let days = match period {
+        SpendPeriod::Day => 1,
+        SpendPeriod::Week => 7,
+        SpendPeriod::Month => 30,
+    };
+    at.saturating_sub(days * DAY)
+}
+
+/// Unreadable answers count as spent. Their booking time keeps them within
+/// every applicable window until that window rolls past them. A live line
+/// keeps its reservation even as time passes, since it can still send a request.
+pub(crate) fn totals(
+    connection: &Connection,
+    account_id: &str,
+    scope: Scope<'_>,
+    period: &SpendPeriod,
+    at: Millis,
+) -> Result<Totals, StoreError> {
+    let (project, task) = match scope {
+        Scope::Account => (None, None),
+        Scope::Project(id) => (Some(id), None),
+        Scope::Task(id) => (None, Some(id)),
+    };
+    let start = period_start(period, at);
+    let charged: i64 = connection.query_row(
+        "SELECT COALESCE(SUM(amount_minor), 0) FROM spending_charges
+         WHERE account_id = ?1 AND charged_at > ?2
+         AND (?3 IS NULL OR project_id = ?3) AND (?4 IS NULL OR task_id = ?4)",
+        params![account_id, start, project, task],
+        |row| row.get(0),
+    )?;
+    let (unresolved, held): (i64, i64) = connection.query_row(
+        "SELECT COALESCE(SUM(CASE WHEN unresolved = 1 AND created_at > ?2
+                             THEN amount_minor ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN unresolved = 0 THEN amount_minor ELSE 0 END), 0)
+         FROM spending_holds
+         WHERE account_id = ?1 AND released_at IS NULL
+         AND (?3 IS NULL OR project_id = ?3) AND (?4 IS NULL OR task_id = ?4)",
+        params![account_id, start, project, task],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let spent = charged
+        .checked_add(unresolved)
+        .ok_or(StoreError::InvalidData(
+            "spending total exceeds SQLite integer",
+        ))?;
+    Ok(Totals {
+        spent: unsigned(spent)?,
+        held: unsigned(held)?,
+    })
+}
+
+fn check<'a>(
+    connection: &Connection,
+    hold: &Hold<'_>,
+    scope: Scope<'a>,
+    cap: &AccountSpendCap,
+) -> Result<Option<Refusal<'a>>, StoreError> {
+    if cap.currency != "USD" || cap.amount_minor == 0 {
+        return Err(StoreError::InvalidData("invalid spending cap"));
+    }
+    let totals = totals(
+        connection,
+        hold.account_id,
+        scope,
+        &cap.period,
+        hold.created_at,
+    )?;
+    let limit = cap.amount_minor;
+    let needed = hold.amount_minor;
+    let unspent = limit.saturating_sub(totals.spent);
+    let reason = if needed > limit {
+        Block::TooSmall
+    } else if needed > unspent {
+        Block::Limit
+    } else if needed > unspent.saturating_sub(totals.held) {
+        Block::Held
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(Refusal {
+        scope,
+        reason,
+        limit,
+        needed,
+        totals,
+    }))
+}
+
+fn check_caps<'a>(
+    connection: &Connection,
+    hold: &'a Hold<'_>,
+    caps: &Caps<'_>,
+) -> Result<Option<Refusal<'a>>, StoreError> {
+    if hold.amount_minor == 0 {
+        return Err(StoreError::InvalidData("empty spending reservation"));
+    }
+    if let Some(refused) = check(connection, hold, Scope::Account, caps.account)? {
+        return Ok(Some(refused));
+    }
+    if let Some(cap) = caps.project {
+        let project = hold
+            .project_id
+            .ok_or(StoreError::InvalidData("missing spending project"))?;
+        if let Some(refused) = check(connection, hold, Scope::Project(project), cap)? {
+            return Ok(Some(refused));
+        }
+    }
+    if let Some(cap) = caps.task {
+        let task = hold
+            .task_id
+            .ok_or(StoreError::InvalidData("missing spending task"))?;
+        return check(connection, hold, Scope::Task(task), cap);
+    }
+    Ok(None)
+}
+
+/// The caller opens the write transaction before checking the room, and
+/// commits the reservation alongside generation admission.
+pub(crate) fn reserve<'a>(
+    tx: &Transaction<'_>,
+    hold: &'a Hold<'_>,
+    caps: &Caps<'_>,
+) -> Result<Option<Refusal<'a>>, StoreError> {
+    if let Some(refused) = check_caps(tx, hold, caps)? {
+        return Ok(Some(refused));
+    }
+    tx.execute(
+        "INSERT INTO spending_holds
+         (terminal_id, generation, line_id, account_id, key_slot, project_id, task_id, model,
+          amount_minor, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            hold.line.terminal_id,
+            hold.line.generation,
+            hold.line.id,
+            hold.account_id,
+            hold.key_slot,
+            hold.project_id,
+            hold.task_id,
+            hold.model,
+            sqlite_integer(hold.amount_minor)?,
+            hold.created_at,
+        ],
+    )?;
+    Ok(None)
+}
+
+#[derive(Debug)]
+pub(crate) struct ResponseCharge<'a> {
+    pub(crate) client: &'a str,
+    pub(crate) session_id: &'a str,
+    pub(crate) record_id: &'a str,
+    pub(crate) amount_minor: u64,
+    pub(crate) at: Millis,
+}
+
+/// Use the usage ledger's record identity and the booking's attribution.
+/// The caller settles the hold and advances the cursor in this transaction.
+pub(crate) fn book_charge(
+    tx: &Transaction<'_>,
+    line: Line<'_>,
+    charge: &ResponseCharge<'_>,
+) -> Result<(), StoreError> {
+    let inserted = tx.execute(
+        "INSERT INTO spending_charges
+         (client, session_id, record_id, account_id, project_id, task_id, amount_minor, charged_at)
+         SELECT ?1, ?2, ?3, account_id, project_id, task_id, ?4, ?5
+         FROM spending_holds
+         WHERE terminal_id = ?6 AND generation = ?7 AND line_id = ?8",
+        params![
+            charge.client,
+            charge.session_id,
+            charge.record_id,
+            sqlite_integer(charge.amount_minor)?,
+            charge.at,
+            line.terminal_id,
+            line.generation,
+            line.id,
+        ],
+    )?;
+    if inserted == 0 {
+        return Err(StoreError::InvalidData(
+            "spending charge has no reservation",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn mark_unresolved(tx: &Transaction<'_>, line: Line<'_>) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE spending_holds SET unresolved = 1
+         WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3",
+        params![line.terminal_id, line.generation, line.id],
+    )?;
+    Ok(())
+}
+
+/// The owner operation supplies its authenticated actor and records the release
+/// alongside its receipt. Retain the row for later reconciliation.
+pub(crate) fn release_unresolved(
+    tx: &Transaction<'_>,
+    line: Line<'_>,
+    owner: &str,
+    at: Millis,
+) -> Result<bool, StoreError> {
+    let changed = tx.execute(
+        "UPDATE spending_holds SET released_by = ?4, released_at = ?5
+         WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3
+         AND unresolved = 1 AND released_at IS NULL",
+        params![line.terminal_id, line.generation, line.id, owner, at],
+    )?;
+    Ok(changed == 1)
+}
+
+/// The price is in microdollars per million tokens. Round up once for the
+/// response after summing its token categories. Reasoning is part of output.
+pub(crate) fn response_cents(
+    tokens: &AdapterTokens,
+    upper: &UsageMicros,
+) -> Result<u64, StoreError> {
+    const CENT_NUMERATOR: u128 = 10_000_000_000;
+    let terms = [
+        (tokens.input_tokens, upper.input),
+        (tokens.cache_write_tokens, upper.cache_write),
+        (tokens.cache_read_tokens, upper.cache_read),
+        (tokens.output_tokens, upper.output),
+    ];
+    let numerator = terms
+        .into_iter()
+        .try_fold(0_u128, |sum, (count, price)| {
+            sum.checked_add(u128::from(count) * u128::from(price))
+        })
+        .ok_or(StoreError::InvalidData(
+            "spending price exceeds integer range",
+        ))?;
+    u64::try_from(numerator.div_ceil(CENT_NUMERATOR))
+        .map_err(|_| StoreError::InvalidData("spending price exceeds integer range"))
+}
+
+#[cfg(test)]
+mod tests;
