@@ -37,7 +37,7 @@ async function openStoppedRole(
     language?: "ru" | "en";
   } = {},
 ) {
-  await page.setViewportSize({ width: options.width ?? 1200, height: 900 });
+  await page.setViewportSize({ width: options.width ?? 1200, height: 1100 });
   await page.addInitScript(
     (language) => localStorage.setItem("ade.ui.language.v1", language),
     options.language ?? "ru",
