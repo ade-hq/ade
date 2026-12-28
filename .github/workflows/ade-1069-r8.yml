@@ -1,0 +1,149 @@
+name: ADE-1069 hold during a handover question
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1069-r8]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  compile:
+    name: ${{ matrix.platform }} Clippy (${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults: &shell
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, platform: Linux, arm: fixed }
+          - { os: ubuntu-24.04, platform: Linux, arm: control }
+          - { os: windows-2025, platform: Windows, arm: fixed }
+          - { os: windows-2025, platform: Windows, arm: control }
+          - { os: macos-15, platform: macOS, arm: fixed }
+    steps:
+      - &lf
+        name: Keep line endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &linux
+        name: Install Linux test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &bun
+        name: Install Bun on Windows and macOS
+        if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &assets
+        name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - &tree
+        name: Verify the product parent
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 0d1f6ba1f4ffe2315b521e0f00b3ef66e9dcf742
+          test "$(git rev-parse HEAD^^)" = 87acf2d06e012b9e4a0549aecbc063990baa4593
+          git diff --exit-code HEAD^ HEAD -- crates app contracts docs ui
+      - name: Restore the retry arm for the control
+        if: matrix.arm == 'control'
+        run: |
+          git restore --source HEAD^^ -- crates/ade-core/src/pty/lifecycle/roles.rs
+          git diff --stat
+      - name: Clippy before cases
+        run: cargo clippy --locked -p ade-core --lib --tests --features test-loopback,sandbox -- -D warnings
+
+  cases:
+    name: ${{ matrix.platform }} handover cases
+    if: github.repository == 'ade-hq/ade'
+    needs: compile
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults: *shell
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, platform: Linux }
+          - { os: windows-2025, platform: Windows }
+    steps:
+      - *lf
+      - *checkout
+      - *node
+      - *linux
+      - *bun
+      - *assets
+      - *tree
+      - name: Put Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the regression first without the guard
+        id: red
+        run: |
+          set -euo pipefail
+          mkdir -p probe-logs
+          roles=crates/ade-core/src/pty/lifecycle/roles.rs
+          git restore --source HEAD^^ -- "$roles"
+          trap 'git restore --source HEAD -- "$roles"' EXIT
+          case_name=ipc::control::tests::account_plan::failed_answers::launch_roads::a_hold_during_a_handover_question_does_not_reopen_a_stopped_agent
+          if cargo test --locked -p ade-core --lib --features test-loopback,sandbox "$case_name" -- --exact --nocapture 2>&1 | tee probe-logs/control.log; then
+            echo 'The case passed without the guard.'
+            exit 1
+          fi
+          grep -Fq 'the hold retried the handover after Stop:' probe-logs/control.log
+          grep -Fq 'test result: FAILED. 0 passed; 1 failed;' probe-logs/control.log
+      - name: Run the fixed regression ten times
+        if: ${{ !cancelled() && steps.red.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- crates
+          case_name=ipc::control::tests::account_plan::failed_answers::launch_roads::a_hold_during_a_handover_question_does_not_reopen_a_stopped_agent
+          result=0
+          for round in {1..10}; do
+            echo "Round $round of 10"
+            log="probe-logs/fixed-$round.log"
+            cargo test --locked -p ade-core --lib --features test-loopback,sandbox "$case_name" -- --exact --nocapture 2>&1 | tee "$log" || result=1
+            grep -Fq 'test result: ok. 1 passed; 0 failed;' "$log" || result=1
+          done
+          exit "$result"
+      - name: Run the handover cases
+        if: ${{ !cancelled() && steps.red.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- crates
+          result=0
+          cargo test --locked -p ade-core --lib --features test-loopback,sandbox handover 2>&1 | tee probe-logs/handover-lib.log || result=1
+          grep -Eq 'test result: (ok|FAILED)\. [1-9][0-9]* passed;' probe-logs/handover-lib.log || result=1
+          cargo test --locked -p ade-core --test handover_flow --features test-loopback,sandbox 2>&1 | tee probe-logs/handover-flow.log || result=1
+          grep -Eq 'test result: (ok|FAILED)\. [1-9][0-9]* passed;' probe-logs/handover-flow.log || result=1
+          exit "$result"
+      - name: Keep raw case logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1069-r8-${{ runner.os }}
+          path: probe-logs/
+          if-no-files-found: warn
+          retention-days: 3
