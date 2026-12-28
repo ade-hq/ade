@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   accounts,
   addControlCore,
@@ -267,6 +267,13 @@ for (const session of ["new", "resume"] as const) {
   });
 }
 
+const startLabelLines = (start: Locator) =>
+  start.locator(".role-action-label").evaluate((label) => {
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    return range.getClientRects().length;
+  });
+
 for (const [language, label, menuLabel] of [
   ["ru", newStart, "Ещё действия"],
   ["en", "Start with a new session", "More actions"],
@@ -326,6 +333,10 @@ for (const [language, label, menuLabel] of [
           barBox.x + barBox.width,
           "the terminals bar fits at 390 px",
         ).toBeLessThanOrEqual(390);
+        expect(
+          await startLabelLines(start),
+          `the start label fits on two lines at ${startBox.width}px`,
+        ).toBeLessThanOrEqual(2);
         await menu.click();
         await expect(menu).toHaveAttribute("aria-expanded", "true");
         await expect(
@@ -344,33 +355,56 @@ test(
       description: "Preserve the desktop header layout in Chromium and WebKit.",
     },
   },
-  async ({ page, context }) => {
-    const normal = await context.newPage();
-    const heightWith = async (
-      tab: Page,
-      reason: typeof unreadable | "sign_in",
-      label: string,
-    ) => {
-      await openStoppedRole(tab, true, reason, { managed: true, width: 1200 });
-      const head = tab.locator(".project-terminals > .terminal-head");
-      const start = head.locator(".role-tab-lead").getByRole("button", {
-        name: label,
-        exact: true,
-      });
+  async ({ page }) => {
+    await openStoppedRole(page, true, unreadable, {
+      managed: true,
+      width: 1200,
+    });
+    const head = page.locator(".project-terminals > .terminal-head");
+    const actions = head.locator(".role-tab-actions");
+    const refusal = head.getByText(
+      "Не восстановлен: прежний разговор не удалось прочитать.",
+    );
+    const heightWith = async (label: string) => {
+      const start = actions.getByRole("button", { name: label, exact: true });
       await expect(start).toBeEnabled();
-      await tab.evaluate(() => document.fonts.ready);
-      const lines = await start
-        .locator(".role-action-label")
-        .evaluate((text) => {
-          const range = document.createRange();
-          range.selectNodeContents(text);
-          return range.getClientRects().length;
-        });
-      expect(lines, label).toBe(1);
-      return head.evaluate((element) => element.getBoundingClientRect().height);
+      await expect(refusal).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      expect(await startLabelLines(start), label).toBe(1);
+      return actions.evaluate(
+        (element) => element.getBoundingClientRect().height,
+      );
     };
 
-    const normalHeight = await heightWith(normal, "sign_in", "Запустить");
-    expect(await heightWith(page, unreadable, newStart)).toBe(normalHeight);
+    const freshHeight = await heightWith(newStart);
+    await actions.getByRole("button", { name: "Ещё действия" }).click();
+    await head
+      .getByRole("group", { name: "Ещё действия" })
+      .getByRole("button", { name: "Продолжить", exact: true })
+      .click();
+    await expectLaunch(page, "resume");
+    await expect(head.locator(".managed-notice")).toBeVisible();
+    expect(await heightWith("Запустить")).toBe(freshHeight);
+  },
+);
+
+test(
+  "ADE-1090 keeps the ordinary managed Start at its present size at 390",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Preserve the short action's width and height in both engines.",
+    },
+  },
+  async ({ page }) => {
+    await openStoppedRole(page, true, "sign_in", { managed: true, width: 390 });
+    const start = page
+      .locator(".terminal-head .role-tab-lead")
+      .getByRole("button", { name: "Запустить", exact: true });
+    await expect(start).toBeEnabled();
+    await page.evaluate(() => document.fonts.ready);
+    expect(await startLabelLines(start)).toBe(1);
+    expect(await start.boundingBox()).toMatchObject({ width: 128, height: 44 });
   },
 );
