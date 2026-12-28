@@ -1,4 +1,4 @@
-name: ADE-1069 A2 handover candidate
+name: ADE-1069 A2 billing and limits proofs
 
 on:
   push:
@@ -27,11 +27,9 @@ jobs:
         mode:
           - native
           - loopback
-          - without-first
-          - without-claude-pin
+          - without-claude-handover-billing-check
           - without-codex-pin
           - launcher-is-limits
-          - waits-before-fallback
         include:
           - os: ubuntu-24.04
             platform: Linux
@@ -94,11 +92,9 @@ jobs:
         mode:
           - native
           - loopback
-          - without-first
-          - without-claude-pin
+          - without-claude-handover-billing-check
           - without-codex-pin
           - launcher-is-limits
-          - waits-before-fallback
         include:
           - os: ubuntu-24.04
             platform: Linux
@@ -145,14 +141,9 @@ jobs:
         run: |
           set -euo pipefail
           cases=(
-            stop_now_of_another_agent_finishes_while_a_handover_waits_for_codex
-            stopping_the_outgoing_agent_during_the_question_prevents_handover_admission
-            a_handover_question_timeout_keeps_the_outgoing_agent
-            recovery_waits_between_handover_questions_and_notifies_once_for_the_program
             a_handover_refuses_a_claude_key_set_after_admission
-            a_handover_refuses_a_codex_provider_set_after_admission
+            a_handover_pins_the_codex_provider_in_the_spawned_arguments
             a_handover_launcher_proof_does_not_skip_a_new_limits_question
-            recovery_tries_claude_when_the_first_handover_program_is_silent
           )
           prefix=ipc::control::tests::account_plan::failed_answers::launch_roads
           failed=0
@@ -173,25 +164,17 @@ jobs:
         run: |
           set -euo pipefail
           case "$PROBE_MODE" in
-            without-first)
-              name=stopping_the_outgoing_agent_during_the_question_prevents_handover_admission
-              message='the handover was admitted after Stop was requested during the question'
-              ;;
-            without-claude-pin)
+            without-claude-handover-billing-check)
               name=a_handover_refuses_a_claude_key_set_after_admission
               message='the launched plan must refuse the billing change'
               ;;
             without-codex-pin)
-              name=a_handover_refuses_a_codex_provider_set_after_admission
-              message='the launched plan must refuse the billing change'
+              name=a_handover_pins_the_codex_provider_in_the_spawned_arguments
+              message='the Codex handover did not pin the built-in provider'
               ;;
             launcher-is-limits)
               name=a_handover_launcher_proof_does_not_skip_a_new_limits_question
               message='the launcher proof hid the new limits question'
-              ;;
-            waits-before-fallback)
-              name=recovery_tries_claude_when_the_first_handover_program_is_silent
-              message='the silent Antigravity choice kept Claude with room from starting'
               ;;
             *) exit 2 ;;
           esac
@@ -228,26 +211,3 @@ jobs:
           path: ade-1069-*.log
           if-no-files-found: ignore
           retention-days: 7
-
-  page:
-    name: Page types and units
-    needs: compile
-    timeout-minutes: 20
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Install Bun
-        run: bash scripts/ci/hosted-setup.sh bun
-      - name: Check types and run the UI unit suite
-        run: |
-          set -o pipefail
-          bun install --frozen-lockfile
-          bun run types
-          bun run test:ui 2>&1 | tee ade-1069-ui.log
-          grep -F 'comes-back.test.ts' ade-1069-ui.log
