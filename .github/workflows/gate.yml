@@ -322,7 +322,7 @@ jobs:
           overwrite: true
 
   browser-chromium:
-    name: Browser e2e (Chromium)${{ matrix.shard != 'all' && format(' shard {0}/6', matrix.shard) || '' }}
+    name: Browser e2e (Chromium)${{ matrix.shard != 'all' && format(' shard {0}/7', matrix.shard) || '' }}
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
@@ -338,10 +338,10 @@ jobs:
         shard: >-
           ${{ fromJSON((needs.plan.outputs.lane == 'full' ||
           (needs.plan.outputs.job == 'browser-chromium' && needs.plan.outputs.shards == '["all"]')) &&
-          '["1","2","3","4","5","6"]' || needs.plan.outputs.shards) }}
+          '["1","2","3","4","5","6","7"]' || needs.plan.outputs.shards) }}
     env:
       PLAYWRIGHT_PROJECT: chromium
-      ADE_BROWSER_SHARD_TOTAL: "6"
+      ADE_BROWSER_SHARD_TOTAL: "7"
       ADE_BROWSER_MINUTES: "9"
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker

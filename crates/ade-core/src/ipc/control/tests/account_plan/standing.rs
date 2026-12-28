@@ -23,6 +23,7 @@ mod went_on;
 const PROVED: &str = "recovery.limit_reset_proved";
 const STANDS: &str = "recovery.stands_after_reset";
 const MINUTE: i64 = 60_000;
+const USAGE_QUESTION: &str = "test.claude_get_usage";
 
 /// What the vendor answers to a reading without a turn, and how often it was asked.
 #[derive(Default)]
@@ -78,6 +79,7 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
     core.launches = launches;
     let double = vendor.clone();
     let registrations = claude_answers::Registrations::default();
+    let trace = core.service().platform.trace.clone();
     core.machine.register_program(
         core.root.path().canonicalize().unwrap().join("bin/claude"),
         Arc::new(move |ctx: ProcCtx, args| {
@@ -107,7 +109,12 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                     assert_eq!(request["request"]["subtype"], "get_usage");
                     let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                     let folder = folder.map(PathBuf::from).unwrap_or_default();
-                    double.asked.lock().unwrap().push(folder.clone());
+                    {
+                        let mut asked = double.asked.lock().unwrap();
+                        let label = folder.file_name().and_then(OsStr::to_str).unwrap_or("");
+                        trace.emit(label, None, Stage::Core(USAGE_QUESTION));
+                        asked.push(folder.clone());
+                    }
                     while double.silent.load(Ordering::SeqCst) {
                         if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
                             return;

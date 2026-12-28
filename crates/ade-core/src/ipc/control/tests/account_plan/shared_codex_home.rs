@@ -21,7 +21,7 @@ fn write_config(account: &Account, extra: &str) {
     .unwrap();
 }
 
-fn put_thread(database: &Path, session: &str, provider: &str) {
+pub(super) fn put_thread(database: &Path, session: &str, provider: &str) {
     fs::create_dir_all(database.parent().unwrap()).unwrap();
     let db = rusqlite::Connection::open(database).unwrap();
     db.execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT)")
@@ -536,6 +536,101 @@ async fn an_adopted_home_without_explicit_sqlite_storage_can_continue() {
     assert_eq!(response["ok"], true, "plain Codex continuation: {response}");
     assert_account(ok(&response), &account);
     assert_eq!(launches.recv_timeout(BOUND).unwrap().session, session);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_continuation_refuses_another_provider_in_an_adopted_home() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let account = Account::register(&core, &mut owner, "plain", AccountClient::Codex, false).await;
+    let project = core.project("team");
+    let (mut pm, args, session) =
+        stopped_session(&core, &mut owner, &launches, &account, &project).await;
+    assert_eq!(
+        fs::read_to_string(account.home.join("config.toml"))
+            .unwrap()
+            .trim(),
+        CATALOGUE
+    );
+    put_thread(
+        &account.home.join("state_5.sqlite"),
+        &session,
+        "local-ollama",
+    );
+
+    let response = pm.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(
+        response["error"]["code"], "no_account",
+        "the plan must not resume a thread with an unproven payer: {response}"
+    );
+    assert!(launches.try_recv().is_err(), "the plan launched Codex");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_resume_warns_about_its_own_payer_before_start() {
+    for (provider, expected) in [
+        ("local-ollama", json!({"kind":"way"})),
+        ("openai", Value::Null),
+    ] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let launches = fake_codex(&core);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let account =
+            Account::register(&core, &mut owner, "plain", AccountClient::Codex, false).await;
+        let (_pm, args, session) =
+            stopped_session(&core, &mut owner, &launches, &account, &project).await;
+        put_thread(&account.home.join("state_5.sqlite"), &session, provider);
+
+        let set_plan_mode =
+            "UPDATE project_account_settings SET plan_mode = ?1 WHERE project_id = ?2";
+        assert_eq!(
+            core.db()
+                .execute(set_plan_mode, params!["legacy", project])
+                .unwrap(),
+            1
+        );
+        let mut picker = directory_test_picker(&core).await;
+        let request = json!({"project_id":project,"role_id":args["role_id"],
+            "client":"codex","account_id":account.id});
+        let resolved = picker.req("account.resolve", request).await;
+        assert_eq!(ok(&resolved)["binding"]["account_id"], account.id);
+        assert_eq!(
+            ok(&resolved)["paid_elsewhere"],
+            expected,
+            "the ordinary Resume must describe the thread's payer: {resolved}"
+        );
+        assert_eq!(
+            core.db()
+                .execute(set_plan_mode, params!["managed", project])
+                .unwrap(),
+            1
+        );
+        for mode in ["resume", "new"] {
+            let preview = picker.req("account.plan.preview", json!({
+                "project_id":project,"role_id":args["role_id"],"session":mode,"client":"codex",
+            })).await;
+            let shown = if mode == "resume" {
+                &expected
+            } else {
+                &Value::Null
+            };
+            assert_eq!(&ok(&preview)["paid_elsewhere"], shown, "{preview}");
+        }
+        assert!(
+            launches.try_recv().is_err(),
+            "these two reads started Codex"
+        );
+        let mut press = args;
+        press.as_object_mut().unwrap().remove("by_plan");
+        press["account_id"] = json!(account.id);
+        let response = owner
+            .mutation("agent.relaunch", press, Uuid::now_v7())
+            .await;
+        assert_account(ok(&response), &account);
+        assert_eq!(launches.recv_timeout(BOUND).unwrap().session, session);
+    }
 }
 
 #[cfg(unix)]
