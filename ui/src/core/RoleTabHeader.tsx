@@ -196,7 +196,7 @@ import {
 import type { RoleTask } from "./CoreRoster";
 import { onlyPm } from "./sent-role";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
-import { focusQuietly } from "../actions/arrival";
+import { expectArrival, focusQuietly } from "../actions/arrival";
 import { roleHosts, type RoleHost } from "../actions/hosts";
 import type { ActionState } from "../actions/types";
 import { isRendered } from "../format";
@@ -1275,9 +1275,23 @@ export function RoleTabHeader(props: {
   /** «Запустить» resumes the session when it can, else starts a new one. */
   const startsResume = () =>
     Boolean(restoreLimit()) || (!props.sandbox && !resumeReason());
-  const startSession = press.hold((): LaunchSession =>
-    startsResume() ? "resume" : "new",
-  );
+  const [paletteStart, setPaletteStart] = createSignal<{
+    terminal: string;
+    generation: number;
+    session: LaunchSession;
+  }>();
+  const paletteSession = () => {
+    const choice = paletteStart();
+    return choice &&
+      choice.terminal === props.terminal.id &&
+      choice.generation === props.terminal.generation &&
+      lead() === "start"
+      ? choice.session
+      : undefined;
+  };
+  const readStartSession = (): LaunchSession =>
+    paletteSession() ?? (startsResume() ? "resume" : "new");
+  const startSession = press.hold(readStartSession);
   /**
    * ADE-620: the client that the person chose, while the plan of the project would choose one. It
    * holds on a core without role control too, so it is read of the role itself.
@@ -2164,8 +2178,8 @@ export function RoleTabHeader(props: {
   const startCostLine = (
     live = false,
     form?: "narrow-card",
-    session = startSession(),
-    surface: "tab" | "menu" = "tab",
+    session = live ? readStartSession() : startSession(),
+    surface: "tab" | "menu" | "palette" = "tab",
   ) => {
     if (!stopped() || local() || props.sandbox || managedFallback()) return;
     if (startProgress() || launchRefused(session) || startReason(session))
@@ -2176,7 +2190,10 @@ export function RoleTabHeader(props: {
       accountPlan.mode() === "none"
         ? sessionResolution(session, live)
         : launchPreviews[session].preview();
-    if (!answered && (surface !== "tab" || !limitNote()?.describes))
+    if (
+      !answered &&
+      (surface !== "tab" || paletteSession() || !limitNote()?.describes)
+    )
       return strings.core.launchAccount.maybePaidStart;
   };
   const cost = useChargeNotice(
@@ -2198,12 +2215,13 @@ export function RoleTabHeader(props: {
   const heldStartCostLine = press.hold(startCostLine);
   const shownStartHint = press.hold(startHint);
   const startWaiting = press.hold(() => naming(startSession()));
-  const planStartAccount = () =>
-    accountPlan.enabled() &&
-    shownAccount(launchPreviews[startSession()].preview());
-  const shownPlanStartAccount = press.hold(planStartAccount);
+  const planStartAccount = (session = readStartSession()) =>
+    accountPlan.enabled() && shownAccount(launchPreviews[session].preview());
+  const shownPlanStartAccount = press.hold(() =>
+    planStartAccount(startSession()),
+  );
   const startTerms = (live: boolean) => {
-    const session = startSession();
+    const session = live ? readStartSession() : startSession();
     return {
       session,
       account:
@@ -2490,13 +2508,26 @@ export function RoleTabHeader(props: {
     !props.startOnly &&
     startActionReason() === strings.accounts.plan.checking &&
     shownStartHint() === strings.accounts.plan.checking;
+  let startButton: HTMLButtonElement | undefined;
   const startAction = () => (
     <RoleAction
+      buttonRef={(button) => {
+        startButton = button;
+        button.addEventListener(
+          "keydown",
+          (event) => {
+            if (paletteSession()) dropRepeatedEnter(event);
+          },
+          true,
+        );
+      }}
       label={
         startProgress() && chargeProgress.active()
           ? strings.core.launchAccount.checkingCharges
-          : props.startOnly && !props.rosterStart
-            ? startsResume()
+          : (props.startOnly && !props.rosterStart) ||
+              (paletteSession() &&
+                (startSession() === "resume") !== startsResume())
+            ? startSession() === "resume"
               ? text.resume
               : text.newSession
             : text.start
@@ -2957,6 +2988,24 @@ export function RoleTabHeader(props: {
       ),
     );
   const notice = useNotice();
+  const showPaletteStartCost = (session: LaunchSession) => {
+    if (!startCostLine(true, undefined, session, "palette")) return false;
+    setPaletteStart({
+      terminal: props.terminal.id,
+      generation: props.terminal.generation,
+      session,
+    });
+    if (!props.stoppedStartMount) props.onScreen?.();
+    const active = expectArrival({ target: () => startButton });
+    onSettled(() => {
+      if (!active()) return;
+      focusQuietly(startButton);
+      document
+        .getElementById(startCostId)
+        ?.scrollIntoView({ block: "nearest" });
+    });
+    return true;
+  };
   const host: RoleHost = {
     visible: () => Boolean(section && isRendered(section)),
     say: (reason) => notice.say(reason, lateFor),
@@ -3019,7 +3068,8 @@ export function RoleTabHeader(props: {
             fallback();
             return false;
           }
-          const session = startSession();
+          const session = readStartSession();
+          if (!asks && showPaletteStartCost(session)) return true;
           relaunches(
             session === "resume" ? text.resume : text.newSession,
             session,
@@ -3037,12 +3087,14 @@ export function RoleTabHeader(props: {
           )();
           return asks;
         case "role.resume": {
+          if (!asks && showPaletteStartCost("resume")) return true;
           // A working agent's «⋯» names this «Перезапустить ту же сессию».
           const label = lead() === "stop" ? text.restartSession : text.resume;
           relaunches(label, "resume", undefined, shownForResume)();
           return asks;
         }
         case "role.restart":
+          if (!asks && showPaletteStartCost("new")) return true;
           relaunches(
             text.newSession,
             "new",

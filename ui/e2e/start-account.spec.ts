@@ -6688,10 +6688,11 @@ async function stoppedCardWithAccount(
   account: Common_Account,
   initiallyStopped: boolean,
   answer: "held" | "error" = "held",
+  resumable = false,
 ) {
   await addLateAnswers(page, answer === "held" ? "account.resolve" : undefined);
   if (answer === "error") await refuseFromLoad(page, ["account.resolve"]);
-  const saved = legacyStopped(false);
+  const saved = legacyStopped(resumable);
   const ended = {
     ...saved,
     agent: { ...saved.agent, state: "ended" },
@@ -7664,6 +7665,177 @@ test(
       .toMatchObject([{ session: "new", expect_account_id: account.id }]);
   },
 );
+
+test(
+  "ADE-1092 palette New session at the limit waits for the payer and opens the card",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    await page.clock.install();
+    await addLateAnswers(page, "account.resolve");
+    const account = legacyIncluded;
+    const saved = legacyStopped(true);
+    const terminal = {
+      ...saved,
+      agent: {
+        ...saved.agent,
+        state: "ended",
+        limit: { kind: "usage_limit", resets_at: null, source: "session_file" },
+      },
+    } satisfies Common_Terminal;
+    const view = await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: byPlan,
+        unplanned: true,
+        accounts: [account],
+        terminal,
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    const limit = page
+      .locator(".role-tab-limit > p")
+      .filter({ hasText: account.label });
+    await expect(limit).toBeVisible();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
+    const label = ru.actions.labels.roleRestart;
+    await palette.getByRole("combobox").fill(label);
+    const entry = palette.getByRole("option", { name: label, exact: true });
+    await expect(entry).toBeDisabled();
+    await entry.dispatchEvent("click");
+    await page.clock.runFor(100);
+    expect(
+      await view.relaunches(),
+      "No palette start while the payer is unknown",
+    ).toEqual([]);
+
+    await page.clock.fastForward(5_000);
+    expect(await receivedTimes(page, "account.resolve")).toBe(0);
+    await expect(entry).toBeEnabled();
+    await page.clock.resume();
+    await entry.click();
+    await expect(palette).toBeHidden();
+    await settled(page);
+    expect(
+      await view.relaunches(),
+      "The palette cannot start at the limit without a payer answer",
+    ).toEqual([]);
+    const { cost } = stoppedCardActions(page);
+    const start = page.locator(".stopped-role").getByRole("button", {
+      name: view.role.newSession,
+      exact: true,
+    });
+    await expect(start).toBeFocused();
+    await expect(cost).toHaveText(view.words.maybePaidStart);
+    await expect(cost).toBeInViewport({ ratio: 1 });
+    await start.press("Enter");
+    await expect.poll(view.relaunches).toMatchObject([{ session: "new" }]);
+  },
+);
+
+for (const [action, answer, resumable] of [
+  ["roleStart", "possible", false],
+  ["roleRestart", "possible", true],
+  ["roleRestart", "error", true],
+  ["roleRestart", "none", true],
+  ["roleResume", "possible", true],
+] as const) {
+  test(
+    `ADE-1092 palette payer ${action} with ${answer}`,
+    { annotation: stoppedCardChargeCoverage },
+    async ({ page }) => {
+      const account: Common_Account = {
+        ...legacyIncluded,
+        overage: answer === "possible" ? "possible" : "none",
+      };
+      const view = await stoppedCardWithAccount(
+        page,
+        390,
+        account,
+        true,
+        answer === "error" ? "error" : "held",
+        resumable,
+      );
+      if (answer !== "error") {
+        await answerWith(
+          page,
+          "account.resolve",
+          resolvedLaunch(account, "client_default"),
+        );
+        await releaseAnswers(page);
+      }
+      const { start, cost } = stoppedCardActions(page);
+      const warning =
+        answer === "possible"
+          ? view.words.narrowOveragePossible
+          : view.words.maybePaidStart;
+      if (answer === "none") await expect(cost).toHaveCount(0);
+      else await expect(cost).toHaveText(warning);
+      await expect(start).toBeEnabled();
+
+      await page.keyboard.press("Control+K");
+      const palette = page.getByRole("dialog", {
+        name: ru.shell.palette.title,
+      });
+      const input = palette.getByRole("combobox");
+      const label = ru.actions.labels[action];
+      await input.fill(label);
+      const option = palette.getByRole("option", { name: label, exact: true });
+      await expect(option).toBeEnabled();
+      if (answer === "possible") {
+        await expect(input).toHaveAttribute(
+          "aria-activedescendant",
+          (await option.getAttribute("id"))!,
+        );
+        await page.keyboard.down("Enter");
+      } else await option.click();
+      await expect(palette).toBeHidden();
+      if (answer === "none") {
+        await expect.poll(view.relaunches).toMatchObject([{ session: "new" }]);
+        return;
+      }
+
+      await settled(page);
+      expect(
+        await view.relaunches(),
+        "The palette cannot accept a charge warning",
+      ).toEqual([]);
+      const chosenStart =
+        action === "roleRestart" && resumable
+          ? page.locator(".stopped-role").getByRole("button", {
+              name: ru.terminal.role.newSession,
+              exact: true,
+            })
+          : start;
+      await expect(chosenStart).toBeFocused();
+      await expect(cost).toHaveText(warning);
+      await expect(cost).toBeInViewport({ ratio: 1 });
+      if (answer === "possible") {
+        await page.keyboard.down("Enter");
+        await page.keyboard.down("Enter");
+        await settled(page);
+        expect(
+          await view.relaunches(),
+          "The palette's held Enter cannot start work",
+        ).toEqual([]);
+        await page.keyboard.up("Enter");
+      }
+      await chosenStart.press("Enter");
+      await expect.poll(view.relaunches).toMatchObject([
+        {
+          session: action === "roleResume" ? "resume" : "new",
+          ...(answer === "possible" ? { expect_account_id: account.id } : {}),
+        },
+      ]);
+    },
+  );
+}
 
 for (const tab of ["agents", "common list", "overview"] as const) {
   test(
