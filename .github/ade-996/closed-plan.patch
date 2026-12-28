@@ -1,0 +1,208 @@
+diff --git a/crates/ade-core/src/accounts/extra_usage.rs b/crates/ade-core/src/accounts/extra_usage.rs
+index 0b8623b15..7e0b2a92e 100644
+--- a/crates/ade-core/src/accounts/extra_usage.rs
++++ b/crates/ade-core/src/accounts/extra_usage.rs
+@@ -63,10 +63,7 @@ impl PressedWait {
+         account: String,
+         stop: Option<i64>,
+     ) -> Option<String> {
+-        let id = account.clone();
+-        let answer = self
+-            .with_time(|until| service.wait_for_pressed_charge_reading(id, stop, until))
+-            .unwrap_or_default();
++        let answer = self.ask_with_proof(service, account.clone(), stop);
+         let fresh = answer.fresh.clone();
+         self.gate_read.set(Some((account, answer)));
+         fresh
+@@ -78,8 +75,13 @@ impl PressedWait {
+         (asked == account).then_some(answer)
+     }
+ 
+-    pub(crate) fn ask_with_proof(&self, service: &Service, account: String) -> PressedLimitAnswer {
+-        self.with_time(|until| service.wait_for_pressed_charge_reading(account, None, until))
++    pub(crate) fn ask_with_proof(
++        &self,
++        service: &Service,
++        account: String,
++        stop: Option<i64>,
++    ) -> PressedLimitAnswer {
++        self.with_time(|until| service.wait_for_pressed_charge_reading(account, stop, until))
+             .unwrap_or_default()
+     }
+ 
+diff --git a/crates/ade-core/src/accounts/gate.rs b/crates/ade-core/src/accounts/gate.rs
+index ed24628a5..7277d4695 100644
+--- a/crates/ade-core/src/accounts/gate.rs
++++ b/crates/ade-core/src/accounts/gate.rs
+@@ -740,6 +740,16 @@ pub(crate) fn waived() -> AccountPlanGate {
+     }
+ }
+ 
++/// Stands in a pick's view for the vendor gate of an account with an unanswered stop.
++pub(crate) fn unanswered() -> AccountPlanGate {
++    AccountPlanGate {
++        kind: GateKind::VendorLimit,
++        limit_percent: Some(100),
++        gate: gate(LimitGateState::Unknown),
++        vendor_percent: None,
++    }
++}
++
+ pub(crate) fn is_waived(item: &AccountPlanGate) -> bool {
+     item.kind == GateKind::VendorLimit && item.limit_percent.is_none()
+ }
+@@ -856,12 +866,15 @@ pub(crate) fn unanswered_stop(
+         .map(|reading| store.limit_evidence_at(id, reading))
+         .transpose()?
+         .flatten();
+-    let stop = store.newest_limit_stop(id, answered_at, at)?;
+-    Ok(stop.filter(|stop| {
+-        !reading.is_some_and(|reading| {
+-            crate::agents::standing::room_after_stop(reading, answered_at, *stop)
++    let shows_room = |since| {
++        reading.is_some_and(|reading| {
++            crate::agents::standing::room_after_stop(reading, answered_at, since)
+         })
+-    }))
++    };
++    // Only an answer with room ends the stops before it.
++    let room_at = answered_at.filter(|_| shows_room(i64::MIN));
++    let stop = store.newest_limit_stop(id, room_at, at)?;
++    Ok(stop.filter(|stop| !shows_room(*stop)))
+ }
+ 
+ fn in_sandbox(store: &Store, project: Option<&str>) -> std::result::Result<bool, StoreError> {
+diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+index 086ddc5d9..a0268afb4 100644
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+@@ -515,7 +515,12 @@ impl PressedCharges {
+     }
+ 
+     fn read_limits(&mut self, service: &Service, account: String) {
+-        let answer = self.wait.ask_with_proof(service, account.clone());
++        self.read_limits_after(service, account, None);
++    }
++
++    /// `stop`: an answer to a question from before it says nothing here.
++    fn read_limits_after(&mut self, service: &Service, account: String, stop: Option<i64>) {
++        let answer = self.wait.ask_with_proof(service, account.clone(), stop);
+         self.keep_limits(account, answer);
+     }
+ 
+@@ -732,6 +737,9 @@ struct Criteria {
+     named_plan: Option<NamedPlan>,
+     /// This choice came to that point.
+     token_admitted: bool,
++    /// Accounts that a person's press has asked after a stop at their limit and that showed no room
++    /// (`gate::unanswered_stop`).
++    unanswered: BTreeSet<String>,
+ }
+ 
+ /// An account that nobody can ask and whose reset is proven by time, for the one choice that
+@@ -1149,6 +1157,17 @@ impl Criteria {
+             account.reading = row.account.limits;
+         }
+         self.waive(store, &mut snapshot, false)?;
++        for account in &mut snapshot.accounts {
++            if self.unanswered.contains(&account.id)
++                && !(account.gates.iter()).any(|item| {
++                    item.kind == gate::GateKind::VendorLimit
++                        && item.gate.state == LimitGateState::At
++                })
++            {
++                (account.gates).retain(|item| item.kind != gate::GateKind::VendorLimit);
++                account.gates.push(gate::unanswered());
++            }
++        }
+         self.admit_own_token(store, &mut snapshot)?;
+         self.admit_named_plan(store, &mut snapshot)?;
+         if let Some(at) = admitted_at
+@@ -2382,6 +2401,8 @@ fn choose_with(
+     let own = scan.own.take();
+     let proven = scan.proven.take();
+     let asker = scan.asker.clone();
++    let mut asked_after_stop = BTreeSet::new();
++    let mut unanswered = BTreeSet::new();
+     loop {
+         let (policy, mut criteria) = prepare(
+             service,
+@@ -2393,6 +2414,7 @@ fn choose_with(
+             scan.clone(),
+         )?;
+         criteria.named_plan = token.as_deref().and_then(TokenQuestion::named);
++        criteria.unanswered.clone_from(&unanswered);
+         let mut store = db.lock().expect("store poisoned");
+         if let Some(account) = &proven {
+             criteria.proven = Proven::of(service, &store, account.clone())?;
+@@ -2417,6 +2439,30 @@ fn choose_with(
+             pressed.ask(service, target, cwd)?;
+             continue;
+         }
++        // The plan would start on room asked for before a stop at the limit: ask that account once.
++        // Without room in the answer the plan goes on to its next account.
++        if asker == Asker::Person
++            && let pick::Outcome::Selected(selected) = &decision.outcome
++            && !unanswered.contains(&selected.account_id)
++            && let Some(row) = (store.account(&selected.account_id)).map_err(store_failure)?
++            && let Some(stop) =
++                gate::unanswered_stop(service, &store, &row, inputs.at, scan.limit_offers)
++                    .map_err(store_failure)?
++        {
++            let id = row.account.id;
++            drop(store);
++            match pressed.as_deref_mut() {
++                Some(pressed)
++                    if !pressed.wait.is_spent() && asked_after_stop.insert(id.clone()) =>
++                {
++                    pressed.read_limits_after(service, id, Some(stop));
++                }
++                _ => {
++                    unanswered.insert(id);
++                }
++            }
++            continue;
++        }
+         let charge_check =
+             if (!scan.refresh && asker == Asker::Person) || matches!(asker, Asker::Agent(_)) {
+                 find_charge_target(
+@@ -3056,6 +3102,7 @@ fn prepare(
+         own_token,
+         named_plan: None,
+         token_admitted: false,
++        unanswered: BTreeSet::new(),
+     };
+     Ok((policy, criteria))
+ }
+diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
+index e2225340c..cf7b7d42a 100644
+--- a/crates/ade-core/src/store/undated_limits.rs
++++ b/crates/ade-core/src/store/undated_limits.rs
+@@ -78,22 +78,22 @@ impl Store {
+     }
+ 
+     /// The newest stop at a limit on the account that still stands, by whichever agent and with or
+-    /// without a named reset. An answer from after a stop is not measured here. Of a stop that no
+-    /// answer has followed for a week nothing is said.
++    /// without a named reset. Room asked for at `room_at` ends those of the generations that ended
++    /// before it. Of a stop that no answer has followed for a week nothing is said.
+     pub(crate) fn newest_limit_stop(
+         &self,
+         account: &str,
+-        answered_at: Option<Millis>,
++        room_at: Option<Millis>,
+         at: Millis,
+     ) -> Result<Option<Millis>, StoreError> {
+         const WEEK_MS: Millis = 7 * 24 * 60 * 60 * 1000;
+-        let from = answered_at.map_or(at - WEEK_MS, |answered| answered.max(at - WEEK_MS));
++        let from = room_at.map_or(at - WEEK_MS, |room| room.max(at - WEEK_MS));
+         let generations = read_many(
+             &self.connection,
+             "SELECT terminal_id, n FROM generations
+              WHERE json_extract(launch, '$.account_id') = ?1
+                AND json_type(launch, '$.adapter') = 'object'
+-               AND (ended_at IS NULL OR ended_at > ?2)
++               AND (ended_at IS NULL OR ended_at >= ?2)
+              ORDER BY terminal_id, n DESC",
+             params![account, from],
+             |row| Ok((row.get::<_, String>(0)?, unsigned(row.get(1)?)?)),

@@ -1,16 +1,14 @@
 diff --git a/crates/ade-core/src/accounts/extra_usage.rs b/crates/ade-core/src/accounts/extra_usage.rs
-index b0ac0713f..7e0b2a92e 100644
+index b0ac0713f..89f51b517 100644
 --- a/crates/ade-core/src/accounts/extra_usage.rs
 +++ b/crates/ade-core/src/accounts/extra_usage.rs
-@@ -53,7 +53,17 @@ impl PressedWait {
+@@ -52,8 +52,14 @@ impl PressedWait {
+     }
  
      /// The time of the reading that this question brought, if one came in what is left.
-     pub(crate) fn ask(&self, service: &Service, account: String) -> Option<String> {
+-    pub(crate) fn ask(&self, service: &Service, account: String) -> Option<String> {
 -        let answer = self.ask_with_proof(service, account.clone());
-+        self.ask_after(service, account, None)
-+    }
-+
-+    /// The same, where an answer to a question from before `stop` cannot stand in for this one.
++    /// An answer to a question from before `stop` cannot stand in for this one.
 +    pub(crate) fn ask_after(
 +        &self,
 +        service: &Service,
@@ -21,7 +19,7 @@ index b0ac0713f..7e0b2a92e 100644
          let fresh = answer.fresh.clone();
          self.gate_read.set(Some((account, answer)));
          fresh
-@@ -65,8 +75,13 @@ impl PressedWait {
+@@ -65,8 +71,13 @@ impl PressedWait {
          (asked == account).then_some(answer)
      }
  
@@ -37,7 +35,7 @@ index b0ac0713f..7e0b2a92e 100644
              .unwrap_or_default()
      }
  
-@@ -378,10 +393,19 @@ impl Service {
+@@ -378,10 +389,19 @@ impl Service {
          &self,
          id: &str,
          wait: Option<&PressedWait>,
@@ -59,7 +57,7 @@ index b0ac0713f..7e0b2a92e 100644
          }
      }
  
-@@ -390,6 +414,7 @@ impl Service {
+@@ -390,6 +410,7 @@ impl Service {
      fn wait_for_pressed_charge_reading(
          &self,
          id: String,
@@ -67,7 +65,7 @@ index b0ac0713f..7e0b2a92e 100644
          until: Instant,
      ) -> Option<PressedLimitAnswer> {
          let service = self.self_weak.get().and_then(Weak::upgrade)?;
-@@ -397,7 +422,7 @@ impl Service {
+@@ -397,7 +418,7 @@ impl Service {
          let (done, replied) = mpsc::sync_channel(1);
          runtime.spawn_blocking(move || {
              let answer = if Instant::now() < until {

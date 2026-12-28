@@ -26,26 +26,91 @@ rounds() {
       echo "NOT RUN: $name"; missing=1; tail -n 40 "$log"
     }
     echo "##### $short, round $round of $times"
-    { grep -aE '^ADE996|^test |panicked at|^assertion|^Codex must|^the late answer|^the 100 percent|^one press|^a failed question|^nobody asks|^a later stop|^dated|^started without|^the question gives|^nobody named|^the press asks|^the stale|^a known|^ +(left|right):|^waiting for|^called ' "$log" || true; } | cut -c1-2600
+    { grep -aE '^ADE996|^ADE1105|^test |panicked at|^assertion|^Codex must|^the late answer|^the 100 percent|^one press|^a failed question|^nobody asks|^a later stop|^dated|^started|^nothing starts|^no question|^asked|^the question gives|^nobody named|^the press asks|^the stale|^a known|^ +(left|right):|^waiting for|^called |^the core asks' "$log" || true; } | cut -c1-2600
   done
   echo "RESULT $short: fell $fell of $times"
 }
-if [ "${1:-}" = plain ]; then
-  rounds codex_keeps_its_unread_task_at_its_own_limit_on_resume 25
-  exit "$missing"
-fi
+plain=codex_keeps_its_unread_task_at_its_own_limit_on_resume
 late=late_press failed=failed_read
-for name in \
-  $failed::an_account_used_up_without_a_reset_is_asked_about_at_any_age \
-  $failed::a_good_answer_at_the_press_opens_an_account_used_up_without_a_reset \
-  $failed::a_failed_question_does_not_open_an_account_used_up_ten_minutes_ago_to_a_resume \
-  $late::a_late_answer_with_room_does_not_open_a_used_up_codex_account_to_a_resume; do
-  rounds "$name" 10
-done
-module=ipc::control::tests::account_plan::choice
-for name in \
-  an_old_undated_qwen_limit_uses_the_persons_charge_terms \
-  an_old_undated_unaskable_claude_limit_uses_the_persons_charge_terms; do
-  rounds "$name" 10
-done
+stop=(
+  a_press_after_the_stop_asks_and_codex_says_used_up
+  a_press_after_the_stop_asks_once_and_starts_at_once_with_room
+  room_asked_for_after_the_stop_starts_at_once_without_another_question
+  a_press_after_the_stop_asks_the_person_when_the_question_fails
+  a_press_after_the_stop_asks_the_person_when_codex_is_silent
+  a_second_press_while_codex_is_asked_starts_nothing_and_asks_no_second_time
+  a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer
+  room_from_before_a_stop_with_a_named_reset_lets_no_press_through
+  a_start_that_no_person_pressed_keeps_its_gates_after_the_stop
+)
+plan=(
+  an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agent
+  a_plan_with_the_stopped_account_alone_asks_it_once_and_starts_with_room
+  a_plan_with_the_stopped_account_alone_starts_nothing_once_it_is_used_up
+  a_plan_with_the_stopped_account_alone_asks_the_person_when_the_question_fails
+  a_plan_with_the_stopped_account_alone_asks_the_person_when_codex_is_silent
+  a_plan_goes_on_to_its_second_account_when_the_stopped_one_shows_no_room
+)
+all() {
+  local times=$1 name
+  shift
+  for name in "$@"; do rounds "$name" "$times"; done
+}
+case ${1:?} in
+  plain) all 25 $plain ;;
+  order)
+    for order in write-inside write-inside-with-the-lock write-after; do
+      export ADE996_ORDER=$order
+      echo "##### ORDER $order"
+      all 5 $plain
+    done
+    ;;
+  dated)
+    all 10 \
+      $late::a_late_answer_with_room_does_not_open_a_used_up_codex_account_to_a_resume \
+      $late::a_late_answer_without_numbers_does_not_open_a_used_up_codex_account_to_a_resume \
+      $failed::a_question_without_a_network_does_not_open_a_used_up_codex_account_to_a_resume \
+      $failed::a_silent_codex_does_not_open_a_used_up_account_to_a_resume \
+      $failed::a_failed_question_does_not_open_an_account_used_up_ten_minutes_ago_to_a_resume \
+      $late::room_after_the_used_up_window_of_the_same_instant_does_not_open_codex \
+      $late::no_numbers_after_the_used_up_window_of_the_same_instant_do_not_open_codex \
+      $late::room_before_the_used_up_window_of_the_same_instant_does_not_open_codex \
+      $late::no_numbers_before_the_used_up_window_of_the_same_instant_do_not_open_codex \
+      $failed::a_good_answer_after_a_failed_question_opens_the_account_to_a_resume \
+      $failed::a_good_codex_answer_after_a_failed_question_replaces_the_used_up_window \
+      $failed::a_failed_codex_question_takes_away_a_reading_that_holds_nothing \
+      $failed::a_failed_codex_question_holds_the_next_one_back_for_a_minute \
+      $failed::an_account_used_up_without_a_reset_is_asked_about_at_any_age \
+      $failed::a_good_answer_at_the_press_opens_an_account_used_up_without_a_reset
+    module=accounts::limits::qwen_tests
+    all 10 an_answer_whose_question_overlaps_leaves_a_used_up_window_that_still_holds
+    ;;
+  own)
+    all 10 \
+      codex_resume_at_its_limit_with_a_late_account_answer \
+      codex_keeps_mail_unread_at_an_undated_stop_until_a_new_answer_shows_room \
+      a_manual_codex_resume_starts_without_mail_if_the_reply_is_full \
+      a_manual_codex_resume_keeps_mail_held_on_a_stale_reached_reply \
+      codex_does_not_hold_mail_after_a_later_successful_turn \
+      an_unconfirmed_resume_stays_visible_while_an_undated_limit_holds
+    module=ipc::control::tests::account_plan::standing::undated_stop
+    all 10 \
+      resuming_a_stopped_worker_at_an_undated_limit_starts_a_new_handoff \
+      a_worker_resumed_beside_a_waiting_one_is_told_that_adehq_keeps_checking
+    module=ipc::control::tests::account_plan::choice
+    all 10 \
+      an_old_undated_qwen_limit_uses_the_persons_charge_terms \
+      an_old_undated_unaskable_claude_limit_uses_the_persons_charge_terms
+    ;;
+  stop | plan | without-press | without-plan)
+    module+=::stop_after_question
+    case $1 in
+      stop) all 10 "${stop[@]}" ;;
+      plan) all 10 "${plan[@]}" ;;
+      without-press) all 3 "${stop[@]}" "${plan[@]}" ;;
+      without-plan) all 3 "${plan[@]}" ;;
+    esac
+    ;;
+  *) echo "no such list: $1" >&2; exit 2 ;;
+esac
 exit "$missing"

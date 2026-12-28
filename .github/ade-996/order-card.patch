@@ -1,0 +1,99 @@
+--- a/crates/ade-core/src/accounts/limits.rs
++++ b/crates/ade-core/src/accounts/limits.rs
+@@ -227,6 +227,12 @@
+     }
+ }
+ 
++/// Holds the core's own question between its read of the account and its save, for the probe alone.
++#[cfg(test)]
++pub(crate) type Held = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
++#[cfg(test)]
++pub(crate) static HELD: Mutex<Option<Held>> = Mutex::new(None);
++
+ /// Whether Claude Code is asked for the limits of an account on which a session runs.
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ enum Beside {
+@@ -517,6 +523,22 @@
+         });
+         let mut store = handle.lock().expect("store poisoned");
+         let mut current = get(&store, id)?;
++        #[cfg(test)]
++        if beside == Beside::Standing
++            && let Some((read, go)) = HELD.lock().unwrap().take()
++        {
++            println!(
++                "ADE996 the core's own question of {asked_at} ended {} and found {:?} stored",
++                if windows.is_some() {
++                    "with numbers"
++                } else {
++                    "without an answer"
++                },
++                current.account.limits.as_ref().map(|one| &one.read_at)
++            );
++            read.send(()).unwrap();
++            let _ = go.recv_timeout(std::time::Duration::from_secs(10));
++        }
+         self.require_account_home(&row)?;
+         self.require_account_home(&current)?;
+         let at = now();
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
+@@ -1230,9 +1230,57 @@
+     let mut team = Team::start(&core).await;
+     let (account, worker, first) = team.codex(&core, &launches).await;
+     fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
++    let order = std::env::var("ADE996_ORDER").unwrap();
++    let (read, has_read) = mpsc::channel();
++    let (go, goes) = mpsc::channel();
++    *crate::accounts::limits::HELD.lock().unwrap() = Some((read, goes));
+     codex_reaches_limit(&core, &account, &worker, &first).await;
++    has_read
++        .recv_timeout(BOUND)
++        .expect("the core asks at the limit");
+     let reset = now() + 60 * 60_000;
+-    account.reading(&core, 100, reset);
++    let shared = core.service().store_handle().unwrap();
++    match order.as_str() {
++        // The case writes past the store's lock while the core stands between its read and its save.
++        "write-inside" => {
++            account.reading(&core, 100, reset);
++            go.send(()).unwrap();
++            drop(shared.lock().unwrap());
++        }
++        // The same moment, and the write takes the store's lock.
++        "write-inside-with-the-lock" => {
++            let release = std::thread::spawn(move || {
++                std::thread::sleep(std::time::Duration::from_millis(300));
++                go.send(()).unwrap();
++            });
++            {
++                let _store = shared.lock().unwrap();
++                account.reading(&core, 100, reset);
++            }
++            release.join().unwrap();
++        }
++        // The core saves first.
++        "write-after" => {
++            go.send(()).unwrap();
++            drop(shared.lock().unwrap());
++            account.reading(&core, 100, reset);
++        }
++        order => panic!("no such order: {order}"),
++    }
++    println!(
++        "ADE996 order {order}: the case wrote the reset {}",
++        timestamp(reset)
++    );
++    println!(
++        "ADE996 before the press, stored {}",
++        core.db()
++            .query_row(
++                "SELECT json_remove(reading, '$.history') FROM account_readings WHERE account_id = ?1",
++                [&account.id],
++                |row| row.get::<_, String>(0)
++            )
++            .unwrap()
++    );
+     let args = team
+         .assignment(&worker, "Dispatch to Codex at its limit")
+         .await;
