@@ -3263,7 +3263,7 @@ for (const width of [390, 1024, 1200, 1440]) {
       .getByRole("listbox", { name: "Усилие" })
       .getByRole("option", { name: "Высокое" });
     await expect(savedEffort).toHaveAttribute("aria-selected", "true");
-    await expect(savedEffort).toHaveAttribute("aria-disabled", "true");
+    await expect(savedEffort).toBeEnabled();
     await effort.press("Escape");
     await choose(form, "Модель", /^fixture-new-model$/);
     await choose(form, "Усилие", /^fixture-new-effort$/);
@@ -3351,7 +3351,7 @@ test("legacy bundled Claude models leave the handover draft and explicit fallbac
     .getByRole("listbox", { name: "Усилие" })
     .getByRole("option", { name: "Высокое", exact: true });
   await expect(savedEffort).toHaveAttribute("aria-selected", "true");
-  await expect(savedEffort).toHaveAttribute("aria-disabled", "true");
+  await expect(savedEffort).toBeEnabled();
   await effort.press("Escape");
   await expect(fresh).toBeChecked();
   await expect(note).toHaveValue("Keep this handover draft");
