@@ -6948,6 +6948,89 @@ test(
   },
 );
 
+for (const [action, answer] of [
+  ["roleStart", "possible"],
+  ["roleRestart", "error"],
+  ["roleRestart", "none"],
+] as const) {
+  test(
+    `ADE-1092 palette payer ${action} with ${answer}`,
+    { annotation: stoppedCardChargeCoverage },
+    async ({ page }) => {
+      const account: Common_Account = {
+        ...legacyIncluded,
+        overage: answer === "possible" ? "possible" : "none",
+      };
+      const view = await stoppedCardWithAccount(
+        page,
+        390,
+        account,
+        true,
+        answer === "error" ? "error" : "held",
+      );
+      if (answer !== "error") {
+        await answerWith(
+          page,
+          "account.resolve",
+          resolvedLaunch(account, "client_default"),
+        );
+        await releaseAnswers(page);
+      }
+      const { start, cost } = stoppedCardActions(page);
+      const warning =
+        answer === "possible"
+          ? view.words.overagePossible(account.label)
+          : view.words.maybePaidStart;
+      if (answer === "none") await expect(cost).toHaveCount(0);
+      else await expect(cost).toHaveText(warning);
+      await expect(start).toBeEnabled();
+
+      await page.keyboard.press("Control+K");
+      const palette = page.getByRole("dialog", {
+        name: ru.shell.palette.title,
+      });
+      const input = palette.getByRole("combobox");
+      const label = ru.actions.labels[action];
+      await input.fill(label);
+      const option = palette.getByRole("option", { name: label, exact: true });
+      await expect(option).toBeEnabled();
+      if (answer === "possible") {
+        await expect(input).toHaveAttribute(
+          "aria-activedescendant",
+          (await option.getAttribute("id"))!,
+        );
+        await page.keyboard.down("Enter");
+      } else await option.click();
+      await expect(palette).toBeHidden();
+      if (answer === "none") {
+        await expect.poll(view.relaunches).toMatchObject([{ session: "new" }]);
+        return;
+      }
+
+      await settled(page);
+      expect(
+        await view.relaunches(),
+        "The palette cannot accept a charge warning",
+      ).toEqual([]);
+      await expect(start).toBeFocused();
+      await expect(cost).toHaveText(warning);
+      await expect(cost).toBeInViewport({ ratio: 1 });
+      if (answer === "possible") {
+        await page.keyboard.down("Enter");
+        await page.keyboard.down("Enter");
+        await settled(page);
+        expect(
+          await view.relaunches(),
+          "The palette's held Enter cannot start work",
+        ).toEqual([]);
+        await page.keyboard.up("Enter");
+      }
+      await start.press("Enter");
+      await expect.poll(view.relaunches).toMatchObject([{ session: "new" }]);
+    },
+  );
+}
+
 for (const tab of ["agents", "common list", "overview"] as const) {
   test(
     `ADE-1092 stopped Start in ${tab} waits for the payer answer`,
