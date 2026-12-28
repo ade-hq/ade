@@ -2153,6 +2153,7 @@ export function RoleTabHeader(props: {
     live = false,
     form?: "narrow-card",
     session = startSession(),
+    surface: "tab" | "menu" = "tab",
   ) => {
     if (!stopped() || local() || props.sandbox || managedFallback()) return;
     if (startProgress() || launchRefused(session) || startReason(session))
@@ -2163,7 +2164,7 @@ export function RoleTabHeader(props: {
       accountPlan.mode() === "none"
         ? sessionResolution(session, live)
         : launchPreviews[session].preview();
-    if (!answered && !limitNote()?.describes)
+    if (!answered && (surface !== "tab" || !limitNote()?.describes))
       return strings.core.launchAccount.maybePaidStart;
   };
   const cost = useChargeNotice(
@@ -2212,7 +2213,7 @@ export function RoleTabHeader(props: {
   }));
   const menuCost = (session: LaunchSession) =>
     stopped()
-      ? startCostLine(false, undefined, session)
+      ? startCostLine(false, undefined, session, "menu")
       : !naming(session) && launchAccount(session)
         ? sessionCost(session)
         : undefined;
