@@ -114,7 +114,9 @@ fn reads_now(
     adapter: &Generation,
     task: Option<&str>,
 ) -> bool {
-    if keeps_letters(service, store, terminal, process, adapter).is_some() {
+    if super::key_sign_in::held(store, adapter)
+        || keeps_letters(service, store, terminal, process, adapter).is_some()
+    {
         // An open wait hands nothing over there either.
         return false;
     }

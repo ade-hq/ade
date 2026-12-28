@@ -789,6 +789,7 @@ impl Service {
         key.checked_at = timestamp(at);
         key.state = AccountKeyState::Missing;
         key.slot = None;
+        key.previous_key_use = None;
         row.account.key = Some(key);
         row.account.payer_ref = None;
         row.touch(at);

@@ -191,12 +191,12 @@ pub(crate) fn claim_notice(
 
 /// The last unresolved refusal in the same account's continuation. An unproven manual retry
 /// can end without another hook. A successful turn or a different account ends that history.
-fn previous(
+fn previous_refusal(
     store: &Store,
     terminal: &str,
     generation: u64,
     account_id: &str,
-) -> Result<bool, StoreError> {
+) -> Result<Option<KeySignInRefusal>, StoreError> {
     for n in (1..=generation).rev() {
         let Some(binding) = store.claude_account(terminal, n)? else {
             break;
@@ -213,13 +213,13 @@ fn previous(
             break;
         };
         if let Some(refusal) = adapter.key_sign_in_refusal {
-            return still_refused(store, &refusal);
+            return Ok(Some(refusal));
         }
         if adapter.owned_key_succeeded || !adapter.uses_owned_key {
             break;
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 pub(in crate::pty) fn unattended_refused(
@@ -228,7 +228,10 @@ pub(in crate::pty) fn unattended_refused(
     generation: u64,
     account_id: &str,
 ) -> Result<bool, StoreError> {
-    previous(store, terminal, generation, account_id)
+    match previous_refusal(store, terminal, generation, account_id)? {
+        Some(refusal) => still_refused(store, &refusal),
+        None => Ok(false),
+    }
 }
 
 pub(super) fn shown(
@@ -248,7 +251,7 @@ pub(super) fn shown(
                     binding.client,
                     AccountClient::ClaudeCode | AccountClient::Codex
                 )
-                && previous(store, terminal, adapter.generation, &binding.account_id)?
+                && unattended_refused(store, terminal, adapter.generation, &binding.account_id)?
             {
                 Some(binding.account_id)
             } else {
@@ -298,24 +301,34 @@ impl Manager {
         {
             service.trace("key_sign_in.recovery_update_failed");
         }
-        for session in self.all() {
-            let Ok(Some(row)) = store.terminal(&session.id) else {
-                continue;
-            };
+        let rows = store.terminals(None, false).unwrap_or_else(|_| {
+            service.trace("key_sign_in.terminals_read_failed");
+            Vec::new()
+        });
+        for row in rows {
             let binding = store.claude_account(&row.id, row.generation);
             if !binding.is_ok_and(|binding| binding.is_some_and(|binding| binding.account_id == id))
             {
                 continue;
             }
-            if let Ok(Some(adapter)) = store.claude_generation(&row.id, row.generation)
-                && adapter.key_sign_in_refusal.is_some()
-                && !held(store, &adapter)
-            {
-                let was_live = row.state == State::Running;
-                let _ = self.publish_updated(service, store, row);
-                if was_live {
-                    publish_letters(service, store, &adapter.binding.role_id);
+            match row.state {
+                State::Running => {
+                    if let Ok(Some(adapter)) = store.claude_generation(&row.id, row.generation)
+                        && adapter.key_sign_in_refusal.is_some()
+                        && !held(store, &adapter)
+                    {
+                        let _ = self.publish_updated(service, store, row);
+                        publish_letters(service, store, &adapter.binding.role_id);
+                    }
                 }
+                State::Exited | State::Lost => {
+                    if let Ok(Some(refusal)) = previous_refusal(store, &row.id, row.generation, id)
+                        && still_refused(store, &refusal).is_ok_and(|held| !held)
+                    {
+                        let _ = self.publish_updated(service, store, row);
+                    }
+                }
+                _ => {}
             }
         }
         self.wait_changed.notify_waiters();

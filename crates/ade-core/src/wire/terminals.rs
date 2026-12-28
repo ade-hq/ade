@@ -360,6 +360,8 @@ impl Terminal {
             }
         }
         if !agents || !accounts {
+            self.key_route_refusal = None;
+            self.key_sign_in_refusal = None;
             self.account_move_blocked = None;
             self.limit_move = None;
             self.gate_waits_until = None;
