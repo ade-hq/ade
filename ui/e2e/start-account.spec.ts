@@ -7572,6 +7572,7 @@ test(
       "ru",
       390,
       {
+        previews: byPlan,
         unplanned: true,
         accounts: [account],
         terminal: running,
