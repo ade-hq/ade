@@ -40,6 +40,7 @@ import {
 } from "../accounts/extra-charges";
 import { useChargeNotice } from "../accounts/ChargeNoticeScope";
 import { accountRemainingPercent } from "../accounts/limit-left";
+import { accountClients } from "../accounts/clients";
 import { usesPaidBilling } from "../accounts/paid-billing";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientNames } from "../terminal/agents";
@@ -694,7 +695,7 @@ export function RoleTabHeader(props: {
       return;
     }
     let named = confirmationAccount();
-    if (action.resolve && !named) return;
+    if (action.resolve && !action.restart && !named) return;
     if (action.restart) {
       if (checkingRestart() || !action.restart.terms || restartWarningIsNew())
         return;
@@ -1481,7 +1482,7 @@ export function RoleTabHeader(props: {
   const usesRestartDisclosure = (session: LaunchSession) => {
     const client = restartClient(session);
     return (
-      (client === "codex" || client === "claude_code") &&
+      accountClients.some((accountClient) => accountClient === client) &&
       !local() &&
       !props.sandbox &&
       Boolean(props.controls.accounts()) &&
@@ -1496,7 +1497,7 @@ export function RoleTabHeader(props: {
         !props.sandbox &&
         accountPlan.mode() === "none" &&
         (menuOpen() ||
-          pending()?.restart?.session === session ||
+          (pending()?.restart?.session === session && !pending()?.resolve) ||
           (stopped() &&
             ((session === "new" && !props.startOnly) ||
               (session === "resume") ===
@@ -1538,14 +1539,18 @@ export function RoleTabHeader(props: {
       session,
       props.controls.savedModel(agent().role_id).model,
     );
-  const readingPayer = (session: LaunchSession) =>
-    !local() &&
-    !props.sandbox &&
-    Boolean(props.controls.accounts()) &&
-    (accountPlan.mode() === "loading" ||
+  const readingPayer = (session: LaunchSession) => {
+    if (local() || props.sandbox || !props.controls.accounts()) return false;
+    const action = pending();
+    const lookup = action?.restart?.session === session && action.resolve;
+    if (lookup) return confirmLookup()?.ask !== lookup;
+    return (
+      accountPlan.mode() === "loading" ||
       (accountPlan.mode() === "none"
         ? resolutions[session].loading()
-        : launchPreviews[session].loading()));
+        : launchPreviews[session].loading())
+    );
+  };
   const readingRestartPayer = (session: LaunchSession) =>
     pending()?.restart?.session === session ||
     (menuOpen() && usesRestartDisclosure(session));
@@ -1673,7 +1678,7 @@ export function RoleTabHeader(props: {
         !stopped() && usesRestartDisclosure(session)
           ? {
               session,
-              terms: visible ? readRestartTerms(session) : undefined,
+              terms: visible && !lookup ? readRestartTerms(session) : undefined,
             }
           : undefined;
       const chargeAccount = () =>
@@ -2253,12 +2258,22 @@ export function RoleTabHeader(props: {
     session: LaunchSession,
     live = false,
   ): RestartTerms => {
-    const named = sessionResolution(session, live);
+    const lookup = pending()?.resolve;
+    const named = lookup
+      ? live
+        ? readConfirmationAccount()
+        : confirmationAccount()
+      : sessionResolution(session, live);
     return {
       named,
       account: named && resolutionLine(named.resolution, session),
       cost: named
-        ? sessionCost(session, live)
+        ? lookup
+          ? accountCostHint(
+              liveResolution(named.resolution, props.controls.accounts())
+                .account,
+            )
+          : sessionCost(session, live)
         : strings.core.launchAccount.maybePaidStart,
     };
   };
@@ -2288,8 +2303,10 @@ export function RoleTabHeader(props: {
       });
     },
   );
-  const confirmCost = () =>
-    pending()?.restart?.terms?.cost ?? confirmCloudWarning();
+  const confirmCost = () => {
+    const restart = pending()?.restart;
+    return restart ? restart.terms?.cost : confirmCloudWarning();
+  };
   const menuCostRoom = (session: LaunchSession) => {
     if (local() || props.sandbox || managedFallback()) return undefined;
     const account = sessionCostAccount(session, true);
@@ -3084,7 +3101,9 @@ export function RoleTabHeader(props: {
               .join(" ")}
             disabled={Boolean(
               busyReason() ||
-              (action().resolve && !confirmationAccount()) ||
+              (action().resolve &&
+                !action().restart &&
+                !confirmationAccount()) ||
               (action().restart &&
                 (!action().restart?.terms ||
                   checkingRestart() ||
