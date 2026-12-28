@@ -7,7 +7,7 @@ use super::{
     extra_charges::{Asks, PAGES, answers, asks_the_person, is_the_answer, line_of, with_pages},
     lifted::{held, press, signs_in_anew, tab, takes_long},
     signed_out::{OVER, names_a_payer, says_next},
-    signed_out_limits::known_by_the_client,
+    signed_out_limits::{known_by_the_client, says_only_who_is_signed_in},
     *,
 };
 
@@ -366,20 +366,35 @@ async fn a_sign_out_ends_the_word_of_an_answer_that_waits() {
     }
 }
 
+/// When a key comes into the settings, beside the client's word that no sign-in is there any more.
+#[derive(Clone, Copy, Debug)]
+enum KeyComes {
+    /// While the client is asked, before it says so.
+    BeforeTheWord,
+    /// After it has said so.
+    AfterTheWord,
+    /// The same, while the next question is open. That one has no answer: the client's program is gone
+    /// for a moment, as while it is installed anew.
+    InTheNextQuestion,
+}
+
 /// Events: the client says nothing, and a key comes into the settings. The client says that nobody is
-/// signed in or that the sign-in has expired: while it is asked about the key's folder, or before the key
-/// is there. The key goes, nobody signs in, and the client says nothing again. While the key is there the
-/// tab names it alone. After it neither a press from before nor a new answer begins a turn, and the line
-/// leads to the sign-in, which brings all of it once.
+/// signed in or that the sign-in has expired, before the key is there or beside it. The key goes, nobody
+/// signs in, and the client says nothing again. While the key is there the tab names it alone. After it
+/// neither a press from before nor a new answer begins a turn, and the line leads to the sign-in, which
+/// brings all of it once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sign_out_heard_beside_a_key_counts_once_the_key_is_gone() {
-    for (asked, (method, why), beside) in [
-        (WAYS[0], OVER[0], true),
-        (WAYS[1], OVER[1], true),
-        (WAYS[0], OVER[1], false),
-        (WAYS[1], OVER[0], false),
+    use KeyComes::{AfterTheWord, BeforeTheWord, InTheNextQuestion};
+    for (asked, (method, why), comes) in [
+        (WAYS[0], OVER[0], BeforeTheWord),
+        (WAYS[1], OVER[1], BeforeTheWord),
+        (WAYS[0], OVER[1], AfterTheWord),
+        (WAYS[1], OVER[0], AfterTheWord),
+        (WAYS[0], OVER[1], InTheNextQuestion),
+        (WAYS[1], OVER[0], InTheNextQuestion),
     ] {
-        let what = format!("{asked:?}, {method}, beside the key: {beside}");
+        let what = format!("{asked:?}, {method}, the key comes {comes:?}");
         let (core, vendor, mut owner, pair) = fixture().await;
         let mut open = Open::of(&core, &mut owner, &pair).await;
         known_by_the_client(&core, &mut owner, &pair, "unknown").await;
@@ -394,8 +409,20 @@ async fn a_sign_out_heard_beside_a_key_counts_once_the_key_is_gone() {
             "{what}: the scene: {first}"
         );
 
+        if !matches!(comes, BeforeTheWord) {
+            says_next(&core, &vendor, Some(method)).await;
+            let line = held(&core, &open.asks.role).await;
+            assert_eq!(line["signed_out"], why, "{what}: the scene: {line}");
+            says_only_who_is_signed_in(&core, &pair);
+        }
         let named = traced(&core, "changed_payer.unpaid");
-        let key = if beside {
+        let root = core.root.path().canonicalize().unwrap();
+        let (program, aside) = (root.join("bin/claude"), root.join("aside/claude"));
+        let key = if matches!(comes, AfterTheWord) {
+            let key = Names::Key.written(&core, &pair.first);
+            later(&core, 2 * MINUTE);
+            key
+        } else {
             let answer = takes_long(&vendor);
             let before = asked_who(&vendor);
             later(&core, 2 * MINUTE);
@@ -404,14 +431,12 @@ async fn a_sign_out_heard_beside_a_key_counts_once_the_key_is_gone() {
             })
             .await;
             let key = Names::Key.written(&core, &pair.first);
-            answer.send(Some(method)).unwrap();
-            key
-        } else {
-            says_next(&core, &vendor, Some(method)).await;
-            let line = held(&core, &open.asks.role).await;
-            assert_eq!(line["signed_out"], why, "{what}: the scene: {line}");
-            let key = Names::Key.written(&core, &pair.first);
-            later(&core, 2 * MINUTE);
+            if matches!(comes, InTheNextQuestion) {
+                core.machine.move_program(&program, &aside);
+                answer.send(Some("silent")).unwrap();
+            } else {
+                answer.send(Some(method)).unwrap();
+            }
             key
         };
         wait("the look beside the key", || {
@@ -422,6 +447,9 @@ async fn a_sign_out_heard_beside_a_key_counts_once_the_key_is_gone() {
         assert_eq!(line["paid_elsewhere"]["kind"], "key", "{what}: {line}");
         assert_eq!(line["signed_out"], Value::Null, "{what}: {line}");
 
+        if aside.exists() {
+            core.machine.move_program(&aside, &program);
+        }
         fs::remove_file(key).unwrap();
         says_next(&core, &vendor, Some("silent")).await;
         let line = line_of(&core, &open.asks.role).await;

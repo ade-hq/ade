@@ -796,7 +796,7 @@ async fn a_command_of_the_agent_is_named_beside_another_payer() {
 }
 
 /// The letter in the list that its sender reads.
-async fn listed(sender: &mut Client, pair: &Pair, letter: &Value) -> Value {
+pub(super) async fn listed(sender: &mut Client, pair: &Pair, letter: &Value) -> Value {
     let list = (sender.req("mail.list", json!({"project_id": pair.project}))).await;
     let letters = ok(&list)["messages"].as_array().unwrap();
     let found = letters.iter().find(|one| one["id"] == *letter);

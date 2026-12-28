@@ -5,7 +5,7 @@ use super::{
     changed_payer::{asked_who, later, some_looks},
     changed_wait::{at_rest, in_time, noted, queued, still_open, waits},
     extra_charges::{answers, line_of},
-    lifted::{held, signs_in_anew, takes_long},
+    lifted::{held, listed, signs_in_anew, takes_long},
     signed_out::{OVER, names_a_payer, without_a_sign_in},
     *,
 };
@@ -119,13 +119,11 @@ pub(super) async fn known_by_the_client(
     ok(&owner.req("account.update", word).await);
     let reset = now() + 300 * MINUTE;
     five_hour(core, &pair.first, (60, reset), now() - 5 * MINUTE);
+    says_only_who_is_signed_in(core, pair);
     let handle = store(core);
     {
         let mut store = handle.lock().unwrap();
         let mut row = store.account(&pair.first.id).unwrap().unwrap();
-        let reading = row.account.limits.clone();
-        let why = Some(UsageNoneWhy::ClaudePlanUnsupported);
-        (store.save_claude_limits(&mut row, reading, why, now())).unwrap();
         let word = json!({"source": "claude_usage", "answer": "possible", "at": now()});
         let word = serde_json::from_value(word).unwrap();
         (store.save_charge_observation(&mut row, word, now())).unwrap();
@@ -133,6 +131,16 @@ pub(super) async fn known_by_the_client(
     let known = known(core, pair);
     assert_eq!(known["used"], 60, "the scene: {known}");
     assert_eq!(known["charges"], "possible", "the scene: {known}");
+}
+
+/// The client gives this account no numbers, so from now on it is asked only who is signed in.
+pub(super) fn says_only_who_is_signed_in(core: &Core, pair: &Pair) {
+    let handle = store(core);
+    let mut store = handle.lock().unwrap();
+    let mut row = store.account(&pair.first.id).unwrap().unwrap();
+    let why = Some(UsageNoneWhy::ClaudePlanUnsupported);
+    let reading = row.account.limits.clone();
+    (store.save_claude_limits(&mut row, reading, why, now())).unwrap();
 }
 
 /// Why adehq would start nothing on the account by itself now.
@@ -223,8 +231,8 @@ async fn a_sign_out_told_beside_another_payer_ends_what_was_known() {
 
 /// Events: the client is asked who pays, and before it answers adehq stores another sign-in for the
 /// account. The answer is about the one before: nobody is signed in, or it has expired. It takes nothing
-/// from the new sign-in and does not reach the tab. The client is asked again, and the letter comes once.
-/// The folder looks as before, as it does on macOS.
+/// from the new sign-in and does not reach the tab. The client is asked again: the letter says so while
+/// it waits, and comes once. The folder looks as before, as it does on macOS.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_word_about_the_sign_in_before_does_not_reach_the_tab() {
     for (method, _) in OVER {
@@ -263,6 +271,18 @@ async fn a_late_word_about_the_sign_in_before_does_not_reach_the_tab() {
         assert_eq!(kept["used"], 60, "{method}: the new limits: {kept}");
         assert!(still_open(&core, &role), "{method}: the wait ended");
         assert_eq!(queued(&core, &role), 1, "{method}: the letter was taken");
+        let id = "SELECT id FROM messages WHERE to_role_id = ?1";
+        let id = (core.db()).query_row(id, [role.id.as_str()], |row| row.get::<_, String>(0));
+        let id = json!(id.unwrap());
+        let mut kept = Value::Null;
+        for _ in 0..40 {
+            kept = listed(&mut owner, &pair, &id).await["kept"].clone();
+            if !kept.is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        assert_eq!(kept, "asking", "{method}: what the letter says meanwhile");
 
         answers(&vendor, None);
         later(&core, 2 * MINUTE);
