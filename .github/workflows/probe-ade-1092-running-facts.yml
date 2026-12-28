@@ -39,7 +39,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ade-1092-running-frames"
           for arm in proof main; do
             case "$arm" in
-              proof) tree=b9f613e6128272d17dcf864a5cd8d5bc46361c3d ;;
+              proof) tree=d8abe24e0a44593015653486d7fdfc19cd734068 ;;
               main) tree=179fe9c91948140eb70fbabd2bd6403017bae0f7 ;;
             esac
             git checkout --detach "$tree"
