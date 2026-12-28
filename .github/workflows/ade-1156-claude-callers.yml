@@ -1,0 +1,73 @@
+name: ADE-1156 Claude question callers
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1156-claude-callers]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  measure:
+    name: ${{ matrix.name }} Claude question callers
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 125
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux native
+            os: ubuntu-24.04
+            features: sandbox
+          - name: macOS loopback
+            os: macos-15
+            features: test-loopback,sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Bun and Linux packages
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install Bun on macOS
+        if: runner.os == 'macOS'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Compile the measuring cases with Clippy
+        timeout-minutes: 30
+        env:
+          ADE_PROBE_FEATURES: ${{ matrix.features }}
+        run: cargo clippy --locked -p ade-core --lib --tests --features "$ADE_PROBE_FEATURES" -- -D warnings
+      - name: Build the test binary
+        timeout-minutes: 30
+        env:
+          ADE_PROBE_FEATURES: ${{ matrix.features }}
+        run: cargo test --locked -p ade-core --lib --features "$ADE_PROBE_FEATURES" --no-run
+      - name: Measure forty rounds of the goes_on group
+        timeout-minutes: 85
+        env:
+          ADE_PROBE_FEATURES: ${{ matrix.features }}
+        run: node scripts/ci/ade-1156-claude-callers.mjs "$ADE_PROBE_FEATURES"
+      - name: Save full logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1156-${{ matrix.os }}
+          path: probe-logs/
+          if-no-files-found: ignore

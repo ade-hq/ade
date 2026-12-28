@@ -822,7 +822,17 @@ impl Service {
             let state = state.clone();
             Box::new(move |output, last| claude_usage::after_answer(output, &state, asked, last))
         };
+        #[cfg(test)]
+        let question_tag = {
+            use std::sync::atomic::AtomicUsize;
+            static NEXT_QUESTION: AtomicUsize = AtomicUsize::new(1);
+            let number = NEXT_QUESTION.fetch_add(1, Ordering::Relaxed);
+            let caller = super::limits::ClaudeProbeCaller::current();
+            format!("{}/{number}/{caller}", row.account.id)
+        };
         let sent = {
+            #[cfg(test)]
+            let question_tag = question_tag.clone();
             let charge_question = reading.charge_question.clone();
             let service = self.self_weak.get().cloned();
             let row = row.clone();
@@ -831,6 +841,12 @@ impl Service {
                     sent.store(true, Ordering::Relaxed);
                 }
                 if let Some(service) = service.and_then(|service| service.upgrade()) {
+                    #[cfg(test)]
+                    service.platform.trace.emit(
+                        &question_tag,
+                        None,
+                        Stage::Core("probe_frame_sent"),
+                    );
                     service.accounts.proofs.asked_about_charges(&row, asked);
                 }
             })
@@ -856,6 +872,10 @@ impl Service {
                 }
             }
         };
+        #[cfg(test)]
+        self.platform
+            .trace
+            .emit(&question_tag, None, Stage::Core("probe_launch_attempt"));
         let run = whole_run::run(
             &self.platform,
             &question.spec,
@@ -1100,6 +1120,8 @@ impl Service {
             }
             return Ok(None);
         }
+        #[cfg(test)]
+        let previous_observation = current.charges.evidence.program;
         let mut fresh = None;
         let changed = match (answer.outcome, answer.read_at, answer.asked_at) {
             (Outcome::Reading(source, windows), Some(given), Some(asked_at)) => {
@@ -1153,6 +1175,19 @@ impl Service {
             _ => return Ok(None),
         };
         if changed.map_err(store_error)? {
+            #[cfg(test)]
+            if previous_observation != current.charges.evidence.program {
+                let change = match (previous_observation, current.charges.evidence.program) {
+                    (Some(before), Some(after)) if before.without_confirmation() == after => {
+                        "charges_unconfirmed"
+                    }
+                    (_, Some(_)) => "charges_saved",
+                    (_, None) => "charges_cleared",
+                };
+                self.platform
+                    .trace
+                    .emit(&current.account.id, None, Stage::Core(change));
+            }
             self.notify_extra_charges(previous, &current.account);
             self.publish_account_after_limit_answer(&store, current);
             return Ok(fresh);
