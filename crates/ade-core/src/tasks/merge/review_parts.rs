@@ -719,9 +719,9 @@ fn closing_a_report_as_merged_waits_for_all_parts() {
 fn a_lower_limit_keeps_the_review_and_one_owner_grant_allows_exactly_one_round() {
     run(async {
         let repo = Repo::new().await;
-        repo.no_ci();
         let head = repo.commit("work.txt", "implementation", "Implement the change");
         let (id, _) = repo.task(None);
+        repo.no_ci();
         let limit = |max| {
             repo.call(
                 &Caller::Owner,
@@ -745,7 +745,8 @@ fn a_lower_limit_keeps_the_review_and_one_owner_grant_allows_exactly_one_round()
         dispatch().unwrap();
         limit(2);
         submit(&repo, &id, &head, "work.txt", false);
-        assert_eq!(repo.check(&[&id])["ready"], true);
+        let check = repo.check(&[&id]);
+        assert_eq!(check["ready"], true, "{check:#}");
         assert_eq!(dispatch().unwrap_err().code, ErrorCode::RoundLimit);
 
         let review = repo.detail(&id)["review"].clone();
@@ -780,7 +781,8 @@ fn a_lower_limit_keeps_the_review_and_one_owner_grant_allows_exactly_one_round()
         dispatch().unwrap();
         submit(&repo, &id, &head, "work.txt", false);
         assert_eq!(repo.detail(&id)["review"]["rounds_used"], 4);
-        assert_eq!(repo.check(&[&id])["ready"], true);
+        let check = repo.check(&[&id]);
+        assert_eq!(check["ready"], true, "{check:#}");
         assert!(grant(&Caller::Owner).is_err());
         assert_eq!(dispatch().unwrap_err().code, ErrorCode::RoundLimit);
     });
@@ -793,7 +795,6 @@ fn merge_rechecks_the_reviewer_after_the_task_kind_target_or_step_changes() {
 
         for change in ["kind", "target", "step"] {
             let repo = Repo::new().await;
-            repo.no_ci();
             for (position, client) in [(0, "codex"), (1, "claude_code")] {
                 let account = Uuid::now_v7().to_string();
                 add_account(
@@ -822,6 +823,9 @@ fn merge_rechecks_the_reviewer_after_the_task_kind_target_or_step_changes() {
             repo.git(&["branch", "stricter", &repo.base]);
             let head = repo.commit("work.txt", "implementation", "Implement the change");
             let (id, _) = repo.task(None);
+            repo.no_ci();
+            // Careful may require CI even when the project has no checks.
+            *repo.jobs.lock().unwrap() = Some(vec![gate(&head, 1)]);
             if change == "target" {
                 dispatch(
                     &repo,
@@ -852,7 +856,8 @@ fn merge_rechecks_the_reviewer_after_the_task_kind_target_or_step_changes() {
                 submit(&repo, &id, &head, "work.txt", false);
             } else {
                 submit(&repo, &id, &head, "work.txt", false);
-                assert_eq!(repo.check(&[&id])["ready"], true, "{change}");
+                let check = repo.check(&[&id]);
+                assert_eq!(check["ready"], true, "{change}: {check:#}");
                 if change == "kind" {
                     repo.call(
                         &Caller::Owner,
