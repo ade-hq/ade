@@ -251,3 +251,88 @@ async fn resuming_a_stopped_worker_at_an_undated_limit_starts_a_new_handoff() {
     assert_eq!(vendor.asked_of(&pair.first), asked_after_press + 1);
     assert_eq!(service.notifications.test_shown().len(), 2);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_resumed_beside_a_waiting_one_is_told_that_adehq_keeps_checking() {
+    if !has_a_probe() {
+        println!("Claude Code quota probing is unavailable on this platform");
+        return;
+    }
+    for language in ["en", "ru"] {
+        let (core, vendor, mut owner, pair) = handoff_scene().await;
+        let service = core.service();
+        let state = &service.platform.paths.dirs().state;
+        fs::write(
+            state.join("ui-settings.json"),
+            json!({"language":language}).to_string(),
+        )
+        .unwrap();
+        let mut worker = limited_worker(&core, &mut owner, &pair, "first-worker").await;
+        let _other = limited_worker(&core, &mut owner, &pair, "other-worker").await;
+        let handoff = stops_for_account(&core, &pair.first)[0] + HALF_HOUR;
+        // The account's own look, which is before the half hour of the worker resumed below.
+        look(&core, handoff).await;
+        assert_eq!(service.notifications.test_shown().len(), 1);
+
+        stop_worker(&mut owner, &worker).await;
+        let pressed = now();
+        let resumed = owner
+            .mutation(
+                "agent.relaunch",
+                json!({"role_id":worker.id, "expect_generation":worker.terminal["generation"],
+                    "grace_ms":0, "session":"resume"}),
+                Uuid::now_v7(),
+            )
+            .await;
+        worker.terminal = ok(&resumed)["terminal"].clone();
+        let launch = last_launch(&core);
+        let _peer = verified_claude(&core, &worker.terminal, &launch, true).await;
+        let waits = stops_for_account(&core, &pair.first);
+        assert_eq!(waits.len(), 2, "both workers wait again");
+        let since = waits[1];
+        assert!(since >= pressed, "the resumed worker starts a fresh wait");
+        assert!(
+            handoff < since + HALF_HOUR && since + HALF_HOUR < handoff + HALF_HOUR,
+            "the worker's half hour ends between two looks of the account"
+        );
+
+        let asked = vendor.asked_of(&pair.first);
+        look(&core, since + HALF_HOUR - 1).await;
+        assert_eq!(service.notifications.test_shown().len(), 1);
+        look(&core, since + HALF_HOUR).await;
+        let notices = service.notifications.test_desktop_notices();
+        assert_eq!(notices.len(), 2, "one new notice: {notices:?}");
+        assert_eq!(
+            vendor.asked_of(&pair.first),
+            asked,
+            "the notice brings no question of its own"
+        );
+        let tab = worker.terminal["id"].as_str().unwrap();
+        let address = crate::remote::terminal_address(tab, &pair.project);
+        assert_eq!(notices[1].address.as_deref(), Some(address.as_str()));
+        assert!(notices[1].title.contains("first-worker"), "{notices:?}");
+
+        // The account's next question comes at its own time and tells nobody again.
+        look(&core, handoff + HALF_HOUR).await;
+        assert_eq!(vendor.asked_of(&pair.first), asked + 1);
+        assert_eq!(service.notifications.test_shown().len(), 2);
+
+        let said = |keeps_checking| {
+            service.notifications.recovery_waiting_for_reset(
+                &service,
+                AccountClient::ClaudeCode,
+                keeps_checking,
+                1,
+                None,
+                (tab, &pair.project),
+            );
+            service.notifications.test_shown().pop().unwrap()
+        };
+        let (checks, does_not_check) = (said(true), said(false));
+        assert_ne!(checks, does_not_check);
+        assert_eq!(
+            notices[1].text, checks,
+            "{language}: adehq keeps checking this account and must say so"
+        );
+    }
+}

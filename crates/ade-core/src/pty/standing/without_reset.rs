@@ -73,12 +73,12 @@ pub(super) fn look(
                 None
             };
             if claim.is_some() || notice.is_some() {
-                due.push((account, notice, reader && claim.is_some()));
+                due.push((account, notice, reader, reader && claim.is_some()));
             }
         }
         (accounts, due)
     };
-    for (account, notice, reader) in due {
+    for (account, notice, reader, asks_now) in due {
         if let Some((client, count, single, terminal, project)) = notice {
             service.notifications.recovery_waiting_for_reset(
                 service,
@@ -92,7 +92,7 @@ pub(super) fn look(
             );
         }
         // This asks for quota only. Any continuation still goes through the usual gates.
-        if reader {
+        if asks_now {
             let _ = service.read_limits_beside_session(&account);
         }
     }
