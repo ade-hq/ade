@@ -60,7 +60,7 @@ async function caseRun(executable, binary, mode, row) {
   const admission = join(dir, "admission");
   const hookTrace = join(dir, "hooks.log");
   const revoked = join(dir, "revoked");
-  const authRow = row === "auth-start" || row === "auth-live";
+  const authRow = row === "balance-start" || row === "auth-live";
   const seed = randomUUID();
   const key = `sk-ant-api03-probe-${seed}`;
   const foreign = `sk-ant-api03-foreign-${seed}`;
@@ -117,16 +117,20 @@ async function caseRun(executable, binary, mode, row) {
           if (path === "/v1/messages" && request.method === "POST") {
             count.messages++;
             if (authorized) count.owned++;
-            const reject = !authorized || row === "auth-start" ||
+            const reject = !authorized || row === "balance-start" ||
               (row === "auth-live" && existsSync(revoked));
             if (reject) count.rejected++;
             await save();
-            trace("messages", reject ? 401 : 200);
+            const status = row === "balance-start" && authorized ? 400 : 401;
+            trace("messages", reject ? status : 200);
             if (reject) {
-              response.writeHead(401, { "content-type": "application/json" });
+              response.writeHead(status, { "content-type": "application/json" });
               response.end(JSON.stringify({
                 type: "error",
-                error: { type: "authentication_error", message: "Fixture rejected this API key." },
+                error: status === 400
+                  ? { type: "invalid_request_error",
+                      message: "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits." }
+                  : { type: "authentication_error", message: "Fixture rejected this API key." },
               }));
             } else transcripts(JSON.parse(body), response);
           } else {
@@ -180,6 +184,10 @@ async function caseRun(executable, binary, mode, row) {
       for (const line of hooks.split("\n"))
         if (/^at_ms=\d+ hook=[A-Za-z]+ error=[a-z_]+$/u.test(line)) console.log(`${row} ${line}`);
     }
+    for (const line of output.split("\n")) {
+      if (/^balance-start record(?:=[a-z_]+| type=[a-z_]+ subtype=[a-z_]+ api_status=(?:none|[1-5][0-9]{2}) error=[a-z_]+ message_error=[a-z_]+ is_api_error=(?:true|false) credit_balance=(?:true|false))$/u.test(line))
+        console.log(line);
+    }
     if (result && /^[a-z0-9_/= -]+$/iu.test(result)) console.log(result);
     else {
       for (const line of output.split("\n")) {
@@ -214,7 +222,7 @@ async function caseRun(executable, binary, mode, row) {
 
 try {
   const [executable, binary, selection, row] = process.argv.slice(2);
-  const authRow = selection === "auth-start" || selection === "auth-live";
+  const authRow = selection === "balance-start" || selection === "auth-live";
   const mode = authRow ? "pinned" : selection;
   if (!binary || !["pinned", "control"].includes(mode) || process.getuid() === 0)
     throw new Error("FixtureArgs");
