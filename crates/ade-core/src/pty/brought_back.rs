@@ -24,7 +24,7 @@ use super::{
 use crate::{
     accounts::{
         claude_usage::PROOF_MS,
-        moves::{Payers, PaysNow},
+        moves::{Payers, PaysNow, signed_out},
     },
     claude::Generation,
     ipc::{error, internal},
@@ -638,6 +638,31 @@ pub(super) fn kept(
 #[derive(Default)]
 pub(super) struct Questions(Mutex<HashMap<String, Question>>);
 
+impl Questions {
+    /// Until this is dropped, on whatever way out, no word of the client counts for the account.
+    fn renews<'a>(&'a self, account: &'a str) -> Renews<'a> {
+        let renews = Renews(self, account);
+        renews.set(true);
+        renews
+    }
+}
+
+struct Renews<'a>(&'a Questions, &'a str);
+
+impl Renews<'_> {
+    fn set(&self, renews: bool) {
+        if let Ok(mut questions) = self.0.0.lock() {
+            questions.entry(self.1.into()).or_default().renews = renews;
+        }
+    }
+}
+
+impl Drop for Renews<'_> {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
 #[derive(Default)]
 struct Question {
     /// The session whose letter waits for an answer.
@@ -647,6 +672,9 @@ struct Question {
     /// Once that is long: whether some letter has said so.
     said: Option<bool>,
     asked_at: Option<i64>,
+    /// The sign-in was over, and the client is asked about the next one. If it names the plan, the
+    /// limits are read anew. Until that is done its word does not count.
+    renews: bool,
     /// The sign-in that was there then.
     about: Option<SignedIn>,
     /// When the client said that the plan pays, and for which sign-in.
@@ -724,6 +752,13 @@ fn publish_letters(service: &Service, store: &Store, role: &str) {
 impl Manager {
     /// Whether the client said lately that the plan pays, for the sign-in that is there now.
     fn plan_pays(&self, service: &Service, row: &AccountRecord) -> bool {
+        let renews = {
+            let questions = self.questions.0.lock().expect("questions poisoned");
+            (questions.get(&row.account.id)).is_some_and(|question| question.renews)
+        };
+        if renews {
+            return false;
+        }
         if service.plan_just_named(row) {
             return true;
         }
@@ -1231,7 +1266,9 @@ impl Manager {
             return None;
         }
         let before = service.sign_in_mark(&row);
-        Some(match pays_now(service, &row, tab.cwd_canonical.as_path()) {
+        let _renews = signed_out(row.account.sign_in.state).map(|_| self.questions.renews(account));
+        let said = pays_now(service, &row, tab.cwd_canonical.as_path());
+        Some(match service.renews_what_is_known(account, said) {
             PaysNow::Plan => Said::Plan(SignedIn::answered(service, &row, before)),
             PaysNow::Untold(signed_out) => {
                 service.trace("changed_payer.unanswered");
