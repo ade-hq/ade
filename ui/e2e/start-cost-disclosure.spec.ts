@@ -9,6 +9,7 @@ import {
   accounts,
   addControlCore,
   ago,
+  controlRequests,
   roles,
   singleId,
   teamId,
@@ -236,6 +237,105 @@ test.describe(
 );
 
 function costDisclosure() {
+  test("Enable Dialogue discloses the resumed agent's extra charges", async ({
+    page,
+  }) => {
+    const stopped = stoppedWorker();
+    const agent = stopped.agent!;
+    const terminal: Common_Terminal = {
+      ...stopped,
+      agent: {
+        ...agent,
+        notes: agent.notes.filter((note) => note !== "managed_dialogue"),
+        session: {
+          ...agent.session,
+          verification: "verified",
+          resumable: true,
+        },
+      },
+    };
+    await setup(page, {
+      roles: [{ ...roles[1]!, state: "ended" }],
+      terminals: [terminal],
+      dialogueTurn: null,
+      dialogueItems: [],
+      planPreviews: {
+        [agent.role_id]: {
+          ...plan(subscription),
+          next: {
+            ...plan(subscription).next!,
+            transition: "resume",
+          },
+        },
+      },
+    });
+    await page.goto(
+      `/?project=${teamId}&tab=terminals&terminal=${terminal.id}`,
+    );
+    await page.locator(".terminal-head .role-tab-dialog").click();
+    const dialogue = page.locator(".role-view-dialogue:visible");
+    const button = dialogue.getByRole("button", {
+      name: ru.terminal.dialogue.composer.enable,
+      exact: true,
+    });
+    await expect(button).toBeEnabled();
+    await expect(wording(dialogue, subscription.label, "unknown")).toHaveCount(
+      0,
+    );
+    await expect(wording(dialogue, subscription.label, "possible")).toHaveCount(
+      0,
+    );
+    await updateAccount(page, {
+      ...subscription,
+      overage: "unknown",
+      updated_at: ago(2),
+    });
+    await expect
+      .soft(
+        wording(dialogue, subscription.label, "unknown"),
+        "The unknown cost line is visible beside Enable Dialogue",
+      )
+      .toBeVisible();
+    await updateAccount(page, {
+      ...subscription,
+      overage: "possible",
+      updated_at: ago(1),
+    });
+    await expect(
+      wording(dialogue, subscription.label, "possible"),
+      "The possible cost line is visible beside Enable Dialogue",
+    ).toBeVisible();
+
+    await button.scrollIntoViewIfNeeded();
+    await rendered(page);
+    const before = await button.boundingBox();
+    await releaseOnNewTerms(button, () =>
+      updateAccount(page, {
+        ...subscription,
+        overage: "unknown",
+        updated_at: ago(0),
+      }),
+    );
+    await expect(
+      wording(dialogue, subscription.label, "unknown"),
+    ).toBeVisible();
+    expect(await sentTimes(page, "agent.relaunch")).toBe(0);
+    expect(await button.boundingBox()).toEqual(before);
+
+    await button.click();
+    await expect.poll(() => sentTimes(page, "agent.relaunch")).toBe(1);
+    const requests = (await controlRequests(page)).filter(
+      ({ op }) => op === "agent.relaunch",
+    );
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.args).toMatchObject({
+      role_id: agent.role_id,
+      expect_generation: terminal.generation,
+      session: "resume",
+      managed: true,
+    });
+  });
+
   test("Past Sessions Continue discloses changed charges", async ({ page }) => {
     const title = "Первый разговор";
     await setup(page);
