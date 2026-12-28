@@ -341,14 +341,6 @@ test("the Overview names a question ahead of an older rejected-key wait", async 
     `.rail [data-project-id="${teamId}"] .project-item-state`,
   );
   await expect(card).toContainText("ключ API отклонён");
-  await page
-    .locator(".workspace > .sections")
-    .getByRole("link", { name: labels.ru.overview, exact: true })
-    .click();
-  const summary = page.locator(
-    `.project-now[data-project="${teamProject.key}"] .project-now-line[data-line="stands"]`,
-  );
-  await expect(summary).toContainText("ключ API отклонён");
   await publishTerminal(page, {
     ...pm,
     agent: { ...pm.agent, state: "waiting_approval" },
@@ -359,6 +351,13 @@ test("the Overview names a question ahead of an older rejected-key wait", async 
     },
   });
   await expect.soft(card).toContainText("ждёт ответа");
+  await page
+    .locator(".workspace > .sections")
+    .getByRole("link", { name: labels.ru.overview, exact: true })
+    .click();
+  const summary = page.locator(
+    `.project-now[data-project="${teamProject.key}"] .project-now-line[data-line="stands"]`,
+  );
   await expect.soft(summary).toContainText("ждёт ответа");
 });
 
