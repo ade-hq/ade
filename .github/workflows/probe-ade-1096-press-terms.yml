@@ -78,7 +78,8 @@ jobs:
               seen.add(title);
               const result = spec.tests[0]?.results[0];
               const errors = result?.errors ?? [];
-              const stack = errors[0]?.stack ?? "";
+              // Playwright puts the formatted stack in message for assertion failures.
+              const stack = errors[0]?.stack ?? errors[0]?.message ?? "";
               const lines = Array.from(
                 stack.matchAll(/start-press-terms\.spec\.ts:(\d+):\d+/g),
                 (match) => Number(match[1]),
