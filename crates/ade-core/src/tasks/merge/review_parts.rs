@@ -164,13 +164,13 @@ fn fifth_or_unlisted_part_is_refused() {
         let too_many = RequestDecoder::new()
             .unwrap()
             .decode_with_extensions(request, true, false, false, false, (false, true))
-            .unwrap_err();
+            .err();
         assert_eq!(
             too_many,
-            DecodeError::InvalidArgument {
+            Some(DecodeError::InvalidArgument {
                 id: 1,
                 pointer: "/args/review_plan".into(),
-            },
+            }),
         );
 
         let missing = dispatch(&repo, &id, "unknown", Some(json!([plan[0]]))).unwrap_err();
