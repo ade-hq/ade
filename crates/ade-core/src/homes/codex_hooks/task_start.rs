@@ -15,12 +15,23 @@ use super::*;
 
 pub(crate) enum Proof {
     Current,
-    Different,
+    Different { answered: Option<Vec<String>> },
     NoAnswer,
 }
 
 #[derive(Default)]
-pub(crate) struct Cache(Mutex<HashMap<PathBuf, CachedHash>>);
+pub(crate) struct Cache {
+    hashes: Mutex<HashMap<PathBuf, CachedHash>>,
+    #[cfg(test)]
+    unstamped: std::sync::atomic::AtomicBool,
+}
+
+pub(crate) struct Target<'a> {
+    pub program: &'a Path,
+    pub home: &'a Path,
+    pub scoped: bool,
+    pub revision: &'a str,
+}
 
 #[derive(PartialEq, Eq)]
 struct ProgramMark {
@@ -72,50 +83,78 @@ impl ProgramMark {
 }
 
 impl Cache {
-    pub(crate) fn current(
+    #[cfg(test)]
+    pub(crate) fn test_force_unstamped(&self) {
+        self.unstamped
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn program_mark(
         &self,
         platform: &Platform,
         program: &Path,
-        home: &Path,
-        scoped: bool,
-        revision: &str,
+        data: &Path,
+    ) -> Option<ProgramMark> {
+        #[cfg(test)]
+        if self.unstamped.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        ProgramMark::read(platform, program, data)
+    }
+
+    pub(crate) fn current(
+        &self,
+        platform: &Platform,
+        target: Target<'_>,
         timeout: Duration,
+        last_answered: Option<&[String]>,
     ) -> Proof {
         let files = StdFs::new(platform.paths.clone());
         let Ok(data) = files.canonicalize(&platform.paths.dirs().data) else {
             return Proof::NoAnswer;
         };
         let document = ade_document(&data);
-        if saved_approvals(&files, home, &document, scoped).is_none() {
-            return Proof::Different;
+        let Some(before) = saved_approvals(&files, target.home, &document, target.scoped) else {
+            return Proof::Different { answered: None };
+        };
+        let mark = self.program_mark(platform, target.program, &data);
+        // An unstamped shim has no reusable definition hash. Remember only a mismatch that
+        // Codex answered for this list and revision, so silence never suppresses another probe.
+        if mark.is_none() && last_answered == Some(before.as_slice()) {
+            return Proof::Different {
+                answered: Some(before),
+            };
         }
+        let unstamped = mark.is_none();
         let Some(expected) =
-            self.definition_hash(platform, program, &data, &document, revision, timeout)
+            self.definition_hash(platform, &target, &data, &document, mark, timeout)
         else {
             return Proof::NoAnswer;
         };
-        match saved_approvals(&files, home, &document, scoped) {
+        match saved_approvals(&files, target.home, &document, target.scoped) {
             Some(after) if after.contains(&expected) => Proof::Current,
-            _ => Proof::Different,
+            _ => Proof::Different {
+                answered: unstamped.then_some(before),
+            },
         }
     }
 
     fn definition_hash(
         &self,
         platform: &Platform,
-        program: &Path,
+        target: &Target<'_>,
         data: &Path,
         document: &Value,
-        revision: &str,
+        mark: Option<ProgramMark>,
         timeout: Duration,
     ) -> Option<String> {
-        let mark = ProgramMark::read(platform, program, data);
+        let program = target.program;
         if let Some(expected) = self
-            .0
+            .hashes
             .lock()
             .expect("Codex proof cache poisoned")
             .get(program)
-            .filter(|entry| Some(&entry.mark) == mark.as_ref() && entry.revision == revision)
+            .filter(|entry| Some(&entry.mark) == mark.as_ref() && entry.revision == target.revision)
             .map(|entry| entry.hash.clone())
         {
             return Some(expected);
@@ -130,17 +169,20 @@ impl Cache {
         );
         let expected = expected?;
         if let Some(mark) = mark {
-            if ProgramMark::read(platform, program, data).as_ref() != Some(&mark) {
+            if self.program_mark(platform, program, data).as_ref() != Some(&mark) {
                 return None;
             }
-            self.0.lock().expect("Codex proof cache poisoned").insert(
-                program.to_owned(),
-                CachedHash {
-                    mark,
-                    revision: revision.into(),
-                    hash: expected.clone(),
-                },
-            );
+            self.hashes
+                .lock()
+                .expect("Codex proof cache poisoned")
+                .insert(
+                    program.to_owned(),
+                    CachedHash {
+                        mark,
+                        revision: target.revision.into(),
+                        hash: expected.clone(),
+                    },
+                );
         }
         Some(expected)
     }

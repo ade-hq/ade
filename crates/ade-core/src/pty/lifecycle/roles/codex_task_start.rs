@@ -23,6 +23,8 @@ const PROOF_BACKGROUND_PAUSE: Duration = Duration::from_secs(30);
 const PROOF_UNAVAILABLE: &str = "codex_hook_proof_unavailable";
 const PROOF_RETRIES: u8 = 2;
 const RELEASE_RETRIES: u8 = 30;
+const LIMIT_RETRIES: u8 = 3;
+const RELEASE_BACKGROUND_PAUSE: Duration = Duration::from_secs(30);
 
 pub(crate) async fn watch(service: Weak<Service>) {
     loop {
@@ -53,7 +55,10 @@ pub(in crate::pty) struct Runtime {
     approval_id: Option<String>,
     next_attempt: Option<Instant>,
     proof_failures: u8,
-    release_failures: u8,
+    last_answered: Option<Vec<String>>,
+    release_retry: Option<(ReleaseRetry, u8)>,
+    #[cfg(test)]
+    passes: usize,
 }
 
 #[derive(Clone)]
@@ -81,6 +86,7 @@ pub(super) struct HookWait {
     scoped: bool,
     revision: String,
     state: HeldState,
+    last_answered: Option<Vec<String>>,
 }
 
 pub(super) fn check(
@@ -116,19 +122,22 @@ pub(super) fn check(
     }
 
     let revision = proof::revision(&service.platform).ok_or_else(internal)?;
-    let state = match service.pty.codex_hook_proof.current(
+    let (state, last_answered) = match service.pty.codex_hook_proof.current(
         &service.platform,
-        program,
-        home,
-        scoped,
-        &revision,
+        proof::Target {
+            program,
+            home,
+            scoped,
+            revision: &revision,
+        },
         PROOF_DEADLINE,
+        None,
     ) {
         proof::Proof::Current => return Ok(None),
-        proof::Proof::Different if retry.is_some() => return Err(pending(None)),
+        proof::Proof::Different { .. } if retry.is_some() => return Err(pending(None)),
         proof::Proof::NoAnswer if retry.is_some() => return Err(proof_unavailable()),
-        proof::Proof::Different => HeldState::Waiting,
-        proof::Proof::NoAnswer => HeldState::Checking,
+        proof::Proof::Different { answered } => (HeldState::Waiting, answered),
+        proof::Proof::NoAnswer => (HeldState::Checking, None),
     };
 
     Ok(Some(HookWait {
@@ -138,6 +147,7 @@ pub(super) fn check(
         scoped,
         revision,
         state,
+        last_answered,
     }))
 }
 
@@ -210,7 +220,7 @@ fn pending(start: Option<&HeldStart>) -> Failure {
     )
 }
 
-pub(super) fn changed() -> Failure {
+pub(in crate::pty::lifecycle) fn changed() -> Failure {
     error(
         ErrorCode::Conflict,
         "The held Codex start has changed",
@@ -272,26 +282,83 @@ pub(super) fn check_payment(service: &Service, db: &Store, start: &HeldStart) ->
     Ok(())
 }
 
-fn passing(cause: &Failure) -> bool {
-    let reason = cause.details.get("reason").and_then(Value::as_str);
-    if matches!(
-        reason,
-        Some("codex_hook_payment_changed" | "unknown_limit_offer_changed")
-    ) {
-        return false;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReleaseRetry {
+    WhileHeld,
+    LimitReading,
+    Brief,
+}
+
+impl ReleaseRetry {
+    fn for_failure(cause: &Failure, account: Option<&str>) -> Option<Self> {
+        match cause.details.get("reason").and_then(Value::as_str) {
+            Some(super::super::managed_plan::PAUSED | "account_held") => Some(Self::WhileHeld),
+            Some("codex_hook_payment_changed" | "unknown_limit_offer_changed") => None,
+            Some(reason) if unread_limit(reason) => Some(Self::LimitReading),
+            _ if cause.code == ErrorCode::NoAccount && has_unread_candidate(cause, account) => {
+                Some(Self::LimitReading)
+            }
+            _ if cause.retryable => Some(Self::Brief),
+            _ => None,
+        }
     }
-    cause.retryable
-        || matches!(
-            reason,
-            Some(
-                super::super::managed_plan::PAUSED
-                    | "account_held"
-                    | "vendor_limit_unknown"
-                    | "ceiling_unknown"
-                    | "share_unknown"
-                    | "overflow_maximum_unknown"
-            )
-        )
+
+    fn next(self, order: &mut Runtime, at: Instant) -> bool {
+        let failures = order
+            .release_retry
+            .filter(|(previous, _)| *previous == self)
+            .map_or(1, |(_, failures)| failures.saturating_add(1));
+        order.release_retry = Some((self, failures));
+        let (pause, lasting) = match self {
+            Self::WhileHeld => (RELEASE_BACKGROUND_PAUSE, false),
+            Self::LimitReading => (RELEASE_BACKGROUND_PAUSE, failures >= LIMIT_RETRIES),
+            Self::Brief => (RETRY_PAUSE, failures >= RELEASE_RETRIES),
+        };
+        order.next_attempt = Some(at + pause);
+        lasting
+    }
+}
+
+fn unread_limit(reason: &str) -> bool {
+    matches!(
+        reason,
+        "limits_unknown"
+            | gate::VENDOR_UNKNOWN
+            | "ceiling_unknown"
+            | "share_unknown"
+            | "overflow_maximum_unknown"
+    )
+}
+
+fn has_unread_candidate(cause: &Failure, account: Option<&str>) -> bool {
+    let Some(account) = account else {
+        return false;
+    };
+    cause
+        .details
+        .get("candidates")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row["account_id"].as_str() == Some(account)
+                    && row["reasons"].as_array().is_some_and(|reasons| {
+                        !reasons.is_empty()
+                            && reasons
+                                .iter()
+                                .all(|reason| reason.as_str().is_some_and(unread_limit))
+                    })
+            })
+        })
+}
+
+fn check_release_hold(service: &Service, db: &Store, start: &HeldStart) -> Result<()> {
+    if start.uses_plan || !is_person(&start.principal) {
+        refuse_paused(service, db, &start.args.project_id)?;
+    }
+    if let Some(account) = &start.account_id {
+        gate::refuse_held(db, account)?;
+    }
+    Ok(())
 }
 
 impl Manager {
@@ -343,6 +410,7 @@ impl Manager {
             program: wait.program,
             scoped: wait.scoped,
             hook_revision: wait.revision,
+            uses_plan: args.by_plan || launch.account_pick.is_some(),
             args: saved,
             args_hash: receipt.request.args_hash,
             principal: receipt.request.principal.clone(),
@@ -353,6 +421,7 @@ impl Manager {
             blocker: None,
             setup_terminal_id: None,
             notified: false,
+            proof_notified: false,
             created_at: now(),
         };
         // An operation id can belong to only one order, even before receipt admission.
@@ -389,6 +458,7 @@ impl Manager {
                 Runtime {
                     prompt: prompt.filter(|_| prompt_source == PromptSource::Memory),
                     approval_id: approval_id.map(str::to_owned),
+                    last_answered: wait.last_answered,
                     next_attempt: (held.state == HeldState::Checking)
                         .then(|| Instant::now() + RETRY_PAUSE),
                     ..Runtime::default()
@@ -403,6 +473,31 @@ impl Manager {
         }
         self.wait_changed.notify_waiters();
         Err(pending(Some(&held)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_force_unstamped_codex_hook_proof(&self) {
+        self.codex_hook_proof.test_force_unstamped();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_codex_task_attempt(&self, op: Uuid) -> Option<(usize, Option<Instant>)> {
+        self.codex_task_orders
+            .lock()
+            .unwrap()
+            .get(&op.to_string())
+            .map(|order| (order.passes, order.next_attempt))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_retry_codex_task_start(&self, op: Uuid) {
+        self.codex_task_orders
+            .lock()
+            .unwrap()
+            .get_mut(&op.to_string())
+            .unwrap()
+            .next_attempt = None;
+        self.wait_changed.notify_waiters();
     }
 
     fn advance_codex_task_starts(&self, service: &Arc<Service>) -> bool {
@@ -445,21 +540,23 @@ impl Manager {
             return Ok(());
         }
         let op = &start.op_id;
-        let runtime = self
+        let mut runtime = self
             .codex_task_orders
             .lock()
             .expect("Codex starts poisoned");
-        if runtime
-            .get(op)
-            .and_then(|order| order.next_attempt)
-            .is_some_and(|at| at > Instant::now())
-        {
+        let order = runtime.entry(op.clone()).or_default();
+        if order.next_attempt.is_some_and(|at| at > Instant::now()) {
             return Ok(());
         }
+        #[cfg(test)]
+        {
+            order.passes += 1;
+        }
         let mut args = start.args.clone();
-        let approval_id = runtime.get(op).and_then(|order| order.approval_id.clone());
+        let approval_id = order.approval_id.clone();
+        let mut last_answered = order.last_answered.clone();
         if start.prompt_source == PromptSource::Memory {
-            args.prompt = runtime.get(op).and_then(|order| order.prompt.clone());
+            args.prompt = order.prompt.clone();
         }
         drop(runtime);
         if start.prompt_source == PromptSource::FirstPrompt {
@@ -477,9 +574,14 @@ impl Manager {
             ), true);
         }
 
-        let payment = check_payment(service, &store.lock().expect("store poisoned"), &start);
-        if let Err(cause) = payment {
-            return self.record_blocker(service, store, &start, cause, true);
+        let hold = {
+            let db = store.lock().expect("store poisoned");
+            check_payment(service, &db, &start).map(|()| check_release_hold(service, &db, &start))
+        };
+        match hold {
+            Err(cause) => return self.record_blocker(service, store, &start, cause, true),
+            Ok(Err(cause)) => return self.record_release_failure(service, store, &start, cause),
+            Ok(Ok(())) => {}
         }
         let Some(revision) = proof::revision(&service.platform) else {
             return self.codex_proof_silent(service, store, &start);
@@ -497,7 +599,17 @@ impl Manager {
             start.state = HeldState::Checking;
             start.hook_revision = revision;
             start.notified = false;
+            start.proof_notified = false;
             start.blocker = None;
+            last_answered = None;
+            if let Some(order) = self
+                .codex_task_orders
+                .lock()
+                .expect("Codex starts poisoned")
+                .get_mut(op)
+            {
+                order.last_answered = None;
+            }
             db.apply(&[Change::PutCodexTaskStart {
                 start: &start,
                 first_prompt: None,
@@ -508,25 +620,37 @@ impl Manager {
         if !without_trust {
             let outcome = service.pty.codex_hook_proof.current(
                 &service.platform,
-                Path::new(&start.program),
-                Path::new(&start.home),
-                start.scoped,
-                &start.hook_revision,
+                proof::Target {
+                    program: Path::new(&start.program),
+                    home: Path::new(&start.home),
+                    scoped: start.scoped,
+                    revision: &start.hook_revision,
+                },
                 PROOF_RETRY_DEADLINE,
+                last_answered.as_deref(),
             );
-            if !matches!(outcome, proof::Proof::NoAnswer)
-                && let Some(order) = self
-                    .codex_task_orders
-                    .lock()
-                    .expect("Codex starts poisoned")
-                    .get_mut(op)
+            if let Some(order) = self
+                .codex_task_orders
+                .lock()
+                .expect("Codex starts poisoned")
+                .get_mut(op)
             {
-                order.proof_failures = 0;
+                match &outcome {
+                    proof::Proof::Current => {
+                        order.last_answered = None;
+                        order.proof_failures = 0;
+                    }
+                    proof::Proof::Different { answered } => {
+                        order.last_answered.clone_from(answered);
+                        order.proof_failures = 0;
+                    }
+                    proof::Proof::NoAnswer => {}
+                }
             }
             match outcome {
                 proof::Proof::Current => {}
-                proof::Proof::Different => {
-                    if (start.state == HeldState::Checking || has_proof_blocker(&start))
+                proof::Proof::Different { .. } => {
+                    if (start.state == HeldState::Checking || start.blocker.is_some())
                         && !self.codex_proof_needs_approval(store, &mut start)?
                     {
                         return Ok(());
@@ -571,27 +695,38 @@ impl Manager {
             {
                 Ok(())
             }
-            Err(cause) => {
-                let lasting = !passing(&cause) || self.delay_codex_start(op, false);
-                self.record_blocker(service, store, &start, cause, lasting)
-            }
+            Err(cause) => self.record_release_failure(service, store, &start, cause),
         }
     }
 
-    fn delay_codex_start(&self, op: &str, proof: bool) -> bool {
+    fn record_release_failure(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        start: &HeldStart,
+        cause: Failure,
+    ) -> Result<()> {
+        let lasting =
+            ReleaseRetry::for_failure(&cause, start.account_id.as_deref()).is_none_or(|retry| {
+                let mut runtime = self
+                    .codex_task_orders
+                    .lock()
+                    .expect("Codex starts poisoned");
+                let order = runtime.entry(start.op_id.clone()).or_default();
+                retry.next(order, Instant::now())
+            });
+        self.record_blocker(service, store, start, cause, lasting)
+    }
+
+    fn delay_codex_proof(&self, op: &str) -> bool {
         let mut runtime = self
             .codex_task_orders
             .lock()
             .expect("Codex starts poisoned");
         let order = runtime.entry(op.into()).or_default();
-        let (attempts, limit) = if proof {
-            (&mut order.proof_failures, PROOF_RETRIES)
-        } else {
-            (&mut order.release_failures, RELEASE_RETRIES)
-        };
-        *attempts = attempts.saturating_add(1);
-        let exhausted = *attempts >= limit;
-        let pause = if proof && exhausted {
+        order.proof_failures = order.proof_failures.saturating_add(1);
+        let exhausted = order.proof_failures >= PROOF_RETRIES;
+        let pause = if exhausted {
             PROOF_BACKGROUND_PAUSE
         } else {
             RETRY_PAUSE
@@ -633,9 +768,9 @@ impl Manager {
         store: &SharedStore,
         start: &HeldStart,
     ) -> Result<()> {
-        if self.delay_codex_start(&start.op_id, true) {
+        if self.delay_codex_proof(&start.op_id) {
             self.record_blocker(service, store, start, proof_unavailable(), false)?;
-            if !start.notified {
+            if !start.notified && !start.proof_notified {
                 self.notify_codex_task_start(service, store, start, true)?;
             }
         }
@@ -658,7 +793,10 @@ impl Manager {
                 .transpose()?
                 .flatten()
                 .map(|row| row.account.label);
-            if !db.mark_codex_task_notice(start).map_err(store_failure)? {
+            if !db
+                .mark_codex_task_notice(start, proof_unavailable)
+                .map_err(store_failure)?
+            {
                 return Ok(());
             }
             label
@@ -691,9 +829,12 @@ impl Manager {
         }
         // Keep the reason and account for the existing page action. Do not persist request
         // details, expiring approval material or the original launch prompt in this table.
-        cause
-            .details
-            .retain(|key, _| matches!(key.as_str(), "reason" | "account_id" | "until"));
+        cause.details.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "reason" | "account_id" | "until" | "resets_at" | "retry_at"
+            )
+        });
         cause.admitted = false;
         cause.retryable = !lasting;
         let blocker = wire_failure(cause);
@@ -959,4 +1100,32 @@ fn letter(start: &HeldStart, text: &str) -> Option<NewMail> {
         reply_to: None,
         sent_at: now(),
     })
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn held_starts_keep_waiting_and_unknown_limits_get_only_three_tries() {
+        let mut order = Runtime::default();
+        let at = Instant::now();
+        for pass in 0..40 {
+            let tick = at + Duration::from_secs(30 * pass);
+            assert!(!ReleaseRetry::WhileHeld.next(&mut order, tick));
+            assert_eq!(order.next_attempt, Some(tick + Duration::from_secs(30)));
+        }
+
+        for pass in 0..3 {
+            let tick = at + Duration::from_secs(1_200 + 30 * pass);
+            assert_eq!(ReleaseRetry::LimitReading.next(&mut order, tick), pass == 2);
+            assert_eq!(order.next_attempt, Some(tick + Duration::from_secs(30)));
+        }
+
+        for pass in 0..30 {
+            let tick = at + Duration::from_secs(1_300 + 2 * pass);
+            assert_eq!(ReleaseRetry::Brief.next(&mut order, tick), pass == 29);
+            assert_eq!(order.next_attempt, Some(tick + Duration::from_secs(2)));
+        }
+    }
 }

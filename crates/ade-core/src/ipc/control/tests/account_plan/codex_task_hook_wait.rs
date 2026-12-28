@@ -49,6 +49,10 @@ fn fake_codex_with_current_hook(core: &Core) -> mpsc::Receiver<Launch> {
 }
 
 fn hook_program(core: &Core, unanswered: usize) -> (mpsc::Receiver<Launch>, Arc<AtomicUsize>) {
+    // The carrier opts in to the ordinary proof timings on this stand-in.
+    if std::env::var_os(crate::log::LEVEL_ENV).is_some() {
+        crate::log::init();
+    }
     let questions = Arc::new(AtomicUsize::new(0));
     let count = questions.clone();
     let paths = core.service().platform.paths.clone();
@@ -457,8 +461,85 @@ async fn wait_blocker(core: &Core, op: Uuid, expected: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_approval_of_an_unstamped_codex_is_asked_once_across_ten_ticks() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (launches, questions) = hook_program(&core, 0);
+    let service = core.service();
+    service.pty.test_force_unstamped_codex_hook_proof();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    save_hook_approval(&account, "sha256:fixture-stale", true);
+    let (_, args) = start_request(&mut owner, &project, &account).await;
+    let op = Uuid::now_v7();
+    assert_hold(&owner.mutation("agent.start", args, op).await);
+    wait("ten watcher passes over the stale approval", || {
+        let (passes, _) = service.pty.test_codex_task_attempt(op)?;
+        (passes >= 11).then_some(())
+    })
+    .await;
+    assert_eq!(
+        questions.load(Ordering::SeqCst),
+        1,
+        "an unchanged stale approval must start an unstamped Codex only once"
+    );
+
+    let config = account.home.join("config.toml");
+    let revised = fs::read_to_string(&config)
+        .unwrap()
+        .replace("sha256:fixture-stale", "sha256:fixture-other-stale");
+    fs::write(config, revised).unwrap();
+    wait("a different saved approval is tested again", || {
+        (questions.load(Ordering::SeqCst) == 2).then_some(())
+    })
+    .await;
+    assert_no_child_task(launches.try_iter());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_different_approval_after_silence_sends_the_approval_notice() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (launches, questions) = hook_program(&core, 3);
+    capture_hook_notices(&core);
+    let service = core.service();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    save_hook_approval(&account, "sha256:fixture-stale", true);
+    let (_, args) = start_request(&mut owner, &project, &account).await;
+    let op = Uuid::now_v7();
+    let response = owner.mutation("agent.start", args, op).await;
+    assert_eq!(
+        response["error"]["details"]["reason"],
+        "codex_hook_proof_pending"
+    );
+    wait_blocker(&core, op, "codex_hook_proof_unavailable").await;
+    let first = wait("the notice about the silent proof", || {
+        let notices = service.notifications.test_desktop_notices();
+        (notices.len() == 1).then(|| notices[0].title.clone())
+    })
+    .await;
+    service.pty.test_retry_codex_task_start(op);
+    let notices = wait(
+        "approval needs its own notice after an unanswered proof",
+        || {
+            let notices = service.notifications.test_desktop_notices();
+            (notices.len() >= 2).then_some(notices)
+        },
+    )
+    .await;
+    assert_eq!(notices.len(), 2);
+    assert_ne!(notices[1].title, first);
+    let starts = held_starts(&mut owner).await;
+    assert_eq!(starts[0]["state"], "waiting");
+    assert!(starts[0]["blocker"].is_null());
+    assert_eq!(questions.load(Ordering::SeqCst), 4);
+    assert_no_child_task(launches.try_iter());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn saved_hook_approval_that_gets_one_silent_proof_still_starts() {
-    for saved_at_start in [true, false] {
+    for saved_at_start in [false, true] {
         let core = Core::start(FakeContainment::Cgroup);
         let (launches, questions) = hook_program(&core, 1);
         capture_hook_notices(&core);
@@ -480,9 +561,10 @@ async fn saved_hook_approval_that_gets_one_silent_proof_still_starts() {
             assert_hold(&answer);
             save_hook_approval(&account, CURRENT_HASH, true);
         }
-        wait("the held task starts after the proof replies", || {
-            launches.try_iter().find(task_launch)
-        })
+        wait(
+            "a silent proof must be retried for the same saved approval",
+            || launches.try_iter().find(task_launch),
+        )
         .await;
         assert_eq!(questions.load(Ordering::SeqCst), 2);
         if saved_at_start {
@@ -575,6 +657,17 @@ async fn a_held_start_keeps_the_payment_terms_of_its_order() {
             )
             .await);
         save_hook_approval(&account, CURRENT_HASH, true);
+        let store = core.service().store_handle().unwrap();
+        wait("a held start must refuse changed payment terms", || {
+            assert!(
+                !launches.try_iter().any(|launch| task_launch(&launch)),
+                "a held start must refuse changed payment terms: {given} -> {changed}"
+            );
+            let db = store.lock().unwrap();
+            let start = db.codex_task_start(&op.to_string()).unwrap()?;
+            (start.state == crate::store::codex_task_starts::State::Reorder).then_some(())
+        })
+        .await;
         let blocker = wait_blocker(&core, op, "codex_hook_payment_changed").await;
         assert_eq!(blocker["retryable"], false, "{given} -> {changed}");
         let starts = held_starts(&mut owner).await;
@@ -588,7 +681,8 @@ async fn a_held_start_keeps_the_payment_terms_of_its_order() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_paused_project_keeps_the_held_task_and_starts_it_after_the_pause() {
     let core = Core::start(FakeContainment::Cgroup);
-    let launches = fake_codex_with_current_hook(&core);
+    let (launches, questions) = hook_program(&core, 0);
+    let service = core.service();
     let mut owner = core.owner().await;
     let project = core.project("team");
     let account = account_with_room(&core, &mut owner).await;
@@ -600,19 +694,73 @@ async fn a_paused_project_keeps_the_held_task_and_starts_it_after_the_pause() {
     let before = task_assignments(&mut owner, &task).await;
     assert_hold(&owner.mutation("agent.start", args, op).await);
     core.pause_project(&project);
-    save_hook_approval(&account, CURRENT_HASH, true);
     let blocker = wait_blocker(&core, op, "project_paused").await;
     assert_eq!(blocker["retryable"], true);
     assert_eq!(task_assignments(&mut owner, &task).await, before);
     assert_no_child_task(launches.try_iter());
+    let (first_pass, next) = service.pty.test_codex_task_attempt(op).unwrap();
+    assert!(
+        next.unwrap()
+            .saturating_duration_since(std::time::Instant::now())
+            > Duration::from_secs(25)
+    );
+    save_hook_approval(&account, CURRENT_HASH, true);
+    service.pty.test_retry_codex_task_start(op);
+    wait(
+        "the held order schedules another check without a proof",
+        || {
+            let (passes, next) = service.pty.test_codex_task_attempt(op)?;
+            (passes > first_pass && next.is_some()).then_some(())
+        },
+    )
+    .await;
+    assert_eq!(questions.load(Ordering::SeqCst), 0);
 
     let release = crate::pick::ActivePolicy::release();
     core.write_pick_policy(&serde_json::to_string(&*release).unwrap());
+    service.pty.test_retry_codex_task_start(op);
     wait("the held task starts once the project resumes", || {
         launches.try_iter().find(task_launch)
     })
     .await;
     assert_eq!(held_starts(&mut owner).await, json!([]));
+    assert_no_child_task(launches.try_iter());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_on_hold_keeps_its_order_without_a_hook_question() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (launches, questions) = hook_program(&core, 0);
+    let service = core.service();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    let (_, args) = start_request(&mut owner, &project, &account).await;
+    let op = Uuid::now_v7();
+    assert_hold(&owner.mutation("agent.start", args, op).await);
+
+    let until = now() + FIVE_HOURS;
+    super::holds::write_hold(&super::holds::store(&core), &account.id, until);
+    let blocker = wait_blocker(&core, op, "account_held").await;
+    assert_eq!(blocker["retryable"], true);
+    assert_eq!(blocker["details"]["until"], timestamp(until));
+    let (first_pass, next) = service.pty.test_codex_task_attempt(op).unwrap();
+    assert!(
+        next.unwrap()
+            .saturating_duration_since(std::time::Instant::now())
+            > Duration::from_secs(25)
+    );
+    save_hook_approval(&account, CURRENT_HASH, true);
+    service.pty.test_retry_codex_task_start(op);
+    wait(
+        "the held order schedules another check without a proof",
+        || {
+            let (passes, next) = service.pty.test_codex_task_attempt(op)?;
+            (passes > first_pass && next.is_some()).then_some(())
+        },
+    )
+    .await;
+    assert_eq!(questions.load(Ordering::SeqCst), 0);
     assert_no_child_task(launches.try_iter());
 }
 
@@ -632,6 +780,7 @@ async fn a_used_up_limit_leaves_the_owners_held_start_and_its_refusal_visible() 
     save_hook_approval(&account, CURRENT_HASH, true);
 
     let blocker = wait_blocker(&core, op, "vendor_limit_reached").await;
+    assert!(blocker["details"]["resets_at"].is_string(), "{blocker}");
     let starts = held_starts(&mut owner).await;
     assert_eq!(starts[0]["state"], "reorder");
     assert_eq!(starts[0]["blocker"], blocker);

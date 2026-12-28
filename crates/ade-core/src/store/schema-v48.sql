@@ -10,6 +10,7 @@ CREATE TABLE codex_task_starts (
   program TEXT NOT NULL,
   scoped INTEGER NOT NULL CHECK (scoped IN (0, 1)),
   hook_revision TEXT NOT NULL,
+  uses_plan INTEGER NOT NULL CHECK (uses_plan IN (0, 1)),
   args TEXT NOT NULL CHECK (json_type(args, '$.prompt') IS NULL),
   args_hash BLOB NOT NULL CHECK (length(args_hash) = 32),
   principal TEXT NOT NULL,
@@ -21,6 +22,7 @@ CREATE TABLE codex_task_starts (
   state TEXT NOT NULL CHECK (state IN ('checking', 'waiting', 'declined', 'proceed', 'reorder')),
   setup_terminal_id TEXT REFERENCES terminals(id),
   notified INTEGER NOT NULL CHECK (notified IN (0, 1)),
+  proof_notified INTEGER NOT NULL CHECK (proof_notified IN (0, 1)),
   created_at INTEGER NOT NULL
 ) STRICT;
 

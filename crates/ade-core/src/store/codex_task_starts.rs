@@ -8,7 +8,7 @@ use super::{
 use crate::wire::{agents::StartArgs, common::Principal};
 
 #[derive(Debug)]
-pub(crate) struct HeldStart {
+pub struct HeldStart {
     pub op_id: String,
     pub role_id: String,
     pub task_id: String,
@@ -18,6 +18,7 @@ pub(crate) struct HeldStart {
     pub program: String,
     pub scoped: bool,
     pub hook_revision: String,
+    pub uses_plan: bool,
     pub args: StartArgs,
     pub args_hash: [u8; 32],
     pub principal: Principal,
@@ -25,10 +26,11 @@ pub(crate) struct HeldStart {
     pub terms: Option<[u8; 32]>,
     pub blocker: Option<crate::wire::common::Error>,
     pub staged_role: bool,
-    pub prompt_source: PromptSource,
-    pub state: State,
+    pub(crate) prompt_source: PromptSource,
+    pub(crate) state: State,
     pub setup_terminal_id: Option<String>,
     pub notified: bool,
+    pub proof_notified: bool,
     pub created_at: Millis,
 }
 
@@ -83,12 +85,25 @@ impl Store {
         )
     }
 
-    pub(crate) fn mark_codex_task_notice(&self, start: &HeldStart) -> Result<bool, StoreError> {
+    pub(crate) fn mark_codex_task_notice(
+        &self,
+        start: &HeldStart,
+        proof_unavailable: bool,
+    ) -> Result<bool, StoreError> {
         let changed = self.connection.execute(
-            "UPDATE codex_task_starts SET notified = 1 WHERE home = ?1 AND hook_revision = ?2
-             AND notified = 0 AND state IN ('checking', 'waiting', 'declined', 'proceed')
-             AND EXISTS (SELECT 1 FROM codex_task_starts WHERE op_id = ?3 AND state <> 'reorder')",
-            params![start.home, start.hook_revision, start.op_id],
+            "UPDATE codex_task_starts
+             SET notified = notified OR NOT ?4, proof_notified = proof_notified OR ?4
+             WHERE home = ?1 AND hook_revision = ?2 AND notified = 0
+             AND (NOT ?4 OR proof_notified = 0)
+             AND state IN ('checking', 'waiting', 'declined', 'proceed')
+             AND EXISTS (SELECT 1 FROM codex_task_starts WHERE op_id = ?3
+                         AND home = ?1 AND hook_revision = ?2 AND state <> 'reorder')",
+            params![
+                start.home,
+                start.hook_revision,
+                start.op_id,
+                proof_unavailable
+            ],
         )?;
         Ok(changed > 0)
     }
@@ -119,14 +134,17 @@ pub(super) fn put(
     connection.execute(
         "INSERT INTO codex_task_starts (op_id, project_id, role_id, task_id, account_id, home, cwd,
           program, scoped, hook_revision, args, args_hash, principal, scope, staged_role,
-          prompt_source, state, setup_terminal_id, notified, created_at, terms, blocker)
+          prompt_source, state, setup_terminal_id, notified, proof_notified, created_at, terms, blocker, uses_plan)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
            (SELECT setup_terminal_id FROM codex_task_starts WHERE home = ?6 AND hook_revision = ?10
             AND setup_terminal_id IS NOT NULL LIMIT 1),
            EXISTS (SELECT 1 FROM codex_task_starts WHERE home = ?6 AND hook_revision = ?10
-                   AND notified = 1), ?18, ?19, ?20)
+                   AND notified = 1),
+           EXISTS (SELECT 1 FROM codex_task_starts WHERE home = ?6 AND hook_revision = ?10
+                   AND proof_notified = 1), ?18, ?19, ?20, ?21)
          ON CONFLICT(op_id) DO UPDATE SET state = excluded.state,
            hook_revision = excluded.hook_revision, notified = excluded.notified,
+           proof_notified = excluded.proof_notified,
            setup_terminal_id = excluded.setup_terminal_id, blocker = excluded.blocker",
         params![
             start.op_id,
@@ -149,6 +167,7 @@ pub(super) fn put(
             start.created_at,
             start.terms.as_ref().map(|terms| terms.as_slice()),
             start.blocker.as_ref().map(to_json).transpose()?,
+            start.uses_plan,
         ],
     )?;
     Ok(())
@@ -201,6 +220,7 @@ fn held_start(row: &Row<'_>) -> Result<HeldStart, StoreError> {
         program: row.get("program")?,
         scoped: row.get("scoped")?,
         hook_revision: row.get("hook_revision")?,
+        uses_plan: row.get("uses_plan")?,
         args: from_json(row, "args")?,
         args_hash,
         principal: from_json(row, "principal")?,
@@ -212,6 +232,7 @@ fn held_start(row: &Row<'_>) -> Result<HeldStart, StoreError> {
         state: from_text(row, "state")?,
         setup_terminal_id: row.get("setup_terminal_id")?,
         notified: row.get("notified")?,
+        proof_notified: row.get("proof_notified")?,
         created_at: row.get("created_at")?,
     })
 }

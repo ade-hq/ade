@@ -1365,10 +1365,15 @@ impl Manager {
             &mut attempt,
         )
         .map_err(|cause| {
-            let cause = service
-                .accounts
-                .unknown_limits
-                .issue(service, store, receipt, args, cause);
+            // The held order has no live press to receive a new limit offer.
+            let cause = if attempt.held.is_some() {
+                cause
+            } else {
+                service
+                    .accounts
+                    .unknown_limits
+                    .issue(service, store, receipt, args, cause)
+            };
             attempt.finish_history_offer(service, store, cause)
         })
     }
