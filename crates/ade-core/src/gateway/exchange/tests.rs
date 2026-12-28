@@ -334,7 +334,7 @@ async fn a_missing_count_leaves_no_hold_and_sends_no_inference() {
     });
     assert_eq!(
         fixture.forward(&upstream, opaque_request()).await,
-        Err(Failure::TooLarge)
+        Err(Failure::CountUnavailable)
     );
     server.await.unwrap();
     assert_eq!(accounting(&fixture.store), (0, 0, 0));
@@ -651,4 +651,74 @@ fn tool_arguments_are_data_and_vendor_content_is_still_screened() {
         Prepared::new(remote, &model).is_err(),
         "remote image admitted"
     );
+}
+
+#[test]
+fn request_refusals_name_the_option_tool_and_unavailable_price_separately() {
+    let model = Fixture::model();
+    for (body, expected) in [
+        (
+            json!({"model":model.id,"input":"text","future_option":true}),
+            Failure::UnsupportedOption,
+        ),
+        (
+            json!({"model":model.id,"input":"text","tools":[{"type":"web_search"}]}),
+            Failure::PaidTool,
+        ),
+        (
+            json!({"model":"unpriced","input":"text"}),
+            Failure::UnknownPrice,
+        ),
+    ] {
+        assert_eq!(Prepared::new(body, &model).err(), Some(expected));
+    }
+}
+
+#[tokio::test]
+async fn a_rejection_forwards_only_a_valid_retry_delay_header() {
+    use tokio::io::AsyncWriteExt as _;
+
+    for (retry, valid) in [
+        ("9", true),
+        ("Wed, 21 Oct 2015 07:28:00 GMT", true),
+        ("vendor private detail", false),
+    ] {
+        let fixture = Fixture::new();
+        let (listener, upstream) = server().await;
+        let server = tokio::spawn(async move {
+            let (mut socket, _, _) = receive(&listener).await;
+            socket.write_all(format!(
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: {retry}\r\nX-Private: omit\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ).as_bytes()).await.unwrap();
+        });
+        let model = Fixture::model();
+        let key = format!("synthetic-{}", Uuid::now_v7());
+        let mut delivered = Vec::new();
+        upstream
+            .forward(
+                &fixture.store,
+                Request {
+                    binding: fixture.binding,
+                    key_slot: fixture.slot,
+                    project_id: None,
+                    task_id: None,
+                    model: &model,
+                    body: json!({"model": model.id, "input":"hello"}),
+                    prior: None,
+                    after_compaction: false,
+                },
+                &key,
+                &mut delivered,
+            )
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let delivered = String::from_utf8(delivered).unwrap();
+        assert_eq!(
+            delivered.contains(&format!("Retry-After: {retry}\r\n")),
+            valid
+        );
+        assert!(!delivered.contains("X-Private"));
+        assert!(!delivered.contains("vendor private detail"));
+    }
 }
