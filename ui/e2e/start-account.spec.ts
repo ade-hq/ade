@@ -6796,7 +6796,9 @@ for (const width of [390, 1200]) {
           expect(button).toHaveAccessibleDescription(text.checking, {
             timeout: 1_000,
           });
-        const descriptions = await Promise.allSettled([describeChecking(start)]);
+        const descriptions = await Promise.allSettled([
+          describeChecking(start),
+        ]);
         if (width === 390) {
           await switcher
             .getByRole("button", { name: "Диалог", exact: true })
