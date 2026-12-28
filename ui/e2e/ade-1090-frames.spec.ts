@@ -104,11 +104,7 @@ async function openStoppedRole(
         : role,
     ),
     dialogueTurn: null,
-    dialogueRead: {
-      state: "unavailable",
-      client: "claude_code",
-      reason: "file_missing",
-    },
+    dialogueItems: [],
     recovery: {
       [workerRole]: {
         on_reboot: true,
@@ -142,39 +138,41 @@ async function openStoppedRole(
   await releaseAnswers(page);
 }
 
-for (const [place, language] of [
-  ["tab", "ru"],
-  ["tab", "en"],
-  ["roster", "ru"],
+for (const [view, language, width] of [
+  ["managed", "ru", 390],
+  ["dialogue", "ru", 390],
+  ["managed", "en", 390],
+  ["dialogue", "en", 390],
+  ["managed", "ru", 1200],
 ] as const) {
-  test(`ADE-1090 frame ${place} ${language} 390 @webkit`, async ({
-    page,
-  }, info) => {
-    const roster = place === "roster";
-    await openStoppedRole(page, true, unreadable, {
-      width: 390,
-      roster,
-      language,
-    });
-    await expect(page.locator("html")).toHaveAttribute("lang", language);
-    const start = roster
-      ? page.getByRole("button", {
-          name: `Запустить «${longTitle}» с новой сессией`,
-          exact: true,
-        })
-      : page.locator(".stopped-role").getByRole("button", {
+  test(
+    "ADE-1090 header frame " + view + " " + language + " " + width + " @webkit",
+    async ({ page }, info) => {
+      await openStoppedRole(page, true, unreadable, {
+        width,
+        managed: view === "managed",
+        language,
+      });
+      const head = page.locator(".project-terminals > .terminal-head");
+      if (view === "dialogue") await head.locator(".role-tab-dialog").click();
+      await expect(page.locator("html")).toHaveAttribute("lang", language);
+      await expect(page.locator(".role-view-dialogue")).toBeVisible();
+      await expect(
+        head.locator(".role-tab-lead").getByRole("button", {
           name: language === "ru" ? newStart : "Start with a new session",
           exact: true,
-        });
-    await expect(start).toBeEnabled();
-    await start.scrollIntoViewIfNeeded();
-    await page.evaluate(() => document.fonts.ready);
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth),
-    ).toBeLessThanOrEqual(390);
-    await shot(page, {
-      path: info.outputPath(`ade-1090-${place}-${language}-390.png`),
-      animations: "disabled",
-    });
-  });
+        }),
+      ).toBeEnabled();
+      await page.evaluate(() => document.fonts.ready);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(head, {
+        path: info.outputPath(
+          ["ade-1090-header", view, language, width].join("-") + ".png",
+        ),
+        animations: "disabled",
+      });
+    },
+  );
 }
