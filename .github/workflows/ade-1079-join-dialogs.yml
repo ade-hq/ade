@@ -1,0 +1,64 @@
+name: ADE-1079 joined account dialog titles
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1079-join-dialogs"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  PRODUCT_HEAD: dcebc032eb86b70250ccd5fb37af31962e2c775f
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  pages:
+    name: Account pages (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the product tree
+        run: |
+          git diff --exit-code "$PRODUCT_HEAD" HEAD -- . ":!.github/workflows/quick.yml" ":!.github/workflows/ade-1079-join-dialogs.yml"
+          git show -s --format='%H %s' "$PRODUCT_HEAD"
+          node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build the UI assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the two changed account pages
+        run: |
+          mkdir -p proof
+          set -o pipefail
+          bun run e2e:browser e2e/start-account.spec.ts e2e/sign-in-check.spec.ts --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" 2>&1 | tee proof/pages.log
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pages-${{ matrix.engine }}
+          path: |
+            proof/pages.log
+            artifacts/
