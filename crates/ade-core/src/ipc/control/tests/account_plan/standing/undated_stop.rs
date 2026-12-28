@@ -3,17 +3,35 @@ use super::*;
 const HALF_HOUR: i64 = 30 * MINUTE;
 
 async fn limited_worker(core: &Core, owner: &mut Client, pair: &Pair, key: &str) -> Role {
+    let mut role = worker(core, owner, pair, key).await;
+    comes_to_the_limit(core, &mut role, key).await;
+    role
+}
+
+/// Two agents of the account that have started before one of them came to the limit.
+async fn two_limited_workers(core: &Core, owner: &mut Client, pair: &Pair) -> (Role, Role) {
+    let mut first = worker(core, owner, pair, "first-worker").await;
+    let mut other = worker(core, owner, pair, "other-worker").await;
+    comes_to_the_limit(core, &mut first, "first-worker").await;
+    comes_to_the_limit(core, &mut other, "other-worker").await;
+    (first, other)
+}
+
+async fn worker(core: &Core, owner: &mut Client, pair: &Pair, key: &str) -> Role {
     let (started, launch) = core
         .launch(owner, &pair.project, &pair.first.id, key, "worker")
         .await;
     let terminal = started["terminal"].clone();
     let peer = verified_claude(core, &terminal, &launch, false).await;
-    let mut role = Role {
+    Role {
         id: started["role"]["id"].clone(),
         terminal,
         launch,
         peer,
-    };
+    }
+}
+
+async fn comes_to_the_limit(core: &Core, role: &mut Role, key: &str) {
     role.reports(
         "UserPromptSubmit",
         json!({"prompt_id":key, "prompt":"Continue the assignment"}),
@@ -35,7 +53,6 @@ async fn limited_worker(core: &Core, owner: &mut Client, pair: &Pair, key: &str)
         .then_some(())
     })
     .await;
-    role
 }
 
 fn stops_for_account(core: &Core, account: &Account) -> Vec<i64> {
@@ -133,8 +150,9 @@ async fn stop_worker(owner: &mut Client, worker: &Role) {
     assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
 }
 
-/// The person resumes at the used-up limit and says yes to the question about it.
-async fn resume_at_the_full_limit(owner: &mut Client, pair: &Pair, worker: &Role) -> Value {
+/// The answer of the fixture names no time, so adehq knows no numbers from it: the person resumes
+/// and says yes to the question about the unknown limit.
+async fn resume_at_the_unknown_limit(owner: &mut Client, pair: &Pair, worker: &Role) -> Value {
     let mut args = json!({"role_id":worker.id, "expect_generation":worker.terminal["generation"],
         "grace_ms":0, "session":"resume"});
     let refused = owner
@@ -143,9 +161,11 @@ async fn resume_at_the_full_limit(owner: &mut Client, pair: &Pair, worker: &Role
     let details = &refused["error"]["details"];
     assert_eq!(refused["error"]["admitted"], false, "{refused}");
     assert_eq!(details["account_id"], pair.first.id, "{refused}");
-    let offer = &details["confirm_full_limit"];
-    assert!(offer["read_at"].is_string(), "{refused}");
-    args["confirm_full_limit"] = json!({"read_at":offer["read_at"], "confirm_extra_charge":true});
+    assert_eq!(details["reason"], "vendor_limit_unknown", "{refused}");
+    let offer = &details["confirm_unknown_limit"];
+    assert!(offer["offer_id"].is_string(), "{refused}");
+    args["confirm_unknown_limit"] =
+        json!({"offer_id":offer["offer_id"], "confirm_extra_charge":offer["may_charge_extra"]});
     args["expect_account_id"] = details["account_id"].clone();
     owner.mutation("agent.relaunch", args, Uuid::now_v7()).await
 }
@@ -191,8 +211,7 @@ async fn stop_after_an_undated_handoff_removes_the_wait_immediately() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stopping_one_of_two_undated_workers_leaves_the_other_in_the_handoff() {
     let (core, vendor, mut owner, pair) = handoff_scene().await;
-    let first = limited_worker(&core, &mut owner, &pair, "first-worker").await;
-    let other = limited_worker(&core, &mut owner, &pair, "other-worker").await;
+    let (first, other) = two_limited_workers(&core, &mut owner, &pair).await;
     let stops = stops_for_account(&core, &pair.first);
     assert_eq!(stops.len(), 2);
     let since = stops[1];
@@ -235,7 +254,7 @@ async fn resuming_a_stopped_worker_at_an_undated_limit_starts_a_new_handoff() {
     assert_eq!(service.notifications.test_shown().len(), 1);
     stop_worker(&mut owner, &worker).await;
     let pressed = now();
-    let resumed = resume_at_the_full_limit(&mut owner, &pair, &worker).await;
+    let resumed = resume_at_the_unknown_limit(&mut owner, &pair, &worker).await;
     worker.terminal = ok(&resumed)["terminal"].clone();
     assert_eq!(worker.terminal["generation"], 2);
     let launch = last_launch(&core);
@@ -277,8 +296,7 @@ async fn a_worker_resumed_beside_a_waiting_one_is_told_that_adehq_keeps_checking
             json!({"language":language}).to_string(),
         )
         .unwrap();
-        let mut worker = limited_worker(&core, &mut owner, &pair, "first-worker").await;
-        let _other = limited_worker(&core, &mut owner, &pair, "other-worker").await;
+        let (mut worker, _other) = two_limited_workers(&core, &mut owner, &pair).await;
         let handoff = stops_for_account(&core, &pair.first)[0] + HALF_HOUR;
         // The account's own look, which is before the half hour of the worker resumed below.
         look(&core, handoff).await;
@@ -286,7 +304,7 @@ async fn a_worker_resumed_beside_a_waiting_one_is_told_that_adehq_keeps_checking
 
         stop_worker(&mut owner, &worker).await;
         let pressed = now();
-        let resumed = resume_at_the_full_limit(&mut owner, &pair, &worker).await;
+        let resumed = resume_at_the_unknown_limit(&mut owner, &pair, &worker).await;
         worker.terminal = ok(&resumed)["terminal"].clone();
         let launch = last_launch(&core);
         let _peer = verified_claude(&core, &worker.terminal, &launch, true).await;
