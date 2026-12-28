@@ -7,6 +7,7 @@ import { createDemoTeamSource } from "./demo-team-source";
 import type { HolderStop, HolderWarning } from "./stop";
 import type { TaskJournalActions } from "./task-actions";
 import type {
+  Common_TaskReviewHold,
   Common_Sprint,
   Common_SprintDetails,
   Common_sprint_preview_result,
@@ -330,6 +331,7 @@ export const mergeItemNames = [
 export type MergeItemName = (typeof mergeItemNames)[number];
 
 export interface MergeItem {
+  reviewHold?: Common_TaskReviewHold;
   name: MergeItemName;
   state: "pass" | "fail" | "pending" | "not_required";
   reason: string | null;
@@ -447,6 +449,7 @@ export interface Task {
     used: number;
     max: number;
     partPlan?: { round: number; declared: number; submitted: number };
+    hold?: Common_TaskReviewHold;
     verdict?: "approve" | "changes" | null;
   } | null;
   /** The record's parts beyond the board's row are read when it opens. */
@@ -749,7 +752,11 @@ export interface TeamLink {
     supersededBy: string | null,
   ): Promise<void>;
   reopen(taskId: string, why: string, regression: boolean): Promise<void>;
-  recall(taskId: string, why: string): Promise<void>;
+  recall(
+    taskId: string,
+    why: string,
+    review?: { assignmentId: string; splitRound: boolean },
+  ): Promise<void>;
 }
 
 export interface TeamSource {

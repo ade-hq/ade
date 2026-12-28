@@ -3664,6 +3664,7 @@ export const en = {
         head_changed: "Updated commit",
         dispatch_queued: "Queued dispatch",
         dispatch_settled: "Settled dispatch",
+        review_split_called_off: "Split review called off",
         review_submitted: "Submitted review",
         finding_resolved: "Resolved finding",
         fix_verified: "Verified fix",
@@ -3842,6 +3843,25 @@ export const en = {
         `Round ${numbers.format(round)} of ${numbers.format(max)}, ${numbers.format(parts)} ${parts === 1 ? "part" : "parts"}`,
       reviewPart: (round: number, part: number, total: number, scope: string) =>
         `Round ${numbers.format(round)}, part ${numbers.format(part)} of ${numbers.format(total)} · ${scope}`,
+      reviewHold: {
+        whole: (name: string) =>
+          `${name} is still reviewing this task. Wait for their answer or recall the reviewer.`,
+        part: (name: string) =>
+          `${name} is reviewing this part. Wait for their answer or recall the reviewer.`,
+        count: (count: number) =>
+          count === 1
+            ? "1 part left to review."
+            : `${numbers.format(count)} parts left to review.`,
+        unassigned:
+          "Nobody is reviewing the remaining parts yet. Wait until a reviewer gets them, or call off the split review.",
+        recall: "Recall reviewer",
+        callOff: "Call off split review",
+        calledOff: "Split review called off",
+        consequence:
+          "The answers stay in the history. If this same commit was approved as a whole before, that approval counts again. If not, the task needs a new review.",
+        needsReview:
+          "The answers stay in the history. The task needs a new review.",
+      },
       reviewAttempt: "Review attempt",
       reviewNoAnswer: "no answer",
       partPlan: (
@@ -4009,6 +4029,7 @@ export const en = {
         no_branch: "no branch",
         dirty: "unsaved changes in the working folder",
         none: "no review yet",
+        review_in_progress: "review still in progress",
         parts_pending: "review parts still pending",
         stale: "review for an older commit",
         changes: "review requests changes",

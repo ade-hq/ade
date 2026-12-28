@@ -251,6 +251,37 @@ impl Store {
         if let Some(task) = &mut task {
             crate::strictness::show(self, task)?;
             self.with_task_ci(&mut task.summary)?;
+            if task.summary.state == TaskState::Open
+                && task.summary.holder.as_ref().is_none_or(|holder| {
+                    matches!(holder.purpose, TaskPurpose::Plan | TaskPurpose::Lead)
+                })
+                && self
+                    .task_review_slots(&task.summary.id, Some(task.opened_at), true)?
+                    .last()
+                    .is_some_and(|(_, slot)| slot.split())
+            {
+                let journal = self.task_reviews(&task.summary.id)?;
+                journal.project_review_hold(task);
+                if journal.latest_slot(task).is_some_and(|slot| {
+                    if slot.called_off {
+                        let still_offered = match &slot.subject {
+                            crate::wire::tasks::TaskSubject::Commit { head, .. } => {
+                                task.summary.head.as_ref() == Some(head)
+                            }
+                            crate::wire::tasks::TaskSubject::Report { report_id, .. } => {
+                                task.summary.report_id.as_ref() == Some(report_id)
+                            }
+                        };
+                        !still_offered || journal.called_off_refusal(task, &slot.subject).is_some()
+                    } else {
+                        slot.split()
+                            && slot.summary_verdict(&journal, Some(&slot.subject))
+                                == Some(crate::wire::tasks::TaskReviewSummaryVerdict::Changes)
+                    }
+                }) {
+                    task.summary.step = crate::wire::tasks::TaskStep::Review;
+                }
+            }
         }
         Ok(task)
     }

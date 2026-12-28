@@ -3651,6 +3651,7 @@ export type Common_task_return_args = {
 };
 
 export type Common_task_recall_args = {
+  split_round?: true;
   assignment_id?: Common_Uuid7;
   queued_dispatch_id?: Common_Uuid7;
   why: Common_TaskText;
@@ -6188,6 +6189,7 @@ export type Common_TaskSummary = {
   report_id: Common_Uuid7 | null;
   stacked_on: Common_Uuid7 | null;
   review: {
+    hold?: Common_TaskReviewHold;
     parts?: Common_TaskReviewProgress;
     rounds_used: number;
     max_rounds: number;
@@ -6261,6 +6263,7 @@ export type Common_TaskEvent = {
     | "raised"
     | "head_changed"
     | "review_submitted"
+    | "review_split_called_off"
     | "finding_resolved"
     | "fix_verified"
     | "same_maker_allowed"
@@ -8314,6 +8317,17 @@ export type Common_TaskBoard = {
 
 export type Common_TaskPurpose = "plan" | "lead" | "work" | "review";
 
+export type Common_TaskReviewHold = {
+  reviewer?: {
+    holder: Common_TaskHolder;
+    assignment_id: Common_Uuid7;
+    purpose: Common_TaskPurpose;
+  };
+  split_assignment_id?: Common_Uuid7;
+  parts_left?: number;
+  previous_approval?: boolean;
+};
+
 export type Common_TaskReviewProgress = {
   round: number;
   declared: number;
@@ -8690,6 +8704,7 @@ export type Common_TaskMergeCheckItem = {
   state: "pass" | "fail" | "pending" | "not_required";
   reason: string | null;
   evidence: {
+    review_hold?: Common_TaskReviewHold;
     receipt_ids?: Common_Uuid7[];
     commits?: Common_CommitId[];
     detail?: string;

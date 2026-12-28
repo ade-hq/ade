@@ -391,6 +391,10 @@ pub(crate) fn submit(
     if let Some(summary) = task.summary.review.as_mut() {
         summary.parts = split.and_then(|slot| slot.progress(&reviews.receipts));
     }
+    if split.is_some() && !covers {
+        task.summary.step = TaskStep::Review;
+    }
+    reviews.project_review_hold(task);
     let mut response = record::result(task, Some(assignment.id.clone()));
     response.receipt_id = Some(id);
     Ok((mutation, response))
@@ -997,6 +1001,7 @@ fn set_summary(
         };
     }
     summary.review = Some(TaskReviewSummary {
+        hold: None,
         rounds_used,
         max_rounds,
         accepted_by,
@@ -1013,12 +1018,23 @@ pub(crate) fn summarize(
     checkout: Option<&Checkout>,
     report: Option<TaskSubject>,
     policy: &TaskPolicy,
+    assignments: &[TaskAssignment],
 ) {
     let max_rounds = task.max_review_rounds.unwrap_or(policy.max_review_rounds);
     let rounds = reviews.rounds_used;
     let current = offered(service, checkout, report, task.summary.head.as_deref()).ok();
     let plan = reviews.latest_plan(task).filter(|slot| slot.split());
-    if let Some(slot) = reviews.latest_slot(task).filter(|slot| slot.split()) {
+    let split = reviews
+        .latest_slot(task)
+        .filter(|slot| slot.split() && !slot.called_off);
+    let hold = reviews.review_hold(task);
+    let called_off = reviews
+        .latest_slot(task)
+        .is_some_and(|slot| slot.called_off);
+    let refused = current
+        .as_ref()
+        .is_some_and(|subject| reviews.called_off_refusal(task, subject).is_some());
+    if let Some(slot) = split {
         let outcome = current.as_ref().and_then(|subject| {
             slot.outcome(reviews, subject, || {
                 super::review_parts::manifest(service, checkout, Some(subject))
@@ -1039,7 +1055,11 @@ pub(crate) fn summarize(
             accepted,
             verified,
         );
-    } else if let Some(review) = reviews.latest(task) {
+    } else if let Some(review) = current
+        .as_ref()
+        .and_then(|subject| reviews.merge_review(task, subject))
+        .or_else(|| (!called_off).then(|| reviews.latest(task)).flatten())
+    {
         let verification = reviews.verification(review);
         let evidence = verification.map_or(&review.subject, |verification| &verification.subject);
         let repo = checkout
@@ -1053,11 +1073,14 @@ pub(crate) fn summarize(
             rounds,
             max_rounds,
             Some(summary_verdict(review.verdict)),
-            covers,
+            covers
+                && !refused
+                && (!called_off || prior_review_meets_policy(reviews, review, policy, assignments)),
             verification.is_some(),
         );
-    } else if rounds > 0 {
+    } else if rounds > 0 || hold.is_some() {
         task.summary.review = Some(TaskReviewSummary {
+            hold: None,
             rounds_used: rounds,
             max_rounds,
             accepted_by: None,
@@ -1066,13 +1089,103 @@ pub(crate) fn summarize(
             parts: None,
         });
     }
-    // Previous evidence may still qualify for merge until the new round has an answer.
-    if let Some(plan) = plan
-        && let Some(summary) = task.summary.review.as_mut()
-    {
-        summary.parts = plan.progress(&reviews.receipts);
-        summary.verdict = plan.summary_verdict(reviews, current.as_ref());
+    let hold = hold.map(|hold| {
+        if let Some(subject) = current.as_ref() {
+            explain_review_hold(hold, reviews, task, subject, policy, assignments)
+        } else {
+            hold
+        }
+    });
+    if let Some(summary) = task.summary.review.as_mut() {
+        if let Some(plan) = plan {
+            summary.parts = plan.progress(&reviews.receipts);
+            summary.verdict = plan.summary_verdict(reviews, current.as_ref());
+        }
+        if hold.is_some() {
+            summary.accepted_by = None;
+            summary.covers = false;
+            if plan.is_none() {
+                summary.verdict = None;
+            }
+        }
+        summary.hold = hold.map(Box::new);
     }
+    reviews.project_review_hold(task);
+    if split.is_some()
+        && task.summary.state == TaskState::Open
+        && task
+            .summary
+            .holder
+            .as_ref()
+            .is_none_or(|holder| holder.purpose != TaskPurpose::Work)
+        && task
+            .summary
+            .review
+            .as_ref()
+            .is_some_and(|review| review.accepted_by.is_none())
+    {
+        task.summary.step = TaskStep::Review;
+    }
+}
+
+pub(crate) fn explain_review_hold(
+    mut hold: TaskReviewHold,
+    journal: &Reviews,
+    task: &TaskRecord,
+    subject: &TaskSubject,
+    policy: &TaskPolicy,
+    assignments: &[TaskAssignment],
+) -> TaskReviewHold {
+    if hold.reviewer.is_none()
+        && let Some(plan) = journal.latest_plan(task)
+    {
+        hold.previous_approval = Some(
+            journal
+                .prior_whole_approval(task, subject, plan.number)
+                .is_some_and(|review| {
+                    prior_review_meets_policy(journal, review, policy, assignments)
+                })
+                && journal
+                    .split_call_off_refusal(task, subject, plan)
+                    .is_none(),
+        );
+    }
+    hold
+}
+
+fn prior_review_meets_policy(
+    journal: &Reviews,
+    review: &TaskReviewReceipt,
+    policy: &TaskPolicy,
+    assignments: &[TaskAssignment],
+) -> bool {
+    independence::review_reason(policy.independence, &Authors::new(assignments), review).is_none()
+        && (!policy.require_files_named
+            || review
+                .files
+                .as_ref()
+                .is_some_and(|files| files.unnamed_count == 0))
+        && !journal.findings.iter().any(|finding| {
+            finding.severity == TaskFindingSeverity::Blocking && finding.action.is_none()
+        })
+}
+
+pub(crate) fn hold_reason(hold: &TaskReviewHold) -> &'static str {
+    if hold.parts_left.is_some() {
+        "parts_pending"
+    } else {
+        "review_in_progress"
+    }
+}
+
+pub(crate) fn hold_refusal(task: &TaskRecord, hold: &TaskReviewHold) -> TaskFault {
+    crate::ipc::error(
+        TaskErrorCode::MergeRefused.into(),
+        "A review is still outstanding",
+        false,
+        serde_json::json!({"items":[{"name":"review_approved","task_id":task.summary.id,
+            "reason":hold_reason(hold),"review_hold":hold}]}),
+    )
 }
 
 pub(crate) fn summarize_closed(task: &mut TaskRecord, policy: &TaskPolicy) {
@@ -1090,6 +1203,7 @@ pub(crate) fn summarize_closed(task: &mut TaskRecord, policy: &TaskPolicy) {
         TaskCloseAcceptedBy::Lead => TaskReviewSummaryAcceptedBy::Lead,
     });
     task.summary.review = Some(TaskReviewSummary {
+        hold: None,
         rounds_used,
         max_rounds: task.max_review_rounds.unwrap_or(policy.max_review_rounds),
         verdict: close.verdict.map(summary_verdict),

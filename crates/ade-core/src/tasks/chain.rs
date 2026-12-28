@@ -898,6 +898,62 @@ pub(crate) fn recall(
 ) -> Result<TaskMutation, TaskFault> {
     planner_in_chain(store, caller, "task.recall", task)?;
     record::require_open(task)?;
+    if args.split_round == Some(true) {
+        reviews::planning_holder(store, caller, "task.recall", task)?;
+        let journal = store
+            .task_reviews(&task.summary.id)
+            .map_err(|_| internal())?;
+        let hold = journal
+            .review_hold(task)
+            .filter(|hold| hold.reviewer.is_none())
+            .ok_or_else(|| conflict("no_open_split"))?;
+        let anchor = hold
+            .split_assignment_id
+            .as_ref()
+            .ok_or_else(|| conflict("no_open_split"))?;
+        let (_, round) = journal
+            .slots
+            .iter()
+            .find(|(id, _)| id == anchor)
+            .ok_or_else(internal)?;
+        if !journal
+            .slots
+            .iter()
+            .any(|(id, slot)| Some(id) == args.assignment_id.as_ref() && slot.same_round(round))
+        {
+            return Err(conflict("stale_review_round"));
+        }
+        let mut mutation = TaskMutation::default();
+        for (id, slot) in journal
+            .slots
+            .iter()
+            .filter(|(_, slot)| slot.same_round(round))
+        {
+            let mut slot = slot.clone();
+            slot.called_off = true;
+            mutation
+                .writes
+                .push(TaskWrite::ReviewSlot(id.clone(), Box::new(slot)));
+        }
+        task.summary.step = task
+            .summary
+            .holder
+            .as_ref()
+            .map_or(TaskStep::Pm, |holder| step(holder.purpose));
+        event(
+            task,
+            &mut mutation,
+            TaskEventKind::ReviewSplitCalledOff,
+            record::actor(caller)?,
+            at,
+            TaskEventData {
+                assignment_id: Some(anchor.clone()),
+                note: Some(args.why.clone()),
+                ..Default::default()
+            },
+        );
+        return Ok(mutation);
+    }
     let root = list
         .iter()
         .find(|a| {
@@ -938,6 +994,13 @@ pub(crate) fn recall(
         .as_ref()
         .and_then(|id| list.iter().find(|a| &a.id == id));
     project_holder(task, parent, working(store, parent)?);
+    if root.purpose == TaskPurpose::Review {
+        let mut journal = store
+            .task_reviews(&task.summary.id)
+            .map_err(|_| internal())?;
+        journal.slots.retain(|(id, _)| id != &root.id);
+        journal.project_review_hold(task);
+    }
     Ok(mutation)
 }
 

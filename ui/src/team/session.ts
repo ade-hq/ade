@@ -141,7 +141,11 @@ export interface TeamSession {
     supersededBy: string | null,
   ): Promise<void>;
   reopenTask(taskId: string, why: string, regression: boolean): Promise<void>;
-  recallTask(taskId: string, why: string): Promise<void>;
+  recallTask(
+    taskId: string,
+    why: string,
+    review?: { assignmentId: string; splitRound: boolean },
+  ): Promise<void>;
 }
 
 type SessionState = Team & { removed: RemovedRole[]; rosterNotice: string };
@@ -473,11 +477,12 @@ export function createTeamSession(
       });
     },
 
-    async recallTask(taskId, why) {
+    async recallTask(taskId, why, review) {
       if (link) {
-        await link.recall(taskId, why);
+        await link.recall(taskId, why, review);
         return;
       }
+      if (review) return;
       changeTask(taskId, (draft) => {
         const given = [...draft.handoffs]
           .reverse()

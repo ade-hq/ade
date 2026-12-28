@@ -36,6 +36,8 @@ import {
   type TaskJournalActions,
 } from "./task-actions";
 import type { Task } from "./team-source";
+import type { TeamSession } from "./session";
+import { itemOf } from "./task-wire";
 import "./task-actions.css";
 
 interface Props {
@@ -477,7 +479,7 @@ function ApprovalReceipt(props: { receipt: Common_TaskMergeReceipt }) {
 }
 
 export function TaskMergeApproval(
-  props: Props & { TaskInspection?: TaskInspectionSlot },
+  props: Props & { TaskInspection?: TaskInspectionSlot; session?: TeamSession },
 ) {
   const blockerId = createUniqueId();
   const [busy, setBusy] = createSignal(false);
@@ -659,7 +661,13 @@ export function TaskMergeApproval(
                                 </>
                               )}
                             </Show>
-                            <MergeItems label={label} items={member.items} />
+                            <MergeItems
+                              label={label}
+                              items={member.items.map(itemOf)}
+                              session={props.session}
+                              taskId={label}
+                              actionable
+                            />
                           </section>
                         );
                       }}

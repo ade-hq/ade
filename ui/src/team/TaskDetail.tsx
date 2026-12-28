@@ -594,6 +594,7 @@ function TaskParts(props: {
           >
             {(shown) => (
               <ReviewLogBody
+                actionable={props.active && !props.single}
                 session={props.session}
                 task={props.task}
                 log={shown()}
@@ -631,7 +632,12 @@ function TaskParts(props: {
           }}
           open={first === "merge"}
         >
-          <MergeBody session={props.session} merge={props.task.merge} />
+          <MergeBody
+            session={props.session}
+            merge={props.task.merge}
+            taskId={props.task.id}
+            actionable={props.active && !props.single}
+          />
           <Show
             when={
               props.active &&
@@ -645,6 +651,7 @@ function TaskParts(props: {
             {(actions) => (
               <TaskMergeApproval
                 actions={actions()}
+                session={props.session}
                 task={props.task}
                 TaskInspection={props.TaskInspection}
               />

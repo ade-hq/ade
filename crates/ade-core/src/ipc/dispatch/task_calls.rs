@@ -359,6 +359,7 @@ impl Service {
                             })
                             .map_err(|_| internal())?
                             .ok_or_else(internal)?;
+                        summary.step = task.summary.step;
                         task.summary = summary.clone();
                         if task.summary.state == TaskState::Closed {
                             let policy = reviews::policy(&store, &task)?;
@@ -1373,6 +1374,7 @@ struct ReviewSummaryInputs {
     policy: TaskPolicy,
     checkout: Option<returns::Checkout>,
     report: Option<TaskSubject>,
+    assignments: Vec<TaskAssignment>,
 }
 
 impl ReviewSummaryInputs {
@@ -1389,6 +1391,7 @@ impl ReviewSummaryInputs {
             self.checkout.as_ref(),
             self.report,
             &self.policy,
+            &self.assignments,
         );
     }
 }
@@ -1398,7 +1401,10 @@ fn review_inputs(
     task: &crate::store::tasks::TaskRecord,
     journal: &crate::store::tasks::Reviews,
 ) -> Result<Option<ReviewSummaryInputs>, TaskFault> {
-    if journal.latest(task).is_none() && journal.latest_plan(task).is_none() {
+    if journal.latest(task).is_none()
+        && journal.latest_plan(task).is_none()
+        && journal.review_hold(task).is_none()
+    {
         return Ok(None);
     }
     let report = if task.summary.report_id.is_some() {
@@ -1410,6 +1416,15 @@ fn review_inputs(
         policy: reviews::policy(store, task)?,
         checkout: returns::Checkout::load(store, task, None)?,
         report,
+        assignments: if journal.latest_plan(task).is_some_and(|plan| plan.split())
+            || journal
+                .latest_slot(task)
+                .is_some_and(|slot| slot.called_off)
+        {
+            chain::assignments(store, task)?
+        } else {
+            Vec::new()
+        },
     }))
 }
 

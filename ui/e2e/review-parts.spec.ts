@@ -74,6 +74,7 @@ function taskWithReviewParts(state: ReviewState): Common_TaskDetail {
   };
   return {
     ...task,
+    step: state === "approved" ? "merge" : "review",
     max_review_rounds: 3,
     review: {
       rounds_used: 2,
@@ -87,8 +88,30 @@ function taskWithReviewParts(state: ReviewState): Common_TaskDetail {
       accepted_by: state === "approved" ? "review" : null,
       covers: state === "approved",
       parts: { round: 2, declared: 3, submitted: reviews.length },
+      ...(state === "approved"
+        ? {}
+        : {
+            hold: {
+              split_assignment_id: reviews[0]!.assignment_id,
+              parts_left: 1,
+              previous_approval: state === "pending",
+            },
+          }),
     },
-    reviews,
+    reviews: [
+      {
+        ...reviews[0]!,
+        id: id(10),
+        assignment_id: id(19),
+        round: 1,
+        budget_round: 1,
+        part: undefined,
+        verdict: "approve",
+        blocking: 0,
+        at: ago(40),
+      },
+      ...reviews,
+    ],
     assignments: [lost],
   };
 }
@@ -101,6 +124,35 @@ async function openTask(page: Page, state: ReviewState, width: number) {
   const task = taskWithReviewParts(state);
   const setup = nothingWaits();
   setup.waiting.tasks = [task];
+  const hold = task.review?.hold;
+  if (hold) {
+    const subject = task.reviews[0]!.subject;
+    setup.waiting.checks[task.id] = {
+      project_id: teamId,
+      target: "main",
+      target_head: subject.kind === "commit" ? subject.base : null,
+      integration_head: task.head,
+      ready: false,
+      items: [],
+      members: [
+        {
+          task_id: task.id,
+          subject,
+          items: [
+            {
+              name: "review_approved",
+              state: "fail",
+              reason: "parts_pending",
+              evidence: { review_hold: hold },
+            },
+          ],
+          covered_by: [],
+          commits: [],
+        },
+      ],
+      at: ago(1),
+    };
+  }
   await addControlCore(page, {
     ...setup,
     available: true,
@@ -157,7 +209,8 @@ for (const width of [390, 1440]) {
 
       const log = review.getByRole("list", { name: "Круги ревью" });
       const lost = log.locator('[data-kind="no_answer"]');
-      await expect(log.getByRole("listitem")).toHaveCount(3);
+      await expect(log.getByRole("listitem")).toHaveCount(4);
+      await expect(log.getByText("Круг 1", { exact: true })).toBeVisible();
       await expect(
         lost.getByText("Попытка ревью", { exact: true }),
       ).toBeVisible();
@@ -204,5 +257,60 @@ test(
     await expect(
       review.getByText("осталось проверить", { exact: false }),
     ).toHaveCount(0);
+  },
+);
+
+test(
+  "an incomplete split holds the path and offers call-off at 390px",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    const review = await openTask(page, "pending", 390);
+    const path = page.getByRole("region", { name: "Путь задачи", exact: true });
+    const current = path.locator('[aria-current="step"]');
+    await expect(current.locator(".stepper-label")).toHaveText("Ревью");
+    await expect(path.locator('[data-step="merge"]')).toHaveAttribute(
+      "data-state",
+      "next",
+    );
+    const reviewToggle = review.locator(".task-part-toggle");
+    await expect(reviewToggle).toHaveAttribute("aria-expanded", "false");
+    const priorRound = review.getByText("Круг 1", { exact: true });
+    await reviewToggle.click();
+    await expect(priorRound).toBeVisible();
+    await current.scrollIntoViewIfNeeded();
+    await shot(page, { path: info.outputPath("review-path-390-ru.png") });
+
+    const merge = page.getByRole("region", { name: "Слияние", exact: true });
+    await merge.locator(".task-part-toggle").click();
+    const refusal = merge.getByText(
+      "Оставшиеся части пока никто не проверяет. Дождитесь, пока их отдадут ревьюеру, или отмените ревью по частям.",
+      { exact: true },
+    );
+    const button = merge.getByRole("button", {
+      name: "Отменить ревью по частям",
+      exact: true,
+    });
+    await expect(refusal).toBeVisible();
+    await expect(button).toBeVisible();
+    await refusal.scrollIntoViewIfNeeded();
+    await shot(page, { path: info.outputPath("review-refusal-390-ru.png") });
+    await button.click();
+    const dialog = page.getByRole("dialog", {
+      name: "Отменить ревью по частям",
+      exact: true,
+    });
+    const cancel = dialog.getByRole("button", { name: "Отмена", exact: true });
+    await expect(dialog).toBeVisible();
+    await expect(cancel).toBeFocused();
+    await expect(
+      dialog.getByText(
+        "Ответы останутся в истории. Если этот же коммит раньше одобрили целиком, прежнее одобрение снова будет действовать. Если нет, задаче понадобится новое ревью.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await shot(page, { path: info.outputPath("review-call-off-390-ru.png") });
+    await cancel.click();
+    await expect(dialog).toBeHidden();
+    await expect(refusal).toBeVisible();
   },
 );

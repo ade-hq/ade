@@ -1160,6 +1160,12 @@
   overflow-wrap: anywhere;
 }
 
+.review-hold {
+  min-inline-size: 0;
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
 .merge-item[data-state="fail"] .merge-item-reason {
   color: var(--danger-text, var(--danger));
 }

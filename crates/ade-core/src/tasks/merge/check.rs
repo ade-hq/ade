@@ -1,6 +1,6 @@
 use super::{
     super::{ci_receipts, coverage, independence, review_parts},
-    Input, TaskFault,
+    Input, TaskFault, reviews,
 };
 use crate::{
     git::{MergeRead, task_worktree_status},
@@ -51,6 +51,7 @@ impl CheckItem {
             state,
             reason: reason.map(str::to_owned),
             evidence: TaskMergeCheckItemEvidence {
+                review_hold: None,
                 receipt_ids: None,
                 commits: None,
                 detail: None,
@@ -306,7 +307,7 @@ impl Member {
         let policy = &self.judged.policy;
         let (reviewed, independent, covered_by) =
             self.review_items(git, policy.independence, &subject)?;
-        let review = self.journal.latest(&self.task);
+        let review = self.journal.merge_review(&self.task, &subject);
         let open = self.journal.findings.iter().any(|finding| {
             finding.severity == TaskFindingSeverity::Blocking && finding.action.is_none()
         });
@@ -339,7 +340,7 @@ impl Member {
                 } else if let Some(slot) = self
                     .journal
                     .latest_slot(&self.task)
-                    .filter(|slot| slot.split())
+                    .filter(|slot| slot.split() && !slot.called_off)
                 {
                     if let Some(parts) = slot.evidence(&self.journal) {
                         let unnamed = parts.iter().any(|(receipt, _)| {
@@ -358,7 +359,11 @@ impl Member {
                         CheckItem::skip(FilesNamed)
                     }
                 } else {
-                    let files = if let Some(text) = &self.review_text {
+                    let current_text = self
+                        .review_text
+                        .as_ref()
+                        .filter(|_| review == self.journal.latest(&self.task));
+                    let files = if let Some(text) = current_text {
                         Some(coverage::report_files(
                             repo.runner,
                             repo.path,
@@ -444,10 +449,29 @@ impl Member {
         policy: TaskIndependence,
         subject: &TaskSubject,
     ) -> Result<(CheckItem, CheckItem, Vec<TaskMergeMemberCoveredByItem>), TaskFault> {
+        if let Some(hold) = self.journal.review_hold(&self.task) {
+            let mut approved = CheckItem::fail(ReviewApproved, reviews::hold_reason(&hold));
+            approved.0.evidence.review_hold = Some(Box::new(reviews::explain_review_hold(
+                hold,
+                &self.journal,
+                &self.task,
+                subject,
+                &self.judged.policy,
+                &self.authors,
+            )));
+            return Ok((approved, CheckItem::skip(ReviewIndependent), Vec::new()));
+        }
+        if let Some(reason) = self.journal.called_off_refusal(&self.task, subject) {
+            return Ok((
+                CheckItem::fail(ReviewApproved, reason),
+                CheckItem::skip(ReviewIndependent),
+                Vec::new(),
+            ));
+        }
         if let Some(slot) = self
             .journal
             .latest_slot(&self.task)
-            .filter(|slot| slot.split())
+            .filter(|slot| slot.split() && !slot.called_off)
         {
             let round = slot.outcome(&self.journal, subject, || {
                 let TaskSubject::Commit { base, head } = subject else {
@@ -512,7 +536,7 @@ impl Member {
                 Vec::new(),
             ));
         }
-        let Some(review) = self.journal.latest(&self.task) else {
+        let Some(review) = self.journal.merge_review(&self.task, subject) else {
             return Ok((
                 CheckItem::fail(ReviewApproved, "none"),
                 CheckItem::skip(ReviewIndependent),

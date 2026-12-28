@@ -3687,6 +3687,7 @@ export const ru: typeof en = {
         head_changed: "Обновление коммита",
         dispatch_queued: "Назначение в очереди",
         dispatch_settled: "Результат назначения",
+        review_split_called_off: "Ревью по частям отменено",
         review_submitted: "Ревью",
         finding_resolved: "Исправление замечания",
         fix_verified: "Проверка исправления",
@@ -3873,6 +3874,23 @@ export const ru: typeof en = {
         `круг ${numbers.format(round)} из ${numbers.format(max)}, частей ${numbers.format(parts)}`,
       reviewPart: (round: number, part: number, total: number, scope: string) =>
         `Круг ${numbers.format(round)}, часть ${numbers.format(part)} из ${numbers.format(total)} · ${scope}`,
+      reviewHold: {
+        whole: (name: string) =>
+          `Задачу ещё проверяет ${name}. Дождитесь ответа или отзовите ревьюера.`,
+        part: (name: string) =>
+          `Эту часть проверяет ${name}. Дождитесь ответа или отзовите ревьюера.`,
+        count: (count: number) =>
+          `Осталось проверить: ${numbers.format(count)}.`,
+        unassigned:
+          "Оставшиеся части пока никто не проверяет. Дождитесь, пока их отдадут ревьюеру, или отмените ревью по частям.",
+        recall: "Отозвать ревьюера",
+        callOff: "Отменить ревью по частям",
+        calledOff: "Ревью по частям отменено",
+        consequence:
+          "Ответы останутся в истории. Если этот же коммит раньше одобрили целиком, прежнее одобрение снова будет действовать. Если нет, задаче понадобится новое ревью.",
+        needsReview:
+          "Ответы останутся в истории. Задаче понадобится новое ревью.",
+      },
       reviewAttempt: "Попытка ревью",
       reviewNoAnswer: "без ответа",
       partPlan: (
@@ -4041,6 +4059,7 @@ export const ru: typeof en = {
         no_branch: "ветки нет",
         dirty: "в рабочей папке есть несохранённое",
         none: "ревью не было",
+        review_in_progress: "ревью ещё идёт",
         parts_pending: "не все части ревью готовы",
         stale: "ревью для старого коммита",
         changes: "ревью просит правок",

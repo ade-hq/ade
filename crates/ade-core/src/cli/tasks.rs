@@ -138,7 +138,7 @@ impl Command {
                 &["--ready", "--blocked", "--declined", "--all-done"],
                 Some("--not-done"),
             )?,
-            "recall" => Options::parse(words, &["--why", "--queued-dispatch"], &[])?,
+            "recall" => Options::parse(words, &["--why", "--queued-dispatch"], &["--split-round"])?,
             "reassign" => Options::parse(words, &["--from", "--to"], &[])?,
             "close" => Options::parse_repeating(
                 words,
@@ -316,6 +316,14 @@ impl Command {
                     command.input["queued_dispatch_id"] =
                         id(dispatch, "Queued dispatch id")?.into();
                 }
+                if options.has("--split-round") {
+                    if command.input.get("queued_dispatch_id").is_some() {
+                        return Err(Failure::usage(
+                            "--split-round cannot be combined with --queued-dispatch",
+                        ));
+                    }
+                    command.input["split_round"] = true.into();
+                }
                 if options.has("--regression") {
                     command.input["regression"] = true.into();
                 }
@@ -405,7 +413,14 @@ impl Command {
                 return Ok(exit);
             }
             let task = get(client, project, key.as_deref()).await?;
-            if self.op == "task.recall" && input.get("queued_dispatch_id").is_none() {
+            if self.op == "task.recall" && input["split_round"] == true {
+                let assignment = task["review"]["hold"]["split_assignment_id"]
+                    .as_str()
+                    .ok_or_else(|| {
+                        Failure::not_found("The task has no outstanding split review")
+                    })?;
+                input["assignment_id"] = assignment.into();
+            } else if self.op == "task.recall" && input.get("queued_dispatch_id").is_none() {
                 let holder = caller_holder(client);
                 let own = items(&task, "assignments").find(|item| {
                     item["state"] == "open" && Some(&item["holder"]) == holder.as_ref()

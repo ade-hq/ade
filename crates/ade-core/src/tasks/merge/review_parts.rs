@@ -71,6 +71,18 @@ fn declared_parts_join_the_round_at_the_cap_and_cannot_merge_early() {
         assert_eq!(task["reviews"][1]["round"], 2);
         assert_eq!(task["reviews"][1]["budget_round"], 1);
         assert_eq!(repo.check(&[&id])["ready"], true);
+        assert_eq!(task["step"], "merge");
+        for caller in [&repo.pm, &Caller::Owner] {
+            repo.call(
+                caller,
+                "merge.approve",
+                json!({
+                    "project_id":repo.project,"integration_head":head,
+                    "members":[{"task_id":id,"head":head}]
+                }),
+            )
+            .unwrap();
+        }
 
         let refused = dispatch(&repo, &id, "b", None).unwrap_err();
         assert_eq!(refused.code, ErrorCode::RoundLimit);
@@ -602,5 +614,101 @@ fn calling_off_a_split_does_not_erase_changes_or_open_findings() {
                 "{check}"
             );
         }
+    });
+}
+
+#[test]
+fn closing_a_report_as_merged_waits_for_all_parts() {
+    run(async {
+        let repo = Repo::new().await;
+        let created = repo
+            .call(
+                &repo.pm,
+                "task.create",
+                json!({
+                    "project_id":repo.project, "kind":"research", "title":"Read the report"
+                }),
+            )
+            .unwrap();
+        let id = created["task"]["id"].as_str().unwrap();
+        repo.call(
+            &repo.pm,
+            "task.dispatch",
+            json!({
+                "task_id":id, "to":crate::tasks::caller_holder(&repo.worker), "purpose":"work"
+            }),
+        )
+        .unwrap();
+        let result = repo
+            .call(
+                &repo.worker,
+                "task.return",
+                json!({
+                    "task_id":id, "result":"ready", "summary":"Hand in", "report":"Two-part report"
+                }),
+            )
+            .unwrap();
+        let report = &result["task"]["report_id"];
+        repo.no_ci();
+        let give_whole = || {
+            repo.call(&repo.pm, "task.dispatch", json!({
+            "task_id":id, "to":crate::tasks::caller_holder(&repo.reviewer), "purpose":"review"
+        })).unwrap()
+        };
+        let approve = || {
+            repo.call(
+                &repo.reviewer,
+                "review.submit",
+                json!({
+                    "task_id":id,"of":{"kind":"report","report_id":report},
+                    "verdict":"approve","findings":[],"report":"Read the assigned section"
+                }),
+            )
+            .unwrap()
+        };
+        let close = || {
+            repo.call(
+                &Caller::Owner,
+                "task.close",
+                json!({
+                    "task_id":id, "outcome":"merged", "withdraw":true
+                }),
+            )
+        };
+        give_whole();
+        approve();
+        let whole = give_whole();
+        assert_eq!(
+            close().unwrap_err().details["items"][0]["reason"],
+            "review_in_progress"
+        );
+        repo.call(
+            &repo.pm,
+            "task.recall",
+            json!({
+                "assignment_id":whole["assignment_id"],"why":"Use a split instead"
+            }),
+        )
+        .unwrap();
+
+        let plan = json!([
+            {"id":"a","scope":"First section","paths":[]},
+            {"id":"b","scope":"Second section","paths":[]},
+        ]);
+        dispatch(&repo, id, "a", Some(plan)).unwrap();
+        assert_eq!(
+            close().unwrap_err().details["items"][0]["reason"],
+            "parts_pending"
+        );
+        approve();
+        assert_eq!(
+            close().unwrap_err().details["items"][0]["reason"],
+            "parts_pending"
+        );
+        assert_eq!(repo.detail(id)["step"], "review");
+        dispatch(&repo, id, "b", None).unwrap();
+        approve();
+        let closed = close().unwrap();
+        assert_eq!(closed["task"]["outcome"], "merged");
     });
 }

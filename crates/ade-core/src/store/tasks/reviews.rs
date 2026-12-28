@@ -100,16 +100,135 @@ pub(crate) struct Reviews {
 impl Reviews {
     pub(crate) fn latest_slot(&self, task: &TaskRecord) -> Option<&Slot> {
         let receipt = self.latest(task)?;
+        self.slot(receipt)
+    }
+
+    fn slot(&self, receipt: &TaskReviewReceipt) -> Option<&Slot> {
         self.slots
             .iter()
             .find(|(id, _)| id == &receipt.assignment_id)
             .map(|(_, slot)| slot)
     }
 
+    pub(crate) fn review_hold(&self, task: &TaskRecord) -> Option<TaskReviewHold> {
+        if task.summary.state != TaskState::Open {
+            return None;
+        }
+        let reviewer = task
+            .summary
+            .holder
+            .as_ref()
+            .filter(|holder| holder.purpose == TaskPurpose::Review)
+            .cloned();
+        let split = self.slots.last().filter(|(id, slot)| {
+            slot.opening == task.opened_at
+                && slot.split()
+                && !slot.called_off
+                && reviewer
+                    .as_ref()
+                    .is_none_or(|holder| &holder.assignment_id == id)
+        });
+        let parts_left =
+            split.map(|(_, slot)| slot.missing_parts(self).max(u64::from(reviewer.is_some())));
+        if reviewer.is_none() && parts_left.is_none_or(|left| left == 0) {
+            return None;
+        }
+        Some(TaskReviewHold {
+            reviewer,
+            split_assignment_id: split.map(|(id, _)| id.clone()),
+            parts_left,
+            previous_approval: None,
+        })
+    }
+
+    pub(crate) fn project_review_hold(&self, task: &mut TaskRecord) {
+        if self.review_hold(task).is_some()
+            && task
+                .summary
+                .holder
+                .as_ref()
+                .is_none_or(|holder| holder.purpose != TaskPurpose::Work)
+        {
+            task.summary.step = TaskStep::Review;
+        }
+    }
+
+    pub(crate) fn prior_whole_approval(
+        &self,
+        task: &TaskRecord,
+        subject: &TaskSubject,
+        before_round: u64,
+    ) -> Option<&TaskReviewReceipt> {
+        self.receipts
+            .iter()
+            .rev()
+            .find(|receipt| {
+                millis(&receipt.at).is_ok_and(|at| at >= task.opened_at)
+                    && self
+                        .slot(receipt)
+                        .is_none_or(|slot| slot.number < before_round && !slot.called_off)
+            })
+            .filter(|receipt| {
+                receipt.part.is_none()
+                    && receipt.verdict == TaskVerdict::Approve
+                    && receipt.subject == *subject
+            })
+    }
+
+    pub(crate) fn merge_review(
+        &self,
+        task: &TaskRecord,
+        subject: &TaskSubject,
+    ) -> Option<&TaskReviewReceipt> {
+        if let Some(slot) = self.latest_slot(task).filter(|slot| slot.called_off) {
+            self.prior_whole_approval(task, subject, slot.number)
+        } else {
+            self.latest(task)
+        }
+    }
+
+    pub(crate) fn called_off_refusal(
+        &self,
+        task: &TaskRecord,
+        subject: &TaskSubject,
+    ) -> Option<&'static str> {
+        let slot = self.latest_slot(task).filter(|slot| slot.called_off)?;
+        self.split_call_off_refusal(task, subject, slot)
+    }
+
+    pub(crate) fn split_call_off_refusal(
+        &self,
+        task: &TaskRecord,
+        subject: &TaskSubject,
+        slot: &Slot,
+    ) -> Option<&'static str> {
+        let previous = self.prior_whole_approval(task, subject, slot.number);
+        let unresolved = self
+            .receipts
+            .iter()
+            .rev()
+            .take_while(|receipt| previous.is_none_or(|old| old.round < receipt.round))
+            .any(|receipt| {
+                self.slot(receipt).is_some_and(|round| {
+                    round.opening == task.opened_at
+                        && (round.called_off || round.same_round(slot))
+                        && receipt.verdict == TaskVerdict::Changes
+                        && self
+                            .verification(receipt)
+                            .is_none_or(|fix| fix.subject != *subject)
+                })
+            });
+        if unresolved {
+            Some("changes")
+        } else {
+            previous.is_none().then_some("none")
+        }
+    }
+
     pub(crate) fn latest_plan(&self, task: &TaskRecord) -> Option<&Slot> {
         self.slots
             .last()
-            .filter(|(_, slot)| slot.opening == task.opened_at)
+            .filter(|(_, slot)| slot.opening == task.opened_at && !slot.called_off)
             .map(|(_, slot)| slot)
     }
 

@@ -66,6 +66,8 @@ pub(crate) struct Slot {
     pub(crate) number: u64,
     pub(crate) subject: TaskSubject,
     pub(crate) independence: TaskIndependence,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) called_off: bool,
     selected: Option<String>,
     plan: Vec<Scope>,
     carried: Vec<Carried>,
@@ -98,6 +100,14 @@ impl Slot {
 
     pub(crate) fn split(&self) -> bool {
         self.selected.is_some()
+    }
+
+    pub(crate) fn missing_parts(&self, journal: &Reviews) -> u64 {
+        self.standing(journal).filter(Option::is_none).count() as u64
+    }
+
+    pub(crate) fn same_round(&self, other: &Slot) -> bool {
+        self.opening == other.opening && self.number == other.number
     }
 
     pub(crate) fn covers(&self, files: &ReviewManifest, verified: &[&str]) -> bool {
@@ -402,7 +412,7 @@ pub(crate) fn admit(
         .task_review_slots(&task.summary.id, Some(task.opened_at), true)
         .map_err(|_| internal())?;
     let latest = slots.last().map(|(_, slot)| slot);
-    let same = latest.filter(|slot| slot.subject == *subject);
+    let same = latest.filter(|slot| !slot.called_off && slot.subject == *subject);
     if let (Some(current), Some(part)) = (same, args.review_part.as_deref())
         && available(&slots, current, part)
     {
@@ -450,6 +460,7 @@ pub(crate) fn admit(
         number,
         subject: subject.clone(),
         independence,
+        called_off: false,
         selected: args.review_part.clone(),
         plan: Vec::new(),
         carried: Vec::new(),
@@ -494,7 +505,7 @@ pub(crate) fn admit(
         .map_err(|_| internal())?;
     if let Some(previous) = journal
         .latest_slot(task)
-        .filter(|previous| previous.split())
+        .filter(|previous| previous.split() && !previous.called_off)
     {
         let scopes = previous.plan.iter().chain(
             previous

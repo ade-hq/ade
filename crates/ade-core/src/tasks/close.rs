@@ -107,6 +107,19 @@ pub(crate) fn close_with_receipt(
             .map(|a| a.id.clone())
             .collect()
     };
+    let manual_merge = args.outcome == TaskOutcome::Merged && merge.is_none();
+    let is_report = task.summary.head.is_none() && task.summary.report_id.is_some();
+    let journal = if manual_merge && is_report {
+        let journal = store
+            .task_reviews(&task.summary.id)
+            .map_err(|_| internal())?;
+        if let Some(hold) = journal.review_hold(task) {
+            return Err(reviews::hold_refusal(task, &hold));
+        }
+        Some(journal)
+    } else {
+        None
+    };
     if !outstanding.is_empty() && args.withdraw != Some(true) {
         return Err(error(
             TaskErrorCode::TaskBusy.into(),
@@ -115,8 +128,7 @@ pub(crate) fn close_with_receipt(
             json!({"assignment_ids": outstanding}),
         ));
     }
-    let manual_merge = args.outcome == TaskOutcome::Merged && merge.is_none();
-    if manual_merge && (task.summary.head.is_some() || task.summary.report_id.is_none()) {
+    if manual_merge && !is_report {
         return Err(chain::conflict("has_commit"));
     }
     let by = record::actor(caller)?;
@@ -191,18 +203,17 @@ pub(crate) fn close_with_receipt(
         };
     let policy = reviews::policy(store, task)?;
     let was_reviewed = assignments.iter().any(|a| a.purpose == TaskPurpose::Review);
-    if manual_merge && was_reviewed {
-        let journal = store
-            .task_reviews(&task.summary.id)
-            .map_err(|_| internal())?;
+    if let Some(journal) = journal.filter(|_| was_reviewed) {
+        let subject = super::returns::report_subject(store, task)?.ok_or_else(internal)?;
+        let called_off = journal
+            .latest_slot(task)
+            .is_some_and(|slot| slot.called_off);
+        let called_off_refusal = journal.called_off_refusal(task, &subject);
         let authors = independence::Authors::new(&assignments);
         let round = journal
             .latest_slot(task)
-            .filter(|slot| slot.split())
-            .map(|slot| {
-                let subject = super::returns::report_subject(store, task)?.ok_or_else(internal)?;
-                slot.outcome(&journal, &subject, || Err(internal()))
-            })
+            .filter(|slot| slot.split() && !slot.called_off)
+            .map(|slot| slot.outcome(&journal, &subject, || Err(internal())))
             .transpose()?;
         let independence = if let Some(round) = &round {
             accepted = if round.reason.is_none() {
@@ -228,8 +239,15 @@ pub(crate) fn close_with_receipt(
                 )
             })
         } else {
-            let latest = journal.latest(task);
-            if latest.is_none() {
+            let latest = journal.merge_review(task, &subject);
+            if called_off {
+                accepted = latest
+                    .filter(|_| called_off_refusal.is_none())
+                    .map(|review| TaskCloseAccepted {
+                        by: TaskCloseAcceptedBy::Review,
+                        receipt_id: review.id.clone(),
+                    });
+            } else if latest.is_none() {
                 accepted = None;
             }
             latest.and_then(|review| {
@@ -237,11 +255,11 @@ pub(crate) fn close_with_receipt(
             })
         };
         let mut items = Vec::new();
-        if accepted.is_none() && (round.is_some() || policy.independence != TaskIndependence::None)
+        if accepted.is_none()
+            && (called_off || round.is_some() || policy.independence != TaskIndependence::None)
         {
-            let reason = round
-                .as_ref()
-                .and_then(|round| round.reason)
+            let reason = called_off_refusal
+                .or_else(|| round.as_ref().and_then(|round| round.reason))
                 .unwrap_or_else(|| match last_review {
                     None => "none",
                     Some((_, _, subject)) if !covers(subject) => "stale",

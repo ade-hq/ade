@@ -1306,11 +1306,16 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           regression,
         });
       },
-      async recall(key, why) {
-        const id = idOf(feed, key);
-        const assignment = feed.byId.get(id)?.holder?.assignment_id;
+      async recall(key, why, review) {
+        const assignment =
+          review?.assignmentId ??
+          feed.byId.get(idOf(feed, key))?.holder?.assignment_id;
         if (!assignment) return;
-        await mutate(feed, "task.recall", { assignment_id: assignment, why });
+        await mutate(feed, "task.recall", {
+          assignment_id: assignment,
+          why,
+          ...(review?.splitRound ? { split_round: true } : {}),
+        });
       },
     };
   }

@@ -1087,6 +1087,80 @@ fn ready_report_for_review(root: &Root, brief: &Path) {
 }
 
 #[test]
+fn planning_holder_can_call_off_an_unassigned_split_review() {
+    if !delegated("task_commands::planning_holder_can_call_off_an_unassigned_split_review") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, brief) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    start_owner(&mut owner, &project, &account, "author", "worker");
+    start_owner(&mut owner, &project, &account, "reader", "reviewer");
+    ready_report_for_review(&root, &brief);
+    let plan = root.temp.path().join("review-plan.json");
+    fs::write(&plan, r#"[{"id":"a","scope":"First section","paths":[]},{"id":"b","scope":"Second section","paths":[]}]"#).unwrap();
+    let findings = root.temp.path().join("findings.json");
+    fs::write(&findings, "[]").unwrap();
+    let handout = tab_json(
+        &root,
+        "pm",
+        &[
+            "task",
+            "dispatch",
+            "ALPHA-1",
+            "--to",
+            "reader",
+            "--for",
+            "review",
+            "--review-part",
+            "a",
+            "--review-plan",
+            plan.to_str().unwrap(),
+        ],
+        0,
+    );
+    let report = handout["task"]["report_id"].as_str().unwrap();
+    tab_json(
+        &root,
+        "reader",
+        &[
+            "review",
+            "submit",
+            "ALPHA-1",
+            "--approve",
+            "--of-report",
+            report,
+            "--findings",
+            findings.to_str().unwrap(),
+            "--report",
+            brief.to_str().unwrap(),
+        ],
+        0,
+    );
+    let before = tab_json(&root, "pm", &["task", "show", "ALPHA-1"], 0);
+    assert_eq!(before["task"]["review"]["hold"]["parts_left"], 1);
+    tab_json(
+        &root,
+        "pm",
+        &[
+            "task",
+            "recall",
+            "ALPHA-1",
+            "--split-round",
+            "--why",
+            "Use a whole review instead",
+        ],
+        0,
+    );
+    let after = tab_json(&root, "pm", &["task", "show", "ALPHA-1"], 0);
+    assert_eq!(after["task"]["review"]["hold"], Value::Null);
+    assert_eq!(after["task"]["review"]["rounds_used"], 1);
+    assert_eq!(after["task"]["reviews"], before["task"]["reviews"]);
+}
+
+#[test]
 fn review_start_overrides_an_explicit_worker_set() {
     if !delegated("task_commands::review_start_overrides_an_explicit_worker_set") {
         return;

@@ -131,6 +131,7 @@ export function summaryTask(
           used: summary.review.rounds_used,
           max: summary.review.max_rounds,
           partPlan: summary.review.parts,
+          hold: summary.review.hold,
           verdict: summary.review.verdict,
         }
       : null,
@@ -622,8 +623,15 @@ const itemOrder: Record<MergeItem["state"], number> = {
   not_required: 3,
 };
 
-function itemOf(item: Common_TaskMergeCheckItem): MergeItem {
-  return { name: item.name, state: item.state, reason: item.reason };
+export function itemOf(item: Common_TaskMergeCheckItem): MergeItem {
+  return {
+    name: item.name,
+    state: item.state,
+    reason: item.reason,
+    ...(item.evidence.review_hold
+      ? { reviewHold: item.evidence.review_hold }
+      : {}),
+  };
 }
 
 /** Whether a merge waited for nothing because the repository has no checks. */
@@ -676,7 +684,12 @@ export function mergeOf(
         receipt.members.flatMap((member) => member.commits)
       ).map(shortCommit),
     };
-  const approved = receipt && receipt.state === "approved" ? receipt : null;
+  const holding =
+    detail.review?.hold ||
+    check?.members.some((member) =>
+      member.items.some((item) => item.evidence.review_hold),
+    );
+  const approved = !holding && receipt?.state === "approved" ? receipt : null;
   if (!check)
     return {
       status: "not_ready",

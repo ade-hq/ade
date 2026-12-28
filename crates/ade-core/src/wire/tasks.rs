@@ -500,6 +500,8 @@ wire_enum!(TaskReviewSummaryAcceptedBy { Review, Lead });
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskReviewSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold: Option<Box<TaskReviewHold>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parts: Option<TaskReviewProgress>,
     pub rounds_used: u64,
     pub max_rounds: u64,
@@ -508,6 +510,18 @@ pub struct TaskReviewSummary {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub accepted_by: Option<TaskReviewSummaryAcceptedBy>,
     pub covers: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskReviewHold {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<TaskCurrentHolder>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_assignment_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parts_left: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_approval: Option<bool>,
 }
 
 wire_enum!(TaskCiState {
@@ -732,6 +746,7 @@ wire_enum!(TaskEventKind {
     Raised,
     HeadChanged,
     ReviewSubmitted,
+    ReviewSplitCalledOff,
     FindingResolved,
     FixVerified,
     SameMakerAllowed,
@@ -1223,6 +1238,8 @@ wire_enum!(TaskMergeCheckItemState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskMergeCheckItemEvidence {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_hold: Option<Box<TaskReviewHold>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt_ids: Option<Vec<Uuid7>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1762,6 +1779,8 @@ pub struct TaskNotDoneSeenArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskRecallArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_round: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assignment_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
