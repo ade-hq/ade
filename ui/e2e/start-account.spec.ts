@@ -6781,6 +6781,16 @@ for (const width of [1200, 1440]) {
             stoppedButtonBox(start),
             stoppedButtonBox(output),
           ]);
+          const noteOrder = () =>
+            page
+              .locator(".stopped-role .stopped-role-note")
+              .evaluateAll((notes) =>
+                notes.map((note) =>
+                  note.matches("[data-note=cost]") ? "cost" : "account",
+                ),
+              );
+          const orderBefore = await noteOrder();
+          expect(orderBefore).toHaveLength(2);
           const [, point] = before;
           const held = press === "holding Show output";
           if (held) {
@@ -6801,6 +6811,12 @@ for (const width of [1200, 1440]) {
               mode === "managed" ? "account.plan.preview" : "account.resolve";
             await expect.poll(() => receivedTimes(page, op)).toBeGreaterThan(0);
             await settled(page);
+            expect
+              .soft(
+                await noteOrder(),
+                "The plan reply keeps the desktop note order",
+              )
+              .toEqual(orderBefore);
             expect(
               await Promise.all([
                 stoppedButtonBox(start),
