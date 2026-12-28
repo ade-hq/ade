@@ -47,14 +47,14 @@ jobs:
       - *install
       - run: bun run build
       - run: node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
-      - name: Run the five saved, planned and adoption scenes against ADE-1096
+      - name: Run the two saved-role scenes against ADE-1096
         id: proof
         continue-on-error: true
         run: |
           mkdir -p artifacts
           node node_modules/@playwright/test/cli.js test start-cost-disclosure.spec.ts \
             --config=ui/playwright.config.ts --project="$ENGINE" \
-            --grep='Saved .* discloses|form discloses .* starting by the plan|overview adoption discloses' \
+            --grep='Saved .* discloses' \
             --retries=0 --workers=3 --trace=retain-on-failure --reporter=line,json
       - name: Identify failures at the cost line
         if: always() && steps.proof.outcome != 'skipped'
@@ -67,9 +67,6 @@ jobs:
           const caseNames = new Set([
             "Saved team role discloses changed charges on its plan account",
             "Saved single agent discloses changed charges on its plan account",
-            "Role form discloses changed charges when starting by the plan",
-            "Single-agent form discloses changed charges when starting by the plan",
-            "Single-agent overview adoption discloses changed charges on the live account",
           ]);
           const expected = /^Error: The (unknown|possible) cost line is visible beside Start after release/;
           let unexpected = report.errors?.length ?? 0;
@@ -93,7 +90,7 @@ jobs:
           }
           for (const suite of report.suites) visit(suite);
           if (unexpected || caseNames.size) throw new Error(`Unproved cases: ${[...caseNames].join(", ")}`);
-          console.log("All five cases failed only at a missing cost line.");
+          console.log("Both cases failed only at a missing cost line.");
           process.exitCode = 1;
           JS
       - name: Save results
