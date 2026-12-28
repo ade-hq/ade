@@ -158,6 +158,7 @@ type Setup = FixtureBuild & {
   secondPlanRead?: "refuse";
   /** The core names an account for a client asked about by itself. */
   resolves?: true;
+  noAccountsFeature?: true;
   resolveAntigravity?: Result<"account.resolve">;
   /**
    * Why the core names no account: by the client for its launch order, by the id for an account that
@@ -597,7 +598,7 @@ function bridge(setup: Setup) {
                 protocol: 1,
                 core,
                 features: [
-                  "accounts",
+                  ...(setup.noAccountsFeature ? [] : ["accounts"]),
                   "account_plan",
                   "agents",
                   ...(setup.usageLimits ? ["usage"] : []),
@@ -636,11 +637,12 @@ async function open(
         | "roles"
         | "terminal"
         | "automaticPlan"
+        | "noAccountsFeature"
         | "usageLimits"
       >
     >,
   /** A tab of the project, or the common «Агенты». */
-  tab: "terminals" | "agents" | "common list" = "terminals",
+  tab: "terminals" | "agents" | "overview" | "common list" = "terminals",
   running = true,
 ) {
   const source = terminals[0]!;
@@ -6754,8 +6756,50 @@ for (const [width, overage] of [
   );
 }
 
+for (const overage of ["none", "possible"] as const) {
+  test(
+    `ADE-1092 stopped buttons keep their boxes without a press when charges are ${overage}`,
+    { annotation: stoppedCardChargeCoverage },
+    async ({ page }) => {
+      const account: Common_Account = {
+        ...legacyIncluded,
+        label: "Подписка для длительной работы над проектом",
+        overage,
+      };
+      const view = await stoppedCardWithAccount(page, 390, account, false);
+      const { output, start, accountLine, cost } = stoppedCardActions(page);
+      await output.scrollIntoViewIfNeeded();
+      await page.evaluate(() => document.fonts.ready);
+      const boxes = async () => [
+        await start.boundingBox(),
+        await output.boundingBox(),
+      ];
+      const before = await boxes();
+      await answerWith(
+        page,
+        "account.resolve",
+        resolvedLaunch(account, "client_default"),
+      );
+      await releaseAnswers(page);
+      await expect(accountLine).toContainText(account.label);
+      expect(
+        await boxes(),
+        "Both stopped buttons stay put when the answer arrives",
+      ).toEqual(before);
+      await expect(cost).toHaveCount(overage === "possible" ? 1 : 0);
+      await expect(start).toBeEnabled();
+      await settled(page);
+      expect(
+        await boxes(),
+        "Both stopped buttons stay put after lookup room is released",
+      ).toEqual(before);
+      expect(await view.relaunches()).toEqual([]);
+    },
+  );
+}
+
 test(
-  "ADE-1092 stopped Start and the palette wait for an unplanned account",
+  "ADE-1092 stopped Start waits for its account and keeps focus",
   { annotation: stoppedCardChargeCoverage },
   async ({ page }) => {
     const account: Common_Account = { ...legacyIncluded, overage: "possible" };
@@ -6769,16 +6813,6 @@ test(
     await expect(start).toBeDisabled();
     await start.focus();
     await expect(start).toBeFocused();
-
-    await page.keyboard.press("Control+K");
-    const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
-    const label = ru.actions.labels.roleStart;
-    await palette.getByRole("combobox").fill(label);
-    await palette.getByRole("option", { name: label, exact: true }).click();
-    expect(await view.relaunches()).toEqual([]);
-    if (await palette.isVisible()) await page.keyboard.press("Escape");
-
-    await start.focus();
     await answerWith(
       page,
       "account.resolve",
@@ -6796,32 +6830,159 @@ test(
   },
 );
 
-for (const answer of ["held", "error"] as const) {
+test(
+  "ADE-1092 the palette cannot start a stopped agent before the payer answer",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    const account: Common_Account = { ...legacyIncluded, overage: "possible" };
+    const view = await stoppedCardWithAccount(page, 390, account, true);
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
+    const label = ru.actions.labels.roleStart;
+    await palette.getByRole("combobox").fill(label);
+    await palette.getByRole("option", { name: label, exact: true }).click();
+    expect(
+      await view.relaunches(),
+      "The palette sends no Start before the payer answer",
+    ).toEqual([]);
+    if (await palette.isVisible()) await page.keyboard.press("Escape");
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(account, "client_default"),
+    );
+    await releaseAnswers(page);
+    await expect(stoppedCardActions(page).cost).toHaveText(
+      view.words.overagePossible(account.label),
+    );
+    await page.keyboard.press("Control+K");
+    await palette.getByRole("combobox").fill(label);
+    await palette.getByRole("option", { name: label, exact: true }).click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "new", expect_account_id: account.id }]);
+  },
+);
+
+for (const tab of ["agents", "common list", "overview"] as const) {
   test(
-    `ADE-1092 stopped Start shows the cost fallback after ${answer === "held" ? "five seconds" : "an error"}`,
+    `ADE-1092 stopped Start in ${tab} waits for the payer answer`,
     { annotation: stoppedCardChargeCoverage },
     async ({ page }) => {
-      await page.clock.install();
-      const view = await stoppedCardWithAccount(
+      await addLateAnswers(page, "account.resolve");
+      const account: Common_Account = {
+        ...legacyIncluded,
+        overage: "possible",
+      };
+      const saved = legacyStopped(false);
+      const terminal = {
+        ...saved,
+        state: tab === "common list" ? "lost" : "exited",
+        agent: { ...saved.agent, state: "ended" },
+      } satisfies Common_Terminal;
+      const view = await open(
         page,
+        "ru",
         390,
-        legacyIncluded,
-        true,
-        answer,
+        {
+          previews: byPlan,
+          unplanned: true,
+          terminal,
+          accounts: [account],
+          roles: [savedLegacyRole(terminal)],
+          ...(tab === "overview" && {
+            project: { ...teamProject, agent_mode: "single" as const },
+          }),
+        },
+        tab,
+        false,
       );
-      const { start, cost } = stoppedCardActions(page);
-      if (answer === "held") {
-        await expect(start).toBeDisabled();
-        await page.clock.fastForward(5_000);
-      }
-      await expect(cost).toHaveText(view.words.maybePaidStart);
+      await answerIsLate(page);
+      const scope = page.locator(
+        {
+          agents: ".roster-start",
+          "common list": ".global-roster-relaunch",
+          overview: ".project-panel-overview .role-tab-header",
+        }[tab],
+      );
+      const start = scope.locator(".role-tab-action > button.primary");
+      await expect(start).toBeVisible();
+      await start.dispatchEvent("click");
+      expect(
+        await view.relaunches(),
+        `Stopped Start in ${tab} sends nothing before the payer answer`,
+      ).toEqual([]);
+      await answerWith(
+        page,
+        "account.resolve",
+        resolvedLaunch(account, "client_default"),
+      );
+      await releaseAnswers(page);
+      await expect(scope.locator(".role-launch-cost")).toHaveText(
+        view.words.overagePossible(account.label),
+      );
       await expect(start).toBeEnabled();
-      expect(await view.relaunches()).toEqual([]);
       await start.click();
-      await expect.poll(view.relaunches).toMatchObject([{ session: "new" }]);
+      await expect
+        .poll(view.relaunches)
+        .toMatchObject([{ session: "new", expect_account_id: account.id }]);
     },
   );
 }
+
+test(
+  "ADE-1092 stopped Start shows the cost fallback immediately after an error",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    const view = await stoppedCardWithAccount(
+      page,
+      390,
+      legacyIncluded,
+      true,
+      "error",
+    );
+    const { start, cost } = stoppedCardActions(page);
+    await expect(cost, "A payer error shows the cost fallback").toHaveText(
+      view.words.maybePaidStart,
+    );
+    await expect(start).toBeEnabled();
+    expect(await view.relaunches()).toEqual([]);
+    await start.click();
+    await expect.poll(view.relaunches).toMatchObject([{ session: "new" }]);
+  },
+);
+
+test(
+  "ADE-1092 a core without account lookup shows the cost fallback immediately",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: byPlan,
+        unplanned: true,
+        noAccountsFeature: true,
+        terminal,
+        accounts: [legacyIncluded],
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    const { start, cost } = stoppedCardActions(page);
+    await expect(cost, "An older core shows the cost fallback").toHaveText(
+      view.words.maybePaidStart,
+    );
+    await expect(start).toBeEnabled();
+    expect(await sentTimes(page, "account.resolve")).toBe(0);
+    await start.click();
+    await expect.poll(view.relaunches).toMatchObject([{ session: "new" }]);
+  },
+);
 
 test(
   "ADE-1092 an already known account keeps Start live from the stop",
@@ -7099,9 +7260,10 @@ test(
 );
 
 test(
-  "ADE-913 Start goes immediately when the legacy account lookup has no answer",
+  "ADE-913 Start goes after five seconds when the legacy account lookup has no answer",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
+    await page.clock.install();
     await addLateAnswers(page, "account.resolve");
     const terminal = legacyStopped(false);
     const view = await open(
@@ -7119,9 +7281,21 @@ test(
     );
     await answerIsLate(page);
     await expect(page.locator("[data-launch-account]")).toHaveCount(0);
-    await page
-      .getByRole("button", { name: view.role.start, exact: true })
-      .click();
+    const start = page.getByRole("button", {
+      name: view.role.start,
+      exact: true,
+    });
+    await start.dispatchEvent("click");
+    expect(
+      await view.relaunches(),
+      "Start before five seconds sends nothing",
+    ).toEqual([]);
+    await page.clock.fastForward(5_000);
+    await expect(page.locator(".role-tab-header .role-launch-cost")).toHaveText(
+      view.words.maybePaidStart,
+    );
+    await expect(start).toBeEnabled();
+    await start.click();
     await expect.poll(view.relaunches).toHaveLength(1);
     const sent = (await view.relaunches())[0]!;
     expect(sent.session).toBe("new");
