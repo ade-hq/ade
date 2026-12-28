@@ -275,10 +275,18 @@ async fn dollar_limit_or_a_count_above_the_ceiling_never_sends_an_inference_requ
 #[tokio::test]
 async fn small_request_skips_the_counter_and_only_complete_identity_json_releases_its_hold() {
     let complete = final_response().to_string();
-    for (encoding, response, settles) in [
-        ("identity", complete.as_str(), true),
-        ("identity", &complete[..complete.len() - 1], false),
-        ("gzip", complete.as_str(), false),
+    for (encoding, response, expected) in [
+        ("identity", complete.as_str(), Outcome::Settled),
+        (
+            "identity",
+            &complete[..complete.len() - 1],
+            Outcome::Unresolved(UsageIssue::MissingUsage),
+        ),
+        (
+            "gzip",
+            complete.as_str(),
+            Outcome::Unresolved(UsageIssue::Encoding),
+        ),
     ] {
         let fixture = Fixture::new();
         let (listener, upstream) = server().await;
@@ -298,17 +306,10 @@ async fn small_request_skips_the_counter_and_only_complete_identity_json_release
                 }),
             )
             .await;
-        assert_eq!(
-            outcome,
-            Ok(if settles {
-                Outcome::Settled
-            } else {
-                Outcome::Unresolved
-            })
-        );
+        assert_eq!(outcome, Ok(expected));
         server.await.unwrap();
         let (held, charged, unresolved) = accounting(&fixture.store);
-        if settles {
+        if expected == Outcome::Settled {
             assert_eq!((held, charged, unresolved), (0, 123, 0));
         } else {
             assert!(held > 123);
