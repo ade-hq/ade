@@ -93,8 +93,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: brought, os: ubuntu-24.04 }
-          - { part: brought, os: windows-2025 }
+          - { part: long, os: ubuntu-24.04 }
+          - { part: long, os: windows-2025 }
     defaults:
       run:
         shell: bash
@@ -164,11 +164,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: mend-halves-payer, os: ubuntu-24.04 }
-          - { part: mend-halves-start, os: ubuntu-24.04 }
-          - { part: session-halves, os: ubuntu-24.04 }
-          - { part: lift-halves, os: ubuntu-24.04 }
-          - { part: round-halves, os: ubuntu-24.04 }
+          - { part: silence-halves, os: ubuntu-24.04 }
     defaults:
       run:
         shell: bash

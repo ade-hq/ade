@@ -72,6 +72,11 @@ brought)
     run --no-fail-fast --lib -- brought_back
   done
   run --no-fail-fast --lib -- cli:: ;;
+long)
+  for round in 1 2 3; do
+    echo "=== ROUND $round"
+    run --no-fail-fast --lib -- brought_back::long_silence
+  done ;;
 touched)
   run --no-fail-fast --lib -- cli::events account_plan::standing opencode dialogue mail_wake open_wait payer --skip brought_back ;;
 mend-halves-payer)
@@ -137,6 +142,8 @@ round-halves)
   only=cli::
   change $E 'goes_on(&result, end, Instant::now(), looks, asks)' 'goes_on(&result, end, Instant::now(), looks, asks && false)'
   half "the command does not say that it named no end" "a_wait_ends_only_with_the_answer_to_the_slice_that_named_its_end=it ended on an answer that knew nothing of its end"
+  ;;
+silence-halves)
   only=brought_back::long_silence
   change $B 'now() - since >= LONG_SILENCE_MS)' 'now() - since >= LONG_SILENCE_MS - LONG_SILENCE_MS)'
   half "the half hour is taken out" "half_an_hour_of_silence_waits_for_the_person_until_the_client_answers=a row before the half hour is over" "a_silence_after_a_long_pause_begins_anew=the pause counted as silence" "the_press_ends_the_long_silence=the tab and the row name one wait" ;;
