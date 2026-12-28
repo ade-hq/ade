@@ -5,6 +5,7 @@ use super::*;
 use claude_answers::Limits;
 
 mod in_settings;
+mod lost_prompt;
 mod signed_in_since;
 
 /// How old the numbers of an answer are.
