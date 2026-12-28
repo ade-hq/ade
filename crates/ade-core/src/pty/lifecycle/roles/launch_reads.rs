@@ -14,6 +14,8 @@ pub(super) struct LaunchReads<'a, 's> {
     pub(super) service: &'s Service,
     pub(super) store: &'a SharedStore,
     pub(super) principal: &'a Principal,
+    pub(super) plan_pick: bool,
+    pub(super) generated_title: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -26,7 +28,7 @@ struct LaunchState {
     project: ProjectRecord,
     mode: Option<AdapterAgentMode>,
     account_plan: crate::store::account_plan::AccountPlanRevision,
-    cwd: CanonicalPath,
+    location: Location,
     caller_set: Option<ControlSet>,
 }
 
@@ -145,7 +147,15 @@ impl LaunchReads<'_, '_> {
             return Err(changed());
         }
         if gates != Gates::Skipped {
-            gate::refuse_held(&store, &id)?;
+            if self.plan_pick {
+                if let Some(hold) =
+                    crate::pick::Hold::on(&store, &id, now()).map_err(store_failure)?
+                {
+                    return Err(managed_plan::held_after_choice(&hold));
+                }
+            } else {
+                gate::refuse_held(&store, &id)?;
+            }
             let project = resolve.project_id.as_deref();
             let at = now();
             let refusal = if gates.asked() {
@@ -172,6 +182,18 @@ impl LaunchReads<'_, '_> {
             sign_in,
             overage: row.account.overage,
         })
+    }
+
+    pub(super) fn finish_new_tab(&self, role: &mut AdapterRole) -> Result<u64> {
+        let store = self.store.lock().expect("store poisoned");
+        if self.generated_title {
+            let roles = store
+                .roles(Some(&role.project_id), true)
+                .map_err(store_failure)?;
+            let set = role.control.as_ref().ok_or_else(internal)?.set;
+            role.title = generated_title(set, self.principal.kind == PrincipalKind::Role, &roles);
+        }
+        next_tab_position(&store, &role.project_id)
     }
 
     fn state(
@@ -201,7 +223,8 @@ impl LaunchReads<'_, '_> {
                 .any(|other| {
                     mode == Some(AdapterAgentMode::Single)
                         || other.key == role.key
-                        || (other.legacy_title.is_some()
+                        || (!self.generated_title
+                            && other.legacy_title.is_some()
                             && same_title(other.shown_title(), role.shown_title()))
                 });
         let terminal = store.terminal(&row.id).map_err(store_failure)?;
@@ -222,7 +245,7 @@ impl LaunchReads<'_, '_> {
                 worktree_id: id.clone(),
             },
         );
-        let cwd = role_location(self.service, &store, &project.id, &cwd)?.cwd;
+        let location = role_location(self.service, &store, &project.id, &cwd)?;
         Ok(LaunchState {
             role: current,
             occupied,
@@ -242,7 +265,7 @@ impl LaunchReads<'_, '_> {
                 .revision(),
             project,
             mode,
-            cwd,
+            location,
             caller_set: crate::ipc::control::grants::current_set(&store, self.principal)?.set,
         })
     }

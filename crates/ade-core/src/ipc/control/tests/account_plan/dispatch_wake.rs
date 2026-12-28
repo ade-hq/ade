@@ -937,6 +937,17 @@ async fn a_preflighted_antigravity_new_session_reads_limits_only_once() {
     assert_eq!(ok(&updated)["account"]["limit_ceiling_percent"], 80);
     let role = first["role"]["id"].as_str().unwrap();
     let (mut lead, _) = core.capability(&team.lead_launch).await;
+    // The relaunch has a lead's ordinary scope over a worker they started.
+    let started_by = json!({"kind":"role","role_id":team.lead["role"]["id"]});
+    assert_eq!(
+        core.db()
+            .execute(
+                "UPDATE roles SET started_by = ?2 WHERE id = ?1",
+                params![role, started_by.to_string()],
+            )
+            .unwrap(),
+        1
+    );
 
     let reads = Arc::new(AtomicUsize::new(0));
     let (asked, question) = mpsc::channel();

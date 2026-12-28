@@ -2876,7 +2876,7 @@ pub(super) fn changed() -> super::Failure {
 
 /// The chosen account was put on hold between the choice and the start. The start picks again
 /// (`held_since_choice`); one that was already admitted settles with this.
-fn held_after_choice(hold: &Hold) -> super::Failure {
+pub(super) fn held_after_choice(hold: &Hold) -> super::Failure {
     error(
         ErrorCode::Conflict,
         "The chosen account was put on hold before launch",
