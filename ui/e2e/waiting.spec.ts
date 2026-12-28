@@ -252,6 +252,7 @@ test("a replaced Codex key leaves the idle worker's unread row in the Overview",
   ];
   const linkedSetup = {
     ...setup,
+    unreadWait: "unread_wait_routing" as const,
     accounts: accounts.map((account) =>
       account.id === keyAccount ? checked : account,
     ),
