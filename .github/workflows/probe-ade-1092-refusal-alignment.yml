@@ -1,0 +1,106 @@
+name: ADE-1092 stopped refusal alignment
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1092-refusal-alignment"]
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  types:
+    name: Page and browser types
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - &bun
+        name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &deps
+        name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Check page and browser types
+        run: bun run types
+
+  browser:
+    name: ${{ matrix.engine }} · ${{ matrix.suite }}
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+        suite: [alignment, control]
+        include:
+          - engine: webkit
+            suite: refusal-in-view
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
+      SUITE: ${{ matrix.suite }}
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *deps
+      - name: Restore the baseline style for the control
+        if: matrix.suite == 'control'
+        run: git restore --source=ae1d34343 -- ui/src/dialogue/dialogue.css
+      - name: Build the page
+        run: bun run build
+      - name: Pull the pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Check refusal positions
+        run: |
+          browser() {
+            local file=$1
+            shift
+            bash scripts/browser-e2e.sh "ui/e2e/$file.spec.ts" --project="$ENGINE" \
+              --workers=2 --retries=0 --reporter=list "$@"
+          }
+          case "$SUITE" in
+            alignment)
+              browser start-account --grep 'ADE-1092 (a refusal aligns|a desktop refusal stays below)' 2>&1 | tee browser.log
+              grep -Eq '^[[:space:]]*9 passed' browser.log
+              ;;
+            control)
+              if browser start-account --grep 'ADE-1092 a refusal aligns with its stopped card at 1440px' 2>&1 | tee browser.log; then
+                echo 'The unaligned refusal passed.'
+                exit 1
+              fi
+              grep -Eq '^[[:space:]]*1 failed' browser.log
+              grep -Fq "Error: The refusal text aligns with the stopped card's text" browser.log
+              ;;
+            refusal-in-view)
+              browser refusal-in-view --grep "a stopped role's refused start stands under its button only" 2>&1 | tee browser.log
+              grep -Eq '^[[:space:]]*1 passed' browser.log
+              ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: ADE-1092-refusal-alignment-${{ matrix.engine }}-${{ matrix.suite }}
+          path: |
+            browser.log
+            artifacts/browser/**/error-context.md
+            artifacts/browser/**/ru-1440-stopped-refusal-before.png
+            artifacts/browser/**/ru-1440-stopped-refusal-after.png
+          retention-days: 7
