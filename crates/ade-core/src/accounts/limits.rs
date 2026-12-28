@@ -103,7 +103,7 @@ impl Policy {
         at: i64,
     ) -> Result<bool> {
         Ok(store
-            .limits_asked_at(id)
+            .limits_last_question(id)
             .map_err(store_error)?
             .is_some_and(|asked| {
                 asked > stop && (0..self.min_interval_ms).contains(&at.saturating_sub(asked))
@@ -451,6 +451,11 @@ impl Service {
                     source != LimitSource::OpenCode2Console || !reading.windows.is_empty()
                 })
                 .and_then(|reading| reading.age_ms(at));
+            // A failed question of Codex can leave an older reading in its place.
+            let kept_age = (source == LimitSource::CodexAppServer)
+                .then_some(row.limit_failure)
+                .flatten()
+                .map(|(_, failed)| at.saturating_sub(failed));
             // A press needs its own proof. The other reads keep the reader's interval.
             let interval = self.accounts.limits.min_interval_ms;
             if !(source == LimitSource::AgyUsage && proof.is_some())
@@ -460,6 +465,7 @@ impl Service {
                         .asked_after_stop(&store, id, stop, at)?
                 } else {
                     read.floor_until = failure_age
+                        .or(kept_age)
                         .or(reading_age)
                         .filter(|age| *age < interval)
                         .map(|age| at.saturating_add(interval.saturating_sub(age)));
@@ -531,12 +537,22 @@ impl Service {
                 .and_then(|credits| super::extra_usage::Observation::codex(credits, asked_at));
             reading.codex_credits = credits;
             reading.codex_reset_grants = reset_grants;
+            // A failed question proves no room: a used-up window holds until its reset, or until
+            // a good answer comes.
+            let mut failure = None;
+            if !complete
+                && let Some(last) = &current.account.limits
+                && last.used_up_at(at)
+            {
+                reading.clone_from(last);
+                failure = Some(UsageNoneWhy::NoReading);
+            }
             let previous = current.account.overage;
             if store
                 .save_limit_answer_and_charges(
                     &mut current,
                     reading,
-                    None,
+                    failure,
                     (asked_at, at),
                     evidence,
                 )

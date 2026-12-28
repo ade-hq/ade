@@ -85,6 +85,9 @@ struct StoredLimits {
     /// Start of the question that produced these numbers. Older rows have no such evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked_at: Option<Millis>,
+    /// Start of a later question that failed and left these numbers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed_asked_at: Option<Millis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failure: Option<UsageNoneWhy>,
     /// The build of adehq that stored the failure.
@@ -353,6 +356,19 @@ impl Store {
         .flatten())
     }
 
+    /// Start of the last question, also of one that failed and left the numbers of an earlier one.
+    pub(crate) fn limits_last_question(&self, id: &str) -> Result<Option<Millis>, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT COALESCE(json_extract(reading, '$.failed_asked_at'),
+                             json_extract(reading, '$.asked_at'))
+             FROM account_readings WHERE account_id = ?1",
+            [id],
+            |row| Ok(row.get(0)?),
+        )?
+        .flatten())
+    }
+
     /// Change the recovery schedule without publishing an account edit or touching its evidence.
     pub(crate) fn save_extra_charge_recovery_wait(
         &self,
@@ -453,6 +469,8 @@ impl Store {
             return Ok(false);
         }
         // A reply cannot replace quota evidence newer than the question that produced it.
+        // A used-up window that still holds gives way only to a question that began after it was
+        // seen: of two that overlap, the stricter stays.
         // Charge evidence has its own ordering and can still be saved independently.
         let evidence_at = asked_at.map(|asked| {
             reading
@@ -460,11 +478,20 @@ impl Store {
                 .and_then(|reading| parse_limit_timestamp(&reading.read_at))
                 .map_or(asked, |sample| sample.min(asked))
         });
-        if let (Some(incoming), Some(current)) = (evidence_at, row.account.limits.as_ref())
-            && self
-                .limit_evidence_at(&row.account.id, current)?
-                .is_some_and(|current| current > incoming && current <= at)
-        {
+        let late = match (evidence_at, row.account.limits.as_ref()) {
+            (Some(incoming), Some(stored)) => {
+                let used_up = |reading: &AccountLimitReading| reading.used_up_at(at);
+                if used_up(stored) && !reading.as_ref().is_some_and(used_up) {
+                    parse_limit_timestamp(&stored.read_at)
+                        .is_some_and(|seen| seen >= incoming && seen <= at)
+                } else {
+                    self.limit_evidence_at(&row.account.id, stored)?
+                        .is_some_and(|current| current > incoming && current <= at)
+                }
+            }
+            _ => false,
+        };
+        if late {
             return match program.flatten() {
                 Some(observation) => self.save_charge_observation(row, observation, at),
                 None => Ok(false),
@@ -488,11 +515,14 @@ impl Store {
             return Ok(false);
         }
         // Saving a failure beside the same numbers does not give them a new question.
-        let asked_at = match asked_at {
-            None if reading.is_some() && row.account.limits == reading => {
-                self.limits_asked_at(&row.account.id)?
-            }
-            _ => asked_at,
+        let failed_asked_at = asked_at.filter(|_| failure.is_some());
+        let asked_at = if (asked_at.is_none() || failure.is_some())
+            && reading.is_some()
+            && row.account.limits == reading
+        {
+            self.limits_asked_at(&row.account.id)?
+        } else {
+            asked_at
         };
         let stored = reading.clone().or_else(|| {
             failure.map(|_| AccountLimitReading {
@@ -519,6 +549,7 @@ impl Store {
             let stored = StoredLimits {
                 reading,
                 asked_at,
+                failed_asked_at,
                 failure,
                 build,
                 numbered,

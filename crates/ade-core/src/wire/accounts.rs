@@ -569,6 +569,16 @@ impl AccountLimitReading {
         }
     }
 
+    /// Whether a window is used up at `at`. One without a reset is, until a newer answer comes.
+    pub(crate) fn used_up_at(&self, at: i64) -> bool {
+        self.windows.iter().any(|window| {
+            let used = window.used_percent.as_ref().and_then(|used| used.as_f64());
+            let reset = window.resets_at.as_deref().and_then(parse_limit_timestamp);
+            (window.reached || used.is_some_and(|used| used >= 100.0))
+                && reset.is_none_or(|reset| reset > at)
+        })
+    }
+
     pub(crate) fn age_ms(&self, at: i64) -> Option<i64> {
         Some(at.saturating_sub(parse_limit_timestamp(&self.read_at)?))
     }
