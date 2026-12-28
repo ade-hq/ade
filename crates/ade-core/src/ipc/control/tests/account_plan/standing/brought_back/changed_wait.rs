@@ -44,11 +44,16 @@ pub(super) async fn client_names(
 
 /// `ade event wait` for the mail, open in the core once this returns.
 pub(super) async fn waits(core: &Core, role: &Role, wait_ms: u64) -> Client {
+    let client = core.capability(&role.launch).await.0;
+    waits_on(core, role, client, wait_ms).await
+}
+
+/// The same on this connection of the agent, which has asked for nothing yet.
+pub(super) async fn waits_on(core: &Core, role: &Role, mut client: Client, wait_ms: u64) -> Client {
     let service = core.service();
     let tab = role.terminal["id"].as_str().unwrap();
     let generation = role.terminal["generation"].as_u64().unwrap();
     let before = service.mail.waits.calls(tab, generation);
-    let (mut client, _) = core.capability(&role.launch).await;
     let args = json!({"for": [{"kind": "mail"}], "wait_ms": wait_ms});
     let request = json!({"t": "req", "id": 1, "op": "event.wait", "args": args});
     client.send(&request).await;
@@ -63,7 +68,7 @@ pub(super) async fn waits(core: &Core, role: &Role, wait_ms: u64) -> Client {
 }
 
 /// The slice of a wait in which the command itself ends after `ends_in_ms`, as `ade` asks for it.
-async fn last_slice(core: &Core, role: &Role, wait_ms: u64, ends_in_ms: u64) -> Client {
+pub(super) async fn last_slice(core: &Core, role: &Role, wait_ms: u64, ends_in_ms: u64) -> Client {
     let features = [FEATURES, &["wait_end"]].concat();
     let auth = json!({"scheme": "role-capability", "proof": read_proof(&role.launch)});
     let (mut client, _) = core.hello(role.launch.pid, Some(auth), &features).await;

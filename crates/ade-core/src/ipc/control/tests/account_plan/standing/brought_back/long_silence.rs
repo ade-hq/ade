@@ -7,7 +7,7 @@ use super::{
     *,
 };
 
-const TOLD: &str = "changed_payer.silence_told";
+pub(super) const TOLD: &str = "changed_payer.silence_told";
 
 /// A letter waits here, and the client has said nothing when it was asked for it.
 async fn is_silent(core: &Core, vendor: &Vendor, pair: &Pair, role: &Role) {
@@ -28,7 +28,7 @@ async fn is_silent(core: &Core, vendor: &Vendor, pair: &Pair, role: &Role) {
 }
 
 /// The row of this tab once it is there, or once it is gone.
-async fn row_that(core: &Core, role: &Role, there: bool) -> Value {
+pub(super) async fn row_that(core: &Core, role: &Role, there: bool) -> Value {
     let mut row = Value::Null;
     for _ in 0..40 {
         row = changed_row(core, role).await;

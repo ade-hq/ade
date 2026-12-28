@@ -92,12 +92,22 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                     if method == "silent" {
                         return;
                     }
+                    if method == NOBODY {
+                        let status = json!({"authMethod": "none",
+                                            "configDirectory": home.map(PathBuf::from)});
+                        ctx.write_out(status.to_string().as_bytes()).unwrap();
+                        ctx.exit(1);
+                        return;
+                    }
                     let status = json!({"authMethod": method, "subscriptionType": "pro",
                                         "configDirectory": home.map(PathBuf::from)});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
                 ["mcp", "serve"] => claude_answers::answer(&ctx),
                 ["--safe-mode", ..] if registrations.open(&ctx) => claude_answers::answer(&ctx),
+                ["--safe-mode", ..] if *double.method.lock().unwrap() == Some(NOBODY) => {
+                    claude_answers::nobody(&ctx);
+                }
                 ["--safe-mode", ..] => {
                     let request = protocol_line(&ctx, &mut Vec::new()).unwrap();
                     assert_eq!(request["request"]["subtype"], "get_usage");
