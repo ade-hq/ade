@@ -650,3 +650,61 @@ async fn a_start_that_no_person_pressed_keeps_its_gates_after_the_stop() {
     .unwrap();
     assert_eq!(scene.program.questions(), asked);
 }
+
+/// Nobody can ask such an account, as every Claude Code account on Windows, and work past its plan
+/// may cost money: a used-up limit and an unknown one both put the question.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_cost_money() {
+    for used_up in [true, false] {
+        for resume in [true, false] {
+            let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+            let mut team = Team::start(&core).await;
+            let (account, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
+            let terms = json!({"account_id":account.id, "overage":"unknown"});
+            ok(&team.owner.req("account.update", terms).await);
+            if used_up {
+                account.reading(&core, 100, now() + HOUR);
+            }
+            {
+                let shared = core.service().store_handle().unwrap();
+                let row = shared.lock().unwrap().account(&account.id).unwrap();
+                assert!(crate::supervisor::duty::cannot_be_asked(&row.unwrap()));
+            }
+            let (op, mut args) = if resume {
+                let mut args = stop(&worker);
+                args["session"] = json!("resume");
+                ("agent.relaunch", args)
+            } else {
+                let args = json!({"project_id":team.project,
+                    "role":{"key":"other","title":"other"}, "client":"claude_code",
+                    "account_id":account.id, "cwd":{"kind":"project"}, "control":{"set":"worker"}});
+                ("agent.start", args)
+            };
+            let owner = &mut team.owner;
+            let asked = owner.mutation(op, args.clone(), Uuid::now_v7()).await;
+            println!("ADE1105 used up {used_up}, resume {resume}: {asked}");
+            assert_eq!(asked["ok"], false, "started without a question: {asked}");
+            assert!(
+                core.launches.try_recv().is_err(),
+                "started without a question"
+            );
+            let details = &asked["error"]["details"];
+            let (field, mut yes) = if used_up {
+                let field = "confirm_full_limit";
+                (field, json!({"read_at":details[field]["read_at"]}))
+            } else {
+                (OFFER, json!({"offer_id":details[OFFER]["offer_id"]}))
+            };
+            assert_eq!(details[field]["may_charge_extra"], true, "{asked}");
+            yes["confirm_extra_charge"] = json!(true);
+            args[field] = yes;
+            args["expect_account_id"] = json!(account.id);
+            let started = owner.mutation(op, args.clone(), Uuid::now_v7()).await;
+            ok(&started);
+            core.launches.recv_timeout(BOUND).unwrap();
+            let again = owner.mutation(op, args, Uuid::now_v7()).await;
+            assert_eq!(again["ok"], false, "one yes starts once: {again}");
+            assert!(core.launches.try_recv().is_err(), "one yes starts once");
+        }
+    }
+}
