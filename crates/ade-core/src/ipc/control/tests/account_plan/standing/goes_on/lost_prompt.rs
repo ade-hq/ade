@@ -19,6 +19,11 @@ fn limited_since(core: &Core, role: &Role) -> i64 {
 }
 
 async fn finishes(core: &Core, role: &mut Role, stop: StopReport) {
+    reports_turn_end(core, role, stop).await;
+    idle(core, &mut role.peer, &role.terminal, &role.launch).await;
+}
+
+async fn reports_turn_end(core: &Core, role: &mut Role, stop: StopReport) {
     role.reports(
         "UserPromptSubmit",
         json!({"prompt_id": PROMPT, "prompt": "Check the build"}),
@@ -54,7 +59,6 @@ async fn finishes(core: &Core, role: &mut Role, stop: StopReport) {
     if !matches!(stop, StopReport::Truncated) {
         assert_eq!(role.state(core), "waiting_input");
     }
-    idle(core, &mut role.peer, &role.terminal, &role.launch).await;
 }
 
 async fn waits(owner: &mut Client, project: &str, role: &Role) -> Value {
@@ -495,6 +499,7 @@ async fn matching_stop_ids_dated_limits_and_key_accounts_keep_their_existing_pat
         ("dated", StopReport::NoId),
         ("key", StopReport::NoId),
     ] {
+        println!("Checking the {name} stop");
         let (core, vendor, mut owner, pair) = with_pair(quiet_core()).await;
         let mut role = Role::limited(&core, &mut owner, &pair, name).await;
         let since = limited_since(&core, &role);
@@ -518,7 +523,12 @@ async fn matching_stop_ids_dated_limits_and_key_accounts_keep_their_existing_pat
                 )
                 .await);
         }
-        finishes(&core, &mut role, report).await;
+        if name == "dated" {
+            // The saved Stop and reset prove this path even without an idle notification.
+            reports_turn_end(&core, &mut role, report).await;
+        } else {
+            finishes(&core, &mut role, report).await;
+        }
         let service = core.service();
         let shared = service.store_handle().unwrap();
         let terminal = role.terminal["id"].as_str().unwrap();
