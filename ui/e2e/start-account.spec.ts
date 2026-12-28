@@ -7770,6 +7770,55 @@ test(
   },
 );
 
+for (const activation of ["button.click()", "Space", "Enter"] as const) {
+  test(
+    `ADE-1092 stopped Start accepts ${activation} without a pointer`,
+    { annotation: stoppedCardChargeCoverage },
+    async ({ page }) => {
+      const terminal = legacyStopped(false);
+      const view = await open(
+        page,
+        "ru",
+        390,
+        {
+          previews: byPlan,
+          unplanned: true,
+          noAccountsFeature: true,
+          terminal,
+          accounts: [legacyIncluded],
+          roles: [savedLegacyRole(terminal)],
+        },
+        "terminals",
+        false,
+      );
+      const { start } = stoppedCardActions(page);
+      await expect(start).toBeEnabled();
+      await start.evaluate((button: HTMLButtonElement) => {
+        document.addEventListener(
+          "click",
+          (event) => {
+            if (event.composedPath().includes(button))
+              document.body.dataset.startClickDetail = String(event.detail);
+          },
+          { capture: true, once: true },
+        );
+      });
+      if (activation === "button.click()")
+        await start.evaluate((button: HTMLButtonElement) => button.click());
+      else await start.press(activation);
+
+      const detail = await page
+        .locator("body")
+        .getAttribute("data-start-click-detail");
+      console.info(`ADE-1092 ${activation}: click detail ${detail}`);
+      expect(detail).toBe("0");
+      await expect.poll(view.relaunches).toMatchObject([{ session: "new" }]);
+      await settled(page);
+      expect(await view.relaunches()).toHaveLength(1);
+    },
+  );
+}
+
 test(
   "ADE-1021 opens a project terminal without a surcharge notice",
   { tag: "@webkit" },
