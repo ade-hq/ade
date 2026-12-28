@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
+import type { Args } from "../src/ipc/wire";
 import type {
   Common_Account,
   Common_AdapterRole,
@@ -1190,6 +1191,8 @@ for (const scenario of ["full", "older core", "unknown"] as const) {
         },
       };
       const paidElsewhere = { kind: "way" } as const;
+      const readAt = "2026-12-27T07:00:00.000Z";
+      const offerId = "5ed392f8-2cfd-44cb-8495-6f8d45e59f45";
       await page.setViewportSize({ width: 390, height: 844 });
       await page.addInitScript(() =>
         localStorage.setItem("ade.ui.language.v1", "ru"),
@@ -1208,7 +1211,7 @@ for (const scenario of ["full", "older core", "unknown"] as const) {
               unknownLimit: {
                 account: account.id,
                 name: account.label,
-                offerId: "5ed392f8-2cfd-44cb-8495-6f8d45e59f45",
+                offerId,
                 mayChargeExtra: true,
                 paidElsewhere,
               },
@@ -1216,7 +1219,7 @@ for (const scenario of ["full", "older core", "unknown"] as const) {
           : {
               fullLimit: {
                 account: account.id,
-                readAt: "2026-12-27T07:00:00.000Z",
+                readAt,
                 refusesResolve: true,
                 ...(scenario === "full" && { paidElsewhere }),
               },
@@ -1262,14 +1265,32 @@ for (const scenario of ["full", "older core", "unknown"] as const) {
       await expect(
         dialog.getByRole("button", { name: text.cancel }),
       ).toBeFocused();
-      await dialog.getByRole("button", { name: text.cancel }).click();
-      const attempts = (await controlRequests(page)).filter(
-        ({ op }) => op === "agent.relaunch",
-      );
-      expect(attempts).toHaveLength(1);
-      expect(attempts[0]?.args).toMatchObject({ session: "resume" });
-      expect(attempts[0]?.args).not.toHaveProperty("confirm_full_limit");
-      expect(attempts[0]?.args).not.toHaveProperty("confirm_unknown_limit");
+      const attempts = async () =>
+        (await controlRequests(page)).filter(
+          ({ op }) => op === "agent.relaunch",
+        );
+      const first = await attempts();
+      expect(first).toHaveLength(1);
+      expect(first[0]?.args).toMatchObject({ session: "resume" });
+      expect(first[0]?.args).not.toHaveProperty("confirm_full_limit");
+      expect(first[0]?.args).not.toHaveProperty("confirm_unknown_limit");
+      if (scenario === "older core") {
+        await dialog.getByRole("button", { name: text.cancel }).click();
+        expect(await attempts()).toHaveLength(1);
+      } else {
+        await dialog
+          .getByRole("button", { name: text.resume, exact: true })
+          .click();
+        await expect.poll(attempts).toHaveLength(2);
+        const second = (await attempts())[1]?.args as Args<"agent.relaunch">;
+        expect(second.session).toBe("resume");
+        if (scenario === "unknown")
+          expect(second.confirm_unknown_limit).toEqual({
+            offer_id: offerId,
+            confirm_extra_charge: true,
+          });
+        else expect(second.confirm_full_limit).toEqual({ read_at: readAt });
+      }
     },
   );
 }
