@@ -584,7 +584,11 @@ impl Member {
             .receipts(sources.iter().map(|(id, _, _)| (*id).clone()).collect());
         let independent = CheckItem::reason(
             ReviewIndependent,
-            independence::review_reason(policy, &independence::Authors::new(&self.authors), review),
+            independence::review_reason(
+                self.journal.independence(&review.assignment_id, policy),
+                &independence::Authors::new(&self.authors),
+                review,
+            ),
         )
         .receipts(vec![review.id.clone()]);
         let mut covered_by = Vec::new();

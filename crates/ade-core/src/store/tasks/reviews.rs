@@ -90,6 +90,7 @@ pub(super) fn put_same_maker(
 #[derive(Default)]
 pub(crate) struct Reviews {
     pub(crate) slots: Vec<(String, Slot)>,
+    review_terms: BTreeMap<String, TaskIndependence>,
     pub(crate) rounds_used: u64,
     pub(crate) receipts: Vec<TaskReviewReceipt>,
     pub(crate) findings: Vec<TaskFinding>,
@@ -238,6 +239,19 @@ impl Reviews {
             .filter(|receipt| millis(&receipt.at).is_ok_and(|at| at >= task.opened_at))
     }
 
+    pub(crate) fn independence(
+        &self,
+        assignment_id: &str,
+        current: TaskIndependence,
+    ) -> TaskIndependence {
+        self.slots
+            .iter()
+            .find(|(id, slot)| id == assignment_id && slot.split())
+            .map(|(_, slot)| slot.independence)
+            .or_else(|| self.review_terms.get(assignment_id).copied())
+            .unwrap_or(current)
+    }
+
     pub(crate) fn verification(&self, review: &TaskReviewReceipt) -> Option<&TaskFixVerification> {
         self.verifications
             .iter()
@@ -264,6 +278,35 @@ impl Store {
                       json_extract(review_slot, '$.number'), started_at, id",
             params![id, opened_at, occupied_only],
             |row| Ok((row.get("id")?, from_json(row, "review_slot")?)),
+        )
+    }
+
+    pub(crate) fn task_review_grant(
+        &self,
+        task: &TaskRecord,
+        rounds_used: u64,
+        max_rounds: u64,
+    ) -> Result<Option<i64>, StoreError> {
+        if rounds_used < max_rounds {
+            return Ok(None);
+        }
+        read_one(
+            &self.connection,
+            "SELECT e.n FROM task_events e
+             WHERE e.task_id = ?1 AND e.kind = 'updated'
+               AND json_extract(e.data, '$.allow_review_round.opening') = ?2
+               AND json_extract(e.data, '$.allow_review_round.rounds_used') = ?3
+               AND json_extract(e.data, '$.allow_review_round.max_rounds') = ?4
+               AND NOT EXISTS (SELECT 1 FROM task_assignments a
+                 WHERE a.task_id = e.task_id AND json_extract(a.review_slot, '$.grant') = e.n)
+             ORDER BY e.n DESC LIMIT 1",
+            params![
+                task.summary.id,
+                timestamp(task.opened_at),
+                integer(rounds_used)?,
+                integer(max_rounds)?
+            ],
+            |row| row.get(0),
         )
     }
 
@@ -369,8 +412,28 @@ impl Store {
         }
         let mut receipts: Vec<_> = by_id.into_values().collect();
         receipts.sort_by_key(|receipt| receipt.round);
+        use crate::wire::strictness::StrictnessReview;
+        let terms = read_many(
+            &self.connection,
+            "SELECT id, json_extract(strictness, '$.values.review') AS review
+             FROM task_assignments WHERE task_id = ?1 AND purpose = 'review'
+               AND json_extract(strictness, '$.step') <> 'own'",
+            [task_id],
+            |row| {
+                let review: StrictnessReview = from_text(row, "review")?;
+                let independence = match review {
+                    StrictnessReview::None => TaskIndependence::None,
+                    StrictnessReview::Session => TaskIndependence::Role,
+                    StrictnessReview::Vendor | StrictnessReview::Several => {
+                        TaskIndependence::Vendor
+                    }
+                };
+                Ok((row.get::<_, String>("id")?, independence))
+            },
+        )?;
         Ok(Reviews {
             slots,
+            review_terms: terms.into_iter().collect(),
             rounds_used: self.task_review_rounds_in_opening(task_id)?,
             receipts,
             findings: result.into_values().collect(),

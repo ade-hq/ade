@@ -1371,6 +1371,7 @@ impl Service {
 }
 
 struct ReviewSummaryInputs {
+    round_granted: bool,
     policy: TaskPolicy,
     checkout: Option<returns::Checkout>,
     report: Option<TaskSubject>,
@@ -1393,6 +1394,10 @@ impl ReviewSummaryInputs {
             &self.policy,
             &self.assignments,
         );
+        if let Some(review) = &mut task.summary.review {
+            review.opening = Some(crate::supervisor::timestamp(task.opened_at));
+            review.round_granted = self.round_granted;
+        }
     }
 }
 
@@ -1412,8 +1417,15 @@ fn review_inputs(
     } else {
         None
     };
+    let policy = reviews::policy(store, task)?;
+    let max = task.max_review_rounds.unwrap_or(policy.max_review_rounds);
+    let round_granted = store
+        .task_review_grant(task, journal.rounds_used, max)
+        .map_err(|_| internal())?
+        .is_some();
     Ok(Some(ReviewSummaryInputs {
-        policy: reviews::policy(store, task)?,
+        round_granted,
+        policy,
         checkout: returns::Checkout::load(store, task, None)?,
         report,
         assignments: if journal.latest_plan(task).is_some_and(|plan| plan.split())

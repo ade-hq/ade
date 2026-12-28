@@ -262,10 +262,7 @@ pub(crate) fn submit(
         .iter()
         .find(|(id, _)| id == &assignment.id)
         .map(|(_, slot)| slot.clone());
-    let independence = slot
-        .as_ref()
-        .filter(|slot| slot.split())
-        .map_or(policy.independence, |slot| slot.independence);
+    let independence = reviews.independence(&assignment.id, policy.independence);
     let authors = Authors::new(assignments);
     let vendors = independence::makers(&assignment.generations);
     let reason = authors.reason(independence, &assignment.holder, &vendors);
@@ -1002,6 +999,8 @@ fn set_summary(
     }
     summary.review = Some(TaskReviewSummary {
         hold: None,
+        opening: None,
+        round_granted: false,
         rounds_used,
         max_rounds,
         accepted_by,
@@ -1081,6 +1080,8 @@ pub(crate) fn summarize(
     } else if rounds > 0 || hold.is_some() {
         task.summary.review = Some(TaskReviewSummary {
             hold: None,
+            opening: None,
+            round_granted: false,
             rounds_used: rounds,
             max_rounds,
             accepted_by: None,
@@ -1204,6 +1205,8 @@ pub(crate) fn summarize_closed(task: &mut TaskRecord, policy: &TaskPolicy) {
     });
     task.summary.review = Some(TaskReviewSummary {
         hold: None,
+        opening: None,
+        round_granted: false,
         rounds_used,
         max_rounds: task.max_review_rounds.unwrap_or(policy.max_review_rounds),
         verdict: close.verdict.map(summary_verdict),

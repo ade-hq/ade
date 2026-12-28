@@ -3541,6 +3541,7 @@ export type Common_task_result = {
 };
 
 export type Common_task_update_args = {
+  allow_review_round?: Common_TaskReviewGrant;
   board?: Common_TaskBoardPatch;
   board_before_id?: Common_Uuid7 | null;
   parent_id?: Common_Uuid7 | null;
@@ -6190,6 +6191,8 @@ export type Common_TaskSummary = {
   stacked_on: Common_Uuid7 | null;
   review: {
     hold?: Common_TaskReviewHold;
+    opening?: Common_Timestamp;
+    round_granted?: boolean;
     parts?: Common_TaskReviewProgress;
     rounds_used: number;
     max_rounds: number;
@@ -6277,6 +6280,7 @@ export type Common_TaskEvent = {
   by: Common_TaskActor;
   at: Common_Timestamp;
   data: {
+    allow_review_round?: Common_TaskReviewGrant;
     queued_dispatch?: Common_TaskQueuedDispatch;
     board?: Common_TaskBoard;
     comment?: Common_TaskCommentBody;
@@ -6350,6 +6354,12 @@ export type Common_TaskUnreadDispatch = {
   title: string;
   resume: boolean;
   resume_by_owner: boolean;
+};
+
+export type Common_TaskReviewGrant = {
+  opening: Common_Timestamp;
+  rounds_used: number;
+  max_rounds: number;
 };
 
 export type Common_TaskCommentBody = string;

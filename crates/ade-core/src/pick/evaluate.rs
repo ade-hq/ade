@@ -734,10 +734,15 @@ impl Snapshot {
                         &review.subject,
                         review.review_part.as_deref(),
                     )?;
+                let exhausted =
+                    if let Some(max) = max_rounds.filter(|&max| !joining && spent >= max) {
+                        store.task_review_grant(&task, spent, max)?.is_none()
+                    } else {
+                        false
+                    };
                 Some(Review {
-                    refusal: review_refusal(&task, &review.subject).or(max_rounds
-                        .is_some_and(|max| !joining && spent >= max)
-                        .then_some("round_limit")),
+                    refusal: review_refusal(&task, &review.subject)
+                        .or(exhausted.then_some("round_limit")),
                     independence: policy
                         .map_or(TaskIndependence::Vendor, |policy| policy.independence),
                     assignments: store.task_assignments(&task.summary.id)?,

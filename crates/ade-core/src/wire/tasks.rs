@@ -498,9 +498,21 @@ wire_enum!(TaskReviewSummaryVerdict { Approve, Changes });
 wire_enum!(TaskReviewSummaryAcceptedBy { Review, Lead });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskReviewGrant {
+    pub opening: Timestamp,
+    pub rounds_used: u64,
+    pub max_rounds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskReviewSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hold: Option<Box<TaskReviewHold>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opening: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub round_granted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parts: Option<TaskReviewProgress>,
     pub rounds_used: u64,
@@ -773,6 +785,8 @@ wire_enum!(TaskEventDataCause {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskEventData {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_review_round: Option<TaskReviewGrant>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queued_dispatch: Option<TaskQueuedDispatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1679,6 +1693,8 @@ pub struct TaskQueuedDispatch {
 #[serde(deny_unknown_fields)]
 pub struct TaskUpdateArgs {
     pub task_id: Uuid7,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_review_round: Option<TaskReviewGrant>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub board: Option<TaskBoardPatch>,
     #[serde(

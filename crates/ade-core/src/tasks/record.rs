@@ -140,7 +140,7 @@ pub(crate) fn create_for(
                 target: target.clone(),
                 strictness: None,
             };
-            steps.under(store, args.parent_id.as_deref(), own)
+            steps.under_kind(store, args.parent_id.as_deref(), own, args.kind)
         })
         .map_err(|_| internal())?;
     validate_rounds(caller, OP, &judged.policy, args.max_review_rounds)?;
@@ -478,6 +478,39 @@ pub(crate) fn update_for(
             &mut fields,
         );
     }
+    if let Some(grant) = &args.allow_review_round {
+        if !matches!(caller, Caller::Owner) {
+            return Err(denied(caller, OP, "owner_only"));
+        }
+        if !fields.is_empty() {
+            return Err(invalid(
+                "/args/allow_review_round",
+                "Allow the round separately from other changes",
+            ));
+        }
+        require_open(task)?;
+        let max = task
+            .max_review_rounds
+            .unwrap_or(strictness::in_force(store, task)?.policy.max_review_rounds);
+        let used = store
+            .task_used_review_rounds(task)
+            .map_err(|_| internal())?;
+        if grant.opening != timestamp(task.opened_at)
+            || grant.rounds_used != used
+            || grant.max_rounds != max
+            || used < max
+        {
+            return Err(super::chain::conflict("review_round_changed"));
+        }
+        if store
+            .task_review_grant(task, used, max)
+            .map_err(|_| internal())?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        fields.push("allow_review_round".into());
+    }
     if fields.is_empty() {
         return Ok(None);
     }
@@ -495,6 +528,7 @@ pub(crate) fn update_for(
         data: TaskEventData {
             fields: Some(fields),
             board: board_change,
+            allow_review_round: args.allow_review_round.clone(),
             ..TaskEventData::default()
         },
     }))
