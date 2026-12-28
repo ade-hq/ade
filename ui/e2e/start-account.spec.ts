@@ -12055,6 +12055,7 @@ test(
     const warning = page.getByText(ru.core.antigravityRoute.warning, {
       exact: true,
     });
+    await expect(form.start).toBeEnabled({ timeout: 6_500 });
     const moved = await pressThroughAnswer(page, form.start, async () => {
       await expect.poll(() => receivedTimes(page, op)).toBeGreaterThan(answers);
       await expect(warning).toHaveCount(0);

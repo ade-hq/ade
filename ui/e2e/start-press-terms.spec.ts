@@ -27,6 +27,7 @@ import {
   holdAnswers,
   publishEvent,
   receivedTimes,
+  refuseFromLoad,
   releaseAnswers,
   sentTimes,
 } from "./support/late-answer";
@@ -863,6 +864,183 @@ test.describe("ADE-1096 outside review controls", () => {
       await releaseWithNamedDefault(form, start);
     },
   );
+});
+
+test.describe("ADE-1096 unnamed account at Start", () => {
+  const resolveOp = "account.resolve";
+  const checking = ru.accounts.plan.checking;
+  const choose = ru.accounts.extraCharges.unchosen;
+
+  for (const surface of ["role form", "single-agent form"] as const) {
+    const single = surface === "single-agent form";
+    async function open(page: Page, account: Common_Account, refused = false) {
+      const role = roles[2]!;
+      await setup(
+        page,
+        {
+          accounts: [account],
+          roles: single ? [{ ...role, state: "ended", terminal_id: null }] : [],
+          terminals: [],
+          planPreviews: {},
+        },
+        refused ? undefined : resolveOp,
+      );
+      if (refused) await refuseFromLoad(page, [resolveOp]);
+      await page.goto(
+        single
+          ? `/?project=${singleId}&tab=overview`
+          : `/?project=${teamId}&tab=agents`,
+      );
+      await page
+        .getByRole("button", {
+          name: single ? ru.projectRun.startAgent : ru.team.roster.add,
+          exact: true,
+        })
+        .click();
+      const form = single
+        ? page.locator(".single-agent-start:visible")
+        : page.getByRole("form", { name: ru.team.roleForm.title });
+      if (!single)
+        await form
+          .getByRole("textbox", { name: ru.team.roleForm.name, exact: true })
+          .fill("Штатный агент");
+      const start = form.locator('button[type="submit"]');
+      if (refused) {
+        await expect
+          .poll(() => receivedTimes(page, resolveOp))
+          .toBeGreaterThan(0);
+      } else {
+        await answerIsLate(page);
+      }
+      await expect(start).toBeEnabled({ timeout: single ? 1_500 : 6_500 });
+      return { form, start };
+    }
+
+    const resolveAs = async (page: Page, account: Common_Account) => {
+      const next = resolution(account);
+      await answerWith(page, resolveOp, {
+        ...next,
+        binding: { ...next.binding, resolved_by: "client_default" },
+      } satisfies Result<"account.resolve">);
+      await releaseAnswers(page);
+    };
+
+    const selectAccount = async (form: Locator, account: Common_Account) => {
+      await form
+        .getByRole("combobox", { name: ru.terminal.single.account })
+        .click();
+      await form
+        .page()
+        .getByRole("option", { name: account.label, exact: true })
+        .click();
+    };
+
+    for (const overage of ["possible", "unknown"] as const) {
+      test(
+        `${surface} asks before starting on an unnamed account with ${overage} charges`,
+        engines,
+        async ({ page }) => {
+          const account = { ...original, overage };
+          const { form, start } = await open(page, account);
+          const unnamed = form.getByText(accountText.narrowOverageUnknown, {
+            exact: true,
+          });
+          await expect
+            .soft(unnamed, "An unnamed account has the unknown-charge line")
+            .toBeVisible();
+          const initialReads = await sentTimes(page, resolveOp);
+          await start.click();
+          await expectNoRequest(page, "agent.start");
+          await expect(start).toHaveText(checking);
+          await expect(start).toBeDisabled();
+          await expect
+            .poll(() => sentTimes(page, resolveOp))
+            .toBe(initialReads + 1);
+
+          await resolveAs(page, account);
+          await expect(unnamed).toHaveCount(0);
+          await expect(
+            form.getByRole("combobox", { name: ru.terminal.single.account }),
+          ).toContainText(account.label);
+          const cost =
+            overage === "possible"
+              ? accountText.overagePossible
+              : accountText.overageUnknown;
+          await expect(
+            form.getByText(cost(account.label), { exact: true }),
+          ).toBeVisible();
+          await expectNoRequest(page, "agent.start");
+          await expectFreshPress(start, "agent.start");
+          const requests = (await controlRequests(page)).filter(
+            ({ op }) => op === "agent.start",
+          );
+          expect(requests[0]?.args).toMatchObject({
+            expect_account_id: account.id,
+          });
+        },
+      );
+    }
+
+    test(
+      `${surface} starts with one press on a named account with no extra charges`,
+      engines,
+      async ({ page }) => {
+        const { form, start } = await open(page, original);
+        await resolveAs(page, original);
+        await expect(
+          form.getByRole("combobox", { name: ru.terminal.single.account }),
+        ).toContainText(original.label);
+        await expect(
+          form.getByText(accountText.narrowOverageUnknown, { exact: true }),
+        ).toHaveCount(0);
+        await expectFreshPress(start, "agent.start");
+        const requests = (await controlRequests(page)).filter(
+          ({ op }) => op === "agent.start",
+        );
+        expect(requests[0]?.args).toMatchObject({
+          expect_account_id: original.id,
+        });
+      },
+    );
+
+    for (const outcome of ["silent", "refused"] as const) {
+      test(
+        `${surface} can name an account by hand after the check is ${outcome} twice`,
+        engines,
+        async ({ page }) => {
+          const { form, start } = await open(
+            page,
+            chargeable,
+            outcome === "refused",
+          );
+          const initialReads = await sentTimes(page, resolveOp);
+          await start.click();
+          await expectNoRequest(page, "agent.start");
+          await expect
+            .poll(() => sentTimes(page, resolveOp))
+            .toBe(initialReads + 1);
+          await expect(
+            form.getByText(choose, { exact: true }),
+            "The form asks for a manual choice when the check cannot name an account",
+          ).toBeVisible({ timeout: 6_500 });
+          await expectNoRequest(page, "agent.start");
+          await selectAccount(form, chargeable);
+          await expect(
+            form.getByText(accountText.overagePossible(chargeable.label), {
+              exact: true,
+            }),
+          ).toBeVisible();
+          await expectFreshPress(start, "agent.start");
+          const requests = (await controlRequests(page)).filter(
+            ({ op }) => op === "agent.start",
+          );
+          expect(requests[0]?.args).toMatchObject({
+            account_id: chargeable.id,
+          });
+        },
+      );
+    }
+  }
 });
 
 for (const single of [true, false]) {
