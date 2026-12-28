@@ -21,7 +21,10 @@ const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
 
 /// The seconds that one press of a person may still spend on questions about limits and extra
 /// charges, however many accounts it asks and however often it chooses. Only the waiting counts.
-pub(crate) struct PressedWait(Cell<Duration>);
+pub(crate) struct PressedWait {
+    left: Cell<Duration>,
+    gate_read: Cell<Option<(String, PressedLimitAnswer)>>,
+}
 
 #[derive(Default)]
 pub(crate) struct PressedLimitAnswer {
@@ -31,22 +34,34 @@ pub(crate) struct PressedLimitAnswer {
 
 impl Default for PressedWait {
     fn default() -> Self {
-        Self(Cell::new(PRESSED_CHARGE_WAIT))
+        Self {
+            left: Cell::new(PRESSED_CHARGE_WAIT),
+            gate_read: Cell::new(None),
+        }
     }
 }
 
 impl PressedWait {
     pub(crate) fn is_spent(&self) -> bool {
-        self.0.get().is_zero()
+        self.left.get().is_zero()
     }
 
     pub(crate) fn deadline(&self) -> Instant {
-        Instant::now() + self.0.get()
+        Instant::now() + self.left.get()
     }
 
     /// The time of the reading that this question brought, if one came in what is left.
     pub(crate) fn ask(&self, service: &Service, account: String) -> Option<String> {
-        self.ask_with_proof(service, account).fresh
+        let answer = self.ask_with_proof(service, account.clone());
+        let fresh = answer.fresh.clone();
+        self.gate_read.set(Some((account, answer)));
+        fresh
+    }
+
+    /// The start gate returns only whether it asked. Keep its answer with the press for the launch.
+    pub(crate) fn take_gate_read(&self, account: &str) -> Option<PressedLimitAnswer> {
+        let (asked, answer) = self.gate_read.take()?;
+        (asked == account).then_some(answer)
     }
 
     pub(crate) fn ask_with_proof(&self, service: &Service, account: String) -> PressedLimitAnswer {
@@ -55,9 +70,9 @@ impl PressedWait {
     }
 
     pub(crate) fn with_time<T>(&self, run: impl FnOnce(Instant) -> T) -> T {
-        let (left, began) = (self.0.get(), Instant::now());
+        let (left, began) = (self.left.get(), Instant::now());
         let result = run(began + left);
-        self.0.set(left.saturating_sub(began.elapsed()));
+        self.left.set(left.saturating_sub(began.elapsed()));
         result
     }
 }
