@@ -179,7 +179,10 @@ function strengthReference(client: string) {
 }
 
 /** Fill known strengths and reject new tiers outside the guided scale. */
-export function prepareRuleStrengths(draft: Policy, previous: Policy | undefined) {
+export function prepareRuleStrengths(
+  draft: Policy,
+  previous: Policy | undefined,
+) {
   const tables = draft.kinds;
   const saved = previous?.kinds;
   if (!isPolicyObject(tables)) return;

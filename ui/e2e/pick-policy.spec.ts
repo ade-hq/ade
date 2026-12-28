@@ -1810,7 +1810,9 @@ test("model rules show the version, offer family efforts and save a word compari
   await expect(effort).toHaveText("Среднее");
   const advanced = await openAdvanced(editor, text);
   const document = advanced.getByRole("textbox", { name: text.document });
-  expect(JSON.parse(await document.inputValue()).kinds.standing[0]).toMatchObject({
+  expect(
+    JSON.parse(await document.inputValue()).kinds.standing[0],
+  ).toMatchObject({
     model: "opus",
     effort: "medium",
     tier: 4,

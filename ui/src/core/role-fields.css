@@ -61,7 +61,9 @@
   display: flex;
 }
 
-.role-field-row .dropdown[data-has-footer]:not(.model-default-named) .dropdown-value {
+.role-field-row
+  .dropdown[data-has-footer]:not(.model-default-named)
+  .dropdown-value {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

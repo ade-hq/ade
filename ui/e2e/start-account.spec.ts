@@ -3550,9 +3550,7 @@ for (const width of [390, 1440]) {
       await model.click();
       await page.getByRole("option").first().click();
       await expect(line).toHaveCount(0);
-      await expect(model).toHaveText(
-        words.modelPicker.namedDefault("GPT-5.6"),
-      );
+      await expect(model).toHaveText(words.modelPicker.namedDefault("GPT-5.6"));
       await model.scrollIntoViewIfNeeded();
       await shot(page, {
         path: info.outputPath(`ade-582-replacement-ru-${width}.png`),
@@ -3562,17 +3560,13 @@ for (const width of [390, 1440]) {
       await account.click();
       await page.getByRole("option", { name: chosen.label }).click();
       await expect(line).toHaveCount(0);
-      await expect(model).toHaveText(
-        words.modelPicker.namedDefault("GPT-5.6"),
-      );
+      await expect(model).toHaveText(words.modelPicker.namedDefault("GPT-5.6"));
       await account.click();
       await page
         .getByRole("option", { name: view.words.byPlan(planned.label) })
         .click();
       await expect(line).toHaveCount(0);
-      await expect(model).toHaveText(
-        words.modelPicker.namedDefault("GPT-5.6"),
-      );
+      await expect(model).toHaveText(words.modelPicker.namedDefault("GPT-5.6"));
       await list(words.modelPicker.effort).click();
       await page.getByRole("option").nth(1).click();
       await view.submitReplacement();
