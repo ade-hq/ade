@@ -41,7 +41,7 @@ if [ "${1:-}" = scene-window ]; then
   exit "$code"
 fi
 # Clients whose limits nobody reads, as Qwen Code and Claude Code on another sign-in.
-if [[ ${1:-} =~ ^(reader|without-reader|without-ended|first-form|open)$ ]]; then
+if [[ ${1:-} =~ ^(reader|without-reader|without-ended|without-turn|first-form)$ ]]; then
   code=0
   one() { # <must> <round> <name> <cargo test's own words>
     local must=$1 log="logs/${3##*::}-$2.log" name=$3 fell=no
@@ -64,9 +64,11 @@ if [[ ${1:-} =~ ^(reader|without-reader|without-ended|first-form|open)$ ]]; then
   last=store::claude::tests::a_stop_goes_by_the_last_turn_of_a_client_that_names_only_its_end
   for round in 1 2 3; do
     case $1 in
-      open)
-        # For the print: whether one yes, whose agent had no turn, lets a second press through.
+      without-turn)
+        # One yes, whose agent had no turn, lets the next press through.
         one fall "$round" "$qwen::a_press_after_a_yes_and_no_turn_asks_again" --test claude_adapter
+        one fall "$round" "$module::stop_after_question::a_press_on_claude_after_a_yes_asks_again_until_that_agent_has_had_a_turn" --lib
+        one pass "$round" "$qwen::a_press_after_a_letter_was_worked_on_asks_nobody" --test claude_adapter
         ;;
       first-form)
         text='had a good turn since'
@@ -93,9 +95,12 @@ if [[ ${1:-} =~ ^(reader|without-reader|without-ended|first-form|open)$ ]]; then
         for name in a_press_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody \
           a_press_after_a_yes_and_a_new_402_asks_again \
           a_press_after_a_good_turn_asks_nobody_also_once_that_agent_has_ended \
+          a_press_after_a_yes_and_no_turn_asks_again \
+          a_press_after_a_letter_was_worked_on_asks_nobody \
           a_letter_goes_with_the_yes_and_waits_for_no_limit_after_it; do
           one $own "$round" "$qwen::$name" --test claude_adapter
         done
+        one pass "$round" "$module::stop_after_question::a_press_on_claude_after_a_yes_asks_again_until_that_agent_has_had_a_turn" --lib
         text='the stop went with its agent'
         one $own "$round" "$agy::a_press_after_an_antigravity_stop_asks_also_once_the_agent_has_ended" --lib
         text='failed: QwenCode$'

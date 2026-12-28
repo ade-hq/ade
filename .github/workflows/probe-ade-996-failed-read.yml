@@ -64,7 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
-        list: [reader, without-ended, without-reader, counted, restart, locked, open]
+        list: [reader, without-ended, without-reader, counted, restart, locked, without-turn]
         include:
           - { os: ubuntu-24.04, list: first-form }
     defaults:
@@ -85,7 +85,6 @@ jobs:
           case "${{ matrix.list }}" in
             without-*) set -- "closed-${{ matrix.list }}" ;;
             first-form) set -- closed form ;;
-            open) set -- closed yes open ;;
             *) set -- closed ;;
           esac
           node "$RUNNER_TEMP/ade-996/arm.mjs" "$@"

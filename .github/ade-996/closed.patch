@@ -895,10 +895,10 @@ index 67a278b7988e2658c9bcfeb52362ad4aee85b58c..a95ed1b1dfeb3ec903dfb8c87472c399
      assert_eq!(
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2152b56e1f8260a744b523516b7eb7b00502686b
+index 0000000000000000000000000000000000000000..7a5b51a1c797d4437a3cc16b9be162800835585a
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
-@@ -0,0 +1,849 @@
+@@ -0,0 +1,936 @@
 +//! A person presses on an account whose room was asked for before an agent stopped at its limit.
 +use super::{
 +    failed_read::{Failure, HOUR, Program, after, answered},
@@ -1748,6 +1748,93 @@ index 0000000000000000000000000000000000000000..2152b56e1f8260a744b523516b7eb7b0
 +    assert_eq!(answer["ok"], true, "a good turn did not end the stop");
 +    core.launches.recv_timeout(BOUND).unwrap();
 +}
++
++/// One yes is for one start, also where nobody can ask Claude Code. Until the agent has had a turn
++/// the next press asks again; after a good turn on the letter that went with the yes it does not.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_press_on_claude_after_a_yes_asks_again_until_that_agent_has_had_a_turn() {
++    for (ended, works) in [(false, false), (true, false), (false, true)] {
++        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
++        let mut team = Team::start(&core).await;
++        let (account, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
++        let terms = json!({"account_id":account.id, "overage":"unknown"});
++        ok(&team.owner.req("account.update", terms).await);
++        if works {
++            let args = team.assignment(&worker, "Count the rows").await;
++            ok(&dispatch(&mut team.owner, args).await);
++        }
++        let owner = &mut team.owner;
++        let mut args = stop(&worker);
++        args["session"] = json!("resume");
++        let asked = owner
++            .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
++            .await;
++        let first = asked["error"]["details"][OFFER]["offer_id"].clone();
++        assert!(first.is_string(), "started without a question: {asked}");
++        let yes = |mut args: Value, offer: &Value| {
++            args[OFFER] = json!({"offer_id":offer, "confirm_extra_charge":true});
++            args["expect_account_id"] = json!(account.id);
++            args
++        };
++        let started = owner
++            .mutation("agent.relaunch", yes(args, &first), Uuid::now_v7())
++            .await;
++        let resumed = ok(&started).clone();
++        let launch = core.launches.recv_timeout(BOUND).unwrap();
++        let terminal = &resumed["terminal"];
++        let mut peer = verified_claude(&core, terminal, &launch, true).await;
++        let mut args = stop(&resumed);
++        if works {
++            let told = launch.args.last().unwrap();
++            assert!(told.contains("ade mail inbox"), "{told}");
++            let prompt = json!({"hook_event_name":"UserPromptSubmit",
++                "session_id":launch.session, "prompt":told});
++            hook(&mut peer, terminal, "UserPromptSubmit", prompt).await;
++            let end = json!({"hook_event_name":"Stop", "session_id":launch.session});
++            hook(&mut peer, terminal, "Stop", end).await;
++            wait("the good turn", || {
++                (adapter(&core, terminal)?["binding"]["state"] == "waiting_input").then_some(())
++            })
++            .await;
++        } else if ended {
++            ok(&owner
++                .mutation("agent.stop", args.clone(), Uuid::now_v7())
++                .await);
++            wait("the end of the agent", || {
++                terminal_generation(&core, terminal, 2)
++                    .is_none()
++                    .then_some(())
++            })
++            .await;
++        }
++        args["session"] = json!("resume");
++        let again = owner
++            .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
++            .await;
++        println!("ADE1105 Claude Code after the yes, ended {ended}, a turn {works}: {again}");
++        if works {
++            assert_eq!(again["ok"], true, "a good turn did not end the stop");
++            core.launches.recv_timeout(BOUND).unwrap();
++            continue;
++        }
++        assert_eq!(again["ok"], false, "started without a question: {again}");
++        let offer = &again["error"]["details"][OFFER];
++        assert_eq!(offer["may_charge_extra"], true, "{again}");
++        let offer = &offer["offer_id"];
++        assert_ne!(*offer, first, "{again}");
++        let old = owner
++            .mutation("agent.relaunch", yes(args.clone(), &first), Uuid::now_v7())
++            .await;
++        assert_eq!(old["ok"], false, "one yes started two agents: {old}");
++        assert!(core.launches.try_recv().is_err(), "one yes starts once");
++        let started = owner
++            .mutation("agent.relaunch", yes(args, offer), Uuid::now_v7())
++            .await;
++        assert_eq!(started["ok"], true, "a fair yes was refused: {started}");
++        core.launches.recv_timeout(BOUND).unwrap();
++        assert!(core.launches.try_recv().is_err(), "one yes starts once");
++    }
++}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs b/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs
 index 35e3c2f13256c668178c4660d674eff59702784e..a981c1e559361b6a5e70da6d862d34e1d9df4b17 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs
@@ -2119,9 +2206,18 @@ index 40f5295fa1b7d297a195c284b84aa65e8a188591..8ca911c7dedc93e255cc6b6c51cd0a10
 +    assert!(terminal_generation(&case.core, role.terminal(), 2).is_some());
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/room_wakes.rs b/crates/ade-core/src/ipc/control/tests/account_plan/room_wakes.rs
-index ed1166a0eace9c2f8005192b3b3a9057f8278f2f..e1adce12563cb5d78a8eaf1c6f42a0cb4a07e804 100644
+index ed1166a0eace9c2f8005192b3b3a9057f8278f2f..ab87ceafe6ed00a821b99064acf1535bc4ba27fb 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/room_wakes.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/room_wakes.rs
+@@ -3,7 +3,7 @@
+ use ade_platform::Signal;
+ 
+ use super::{
+-    holds::{hold, lift, store},
++    holds::{hold, lift},
+     *,
+ };
+ use crate::pty::tests_hook;
 @@ -27,11 +27,10 @@ fn core(tick: u32) -> Core {
  }
  
@@ -2919,10 +3015,53 @@ index cdcf141c51392873a5bb1ff9fec9f94c46b0ef96..d0967b8e5d09f4b4a489eb557c1d6e08
              gate_clock: Arc::default(),
              wait_changed: Arc::default(),
 diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
-index e15ea745a2b38636e69c08e2239bd59034846c48..79215dcd463e547c2a35841fb21ec2862310d630 100644
+index e15ea745a2b38636e69c08e2239bd59034846c48..f632bdd8a92cf3a0657ca7c72dd0efc9f58591a7 100644
 --- a/crates/ade-core/src/store/claude.rs
 +++ b/crates/ade-core/src/store/claude.rs
-@@ -564,10 +564,10 @@ impl Store {
+@@ -452,6 +452,32 @@ impl Store {
+         generation: u64,
+         binding: &AdapterSession,
+         account: Option<&str>,
++    ) -> Result<(Option<CarriedLimit>, bool), StoreError> {
++        self.limit_of_session(terminal, generation, binding, account, true)
++    }
++
++    /// The same for the question before a person's press. A start that a person let go on answers
++    /// for that start alone: until its session has had a turn, the stop before it still stands.
++    pub(crate) fn limit_before_press(
++        &self,
++        terminal: &str,
++        generation: u64,
++        binding: &AdapterSession,
++        account: Option<&str>,
++    ) -> Result<Option<CarriedLimit>, StoreError> {
++        Ok(self
++            .limit_of_session(terminal, generation, binding, account, false)?
++            .0)
++    }
++
++    /// `released`: a start that let the letters go on ends the stop before it.
++    fn limit_of_session(
++        &self,
++        terminal: &str,
++        generation: u64,
++        binding: &AdapterSession,
++        account: Option<&str>,
++        released: bool,
+     ) -> Result<(Option<CarriedLimit>, bool), StoreError> {
+         let record = account.map(|id| self.account(id)).transpose()?.flatten();
+         let keeps_undated = record
+@@ -556,7 +582,8 @@ impl Store {
+                     carried.resets_at = mark.resets_at.or_else(|| read_reset(carried.since));
+                     return Ok(still_waits(carried));
+                 }
+-                if past.released_undated_resume
++                if released
++                    && past.released_undated_resume
+                     && row.end_reason != Some(EndReason::SpawnFailed)
+                     && past.ended_in != Some(AdapterState::AtLimit)
+                 {
+@@ -564,10 +591,10 @@ impl Store {
                  }
                  resets_at = resets_at.or(mark.resets_at);
              }
@@ -2937,7 +3076,7 @@ index e15ea745a2b38636e69c08e2239bd59034846c48..79215dcd463e547c2a35841fb21ec286
                  continue;
              }
              if !same || past.ended_in != Some(AdapterState::AtLimit) {
-@@ -2101,6 +2101,83 @@ mod tests {
+@@ -2101,6 +2128,83 @@ mod tests {
          assert_eq!(ended_mark.resets_at, None);
      }
  
@@ -3035,7 +3174,7 @@ index af0d4a8b12e7d9bd37704629875a269458d24d07..0a5a3f959a0d783b0300c124c0ea0a40
  pub(crate) mod window_close;
  
 diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
-index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..19b973b0fdd065aa6ce3ed743779c7c177f5385e 100644
+index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..3bb31be364fdd7b58f651fb5424c54b06654b77c 100644
 --- a/crates/ade-core/src/store/undated_limits.rs
 +++ b/crates/ade-core/src/store/undated_limits.rs
 @@ -1,4 +1,7 @@
@@ -3141,7 +3280,7 @@ index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..19b973b0fdd065aa6ce3ed743779c7c1
 +                continue;
 +            }
 +            let limit = self
-+                .limit_left_by_session(
++                .limit_before_press(
 +                    &terminal,
 +                    generation + 1,
 +                    &state.binding.session,
@@ -3269,10 +3408,10 @@ index def1a57106636005043577676dcc17e1d09cb38c..a45f73eb4315d0d2bce992e0607be43c
  
 diff --git a/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs b/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7405eec6d49c92eb1e4c77e2055cf5496c0c736f
+index 0000000000000000000000000000000000000000..b300e2ba0418ed9d5eb4ff96adbaf336415ec3cd
 --- /dev/null
 +++ b/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,352 @@
 +//! A person's press on a Qwen Code account after its subscription's 402. adehq has no way to ask Qwen
 +//! Code for its limits, so the press puts a question at once where work may cost money.
 +
@@ -3497,13 +3636,10 @@ index 0000000000000000000000000000000000000000..7405eec6d49c92eb1e4c77e2055cf549
 +        let welcome = self.fixture.core.read(&mut *connection);
 +        assert_eq!(welcome["features"], greeting["features"]);
 +        self.fixture.connection = connection;
-+        let db = self.fixture.db();
-+        let team = "UPDATE projects SET agent_mode = 'team' WHERE id = ?1";
-+        let changed = db.execute(team, [self.fixture.project.as_str()]);
-+        assert_eq!(changed.unwrap(), 1);
-+        let seat = "UPDATE roles SET seat = 'worker' WHERE id = ?1";
-+        let changed = db.execute(seat, [self.first["role"]["id"].as_str()]);
-+        assert_eq!(changed.unwrap(), 1);
++        let team = json!({"project_id":self.fixture.project, "mode":"team"});
++        ok(self.fixture.read("project.set_agent_mode", team));
++        let worker = json!({"role_id":self.first["role"]["id"], "set":"worker"});
++        ok(self.fixture.read("role.set_control", worker));
 +    }
 +
 +    /// A task for the agent, which comes to it as a letter.
@@ -3574,6 +3710,59 @@ index 0000000000000000000000000000000000000000..7405eec6d49c92eb1e4c77e2055cf549
 +        setup.gives("Count the columns");
 +        setup.free("with the next letter");
 +    }
++}
++
++/// One yes is for one start. Until its agent has had a turn, the stop still stands: the next press
++/// asks again, the old yes is worth nothing, and the new one starts one agent.
++#[test]
++fn a_press_after_a_yes_and_no_turn_asks_again() {
++    const FIELD: &str = "confirm_unknown_limit";
++    for ended in [false, true] {
++        let (mut setup, asked) = press("unknown", true, true);
++        says_yes(&mut setup, &asked, true);
++        let second = setup.generation() + 1;
++        if ended {
++            setup.ends(second);
++        }
++        let mut args = resume_of(&setup, second);
++        let again = setup.fixture.write("agent.relaunch", args.clone());
++        println!("ADE1105 after the yes without a turn, ended {ended}: {again}");
++        let offer = asks(&setup, &again, true, 2)["offer_id"].clone();
++        let first = &asked["error"]["details"][FIELD]["offer_id"];
++        assert_ne!(offer, *first, "{again}");
++        args["expect_account_id"] = setup.source.clone();
++        args[FIELD] = json!({"offer_id":first, "confirm_extra_charge":true});
++        let old = setup.fixture.write("agent.relaunch", args.clone());
++        println!("ADE1105 the old yes, ended {ended}: {old}");
++        assert_eq!(old["ok"], false, "one yes started two agents: {old}");
++        assert_eq!(setup.launches.lock().unwrap().len(), 2, "{old}");
++        args[FIELD] = json!({"offer_id":offer, "confirm_extra_charge":true});
++        let started = setup.fixture.write("agent.relaunch", args);
++        assert_eq!(started["ok"], true, "a fair yes was refused: {started}");
++        let tab = setup.tab();
++        setup.fixture.qw_wait_generation(&tab, second + 1);
++        assert_eq!(setup.launches.lock().unwrap().len(), 3, "{started}");
++    }
++}
++
++/// The letter that went with the yes was worked on, so nothing is left to ask.
++#[test]
++fn a_press_after_a_letter_was_worked_on_asks_nobody() {
++    let mut setup = stopped("unknown", true);
++    setup.in_a_team();
++    setup.gives("Count the rows");
++    let args = resume_of(&setup, setup.generation());
++    let asked = setup.fixture.write("agent.relaunch", args);
++    says_yes(&mut setup, &asked, true);
++    let answered = json!({"type":"system", "subtype":"ui_telemetry", "sessionId":setup.id,
++        "systemPayload":{"uiEvent":{"event.name":"qwen-code.api_response",
++            "prompt_id":NEXT, "status_code":200, "auth_type":"qwen-subscription"}}});
++    let end = json!({"hook_event_name":"Stop"});
++    turn(&mut setup, &answered.to_string(), end, "waiting_input");
++    let args = resume_of(&setup, setup.generation() + 1);
++    let answer = setup.fixture.write("agent.relaunch", args);
++    println!("ADE1105 after the letter's good turn: {answer}");
++    assert_eq!(answer["ok"], true, "a good turn did not end the stop");
 +}
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
 index 57c6e23255f5139ba4d7e0bcdd7cfdc5acd3641f..3e1aee510efa94a1d04456baffb415cad4bc596f 100644

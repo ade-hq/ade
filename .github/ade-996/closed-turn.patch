@@ -1,0 +1,60 @@
+diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
+index 79215dcd463e547c2a35841fb21ec2862310d630..f632bdd8a92cf3a0657ca7c72dd0efc9f58591a7 100644
+--- a/crates/ade-core/src/store/claude.rs
++++ b/crates/ade-core/src/store/claude.rs
+@@ -452,6 +452,32 @@ impl Store {
+         generation: u64,
+         binding: &AdapterSession,
+         account: Option<&str>,
++    ) -> Result<(Option<CarriedLimit>, bool), StoreError> {
++        self.limit_of_session(terminal, generation, binding, account, true)
++    }
++
++    /// The same for the question before a person's press. A start that a person let go on answers
++    /// for that start alone: until its session has had a turn, the stop before it still stands.
++    pub(crate) fn limit_before_press(
++        &self,
++        terminal: &str,
++        generation: u64,
++        binding: &AdapterSession,
++        account: Option<&str>,
++    ) -> Result<Option<CarriedLimit>, StoreError> {
++        Ok(self
++            .limit_of_session(terminal, generation, binding, account, false)?
++            .0)
++    }
++
++    /// `released`: a start that let the letters go on ends the stop before it.
++    fn limit_of_session(
++        &self,
++        terminal: &str,
++        generation: u64,
++        binding: &AdapterSession,
++        account: Option<&str>,
++        released: bool,
+     ) -> Result<(Option<CarriedLimit>, bool), StoreError> {
+         let record = account.map(|id| self.account(id)).transpose()?.flatten();
+         let keeps_undated = record
+@@ -556,7 +582,8 @@ impl Store {
+                     carried.resets_at = mark.resets_at.or_else(|| read_reset(carried.since));
+                     return Ok(still_waits(carried));
+                 }
+-                if past.released_undated_resume
++                if released
++                    && past.released_undated_resume
+                     && row.end_reason != Some(EndReason::SpawnFailed)
+                     && past.ended_in != Some(AdapterState::AtLimit)
+                 {
+diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
+index 19b973b0fdd065aa6ce3ed743779c7c177f5385e..3bb31be364fdd7b58f651fb5424c54b06654b77c 100644
+--- a/crates/ade-core/src/store/undated_limits.rs
++++ b/crates/ade-core/src/store/undated_limits.rs
+@@ -152,7 +152,7 @@ impl Store {
+                 continue;
+             }
+             let limit = self
+-                .limit_left_by_session(
++                .limit_before_press(
+                     &terminal,
+                     generation + 1,
+                     &state.binding.session,
