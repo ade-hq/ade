@@ -148,7 +148,8 @@ async fn a_codex_balance_wait_keeps_letters_in_the_queue() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_linked_key_balance_wait_has_no_automatic_reset() {
-    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    // The fake Git reports the team checkout when the core validates it on restart.
+    let mut scene = Scene::in_project("team", true, &[BALANCE_FEATURE]).await;
     reboot_policy(&mut scene.owner, &json!({"role":{"id":scene.role}})).await;
     quota_failure(&scene).await;
     let before = scene.tab().await;
@@ -170,6 +171,7 @@ async fn a_codex_linked_key_balance_wait_has_no_automatic_reset() {
     );
     drop(scene.owner);
     scene.core.restart();
+    drop(scene.core.owner().await);
 
     wait("recovery held by the exhausted linked account", || {
         let handle = scene.core.service().store_handle().unwrap();
@@ -180,7 +182,12 @@ async fn a_codex_linked_key_balance_wait_has_no_automatic_reset() {
     })
     .await;
     assert_no_launch(&scene.core);
-    let mut owner = scene.core.owner().await;
+    let features = [FEATURES, &[BALANCE_FEATURE]].concat();
+    let mut owner = scene
+        .core
+        .hello(scene.core.owner_pid, None, &features)
+        .await
+        .0;
     let list = owner.req("terminal.list", json!({})).await;
     let tab = ok(&list)["terminals"]
         .as_array()
@@ -263,13 +270,15 @@ async fn two_codex_agents_on_one_exhausted_key_send_one_account_notice() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enabled() {
-    for (auto_move, target_key, target_reports_key, extra_charges, should_move) in [
-        (true, false, false, "none", true),
-        (false, false, false, "none", false),
-        (true, true, false, "none", false),
-        (true, false, true, "none", false),
-        (true, false, false, "possible", false),
-        (true, false, false, "unknown", false),
+    const SKIP: Stage = Stage::Core("account.test_balance_move_skip");
+    for (auto_move, target_key, target_reports_key, extra_charges, skip) in [
+        (true, false, false, "none", None),
+        (false, false, false, "none", None),
+        // The linked key has no enabled spending limit, a gate mapped to Unavailable.
+        (true, true, false, "none", Some("Unavailable")),
+        (true, false, true, "none", Some("BillingRouteUnknown")),
+        (true, false, false, "possible", Some("Metered")),
+        (true, false, false, "unknown", Some("Metered")),
     ] {
         let core = Core::start_fixture(
             FakeContainment::Cgroup,
@@ -283,6 +292,7 @@ async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enable
         let project = core.project("codex-balance-move");
         let source = Account::create_codex(&mut owner, "Exhausted Codex key").await;
         let target = Account::create_codex(&mut owner, "Fallback Codex").await;
+        crate::ipc::control::tests::account_plan::paid_sign_in::trust_hooks(&core, &target);
         for account in [&source, &target] {
             account.catalogue(&["gpt-6.2-sol"]);
             account.reading(&core, 20, now() + 60 * 60 * 1000);
@@ -331,7 +341,7 @@ async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enable
         )
         .await;
 
-        if should_move {
+        if auto_move && skip.is_none() {
             let moved = wait("the exhausted key moved to the proven subscription", || {
                 terminal_generation(&core, terminal, 2)
             })
@@ -368,6 +378,30 @@ async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enable
             assert_eq!(current["waits"]["reason"], BALANCE_WAIT);
             assert_eq!(current["generation"], terminal["generation"]);
             assert!(launches.try_recv().is_err());
+            if let Some(expected) = skip {
+                let seen = wait("the automatic move names why it skipped the target", || {
+                    let events = core.trace.0.lock().unwrap();
+                    events
+                        .iter()
+                        .find(|event| event.stage == SKIP)
+                        .map(|event| event.tag.clone())
+                })
+                .await;
+                assert_eq!(
+                    seen, expected,
+                    "extra_charges={extra_charges}, linked={target_key}, reports_key={target_reports_key}"
+                );
+            } else {
+                assert!(
+                    !core
+                        .trace
+                        .0
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|event| event.stage == SKIP)
+                );
+            }
         }
     }
 }
@@ -403,8 +437,22 @@ async fn a_person_continuing_a_codex_balance_wait_releases_one_letter_until_a_ne
     let inbox = worker.req("mail.inbox", json!({})).await;
     assert_eq!(ok(&inbox)["messages"], json!([]));
 
+    let features = [FEATURES, &[BALANCE_FEATURE]].concat();
+    let (window, welcome) = scene
+        .core
+        .hello(scene.core.owner_pid, None, &features)
+        .await;
+    let features = welcome["features"].as_array().unwrap();
+    assert!(features.contains(&json!(BALANCE_FEATURE)));
+    assert!(!features.contains(&json!("letters_held")));
+    scene.owner = window;
+    assert_eq!(scene.tab().await["waits"]["id"], first["id"]);
+
     let args = json!({"terminal_id":scene.terminal["id"], "id":first["id"]});
-    ok(&scene.owner.req("agent.go_on", args.clone()).await);
+    assert_eq!(
+        ok(&scene.owner.req("agent.go_on", args.clone()).await),
+        &json!({})
+    );
     assert_ne!(scene.tab().await["waits"]["reason"], BALANCE_WAIT);
     let inbox = worker.req("mail.inbox", json!({})).await;
     let messages = ok(&inbox)["messages"].as_array().unwrap();

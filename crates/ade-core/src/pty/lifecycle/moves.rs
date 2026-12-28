@@ -2156,6 +2156,14 @@ impl Manager {
             };
             let Some(target) = target else {
                 if balance {
+                    #[cfg(test)]
+                    for skip in &skipped_targets {
+                        service.platform.trace.emit(
+                            &format!("{:?}", skip.reason),
+                            None,
+                            ade_platform::Stage::Core("account.test_balance_move_skip"),
+                        );
+                    }
                     // The account wait already tells the person why the turn ended.
                     return Ok(JsonObject::new());
                 }

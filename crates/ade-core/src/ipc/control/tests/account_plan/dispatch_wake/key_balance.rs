@@ -18,7 +18,6 @@ impl HeldDispatch {
         let (account, first, _) = team.codex(core, launches).await;
         let (worker, launch) = team.resume(&first, launches).await;
         let terminal = &worker["terminal"];
-        prove_codex(core, terminal, &launch, true).await;
         let args = team
             .assignment(&worker, "Hold the queued work at the balance refusal")
             .await;
@@ -33,6 +32,8 @@ impl HeldDispatch {
             "the original dispatch must be journaled: {response}"
         );
 
+        // Journal the bare resume before its SessionStart report changes its readiness.
+        prove_codex(core, terminal, &launch, true).await;
         record_balance_refusal(core, &account, terminal, &launch).await;
         release.send(()).unwrap();
         fence.await.unwrap();
@@ -316,7 +317,6 @@ async fn queued_review_mail_reuses_the_same_maker_approval_but_asks_again_for_la
         .await;
         let (reviewer, launch) = team.resume(&first, &launches).await;
         let terminal = &reviewer["terminal"];
-        prove_codex(&core, terminal, &launch, true).await;
         plan(&core, &team.project, &[(&account, None)], &[], false);
         let careful =
             json!({"step":"careful","by":{"kind":"owner"},"at":"2026-01-02T03:04:05.000Z"});
@@ -430,6 +430,7 @@ async fn queued_review_mail_reuses_the_same_maker_approval_but_asks_again_for_la
             .await;
         assert_eq!(ok(&decided)["approval"]["state"], "approved");
 
+        prove_codex(&core, terminal, &launch, true).await;
         record_balance_refusal(&core, &account, terminal, &launch).await;
         let wait = balance_wait(&mut team.owner, terminal).await;
         continue_balance(&mut team.owner, terminal, &wait).await;
