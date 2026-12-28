@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
 import {
   addControlCore,
@@ -83,6 +83,14 @@ async function open(
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
 }
 
+async function expectAdviceFits(advice: Locator, message: string) {
+  const [scrollWidth, clientWidth] = await advice.evaluate(async (element) => {
+    await document.fonts.ready;
+    return [element.scrollWidth, element.clientWidth];
+  });
+  expect.soft(scrollWidth, message).toBeLessThanOrEqual(clientWidth);
+}
+
 for (const width of [390, 1200] as const) {
   for (const language of ["ru", "en"] as const) {
     const words = copy[language];
@@ -154,18 +162,26 @@ for (const width of [390, 1200] as const) {
         page.locator('.terminal-tab[aria-selected="true"]'),
       ).toHaveAttribute("data-terminal", workerTerminal);
     });
+  }
+}
 
+for (const width of [390, 1024, 1200] as const) {
+  for (const language of ["ru", "en"] as const) {
+    const words = copy[language];
     test(`ADE-1081 single agent gives the tab advice at ${width} ${language}`, async ({
       page,
     }, info) => {
       const atLimit = waiting(solo, new Date().toISOString());
       await open(page, width, language, [atLimit], `/?project=${singleId}`);
       const card = page.locator("section.ov-agent-waiting:visible");
+      const advice = card.locator(".ov-waiting-row .ov-row-main");
       await expect(card.getByText(words.tab, { exact: true })).toBeVisible();
+      if (width !== 390)
+        await expectAdviceFits(advice, "The advice with a reader fits");
 
-      if (language === "ru" && width === 390)
+      if (language === "ru" && width !== 1024)
         await shot(page, {
-          path: info.outputPath("ade-1081-agent-ru-390.png"),
+          path: info.outputPath(`ade-1081-agent-ru-${width}.png`),
           animations: "disabled",
         });
 
@@ -173,6 +189,8 @@ for (const width of [390, 1200] as const) {
       await expect(
         card.getByText(words.manualTab, { exact: true }),
       ).toBeVisible();
+      if (width !== 390)
+        await expectAdviceFits(advice, "The advice without a reader fits");
     });
   }
 }
