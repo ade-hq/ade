@@ -412,6 +412,10 @@ struct Features {
 }
 
 impl Features {
+    fn agent_go_on(self) -> bool {
+        self.letters_held || self.late_waits.key_balance
+    }
+
     fn requested(names: &[String]) -> Self {
         let has = |name| names.iter().any(|feature| feature == name);
         Self {
@@ -459,6 +463,7 @@ impl Features {
 
 /// The grants `welcome` announces; `granted` enforces the same lists.
 fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
+    let go_on = features.agent_go_on();
     let Features {
         agents,
         accounts,
@@ -485,7 +490,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         project_branches,
         terminal_files: _,
         agent_answer,
-        letters_held,
+        letters_held: _,
         late_waits: _,
     } = features;
     let ops: &[&str] = match principal.kind {
@@ -557,7 +562,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
                 agent_ops
                     .iter()
                     .filter(|op| agent_answer || !crate::wire::agents::ANSWER_OPS.contains(op))
-                    .filter(|op| letters_held || **op != crate::wire::agents::GO_ON_OP),
+                    .filter(|op| go_on || **op != crate::wire::agents::GO_ON_OP),
             )
             .chain(create_ops)
             .chain(task_ops.iter().filter(|op| {

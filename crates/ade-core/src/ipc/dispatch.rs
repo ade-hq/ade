@@ -339,7 +339,7 @@ impl Service {
             ) && !features.project_branches)
             || (op == crate::wire::terminals::FILE_OP && !features.terminal_files)
             || (crate::wire::agents::ANSWER_OPS.contains(&op.as_str()) && !features.agent_answer)
-            || (op == crate::wire::agents::GO_ON_OP && !features.letters_held)
+            || (op == crate::wire::agents::GO_ON_OP && !features.agent_go_on())
         {
             Err(DecodeError::UnknownOp { id, op: op.clone() })
         } else {
