@@ -42,7 +42,7 @@ use crate::{
     claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
     notifications::{Language, client_name},
     projects::sandbox,
-    store::{EpisodeState, HistoryRow, ProjectRecord, tasks::NewMail},
+    store::{AccountRecord, EpisodeState, HistoryRow, ProjectRecord, tasks::NewMail},
     strictness,
     supervisor::timestamp,
     wire::{
@@ -183,24 +183,35 @@ impl CodexHistory {
         }))
     }
 
-    fn payer(
-        &self,
+    fn read_payer(
         service: &Service,
-        account: &crate::store::AccountRecord,
+        history: Result<Option<(AccountRecord, Self)>>,
     ) -> Option<PaidElsewhere> {
+        match history {
+            Ok(Some((account, history))) => history.payer(service, &account),
+            Ok(None) => None,
+            Err(_) => Some(PaidElsewhere::unnamed()),
+        }
+    }
+
+    fn payer(&self, service: &Service, account: &AccountRecord) -> Option<PaidElsewhere> {
         let same_home = match &self.home {
             CodexHistoryHome::Account(id) => id == &account.account.id,
             CodexHistoryHome::Plain(home) => {
-                crate::accounts::plain_home(&account.account)
-                    && service
-                        .platform
-                        .paths
-                        .canonicalize(home)
-                        .is_ok_and(|home| home == account.canonical)
+                if !crate::accounts::plain_home(&account.account) {
+                    return None;
+                }
+                let Ok(home) = service.platform.paths.canonicalize(home) else {
+                    return Some(PaidElsewhere::unnamed());
+                };
+                home == account.canonical
             }
         };
         if !same_home {
             return None;
+        }
+        if !self.cwd.is_dir() {
+            return Some(PaidElsewhere::unnamed());
         }
         let Ok(env) = super::moves::billing_environment(service, AccountClient::Codex) else {
             return Some(PaidElsewhere::unnamed());
@@ -218,7 +229,7 @@ impl StartAttempt {
     ) -> Failure {
         let conversation = self
             .codex_history
-            .map(|history| move |_: &Store, _: &str| Some(history));
+            .map(|history| move |_: &Store, _: &str| Ok(Some(history)));
         finish_limit_offer(service, store, cause, conversation)
     }
 
@@ -2695,20 +2706,15 @@ impl Manager {
                                 .is_none_or(|client| client == AccountClient::Codex))
                         .then_some(move |db: &Store, account: &str| {
                             if history.is_some() {
-                                return history;
+                                return Ok(history);
                             }
-                            let role = live_role(db, &args.role_id).ok()?;
-                            let (session, cwd) = codex_role_conversation(
+                            codex_offer_history(
+                                service,
                                 db,
-                                &role,
+                                &args.role_id,
                                 account,
-                                Some(args.expect_generation),
-                            )?;
-                            Some(CodexHistory {
-                                home: CodexHistoryHome::Account(account.to_owned()),
-                                session,
-                                cwd,
-                            })
+                                args.expect_generation,
+                            )
                         });
                         return Err(finish_limit_offer(service, store, cause, conversation));
                     }
@@ -5767,56 +5773,83 @@ pub(crate) fn resolved_codex_payer(
         return None;
     }
     let (role_id, project_id) = (args.role_id.as_deref()?, args.project_id.as_deref()?);
-    let account_id = resolved.account_id.as_str();
-    let (account, history) = {
-        let shared = service.store_handle()?;
-        let store = shared.lock().expect("store poisoned");
-        let role = live_role(&store, role_id).ok()?;
-        if role.removed_at.is_some() || role.project_id != project_id {
-            return None;
-        }
-        let row = role_terminal(&store, &role).ok()?;
-        let pristine;
-        let binding = match verified_binding(&role) {
-            Ok(binding) => binding,
-            Err(_) => {
-                pristine = service
-                    .pty
-                    .pristine_resume(service, &store, &row, &role)
-                    .ok()??;
-                &pristine.binding
-            }
-        };
-        let source = resume_source(&store, &row, binding).ok()?;
-        let cwd = role_location(service, &store, project_id, &role_cwd(&row)).ok()?;
-        let history =
-            CodexHistory::for_resume(service, &store, &row, binding, source, cwd.cwd.as_path())
-                .ok()??;
-        (store.account(account_id).ok()??, history)
-    };
-    history.payer(service, &account)
+    CodexHistory::read_payer(
+        service,
+        resolved_codex_history(service, resolved, role_id, project_id),
+    )
 }
 
-fn codex_role_conversation(
-    store: &Store,
-    role: &AdapterRole,
-    account: &str,
-    generation: Option<u64>,
-) -> Option<(String, PathBuf)> {
-    if role.removed_at.is_some() {
-        return None;
-    }
-    let binding = verified_binding(role).ok()?;
-    if binding.client != AccountClient::Codex || !binding.resumable {
-        return None;
-    }
-    let row = role_terminal(store, role).ok()?;
-    if generation.is_some_and(|expected| row.generation != expected)
-        || resume_source(store, &row, binding).ok()?.as_deref() != Some(account)
+fn resolved_codex_history(
+    service: &Service,
+    resolved: &AccountBinding,
+    role_id: &str,
+    project_id: &str,
+) -> Result<Option<(AccountRecord, CodexHistory)>> {
+    let shared = service.store_handle().ok_or_else(internal)?;
+    let store = shared.lock().map_err(|_| internal())?;
+    let Some(role) = store.role(role_id).map_err(store_failure)? else {
+        return Ok(None);
+    };
+    if role.removed_at.is_some()
+        || role.project_id != project_id
+        || !role.session.as_ref().is_some_and(saved_codex_session)
     {
-        return None;
+        return Ok(None);
     }
-    Some((binding.id.clone()?, row.cwd_canonical.as_path().to_owned()))
+    let row = role_terminal(&store, &role)?;
+    let pristine;
+    let binding = match verified_binding(&role) {
+        Ok(binding) => binding,
+        Err(refusal) => {
+            pristine = service
+                .pty
+                .pristine_resume(service, &store, &row, &role)?
+                .ok_or(refusal)?;
+            &pristine.binding
+        }
+    };
+    let source = resume_source(&store, &row, binding)?;
+    let cwd = role_location(service, &store, project_id, &role_cwd(&row))?;
+    let history =
+        CodexHistory::for_resume(service, &store, &row, binding, source, cwd.cwd.as_path())?
+            .ok_or_else(|| not_resumable("missing"))?;
+    let account_id = &resolved.account_id;
+    let account = store
+        .account(account_id)
+        .map_err(store_failure)?
+        .ok_or_else(|| not_found("account", account_id))?;
+    Ok(Some((account, history)))
+}
+
+fn saved_codex_session(binding: &AdapterSession) -> bool {
+    binding.client == AccountClient::Codex && binding.id.is_some()
+}
+
+fn codex_offer_history(
+    service: &Service,
+    store: &Store,
+    role_id: &str,
+    account: &str,
+    generation: u64,
+) -> Result<Option<CodexHistory>> {
+    let role = live_role(store, role_id)?;
+    if role.removed_at.is_some() || !role.session.as_ref().is_some_and(saved_codex_session) {
+        return Ok(None);
+    }
+    let binding = verified_binding(&role)?;
+    let row = role_terminal(store, &role)?;
+    expect_generation(row.generation, Some(generation))?;
+    if resume_source(store, &row, binding)?.as_deref() != Some(account) {
+        return Ok(None);
+    }
+    CodexHistory::for_resume(
+        service,
+        store,
+        &row,
+        binding,
+        Some(account.to_owned()),
+        row.cwd_canonical.as_path(),
+    )
 }
 
 /// The finished offer can name the exact conversation's payer independently of the account's credits.
@@ -5824,7 +5857,7 @@ fn finish_limit_offer(
     service: &Service,
     store: &SharedStore,
     mut refusal: Failure,
-    conversation: Option<impl FnOnce(&Store, &str) -> Option<CodexHistory>>,
+    conversation: Option<impl FnOnce(&Store, &str) -> Result<Option<CodexHistory>>>,
 ) -> Failure {
     let Some(conversation) = conversation else {
         return refusal;
@@ -5841,17 +5874,25 @@ fn finish_limit_offer(
     let Some(id) = refusal.details.get("account_id").and_then(Value::as_str) else {
         return refusal;
     };
-    let history = {
-        let store = store.lock().expect("store poisoned");
-        store
-            .account(id)
-            .ok()
-            .flatten()
-            .filter(|row| row.account.client == AccountClient::Codex)
-            .and_then(|account| Some((account, conversation(&store, id)?)))
-    };
-    if let Some((account, history)) = history
-        && let Some(payer) = history.payer(service, &account)
+    let history = (|| -> Result<_> {
+        let store = store.lock().map_err(|_| internal())?;
+        match store.account(id) {
+            Ok(Some(account)) if account.account.client == AccountClient::Codex => {
+                Ok(conversation(&store, id)?.map(|history| (account, history)))
+            }
+            Ok(Some(_)) => Ok(None),
+            _ => {
+                if refusal.details.get("client") == Some(&json!(AccountClient::Codex))
+                    || conversation(&store, id)?.is_some()
+                {
+                    Err(not_found("account", id))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+    })();
+    if let Some(payer) = CodexHistory::read_payer(service, history)
         && let Some(offer) = refusal
             .details
             .get_mut(offer)
