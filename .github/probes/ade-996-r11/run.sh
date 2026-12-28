@@ -33,38 +33,47 @@ if [[ $step == focused ]]; then
   state=crates/ade-core/src/agents/claude.rs
   waits=crates/ade-core/src/store/undated_limits.rs
   stored=crates/ade-core/src/store/claude.rs
+  question=crates/ade-core/src/accounts/claude_question.rs
+  scene=crates/ade-core/src/ipc/control/tests/account_plan/standing/goes_on.rs
   base=f4c44bc1c6f3c29b6e75ce1b3652c6221bdc2d59
   git fetch --depth=1 origin "$base"
+  failures=0
 
   case_log() {
     cargo test "${args[@]}" --lib "$1" -- --nocapture 2>&1 | tee "$out/$2.log"
   }
   green() {
-    case_log "$1" "$1"
+    case_log "$1" "$1" || return 1
     grep -F 'test result: ok. 1 passed; 0 failed' "$out/$1.log"
   }
   red() {
     local name=$1 control=$2 expected=$3
-    cargo clippy "${args[@]}" --tests -- -D warnings
+    cargo clippy "${args[@]}" --tests -- -D warnings || return 1
     if case_log "$name" "$control"; then
       printf '%s\n' "Unexpected pass: $control" >&2
-      exit 1
+      return 1
     fi
-    grep -F 'test result: FAILED. 0 passed; 1 failed' "$out/$control.log"
+    grep -F 'test result: FAILED. 0 passed; 1 failed' "$out/$control.log" || return 1
     grep -F "$expected" "$out/$control.log"
   }
 
-  green "$pre"
-  green "$post"
-  green "$done"
-  green "$early"
-  green "$late"
-  green "$pair"
-  green "$resume"
+  for test in "$pre" "$post" "$done" "$early" "$late" "$pair" "$resume"; do
+    green "$test" || failures=1
+  done
+
+  # Leave the assertions alone. Identify the one question and its order relative to the launch.
+  node .github/probes/ade-996-r11/print-question.mjs "$question" "$scene"
+  if cargo clippy "${args[@]}" --tests -- -D warnings; then
+    case_log "$post" post-reset-question-caller || failures=1
+    grep -E 'post-reset case:|Claude quota question|test result:' "$out/post-reset-question-caller.log" || failures=1
+  else
+    failures=1
+  fi
+  git restore -- "$question" "$scene"
 
   # Control for the wall clock passing the reset while the reading still predates the stop.
   git restore --source="$base" -- "$recovery"
-  red "$pre" pre-stop-room 'room asked before the stop must not start an agent at its limit'
+  red "$pre" pre-stop-room 'room asked before the stop must not start an agent at its limit' || failures=1
   git restore -- "$recovery"
 
   # Control for omitting the dated reset exception entirely.
@@ -79,11 +88,11 @@ const removed = original.replace(
 if (original === removed) throw new Error('Dated reset exception not found');
 fs.writeFileSync(file, removed);
 JS
-  red "$post" after-reset-room 'one new limits question for pre-stop room, none for room read after reset'
+  red "$post" after-reset-room 'one new limits question for pre-stop room, none for room read after reset' || failures=1
   git restore -- "$recovery"
 
   git restore --source="$base" -- "$state"
-  red "$done" unproved-completion 'assertion `left == right` failed: QwenCode'
+  red "$done" unproved-completion 'assertion `left == right` failed: QwenCode' || failures=1
   git restore -- "$state"
 
   node --input-type=module - "$waits" <<'JS'
@@ -97,9 +106,9 @@ const removed = original.replace(
 if (original === removed) throw new Error('Explicit stop guard not found');
 fs.writeFileSync(file, removed);
 JS
-  red "$early" early-stop 'Stop must remove the undated wait before its first quota question and notice'
-  red "$late" late-stop 'Stop must take away an already visible undated wait'
-  red "$pair" paired-stop 'the stopped worker must not be counted alongside the waiting worker'
+  red "$early" early-stop 'Stop must remove the undated wait before its first quota question and notice' || failures=1
+  red "$late" late-stop 'Stop must take away an already visible undated wait' || failures=1
+  red "$pair" paired-stop 'the stopped worker must not be counted alongside the waiting worker' || failures=1
   git restore -- "$waits"
 
   node --input-type=module - "$stored" <<'JS'
@@ -111,10 +120,10 @@ const until = original.indexOf('        if state.unfinished_undated_carry()', fr
 if (from < 0 || until < from) throw new Error('Restarted undated carry not found');
 fs.writeFileSync(file, original.slice(0, from) + original.slice(until));
 JS
-  red "$resume" original-wait 'resuming at the same undated limit starts a fresh wait'
+  red "$resume" original-wait 'resuming at the same undated limit starts a fresh wait' || failures=1
   git restore -- "$stored"
   git diff --exit-code
-  exit
+  exit "$failures"
 fi
 
 [[ $step == cases ]]
