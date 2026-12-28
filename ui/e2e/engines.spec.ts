@@ -1605,3 +1605,34 @@ test(
     );
   },
 );
+
+for (const { width, height } of [
+  { width: 390, height: 844 },
+  { width: 1200, height: 900 },
+] as const) {
+  test(
+    `ADE-982 sole model frame ru ${width}`,
+    { tag: "@chromium" },
+    async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await prepare(page);
+      const body = await visit(page, "vllmOneModel");
+      const row = engineRow(body, "vLLM");
+      await expect(row.locator(".engines-model")).toHaveText(
+        `${ru.localModels.engines.modelLabel}: gpt-oss-20b`,
+      );
+      await expect(
+        row.getByRole("button", { name: words.ru.runGpu, exact: true }),
+      ).toBeVisible();
+      await row.evaluate(async (element) => {
+        await document.fonts.ready;
+        element.scrollIntoView({ block: "center" });
+      });
+      await wordsIntact(row);
+      await shot(page, {
+        path: test.info().outputPath(`ade982-ru-${width}-one-model.png`),
+        animations: "disabled",
+      });
+    },
+  );
+}
