@@ -169,6 +169,18 @@ async fn reboot(rollout: Rollout) {
 }
 
 async fn reboot_with_passes(rollout: Rollout, passes: usize) {
+    reboot_scene(rollout, passes, None).await;
+}
+
+type CheckBillingLetter = fn(&Core, &Value, &Value, bool);
+
+pub(super) async fn check_billing_recovery_letters(check: CheckBillingLetter) {
+    for rollout in [Rollout::FreshSuccessor, Rollout::WithoutContext] {
+        reboot_scene(rollout, 0, Some(check)).await;
+    }
+}
+
+async fn reboot_scene(rollout: Rollout, passes: usize, check_letter: Option<CheckBillingLetter>) {
     let mut core = Core::start_with_config(
         FakeContainment::Cgroup,
         if matches!(rollout, Rollout::FailedSpawn) {
@@ -226,6 +238,24 @@ async fn reboot_with_passes(rollout: Rollout, passes: usize) {
     account.catalogue(&["gpt-6.2-sol"]);
     account.reading(&core, 20, now() + FIVE_HOURS);
     plan(&core, &project, &[(&account, None)], &[], true);
+    let pm = if check_letter.is_some() {
+        let response = owner
+            .mutation(
+                "agent.start",
+                json!({
+                    "project_id":project, "role":{"key":"pm","title":"PM"}, "client":"codex",
+                    "account_id":account.id, "model":"gpt-6.2-sol", "effort":"high",
+                    "cwd":{"kind":"project"}, "control":{"set":"pm"},
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        let pm = ok(&response).clone();
+        launches.recv_timeout(BOUND).expect("the PM launch");
+        Some(pm)
+    } else {
+        None
+    };
     if matches!(
         rollout,
         Rollout::MeteredSuccessor {
@@ -720,6 +750,9 @@ async fn reboot_with_passes(rollout: Rollout, passes: usize) {
         };
         assert_eq!(last["reason"], reason);
         assert_eq!(last["replacement_generation"], generation + 1);
+        if let Some(check) = check_letter {
+            check(&core, started, pm.as_ref().unwrap(), with_context);
+        }
         let sent = wait("the one recovery notification", || {
             let notices = service.notifications.test_desktop_notices();
             (!notices.is_empty()).then_some(notices)
