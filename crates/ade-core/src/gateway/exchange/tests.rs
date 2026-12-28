@@ -533,3 +533,35 @@ async fn a_vendor_error_keeps_the_status_and_safe_code_without_echoing_a_credent
     assert!(delivered.contains("insufficient_quota"));
     assert!(!delivered.contains("synthetic private detail"));
 }
+
+#[tokio::test]
+async fn ten_connect_failures_leave_room_for_the_next_full_request() {
+    let fixture = Fixture::new();
+    let refused = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let unavailable = Upstream::loopback(refused.local_addr().unwrap()).unwrap();
+    drop(refused);
+    let body = json!({"model":"stand-in-model", "input":"hello", "max_output_tokens":64000});
+    for _ in 0..10 {
+        assert_eq!(
+            fixture.forward(&unavailable, body.clone()).await,
+            Ok(Outcome::NotSent)
+        );
+        assert_eq!(accounting(&fixture.store), (0, 0, 0));
+    }
+
+    let (listener, upstream) = server().await;
+    let server = tokio::spawn(async move {
+        let (socket, path, _) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses");
+        answer(
+            socket,
+            "application/json",
+            "identity",
+            &final_response().to_string(),
+        )
+        .await;
+    });
+    assert_eq!(fixture.forward(&upstream, body).await, Ok(Outcome::Settled));
+    server.await.unwrap();
+    assert_eq!(accounting(&fixture.store), (0, 123, 0));
+}
