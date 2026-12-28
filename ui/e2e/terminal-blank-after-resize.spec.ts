@@ -397,8 +397,8 @@ test(
       });
     const capture = async (name: string) => {
       const area = await grid.boundingBox();
-      const png = await shot(page, { scale: "css" });
-      await testInfo.attach(name, { body: png, contentType: "image/png" });
+      const path = testInfo.outputPath(`${name}.png`);
+      const png = await shot(page, { path, scale: "css" });
       return area ? (await ink(page, png, area)).green : 0;
     };
 
