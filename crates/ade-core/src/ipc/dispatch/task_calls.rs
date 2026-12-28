@@ -1398,7 +1398,7 @@ fn review_inputs(
     task: &crate::store::tasks::TaskRecord,
     journal: &crate::store::tasks::Reviews,
 ) -> Result<Option<ReviewSummaryInputs>, TaskFault> {
-    if journal.latest(task).is_none() && journal.latest_slot(task).is_none() {
+    if journal.latest(task).is_none() && journal.latest_plan(task).is_none() {
         return Ok(None);
     }
     let report = if task.summary.report_id.is_some() {
@@ -1501,7 +1501,7 @@ impl Service {
                         reviews::submitting(caller, &task, &list, &call.args.of)?;
                     let slot = if assignment.part.is_some() {
                         store
-                            .task_review_slots(id, Some(task.opened_at))
+                            .task_review_slots(id, Some(task.opened_at), true)
                             .map_err(|_| internal())?
                             .into_iter()
                             .find(|(id, _)| id == &assignment.id)

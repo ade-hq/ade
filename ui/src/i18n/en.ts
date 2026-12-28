@@ -3842,11 +3842,32 @@ export const en = {
         `Round ${numbers.format(round)} of ${numbers.format(max)}, ${numbers.format(parts)} ${parts === 1 ? "part" : "parts"}`,
       reviewPart: (round: number, part: number, total: number, scope: string) =>
         `Round ${numbers.format(round)}, part ${numbers.format(part)} of ${numbers.format(total)} · ${scope}`,
+      reviewAttempt: "Review attempt",
+      reviewNoAnswer: "no answer",
+      partPlan: (
+        {
+          round,
+          declared,
+          submitted,
+        }: { round: number; declared: number; submitted: number },
+        max: number,
+      ) =>
+        [
+          `Round ${numbers.format(round)} of ${numbers.format(max)}, ${numbers.format(declared)} ${declared === 1 ? "part" : "parts"}`,
+          ...(submitted < declared
+            ? [`pending: ${numbers.format(declared - submitted)}`]
+            : []),
+        ].join(" · "),
       roundsUsed: (used: number, max: number) =>
         `rounds in this opening: ${numbers.format(used)} of ${numbers.format(max)}`,
-      reviewLine: (rounds: number, verdict: string, open: number) =>
+      reviewLine: (
+        rounds: number,
+        verdict: string,
+        open: number,
+        plan?: string,
+      ) =>
         [
-          `rounds: ${numbers.format(rounds)}`,
+          plan ?? `rounds: ${numbers.format(rounds)}`,
           verdict,
           ...(open > 0 ? [`open blocking: ${numbers.format(open)}`] : []),
         ]

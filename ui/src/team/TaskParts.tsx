@@ -839,12 +839,8 @@ export function ReviewLogBody(props: {
   return (
     <>
       <p class="team-card-meta muted">
-        {props.task.rounds?.parts !== undefined
-          ? detail.roundWithParts(
-              props.task.rounds.used,
-              props.task.rounds.max,
-              props.task.rounds.parts,
-            )
+        {props.task.rounds?.partPlan
+          ? detail.partPlan(props.task.rounds.partPlan, props.task.rounds.max)
           : detail.roundsUsed(
               props.task.rounds?.used ?? rounds(),
               props.task.rounds?.max ?? props.log.maxRounds,
@@ -856,13 +852,31 @@ export function ReviewLogBody(props: {
       >
         <ol class="review-entries" aria-label={detail.rounds}>
           <For each={props.log.entries}>
-            {(entry) =>
-              entry.kind === "review" ? (
-                <RoundItem session={props.session} entry={entry} />
-              ) : (
-                <FixItem session={props.session} entry={entry} />
-              )
-            }
+            {(entry) => {
+              switch (entry.kind) {
+                case "review":
+                  return <RoundItem session={props.session} entry={entry} />;
+                case "verification":
+                  return <FixItem session={props.session} entry={entry} />;
+                case "no_answer":
+                  return (
+                    <li class="review-entry" data-kind="no_answer">
+                      <p class="review-entry-head">
+                        <span class="review-entry-name">
+                          {entry.scope || detail.reviewAttempt}
+                        </span>
+                        <PartyLink
+                          session={props.session}
+                          id={entry.reviewer}
+                          place={`review-${entry.id}`}
+                        />
+                        <time class="message-time">{entry.at}</time>
+                      </p>
+                      <Badge tone="muted">{detail.reviewNoAnswer}</Badge>
+                    </li>
+                  );
+              }
+            }}
           </For>
         </ol>
       </Show>

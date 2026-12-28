@@ -129,6 +129,7 @@ pub(crate) fn submitting<'a>(
         })
         .filter(|item| {
             item.purpose == TaskPurpose::Review
+                && item.state == TaskAssignmentState::Open
                 && caller_holder(caller).as_ref() == Some(&item.holder)
         })
         .ok_or_else(|| chain::not_holder(task))?;
@@ -366,7 +367,7 @@ pub(crate) fn submit(
         .as_ref()
         .and_then(|id| assignments.iter().find(|item| item.id == *id));
     chain::project_holder(task, parent, chain::working(store, parent)?);
-    let rounds = reviews.rounds_used(task) + u64::from(slot.is_none());
+    let rounds = reviews.rounds_used + u64::from(slot.is_none());
     reviews.receipts.push(review.clone());
     let split = slot.as_ref().filter(|slot| slot.split());
     let covers = covers
@@ -1001,9 +1002,14 @@ pub(crate) fn summarize(
     policy: &TaskPolicy,
 ) {
     let max_rounds = task.max_review_rounds.unwrap_or(policy.max_review_rounds);
-    let rounds = reviews.rounds_used(task);
+    let rounds = reviews.rounds_used;
     let current = offered(service, checkout, report, task.summary.head.as_deref()).ok();
-    if let Some(slot) = reviews.latest_slot(task).filter(|slot| slot.split()) {
+    let parts = reviews
+        .latest_plan(task)
+        .and_then(|slot| slot.progress(&reviews.receipts));
+    if let Some(slot) = reviews.latest_slot(task).filter(|slot| slot.split())
+        && let Some(last) = reviews.latest(task)
+    {
         let outcome = current.as_ref().and_then(|subject| {
             slot.outcome(reviews, subject, || {
                 super::review_parts::manifest(service, checkout, Some(subject))
@@ -1016,38 +1022,24 @@ pub(crate) fn summarize(
         let verified = outcome
             .as_ref()
             .is_some_and(|outcome| outcome.parts.iter().any(|part| part.verification.is_some()));
-        let last = reviews
-            .latest(task)
-            .filter(|review| review.budget_round == Some(slot.number));
-        if let Some(last) = last {
-            set_summary(
-                &mut task.summary,
-                rounds,
-                max_rounds,
-                last,
-                accepted,
-                verified,
-            );
-            if let Some(summary) = task.summary.review.as_mut() {
-                if accepted {
-                    summary.verdict = Some(TaskReviewSummaryVerdict::Approve);
-                } else if outcome
-                    .as_ref()
-                    .is_some_and(|outcome| outcome.reason == Some("changes"))
-                {
-                    summary.verdict = Some(TaskReviewSummaryVerdict::Changes);
-                }
-                summary.parts = slot.progress(&reviews.receipts);
+        set_summary(
+            &mut task.summary,
+            rounds,
+            max_rounds,
+            last,
+            accepted,
+            verified,
+        );
+        if let Some(summary) = task.summary.review.as_mut() {
+            if accepted {
+                summary.verdict = Some(TaskReviewSummaryVerdict::Approve);
+            } else if outcome
+                .as_ref()
+                .is_some_and(|outcome| outcome.reason == Some("changes"))
+            {
+                summary.verdict = Some(TaskReviewSummaryVerdict::Changes);
             }
-        } else {
-            task.summary.review = Some(TaskReviewSummary {
-                rounds_used: rounds,
-                max_rounds,
-                accepted_by: None,
-                covers: false,
-                verdict: None,
-                parts: slot.progress(&reviews.receipts),
-            });
+            summary.parts = parts;
         }
         return;
     }
@@ -1059,7 +1051,7 @@ pub(crate) fn summarize(
                 accepted_by: None,
                 covers: false,
                 verdict: None,
-                parts: None,
+                parts,
             });
         }
         return;
@@ -1080,6 +1072,9 @@ pub(crate) fn summarize(
         covers,
         verification.is_some(),
     );
+    if let Some(summary) = task.summary.review.as_mut() {
+        summary.parts = parts;
+    }
 }
 
 pub(crate) fn summarize_closed(task: &mut TaskRecord, policy: &TaskPolicy) {

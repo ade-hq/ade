@@ -306,7 +306,7 @@ function CheckResults(props: { task: Task; checks: Checks | null }) {
 /** The folded line of each part on a phone. */
 function partLines(session: TeamSession, task: Task) {
   const log = task.reviewLog ?? legacyLog(task);
-  const verdict = lastVerdict(task.reviewLog);
+  const verdict = task.rounds?.verdict ?? lastVerdict(task.reviewLog);
   const rounds =
     task.rounds?.used ??
     (task.reviewLog
@@ -328,23 +328,20 @@ function partLines(session: TeamSession, task: Task) {
           )
         : detail.messagesEmpty,
     review:
-      task.rounds?.parts !== undefined
-        ? detail.roundWithParts(
-            task.rounds.used,
-            task.rounds.max,
-            task.rounds.parts,
-          )
-        : rounds === 0
-          ? detail.reviewNone
-          : detail.reviewLine(
-              rounds,
-              verdict
-                ? detail.verdictOf[verdict]
-                : task.review
-                  ? detail.verdict[task.review.verdict]
-                  : "",
-              openBlocking(log ?? undefined),
-            ),
+      rounds === 0
+        ? detail.reviewNone
+        : detail.reviewLine(
+            rounds,
+            verdict
+              ? detail.verdictOf[verdict]
+              : task.review
+                ? detail.verdict[task.review.verdict]
+                : "",
+            openBlocking(log ?? undefined),
+            task.rounds?.partPlan
+              ? detail.partPlan(task.rounds.partPlan, task.rounds.max)
+              : undefined,
+          ),
     checks: task.ciStanding
       ? detail.standing.short[task.ciStanding.state]
       : task.checks

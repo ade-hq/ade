@@ -3873,11 +3873,32 @@ export const ru: typeof en = {
         `круг ${numbers.format(round)} из ${numbers.format(max)}, частей ${numbers.format(parts)}`,
       reviewPart: (round: number, part: number, total: number, scope: string) =>
         `Круг ${numbers.format(round)}, часть ${numbers.format(part)} из ${numbers.format(total)} · ${scope}`,
+      reviewAttempt: "Попытка ревью",
+      reviewNoAnswer: "без ответа",
+      partPlan: (
+        {
+          round,
+          declared,
+          submitted,
+        }: { round: number; declared: number; submitted: number },
+        max: number,
+      ) =>
+        [
+          `круг ${numbers.format(round)} из ${numbers.format(max)}, частей ${numbers.format(declared)}`,
+          ...(submitted < declared
+            ? [`без решения: ${numbers.format(declared - submitted)}`]
+            : []),
+        ].join(" · "),
       roundsUsed: (used: number, max: number) =>
         `кругов в этом открытии: ${numbers.format(used)} из ${numbers.format(max)}`,
-      reviewLine: (rounds: number, verdict: string, open: number) =>
+      reviewLine: (
+        rounds: number,
+        verdict: string,
+        open: number,
+        plan?: string,
+      ) =>
         [
-          `кругов: ${numbers.format(rounds)}`,
+          plan ?? `кругов: ${numbers.format(rounds)}`,
           verdict,
           ...(open > 0 ? [`открыто блокирующих: ${numbers.format(open)}`] : []),
         ]

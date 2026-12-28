@@ -796,7 +796,7 @@ fn tell_record(
                 .task_review_round(&task.summary.id)
                 .map_err(|_| internal())?,
         };
-        Some((round, assignment.subject.as_ref(), assignment.part.as_ref()))
+        Some((round, assignment.subject.as_ref(), assignment.part.clone()))
     } else {
         None
     };

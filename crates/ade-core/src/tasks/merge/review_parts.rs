@@ -219,3 +219,193 @@ fn an_approval_cannot_cover_a_new_file_outside_the_old_parts() {
         assert_eq!(repo.check(&[&id])["ready"], true);
     });
 }
+
+#[test]
+fn three_parts_keep_unchanged_approvals_through_two_repairs() {
+    run(async {
+        let repo = Repo::new().await;
+        repo.no_ci();
+        repo.commit("a.txt", "a", "Implement part A");
+        repo.commit("b.txt", "b", "Implement part B");
+        let head = repo.commit("c.txt", "c", "Implement part C");
+        let (id, _) = repo.task(None);
+        repo.call(
+            &Caller::Owner,
+            "task.update",
+            json!({"task_id":id,"max_review_rounds":5}),
+        )
+        .unwrap();
+        let a = part("a", "Part A", "a.txt");
+        let b = part("b", "Part B", "b.txt");
+        let c = part("c", "Part C", "c.txt");
+        dispatch(&repo, &id, "a", Some(json!([a, b, c]))).unwrap();
+        let receipt_a = submit(&repo, &id, &head, "a.txt", false);
+        dispatch(&repo, &id, "b", None).unwrap();
+        submit(&repo, &id, &head, "b.txt", false);
+        dispatch(&repo, &id, "c", None).unwrap();
+        let receipt_c = submit(&repo, &id, &head, "c.txt", false);
+
+        let mut latest = head;
+        for change in ["first fix to B", "second fix to B"] {
+            latest = repo.commit("b.txt", change, change);
+            repo.call(&repo.pm, "task.update", json!({"task_id":id,"head":latest}))
+                .unwrap();
+            dispatch(&repo, &id, "b", Some(json!([b]))).unwrap();
+            let receipt_b = submit(&repo, &id, &latest, "b.txt", false);
+            let check = repo.check(&[&id]);
+            assert_eq!(check["ready"], true, "{check:#}");
+            let covered = check["members"][0]["covered_by"].as_array().unwrap();
+            assert_eq!(covered.len(), 3);
+            for receipt in [&receipt_a, &receipt_c] {
+                assert!(
+                    covered
+                        .iter()
+                        .any(|item| item["receipt_id"] == *receipt && item["how"] == "carried"),
+                    "{covered:?}"
+                );
+            }
+            assert!(covered.iter().any(|item| item["receipt_id"] == receipt_b));
+        }
+
+        let pending = dispatch(&repo, &id, "b", Some(json!([b]))).unwrap();
+        assert_eq!(repo.check(&[&id])["ready"], true);
+        repo.call(
+            &repo.pm,
+            "task.recall",
+            json!({"assignment_id":pending["assignment_id"],"why":"Review request withdrawn"}),
+        )
+        .unwrap();
+
+        repo.commit("b.txt", "third fix to B", "Fix part B again");
+        let mixed = repo.commit("a.txt", "a also changed", "Change part A");
+        repo.call(&repo.pm, "task.update", json!({"task_id":id,"head":mixed}))
+            .unwrap();
+        let refusal = dispatch(&repo, &id, "b", Some(json!([b]))).unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::InvalidArgument);
+        assert_eq!(refusal.details["pointer"], "/args/review_plan");
+        assert!(refusal.message.contains("Part A"), "{}", refusal.message);
+        assert!(refusal.message.contains("a.txt"), "{}", refusal.message);
+        assert_eq!(repo.check(&[&id])["ready"], false);
+    });
+}
+
+#[test]
+fn a_whole_approval_stands_until_a_new_verdict() {
+    run(async {
+        use crate::wire::tasks::TaskAssignmentEndReason;
+
+        let repo = Repo::new().await;
+        repo.no_ci();
+        repo.commit("a.txt", "a", "Implement work");
+        let (id, head) = repo.task(None);
+        repo.call(
+            &Caller::Owner,
+            "task.update",
+            json!({"task_id":id,"max_review_rounds":2}),
+        )
+        .unwrap();
+        repo.review(&id, &head, "approve", "Read a.txt");
+        let ask = || {
+            repo.call(
+                &repo.pm,
+                "task.dispatch",
+                json!({
+                    "task_id":id, "purpose":"review",
+                    "to":crate::tasks::caller_holder(&repo.reviewer),
+                }),
+            )
+            .unwrap()
+        };
+
+        let recalled = ask();
+        assert_eq!(repo.check(&[&id])["ready"], true);
+        repo.call(
+            &repo.pm,
+            "task.recall",
+            json!({"assignment_id":recalled["assignment_id"],"why":"Review request withdrawn"}),
+        )
+        .unwrap();
+        assert_eq!(repo.check(&[&id])["ready"], true);
+        assert_eq!(repo.detail(&id)["review"]["rounds_used"], 1);
+
+        let failed = ask();
+        let assignment = failed["assignment_id"].as_str().unwrap();
+        let at = crate::supervisor::now();
+        let end = crate::tasks::chain::end(TaskAssignmentEndReason::StartFailed, at);
+        // Reproduce the persisted end recorded by the generation-start failure.
+        repo.db
+            .execute(
+                "UPDATE task_assignments SET end = ?2, ended_at = ?3 WHERE id = ?1",
+                params![assignment, serde_json::to_string(&end).unwrap(), at],
+            )
+            .unwrap();
+        repo.db
+            .execute(
+                "UPDATE assignment_generations SET ended_at = ?2 WHERE assignment_id = ?1 AND ended_at IS NULL",
+                params![assignment, at],
+            )
+            .unwrap();
+        assert_eq!(repo.check(&[&id])["ready"], true);
+        assert_eq!(repo.detail(&id)["review"]["rounds_used"], 1);
+
+        ask();
+        assert_eq!(repo.check(&[&id])["ready"], true);
+        submit(&repo, &id, &head, "a.txt", true);
+        failure(&repo.check(&[&id]), "review_approved", "changes");
+    });
+}
+
+#[test]
+fn a_recalled_reviewer_cannot_submit_after_the_part_is_assigned_again() {
+    run(async {
+        let repo = Repo::new().await;
+        repo.no_ci();
+        repo.commit("a.txt", "a", "Implement part A");
+        let head = repo.commit("b.txt", "b", "Implement part B");
+        let (id, _) = repo.task(None);
+        repo.call(
+            &Caller::Owner,
+            "task.update",
+            json!({"task_id":id,"max_review_rounds":1}),
+        )
+        .unwrap();
+        let plan = json!([part("a", "Part A", "a.txt"), part("b", "Part B", "b.txt")]);
+        dispatch(&repo, &id, "a", Some(plan)).unwrap();
+        submit(&repo, &id, &head, "a.txt", false);
+        let old = dispatch(&repo, &id, "b", None).unwrap();
+        repo.call(
+            &repo.pm,
+            "task.recall",
+            json!({"assignment_id":old["assignment_id"],"why":"Give the part to another reader"}),
+        )
+        .unwrap();
+        let replacement = running_role(&repo.db, &repo.project, "replacement", "reviewer");
+        repo.call(
+            &repo.pm,
+            "task.dispatch",
+            json!({
+                "task_id":id,"to":crate::tasks::caller_holder(&replacement),
+                "purpose":"review","review_part":"b",
+            }),
+        )
+        .unwrap();
+
+        let verdict = json!({
+            "task_id":id,"of":{"kind":"commit","head":head},
+            "verdict":"approve","findings":[],"report":"Read b.txt",
+        });
+        let late = repo
+            .call(&repo.reviewer, "review.submit", verdict.clone())
+            .unwrap_err();
+        assert_eq!(late.code, ErrorCode::NotHolder);
+        assert_eq!(repo.detail(&id)["reviews"].as_array().unwrap().len(), 1);
+        failure(&repo.check(&[&id]), "review_approved", "parts_pending");
+
+        repo.call(&replacement, "review.submit", verdict).unwrap();
+        let task = repo.detail(&id);
+        assert_eq!(task["reviews"].as_array().unwrap().len(), 2);
+        assert_eq!(task["reviews"][1]["budget_round"], 1);
+        assert_eq!(task["review"]["rounds_used"], 1);
+        assert_eq!(repo.check(&[&id])["ready"], true);
+    });
+}

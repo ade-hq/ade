@@ -35,15 +35,21 @@ impl Scope {
         Self { spec, files }
     }
 
-    fn holds(&self, files: &ReviewManifest) -> bool {
+    fn changed_path<'a>(&'a self, files: &'a ReviewManifest) -> Option<&'a str> {
         self.files
             .iter()
-            .all(|(path, digest)| files.get(path) == Some(digest))
-            && files
-                .keys()
-                .filter(|path| includes(&self.spec, path))
-                .count()
-                == self.files.len()
+            .find(|(path, mode)| files.get(*path) != Some(*mode))
+            .map(|(path, _)| path.as_str())
+            .or_else(|| {
+                files
+                    .keys()
+                    .find(|path| includes(&self.spec, path) && !self.files.contains_key(*path))
+                    .map(String::as_str)
+            })
+    }
+
+    fn holds(&self, files: &ReviewManifest) -> bool {
+        self.changed_path(files).is_none()
     }
 }
 
@@ -182,17 +188,14 @@ impl Slot {
     ) -> Option<Vec<(&'a TaskReviewReceipt, bool)>> {
         let mut covered = Vec::with_capacity(self.plan.len() + self.carried.len());
         for scope in &self.plan {
-            let receipt = journal.receipts.iter().rev().find(|receipt| {
-                receipt.budget_round == Some(self.number)
-                    && receipt
-                        .part
-                        .as_ref()
-                        .is_some_and(|part| part.id == scope.spec.id)
-                    && crate::store::tasks::millis(&receipt.at).is_ok_and(|at| at >= self.opening)
-            })?;
-            covered.push((receipt, false));
+            covered.push(self.receipt(scope, journal)?);
         }
-        for carried in &self.carried {
+        for carried in self.carried.iter().filter(|carried| {
+            !self
+                .plan
+                .iter()
+                .any(|scope| scope.spec.id == carried.scope.spec.id)
+        }) {
             let receipt = journal
                 .receipts
                 .iter()
@@ -333,7 +336,7 @@ pub(crate) fn joins_round(
     let Some(selected) = selected else {
         return Ok(false);
     };
-    let slots = store.task_review_slots(&task.summary.id, Some(task.opened_at))?;
+    let slots = store.task_review_slots(&task.summary.id, Some(task.opened_at), true)?;
     Ok(slots.last().is_some_and(|(_, slot)| {
         let same = match (&slot.subject, subject) {
             (TaskSubject::Commit { head, .. }, TaskSubjectRef::Commit { head: offered }) => {
@@ -359,7 +362,7 @@ pub(crate) fn admit(
     independence: TaskIndependence,
 ) -> Result<Slot, TaskFault> {
     let slots = store
-        .task_review_slots(&task.summary.id, Some(task.opened_at))
+        .task_review_slots(&task.summary.id, Some(task.opened_at), true)
         .map_err(|_| internal())?;
     let latest = slots.last().map(|(_, slot)| slot);
     let same = latest.filter(|slot| slot.subject == *subject);
@@ -423,19 +426,23 @@ pub(crate) fn admit(
         }
         return Ok(slot);
     };
-    let definitions = match (&args.review_plan, same) {
-        (Some(plan), _) => plan.clone(),
-        (None, Some(current)) => current
-            .plan
+    let definitions = if let Some(plan) = &args.review_plan {
+        plan.clone()
+    } else {
+        let prior = store
+            .task_review_slots(&task.summary.id, Some(task.opened_at), false)
+            .map_err(|_| internal())?;
+        let (_, prior) = prior
             .iter()
-            .map(|scope| scope.spec.clone())
-            .collect(),
-        (None, None) => {
-            return Err(invalid(
-                "/args/review_plan",
-                "Declare the review parts for this version",
-            ));
-        }
+            .rev()
+            .find(|(_, slot)| slot.subject == *subject && slot.split())
+            .ok_or_else(|| {
+                invalid(
+                    "/args/review_plan",
+                    "Declare the review parts for this version",
+                )
+            })?;
+        prior.plan.iter().map(|scope| scope.spec.clone()).collect()
     };
     let commit = matches!(subject, TaskSubject::Commit { .. });
     validate_plan(&definitions, part, commit)?;
@@ -445,78 +452,106 @@ pub(crate) fn admit(
         .map(|spec| Scope::read(spec, files))
         .collect();
 
-    if commit {
-        let mut required: BTreeSet<_> = files.keys().map(String::as_str).collect();
-        if let Some(previous) = latest.filter(|previous| previous.split()) {
-            let journal = store
-                .task_reviews(&task.summary.id)
-                .map_err(|_| internal())?;
-            for scope in previous
-                .plan
+    let journal = store
+        .task_reviews(&task.summary.id)
+        .map_err(|_| internal())?;
+    if let Some(previous) = journal
+        .latest_slot(task)
+        .filter(|previous| previous.split())
+    {
+        let scopes = previous.plan.iter().chain(
+            previous
+                .carried
                 .iter()
-                .chain(previous.carried.iter().map(|item| &item.scope))
+                .filter(|old| {
+                    !previous
+                        .plan
+                        .iter()
+                        .any(|scope| scope.spec.id == old.scope.spec.id)
+                })
+                .map(|old| &old.scope),
+        );
+        for scope in scopes {
+            let next = slot.plan.iter().find(|next| next.spec.id == scope.spec.id);
+            let changed = scope.changed_path(files);
+            let approval = previous
+                .receipt(scope, &journal)
+                .map(|(receipt, _)| receipt)
+                .filter(|receipt| receipt.verdict == TaskVerdict::Approve);
+            if changed.is_none()
+                && (commit || previous.subject == *subject)
+                && let Some(receipt) = approval
+                && next.is_none_or(|next| next == scope)
             {
-                required.extend(
-                    scope
-                        .files
-                        .keys()
-                        .map(String::as_str)
-                        .filter(|path| !files.contains_key(*path)),
-                );
-                let touched = slot.plan.iter().any(|next| {
-                    next.spec.id == scope.spec.id
-                        || scope.files.keys().any(|path| includes(&next.spec, path))
+                slot.carried.push(Carried {
+                    scope: scope.clone(),
+                    receipt_id: receipt.id.clone(),
                 });
-                if touched || !scope.holds(files) {
-                    continue;
+                continue;
+            }
+            if commit {
+                let mut required_paths = changed.into_iter().chain(
+                    scope.files.keys().map(String::as_str).chain(
+                        files
+                            .keys()
+                            .filter(|path| includes(&scope.spec, path))
+                            .map(String::as_str),
+                    ),
+                );
+                let missing =
+                    required_paths.find(|path| next.is_none_or(|part| !includes(&part.spec, path)));
+                if let Some(path) = missing {
+                    return Err(invalid(
+                        "/args/review_plan",
+                        &format!("Name review part {} for {path}", scope.spec.scope,),
+                    ));
                 }
-                let approved = previous.approval(scope, &journal);
-                if let Some(receipt) = approved {
-                    slot.carried.push(Carried {
-                        scope: scope.clone(),
-                        receipt_id: receipt.id.clone(),
-                    });
+                if next.is_none() {
+                    return Err(invalid(
+                        "/args/review_plan",
+                        &format!("Name review part {}", scope.spec.scope),
+                    ));
                 }
             }
         }
-        let missing = required.into_iter().find(|path| {
-            !slot
-                .plan
-                .iter()
-                .chain(slot.carried.iter().map(|part| &part.scope))
-                .any(|scope| includes(&scope.spec, path))
-        });
-        if let Some(path) = missing {
-            return Err(invalid(
-                "/args/review_plan",
-                &format!("Name a review part for {path}"),
-            ));
-        }
+    }
+    if let Some(path) = files.keys().find(|path| {
+        !slot
+            .plan
+            .iter()
+            .chain(slot.carried.iter().map(|part| &part.scope))
+            .any(|scope| includes(&scope.spec, path))
+    }) {
+        return Err(invalid(
+            "/args/review_plan",
+            &format!("Name a review part for {path}"),
+        ));
     }
     Ok(slot)
 }
 
 impl Slot {
-    fn approval<'a>(&self, scope: &Scope, journal: &'a Reviews) -> Option<&'a TaskReviewReceipt> {
-        if let Some(carried) = self
-            .carried
-            .iter()
-            .find(|part| part.scope.spec.id == scope.spec.id)
-        {
-            return journal
-                .receipts
-                .iter()
-                .find(|receipt| receipt.id == carried.receipt_id);
-        }
-        journal.receipts.iter().rev().find(|receipt| {
+    fn receipt<'a>(
+        &self,
+        scope: &Scope,
+        journal: &'a Reviews,
+    ) -> Option<(&'a TaskReviewReceipt, bool)> {
+        if let Some(receipt) = journal.receipts.iter().rev().find(|receipt| {
             receipt.budget_round == Some(self.number)
-                && receipt.verdict == TaskVerdict::Approve
                 && receipt
                     .part
                     .as_ref()
                     .is_some_and(|part| part.id == scope.spec.id)
                 && receipt.subject == self.subject
                 && crate::store::tasks::millis(&receipt.at).is_ok_and(|at| at >= self.opening)
-        })
+        }) {
+            return Some((receipt, false));
+        }
+        let carried = self.carried.iter().find(|part| part.scope == *scope)?;
+        journal
+            .receipts
+            .iter()
+            .find(|receipt| receipt.id == carried.receipt_id)
+            .map(|receipt| (receipt, true))
     }
 }

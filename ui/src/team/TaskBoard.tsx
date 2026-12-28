@@ -361,11 +361,11 @@ function TaskCard(props: {
         </Show>
         <Show when={round() > 0}>
           <span class="board-meta">
-            {props.task.rounds?.parts !== undefined
+            {props.task.rounds?.partPlan
               ? strings.team.task.roundWithParts(
-                  round(),
+                  props.task.rounds.partPlan.round,
                   props.task.rounds.max,
-                  props.task.rounds.parts,
+                  props.task.rounds.partPlan.declared,
                 )
               : strings.team.tasks.round(round())}
           </span>

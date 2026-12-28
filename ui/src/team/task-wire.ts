@@ -41,6 +41,7 @@ import type {
   Party,
   ReviewLog,
   ReviewRound,
+  ReviewWithoutAnswer,
   Task,
   TaskMessage,
   TaskStatus,
@@ -129,7 +130,8 @@ export function summaryTask(
       ? {
           used: summary.review.rounds_used,
           max: summary.review.max_rounds,
-          parts: summary.review.parts?.declared,
+          partPlan: summary.review.parts,
+          verdict: summary.review.verdict,
         }
       : null,
     stackedOn: keys.key(summary.stacked_on),
@@ -436,7 +438,26 @@ export function reviewLogOf(
     outside: item.outside,
     whyBounded: item.why_bounded,
   }));
+  const answered = new Set(
+    detail.reviews.map((receipt) => receipt.assignment_id),
+  );
+  const unanswered = detail.assignments.filter(
+    (assignment) =>
+      assignment.purpose === "review" &&
+      assignment.end &&
+      !answered.has(assignment.id),
+  );
+  const lost: ReviewWithoutAnswer[] = unanswered.map((assignment) => ({
+    kind: "no_answer",
+    id: assignment.id,
+    reviewer: partyOf(assignment.holder),
+    at: at(assignment.end?.at ?? assignment.started_at),
+    scope: assignment.part?.scope,
+  }));
   const order = new Map<string, string>([
+    ...unanswered.map(
+      (item) => [item.id, item.end?.at ?? item.started_at] as const,
+    ),
     ...detail.reviews.map((item) => [item.id, item.at] as const),
     ...detail.verifications.map((item) => [item.id, item.at] as const),
   ]);
@@ -453,7 +474,7 @@ export function reviewLogOf(
     };
   });
   return {
-    entries: [...reviews, ...checks].sort((a, b) =>
+    entries: [...reviews, ...checks, ...lost].sort((a, b) =>
       (order.get(a.id) ?? "").localeCompare(order.get(b.id) ?? ""),
     ),
     findings,

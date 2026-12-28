@@ -210,6 +210,15 @@ export interface ReviewRound {
   unnamed: string[] | null;
 }
 
+/** An assignment that ended without submitting a verdict. */
+export interface ReviewWithoutAnswer {
+  kind: "no_answer";
+  id: string;
+  reviewer: Party;
+  at: string;
+  scope?: string;
+}
+
 /** The lead's own check of a fix, between rounds (tasks.md 5.2). */
 export interface FixCheck {
   kind: "verification";
@@ -237,7 +246,7 @@ export interface FindingRecord {
 
 export interface ReviewLog {
   /** Rounds and the lead's checks in the order they happened. */
-  entries: (ReviewRound | FixCheck)[];
+  entries: (ReviewRound | FixCheck | ReviewWithoutAnswer)[];
   findings: FindingRecord[];
   maxRounds: number;
 }
@@ -434,7 +443,12 @@ export interface Task {
   /** What looks wrong about a holder that runs (tasks.md 2.4). */
   holderWarning?: HolderWarning | null;
   /** The review round now and the limit, for the board's row. */
-  rounds?: { used: number; max: number; parts?: number } | null;
+  rounds?: {
+    used: number;
+    max: number;
+    partPlan?: { round: number; declared: number; submitted: number };
+    verdict?: "approve" | "changes" | null;
+  } | null;
   /** The record's parts beyond the board's row are read when it opens. */
   partial?: boolean;
   /** How a closed task ended. */

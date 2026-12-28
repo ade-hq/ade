@@ -90,6 +90,7 @@ pub(super) fn put_same_maker(
 #[derive(Default)]
 pub(crate) struct Reviews {
     pub(crate) slots: Vec<(String, Slot)>,
+    pub(crate) rounds_used: u64,
     pub(crate) receipts: Vec<TaskReviewReceipt>,
     pub(crate) findings: Vec<TaskFinding>,
     pub(crate) verifications: Vec<TaskFixVerification>,
@@ -98,38 +99,24 @@ pub(crate) struct Reviews {
 
 impl Reviews {
     pub(crate) fn latest_slot(&self, task: &TaskRecord) -> Option<&Slot> {
+        let receipt = self.latest(task)?;
         self.slots
             .iter()
-            .rev()
-            .find(|(_, slot)| slot.opening == task.opened_at)
+            .find(|(id, _)| id == &receipt.assignment_id)
             .map(|(_, slot)| slot)
     }
 
-    pub(crate) fn rounds_used(&self, task: &TaskRecord) -> u64 {
-        let explicit = self
-            .slots
-            .iter()
+    pub(crate) fn latest_plan(&self, task: &TaskRecord) -> Option<&Slot> {
+        self.slots
+            .last()
             .filter(|(_, slot)| slot.opening == task.opened_at)
-            .map(|(_, slot)| slot.number)
-            .collect::<std::collections::BTreeSet<_>>()
-            .len();
-        let legacy = self
-            .receipts
-            .iter()
-            .filter(|receipt| {
-                receipt.budget_round.is_none()
-                    && millis(&receipt.at).is_ok_and(|at| at >= task.opened_at)
-            })
-            .count();
-        (explicit + legacy) as u64
+            .map(|(_, slot)| slot)
     }
 
     pub(crate) fn latest<'a>(&'a self, task: &TaskRecord) -> Option<&'a TaskReviewReceipt> {
-        let slot = self.latest_slot(task);
-        self.receipts.last().filter(|receipt| {
-            millis(&receipt.at).is_ok_and(|at| at >= task.opened_at)
-                && slot.is_none_or(|slot| receipt.budget_round == Some(slot.number))
-        })
+        self.receipts
+            .last()
+            .filter(|receipt| millis(&receipt.at).is_ok_and(|at| at >= task.opened_at))
     }
 
     pub(crate) fn verification(&self, review: &TaskReviewReceipt) -> Option<&TaskFixVerification> {
@@ -145,15 +132,18 @@ impl Store {
         &self,
         id: &str,
         opened_at: Option<Millis>,
+        occupied_only: bool,
     ) -> Result<Vec<(String, Slot)>, StoreError> {
         read_many(
             &self.connection,
-            "SELECT id, review_slot FROM task_assignments
-             WHERE task_id = ?1 AND review_slot IS NOT NULL
-               AND (?2 IS NULL OR json_extract(review_slot, '$.opening') = ?2)
+            "SELECT a.id, a.review_slot FROM task_assignments a
+             WHERE a.task_id = ?1 AND a.review_slot IS NOT NULL
+               AND (?2 IS NULL OR json_extract(a.review_slot, '$.opening') = ?2)
+               AND (NOT ?3 OR a.ended_at IS NULL OR EXISTS
+                    (SELECT 1 FROM review_receipts r WHERE r.assignment_id = a.id))
              ORDER BY json_extract(review_slot, '$.opening'),
                       json_extract(review_slot, '$.number'), started_at, id",
-            params![id, opened_at],
+            params![id, opened_at, occupied_only],
             |row| Ok((row.get("id")?, from_json(row, "review_slot")?)),
         )
     }
@@ -167,7 +157,7 @@ impl Store {
     }
 
     pub(crate) fn task_reviews(&self, task_id: &str) -> Result<Reviews, StoreError> {
-        let slots = self.task_review_slots(task_id, None)?;
+        let slots = self.task_review_slots(task_id, None, true)?;
         let receipts = read_many(
             &self.connection,
             "SELECT r.*, p.sha256, p.bytes, p.text IS NOT NULL AS kept FROM review_receipts r
@@ -262,6 +252,7 @@ impl Store {
         receipts.sort_by_key(|receipt| receipt.round);
         Ok(Reviews {
             slots,
+            rounds_used: self.task_review_rounds_in_opening(task_id)?,
             receipts,
             findings: result.into_values().collect(),
             verifications: read_many(

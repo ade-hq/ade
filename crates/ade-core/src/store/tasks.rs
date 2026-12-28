@@ -1137,14 +1137,22 @@ impl Store {
     }
 
     pub(crate) fn task_used_review_rounds(&self, task: &TaskRecord) -> Result<u64, StoreError> {
+        self.task_review_rounds_in_opening(&task.summary.id)
+    }
+
+    fn task_review_rounds_in_opening(&self, id: &str) -> Result<u64, StoreError> {
         unsigned(self.connection.query_row(
             "SELECT
-               (SELECT count(DISTINCT json_extract(review_slot, '$.number'))
-                FROM task_assignments WHERE task_id = ?1 AND json_extract(review_slot, '$.opening') = ?2)
-               + (SELECT count(*) FROM review_receipts r WHERE r.task_id = ?1 AND r.at >= ?2
+               (SELECT count(DISTINCT json_extract(a.review_slot, '$.number'))
+                FROM task_assignments a
+                WHERE a.task_id = t.id AND json_extract(a.review_slot, '$.opening') = t.opened_at
+                  AND (a.ended_at IS NULL OR EXISTS
+                       (SELECT 1 FROM review_receipts r WHERE r.assignment_id = a.id)))
+               + (SELECT count(*) FROM review_receipts r WHERE r.task_id = t.id AND r.at >= t.opened_at
                   AND NOT EXISTS (SELECT 1 FROM task_assignments a
-                                  WHERE a.id = r.assignment_id AND a.review_slot IS NOT NULL))",
-            params![task.summary.id, task.opened_at],
+                                  WHERE a.id = r.assignment_id AND a.review_slot IS NOT NULL))
+             FROM tasks t WHERE t.id = ?1",
+            [id],
             |row| row.get::<_, i64>(0),
         )?)
     }

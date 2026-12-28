@@ -138,7 +138,7 @@ pub(crate) struct StopText<'a> {
     /// The decision recorded for an agent that does not go on.
     pub(crate) move_refusal: Option<&'a str>,
     /// The round and the subject, when the stopped work is a review.
-    pub(crate) review: Option<(u64, Option<&'a TaskSubject>, Option<&'a TaskReviewPart>)>,
+    pub(crate) review: Option<(u64, Option<&'a TaskSubject>, Option<TaskReviewPart>)>,
     pub(crate) failed_start: Option<&'a str>,
 }
 
@@ -173,7 +173,7 @@ impl StopText<'_> {
             }
             None => {}
         }
-        if let Some((_, _, Some(part))) = self.review {
+        if let Some((_, _, Some(part))) = &self.review {
             let _ = write!(
                 text,
                 " Part {} of {}: {}.",
