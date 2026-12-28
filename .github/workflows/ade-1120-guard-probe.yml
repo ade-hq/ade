@@ -103,6 +103,7 @@ jobs:
         engine: [chromium, webkit]
     env:
       ADE_PROBE_ENGINE: ${{ matrix.engine }}
+      ADE_PROBE_RENDERER: webgl
       LIBGL_ALWAYS_SOFTWARE: "1"
       WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     steps:
