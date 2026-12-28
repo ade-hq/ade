@@ -51,7 +51,8 @@ jobs:
         run: cargo test --locked -p ade-core --test linked_key_gateway
       - name: Listener recovery cases
         if: '!cancelled()'
-        run: cargo test --locked -p ade-core --lib gateway::listener::tests::
+        run: |
+          cargo test --locked -p ade-core --lib gateway::listener::tests::
       - name: Five negative controls
         if: "!cancelled() && runner.os == 'Linux'"
         run: python3 .github/probe-1111-gateway/controls.py
