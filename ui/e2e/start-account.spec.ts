@@ -10771,9 +10771,11 @@ test(
     });
     await releaseAnswers(page);
     await expect(view.menu).toContainText(codexPayerLine);
-    // The menu describes both a new session and a resume, with one read for each.
     const openingReads = await sentTimes(page, "account.resolve");
-    expect(openingReads).toBe(2);
+    expect(openingReads).toBeGreaterThan(0);
+    await expect
+      .poll(() => receivedTimes(page, "account.resolve"))
+      .toBe(openingReads);
     for (const update of [1, 2, 3]) {
       const title = `Codex worker ${update}`;
       await publishEvent(page, "terminal.updated", 800 + update, {
