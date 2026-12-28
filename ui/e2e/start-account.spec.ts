@@ -9490,6 +9490,15 @@ for (const [language, width] of liveChargeSizes) {
           ? "Возможна ли доплата на «Willow» после лимита?"
           : "Can “Willow” be charged extra after its limit?",
       );
+      await expect(
+        page
+          .getByRole("dialog")
+          .getByText(
+            language === "ru"
+              ? "Загляните в настройки аккаунта."
+              : "Look in the account’s settings.",
+          ),
+      ).toBeVisible();
     },
   );
 }

@@ -2067,6 +2067,9 @@ test(
       dialog.getByRole("group", { name: home.label, exact: true }),
     ).toBeVisible();
     await expect(dialog).toHaveAccessibleName(ru.accounts.extraCharges.title);
+    await expect(
+      dialog.getByText("Загляните в настройки каждого аккаунта."),
+    ).toBeVisible();
   },
 );
 
