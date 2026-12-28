@@ -65,6 +65,21 @@ function accountChargeLines(
   });
 }
 
+function stoppedChargeLines(
+  words: typeof en.core.launchAccount,
+  account: string,
+  warning?: string,
+) {
+  const forms = [
+    [words.overagePossible, words.narrowOveragePossible],
+    [words.overageUnknown, words.narrowOverageUnknown],
+  ] as const;
+  return forms.flatMap(([long, short]) => [
+    [anyAccountCharge(long), 0] as const,
+    [short, warning === long(account) ? 1 : 0] as const,
+  ]);
+}
+
 function stopped(position: number, title: string, resumable = false) {
   const source = terminals[0]!;
   return {
@@ -531,15 +546,19 @@ for (const language of ["en", "ru"] as const) {
         await expect(heading.locator("[data-launch-account]")).toContainText(
           account.label,
         );
-        for (const [words, count] of lines)
+        const tabCharges = stoppedChargeLines(charge, account.label, warning);
+        const tabLines = [...lines.slice(0, 2), ...tabCharges];
+        for (const [words, count] of tabLines)
           await expect(
             heading.getByText(words, { exact: true }),
             "the tab gives the same cost hint",
           ).toHaveCount(count);
-        if (warning)
+        if (warning) {
+          const tabWarning = tabCharges.find(([, count]) => count === 1)?.[0];
           await expect(startOnTab).toHaveAccessibleDescription(
-            new RegExp(warning),
+            new RegExp(tabWarning ?? warning),
           );
+        }
         await rosterTab.click();
       }
 
@@ -731,7 +750,11 @@ test(
       await expect(header.locator("[data-launch-account]")).toContainText(
         account.label,
       );
-      for (const [line, count] of lines) {
+      const tabLines = [
+        ...lines.slice(0, 1),
+        ...stoppedChargeLines(words, account.label, warning),
+      ];
+      for (const [line, count] of tabLines) {
         await expect(
           header.getByText(line, { exact: true }),
           `${tab.title}: the tab uses the model for the next launch`,
