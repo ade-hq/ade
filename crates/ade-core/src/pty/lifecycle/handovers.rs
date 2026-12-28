@@ -936,7 +936,7 @@ impl Manager {
                     HandoverAccount::Choice
                 }
             });
-            request_record.sandbox = args.sandbox.map(|_| sandbox);
+            request_record.sandbox = args.sandbox.map(|_| sandbox.clone());
             request_record.sandbox_saved = Some(role.sandbox_preference());
             request_record.profile = args.profile;
             let receipt = role_receipt(receipt, &terminal, &role, location.task.clone());
