@@ -6673,14 +6673,12 @@ async function stoppedCardWithAccount(
   answer: "held" | "error" = "held",
   language: Language = "ru",
   resume = false,
-  exit?: Common_Terminal["exit"],
 ) {
   await addLateAnswers(page, answer === "held" ? "account.resolve" : undefined);
   if (answer === "error") await refuseFromLoad(page, ["account.resolve"]);
   const saved = legacyStopped(resume);
   const ended = {
     ...saved,
-    exit: exit ?? saved.exit,
     agent: { ...saved.agent, state: "ended" },
   } satisfies Common_Terminal;
   const running: Common_Terminal = {
@@ -6862,23 +6860,7 @@ for (const [frame, height, failed] of [
       label: "Рабочая подписка Codex",
       overage: "possible",
     };
-    const view = await stoppedCardWithAccount(
-      page,
-      390,
-      account,
-      true,
-      "held",
-      "ru",
-      false,
-      failed
-        ? {
-            reason: "exited",
-            status: { kind: "unix_code", code: 1 },
-            forced: false,
-            at: new Date().toISOString(),
-          }
-        : undefined,
-    );
+    const view = await stoppedCardWithAccount(page, 390, account, true);
     await page.setViewportSize({ width: 390, height });
     await answerWith(
       page,
@@ -6891,12 +6873,35 @@ for (const [frame, height, failed] of [
     await expect(cost).toHaveText(view.words.overagePossible(account.label));
     await expect(accountLine).toContainText(account.label);
     const card = page.locator(".role-view-terminal .stopped-role");
-    if (failed) {
-      await expect(card.locator(".stopped-role-cause")).toHaveText(
-        ru.terminal.stoppedRole.code(1),
-      );
-    }
     await page.evaluate(() => document.fonts.ready);
+    if (failed) {
+      const reason = card.locator(".stopped-role-cause");
+      await expect(reason).toHaveCount(0);
+      const boxes = async () => [
+        await start.boundingBox(),
+        await output.boundingBox(),
+      ];
+      const before = await boxes();
+      const saved = legacyStopped(false);
+      await publishEvent(page, "terminal.updated", 805, {
+        terminal: {
+          ...saved,
+          agent: { ...saved.agent, state: "ended" },
+          exit: {
+            reason: "exited",
+            status: { kind: "unix_code", code: 1 },
+            forced: false,
+            at: new Date().toISOString(),
+          },
+        } satisfies Common_Terminal,
+      });
+      await expect(reason).toHaveText(ru.terminal.stoppedRole.code(1));
+      expect(
+        await boxes(),
+        "A late crash reason cannot move either button",
+      ).toEqual(before);
+      expect(await view.relaunches()).toEqual([]);
+    }
     const geometry = await card.evaluate((element) => {
       const selectors = [
         ".stopped-role-actions",

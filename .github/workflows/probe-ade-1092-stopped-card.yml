@@ -11,10 +11,10 @@ permissions:
 
 jobs:
   types:
-    name: Page types
+    name: Page types, build and unit tests
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,8 +34,12 @@ jobs:
       - &dependencies
         name: Install dependencies
         run: bun install --frozen-lockfile
-      - name: Check the product arm
+      - name: Check the product and case types
         run: bun run types
+      - name: Compile the interface
+        run: bun run build
+      - name: Run the page unit tests
+        run: bun run test:ui
 
   named:
     name: ${{ matrix.engine }} · stopped Start gestures
@@ -61,12 +65,12 @@ jobs:
       - &image
         name: Pull pinned Playwright image
         run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run the three blur cases, missed pointer and remount
+      - name: Run the blur cases, missed pointer, remount and initial measurement
         run: |
           bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts --project="$ENGINE" \
-            --grep 'ADE-1092 (blur during Start|a visible new cost cannot start)' \
+            --grep 'ADE-1092 (blur during Start|a visible new cost cannot start|the narrow pane waits for measurement)' \
             --workers=2 --retries=0 --reporter=list --trace=retain-on-failure 2>&1 | tee gestures.log
-          grep -Eq '5 passed' gestures.log
+          grep -Eq '6 passed' gestures.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
         with:
@@ -92,10 +96,10 @@ jobs:
             start-account-1,
             start-account-2,
             start-account-3,
+            full-limit,
             roster-start,
             dialogue,
             refusal-in-view,
-
             terminal-focus,
           ]
         include:
@@ -165,7 +169,7 @@ jobs:
           retention-days: 3
 
   phone:
-    name: ${{ matrix.engine }} · Phone single-agent (real core)
+    name: ${{ matrix.engine }} · Whole phone suite
     needs: types
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
@@ -178,32 +182,23 @@ jobs:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
       ENGINE: ${{ matrix.engine }}
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     steps:
       - *checkout
       - *node
       - *bun
       - *dependencies
-      - *build
       - *image
-      - name: Run the real-core phone single-agent file
+      - name: Run the whole phone suite
         run: |
-          export TMPDIR="$PWD/.tmp"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
-          mkdir -p "$TMPDIR"
-          ADE_BUILD_RELEASE=43 ADE_BUILD_COMMIT="$(git rev-parse HEAD)" \
-            cargo build --locked -p ade-core --features test-loopback --bin ade-core
-          cargo build --locked -p ade-phone --features relay-fixture --example phone-core
-          core="$CARGO_TARGET_DIR/debug/ade-core"
-          fixture="$CARGO_TARGET_DIR/debug/examples/phone-core"
-          version="$("$core" --version)"
-          build=${version#ade-core }
-          bash scripts/build-phone.sh "$build"
-          node ui/e2e-phone/run.mjs "$fixture" "$ENGINE" "$build" "$core" single-agent | tee phone-single-agent.log
+          bun run e2e:phone "$ENGINE" 2>&1 | tee phone.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
         with:
-          name: ${{ matrix.engine }}-phone-single-agent
+          name: ${{ matrix.engine }}-phone
           path: |
-            phone-single-agent.log
+            phone.log
             artifacts/phone/
           retention-days: 3
