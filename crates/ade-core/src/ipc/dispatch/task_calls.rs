@@ -769,7 +769,7 @@ impl Service {
         Ok(result)
     }
 
-    fn complete_task(
+    pub(crate) fn complete_task(
         &self,
         store: &mut Store,
         mut receipt: receipts::Receipt,
@@ -1612,7 +1612,7 @@ impl Service {
 
     /// The person's yes to an exception that a role asks for. None: the step asks nobody, or the
     /// change makes no exception.
-    fn same_maker_allowed(
+    pub(crate) fn same_maker_allowed(
         self: &Arc<Self>,
         store: &Store,
         receipt: &receipts::Receipt,
