@@ -2,6 +2,8 @@
 //! request admission and settlement are connected to it.
 mod listener;
 mod pass;
+#[cfg(test)]
+mod stream;
 
 pub use listener::{BindError, Gateway, LiveGenerations};
 pub use pass::{Binding, Pass, PassError, PassRecord, Passes};
