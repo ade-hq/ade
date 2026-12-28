@@ -683,6 +683,8 @@ export function CoreRoleForm(props: {
     },
   );
 
+  const managedState = () => props.controls.managedLaunchFor()?.state;
+
   return (
     <div class="core-role-form" onPointerDown={press.begin}>
       <h4 id={title} tabindex="-1" ref={(element) => (heading = element)}>
@@ -725,13 +727,45 @@ export function CoreRoleForm(props: {
             .join(" ") || undefined
         }
         submitNote={
-          <Show when={!launchCost()?.above && launchCost()?.line}>
-            {(line) => (
-              <p id={launchCostId} class="role-launch-cost">
-                {line()}
-              </p>
-            )}
-          </Show>
+          <>
+            <Show when={!props.hideOperation}>
+              <Show when={managedState() && managedState() !== "preparing"}>
+                <ManagedLaunchNotice
+                  controls={props.controls}
+                  answer={answer}
+                />
+              </Show>
+              <Show when={!lacking() && props.controls.operationError()}>
+                {(error) => (
+                  <div
+                    class="core-role-refusal press-answer"
+                    ref={answer.place}
+                    onClick={answer.again}
+                  >
+                    <Show
+                      when={resume() && adoptionReason(error())}
+                      fallback={
+                        <StartError controls={props.controls} error={error()} />
+                      }
+                    >
+                      {(message) => (
+                        <p class="core-error" role="alert">
+                          {message()}
+                        </p>
+                      )}
+                    </Show>
+                  </div>
+                )}
+              </Show>
+            </Show>
+            <Show when={!launchCost()?.above && launchCost()?.line}>
+              {(line) => (
+                <p id={launchCostId} class="role-launch-cost">
+                  {line()}
+                </p>
+              )}
+            </Show>
+          </>
         }
         onCancel={props.onClose}
         identity={{ area: draft.area, name: draft.name }}
@@ -1239,7 +1273,9 @@ export function CoreRoleForm(props: {
         )}
       </Show>
       <Show when={!props.hideOperation}>
-        <ManagedLaunchNotice controls={props.controls} answer={answer} />
+        <Show when={managedState() === "preparing"}>
+          <ManagedLaunchNotice controls={props.controls} answer={answer} />
+        </Show>
         <Show
           when={
             props.controls.action.running() &&
@@ -1251,28 +1287,6 @@ export function CoreRoleForm(props: {
             action={props.controls.action}
             what={strings.team.roster.live.starting}
           />
-        </Show>
-        <Show when={!lacking() && props.controls.operationError()}>
-          {(error) => (
-            <div
-              class="core-role-refusal press-answer"
-              ref={answer.place}
-              onClick={answer.again}
-            >
-              <Show
-                when={resume() && adoptionReason(error())}
-                fallback={
-                  <StartError controls={props.controls} error={error()} />
-                }
-              >
-                {(message) => (
-                  <p class="core-error" role="alert">
-                    {message()}
-                  </p>
-                )}
-              </Show>
-            </div>
-          )}
         </Show>
       </Show>
     </div>
