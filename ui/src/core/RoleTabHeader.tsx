@@ -4275,7 +4275,7 @@ export function RoleAction(props: {
           id={hintNoteId()}
           class="role-action-reason role-launch-cost"
           data-kept={props.hintNoteRoom}
-          aria-hidden={!hintNote() || undefined}
+          aria-hidden={hintNote() ? undefined : "true"}
         >
           <span>{hintNote()}</span>
         </small>
