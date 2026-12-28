@@ -127,12 +127,15 @@ impl Store {
         query.query([id])?.next()?.map(queued).transpose()
     }
 
-    pub(crate) fn queued_dispatch_ids(&self) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn queued_dispatch_projects(&self) -> Result<Vec<(String, String)>, StoreError> {
         let mut query = self.connection.prepare(
-            "SELECT op_id FROM task_dispatch_queue WHERE state = 'queued' ORDER BY created_at, op_id",
+            "SELECT tasks.project_id, queue.op_id
+             FROM task_dispatch_queue AS queue JOIN tasks ON tasks.id = queue.task_id
+             WHERE queue.state = 'queued'
+             ORDER BY queue.created_at, queue.op_id",
         )?;
         Ok(query
-            .query_map([], |row| row.get(0))?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<Vec<_>, _>>()?)
     }
 

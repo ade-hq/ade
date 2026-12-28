@@ -7,7 +7,7 @@ use super::{
     store_failure,
 };
 use crate::{
-    accounts::gate::Gates,
+    accounts::{billing_route::AntigravityRefusal, gate::Gates},
     control::approvals::Request as ApprovalRequest,
     ipc::{Caller, receipts},
     pty::brought_back::waits_for_a_person,
@@ -33,9 +33,11 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     sync::{Arc, Weak},
     time::{Duration, Instant},
 };
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 /// How often a queued task is tried while a client has not answered a sign-in or billing
@@ -54,17 +56,21 @@ pub(in crate::pty) struct Unanswered {
 pub(crate) async fn watch(service: Weak<Service>) {
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut running = HashMap::new();
     loop {
         tick.tick().await;
         let Some(service) = service.upgrade() else {
             break;
         };
-        if tokio::task::spawn_blocking(move || service.pty.advance_dispatches(&service))
-            .await
-            .is_err()
-        {
+        let Ok(next) = tokio::task::spawn_blocking(move || {
+            service.pty.advance_dispatches(&service, &mut running);
+            running
+        })
+        .await
+        else {
             break;
-        }
+        };
+        running = next;
     }
 }
 
@@ -117,45 +123,86 @@ impl Manager {
         )
     }
 
-    fn advance_dispatches(&self, service: &Arc<Service>) {
+    fn advance_dispatches(
+        &self,
+        service: &Arc<Service>,
+        running: &mut HashMap<String, JoinHandle<()>>,
+    ) {
+        running.retain(|_, worker| !worker.is_finished());
         if self.check_stopping().is_err() || service.window_close_pending() {
             return;
         }
         let Some(shared) = service.store_handle() else {
             return;
         };
-        let Ok(ids) = shared.lock().expect("store poisoned").queued_dispatch_ids() else {
+        let Ok(queued) = shared
+            .lock()
+            .expect("store poisoned")
+            .queued_dispatch_projects()
+        else {
             return;
         };
-        let mut unanswered = self.unanswered.lock().expect("unanswered poisoned");
-        unanswered.retain(|id, _| ids.contains(id));
+        self.unanswered
+            .lock()
+            .expect("unanswered poisoned")
+            .retain(|id, _| queued.iter().any(|(_, queued_id)| id == queued_id));
+        let mut projects = HashMap::<_, Vec<_>>::new();
+        for (project, id) in queued {
+            if !running.contains_key(&project) {
+                projects.entry(project).or_default().push(id);
+            }
+        }
+        // A worker goes through one project's entries in store order and skips entries in backoff.
+        for (project, ids) in projects {
+            let service = service.clone();
+            let worker = tokio::task::spawn_blocking(move || {
+                service.pty.advance_project_dispatches(&service, ids);
+            });
+            running.insert(project, worker);
+        }
+    }
+
+    fn advance_project_dispatches(&self, service: &Arc<Service>, ids: Vec<String>) {
         for id in ids {
-            let asked = unanswered.get(&id).copied();
-            if asked.is_some_and(|asked: Unanswered| Instant::now() < asked.again_at) {
+            if self.check_stopping().is_err() || service.window_close_pending() {
+                return;
+            }
+            let asked = self
+                .unanswered
+                .lock()
+                .expect("unanswered poisoned")
+                .get(&id)
+                .copied();
+            if asked.is_some_and(|asked| Instant::now() < asked.again_at) {
                 continue;
             }
+            let Some(shared) = service.store_handle() else {
+                return;
+            };
             let entry = shared.lock().expect("store poisoned").queued_dispatch(&id);
             let Ok(Some(entry)) = entry else { continue };
-            if let Err(error) = self.resume_dispatch(service, &shared, &entry) {
-                let times = asked.map_or(1, |asked| asked.times + 1);
-                let silent = codex_rights::unanswered(&error)
-                    || super::managed_plan::is_payer_unanswered(&error)
-                    || error.details.get("reason").and_then(Value::as_str)
-                        == Some(
-                            crate::accounts::billing_route::AntigravityRefusal::SubscriptionUnverified
-                                .reason(),
-                        );
-                if silent && times < ASKED_AT_MOST {
-                    let pause = service.recovery.retry_ms.saturating_mul(ASK_AGAIN_AFTER);
-                    let pause = Duration::from_millis(pause.unsigned_abs());
-                    let again_at = Instant::now() + pause;
-                    unanswered.insert(id, Unanswered { times, again_at });
-                    continue;
-                }
-                let mut store = shared.lock().expect("store poisoned");
-                if settle(service, &mut store, &entry, error).is_err() {
-                    service.trace("dispatch_queue.settlement_failed");
-                }
+            let Err(error) = self.resume_dispatch(service, &shared, &entry) else {
+                continue;
+            };
+            let error = queued_payer_refusal(&shared, error);
+            let times = asked.map_or(1, |asked| asked.times + 1);
+            let silent = codex_rights::unanswered(&error)
+                || super::managed_plan::is_payer_unanswered(&error)
+                || error.details.get("reason").and_then(Value::as_str)
+                    == Some(AntigravityRefusal::SubscriptionUnverified.reason());
+            if silent && times < ASKED_AT_MOST {
+                let pause = service.recovery.retry_ms.saturating_mul(ASK_AGAIN_AFTER);
+                let pause = Duration::from_millis(pause.unsigned_abs());
+                let again_at = Instant::now() + pause;
+                self.unanswered
+                    .lock()
+                    .expect("unanswered poisoned")
+                    .insert(id, Unanswered { times, again_at });
+                continue;
+            }
+            let mut store = shared.lock().expect("store poisoned");
+            if settle(service, &mut store, &entry, error).is_err() {
+                service.trace("dispatch_queue.settlement_failed");
             }
         }
     }
@@ -517,6 +564,27 @@ impl Manager {
         }
         Ok(())
     }
+}
+
+fn queued_payer_refusal(shared: &SharedStore, error: tasks::TaskFault) -> tasks::TaskFault {
+    if error.details.get("reason").and_then(Value::as_str)
+        != Some(AntigravityRefusal::SubscriptionUnverified.reason())
+    {
+        return error;
+    }
+    let Some(id) = error.details.get("account_id").and_then(Value::as_str) else {
+        return error;
+    };
+    let store = shared.lock().expect("store poisoned");
+    if store
+        .account(id)
+        .ok()
+        .flatten()
+        .is_some_and(|row| row.account.has_no_plan())
+    {
+        return AntigravityRefusal::Key.error(id);
+    }
+    error
 }
 
 fn settle(
