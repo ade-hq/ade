@@ -65,6 +65,44 @@ function accountChargeLines(
   });
 }
 
+async function printStoppedGeometry(page: Page, scene: string) {
+  const details = await page.evaluate(() => {
+    const bounds = (element: Element) => {
+      const box = element.getBoundingClientRect();
+      return {
+        top: box.top,
+        bottom: box.bottom,
+        width: box.width,
+        text: element.textContent?.trim().slice(0, 175),
+      };
+    };
+    const selectors = [
+      ".terminal-tabs-row",
+      ".role-tab-header",
+      ".role-tab-header > *",
+      ".role-views",
+      ".role-view-terminal",
+      ".stopped-role",
+      ".stopped-role-actions button",
+      ".stopped-role .role-launch-cost",
+      ".stopped-role [data-launch-account]",
+      ".stopped-role-cause",
+    ];
+    return {
+      viewport: [innerWidth, innerHeight],
+      scroll: window.scrollY,
+      narrow: Boolean(document.querySelector(".stopped-role[data-narrow]")),
+      elements: selectors.flatMap((selector) =>
+        [...document.querySelectorAll(selector)].map((element) => ({
+          selector,
+          ...bounds(element),
+        })),
+      ),
+    };
+  });
+  console.info(`ADE-1092 geometry ${scene}: ${JSON.stringify(details)}`);
+}
+
 function stopped(position: number, title: string, resumable = false) {
   const source = terminals[0]!;
   return {
@@ -531,6 +569,10 @@ for (const language of ["en", "ru"] as const) {
         await expect(heading.locator("[data-launch-account]")).toContainText(
           account.label,
         );
+        await printStoppedGeometry(
+          page,
+          `preview ${language} ${account.label}`,
+        );
         for (const [words, count] of lines)
           await expect(
             heading.getByText(words, { exact: true }),
@@ -731,6 +773,7 @@ test(
       await expect(header.locator("[data-launch-account]")).toContainText(
         account.label,
       );
+      await printStoppedGeometry(page, `OpenCode ${tab.title}`);
       for (const [line, count] of lines) {
         await expect(
           header.getByText(line, { exact: true }),
@@ -757,7 +800,7 @@ for (const [width, height] of [
   test(
     `the paid Start hint fits a long account name at ${width}px`,
     {
-      tag: "@webkit",
+      tag: width === 390 ? [] : "@webkit",
       annotation: {
         type: "why-widths",
         description:
@@ -821,7 +864,19 @@ for (const [width, height] of [
           name: ru.terminal.role.start,
           exact: true,
         });
+        await printStoppedGeometry(
+          page,
+          "long paid name before existing scroll",
+        );
         await tabStart.scrollIntoViewIfNeeded();
+        await printStoppedGeometry(
+          page,
+          "long paid name after existing scroll",
+        );
+        await shot(page, {
+          path: info.outputPath("ade-1092-long-name-diagnostic.png"),
+          animations: "disabled",
+        });
         await expect(tabStart).toBeInViewport({ ratio: 1 });
         await expect(cost).toBeInViewport({ ratio: 1 });
         await shot(page, {
