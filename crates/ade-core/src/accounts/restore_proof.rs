@@ -4,6 +4,9 @@
 //! at once, and leaves it alone if the client hangs. The agents of the window come back or stay
 //! down by the word as it was, so that both silences end alike. It lives in memory, for this one
 //! restore, and never goes back into the store.
+//!
+//! Once the vendor has given its word, a person's "none" does not stand in for it when it no longer
+//! holds. A person's "possible" goes before it, also when it is given while the account is asked.
 
 use std::{collections::HashMap, sync::Mutex};
 
@@ -16,13 +19,21 @@ use crate::{
     store::AccountRecord,
     supervisor::Service,
     wire::{
-        accounts::{AccountClient, AccountKind, ExtraChargeSource, Payer, SignInState},
+        accounts::{
+            AccountClient, AccountKind, AccountOverage, ExtraChargeSource, Payer, SignInState,
+        },
         usage::UsageNoneWhy,
     },
 };
 
 #[derive(Default)]
-pub(crate) struct RestoreProofs(Mutex<HashMap<String, SaidOff>>);
+pub(crate) struct RestoreProofs(Mutex<HashMap<String, Asked>>);
+
+/// An account that this restore has asked, and on whose charges the vendor has given its word.
+struct Asked {
+    at: i64,
+    said_off: Option<SaidOff>,
+}
 
 /// The vendor's own word that nothing is charged past the plan, and what it was given for.
 struct SaidOff {
@@ -32,15 +43,17 @@ struct SaidOff {
     given_for: Option<(Mark, ProgramFile)>,
 }
 
-/// A person's answer and the credits of Codex are no such word.
+fn person_says_possible(row: &AccountRecord) -> bool {
+    row.charges.person(&row.account) == AccountOverage::Possible
+}
+
 fn said_off(service: &Service, row: &AccountRecord, at: i64) -> Option<Observation> {
     let account = &row.account;
-    if account.client != AccountClient::ClaudeCode
-        || account.kind != AccountKind::Subscription
-        || account.payer() != Payer::Plan
+    if account.payer() != Payer::Plan
         || account.sign_in.state != SignInState::SignedIn
         || account.sign_in.method.as_deref() != Some("claude.ai")
         || row.charges.contradicted
+        || person_says_possible(row)
     {
         return None;
     }
@@ -52,15 +65,21 @@ fn said_off(service: &Service, row: &AccountRecord, at: i64) -> Option<Observati
 }
 
 impl Service {
-    /// Right before the question.
-    pub(super) fn keep_word_on_charges(&self, row: &AccountRecord, at: i64) {
-        let kept = said_off(self, row, at).map(|word| SaidOff {
+    /// Right before the question. It reads files, so the store is not held.
+    pub(super) fn keep_word_on_charges(&self, row: AccountRecord, at: i64) {
+        if row.account.client != AccountClient::ClaudeCode
+            || row.account.kind != AccountKind::Subscription
+            || row.charges.evidence.program.is_none()
+        {
+            return;
+        }
+        let said_off = said_off(self, &row, at).map(|word| SaidOff {
             word,
-            row: row.clone(),
             given_for: ProgramFile::installed(&self.platform)
                 .filter(|program| program.unchanged_since(word.at))
-                .map(|program| (self.sign_in_mark(row), program))
+                .map(|program| (self.sign_in_mark(&row), program))
                 .filter(|(mark, _)| mark.unchanged_since(word.at)),
+            row: row.clone(),
         });
         let mut proofs = self
             .accounts
@@ -68,10 +87,7 @@ impl Service {
             .0
             .lock()
             .expect("proofs poisoned");
-        match kept {
-            Some(kept) => proofs.insert(row.account.id.clone(), kept),
-            None => proofs.remove(&row.account.id),
-        };
+        proofs.insert(row.account.id, Asked { at, said_off });
     }
 
     /// The restore is over.
@@ -85,8 +101,9 @@ impl Service {
         proofs.clear();
     }
 
-    /// Whether that word still says now that nothing is charged. `None`: there was none, or the
-    /// question has brought a newer one, so the store decides.
+    /// Whether the vendor's word says now that nothing is charged. `None`: this restore has not
+    /// asked the account, there was no word before the question, or the question has brought one
+    /// that is still fresh, so the ordinary rule decides.
     pub(super) fn word_still_holds(&self, row: &AccountRecord, at: i64) -> Option<bool> {
         let proofs = self
             .accounts
@@ -94,12 +111,22 @@ impl Service {
             .0
             .lock()
             .expect("proofs poisoned");
-        let kept = proofs.get(&row.account.id)?;
-        let word = kept.word;
+        let asked = proofs.get(&row.account.id)?;
+        let fresh_ms = self.accounts.limits.fresh_ms;
         let stored = row.charges.evidence.program;
-        if stored.is_some_and(|stored| stored.at > word.at) {
-            return None;
+        if let Some(stored) = stored
+            && stored.at > asked.at
+        {
+            return (!stored.fresh(at, fresh_ms)).then_some(false);
         }
+        let Some(SaidOff {
+            word,
+            row: then,
+            given_for,
+        }) = &asked.said_off
+        else {
+            return Some(false);
+        };
         let same_word = stored.is_some_and(|stored| {
             // Unreadable answers and other reasons take the word away as well, and are no silence.
             let silent = row.limit_failure.is_some_and(|(why, _)| {
@@ -108,22 +135,23 @@ impl Service {
                     UsageNoneWhy::ClaudeNoAnswer | UsageNoneWhy::ClaudeProbeFailed
                 )
             });
-            let failed = row.limit_failure != kept.row.limit_failure;
+            let failed = row.limit_failure != then.limit_failure;
             stored.without_confirmation() == word.without_confirmation()
-                && (silent || stored == word && !failed)
+                && (silent || stored == *word && !failed)
         });
         Some(
             same_word
-                && word.fresh(at, self.accounts.limits.fresh_ms)
+                && word.fresh(at, fresh_ms)
                 && !row.charges.contradicted
-                && row.account.kind == kept.row.account.kind
+                && !person_says_possible(row)
+                && row.account.kind == then.account.kind
                 && row.account.payer() == Payer::Plan
-                && row.file_id == kept.row.file_id
-                && row.canonical == kept.row.canonical
+                && row.file_id == then.file_id
+                && row.canonical == then.canonical
                 && SignInScope::of(&row.account.sign_in)
-                    .is_some_and(|scope| Some(scope) == SignInScope::of(&kept.row.account.sign_in))
+                    .is_some_and(|scope| Some(scope) == SignInScope::of(&then.account.sign_in))
                 && self.accounts.proofs.denied(row).is_none()
-                && kept.given_for.as_ref().is_some_and(|(mark, program)| {
+                && given_for.as_ref().is_some_and(|(mark, program)| {
                     mark.is_still(&self.sign_in_mark(row))
                         && ProgramFile::installed(&self.platform).as_ref() == Some(program)
                 }),

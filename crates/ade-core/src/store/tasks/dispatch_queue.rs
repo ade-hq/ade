@@ -139,7 +139,7 @@ impl Store {
             .query_row(
                 "SELECT op_id, created_at FROM task_dispatch_queue
                  WHERE target_role_id = ?1 AND target_generation = ?2 AND state = 'queued'
-                     AND json_extract(error, '$.details.unaskable') = 1
+                     AND reason IS NULL AND json_extract(error, '$.details.unaskable') = 1
                      AND json_extract(error, '$.details.resets_at') IS NULL
                  ORDER BY created_at, op_id LIMIT 1",
                 params![role, integer(generation)?],

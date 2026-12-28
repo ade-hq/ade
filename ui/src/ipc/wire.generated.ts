@@ -1730,6 +1730,7 @@ export type Session_status_result = {
   sandbox?: Session_SandboxAvailability;
   close_behavior?: Session_CloseBehavior;
   restore_summary?: Session_RestoreEntry[];
+  restore_pending?: boolean;
   control?: Common_ControlAvailability;
 };
 

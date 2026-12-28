@@ -376,6 +376,7 @@
         "sandbox": { "$ref": "#/$defs/SandboxAvailability" },
         "close_behavior": { "$ref": "#/$defs/CloseBehavior" },
         "restore_summary": { "type": "array", "items": { "$ref": "#/$defs/RestoreEntry" } },
+        "restore_pending": { "type": "boolean", "description": "Only with restore_limit_unknown, and absent when false: some agents of the last window are not settled yet, so restore_summary is not whole." },
         "control": { "$ref": "common.schema.json#/$defs/ControlAvailability" }
       }
     },

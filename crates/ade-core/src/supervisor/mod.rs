@@ -159,6 +159,8 @@ pub(crate) struct Service {
     window_close_step: Arc<tokio::sync::Mutex<()>>,
     /// The agents of the last window whose accounts are asked once the core is ready.
     restore_asks: Mutex<Option<window_close::AskedRestore>>,
+    /// Until every agent of `restore_asks` is settled and in the summary.
+    restore_pending: AtomicBool,
     pub(crate) sandbox_operations: Mutex<()>,
     /// One creation of a new project runs at a time (projects.md 2.2), and a cancel waits for it.
     pub(crate) creation_lock: Mutex<()>,
@@ -343,6 +345,7 @@ impl Service {
             window_close_pending: Default::default(),
             window_close_step: Arc::default(),
             restore_asks: Default::default(),
+            restore_pending: AtomicBool::new(false),
             sandbox_operations: Mutex::new(()),
             creation_lock: Mutex::new(()),
             machine_load: Mutex::default(),
@@ -694,6 +697,8 @@ impl Service {
                 self.open_reader(&store.lock().expect("store poisoned"));
                 match self.restore_window_close(&store) {
                     Ok(asked) => {
+                        self.restore_pending
+                            .store(asked.is_some(), Ordering::Release);
                         *self.restore_asks.lock().expect("window restore poisoned") = asked;
                     }
                     Err(_) => self.trace("window_close.restore_failed"),

@@ -159,6 +159,9 @@ pub struct StatusResult {
     pub close_behavior: Option<CloseBehavior>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_summary: Option<Vec<RestoreEntry>>,
+    /// Some agents of the last window are not settled yet, so the summary is not whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restore_pending: bool,
     #[serde(flatten)]
     pub state: CoreData,
     pub limits: Limits,

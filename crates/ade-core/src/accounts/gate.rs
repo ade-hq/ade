@@ -19,9 +19,8 @@ use crate::{
     wire::{
         accounts::{
             Account, AccountClient, AccountGateStop, AccountKind, AccountLimitGate,
-            AccountLimitReading, AccountLimitWindow, AccountOverage, AccountPlanGate,
-            AccountProjectShare, CodexTopUp, LimitGateState, LimitVerdict, Payer,
-            parse_limit_timestamp,
+            AccountLimitReading, AccountLimitWindow, AccountPlanGate, AccountProjectShare,
+            CodexTopUp, LimitGateState, LimitVerdict, Payer, parse_limit_timestamp,
         },
         common::{Error, ErrorCode, Principal, PrincipalKind},
         projects::ProjectOrigin,
@@ -1042,14 +1041,10 @@ fn may_cost_without_a_yes(service: &Service, row: &AccountRecord) -> bool {
 }
 
 /// The same once the account has been asked for the agents of a window. What the vendor said right
-/// before that question counts as it was then. Where it no longer holds, only the person's own
-/// answer is left, however much of the vendor's word the store still has.
+/// before that question counts as it was then, and nothing stands in for it.
 fn may_cost_at_restore(service: &Service, row: &AccountRecord, at: i64) -> bool {
     match service.word_still_holds(row, at) {
-        Some(true) => false,
-        Some(false) => {
-            row.charges.contradicted || row.charges.person(&row.account) != AccountOverage::None
-        }
+        Some(holds) => !holds,
         None => may_cost_without_a_yes(service, row),
     }
 }
@@ -1722,10 +1717,12 @@ impl Service {
     /// Asks that question once, for at most the five seconds of a press. What comes of it is in the
     /// store.
     pub(crate) fn ask_before_restore(&self, id: &str, since: i64) {
-        if let Some(handle) = self.store_handle()
-            && let Ok(row) = get(&handle.lock().expect("store poisoned"), id)
-        {
-            self.keep_word_on_charges(&row, now());
+        let row = self.store_handle().and_then(|handle| {
+            let store = handle.lock().expect("store poisoned");
+            get(&store, id).ok()
+        });
+        if let Some(row) = row {
+            self.keep_word_on_charges(row, now());
         }
         let _ = self.read_limits_for_press_after(id, Some(since), None);
     }

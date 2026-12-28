@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, atomic::Ordering},
     time::Duration,
 };
 
@@ -397,12 +397,31 @@ impl Service {
         }))
     }
 
-    /// The accounts are asked beside one another, each once, and an agent comes back as soon as its
-    /// own account has answered.
+    /// Whether the summary still lacks agents whose accounts are being asked.
+    pub(crate) fn restore_pending(&self) -> bool {
+        self.restore_pending.load(Ordering::Acquire)
+    }
+
     pub(super) fn restore_asked(
         self: &Arc<Self>,
         asked: AskedRestore,
     ) -> std::result::Result<(), StoreError> {
+        let settled = self.bring_asked_back(asked);
+        if !matches!(settled, Ok(false)) {
+            // First the summary, then this, then the event: a page that sees none of them is done.
+            self.restore_pending.store(false, Ordering::Release);
+            self.hub
+                .publish(SubscriptionData::CoreUpdated(self.status_data()), None);
+        }
+        settled.map(|_| ())
+    }
+
+    /// The accounts are asked beside one another, each once, and an agent comes back as soon as its
+    /// own account has answered. `false`: the core stops, and the next start goes on with the rest.
+    fn bring_asked_back(
+        self: &Arc<Self>,
+        asked: AskedRestore,
+    ) -> std::result::Result<bool, StoreError> {
         let AskedRestore {
             _step,
             list,
@@ -411,7 +430,7 @@ impl Service {
             questions,
         } = asked;
         let Some(store) = self.store_handle() else {
-            return Ok(());
+            return Ok(false);
         };
         let agents: Vec<_> = left
             .iter()
@@ -422,13 +441,11 @@ impl Service {
         let (back, left) = back?;
         restored.extend(back);
         if !left.is_empty() {
-            // The core stops. The next start asks about these agents again.
-            return save_restored(&store, &restored, Some((&list, &left)));
+            save_restored(&store, &restored, Some((&list, &left)))?;
+            return Ok(false);
         }
         self.settle_restored(&store, restored, true)?;
-        self.hub
-            .publish(SubscriptionData::CoreUpdated(self.status_data()), None);
-        Ok(())
+        Ok(true)
     }
 
     /// The questions to put before these agents come back, the agents that wait for one, and those

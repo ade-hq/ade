@@ -1102,6 +1102,8 @@ impl Service {
             | Request::MeetingDelete(_)
             | Request::MeetingEdit(_) => self.dispatch_meeting(request)?,
             Request::CoreStatus(_) => object(StatusResult {
+                // Read before the summary: what settles in between is in the summary already.
+                restore_pending: call.features.restore_limit_unknown && self.restore_pending(),
                 close_behavior: call
                     .features
                     .window_close
