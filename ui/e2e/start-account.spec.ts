@@ -7709,6 +7709,7 @@ test(
           },
           { once: true },
         );
+        target.setAttribute("data-measurement-held", "true");
       };
     });
     const terminal = legacyStopped(false);
@@ -7730,6 +7731,7 @@ test(
     const card = page.locator(".role-view-terminal .stopped-role");
     const { start, output } = stoppedCardActions(page);
     await expect(page.locator(".role-view-dialogue")).toBeVisible();
+    await expect(card).toHaveAttribute("data-measurement-held", "true");
     await expect(start).toBeDisabled();
     await expect(output).toBeDisabled();
     await start.evaluate((button: HTMLButtonElement) => button.click());
@@ -7751,7 +7753,7 @@ test(
 
     await start.focus();
     await page.setViewportSize({ width: 1920, height: 960 });
-    await expect(card.locator(" > :first-child")).toHaveClass(
+    await expect(card.locator(":scope > :first-child")).toHaveClass(
       "stopped-role-state",
     );
     await expect(start).toBeFocused();
@@ -7760,7 +7762,7 @@ test(
       .getByRole("button", { name: view.role.more, exact: true });
     await menu.focus();
     await page.setViewportSize({ width: 1200, height: 960 });
-    await expect(card.locator(" > :first-child")).toHaveClass(
+    await expect(card.locator(":scope > :first-child")).toHaveClass(
       "stopped-role-actions",
     );
     await expect(menu).toBeFocused();
