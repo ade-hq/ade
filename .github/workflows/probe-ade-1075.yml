@@ -9,8 +9,123 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
 jobs:
-  unithalf:
-    name: "the new unit cases without the logic of the last commit"
+  page:
+    name: "the page: format, lint, types, unit cases"
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_1075.patch "$RUNNER_TEMP/"
+          git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
+          git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
+          git add -A && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 35a6252eff17fbd54f50961500e216f4805455b7 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run format:check
+      - if: success() || failure()
+        run: bun run lint
+      - if: success() || failure()
+        run: bun run types
+      - if: success() || failure()
+        run: node ui/src/ipc/generate-wire.mjs --check
+      - name: The page unit cases, whole
+        if: success() || failure()
+        run: bun run test:ui
+  chromium:
+    name: "role-tab.spec.ts, Chromium"
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_1075.patch "$RUNNER_TEMP/"
+          git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
+          git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
+          git add -A && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 35a6252eff17fbd54f50961500e216f4805455b7 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+        env: { ADE_CONTAINER_ENGINE: docker }
+      - name: role-tab.spec.ts, whole
+        env: { ADE_PLAYWRIGHT_CONTAINER: "1", ADE_CONTAINER_ENGINE: docker, LIBGL_ALWAYS_SOFTWARE: "1", WEBKIT_DISABLE_DMABUF_RENDERER: "1" }
+        run: bun run e2e:browser --project=chromium --workers="$(nproc)" /role-tab.spec.ts
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frames-chromium
+          path: artifacts/
+          retention-days: 7
+  webkit:
+    name: "role-tab.spec.ts, WebKit"
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_1075.patch "$RUNNER_TEMP/"
+          git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
+          git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
+          git add -A && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 35a6252eff17fbd54f50961500e216f4805455b7 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+        env: { ADE_CONTAINER_ENGINE: docker }
+      - name: role-tab.spec.ts, whole
+        env: { ADE_PLAYWRIGHT_CONTAINER: "1", ADE_CONTAINER_ENGINE: docker, LIBGL_ALWAYS_SOFTWARE: "1", WEBKIT_DISABLE_DMABUF_RENDERER: "1" }
+        run: bun run e2e:browser --project=webkit --workers="$(nproc)" /role-tab.spec.ts
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frames-webkit
+          path: artifacts/
+          retention-days: 7
+  pagehalf:
+    name: "the new cases without the logic of the last commit"
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -29,7 +144,7 @@ jobs:
           git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
           git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
           git add -A && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 5f9e0414b2eb8ad64622432880dc3040e268ee6c ]
+          [ "$(git write-tree)" = 35a6252eff17fbd54f50961500e216f4805455b7 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -59,4 +174,27 @@ jobs:
             echo "$n red: $name"
             [ "$n" = 1 ] || bad=1
           done
+          [ "$bad" = 0 ]
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+        env: { ADE_CONTAINER_ENGINE: docker }
+      - name: The cases of the bound, red at their words
+        env: { ADE_PLAYWRIGHT_CONTAINER: "1", ADE_CONTAINER_ENGINE: docker, LIBGL_ALWAYS_SOFTWARE: "1", WEBKIT_DISABLE_DMABUF_RENDERER: "1" }
+        run: |
+          bad=0
+          red() {
+            echo "##### $1, red at: $2"
+            bun run e2e:browser --project=chromium /role-tab.spec.ts -g "$1" > r.log 2>&1 && { echo "NOT RED: $1"; bad=1; }
+            { grep -aE '^ +[0-9]+ (passed|failed)|Error:|Expected|Received|Locator:' r.log || true; } | sed -n 1,14p
+            grep -aqF -- "$2" r.log || { echo "NOT AT ITS WORDS: $1"; bad=1; }
+          }
+          red 'a raised maximum that still holds is told of once the plan has answered, en' 'The agent stopped at the 80% overflow maximum. adehq will not go on by itself.'
+          red 'a raised maximum that holds no more is told of once the plan has answered, en' 'The agent stopped at the 80% overflow maximum. adehq will not go on by itself.'
+          red 'account.plan.preview fails once: nobody is sent to start before it answers, en' 'The agent stopped at the 80% overflow maximum. adehq will not go on by itself.'
+          red 'account.plan.preview is refused for good: nobody is sent to start before it answers, en' 'The agent stopped at the 80% overflow maximum. adehq will not go on by itself.'
+          red 'account.plan.get fails once: nobody is sent to start before it answers, en' 'The agent stopped at the 80% overflow maximum. adehq will not go on by itself.'
+          red 'account.plan.get is refused for good: nobody is sent to start before it answers, en' 'The agent stopped at the 80% overflow maximum. adehq will not go on by itself.'
+          red 'account.project.get fails once: nobody is sent to start before it answers, en' 'The agent stopped at the 80% overflow maximum. adehq will not go on by itself.'
+          red 'account.project.get is refused for good: nobody is sent to start before it answers, en' 'The agent stopped at the 80% overflow maximum. adehq will not go on by itself.'
+          red 'a ceiling lowered before the reset is the one named, en' '50% ceiling reached'
           [ "$bad" = 0 ]

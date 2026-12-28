@@ -21078,7 +21078,7 @@ index 21bd825996186df159388fbad6121c1abbfb27ed..4498d150c3c17b0497b827454ebb4776
    "the chevron checks the source and copy target independently of the fresh launch",
    { tag: "@nightly-webkit" },
 diff --git a/ui/e2e/role-tab.spec.ts b/ui/e2e/role-tab.spec.ts
-index e3919b6d5868f591082c4532480008282238072b..4618082c649f669c0005e1636c59268aaa850005 100644
+index e3919b6d5868f591082c4532480008282238072b..a26d99869659030c34040ff3c15a93fc66d49dc8 100644
 --- a/ui/e2e/role-tab.spec.ts
 +++ b/ui/e2e/role-tab.spec.ts
 @@ -7,14 +7,20 @@ import {
@@ -21102,7 +21102,7 @@ index e3919b6d5868f591082c4532480008282238072b..4618082c649f669c0005e1636c59268a
    Common_AccountProjectSettings,
    Common_AccountProjectShare,
    Common_AdapterRole,
-@@ -3053,6 +3059,688 @@ test.describe("limit gates", () => {
+@@ -3053,6 +3059,690 @@ test.describe("limit gates", () => {
      }
    });
  
@@ -21526,7 +21526,9 @@ index e3919b6d5868f591082c4532480008282238072b..4618082c649f669c0005e1636c59268a
 +    const { gate } = { ru, en }[language].accounts;
 +    const later = "2026-12-10T19:00:00.000Z";
 +    const planPreview = "account.plan.preview";
-+    const refused = { ru, en }[language].accounts.plan.readRefused;
++    const refused = { ru, en }[language].core.errors.internal!;
++    // The page's own today, which the test's process does not share.
++    const resets = { ru: "сброс в 19:00", en: "resets at 19:00" }[language];
 +    const role = control.roles[1]!;
 +    const tab = control.terminals[0]!;
 +    const account = control.accounts[0]!;
@@ -21605,7 +21607,7 @@ index e3919b6d5868f591082c4532480008282238072b..4618082c649f669c0005e1636c59268a
 +      [
 +        "still holds",
 +        maximum(84, "at"),
-+        `${gate.overflowExceeded(84, later)}. ${gate.startAfterReset}`,
++        `${gate.overflowExceeded(84, null)}, ${resets}. ${gate.startAfterReset}`,
 +      ],
 +      ["holds no more", maximum(90, "under"), gate.boundLifted.overflow(80)],
 +    ] as const)
@@ -21722,11 +21724,11 @@ index e3919b6d5868f591082c4532480008282238072b..4618082c649f669c0005e1636c59268a
 +        { account: ceiling(90, later) },
 +      );
 +      await expect(line).toHaveText(
-+        `${gate.ceilingReached(90, later)}. ${gate.startAfterReset}`,
++        `${gate.ceilingReached(90, null)}, ${resets}. ${gate.startAfterReset}`,
 +      );
 +      await control.updateAccount(page, ceiling(50, later));
 +      await expect(line).toHaveText(
-+        `${gate.ceilingReached(50, later)}. ${gate.startAfterReset}`,
++        `${gate.ceilingReached(50, null)}, ${resets}. ${gate.startAfterReset}`,
 +      );
 +      await control.updateAccount(page, ceiling(0, null));
 +      await expect(line).toHaveText(
