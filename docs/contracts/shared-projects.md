@@ -2,6 +2,8 @@
 
 ## First piece for two people (1a, not built)
 
+This account-free trial needs the owner's approval in question 1.
+
 Anna copies an invitation link for Shop and gives it to Ben. He accepts,
 and Anna confirms his request. Both open Shop in Projects and see
 the same tasks. Anna moves SHOP-12 to In progress. Ben sees the move.
@@ -328,6 +330,7 @@ checks that the sending endpoint owns that seat.
 | 4 | `share.opinion`, `share.decide` | Proposal, round, expected verdict revision and choice |
 | 5–6 | `share.visibility` | Category, item, audience, expected policy revision and state |
 | 7 | `share.offer`, `share.answer`, `share.transfer` | Task or duty, target seat and current term |
+| 7 | `share.limit_set` | Shared project ID, the local member's share and expected revision |
 
 ### 1b. In-app invitations by login (not built)
 
@@ -526,6 +529,28 @@ proposed action and any cost. Accepting the work and authorizing a paid
 turn are separate acts. A declined or expired offer leaves the assignment
 with its current holder. A replacement receives shared task facts only.
 
+Before the first remote-requested turn, the account holder sets the share
+of their own limits this project may use. Store one whole percentage from
+0 to 100 per member and shared project on that member's core. Only that
+person can change it.
+An unset share leaves remote starts blocked. Zero allows no use. Apply
+the share to each candidate account's applicable windows using the
+project attribution in [Accounts](accounts.md#44-ceilings-and-project-shares-ade-75)
+and the existing [account plan rules](account-plan.md#share-calculation-and-eligibility).
+The vendor limit, local account ceiling and any tighter local plan share
+still apply. The share applies even when the member hides their limits
+in piece 5. Permission to spend cannot override it.
+
+The core evaluates the share on the member's machine under the local
+admission lock before a start, wake, resume or fallback. An unknown
+limit blocks admission. Recheck while the agent runs on committed usage,
+new readings, share edits and turn completion. When observed use reaches
+the share, including after the person lowers it, the core pauses or stops
+the affected session at the existing safe boundary and holds further
+turns. The local person sees the reason and the reset time when known.
+Use the existing gate behavior if a reading goes stale. A vendor update
+may arrive after an in-flight turn has used quota.
+
 A member's PM can take over planning and hand it back. The team names
 a successor in advance. A local person requests activation when the PM
 goes offline or reaches a limit. The current board writer confirms the
@@ -670,6 +695,7 @@ separate. No new deployment or purchase follows from this contract.
 | In piece 1b someone signs up with another person's email by mistake. | Verify through the mailbox before inviting. Use HTTPS and a salted password hash on the account service. |
 | Laptop sleep interrupts a list or the reply gets lost. | Commit the complete revision once. Resume from the last receipt. |
 | A role retries after an account switch or the PM changes. | Recheck grants, epoch, generation and payer before acting. |
+| Two agents use one member's account or the member lowers their share during a turn. | Check the same project share at admission and on local usage or settings changes. Hold further turns at the safe boundary when the share is reached. |
 | A person turns off sharing during a reconnect. | Rebuild the outgoing view under the current policy. Discard stale queued pages. |
 | A private card gets edited, moved or restored. | Keep the exclusion by task ID in both scopes. Drop stale queued copies. In Selected tasks hold title edits for review. |
 | A link opens in a browser or a support log captures a request. | Keep codes out of requests and logs. Use paste into the app as the fallback. |
@@ -721,8 +747,8 @@ The five open proposals affect local actions as follows.
 
 ## Implementation cards (not built)
 
-Start after trial 4 and stability. Recheck branch ownership and assign
-the next schema number at filing. Each card names its own protected cases.
+Recheck branch ownership and assign the next schema number at filing.
+Each card names its own protected cases.
 Run checks on hosted CI. Use a local relay fixture there. Never depend on
 a live account or public relay for a case.
 
@@ -735,7 +761,7 @@ relevant module and case permissions in its brief.
 
 | Card | Files | Acceptance cases |
 | --- | --- | --- |
-| A. Relay trial | `remote/mod.rs`, new `shared/transport.rs` | Two endpoints, wrong ALPN, no direct path, reconnect, two relays, proxy compatibility and measured connection load. Use fixtures. Nothing on the common relay changes before the PM has read the exact change. |
+| A. Relay trial | `remote/mod.rs`, new `shared/transport.rs` | Two endpoints, wrong ALPN, no direct path, reconnect, two relays, proxy compatibility and measured connection load. Use fixtures. |
 | B. Account directory and login invitations (1b) | New `crates/ade-directory/src/lib.rs`, `shared/directory.rs`, `shared/invite.rs`, `shared/Invite.tsx`, workspace manifests | Verified email for the inviter, address by login, endpoint binding, duplicate names, targeted delivery, expiry and account-free link acceptance. |
 | C. Link invitations | `shared/invite.rs`, `store/shared.rs`, `store/database.rs`, `ipc/dispatch.rs` | Create and paste a link from signed-out installs. Confirm the shown name. Exercise two accepts, decline, cancel, offline acceptance and lost receipt. |
 | D. Task view | `shared/board.rs`, `store/tasks/journal.rs`, `store/tasks.rs`, `wire/projects.rs` | All mode adds cards and sends title edits. Selected mode holds changed titles. A private card stays private in both modes. Check hidden parents, archive, empty board, interrupted snapshot and restart. |
@@ -747,23 +773,14 @@ relevant module and case permissions in its brief.
 | J. Decisions | `shared/decisions.rs`, `store/owner_pages.rs`, `team/OwnerPages.tsx` | New round, competing verdicts, creator's dispute resolution and private attachment. |
 | K. Sharing controls | `shared/policy.rs`, `usage/limits.rs`, `usage/LimitsView.tsx`, `team/Roster.tsx` | Per-account and recipient switches, new member, retry after withdrawal, skills without text and stale limits. |
 | L. Journal | `shared/launches.rs`, `store/pick.rs`, `store/usage.rs`, `usage/ModelsView.tsx` | Refusal, launch, retry, correction, unknown usage, private account and partial totals. |
-| M. Work offers | `shared/offers.rs`, `tasks/chain.rs`, `tasks/dispatch_queue.rs`, `store/tasks/dispatch_queue.rs`, `pty/mail_wake.rs`, `pty/lifecycle/roles.rs`, `pty/lifecycle/roles_approval.rs`, `pty/lifecycle/handovers.rs`, `waiting/WaitingOverview.tsx` | No wake before yes, Enter cancels, stale payer, fallback, restart, withdrawal and duplicate receipt. |
+| M. Work offers and local share | `shared/offers.rs`, `store/shared.rs`, `accounts/gate.rs`, `pty/lifecycle/gates.rs`, `tasks/chain.rs`, `tasks/dispatch_queue.rs`, `store/tasks/dispatch_queue.rs`, `pty/mail_wake.rs`, `pty/lifecycle/roles.rs`, `pty/lifecycle/roles_approval.rs`, `pty/lifecycle/handovers.rs`, `accounts/AccountPlanEditor.tsx`, `waiting/WaitingOverview.tsx` | Only the local person can set the share. Unset, zero, reached or unknown blocks a remote start. Reaching or lowering the share during work pauses or stops at the safe boundary. Check no wake before yes, Enter cancels, stale payer, fallback, restart, withdrawal and duplicate receipt. |
 | N. PM handoff | `shared/control.rs`, `shared/board.rs`, `store/shared.rs`, `team/Roster.tsx` | Takeover, handback, split link, lost reply, frozen writer and recovery. |
-
-Check the current owners before filing. The 28 December work overlaps
-A and C in ADE-924's remote code and ADE-744/924's database work.
-E, K and M share translations with ADE-1066 and ADE-1069. K shares
-Limits with ADE-924. M crosses ADE-1066's mail wake, ADE-1069's
-dispatch and launch checks, ADE-744's handover and ADE-996's waiting
-view. Coordinate E, H and K with #77. Reserve the explicit grants and
-pay gate before connecting any remote action to a local agent.
 
 ## Business questions for the owner (not built)
 
 1. May both people try a link before the inviter verifies an email?
-   Recommend a link alone for the two-person trial. With no answer, build
-   the link trial and add the verified-email rule for product invitations
-   with the sign-in and in-app flow in 1b.
+   Recommend a link alone for the two-person trial. With no answer, the
+   verified-email rule stays in force and piece 1a waits.
 2. Which task scope should Share suggest? Recommend All tasks so both
    people see the board as it changes. With no answer, suggest All tasks
    and require the inviter to confirm it. Offer Selected tasks and let the
