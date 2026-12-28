@@ -1070,6 +1070,7 @@ mod unanswered_wait_tests {
     fn unanswered_episode() -> Episode {
         Episode {
             id: "episode".into(),
+            project_id: "project".into(),
             role_id: "role".into(),
             terminal_id: "terminal".into(),
             generation: 1,
