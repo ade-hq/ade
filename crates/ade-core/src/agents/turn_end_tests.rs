@@ -1208,23 +1208,32 @@ fn every_way_on_from_a_limit_keeps_the_stop_and_its_reset() {
         }
     }
 
-    // `/clear` begins another session in the same tab.
+    // `/clear` begins another session in the same tab. It is still the same agent, so a good turn of
+    // the new session ends the stop.
     let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
     stands(&mut agent.state, AT + 5);
     agent.report("SessionEnd", json!({"reason": "clear"}), AT + 6);
-    let payload = json!({"source": "clear", "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37b"});
-    let cleared = ReportArgs {
-        terminal_id: "01a254bc-f780-7006-8006-5eed00000006".into(),
-        generation: 1,
-        source: AdapterReportSource::ClaudeHook,
-        event: Some("SessionStart".into()),
-        payload_bytes: payload.to_string().len() as u64,
-        payload: object(payload),
-        truncated: false,
-        host: None,
+    let mut cleared = |event: &str, mut payload: Value, at: i64| {
+        payload["session_id"] = json!("7d1908e8-0f34-4ec7-9435-f6c3e4ccb37b");
+        let report = ReportArgs {
+            terminal_id: "01a254bc-f780-7006-8006-5eed00000006".into(),
+            generation: 1,
+            source: AdapterReportSource::ClaudeHook,
+            event: Some(event.into()),
+            payload_bytes: payload.to_string().len() as u64,
+            payload: object(payload),
+            truncated: false,
+            host: None,
+        };
+        assert!(agent.state.report(&report, at), "{event}");
+        kept(&agent.state)
     };
-    assert!(agent.state.report(&cleared, AT + 7));
-    assert_eq!(kept(&agent.state), stop, "/clear lost the stop");
+    let start = cleared("SessionStart", json!({"source": "clear"}), AT + 7);
+    assert_eq!(start, stop, "/clear lost the stop");
+    let works = cleared("UserPromptSubmit", json!({}), AT + 8);
+    assert_eq!(works, stop, "the turn after /clear lost the stop");
+    let done = cleared("Stop", json!({}), AT + 9);
+    assert_eq!(done, None, "a good turn after /clear left the stop");
 
     let (mut state, path) = codex(root.path());
     stands(&mut state, AT + 5);

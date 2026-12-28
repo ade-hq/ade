@@ -1,7 +1,7 @@
 //! The person says yes after the question has expired. The page sends that yes with its own fields.
 //! The stop still stands, so the press gets a new question, starts nothing and ends no agent.
 use super::*;
-use crate::ipc::control::tests::account_plan::{choice::choose, team_dialogue::with_dialogue};
+use crate::ipc::control::tests::account_plan::{choice::choose, team_dialogue::dialogue_package};
 
 /// What the project and the role say about the account of the session.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -155,17 +155,52 @@ async fn a_yes_to_a_resume_ends_when_the_person_chooses_another_account() {
     }
 }
 
+/// Each session that starts in the dialogue. Its program is not the `claude` of `Core::launches`.
+async fn dialogue_launches(core: &Core) -> Option<mpsc::Receiver<Launch>> {
+    let (program, version) = dialogue_package(core).await?;
+    let (send, launches) = mpsc::channel();
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
+                    .unwrap();
+                return;
+            }
+            let session = args
+                .windows(2)
+                .find(|arg| matches!(arg[0].as_str(), "--session-id" | "--resume"))
+                .unwrap()[1]
+                .clone();
+            send.send(Launch {
+                pid: ctx.pid(),
+                env: ctx.environment().clone(),
+                session,
+                args,
+                input_bytes: Arc::default(),
+            })
+            .unwrap();
+            while let Ok(Event::Input(_) | Event::Tick | Event::Resize(_)) =
+                ctx.next_event(true, BOUND)
+            {}
+        }),
+    );
+    Some(launches)
+}
+
 /// Claude Code, which nobody can ask here. `dialogue`: the button for the dialogue of an agent
 /// that has ended.
 async fn claude_asks_anew(dialogue: bool, order: Order) {
-    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-    if dialogue {
-        let Some(with) = with_dialogue(core).await else {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let in_dialogue = if dialogue {
+        let Some(launches) = dialogue_launches(&core).await else {
             eprintln!("this system has no package for the dialogue");
             return;
         };
-        core = with;
-    }
+        Some(launches)
+    } else {
+        None
+    };
     let mut team = Team::start(&core).await;
     let (account, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
     let terms = json!({"account_id":account.id, "overage":"unknown"});
@@ -192,8 +227,12 @@ async fn claude_asks_anew(dialogue: bool, order: Order) {
             .unwrap()
     };
     let before = row();
+    let no_launch = || {
+        let mut all = std::iter::once(&core.launches).chain(&in_dialogue);
+        all.all(|launches| launches.try_recv().is_err())
+    };
     let asks = |answer: &Value, settled: Settled| {
-        assert!(core.launches.try_recv().is_err(), "started: {answer}");
+        assert!(no_launch(), "started: {answer}");
         assert_eq!(row(), before, "the agent did not stay as it was: {answer}");
         question(answer, &account, "claude-stopped", settled)
     };
@@ -224,6 +263,10 @@ async fn claude_asks_anew(dialogue: bool, order: Order) {
     let answer = owner.mutation(op, yes(&fresh), Uuid::now_v7()).await;
     println!("ADE1105 Claude Code, dialogue {dialogue}, {order:?}, the yes in time: {answer}");
     assert_eq!(ok(&answer)["terminal"]["generation"], 2, "{answer}");
+    let launches = in_dialogue.as_ref().unwrap_or(&core.launches);
+    let launch = launches.recv_timeout(BOUND);
+    assert!(launch.is_ok(), "the yes launched nothing: {answer}");
+    assert!(no_launch(), "one yes starts once: {answer}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

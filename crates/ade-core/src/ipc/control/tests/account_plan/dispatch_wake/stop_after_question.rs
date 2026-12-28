@@ -849,21 +849,23 @@ async fn a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_co
             old[OFFER] = args[OFFER].clone();
             old["expect_account_id"] = json!(account.id);
             let old = owner.mutation(op, old, Uuid::now_v7()).await;
-            let details = &old["error"]["details"];
-            assert_eq!(details["reason"], "vendor_limit_unknown", "{old}");
-            let other = &details[OFFER]["offer_id"];
-            assert!(other.is_string(), "{old}");
+            assert!(core.launches.try_recv().is_err(), "one yes starts once");
+            let asks =
+                |answer: &Value| question(answer, &account, "claude-stopped", Settled::Account);
             assert_ne!(
-                *other, args[OFFER]["offer_id"],
+                asks(&old),
+                args[OFFER]["offer_id"],
                 "the old yes came back: {old}"
             );
-            assert!(core.launches.try_recv().is_err(), "one yes starts once");
             let terminal = &started["terminal"];
             let generation = terminal["generation"].as_u64().unwrap();
             assert!(terminal_generation(&core, terminal, generation).is_some());
             let asked = owner.mutation(op, next.clone(), Uuid::now_v7()).await;
-            let fresh = &asked["error"]["details"][OFFER]["offer_id"];
-            assert!(fresh.is_string(), "started without a question: {asked}");
+            assert!(
+                core.launches.try_recv().is_err(),
+                "started without a question"
+            );
+            let fresh = asks(&asked);
             next[OFFER] = json!({"offer_id":fresh, "confirm_extra_charge":true});
             next["by_plan"] = json!(false);
             next["expect_account_id"] = json!(account.id);

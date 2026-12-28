@@ -1468,11 +1468,13 @@ fn a_role_brought_back_after_a_limit_is_told_once_to_go_on() {
 }
 
 /// The agent stops at its limit during a turn, its session still tells of room, and then the
-/// computer or the client alone ends.
-fn ends_at_its_limit(case: &mut GoingOn, power_loss: bool) {
+/// computer or the client alone ends. `stopped` is set in between: the stop stands, and nothing
+/// has ended yet.
+fn ends_at_its_limit(case: &mut GoingOn, power_loss: bool, stopped: &AtomicBool) {
     case.submits(1, "Fix the build");
     let first = case.first.clone();
     let limit = case.fixture.at_limit(&first);
+    stopped.store(true, Ordering::Release);
     case.fixture.room(&case.account);
     if power_loss {
         case.fixture.power_loss_at_limit(&first, &limit);
@@ -1482,13 +1484,14 @@ fn ends_at_its_limit(case: &mut GoingOn, power_loss: bool) {
 }
 
 /// Answers with the used percent of the five hours, or with no numbers, and says that nothing is
-/// charged beyond the plan. Says whether it was asked, and not only introduced.
-fn answers_with_charges(ctx: &ProcCtx, used: Option<u64>) -> bool {
+/// charged beyond the plan. `asked` runs when the question comes, and not for an introduction.
+fn answers_with_charges(ctx: &ProcCtx, used: Option<u64>, asked: impl FnOnce()) {
     use crate::claude_answers::{Limits, keep, reply, request};
 
     let Some(request) = request(ctx) else {
-        return false;
+        return;
     };
+    asked();
     let mut limits = Limits::recorded(chrono::Utc::now().timestamp_millis());
     limits.five_hour.0 = used.unwrap_or(0);
     let (mut answer, kept) = limits.told();
@@ -1500,7 +1503,25 @@ fn answers_with_charges(ctx: &ProcCtx, used: Option<u64>) -> bool {
     } else {
         *told = Value::Null;
     }
-    reply(ctx, &request, answer)
+    reply(ctx, &request, answer);
+}
+
+/// A client that says `used` once `stopped` is set, and room before, and the questions that it
+/// has got since then.
+fn asked_after_the_stop(used: Option<u64>) -> (GoingOn, Arc<AtomicBool>, Arc<AtomicUsize>) {
+    let stopped = Arc::new(AtomicBool::new(false));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (after, count) = (stopped.clone(), asked.clone());
+    let case = GoingOn::answering(move |ctx| {
+        if after.load(Ordering::Acquire) {
+            answers_with_charges(ctx, used, || {
+                count.fetch_add(1, Ordering::AcqRel);
+            });
+        } else {
+            answers_with_charges(ctx, Some(4), || {});
+        }
+    });
+    (case, stopped, asked)
 }
 
 /// recovery.md, "Room": the numbers of a session prove no room after a stop that names no reset.
@@ -1512,10 +1533,14 @@ fn a_stop_without_a_reset_is_asked_about_at_once() {
         return; // Nobody asks Claude Code there.
     }
     for power_loss in [true, false] {
-        let mut case = GoingOn::answering(|ctx| {
-            answers_with_charges(ctx, Some(4));
-        });
-        ends_at_its_limit(&mut case, power_loss);
+        let (mut case, stopped, asked) = asked_after_the_stop(Some(4));
+        ends_at_its_limit(&mut case, power_loss, &stopped);
+        case.told(1);
+        let questions = asked.load(Ordering::Acquire);
+        assert_eq!(
+            questions, 1,
+            "asked after the stop, power loss {power_loss}"
+        );
         case.goes_on("a limit");
     }
 }
@@ -1526,18 +1551,8 @@ fn an_answer_without_room_after_a_stop_starts_nothing_and_is_not_asked_for_again
         return; // Nobody asks Claude Code there.
     }
     for (used, waiting) in [(Some(100), "limit"), (None, "reading")] {
-        let started = Arc::new(AtomicBool::new(false));
-        let asked = Arc::new(AtomicUsize::new(0));
-        let (after, count) = (started.clone(), asked.clone());
-        let mut case = GoingOn::answering(move |ctx| {
-            if !after.load(Ordering::Acquire) {
-                answers_with_charges(ctx, Some(4));
-            } else if answers_with_charges(ctx, used) {
-                count.fetch_add(1, Ordering::AcqRel);
-            }
-        });
-        started.store(true, Ordering::Release);
-        ends_at_its_limit(&mut case, true);
+        let (mut case, stopped, asked) = asked_after_the_stop(used);
+        ends_at_its_limit(&mut case, true, &stopped);
         let role = case.role.clone();
         poll("the question", || {
             (asked.load(Ordering::Acquire) > 0).then_some(())
@@ -1546,12 +1561,14 @@ fn an_answer_without_room_after_a_stop_starts_nothing_and_is_not_asked_for_again
             let view = case.fixture.role_view(&role);
             (view["recovery"]["waiting"] == waiting).then_some(())
         });
+        let questions = asked.load(Ordering::Acquire);
+        assert_eq!(questions, 1, "asked after the stop, {used:?}");
         // An edit of the account wakes the wait before its time.
-        let asked_once = asked.load(Ordering::Acquire);
         let edit = json!({"account_id":case.account,"label":"Edited"});
         ok(case.fixture.read("account.update", edit));
         std::thread::sleep(Duration::from_millis(2500));
-        assert_eq!(asked.load(Ordering::Acquire), asked_once, "after {used:?}");
+        let questions = asked.load(Ordering::Acquire);
+        assert_eq!(questions, 1, "asked again after the edit, {used:?}");
         assert_eq!(case.fixture.listed()[0]["generation"], 1, "after {used:?}");
         assert!(case.launches.resumed(&case.session).is_empty());
     }
