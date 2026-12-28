@@ -454,6 +454,20 @@ pub(crate) fn can_look_for_limit_successor(store: &Store, project: &str, own: &s
         .any(limit_successor_eligible)
 }
 
+/// A wait's account must still be among those the project can move to.
+pub(crate) fn waiting_limit_successor(
+    store: &Store,
+    project: &str,
+    account: &str,
+) -> Result<Option<AccountRecord>> {
+    if !store.moves_by_itself(project)?
+        || !plan_accounts(store, project).iter().any(|id| id == account)
+    {
+        return Ok(None);
+    }
+    store.account(account)
+}
+
 pub(crate) fn limit_successor_eligible(row: &AccountRecord) -> bool {
     if row.account.client == AccountClient::Antigravity {
         return crate::accounts::billing_route::antigravity_candidate(row).is_ok();
@@ -1289,8 +1303,10 @@ fn schedule_wait(
     };
     // The end of a hold has no time of its own, and the tab has other words after it.
     let was_held = episode.wait_reason.as_deref() == Some("account_held");
-    let changed =
-        episode.wait_reason.as_deref() != Some(reason) || episode.wait_due_at != shown(until);
+    let account_changed = account.is_some() && episode.account_id != account;
+    let changed = episode.wait_reason.as_deref() != Some(reason)
+        || episode.wait_due_at != shown(until)
+        || account_changed;
     if reason != EXTRA_CHARGES_UNANSWERED {
         episode.finish_charge_wait(at);
     }
@@ -1410,7 +1426,7 @@ fn schedule_wait(
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
     leave_the_start_for_later(service, store, &episode)?;
-    if timed || was_held && changed {
+    if timed || was_held && changed || account_changed && matches!(reason, "limit" | "reading") {
         publish_tab(service, store, &episode.terminal_id);
     }
     // A wait for a reading with no time to come, once the one try by time is spent: nothing would

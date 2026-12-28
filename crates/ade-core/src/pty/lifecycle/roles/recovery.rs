@@ -1206,7 +1206,7 @@ impl Manager {
             .filter(|_| episode.attempts + 1 >= duty::MAX_ATTEMPTS);
         if left.is_some() {
             drop(order.take());
-            let kept = (spare, &mut *timed, false);
+            let kept = (spare, &mut *timed, None);
             match self.recover_on_successor(service, store, &exact, episode, op_id, duty, kept)? {
                 None
                 | Some(Attempt::Wait {
@@ -1264,9 +1264,11 @@ impl Manager {
                 return Ok(otherwise);
             }
             drop(order.take());
-            let billing_refused =
-                matches!(otherwise, Attempt::GiveUp(RecoveryEndReason::BillingRoute));
-            let kept = (spare, &mut *timed, billing_refused);
+            let refusal = match &otherwise {
+                Attempt::GiveUp(reason) => Some(reason),
+                _ => None,
+            };
+            let kept = (spare, &mut *timed, refusal);
             let other =
                 self.recover_on_successor(service, store, &exact, episode, op_id, duty, kept)?;
             let nobody = matches!(
@@ -1821,7 +1823,11 @@ impl Manager {
         episode: &Episode,
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
-        (spare, timed, billing_refused): (Option<&duty::LeftBound>, &mut Timed, bool),
+        (spare, timed, refusal): (
+            Option<&duty::LeftBound>,
+            &mut Timed,
+            Option<&RecoveryEndReason>,
+        ),
     ) -> Result<Option<Attempt>> {
         use super::super::{handovers, managed_plan};
         let Some(plan) = &exact.plan else {
@@ -1882,8 +1888,12 @@ impl Manager {
         // Why it is waited for an account that was left out only because its client said nothing.
         let mut unanswered = None;
         let mut fetch = managed_package::Fetch::default();
+        let billing_refused = matches!(refusal, Some(RecoveryEndReason::BillingRoute));
+        let source_is_paid = episode.cause == RecoveryCause::Reset
+            && matches!(refusal, Some(RecoveryEndReason::Metered));
         loop {
             let mut billing = managed_plan::MoveBilling::new();
+            let mut recovery_wait = None;
             let pick = match managed_plan::choose_after_reset(
                 service,
                 store,
@@ -1896,6 +1906,7 @@ impl Manager {
                     Some(asked.clone()),
                     by_time.as_deref(),
                     &mut billing,
+                    source_is_paid.then_some(&mut recovery_wait),
                 ),
             ) {
                 Ok(pick) => Arc::new(pick),
@@ -1921,6 +1932,21 @@ impl Manager {
                         None
                     };
                     self.recovery_waits_for_hold(service, store, episode, skipped, &billing)?;
+                    if let Some(wait) = recovery_wait
+                        && free
+                            .is_none_or(|earlier| wait.until.is_some_and(|until| until <= earlier))
+                    {
+                        return Ok(Some(Attempt::Wait {
+                            reason: if wait.until.is_some() {
+                                "limit"
+                            } else {
+                                "reading"
+                            },
+                            until: wait.until,
+                            evidence: wait.until.is_some(),
+                            account: Some(wait.account),
+                        }));
+                    }
                     let silent = cause
                         .details
                         .get(ANTIGRAVITY_PROOF)
