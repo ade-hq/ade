@@ -945,6 +945,17 @@ async fn a_key_or_unverified_codex_payer_cannot_take_a_cut_turn() {
             payer_reads.load(Ordering::Acquire) > 0,
             "Codex was asked which payer it would use: {payer}"
         );
+        let skipped = blocks(&core, &role).pop().unwrap().0;
+        let explanation = &skipped[0]["explanation"];
+        if payer == "apiKey" {
+            assert_eq!(
+                explanation,
+                &json!({"reason": "paid_key", "client": "codex"})
+            );
+        } else {
+            assert!(explanation.is_null(), "unverified payer: {explanation}");
+        }
+        assert_eq!(traced(&core, "notifications.key_named"), 0);
     }
 }
 

@@ -2287,19 +2287,19 @@ impl Manager {
                 evidence
             };
             let Some(target) = target else {
+                let keys = managed_plan::kept_off::named_keys(
+                    service,
+                    &store,
+                    &source.account_id,
+                    &BTreeSet::new(),
+                    &skipped_targets,
+                )?;
+                super::move_explanation::apply_known_keys(&mut skipped_targets, &keys);
                 if !cut_handover {
-                    let keys = managed_plan::kept_off::named_keys(
-                        service,
-                        &store,
-                        &source.account_id,
-                        &BTreeSet::new(),
-                        &skipped_targets,
-                    )?;
                     billing_reasons.extend(
                         keys.iter()
                             .map(|(id, client)| (id.clone(), MoveSkipBilling::Key(*client))),
                     );
-                    super::move_explanation::apply_known_keys(&mut skipped_targets, &keys);
                     let tab = (row.id.as_str(), generation);
                     managed_plan::kept_off::tell(
                         service,
