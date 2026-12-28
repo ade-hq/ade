@@ -32,6 +32,8 @@ import {
   sentTimes,
 } from "./support/late-answer";
 
+import { shot } from "./support/core-build";
+
 const roleText = ru.terminal.role;
 const accountText = ru.core.launchAccount;
 const rosterText = ru.team.roster.live;
@@ -874,7 +876,12 @@ test.describe("ADE-1096 unnamed account at Start", () => {
 
   for (const surface of ["role form", "single-agent form"] as const) {
     const single = surface === "single-agent form";
-    async function open(page: Page, account: Common_Account, refused = false) {
+    async function open(
+      page: Page,
+      account: Common_Account,
+      refused = false,
+      frameWidth?: number,
+    ) {
       const role = roles[2]!;
       await setup(
         page,
@@ -887,6 +894,11 @@ test.describe("ADE-1096 unnamed account at Start", () => {
         refused ? undefined : resolveOp,
       );
       if (refused) await refuseFromLoad(page, [resolveOp]);
+      if (frameWidth)
+        await page.setViewportSize({
+          width: frameWidth,
+          height: frameWidth === 390 ? 900 : 1000,
+        });
       await page.goto(
         single
           ? `/?project=${singleId}&tab=overview`
@@ -915,6 +927,39 @@ test.describe("ADE-1096 unnamed account at Start", () => {
       }
       await expect(start).toBeEnabled({ timeout: single ? 1_500 : 6_500 });
       return { form, start };
+    }
+
+    for (const width of [390, 1440]) {
+      test(`ADE-1096 unnamed-account frames ${surface} at ${width}`, async ({
+        page,
+      }, info) => {
+        const { form, start } = await open(page, chargeable, false, width);
+        const warning = form.getByText(accountText.maybePaidStart, {
+          exact: true,
+        });
+        const choiceRequired = form.getByText(choose, { exact: true });
+        const prefix = single ? "single-agent" : "role-form";
+        const capture = async (state: string) => {
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          await start.scrollIntoViewIfNeeded();
+          await expect(warning).toBeInViewport();
+          await expect(start).toBeInViewport();
+          if (state === "choose") await expect(choiceRequired).toBeInViewport();
+          await shot(page, {
+            path: info.outputPath(`${prefix}-${state}-ru-${width}.png`),
+          });
+        };
+
+        await expect(choiceRequired).toHaveCount(0);
+        await capture("unnamed");
+        await start.click();
+        await expectNoRequest(page, "agent.start");
+        await expect(choiceRequired).toBeVisible({ timeout: 6_500 });
+        await expect(start).toHaveAccessibleDescription(
+          `${accountText.maybePaidStart} ${choose}`,
+        );
+        await capture("choose");
+      });
     }
 
     const resolveAs = async (page: Page, account: Common_Account) => {
