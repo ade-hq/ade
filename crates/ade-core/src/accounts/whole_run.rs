@@ -615,6 +615,17 @@ fn read_whole(mut output: impl Read, max_bytes: usize) -> (Vec<u8>, bool) {
 }
 
 #[cfg(test)]
+impl Folders {
+    pub(crate) fn test_hold(self: &Arc<Self>, folder: &Path) -> impl Drop + use<> {
+        let turn = self
+            .enter(folder, Instant::now())
+            .expect("the test folder is free");
+        turn.hold();
+        turn
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use ade_platform::{Environment, PlatformConfig};
 

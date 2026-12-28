@@ -1240,3 +1240,10 @@ fn live(told: Option<AccountSignIn>) -> Live {
         None => Live::NoAnswer,
     }
 }
+
+#[cfg(test)]
+impl Service {
+    pub(crate) fn test_holds_claude(&self, row: &AccountRecord) -> bool {
+        self.holds_claude(row, HELD)
+    }
+}

@@ -1627,3 +1627,240 @@ async fn pending_review(
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_limit_prompt_hands_a_silent_successor_to_recovery() {
+    a_codex_limit_prompt_with_a_silent_successor(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_limit_prompt_tells_the_person_when_recovery_is_off() {
+    a_codex_limit_prompt_with_a_silent_successor(false).await;
+}
+
+async fn a_codex_limit_prompt_with_a_silent_successor(recover: bool) {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    core.service().pty.test_queue_turn_gates();
+    let codex_runs = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    pack_git(&core, true);
+    let source = Account::create_codex(&mut owner, "source").await;
+    source.catalogue(&["gpt-6.2-sol"]);
+    crate::ipc::control::tests::account_plan::paid_sign_in::trust_hooks(&core, &source);
+    source.reading(&core, 20, now() + FIVE_HOURS);
+    let (antigravity, _, _) = agy(&core, &mut owner).await;
+    let _vendor = Vendor::install(&core);
+    check(&mut owner, &antigravity).await;
+    antigravity_first(&core);
+    plan(
+        &core,
+        &project,
+        &[(&source, None), (&antigravity, None)],
+        &[],
+        true,
+    );
+    let started = start_codex(&mut owner, &project, &source, "worker").await;
+    let terminal = &started["terminal"];
+    let terminal_id = terminal["id"].as_str().unwrap();
+    let role_id = started["role"]["id"].as_str().unwrap();
+    let launch = codex_runs.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&source, &launch);
+    prove_codex(&core, terminal, &launch, false).await;
+    codex_notify(&mut owner, terminal, &launch.session).await;
+    ok(&owner
+        .req(
+            "role.recovery.set",
+            json!({
+                "role_id":role_id, "on_reboot":false, "on_crash":false, "on_reset":recover,
+                "authority":"ade", "expect_revision":0,
+            }),
+        )
+        .await);
+
+    let questions = hold_handover_antigravity_version(&core);
+    let service = core.service();
+    service.pty.test_handover_question_ms(1500);
+    service.notifications.test_capture(&service);
+    let rollout = source.home.join(format!(
+        "sessions/2026/12/18/rollout-2026-12-18T00-00-00-{}.jsonl",
+        launch.session
+    ));
+    let mut conversation = fs::read_to_string(&rollout).unwrap();
+    for (role, kind, words) in [
+        ("user", "input_text", "Check the project build"),
+        ("assistant", "output_text", "The build passes."),
+    ] {
+        let row = json!({"type":"response_item","timestamp":timestamp(now()),
+            "payload":{"type":"message","role":role,"content":[{"type":kind,"text":words}]}});
+        conversation.push_str(&format!("{row}\n"));
+    }
+    let stopped_at_limit = json!({
+        "type":"event_msg","timestamp":timestamp(now()),
+        "payload":{"type":"task_complete","error":{"codex_error_info":"usage_limit_exceeded"}},
+    });
+    conversation.push_str(&format!("{stopped_at_limit}\n"));
+    source.reading(&core, 100, now() + FIVE_HOURS);
+    fs::write(rollout, conversation).unwrap();
+    wait("Antigravity was asked from the limit prompt", || {
+        (questions.load(Ordering::Acquire) > 0).then_some(())
+    })
+    .await;
+    let shared = service.store_handle().unwrap();
+    let episode = || shared.lock().unwrap().episode_of(role_id, 1).unwrap();
+    if recover {
+        wait(
+            "the limit prompt stops after the only successor stays silent",
+            || {
+                terminal_generation(&core, terminal, 1)
+                    .is_none()
+                    .then_some(())
+            },
+        )
+        .await;
+        crate::supervisor::duty::tick(&service);
+        let waiting = episode().expect("the stopped agent was handed to recovery");
+        assert_eq!(
+            waiting.wait_reason.as_deref(),
+            Some("handover_unanswered_antigravity")
+        );
+        assert_eq!(waiting.attempts, 0);
+        assert_eq!(
+            waiting.due_at,
+            waiting.wait_started_at.map(|at| at + 60_000)
+        );
+        assert!(service.notifications.test_desktop_notices().is_empty());
+    } else {
+        wait(
+            "the person was told the agent stopped without a successor",
+            || {
+                core.trace
+                    .0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|event| {
+                        event.stage == Stage::Core("notifications.gate_stop")
+                            && event.tag == terminal_id
+                    })
+                    .then_some(())
+            },
+        )
+        .await;
+        let features = [FEATURES, &["limit_goes_on"]].concat();
+        let (mut window, _) = core.hello(core.owner_pid, None, &features).await;
+        let tabs = window
+            .req("terminal.list", json!({"project_id":project}))
+            .await;
+        let tab = ok(&tabs)["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| tab["id"] == terminal_id)
+            .unwrap();
+        assert_eq!(tab["limit_goes_on"], false, "{tab}");
+        assert_eq!(tab["agent"]["gate_stop"]["gate"], "vendor_limit", "{tab}");
+        assert!(episode().is_none());
+    }
+    assert!(terminal_generation(&core, terminal, 2).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_claude_folder_wait_uses_the_remaining_handover_budget() {
+    use crate::accounts::handover_deadline;
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let account =
+        Account::register(&core, &mut owner, "held", AccountClient::ClaudeCode, false).await;
+    let service = core.service();
+    let row = service
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap();
+    let held = service.accounts.folders.test_hold(row.canonical.as_path());
+    let (send, result) = mpsc::channel();
+    let probe = thread::spawn(move || {
+        let answer = handover_deadline::check(Instant::now() + Duration::from_millis(500), || {
+            service.test_holds_claude(&row)
+        });
+        let _ = send.send(answer);
+    });
+    let while_held = result.recv_timeout(Duration::from_secs(4));
+    drop(held);
+    probe.join().unwrap();
+    assert_eq!(
+        while_held,
+        Ok(Err(AccountClient::ClaudeCode)),
+        "the handover kept waiting for the held folder beyond its budget"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_introduction_uses_the_same_budget_as_the_previous_handover_question() {
+    use crate::accounts::handover_deadline;
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let account = Account::register(
+        &core,
+        &mut owner,
+        "introduced",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let service = core.service();
+    let row = service
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap();
+
+    let (asked, question) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let released = Mutex::new(released);
+    core.machine.register_program(
+        core.root.path().join("bin/claude"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["mcp", "serve"] {
+                let _ = asked.send(());
+                let _ = released.lock().unwrap().recv_timeout(BOUND);
+            } else if args == ["--version"] {
+                let _ = ctx.write_out(b"2.1.345 (Claude Code)\n");
+            }
+        }),
+    );
+    let (send, result) = mpsc::channel();
+    let probe = thread::spawn(move || {
+        let start = Instant::now();
+        let answer = handover_deadline::check(start + Duration::from_millis(1500), || {
+            // The first question spends part of the same budget without expiring it.
+            assert!(handover_deadline::remaining(AccountClient::Codex).is_some());
+            thread::sleep(Duration::from_millis(400));
+            service.test_claude_status(&row)
+        });
+        let _ = send.send(answer.err());
+    });
+    let reached = question.recv_timeout(BOUND);
+    let while_unanswered = result.recv_timeout(Duration::from_secs(4));
+    let _ = release.send(());
+    probe.join().unwrap();
+    reached.expect("Claude received the introduction");
+    assert_eq!(
+        while_unanswered,
+        Ok(Some(AccountClient::ClaudeCode)),
+        "Claude's introduction did not end within the remaining handover budget"
+    );
+}

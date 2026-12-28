@@ -203,6 +203,14 @@ fn by_key(method: &str) -> AccountSignIn {
 }
 
 #[cfg(test)]
+impl Service {
+    pub(crate) fn test_claude_status(&self, row: &AccountRecord) -> Option<AccountSignIn> {
+        let turn = self.claude_turn(row).expect("the test folder is free");
+        self.claude_status(row, false, None, turn)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::answered;
 

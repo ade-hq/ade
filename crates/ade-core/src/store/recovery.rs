@@ -1062,3 +1062,62 @@ fn history_entry(row: &Row<'_>) -> Result<RecoveryHistoryEntry, StoreError> {
         op_id: row.get("op_id")?,
     })
 }
+
+#[cfg(test)]
+mod unanswered_wait_tests {
+    use super::*;
+
+    fn unanswered_episode() -> Episode {
+        Episode {
+            id: "episode".into(),
+            role_id: "role".into(),
+            terminal_id: "terminal".into(),
+            generation: 1,
+            current_generation: 1,
+            cause: RecoveryCause::Reset,
+            state: EpisodeState::Waiting,
+            revision: 1,
+            attempts: 0,
+            session: None,
+            account_id: None,
+            wait_reason: Some("handover_unanswered_antigravity".into()),
+            wait_due_at: None,
+            wait_started_at: Some(10_000),
+            probe: 1,
+            checked_at: None,
+            due_at: Some(1_900_000),
+            deadline_at: 100_000,
+            op_id: None,
+            target_generation: None,
+            confirmed_at: None,
+            reason: None,
+            mail_id: None,
+            notice_id: None,
+            notified_at: Some(1_810_000),
+            opened_at: 1_000,
+            closed_at: None,
+        }
+    }
+
+    #[test]
+    fn leaving_a_silent_handover_wait_gives_back_the_waited_time() {
+        let mut episode = unanswered_episode();
+        let resumed_at = 1_900_000;
+        episode.finish_charge_wait(resumed_at);
+        assert_eq!(
+            episode.deadline_at, 1_990_000,
+            "silence used the recovery deadline"
+        );
+        assert!(episode.wait_started_at.is_none());
+    }
+
+    #[test]
+    fn leaving_a_silent_handover_wait_clears_its_notice_for_a_later_failure() {
+        let mut episode = unanswered_episode();
+        episode.finish_charge_wait(1_900_000);
+        assert_eq!(
+            episode.notified_at, None,
+            "a later failure would look already delivered"
+        );
+    }
+}
