@@ -68,8 +68,7 @@ const labels = {
     moveDown: "Move down",
     row: "Rule",
     modelError: "Choose a model",
-    strengthComparison:
-      "How does this model handle tasks compared with Claude Sonnet?",
+    strengthComparison: "Stronger or weaker than Claude Sonnet?",
     weaker: "Weaker",
     sameStrength: "About the same",
     returnToForm: "Close the JSON view to return to the form.",
@@ -112,8 +111,7 @@ const labels = {
     moveDown: "Ниже",
     row: "Правило",
     modelError: "Выберите модель",
-    strengthComparison:
-      "Как эта модель справляется с задачами по сравнению с Claude Sonnet?",
+    strengthComparison: "Сильнее или слабее, чем Claude Sonnet?",
     weaker: "Слабее",
     sameStrength: "Примерно так же",
     returnToForm: "Закройте JSON, чтобы вернуться к форме.",
@@ -1799,7 +1797,7 @@ test("model rules show the version, offer family efforts and save a word compari
   const effort = row.getByRole("combobox", { name: text.effort });
   const model = row.getByRole("combobox", { name: text.model });
   const comparison = row.getByRole("combobox", {
-    name: "Как эта модель справляется с задачами по сравнению с Claude Sonnet?",
+    name: "Сильнее или слабее, чем Claude Sonnet?",
   });
 
   await expect(model).toHaveText("Claude Opus 5.5");

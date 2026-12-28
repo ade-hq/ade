@@ -664,7 +664,7 @@ export const ru: typeof en = {
       chosenEffort: "Выбирает adehq",
       noEffortOptions: "Нет вариантов усилия",
       strengthComparison: (model: string) =>
-        `Как эта модель справляется с задачами по сравнению с ${model}?`,
+        `Сильнее или слабее, чем ${model}?`,
       chooseStrength: "Выберите сравнение",
       strengthWeaker: "Слабее",
       strengthSame: "Примерно так же",

@@ -660,7 +660,7 @@ export const en = {
       chosenEffort: "Chosen by adehq",
       noEffortOptions: "No effort options",
       strengthComparison: (model: string) =>
-        `How does this model handle tasks compared with ${model}?`,
+        `Stronger or weaker than ${model}?`,
       chooseStrength: "Choose a comparison",
       strengthWeaker: "Weaker",
       strengthSame: "About the same",
