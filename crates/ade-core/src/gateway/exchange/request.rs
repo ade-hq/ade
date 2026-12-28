@@ -17,14 +17,18 @@ pub(super) struct Prepared {
 
 impl Prepared {
     pub(super) fn new(body: Value, model: &Model<'_>) -> Result<Self, Failure> {
-        let fields = body.as_object().ok_or(Failure::TooLarge)?;
-        if fields.get("model").and_then(Value::as_str) != Some(model.id)
-            || !allowed_options(&body, model.provider)
-            || body["tools"]
-                .as_array()
-                .is_some_and(|tools| tools.iter().any(|tool| !local_tool(tool, model.provider)))
-        {
-            return Err(Failure::TooLarge);
+        let fields = body.as_object().ok_or(Failure::UnsupportedInput)?;
+        if fields.get("model").and_then(Value::as_str) != Some(model.id) {
+            return Err(Failure::UnknownPrice);
+        }
+        if !allowed_options(&body, model.provider) {
+            return Err(Failure::UnsupportedOption);
+        }
+        if let Some(tools) = fields.get("tools").filter(|tools| !tools.is_null()) {
+            let tools = tools.as_array().ok_or(Failure::UnsupportedInput)?;
+            if tools.iter().any(|tool| !local_tool(tool, model.provider)) {
+                return Err(Failure::PaidTool);
+            }
         }
         let mut count = Map::new();
         for (name, value) in fields {
@@ -32,7 +36,7 @@ impl Prepared {
                 count.insert(name.clone(), value.clone());
             } else if !transport_field(name, model.provider) {
                 // Unknown options can change rendered input, billing or execution.
-                return Err(Failure::TooLarge);
+                return Err(Failure::UnsupportedOption);
             }
         }
         let input = &body[model.provider.input_field()];
@@ -45,7 +49,7 @@ impl Prepared {
                 value
                     .as_u64()
                     .filter(|&count| count > 0)
-                    .ok_or(Failure::TooLarge)
+                    .ok_or(Failure::UnsupportedOption)
             })
             .transpose()?;
         let lifetime = match model.provider {
@@ -245,7 +249,7 @@ fn opaque_content(value: &Value) -> Result<bool, Failure> {
         Some("image" | "document") => {
             let source = &value["source"];
             if matches!(source["type"].as_str(), Some("url" | "file")) {
-                Err(Failure::TooLarge)
+                Err(Failure::UnsupportedInput)
             } else {
                 Ok(true)
             }
@@ -257,11 +261,11 @@ fn opaque_content(value: &Value) -> Result<bool, Failure> {
                     .as_str()
                     .is_some_and(|url| !url.starts_with("data:"))
             {
-                return Err(Failure::TooLarge);
+                return Err(Failure::UnsupportedInput);
             }
             Ok(true)
         }
-        Some("item_reference") => Err(Failure::TooLarge),
+        Some("item_reference") => Err(Failure::UnsupportedInput),
         Some("tool_result" | "message") => opaque_content(&value["content"]),
         Some("function_call_output" | "custom_tool_call_output") => {
             opaque_content(&value["output"])

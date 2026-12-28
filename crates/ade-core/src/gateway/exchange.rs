@@ -6,7 +6,7 @@ use std::{sync::Mutex, time::Duration};
 
 use reqwest::{
     Client, RequestBuilder, Response,
-    header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE, HeaderValue},
+    header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE, HeaderValue, RETRY_AFTER},
 };
 use serde_json::Value;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -79,6 +79,11 @@ pub struct Request<'a> {
 pub enum Failure {
     Unavailable,
     TooLarge,
+    UnsupportedOption,
+    UnsupportedInput,
+    PaidTool,
+    UnknownPrice,
+    CountUnavailable,
     SpendingOff,
     Replaced,
     Restored,
@@ -218,7 +223,7 @@ impl Upstream {
                     count,
                     &reserve_rates,
                 )
-                .map_err(|_| Failure::TooLarge)
+                .map_err(|_| Failure::UnknownPrice)
         };
         let mut admission = quote(VendorCount::NotAsked)?;
         if admission == Admission::CountAtVendor {
@@ -230,8 +235,11 @@ impl Upstream {
             if let Some(rejected) = rejected {
                 return Err(rejected.into());
             }
-            let count = self.count(provider, key, &prepared.count).await;
-            admission = quote(count.map_or(VendorCount::Unavailable, VendorCount::Available))?;
+            let count = self
+                .count(provider, key, &prepared.count)
+                .await
+                .ok_or(Failure::CountUnavailable)?;
+            admission = quote(VendorCount::Available(count))?;
         }
         let Admission::Reserve { output, cents, .. } = admission else {
             return Err(Failure::TooLarge);
@@ -470,6 +478,7 @@ async fn relay_error<W: AsyncWrite + Unpin>(
     } else {
         response.status()
     };
+    let retry_after = valid_retry_after(response.headers()).map(str::to_owned);
     // Some vendor authentication messages include part of the supplied key.
     // Keep only known machine-readable classifications and the HTTP status.
     let body = match provider {
@@ -501,11 +510,24 @@ async fn relay_error<W: AsyncWrite + Unpin>(
             serde_json::json!({"type": "error", "error": {"type": code, "message": "Vendor request failed"}})
         }
     }.to_string();
+    let retry_after =
+        retry_after.map_or_else(String::new, |value| format!("Retry-After: {value}\r\n"));
     let reply = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{retry_after}Connection: close\r\n\r\n{body}",
         body.len()
     );
     write(writer, reply.as_bytes()).await;
+}
+
+fn valid_retry_after(headers: &reqwest::header::HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(RETRY_AFTER).iter();
+    let value = values.next()?.to_str().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    (value.bytes().all(|byte| byte.is_ascii_digit()) && value.parse::<u64>().is_ok()
+        || httpdate::parse_http_date(value).is_ok())
+    .then_some(value)
 }
 
 async fn write<W: AsyncWrite + Unpin>(writer: &mut W, bytes: &[u8]) -> bool {

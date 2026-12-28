@@ -29,6 +29,7 @@ pub(super) struct RequestInput<'a> {
 pub(super) enum VendorCount {
     NotAsked,
     Available(u64),
+    #[cfg(test)]
     Unavailable,
 }
 
@@ -71,6 +72,7 @@ impl Client {
             let count = match vendor_count {
                 VendorCount::NotAsked => return Ok(Admission::CountAtVendor),
                 VendorCount::Available(count) => count,
+                #[cfg(test)]
                 VendorCount::Unavailable => return Ok(Admission::TooLarge),
             };
             let counted = match self {
