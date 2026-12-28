@@ -54,7 +54,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{CanonicalPath, FileId, PlatformError};
+use ade_platform::{CanonicalPath, Environment, FileId, PlatformError};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -177,9 +177,22 @@ struct Home {
 }
 
 impl Service {
+    /// The program a Codex role launch takes, including the person's launcher preference.
+    pub(crate) fn codex_start_program(&self, env: &Environment) -> Option<PathBuf> {
+        self.preferred_codex_launcher()
+            .or_else(|| crate::clients::start::find(&self.platform, AccountClient::Codex, env).ok())
+    }
+
+    fn client_version_program(&self, client: AccountClient, env: &Environment) -> Option<PathBuf> {
+        match client {
+            AccountClient::Codex => self.codex_start_program(env),
+            _ => detection::program(&self.platform, client, env),
+        }
+    }
+
     pub(crate) fn observed_client_version(&self, client: AccountClient) -> Option<String> {
         let env = self.platform.shells.base_environment(false).ok()?;
-        let program = detection::program(&self.platform, client, &env.env)?;
+        let program = self.client_version_program(client, &env.env)?;
         self.accounts
             .versions
             .observed(self.platform.paths.as_ref(), client, &program)
@@ -189,10 +202,7 @@ impl Service {
     /// with no account.
     pub(crate) fn installed_client_version(&self, client: AccountClient) -> Option<String> {
         let env = self.platform.shells.base_environment(false).ok()?.env;
-        let program = (client == AccountClient::Codex)
-            .then(|| self.preferred_codex_launcher())
-            .flatten()
-            .or_else(|| detection::program(&self.platform, client, &env))?;
+        let program = self.client_version_program(client, &env)?;
         let budget = model_catalog::CODEX_VERSION_BUDGET;
         versions::verified_program(self, client, program, &env, budget)
     }
@@ -487,11 +497,12 @@ impl Service {
                 .shells
                 .base_environment(false)
                 .map_err(|cause| platform_error(&cause, "account.resolve"))?;
-            if args.client != AccountClient::OpenCode2
-                && detection::program(&self.platform, args.client, &env.env).is_none()
-                && !(args.client == AccountClient::Codex
-                    && self.preferred_codex_launcher().is_some())
-            {
+            let installed = match args.client {
+                AccountClient::OpenCode2 => true,
+                AccountClient::Codex => self.codex_start_program(&env.env).is_some(),
+                _ => detection::program(&self.platform, args.client, &env.env).is_some(),
+            };
+            if !installed {
                 return Err(unusable(&account.account.id, "client_not_installed"));
             }
         }

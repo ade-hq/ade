@@ -135,12 +135,11 @@ impl LaunchAccount {
         probe: bool,
     ) -> Result<(PathBuf, Option<String>), Error<ErrorCode>> {
         let platform = &service.platform;
-        let preferred = (client == AccountClient::Codex)
-            .then(|| service.preferred_codex_launcher())
-            .flatten();
-        let program = preferred
-            .map_or_else(|| crate::clients::start::find(platform, client, env), Ok)
-            .map_err(|_| client_not_installed(client))?;
+        let program = match client {
+            AccountClient::Codex => service.codex_start_program(env),
+            _ => crate::clients::start::find(platform, client, env).ok(),
+        }
+        .ok_or_else(|| client_not_installed(client))?;
 
         let version = probe
             .then(|| detect_version(platform, &program, cwd, env))

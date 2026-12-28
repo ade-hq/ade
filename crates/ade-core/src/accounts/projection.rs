@@ -499,8 +499,7 @@ impl Service {
             return false;
         };
         let client = AccountClient::Codex;
-        self.preferred_codex_launcher()
-            .or_else(|| super::detection::program(&self.platform, client, &base.env))
+        self.codex_start_program(&base.env)
             .and_then(|program| {
                 if !probe {
                     let paths = self.platform.paths.as_ref();
