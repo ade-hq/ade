@@ -1,4 +1,4 @@
-// Makes the tree of one arm in the checkout: node arm.mjs <undated|undated-without-the-mend>
+// Makes the tree of one arm in the checkout: node arm.mjs <undated|undated-without-the-mend> [print]
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,4 +16,5 @@ git("checkout", "-q", "--detach", base);
 git("apply", "--index", "--whitespace=nowarn", join(own, `${head}.patch`));
 if (git("write-tree") !== tree) throw new Error(`another tree: ${git("write-tree")}`);
 if (half) git("apply", "-R", "--index", "--whitespace=nowarn", join(own, `${head}-mend.patch`));
+if (process.argv[3] === "print") git("apply", "--whitespace=nowarn", join(own, "print.patch"));
 console.log(`ARM ${arm}: base ${base}, tree ${git("write-tree")}`);

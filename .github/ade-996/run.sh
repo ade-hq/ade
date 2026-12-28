@@ -30,6 +30,10 @@ rounds() {
   done
   echo "RESULT $short: fell $fell of $times"
 }
+if [ "${1:-}" = plain ]; then
+  rounds codex_keeps_its_unread_task_at_its_own_limit_on_resume 25
+  exit "$missing"
+fi
 late=late_press failed=failed_read
 for name in \
   $failed::an_account_used_up_without_a_reset_is_asked_about_at_any_age \
