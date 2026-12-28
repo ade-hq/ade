@@ -37,7 +37,7 @@ use crate::{
 };
 
 pub(crate) use agent::{Agent, client_name};
-pub(crate) use not_recovered::words as recovery_words;
+pub(crate) use not_recovered::{successor_charge_words, words as recovery_words};
 pub(crate) use stopped::Stopped;
 pub(crate) use turns::Typed;
 pub(crate) use waiting::Asks;

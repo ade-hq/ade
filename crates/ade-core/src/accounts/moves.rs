@@ -407,6 +407,18 @@ impl Service {
         Ok(CodexBilling::Resume { id, store })
     }
 
+    pub(crate) fn codex_recovery_billing<'a>(
+        &self,
+        row: &AccountRecord,
+        id: &'a str,
+    ) -> Result<CodexBilling<'a>> {
+        let store = match self.codex_resume_store(row, true)? {
+            CodexResumeStore::Plain => CodexResumeStore::Adopted,
+            store => store,
+        };
+        Ok(CodexBilling::Resume { id, store })
+    }
+
     fn codex_resume_store(&self, row: &AccountRecord, own: bool) -> Result<CodexResumeStore> {
         let store = if self.codex_store_assigned(row)? {
             CodexResumeStore::Assigned

@@ -1,5 +1,9 @@
 //! The codes written when an unattended recovery closes.
 
+use crate::wire::agents::{RecoveryChargeGroup, RecoverySuccessorCharges};
+
+const SUCCESSOR_CHARGES: &str = "successor_charges";
+
 macro_rules! reasons {
     (
         failed { $($failed:ident => $failed_code:literal),+ $(,)? }
@@ -9,6 +13,8 @@ macro_rules! reasons {
         pub(crate) enum RecoveryEndReason {
             $($failed,)+
             $($cancelled,)+
+            /// A different account would need the owner to decide about charges.
+            SuccessorCharges(RecoverySuccessorCharges),
             /// An unhandled launch or preflight error, kept for diagnostics.
             Forwarded(String),
         }
@@ -19,6 +25,7 @@ macro_rules! reasons {
                     $(Self::$failed => $failed_code,)+
                     $(Self::$cancelled => $cancelled_code,)+
                     Self::Forwarded(code) => code,
+                    Self::SuccessorCharges(_) => SUCCESSOR_CHARGES,
                 }
             }
 
@@ -85,5 +92,79 @@ reasons! {
         PolicyRemoved => "policy_removed",
         RoleRemoved => "role_removed",
         TabMissing => "tab_missing",
+    }
+}
+
+impl RecoverySuccessorCharges {
+    pub(crate) fn from_names(possible: Vec<String>, unchecked: Vec<String>) -> Option<Self> {
+        if possible.is_empty() && unchecked.is_empty() {
+            return None;
+        }
+        let bound = if possible.is_empty() || unchecked.is_empty() {
+            2
+        } else {
+            1
+        };
+        let group = |mut names: Vec<String>| {
+            let more = u32::try_from(names.len().saturating_sub(bound)).unwrap_or(u32::MAX);
+            names.truncate(bound);
+            RecoveryChargeGroup { names, more }
+        };
+        Some(Self {
+            possible: group(possible),
+            unchecked: group(unchecked),
+        })
+    }
+
+    pub(crate) fn stored_reason(&self) -> String {
+        format!(
+            "{SUCCESSOR_CHARGES}:{}",
+            serde_json::to_string(self).expect("serialize charge names")
+        )
+    }
+
+    pub(crate) fn from_stored_reason(reason: Option<&str>) -> Option<Self> {
+        let (code, data) = reason?.split_once(':')?;
+        if code != SUCCESSOR_CHARGES {
+            return None;
+        }
+        serde_json::from_str(data).ok()
+    }
+
+    pub(crate) fn display_reason() -> &'static str {
+        SUCCESSOR_CHARGES
+    }
+}
+
+/// The old conversation could not be started on the subscription, so recovery began a new one.
+#[derive(Clone, Copy)]
+pub(crate) enum FreshAfterBilling {
+    WithContext,
+    WithoutContext,
+}
+
+impl FreshAfterBilling {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::WithContext => "fresh_after_billing_with_context",
+            Self::WithoutContext => "fresh_after_billing_without_context",
+        }
+    }
+
+    pub(crate) fn from_reason(reason: Option<&str>) -> Option<Self> {
+        [Self::WithContext, Self::WithoutContext]
+            .into_iter()
+            .find(|outcome| Some(outcome.code()) == reason)
+    }
+
+    pub(crate) fn english(self) -> &'static str {
+        match self {
+            Self::WithContext => {
+                "The previous conversation was not continued: it could not be confirmed that a subscription pays for it. A new session was started and given the context. The previous one is kept."
+            }
+            Self::WithoutContext => {
+                "The previous conversation was not continued: it could not be confirmed that a subscription pays for it. A new session was started without the context. The previous one is kept."
+            }
+        }
     }
 }

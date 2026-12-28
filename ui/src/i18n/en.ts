@@ -8641,6 +8641,32 @@ export const en = {
         reason: string | null,
         at: string,
       ) => `${outcome} ${cause}${reason ? `: ${reason}` : ""}, ${moment(at)}`,
+      successorAccountNames: ({
+        names,
+        more,
+      }: {
+        names: string[];
+        more: number;
+      }) => {
+        const quoted = names.map((name) => `“${name}”`);
+        return more
+          ? `${quoted.join(", ")} and ${more} more`
+          : quoted.join(" and ");
+      },
+      successorCharges: (possible: string, unchecked: string) => {
+        const details = !possible
+          ? `it was not checked whether ${unchecked} can have extra charges`
+          : unchecked
+            ? `extra charges are possible on ${possible} and were not checked on ${unchecked}`
+            : `extra charges are possible on ${possible}`;
+        return `The agent was not restored: it could not be confirmed that a subscription pays for the previous conversation, and ${details}. Start the agent yourself.`;
+      },
+      freshAfterBilling: {
+        withContext:
+          "The previous conversation was not continued: it could not be confirmed that a subscription pays for it. A new session was started and given the context. The previous one is kept.",
+        withoutContext:
+          "The previous conversation was not continued: it could not be confirmed that a subscription pays for it. A new session was started without the context. The previous one is kept.",
+      },
       restarted: (at: string) =>
         `adehq restarted the role after a limit reset, ${moment(at)}`,
       saved: (title: string) => `“${title}”: recovery saved.`,

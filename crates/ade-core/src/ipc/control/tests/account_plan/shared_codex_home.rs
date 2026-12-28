@@ -412,6 +412,31 @@ async fn the_default_codex_home_uses_its_configured_sqlite_payer() {
     assert!(launches.try_recv().is_err(), "it started before approval");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_by_plan_relaunch_continues_the_adopted_codex_conversation_on_its_own_account() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let account =
+        Account::register(&core, &mut owner, "adopted", AccountClient::Codex, false).await;
+    let project = core.project("team");
+    let (mut pm, args, session) =
+        stopped_session(&core, &mut owner, &launches, &account, &project).await;
+
+    let response = pm.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(
+        response["ok"], true,
+        "the plan declined the adopted conversation: {response}"
+    );
+    assert_account(ok(&response), &account);
+    let resumed = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(resumed.session, session);
+    assert_eq!(
+        resumed.env.get(OsStr::new("CODEX_HOME")),
+        Some(account.home.as_os_str())
+    );
+}
+
 async fn project_codex_payer(config: &[u8]) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);

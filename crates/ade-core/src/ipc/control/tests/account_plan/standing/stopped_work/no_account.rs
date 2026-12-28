@@ -39,16 +39,28 @@ async fn set_reset_recovery(core: &Core, owner: &mut Client, role: &Value, on: b
 
 /// The recovery has looked for an account and waits for this.
 async fn waits_for(core: &Core, reason: &str) {
+    wait("the first look of the recovery", || waits(core, reason)).await;
+}
+
+/// The same where the core looks by itself only every ten minutes. The end of the agent is stored
+/// before the recovery is told of it, and a look between the two finds nothing.
+async fn looks_until_it_waits_for(core: &Core, reason: &str) {
+    let service = core.service();
     wait("the first look of the recovery", || {
-        let waits = "SELECT count(*) FROM recovery_episodes
-                     WHERE closed_at IS NULL AND wait_reason = ?1";
-        let waits: i64 = core
-            .db()
-            .query_row(waits, [reason], |row| row.get(0))
-            .unwrap();
-        (waits == 1).then_some(())
+        crate::supervisor::duty::tick(&service);
+        waits(core, reason)
     })
     .await;
+}
+
+fn waits(core: &Core, reason: &str) -> Option<()> {
+    let waits = "SELECT count(*) FROM recovery_episodes
+                 WHERE closed_at IS NULL AND wait_reason = ?1";
+    let waits: i64 = core
+        .db()
+        .query_row(waits, [reason], |row| row.get(0))
+        .unwrap();
+    (waits == 1).then_some(())
 }
 
 fn deadline_passes(core: &Core) {
@@ -331,6 +343,10 @@ async fn limit_tab_answers(window: &mut Client, worker: &Worker) -> Vec<Value> {
 }
 
 async fn limit_answers_for(window: &mut Client, terminal: &Value) -> Vec<Value> {
+    limit_answers(&limit_updates_for(window, terminal).await)
+}
+
+async fn limit_updates_for(window: &mut Client, terminal: &Value) -> Vec<Value> {
     // The outbox sends queued events before the reply to this request. This also
     // lets us check that a write published no new answer.
     window.id += 1;
@@ -338,16 +354,16 @@ async fn limit_answers_for(window: &mut Client, terminal: &Value) -> Vec<Value> 
     window
         .send(&json!({"t":"req", "id":id, "op":"core.status", "args":{}}))
         .await;
-    let mut answers = Vec::new();
+    let mut updates = Vec::new();
     loop {
         let frame = window.read().await;
         if frame["id"] == id {
             ok(&frame);
-            return answers;
+            return updates;
         }
-        let tab = &frame["data"]["terminal"];
-        if frame["name"] == "terminal.updated" && tab["id"] == terminal["id"] {
-            answers.push(tab["limit_goes_on"].clone());
+        if frame["name"] == "terminal.updated" && frame["data"]["terminal"]["id"] == terminal["id"]
+        {
+            updates.push(frame);
         }
     }
 }
@@ -416,10 +432,25 @@ async fn the_limit_tab_answers_once_when_the_move_finds_no_account() {
             .then_some(())
     })
     .await;
+    let updates = limit_updates_for(&mut window, &worker.started["terminal"]).await;
+    let has_gate_stop = |frame: &Value| !frame["data"]["terminal"]["agent"]["gate_stop"].is_null();
+    let first_stop = updates
+        .iter()
+        .position(has_gate_stop)
+        .unwrap_or_else(|| panic!("the tab sends the limit stop: {updates:#?}"));
+    let (before_stop, after_stop) = updates.split_at(first_stop);
+    assert!(
+        limit_answers(before_stop).iter().all(Value::is_null),
+        "updates without a limit stop carry no limit answer: {before_stop:#?}"
+    );
+    assert!(
+        after_stop.iter().all(has_gate_stop),
+        "updates after the first limit stop keep that stop: {after_stop:#?}"
+    );
     assert_eq!(
-        limit_tab_answers(&mut window, &worker).await,
+        limit_answers(after_stop),
         vec![Value::Null, json!(false)],
-        "the move starts unanswered and sends one manual-start answer when it gives up"
+        "the move starts unanswered and sends one manual-start answer when it gives up: {updates:#?}"
     );
     let tab = tab_after_limit(&mut window, &pair, &worker).await;
     assert!(tab["account_move_blocked"].is_null(), "{tab}");
@@ -627,8 +658,7 @@ async fn wait_at_all_accounts_limit(core: &Core, owner: &mut Client, pair: &Pair
         .pty
         .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
     stopped(core, &worker.started["terminal"]).await;
-    crate::supervisor::duty::tick(&service);
-    waits_for(core, "limit").await;
+    looks_until_it_waits_for(core, "limit").await;
     let overage = json!({"account_id": pair.first.id, "overage": "possible"});
     ok(&owner.req("account.update", overage).await);
 }
@@ -876,10 +906,39 @@ async fn the_limit_tab_follows_a_subscription_added_by_import() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
-    let (core, mut owner, pair, worker) = team().await;
+    let asks = has_a_probe();
+    let config = if asks {
+        format!("{RECOVERY}reading_min_interval_ms = 1\n")
+    } else {
+        RECOVERY.to_owned()
+    };
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        &config,
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
     recovers(&core, &mut owner, &worker, false).await;
+
     let free = now() + 2 * HOUR;
-    nearly_used(&core, &pair.second, 94, free);
+    let (retry, client_version) = if asks {
+        // The worker is already running. The successor's usage probe sees the older Claude Code.
+        let bin = core.root.path().canonicalize().unwrap().join("bin");
+        fs::write(bin.join("claude-version"), "2.1.317").unwrap();
+        fs::write(bin.join("claude"), "2.1.317").unwrap();
+        core.service().accounts.proofs.age(MINUTE);
+        under_lock(&core, || {
+            pair.second.reading_at(&core, 20, free, now() - 10 * MINUTE);
+        });
+        (None, Some("too_old"))
+    } else {
+        // Windows cannot prove a wait for a client upgrade without the Claude usage probe.
+        // Use its known reset until ADE-1018 enables the probe, then remove this branch.
+        nearly_used(&core, &pair.second, 94, free);
+        (Some(free), None)
+    };
     pair.first.reading(&core, 100, now() + 3 * HOUR);
     // The account clock can stop the agent first. Join this project check so it
     // cannot pick up the later plan change alongside the check for that change.
@@ -888,42 +947,97 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
     tokio::task::spawn_blocking(move || service.pty.test_enforce_gate_scope(&service, scope))
         .await
         .unwrap();
-    says(&core, &worker.work, "at the stop", Some(free), true).await;
+    says(&core, &worker.work, "at the stop", retry, true).await;
 
-    // A successor that waits for a client version is known, but has no retry date.
-    {
-        let store = store(&core);
-        let store = store.lock().unwrap();
-        let terminal = worker.started["terminal"]["id"].as_str().unwrap();
-        let mut block = store.active_move_block(terminal).unwrap().unwrap();
-        let skip = block
-            .skipped
-            .iter_mut()
-            .find(|skip| skip.account_id == pair.second.id)
-            .unwrap();
-        skip.until = None;
-        skip.client_version = Some(crate::wire::accounts::ClientVersion::TooOld);
-        store.update_move_block_skips(&block).unwrap();
-    }
-    let accounts = [(&pair.first, None), (&pair.second, None)];
-    plan(&core, &pair.project, &accounts, &[], false);
+    let mut editor = directory_test_picker(&core).await;
+    let mut events = window_with_limit_answer(&core).await;
+    let subscribed = events
+        .req(
+            "events.subscribe",
+            json!({"topics": ["terminals"], "snapshot": true}),
+        )
+        .await;
+    assert!(ok(&subscribed)["snapshot"]["terminals"].is_array());
+
+    set_moves_through_plan(&mut editor, &pair.project, false).await;
+    let stopped = wait_for_limit_tab_updates(&mut events, &worker).await;
+    assert_eq!(
+        limit_answers(&stopped),
+        vec![json!(false)],
+        "switching off moves sends the stopped tab before moves go on again: {stopped:#?}"
+    );
     let mut window = window_with_limit_answer(&core).await;
     assert_eq!(
         tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
         false
     );
-    let mut events = limit_tab_events(&core).await;
 
-    plan(&core, &pair.project, &accounts, &[], true);
-    let service = core.service();
-    service
-        .pty
-        .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
+    set_moves_through_plan(&mut editor, &pair.project, true).await;
+    let mut updates = wait_for_limit_tab_updates(&mut events, &worker).await;
+    // Keep listening through another look, so a late duplicate still fails the count.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    updates.extend(limit_updates_for(&mut events, &worker.started["terminal"]).await);
     assert_eq!(
-        limit_tab_answers(&mut events, &worker).await,
+        limit_answers(&updates),
         vec![json!(true)],
-        "switching on moves sends the stopped tab with its known successor"
+        "switching on moves sends the stopped tab with its known successor: {updates:#?}"
     );
+    let skips = &updates[0]["data"]["terminal"]["account_move_blocked"]["skipped"];
+    let skip = skips
+        .as_array()
+        .and_then(|skips| {
+            skips
+                .iter()
+                .find(|skip| skip["account_id"] == pair.second.id)
+        })
+        .unwrap_or_else(|| panic!("the true event names the successor: {skips}"));
+    assert_eq!(
+        skip["until"],
+        json!(retry.map(timestamp)),
+        "the true event reports the successor's retry date: {updates:#?}"
+    );
+    assert_eq!(
+        skip["client_version"],
+        json!(client_version),
+        "the true event reports the successor's client version: {updates:#?}"
+    );
+}
+
+async fn set_moves_through_plan(editor: &mut Client, project: &str, auto_move: bool) {
+    let shown = editor
+        .req("account.plan.get", json!({"project_id": project}))
+        .await;
+    let shown = ok(&shown);
+    let mut plan = shown["plan"].clone();
+    plan["auto_move"] = json!(auto_move);
+    let saved = editor
+        .req(
+            "account.plan.set",
+            json!({"project_id": project, "revision": shown["revision"], "plan": plan}),
+        )
+        .await;
+    assert_eq!(ok(&saved)["plan"]["auto_move"], auto_move);
+}
+
+fn limit_answers(updates: &[Value]) -> Vec<Value> {
+    updates
+        .iter()
+        .map(|frame| frame["data"]["terminal"]["limit_goes_on"].clone())
+        .collect()
+}
+
+async fn wait_for_limit_tab_updates(events: &mut Client, worker: &Worker) -> Vec<Value> {
+    tokio::time::timeout(BOUND, async {
+        loop {
+            let updates = limit_updates_for(events, &worker.started["terminal"]).await;
+            if !updates.is_empty() {
+                return updates;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the stopped tab sends its answer to the saved plan")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
