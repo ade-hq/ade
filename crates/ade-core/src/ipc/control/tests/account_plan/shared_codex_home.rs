@@ -778,7 +778,7 @@ async fn an_unknown_codex_limit_offer_names_the_conversation_payer() {
     codex_payer_at_a_limit(false).await;
 }
 
-async fn codex_history_at_a_limit(full: bool) {
+async fn codex_history_at_a_limit(full: bool, single: bool) {
     let core = Core::start(FakeContainment::Cgroup);
     let launches = fake_codex(&core);
     let mut owner = core.owner().await;
@@ -810,12 +810,32 @@ async fn codex_history_at_a_limit(full: bool) {
         account.reading_at(&core, 20, at + FIVE_HOURS, at);
         fs::write(account.home.join(TELLS_NO_LIMITS), []).unwrap();
     }
-    let args = json!({
-        "project_id":project, "role":{"key":"worker","title":"Worker"},
-        "client":"codex", "model":MODEL,"effort":"high",
-        "resume_past":{"client":"codex","session_id":session,"account_id":account.id},
-    });
-    let answer = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let history = json!({"client":"codex","session_id":session,"account_id":account.id});
+    let (operation, args) = if single {
+        core.service()
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .apply(&[Change::SetAgentMode {
+                project: &project,
+                mode: AdapterAgentMode::Single,
+            }])
+            .unwrap();
+        (
+            "terminal.create",
+            json!({"cwd":{"kind":"project","project_id":project},"resume_past":history}),
+        )
+    } else {
+        (
+            "agent.start",
+            json!({
+                "project_id":project,"role":{"key":"worker","title":"Worker"},
+                "client":"codex","model":MODEL,"effort":"high","resume_past":history,
+            }),
+        )
+    };
+    let answer = owner.mutation(operation, args, Uuid::now_v7()).await;
     let details = &answer["error"]["details"];
     assert_eq!(answer["error"]["admitted"], false, "{answer}");
     assert_eq!(details["account_id"], account.id, "{answer}");
@@ -839,12 +859,17 @@ async fn codex_history_at_a_limit(full: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_start_from_history_names_the_payer_at_a_full_limit() {
-    codex_history_at_a_limit(true).await;
+    codex_history_at_a_limit(true, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_start_from_history_offers_no_consent_at_an_unknown_limit() {
-    codex_history_at_a_limit(false).await;
+    codex_history_at_a_limit(false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_codex_agent_from_history_names_the_payer_at_a_full_limit() {
+    codex_history_at_a_limit(true, true).await;
 }
 
 #[cfg(unix)]
