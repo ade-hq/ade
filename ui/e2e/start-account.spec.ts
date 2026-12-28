@@ -6688,10 +6688,12 @@ async function stoppedCardWithAccount(
   account: Common_Account,
   initiallyStopped: boolean,
   answer: "held" | "error" = "held",
+  language: Language = "ru",
+  resume = false,
 ) {
   await addLateAnswers(page, answer === "held" ? "account.resolve" : undefined);
   if (answer === "error") await refuseFromLoad(page, ["account.resolve"]);
-  const saved = legacyStopped(false);
+  const saved = legacyStopped(resume);
   const ended = {
     ...saved,
     agent: { ...saved.agent, state: "ended" },
@@ -6704,7 +6706,7 @@ async function stoppedCardWithAccount(
   };
   const view = await open(
     page,
-    "ru",
+    language,
     width,
     {
       previews: byPlan,
