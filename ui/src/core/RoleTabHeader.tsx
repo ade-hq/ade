@@ -691,13 +691,7 @@ export function RoleTabHeader(props: {
         checksCharges,
         accountId,
         resolve,
-        conversation:
-          conversation?.source === "plan"
-            ? {
-                source: "plan",
-                awaiting: launchPreviews.resume.checkFresh(PAYER_REPLY_MS),
-              }
-            : conversation,
+        conversation,
       });
       onSettled(() => {
         if (here?.() !== false)
@@ -1605,11 +1599,12 @@ export function RoleTabHeader(props: {
     !stopped() &&
     session === "resume" &&
     agent().session.client === "codex";
-  /** For a running Codex resume, the question itself can wait for the plan's answer. */
-  const naming = (session: LaunchSession) =>
+  /** Only the palette can open a running Codex question before the preview names an account. */
+  const naming = (session: LaunchSession, inPalette = false) =>
     !local() &&
     (accountPlan.mode() === "loading" ||
-      (launchPreviews[session].loading() && !runningCodexResume(session)))
+      (launchPreviews[session].loading() &&
+        !(inPalette && runningCodexResume(session))))
       ? strings.accounts.plan.checking
       : undefined;
   const launchAccount = (session: LaunchSession) => {
@@ -1672,9 +1667,10 @@ export function RoleTabHeader(props: {
       session: LaunchSession,
       then = (run: () => void) => run(),
       legacyVisible = () => false,
+      inPalette = false,
     ) =>
     () => {
-      if (props.controls.busy() || naming(session)) return;
+      if (props.controls.busy() || naming(session, inPalette)) return;
       const resolution = legacyVisible()
         ? resolutions[session].shown()
         : undefined;
@@ -1796,7 +1792,10 @@ export function RoleTabHeader(props: {
           lookup,
           codexResume
             ? planPayer
-              ? { source: "plan" }
+              ? {
+                  source: "plan",
+                  awaiting: launchPreviews.resume.checkFresh(PAYER_REPLY_MS),
+                }
               : freshPayer
                 ? { source: "recent", paidElsewhere: freshPayer.paid_elsewhere }
                 : { source: "resolve" }
@@ -2892,7 +2891,7 @@ export function RoleTabHeader(props: {
         case "role.resume":
           return props.sandbox
             ? undefined
-            : answer(resumeReason() ?? naming("resume"));
+            : answer(resumeReason() ?? naming("resume", true));
         case "role.restart":
           return answer(busyReason() ?? naming("new"));
         case "role.replace":
@@ -2950,7 +2949,7 @@ export function RoleTabHeader(props: {
         case "role.resume": {
           // A working agent's «⋯» names this «Перезапустить ту же сессию».
           const label = lead() === "stop" ? text.restartSession : text.resume;
-          relaunches(label, "resume", undefined, shownForResume)();
+          relaunches(label, "resume", undefined, shownForResume, true)();
           return asks;
         }
         case "role.restart":
