@@ -648,6 +648,7 @@ impl Service {
         row.account.key = Some(key);
         row.account.payer_ref = checked.payer_ref.take();
         row.touch(at);
+        let spending = super::spending::suspend_after_key_change(&mut row.account, true);
         let result = object(KeyAdded {
             account: row.account.clone(),
             payer: Payer::Key,
@@ -660,13 +661,18 @@ impl Service {
             previous_slot: previous.slot,
             result,
         }));
-        if let Err(cause) = store.update_operation(
-            receipt.request.op_id,
-            &retiring,
-            None,
-            at,
-            &[Change::PutAccount(&row)],
-        ) {
+        let mut changes = vec![Change::PutAccount(&row)];
+        if let Some(terms) = &spending {
+            changes.push(Change::PutAccountSpending {
+                account_id: id,
+                terms,
+                key_slot: Some(slot_id),
+                consent: None,
+            });
+        }
+        if let Err(cause) =
+            store.update_operation(receipt.request.op_id, &retiring, None, at, &changes)
+        {
             drop(store);
             self.discard_failed_key_write(&handle, &receipt);
             return Err(store_error(cause));
@@ -793,16 +799,20 @@ impl Service {
         row.account.key = Some(key);
         row.account.payer_ref = None;
         row.touch(at);
+        let spending = super::spending::suspend_after_key_change(&mut row.account, false);
         let result = object(AccountResult {
             account: row.account.clone(),
         });
-        self.finish_account_write(
-            &mut store,
-            &receipt,
-            &progress,
-            &result,
-            &[Change::PutAccount(&row)],
-        )?;
+        let mut changes = vec![Change::PutAccount(&row)];
+        if let Some(terms) = &spending {
+            changes.push(Change::PutAccountSpending {
+                account_id: id,
+                terms,
+                key_slot: None,
+                consent: None,
+            });
+        }
+        self.finish_account_write(&mut store, &receipt, &progress, &result, &changes)?;
         self.forget_key_access(id);
         self.forget_key_models(id);
         self.publish_account(row, false);

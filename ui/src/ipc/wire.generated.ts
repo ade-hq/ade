@@ -7297,6 +7297,7 @@ export type Common_AccountSpending = {
   revision: number;
   on: boolean;
   restored: boolean;
+  replaced: boolean;
   limit: Common_AccountSpendCap | null;
   task_limit_minor: number | null;
   spent?: number;
@@ -8550,6 +8551,7 @@ export type Common_TaskSameMaker = {
       | "key_rejected"
       | "key_spending_off"
       | "key_spending_restored"
+      | "key_spending_replaced"
       | "key_removing"
       | "key_route"
       | "limit_reached"

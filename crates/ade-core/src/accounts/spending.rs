@@ -9,7 +9,8 @@ use crate::{
         JsonObject,
         account_keys::AccountKeyState,
         accounts::{
-            AccountClient, AccountKind, AccountResult, AccountSpending, AccountSpendingSetArgs,
+            Account, AccountClient, AccountKind, AccountResult, AccountSpending,
+            AccountSpendingSetArgs,
         },
         common::{Principal, PrincipalKind},
     },
@@ -78,7 +79,11 @@ impl Service {
             return Err(invalid("/args/account_id", "key_not_available"));
         }
         let key_slot = key.and_then(|key| key.slot);
-        let enabling = args.on && !current.is_some_and(|terms| terms.on);
+        let already_on = current.is_some_and(|terms| terms.on)
+            && store
+                .spending_slot_matches(&args.account_id, key_slot)
+                .map_err(store_error)?;
+        let enabling = args.on && !already_on;
         let raising = current.is_some_and(|terms| raises_limit(terms, args));
         let needs_consent = enabling || raising;
         if needs_consent && !args.confirm_spend {
@@ -89,6 +94,7 @@ impl Service {
             revision: revision.checked_add(1).ok_or_else(internal)?,
             on: args.on,
             restored: !args.on && current.is_some_and(|terms| terms.restored),
+            replaced: !args.on && current.is_some_and(|terms| terms.replaced),
             limit: Some(limit.clone()),
             task_limit_minor: args.task_limit_minor,
             spent: None,
@@ -120,6 +126,34 @@ impl Service {
         self.publish_account_snapshot(account, false);
         Ok(result)
     }
+}
+
+/// Update the view used by the key receipt. The caller writes these same terms
+/// after selecting the new key-store entry, in the receipt's transaction.
+pub(super) fn suspend_after_key_change(
+    account: &mut Account,
+    replacement: bool,
+) -> Option<AccountSpending> {
+    let mut terms = match account.spending.clone() {
+        Some(saved) => saved,
+        None if replacement => AccountSpending {
+            revision: 0,
+            on: false,
+            restored: false,
+            replaced: false,
+            limit: None,
+            task_limit_minor: None,
+            spent: None,
+            held: None,
+        },
+        None => return None,
+    };
+    // SQLite stores a signed 64-bit revision. Adding one here cannot wrap u64.
+    terms.revision += 1;
+    terms.on = false;
+    terms.replaced |= replacement;
+    account.spending = Some(terms.clone());
+    Some(terms)
 }
 
 fn raises_limit(previous: &AccountSpending, args: &AccountSpendingSetArgs) -> bool {

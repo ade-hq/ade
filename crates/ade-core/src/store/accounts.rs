@@ -66,7 +66,8 @@ impl AccountRecord {
 
 const ACCOUNTS: &str = "SELECT a.*, json_remove(r.reading, '$.history') AS reading, r.read_at,
                         s.revision AS spending_revision, s.enabled AS spending_on,
-                        s.restored AS spending_restored, s.limit_minor AS spending_limit,
+                        s.restored AS spending_restored, s.replaced AS spending_replaced,
+                        s.limit_minor AS spending_limit,
                         s.period AS spending_period, s.task_limit_minor AS spending_task_limit
                         FROM accounts a LEFT JOIN account_readings r ON a.id = r.account_id
                         LEFT JOIN account_spending s ON a.id = s.account_id";

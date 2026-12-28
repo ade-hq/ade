@@ -26,8 +26,8 @@ pub(super) fn disable_after_restore(
 ) -> Result<(), StoreError> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
-        "UPDATE account_spending SET enabled = 0, restored = 1, revision = revision + 1
-         WHERE restored = 0",
+        "UPDATE account_spending SET enabled = 0, restored = 1, replaced = 0, revision = revision + 1
+         WHERE restored = 0 OR replaced = 1",
         [],
     )?;
     tx.execute(
@@ -64,6 +64,7 @@ pub(super) fn read_policy(row: &Row<'_>) -> Result<Option<AccountSpending>, Stor
         revision: unsigned(revision)?,
         on: row.get("spending_on")?,
         restored: row.get("spending_restored")?,
+        replaced: row.get("spending_replaced")?,
         limit,
         task_limit_minor: row
             .get::<_, Option<i64>>("spending_task_limit")?
@@ -81,22 +82,21 @@ pub(super) fn put_policy(
     key_slot: Option<uuid::Uuid>,
     consent: Option<(&str, Millis)>,
 ) -> Result<(), StoreError> {
-    let limit = terms
-        .limit
-        .as_ref()
-        .ok_or(StoreError::InvalidData("spending policy needs a limit"))?;
+    let limit = terms.limit.as_ref();
     let revision = sqlite_integer(terms.revision)?;
     let saved = connection.execute(
-        "INSERT INTO account_spending (account_id, revision, enabled, restored, key_slot,
+        "INSERT INTO account_spending (account_id, revision, enabled, restored, replaced, key_slot,
              limit_minor, period, task_limit_minor, consent_actor, consent_at, consent_revision)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-                coalesce(?9, s.consent_actor), coalesce(?10, s.consent_at),
-                coalesce(?11, s.consent_revision)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                coalesce(?10, CASE WHEN s.key_slot IS ?6 THEN s.consent_actor END),
+                coalesce(?11, CASE WHEN s.key_slot IS ?6 THEN s.consent_at END),
+                coalesce(?12, CASE WHEN s.key_slot IS ?6 THEN s.consent_revision END)
            FROM accounts a LEFT JOIN account_spending s ON s.account_id = a.id
            WHERE a.id = ?1 AND a.removed_at IS NULL AND coalesce(s.revision, 0) = ?2 - 1
-             AND json_extract(a.key_binding, '$.slot') IS ?5
+             AND json_extract(a.key_binding, '$.slot') IS ?6
          ON CONFLICT (account_id) DO UPDATE SET revision = excluded.revision,
-             enabled = excluded.enabled, restored = excluded.restored, key_slot = excluded.key_slot,
+             enabled = excluded.enabled, restored = excluded.restored,
+             replaced = excluded.replaced, key_slot = excluded.key_slot,
              limit_minor = excluded.limit_minor, period = excluded.period,
              task_limit_minor = excluded.task_limit_minor,
              consent_actor = excluded.consent_actor, consent_at = excluded.consent_at,
@@ -107,9 +107,12 @@ pub(super) fn put_policy(
             revision,
             terms.on,
             terms.restored,
+            terms.replaced,
             key_slot.map(|slot| slot.to_string()),
-            sqlite_integer(limit.amount_minor)?,
-            enum_text(&limit.period)?,
+            limit
+                .map(|limit| sqlite_integer(limit.amount_minor))
+                .transpose()?,
+            limit.map(|limit| enum_text(&limit.period)).transpose()?,
             terms.task_limit_minor.map(sqlite_integer).transpose()?,
             consent.map(|(actor, _)| actor),
             consent.map(|(_, at)| at),
@@ -123,6 +126,20 @@ pub(super) fn put_policy(
 }
 
 impl Store {
+    pub(crate) fn spending_slot_matches(
+        &self,
+        account_id: &str,
+        key_slot: Option<uuid::Uuid>,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM account_spending WHERE account_id = ?1 AND key_slot IS ?2
+             )",
+            params![account_id, key_slot.map(|slot| slot.to_string())],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn include_spending_totals(
         &self,
         account_id: &str,

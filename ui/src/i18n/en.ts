@@ -1144,6 +1144,7 @@ export const en = {
       key_removing: "Wait for key removal to finish.",
       key_rejected: "The vendor rejected this key.",
       key_spending_off: "Set a spending limit before starting on this key.",
+      key_spending_replaced: "Spending is off: the key was replaced.",
       key_spending_restored:
         "Spending is off: adehq data was restored from a backup.",
       key_route:

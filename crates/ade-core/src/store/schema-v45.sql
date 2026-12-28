@@ -3,6 +3,7 @@ CREATE TABLE account_spending (
   revision INTEGER NOT NULL CHECK (revision > 0),
   enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
   restored INTEGER NOT NULL DEFAULT 0 CHECK (restored IN (0, 1)),
+  replaced INTEGER NOT NULL DEFAULT 0 CHECK (replaced IN (0, 1)),
   key_slot TEXT,
   limit_minor INTEGER CHECK (limit_minor > 0),
   period TEXT CHECK (period IN ('day', 'week', 'month')),
@@ -13,8 +14,8 @@ CREATE TABLE account_spending (
   CHECK ((consent_actor IS NULL) = (consent_at IS NULL)),
   CHECK ((consent_at IS NULL) = (consent_revision IS NULL)),
   CHECK ((limit_minor IS NULL) = (period IS NULL)),
-  CHECK (restored = 1 OR limit_minor IS NOT NULL),
-  CHECK (enabled = 0 OR (restored = 0 AND consent_revision IS NOT NULL))
+  CHECK (restored = 1 OR replaced = 1 OR limit_minor IS NOT NULL),
+  CHECK (enabled = 0 OR (restored = 0 AND replaced = 0 AND consent_revision IS NOT NULL))
 ) STRICT;
 
 -- Terminal and task retention must never free money under an account limit.

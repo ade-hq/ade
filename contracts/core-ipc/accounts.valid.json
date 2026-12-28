@@ -3788,6 +3788,7 @@
               "revision": 1,
               "on": true,
               "restored": false,
+              "replaced": false,
               "limit": {
                 "amount_minor": 2000,
                 "currency": "USD",

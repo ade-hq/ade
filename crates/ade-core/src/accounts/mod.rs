@@ -1505,6 +1505,14 @@ pub(crate) fn unusable_reason(account: &Account) -> Option<&'static str> {
                 if account
                     .spending
                     .as_ref()
+                    .is_some_and(|terms| terms.replaced) =>
+            {
+                "key_spending_replaced"
+            }
+            AccountKeyState::Stored
+                if account
+                    .spending
+                    .as_ref()
                     .is_some_and(|terms| terms.restored) =>
             {
                 "key_spending_restored"

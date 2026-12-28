@@ -696,6 +696,7 @@ pub struct AccountSpending {
     pub revision: u64,
     pub on: bool,
     pub restored: bool,
+    pub replaced: bool,
     pub limit: Option<AccountSpendCap>,
     pub task_limit_minor: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
