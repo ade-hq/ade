@@ -30,3 +30,13 @@ test("a refused linked key uses the shared waiting state while the agent lives",
     flush();
   }
 });
+
+test("a live rejected-key role keeps the warning tone beside a question or permission", () => {
+  for (const reason of ["question", "permission"] as const) {
+    const asking: Common_Terminal = {
+      ...linked,
+      waits: { id: "prompt", reason, since: "2026-12-28T00:00:00.000Z" },
+    };
+    expect(rosterTone(asking)).toBe("warn");
+  }
+});
