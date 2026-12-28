@@ -8169,6 +8169,7 @@ for (const answer of ["before", "after"] as const) {
       await addLateAnswers(page, "account.resolve");
       const view = await open(page, "ru", 390, {
         accounts: [account],
+        roles: [savedLegacyRole(legacyStopped(true))],
         previews: byPlan,
         resolves: true,
         unplanned: true,
@@ -8249,6 +8250,7 @@ for (const reply of ["none", "error", "timeout"] as const) {
       if (reply === "error") await refuseFromLoad(page, ["account.resolve"]);
       const view = await open(page, "ru", 390, {
         accounts: reply === "error" ? [] : [legacyIncluded],
+        roles: [savedLegacyRole(legacyStopped(true))],
         previews: byPlan,
         unplanned: true,
       });
@@ -9754,11 +9756,7 @@ test(
   },
   async ({ page }) => {
     await addLateAnswers(page);
-    const view = await runningAntigravity(page, {
-      ...antigravitySubscription,
-      id: "12345678-0000-7000-8000-123456789abc",
-      overage: "none",
-    });
+    const view = await runningAntigravity(page);
     await holdAnswers(page, "account.resolve");
     await view.openMenu();
     await view.menu
@@ -9767,9 +9765,12 @@ test(
         exact: true,
       })
       .click();
+    const panel = page.locator(".handover-panel");
+    await panel
+      .getByRole("radio", { name: view.handover.fresh, exact: true })
+      .click();
     await answerIsLate(page);
-    await page
-      .locator(".handover-panel")
+    await panel
       .getByRole("button", { name: view.handover.submit, exact: true })
       .click();
 
