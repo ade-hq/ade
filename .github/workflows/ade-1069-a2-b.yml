@@ -2,7 +2,7 @@ name: ADE-1069 A2 and B compile only
 
 on:
   push:
-    branches: [DXVSI/probe-ade-1069-joined-b]
+    branches: [DXVSI/probe-ade-1069-a2-b]
 
 permissions:
   contents: read
