@@ -198,6 +198,7 @@ impl LimitTries {
 pub(super) const CLAUDE_COPY_APPROVAL: &str = "claude_copy_approval";
 
 pub(super) fn copy_approval_refusal(account: &str) -> Failure {
+    eprintln!("trace consent refusal target={account}");
     error(
         ErrorCode::NotReady,
         "The move is waiting for permission to copy the conversation",

@@ -455,6 +455,7 @@ async fn held_in_a_worktree(press: Press) {
                 let id = &role.started["role"]["id"];
                 super::super::choice::choose(&case.core, id, &case.other);
             }
+            eprintln!("trace payer reason={reason} approved_retry={by_the_persons_yes} target={}", case.other.id);
             let file = in_the_main_checkout(&case, variable);
             let made = press
                 .made(&case, &mut lead, &worker, ("another", None))

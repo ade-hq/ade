@@ -123,7 +123,12 @@ async fn a_pause_between_the_check_and_the_stop_leaves_the_agent_running() {
         let extra = json!({"session":session, "account_id":pair.second.id, "wait_ms":60_000});
         let args = role.args(1, extra);
         let op = Uuid::now_v7();
-        let press = tokio::spawn(async move { pm.mutation("agent.relaunch", args, op).await });
+        eprintln!("trace request session={session} op={op} first={} second={}", pair.first.id, pair.second.id);
+        let press = tokio::spawn(async move {
+            let response = pm.mutation("agent.relaunch", args, op).await;
+            eprintln!("trace reply session={session} op={op} reason={} code={}", response["error"]["details"]["reason"], response["error"]["code"]);
+            response
+        });
         wait("the relaunch to be admitted", || {
             core.db()
                 .query_row(
@@ -136,6 +141,7 @@ async fn a_pause_between_the_check_and_the_stop_leaves_the_agent_running() {
         })
         .await;
         core.pause_project(&pair.project);
+        eprintln!("trace admitted and paused session={session} op={op}");
         let ended = json!({"hook_event_name":"Stop", "session_id":role.launch.session});
         hook(&mut role.peer, &terminal, "Stop", ended).await;
         idle(&core, &mut role.peer, &terminal, &role.launch).await;
