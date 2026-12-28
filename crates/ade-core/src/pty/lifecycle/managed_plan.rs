@@ -2449,11 +2449,14 @@ fn choose_with(
                 gate::unanswered_stop(service, &store, &row, inputs.at, scan.limit_offers)
                     .map_err(store_failure)?
         {
+            let askable = !crate::supervisor::duty::cannot_be_asked(&row);
             let id = row.account.id;
             drop(store);
             match pressed.as_deref_mut() {
                 Some(pressed)
-                    if !pressed.wait.is_spent() && asked_after_stop.insert(id.clone()) =>
+                    if askable
+                        && !pressed.wait.is_spent()
+                        && asked_after_stop.insert(id.clone()) =>
                 {
                     pressed.read_limits_after(service, id, Some(stop.since()));
                 }
