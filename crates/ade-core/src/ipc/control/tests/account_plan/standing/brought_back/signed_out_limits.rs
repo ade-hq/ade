@@ -103,9 +103,12 @@ async fn the_limits_are_read_anew_before_the_first_letter_after_a_sign_out() {
     }
 }
 
-/// The account has 60 percent used and can charge extra, both by the client's own word. adehq asks it
-/// only who is signed in, as it does for each account on Windows.
-fn known_by_the_client(core: &Core, pair: &Pair) {
+/// The account has 60 percent used and can charge extra, both by the client's own word, and the person
+/// has said nothing of it. adehq asks the client only who is signed in, as it does for each account on
+/// Windows.
+async fn known_by_the_client(core: &Core, owner: &mut Client, pair: &Pair) {
+    let nothing = json!({"account_id": pair.first.id, "overage": "unknown"});
+    ok(&owner.req("account.update", nothing).await);
     let reset = now() + 300 * MINUTE;
     five_hour(core, &pair.first, (60, reset), now() - 5 * MINUTE);
     let handle = store(core);
@@ -132,7 +135,7 @@ async fn a_sign_out_told_beside_another_payer_ends_what_was_known() {
     for (method, _) in OVER {
         let (core, vendor, mut owner, pair) = fixture().await;
         let role = at_rest(&core, &mut owner, &pair).await;
-        known_by_the_client(&core, &pair);
+        known_by_the_client(&core, &mut owner, &pair).await;
         let mut open = waits(&core, &role, 60_000).await;
         let answer = takes_long(&vendor);
         let asked = asked_who(&vendor);
@@ -316,7 +319,8 @@ async fn a_letter_during_an_ordinary_question_waits_for_that_one_without_a_line(
 }
 
 /// Events: after a sign-out somebody signs in, and the first question gets no answer. The letter waits
-/// as with any silence, and comes once the client answers.
+/// as with any silence, and comes once the client answers. On macOS adehq does not see that sign-in, so
+/// until then the tab goes on saying what the client has said.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_question_without_an_answer_after_a_sign_out_holds_nothing_for_good() {
     let (core, vendor, mut owner, pair) = fixture().await;
@@ -334,7 +338,9 @@ async fn a_question_without_an_answer_after_a_sign_out_holds_nothing_for_good() 
     some_looks().await;
     let line = line_of(&core, &role).await;
     assert!(line["id"].is_string(), "held without a line: {line}");
-    assert_eq!(line["signed_out"], Value::Null, "{line}");
+    let unseen = ade_platform::host_os() == ade_platform::HostOs::Macos;
+    let says = if unseen { json!("nobody") } else { Value::Null };
+    assert_eq!(line["signed_out"], says, "{line}");
 
     answers(&vendor, None);
     later(&core, 2 * MINUTE);

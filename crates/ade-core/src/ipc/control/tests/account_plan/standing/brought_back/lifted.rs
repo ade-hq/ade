@@ -107,15 +107,17 @@ async fn the_word_is_over_once_the_plan_has_paid_again() {
     ok(&press(&core, &role, &first).await);
     is_told(&dialogue, 1).await;
 
+    let before = asked_who(&vendor);
+    let asked = || asked_who(&vendor) - before;
     signs_in_anew(&pair, "{ }");
     later(&core, 2 * MINUTE);
-    let before = asked_who(&vendor);
     letter(&core, &pair, &role);
     is_told(&dialogue, 2).await;
-    // The keychain of macOS does not show that somebody signed in.
-    let seen = usize::from(ade_platform::host_os() != ade_platform::HostOs::Macos);
-    let asked = asked_who(&vendor) - before;
-    assert_eq!(asked, seen, "questions about the renewed sign-in");
+    // On macOS adehq does not see that somebody signed in. The question is still due there from the
+    // time before the press, and the letter need not wait for it.
+    wait("the question", || (asked() > 0).then_some(())).await;
+    some_looks().await;
+    assert_eq!(asked(), 1, "questions about the renewed sign-in");
 
     signs_in_anew(&pair, "{  }");
     later(&core, 2 * MINUTE);

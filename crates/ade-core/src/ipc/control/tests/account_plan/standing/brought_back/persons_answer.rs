@@ -71,13 +71,18 @@ impl Open {
         self.wait = waits_on(core, &self.asks.role, agent, 60_000).await;
     }
 
-    /// The agent listens for the first time, and nothing that is there already ends that wait.
-    async fn listens_in_vain(&mut self, core: &Core, what: &str) {
-        let role = &self.asks.role;
-        self.wait = with_pages(core, role).await;
+    /// The agent begins to listen. What may go already can end that wait before anybody sees it open.
+    async fn begins_to_listen(&mut self, core: &Core) {
+        self.wait = with_pages(core, &self.asks.role).await;
         let args = json!({"for": [{"kind": "mail"}], "wait_ms": 60_000});
         let request = json!({"t": "req", "id": 1, "op": "event.wait", "args": args});
         self.wait.send(&request).await;
+    }
+
+    /// The agent listens for the first time, and nothing that is there already ends that wait.
+    async fn listens_in_vain(&mut self, core: &Core, what: &str) {
+        self.begins_to_listen(core).await;
+        let role = &self.asks.role;
         tokio::select! {
             answer = self.wait.read() => panic!("{what}: the wait ended: {answer}"),
             () = wait("the open wait", || still_open(core, role).then_some(())) => {}
@@ -316,7 +321,7 @@ async fn an_answer_with_an_old_line_takes_no_word_from_another() {
         gives(&core, &pair, asked, &open, &present).await;
         gives(&core, &pair, late, &open, &earlier).await;
 
-        open.listens(&core).await;
+        open.begins_to_listen(&core).await;
         open.brings(asked, &format!("{asked:?}: the answer beside the line"))
             .await;
         open.listens(&core).await;
