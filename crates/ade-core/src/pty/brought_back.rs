@@ -262,11 +262,50 @@ pub(super) fn keeps_letters(
     read.elsewhere.clone().filter(|_| read.keeps)
 }
 
+/// Probe only: the four that keep an open wait, printed when they change.
+pub(super) fn may_begin(
+    service: &Service,
+    store: &Store,
+    terminal: &str,
+    process: &Running,
+    adapter: &Generation,
+    stands: bool,
+) -> bool {
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    let may = may_begin_now(service, store, terminal, process, adapter, stands);
+    let seat = match seat(store, terminal, adapter) {
+        Ok(Some((row, _))) => format!(
+            "some, kind {:?}, overage {:?}, stored sign-in {:?}, plan_pays {}",
+            row.account.kind,
+            row.account.overage,
+            row.account.sign_in.state,
+            service.pty.plan_pays(service, &row),
+        ),
+        Ok(None) => String::from("none"),
+        Err(_) => String::from("unreadable"),
+    };
+    let read = process.payer.read.lock().expect("payer poisoned");
+    let line = format!(
+        "PROBE1066 may_begin {may} stands {stands} failed {} keeps {} elsewhere {} word {} seat {seat}",
+        read.failed,
+        read.keeps,
+        read.elsewhere.is_some(),
+        read.word.is_some(),
+    );
+    drop(read);
+    let mut last = LAST.lock().expect("probe poisoned");
+    if *last != line {
+        eprintln!("{line}");
+        *last = line;
+    }
+    may
+}
+
 /// Whether a letter that is there may begin a turn now. On the plan the client has to have said lately
 /// that it still pays, for the sign-in that is in the folder. `stands`: the turn would begin at once,
 /// so without such an answer the client is to be asked. The caller holds the store, so it is asked by
 /// `Manager::ask_who_pays`, and the letter waits for a later look.
-pub(super) fn may_begin(
+fn may_begin_now(
     service: &Service,
     store: &Store,
     terminal: &str,
@@ -935,7 +974,21 @@ impl Manager {
             return None;
         }
         let before = service.sign_in_mark(&row);
-        match check_own_account_pays(service, &row, "", tab.cwd_canonical.as_path()) {
+        let begun = std::time::Instant::now();
+        let checked = check_own_account_pays(service, &row, "", tab.cwd_canonical.as_path());
+        eprintln!(
+            "PROBE1066 asked_who_pays {} in {} ms",
+            match &checked {
+                Ok(()) => String::from("the plan"),
+                Err(cause) => format!(
+                    "no answer {} details {:?}",
+                    no_answer(cause),
+                    cause.details.get("skipped")
+                ),
+            },
+            begun.elapsed().as_millis(),
+        );
+        match checked {
             Ok(()) => Some(Said::Plan(SignedIn::answered(service, &row, before))),
             Err(cause) if no_answer(&cause) => {
                 service.trace("changed_payer.unanswered");
