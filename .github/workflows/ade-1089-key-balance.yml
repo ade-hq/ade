@@ -32,8 +32,9 @@ jobs:
           package-manager-cache: false
       - name: Install Linux core dependencies
         if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
-      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
         run: bash scripts/ci/hosted-setup.sh bun
       - name: Build web assets
         run: |
@@ -47,30 +48,11 @@ jobs:
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       - name: Clippy for all core targets
         run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
-      - name: Prove the queue delivery refusal before the mend
-        if: runner.os == 'Linux'
-        env:
-          CONTROL_SHA: 77f82a614899486186e8c3596a0e21a0af6cbcf2
-        run: |
-          set -euo pipefail
-          git fetch --depth=1 origin "$CONTROL_SHA"
-          git switch --detach "$CONTROL_SHA"
-          test "$(git rev-parse HEAD)" = "$CONTROL_SHA"
-          case_name=ipc::control::tests::account_plan::dispatch_wake::key_balance::continuing_a_balance_wait_delivers_the_queued_dispatch_once_without_a_new_launch
-          output=$(mktemp)
-          status=0
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
-            "$case_name" --exact --nocapture >"$output" 2>&1 || status=$?
-          cat "$output"
-          test "$status" = 101
-          grep -Fx 'running 1 test' "$output"
-          grep -F 'test result: FAILED. 0 passed; 1 failed' "$output"
-          grep -F 'Continue must deliver the queued dispatch:' "$output"
 
   core:
     if: github.repository == 'ade-hq/ade'
     needs: compile
-    name: Key balance and conformance (${{ matrix.os }})
+    name: Linked-key and queued dispatch cases (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -90,8 +72,9 @@ jobs:
           package-manager-cache: false
       - name: Install Linux core dependencies
         if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
-      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
         run: bash scripts/ci/hosted-setup.sh bun
       - name: Build web assets
         run: |
@@ -126,6 +109,130 @@ jobs:
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
             ipc::control::tests::account_plan::dispatch_wake::key_balance:: --nocapture 2>&1 | tee "$output"
           grep -F 'test result: ok. 5 passed; 0 failed' "$output"
-      - name: Run wire conformance
-        if: ${{ !cancelled() && runner.os == 'Linux' && steps.key-cases.outcome != 'skipped' }}
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance
+
+  skip_control:
+    if: github.repository == 'ade-hq/ade'
+    needs: compile
+    name: Direct control for the skipped payer reasons
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux core dependencies
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Run the traced control with the corrected fixture
+        env:
+          TRACED_SHA: 2766a1241dff015e4e597e883b741a8e085efaf0
+          FIXTURE_SHA: a78ad2005b521bde2dfa3b10047407c33e8b53b6
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin "$TRACED_SHA"
+          git fetch --depth=2 origin "$FIXTURE_SHA"
+          git switch --detach "$TRACED_SHA"
+          scene=crates/ade-core/src/ipc/control/tests/account_plan/key_sign_in/codex_check/balance.rs
+          git diff "$FIXTURE_SHA^" "$FIXTURE_SHA" -- "$scene" | git apply
+          grep -F 'account.test_balance_move_skip' crates/ade-core/src/pty/lifecycle/moves.rs >/dev/null
+          sed -i '/let seen = wait("the automatic move names/,/seen, expected,/s/                assert_eq!(/                println!("chosen skip: {seen}");\n                assert_eq!(/' "$scene"
+          case_name=ipc::control::tests::account_plan::key_sign_in::codex_check::balance::a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enabled
+          output=$(mktemp)
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "$case_name" --exact --nocapture 2>&1 | tee "$output"
+          grep -Fx 'running 1 test' "$output"
+          grep -F 'test result: ok. 1 passed; 0 failed' "$output"
+          grep -Fx 'chosen skip: Unavailable' "$output"
+          grep -Fx 'chosen skip: BillingRouteUnknown' "$output"
+          test "$(grep -Fxc 'chosen skip: Metered' "$output")" = 2
+
+  integration:
+    if: github.repository == 'ade-hq/ade'
+    needs: compile
+    name: All integration programs including conformance (${{ matrix.os }}, ${{ matrix.mode }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        mode: [native, loopback]
+    steps:
+      - name: Keep LF endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux core dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run every applicable ade-core integration program
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          features=sandbox
+          if [[ "$MODE" == loopback ]]; then features=test-loopback,sandbox; fi
+          cargo metadata --locked --no-deps --format-version 1 > integration-metadata.json
+          node --input-type=module - "$features" <<'JS' > integration-targets.txt
+          import { readFileSync } from 'node:fs';
+          const features = process.argv[2].split(',');
+          const metadata = JSON.parse(readFileSync('integration-metadata.json', 'utf8'));
+          const core = metadata.packages.find(({ name }) => name === 'ade-core');
+          for (const target of core.targets) {
+            if (target.kind.includes('test') &&
+                (target['required-features'] ?? []).every(feature => features.includes(feature))) {
+              console.log(target.name);
+            }
+          }
+          JS
+          mapfile -t targets < integration-targets.txt
+          test "${#targets[@]}" -gt 0
+          args=()
+          for target in "${targets[@]}"; do args+=("--test=$target"); done
+          status=0
+          cargo test --color never --locked -p ade-core --features "$features" --no-fail-fast "${args[@]}" 2>&1 | tee integration.log || status=${PIPESTATUS[0]}
+          node --input-type=module - "$status" "$RUNNER_OS" <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { LIST, countsOf, linesOf, parts, programsOf, readList } from './scripts/ci/windows-tests.mjs';
+          const [exit, os] = process.argv.slice(2);
+          const log = readFileSync('integration.log', 'utf8');
+          const expected = readFileSync('integration-targets.txt', 'utf8').trim().split(/\r?\n/);
+          const complete = new Set();
+          for (const program of programsOf(linesOf(log))) {
+            const name = program[0].match(/^ {5}Running tests[\\/]([^\\/ ]+?)(?:\.rs|[\\/]main\.rs) /)?.[1];
+            if (name && countsOf(program).complete) complete.add(name);
+          }
+          const missing = expected.filter(name => !complete.has(name));
+          if (missing.length) throw Error('Programs without a complete result: ' + missing.join(', '));
+          const result = parts.find(({ id }) => id === '3-loopback').read({ log, exit: Number(exit) });
+          const { known, flaky } = readList(readFileSync(LIST, 'utf8'));
+          const unexpected = os === 'Windows'
+            ? result.failures.filter(name => !known.has(name) && !flaky.has(name))
+            : result.failures;
+          console.log(expected.length + ' of ' + expected.length + ' integration programs completed');
+          console.log(JSON.stringify(result));
+          if (unexpected.length || result.problems.length || (exit !== '0' && !result.failures.length)) {
+            throw Error('Unexpected integration results: ' + JSON.stringify({ unexpected, problems: result.problems }));
+          }
+          JS
