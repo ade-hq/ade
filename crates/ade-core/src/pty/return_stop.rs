@@ -423,6 +423,13 @@ impl Manager {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_repeat_return_stop_warning(&self, service: &Arc<Service>, id: &str) {
+        let shared = service.store_handle().unwrap();
+        let entry = shared.lock().unwrap().queued_dispatch(id).unwrap().unwrap();
+        self.warn_return_stop(service, &shared, &entry).unwrap();
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_type(&self, terminal: &str, data: &[u8]) {
         let process = self.get(terminal).unwrap().running().unwrap();
         let input = process.writer.reserve_input(data.len()).unwrap();

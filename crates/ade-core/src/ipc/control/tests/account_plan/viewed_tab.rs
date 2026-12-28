@@ -27,18 +27,20 @@ impl Worker {
         &self.role["terminal"]
     }
 
+    async fn claude_stop(&mut self) {
+        hook(
+            self.hook.as_mut().unwrap(),
+            &self.role["terminal"],
+            "Stop",
+            json!({"session_id":self.launch.session,"hook_event_name":"Stop"}),
+        )
+        .await;
+    }
+
     async fn end_turn(&mut self, owner: &mut Client, client: AccountClient, core: &Core) -> bool {
         let idle = match client {
             AccountClient::ClaudeCode => {
-                let peer = self.hook.as_mut().unwrap();
-                let terminal = &self.role["terminal"];
-                hook(
-                    peer,
-                    terminal,
-                    "Stop",
-                    json!({"session_id":self.launch.session,"hook_event_name":"Stop"}),
-                )
-                .await;
+                self.claude_stop().await;
                 self.confirm_claude_idle(core).await
             }
             AccountClient::Codex => {
@@ -68,7 +70,6 @@ impl Worker {
     async fn confirm_claude_idle(&mut self, core: &Core) -> bool {
         let terminal = &self.role["terminal"];
         let id = terminal["id"].as_str().unwrap();
-        let peer = self.hook.as_mut().unwrap();
         // Claude rejects idle notifications within five seconds of a write.
         let service = core.service();
         wait("Claude's input guard to elapse", || {
@@ -79,12 +80,18 @@ impl Worker {
                 .then_some(())
         })
         .await;
-        report_idle(peer, terminal, &self.launch).await;
+        self.claude_idle_report().await;
+        adapter(core, self.terminal()).unwrap_or_default()["binding"]["idle_confirmed_at"]
+            .is_string()
+    }
+
+    async fn claude_idle_report(&mut self) {
+        let peer = self.hook.as_mut().unwrap();
+        report_idle(peer, &self.role["terminal"], &self.launch).await;
         reason(
             &peer.req("core.status", json!({})).await,
             "capability_required",
         );
-        adapter(core, terminal).unwrap_or_default()["binding"]["idle_confirmed_at"].is_string()
     }
 
     fn qwen_report(&self, core: &Core, event: &str, mut payload: Value) {
@@ -235,6 +242,9 @@ enum AfterInput {
     Waits,
     ReportPrompt(&'static str),
     DismissQuestion,
+    InputBeforeIdle(&'static [&'static [u8]]),
+    DraftWarning,
+    InterruptWarning,
     LateInput {
         chunks: &'static [&'static [u8]],
         warn: bool,
@@ -339,6 +349,20 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterIn
         )
         .await;
     }
+    if matches!(after, AfterInput::InterruptWarning) {
+        hook(
+            worker.hook.as_mut().unwrap(),
+            &terminal,
+            "UserPromptSubmit",
+            json!({"hook_event_name":"UserPromptSubmit","session_id":worker.launch.session,
+                "prompt":"Count the rows"}),
+        )
+        .await;
+        wait("the worker's turn before hand-in", || {
+            (adapter(&core, &terminal)?["binding"]["state"] == "running").then_some(())
+        })
+        .await;
+    }
     let (mut assigned, _) = core.capability(&worker.launch).await;
     mutate(
         &mut assigned,
@@ -369,120 +393,166 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterIn
         )
         .await;
     }
-    let idle = if let AfterInput::LateInput { chunks, warn } = after {
-        let service = core.service();
+    let warning = match after {
+        AfterInput::LateInput { warn: true, .. } | AfterInput::InputBeforeIdle(_) => {
+            Some("one notice for the queued task held by the stale Claude idle report")
+        }
+        AfterInput::DraftWarning => Some("one notice for the queued task held by a draft"),
+        AfterInput::InterruptWarning => {
+            Some("one notice for the queued task held by an interrupted turn")
+        }
+        _ => None,
+    };
+    let service = core.service();
+    let id = terminal["id"].as_str().unwrap();
+    if warning.is_some() || matches!(after, AfterInput::LateInput { .. }) {
         ok(&owner
             .req("settings.set", json!({"id":"language","value":"en"}))
             .await);
         service.notifications.test_capture(&service);
-        let watcher = service.clone();
-        let id = terminal["id"].as_str().unwrap().to_owned();
-        let (held, wait_held) = tokio::sync::oneshot::channel();
-        let (release, wait_release) = tokio::sync::oneshot::channel();
-        let fence = tokio::spawn(async move {
-            watcher
-                .pty
-                .test_hold_return_input(&id, held, wait_release)
-                .await;
-        });
-        tokio::time::timeout(BOUND, wait_held)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(worker.end_turn(&mut owner, client, &core).await);
-        visit_tab(&core, &terminal, chunks).await;
-        release.send(()).unwrap();
-        fence.await.unwrap();
-        if warn {
-            assert!(
-                !service
+    }
+    let mut idle = match after {
+        AfterInput::LateInput { chunks, .. } => {
+            let watcher = service.clone();
+            let id = id.to_owned();
+            let (held, wait_held) = tokio::sync::oneshot::channel();
+            let (release, wait_release) = tokio::sync::oneshot::channel();
+            let fence = tokio::spawn(async move {
+                watcher
                     .pty
-                    .test_retry_return_stop(&service, terminal["id"].as_str().unwrap()),
-                "a click or Escape requires a new idle report"
-            );
-            let shown = || {
-                service
-                    .notifications
-                    .test_shown()
-                    .into_iter()
-                    .filter(|notice| notice == &expected_notice)
-                    .count()
-            };
-            assert_eq!(shown(), 0, "the newly queued dispatch must not notify");
-            core.db()
-                .execute(
-                    "UPDATE task_dispatch_queue SET created_at = ?1 WHERE op_id = ?2",
-                    params![now() - 120_001, op_id.to_string()],
-                )
+                    .test_hold_return_input(&id, held, wait_release)
+                    .await;
+            });
+            tokio::time::timeout(BOUND, wait_held)
+                .await
+                .unwrap()
                 .unwrap();
-            wait(
-                "one notice for the queued task held by the stale Claude idle report",
-                || (shown() == 1).then_some(()),
-            )
-            .await;
-            let notice = service
-                .notifications
-                .test_desktop_notices()
-                .into_iter()
-                .find(|notice| notice.text == expected_notice)
-                .expect("the notice opens the worker's tab");
-            assert_eq!(
-                notice.address,
-                Some(crate::remote::terminal_address(
-                    terminal["id"].as_str().unwrap(),
-                    &project
-                ))
-            );
-            worker.confirm_claude_idle(&core).await
-        } else {
+            assert!(worker.end_turn(&mut owner, client, &core).await);
+            visit_tab(&core, &terminal, chunks).await;
+            release.send(()).unwrap();
+            fence.await.unwrap();
             true
         }
-    } else {
-        worker.end_turn(&mut owner, client, &core).await
+        AfterInput::InputBeforeIdle(chunks) => {
+            worker.claude_stop().await;
+            wait("the Claude turn ends before the tab input", || {
+                let adapter = adapter(&core, &terminal)?;
+                (adapter["binding"]["state"] == "waiting_input"
+                    && adapter["turn"]["end"]["outcome"] == "done")
+                    .then_some(())
+            })
+            .await;
+            visit_tab(&core, &terminal, chunks).await;
+            worker.claude_idle_report().await;
+            assert!(
+                adapter(&core, &terminal).unwrap()["binding"]["idle_confirmed_at"].is_null(),
+                "the idle report must arrive inside Claude's input guard"
+            );
+            false
+        }
+        AfterInput::InterruptWarning => {
+            assert_eq!(
+                adapter(&core, &terminal).unwrap()["binding"]["state"],
+                "running"
+            );
+            visit_tab(&core, &terminal, &[b"\x1b"]).await;
+            hook(
+                worker.hook.as_mut().unwrap(),
+                &terminal,
+                "Interrupt",
+                json!({"hook_event_name":"Interrupt","session_id":worker.launch.session,
+                    "source":"user","reason":"interrupt","via":"terminal"}),
+            )
+            .await;
+            wait("the turn interrupted after hand-in", || {
+                let adapter = adapter(&core, &terminal)?;
+                (adapter["binding"]["state"] == "waiting_input"
+                    && adapter["turn"]["end"]["outcome"] == "interrupted")
+                    .then_some(())
+            })
+            .await;
+            false
+        }
+        _ => worker.end_turn(&mut owner, client, &core).await,
     };
-    if matches!(after, AfterInput::LateInput { warn: true, .. }) {
+    let launches = launches.as_ref().unwrap_or(&core.launches);
+    let holds = matches!(
+        after,
+        AfterInput::Waits | AfterInput::DraftWarning | AfterInput::InterruptWarning
+    );
+    if holds || warning.is_some() {
+        assert_eq!(
+            adapter(&core, &terminal).unwrap()["binding"]["state"],
+            "waiting_input"
+        );
+        if matches!(after, AfterInput::Waits | AfterInput::DraftWarning) {
+            assert!(
+                idle,
+                "the draft must be tested at a confirmed idle boundary"
+            );
+        }
+        let blocked = !service.pty.test_retry_return_stop(&service, id);
+        if matches!(after, AfterInput::LateInput { warn: true, .. }) {
+            assert!(blocked, "a click or Escape requires a new idle report");
+        } else {
+            assert!(blocked, "the pending input must hold the stop");
+        }
+        assert!(terminal_generation(&core, &terminal, 1).is_some());
+        assert!(pending(&core, &terminal).is_some());
+        assert!(launches.try_recv().is_err());
+    }
+    if let Some(expected) = warning {
+        let shown = || {
+            service
+                .notifications
+                .test_shown()
+                .into_iter()
+                .filter(|notice| notice == &expected_notice)
+                .count()
+        };
+        assert_eq!(shown(), 0, "the newly queued dispatch must not notify");
+        core.db()
+            .execute(
+                "UPDATE task_dispatch_queue SET created_at = ?1 WHERE op_id = ?2",
+                params![now() - 120_001, op_id.to_string()],
+            )
+            .unwrap();
+        wait(expected, || (shown() > 0).then_some(())).await;
+        let notice = service
+            .notifications
+            .test_desktop_notices()
+            .into_iter()
+            .find(|notice| notice.text == expected_notice)
+            .expect("the notice opens the worker's tab");
+        assert_eq!(
+            notice.address,
+            Some(crate::remote::terminal_address(id, &project))
+        );
+        assert!(
+            !ended(&core, &terminal),
+            "the warning leaves the worker running"
+        );
+        service
+            .pty
+            .test_repeat_return_stop_warning(&service, &op_id.to_string());
+        if !holds {
+            idle = worker.confirm_claude_idle(&core).await;
+        }
         let notices: i64 = core
             .db()
             .query_row(
                 "SELECT count(*) FROM messages WHERE to_role_id = ?1
                 AND json_extract(notice, '$.queued_dispatch_id') = ?2
+                AND json_extract(notice, '$.event') = 'worker_warning'
                 AND json_extract(notice, '$.result') = 'return_stop_wait'",
                 params![lead_role["role"]["id"].as_str(), op_id.to_string()],
                 |row| row.get(0),
             )
             .unwrap();
         assert_eq!(notices, 1, "the lead hears it once");
-        assert_eq!(
-            core.service()
-                .notifications
-                .test_shown()
-                .iter()
-                .filter(|notice| *notice == &expected_notice)
-                .count(),
-            1
-        );
+        assert_eq!(shown(), 1, "the owner hears it once");
     }
-
-    let launches = launches.as_ref().unwrap_or(&core.launches);
-    if matches!(after, AfterInput::Waits) {
-        assert_eq!(
-            adapter(&core, &terminal).unwrap()["binding"]["state"],
-            "waiting_input"
-        );
-        assert!(
-            idle,
-            "the draft must be tested at a confirmed idle boundary"
-        );
-        let service = core.service();
-        assert!(
-            !service
-                .pty
-                .test_retry_return_stop(&service, terminal["id"].as_str().unwrap()),
-            "the pending input must hold the stop",
-        );
-        assert!(terminal_generation(&core, &terminal, 1).is_some());
-        assert!(pending(&core, &terminal).is_some());
-        assert!(launches.try_recv().is_err());
+    if holds {
         return;
     }
 
@@ -662,6 +732,51 @@ async fn focus_and_wheel_after_the_last_claude_idle_report_allow_the_stop() {
         },
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_click_just_before_claude_reports_idle_warns_once() {
+    returned_worker(
+        AccountClient::ClaudeCode,
+        &[],
+        AfterInput::InputBeforeIdle(&[CLICK_DOWN, CLICK_UP]),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn escape_just_before_claude_reports_idle_warns_once() {
+    returned_worker(
+        AccountClient::ClaudeCode,
+        &[],
+        AfterInput::InputBeforeIdle(&[b"\x1b"]),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_draft_holding_the_stop_warns_once() {
+    returned_worker(
+        AccountClient::ClaudeCode,
+        &[b"draft"],
+        AfterInput::DraftWarning,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_qwen_draft_holding_the_stop_warns_once() {
+    returned_worker(
+        AccountClient::QwenCode,
+        &[b"draft"],
+        AfterInput::DraftWarning,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupt_after_claude_hands_in_warns_once() {
+    returned_worker(AccountClient::ClaudeCode, &[], AfterInput::InterruptWarning).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
