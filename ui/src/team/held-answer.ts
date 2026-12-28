@@ -58,9 +58,10 @@ export function answerWaits(
 ): string {
   const { answer, delivery } = strings.team.task;
   const text = answer.waits;
-  // While the client is asked, and for an agent that was only brought back, the tab has no line and
-  // no button of this.
-  if (kept === "asking" || !held) return text.and(delivery.kept[kept]);
+  if (kept === "asking") return text.and(delivery.kept[kept]);
+  // Only an agent that was brought back with its window has no line on its tab
+  // then: there the person's own message brings what waits (accounts.md 1.7).
+  if (!held) return text.rests;
   if (held.paid_elsewhere)
     return text.payer(strings.terminal.role.lettersHeld.goOn);
   return `${text.saved} ${heldLine(held, client)}`;

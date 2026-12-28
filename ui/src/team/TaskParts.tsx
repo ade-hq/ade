@@ -21,12 +21,13 @@ import { ErrorMessage, createAnswerView } from "../core/parts";
 import { CoreNotReady } from "../data/core-source";
 import { isRendered } from "../format";
 import { Markdown } from "../output/Markdown";
-import { lateFor, useNotice } from "../shell/notice";
+import { useNotice } from "../shell/notice";
 import { PHONE_QUERY } from "../shell/phone";
 import { createAnswerDrafts } from "../waiting/answer-drafts";
 import { useWaiting } from "../waiting/waiting";
 import { strings } from "../strings";
-import { answerWaits, createHeldAnswer } from "./held-answer";
+import { followAnswer } from "./answer-way";
+import { createHeldAnswer } from "./held-answer";
 import { HeldAnswerLine } from "./HeldAnswerLine";
 import { PartyLink } from "./PartyLink";
 import { Badge, KeyText, RichText, type Tone } from "./parts";
@@ -247,10 +248,11 @@ export function AnswerForm(props: {
     sending,
     { marked: true },
   );
+  const question = () =>
+    props.session.questionMail(props.questionId) ??
+    answers.mail(props.questionId);
   const askerTab = () => {
-    const mail =
-      props.session.questionMail(props.questionId) ??
-      answers.mail(props.questionId);
+    const mail = question();
     return mail?.from.kind === "role"
       ? waiting?.roleTab(mail.project_id, mail.from.role_id)
       : undefined;
@@ -271,8 +273,18 @@ export function AnswerForm(props: {
   const send = async () => {
     // Another page may be open by the time the core has answered.
     const { questionId, session, asker } = props;
-    const client = askerTab()?.agent?.client;
+    const asked = question();
     const shown = held.shown();
+    const way = followAnswer({
+      client: () => waiting?.client(),
+      tab: () =>
+        asked?.from.kind === "role"
+          ? waiting?.roleTab(asked.project_id, asked.from.role_id)
+          : undefined,
+      isIt: (mail) =>
+        mail.from.kind === "owner" && mail.reply_to === questionId,
+      notice,
+    });
     answer.pressed();
     const kept = await answers.send(
       questionId,
@@ -281,9 +293,12 @@ export function AnswerForm(props: {
         (await session.answer(questionId, body, shown)) ??
         (await waiting?.answerDraft(questionId, body, shown)),
     );
-    if (kept && typeof kept === "object")
-      notice.say(answerWaits(kept, client), lateFor);
-    else if (kept)
+    if (kept && typeof kept === "object") {
+      way.waits(kept);
+      return;
+    }
+    way.ends();
+    if (kept)
       notice.say(
         kept === "noted" ? detail.answer.noted : detail.answer.sent(asker),
       );

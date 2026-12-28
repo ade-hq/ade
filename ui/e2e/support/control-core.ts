@@ -584,7 +584,12 @@ export type WaitingFixture = {
   /** The core takes the owner's answer only once `waitingCore(page, "release")` says so. */
   holdAnswer?: boolean;
   /** The owner's answer is stored and waits, for this reason (tasks.md 3.3). */
-  answerWaits?: { kept: Common_TaskMailKept; letters_held: Common_LettersHeld };
+  answerWaits?: {
+    kept: Common_TaskMailKept;
+    letters_held: Common_LettersHeld;
+    /** It reaches the agent before the window has the reply. */
+    given?: boolean;
+  };
   /** The messages of tasks, newest first; without them a thread is empty. */
   thread?: Common_TaskMail[];
   /**
@@ -621,7 +626,7 @@ export type WholeInput = {
 
 /** What a test does in the page's core, as another window or the core would. */
 type WaitingAction =
-  "answer" | "ask" | "next" | "recover" | "release" | "settle";
+  "answer" | "ask" | "deliver" | "next" | "recover" | "release" | "settle";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
 type TerminalProbe = (terminal: Common_Terminal) => void;
 type ProjectProbe = (project: Common_Project) => void;
@@ -1146,6 +1151,37 @@ function controlBridge(setup: BridgeSetup) {
       : []),
   ];
 
+  /** The owner's answer that waited is with the agent now (tasks.md 3.3). */
+  function deliverAnswer(id: string) {
+    const proposal = waiting?.proposals.find((item) => item.id === id);
+    const question = waiting?.questions.find((item) => item.id === id);
+    const mail = question ?? waiting?.questions[0];
+    if (!mail) return;
+    const round = proposal?.current_round;
+    publish("mail.updated", {
+      message: {
+        ...mail,
+        id: `${id.slice(0, -1)}f`,
+        project_id: (proposal ?? mail).project_id,
+        from: { kind: "owner" },
+        to: proposal?.asked_by ?? mail.from,
+        kind: "answer",
+        reply_to: question ? id : null,
+        delivery: { ...mail.delivery, state: "delivered" },
+        ...(round?.verdict
+          ? {
+              proposal_verdict: {
+                proposal_id: id,
+                round: round.number,
+                revision: round.verdict.revision,
+                option_id: round.verdict.option_id,
+              },
+            }
+          : {}),
+      },
+    });
+  }
+
   /** The owner's verdict or answer, recorded and published. */
   function settleWaiting(id: string, option?: string, words = "") {
     const proposal = waiting?.proposals.find((item) => item.id === id);
@@ -1162,7 +1198,9 @@ function controlBridge(setup: BridgeSetup) {
         project_id: proposal.project_id,
         section: "proposals",
       });
-      return { proposal, ...waiting?.answerWaits };
+      const { given, ...waits } = waiting?.answerWaits ?? {};
+      if (given) deliverAnswer(id);
+      return { proposal, ...waits };
     }
     const question = waiting?.questions.find((item) => item.id === id);
     if (!question) return null;
@@ -1180,6 +1218,7 @@ function controlBridge(setup: BridgeSetup) {
     publish("mail.updated", { message });
     const waits = waiting?.answerWaits;
     if (!waits) return { message };
+    if (waits.given) deliverAnswer(id);
     const { kept, letters_held } = waits;
     const delivery = { ...question.delivery, reach: "on_read", kept };
     return { message: { ...message, delivery }, letters_held };
@@ -1403,6 +1442,8 @@ function controlBridge(setup: BridgeSetup) {
       const held = waiting?.held;
       if (waiting) waiting.held = undefined;
       held?.();
+    } else if (action === "deliver") {
+      deliverAnswer(id);
     } else if (action === "ask") {
       const mail = waiting?.later?.find((item) => item.id === id);
       if (!waiting || !mail) return;

@@ -53,6 +53,41 @@ test("only a line that had stood there as the press began was read", () => {
   }
 });
 
+test("Enter and Space begin a press as a finger does, and no other key", () => {
+  vi.useFakeTimers();
+  const { held, setLine, dispose } = createRoot((dispose) => {
+    const [line, setLine] = createSignal<string | undefined>(undefined);
+    const held = createHeldAnswer(
+      () => ({ payer_unanswered: line() }) as Common_Terminal,
+    );
+    return { held, setLine, dispose };
+  });
+  const down = (key: string, repeat = false) => {
+    held.begins(Object.assign(new Event("keydown"), { key, repeat }));
+  };
+  try {
+    flush();
+    for (const key of ["Enter", " "]) {
+      setLine(silent);
+      flush();
+      vi.advanceTimersByTime(499);
+      down(key);
+      vi.advanceTimersByTime(1000);
+      // Another key, or the same one held down, begins no press of its own.
+      down("Shift");
+      down(key, true);
+      expect(held.shown(), `${key}: it had just come`).toBeUndefined();
+      down(key);
+      expect(held.shown(), `${key}: it stood there`).toBe(silent);
+      setLine(undefined);
+      flush();
+    }
+  } finally {
+    dispose();
+    vi.useRealTimers();
+  }
+});
+
 test("an answer that waits says why", () => {
   const previous = language();
   const since = "2026-12-28T00:00:00.000Z";
@@ -72,12 +107,10 @@ test("an answer that waits says why", () => {
     } as const;
     expect(says("key", key)).toBe(payer);
     // An agent that was only brought back has no line and no button on its tab.
-    expect(says("key")).toBe(
-      "Your answer is saved and waiting: the agent’s work may be billed to an API key.",
-    );
-    expect(says("unknown")).toBe(
-      "Your answer is saved and waiting: it is not known who pays for the agent’s work.",
-    );
+    for (const kept of ["key", "unknown"] as const)
+      expect(says(kept), kept).toBe(
+        "Your answer is saved. The agent will read it when you write to it. That turn may cost money.",
+      );
     expect(says("asking")).toBe(
       "Your answer is saved and waiting: adehq is asking who pays for the agent’s work.",
     );
@@ -93,7 +126,7 @@ test("an answer that waits says why", () => {
       `Ответ сохранён. Агент получит его, когда вы нажмёте «${strings.terminal.role.lettersHeld.goOn}» на его вкладке.`,
     );
     expect(says("key")).toBe(
-      "Ответ сохранён и ждёт: работа агента может оплачиваться по ключу API.",
+      "Ответ сохранён. Агент прочитает его, когда вы ему напишете. Этот ход может быть платным.",
     );
   } finally {
     setLanguage(previous);

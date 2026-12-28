@@ -3787,6 +3787,10 @@ export const en = {
           "It is not known who is signed in to the agent's account. The turn after your answer may cost money.",
         waits: {
           saved: "Your answer is saved.",
+          given: "The agent has your answer.",
+          /** For an agent that was only brought back with its window. */
+          rests:
+            "Your answer is saved. The agent will read it when you write to it. That turn may cost money.",
           /** `goOn`: the name of that button. */
           payer: (goOn: string) =>
             `Your answer is saved. The agent gets it when you press “${goOn}” on its tab.`,

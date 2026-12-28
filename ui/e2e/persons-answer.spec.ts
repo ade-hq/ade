@@ -9,6 +9,8 @@ import {
   controlRequests,
   leadRole,
   publishTerminal,
+  terminals,
+  waitingCore,
   workerRole,
 } from "./support/control-core";
 import { shot } from "./support/core-build";
@@ -27,6 +29,7 @@ const words = {
       "Ответ сохранён. Агент получит его, когда вы нажмёте «Всё равно продолжить» на его вкладке.",
     waits:
       "Ответ сохранён. Claude Code не отвечает, кто вошёл в аккаунт. adehq спросит снова. Письма и события для агента ждут.",
+    given: "Ответ передан агенту.",
     choose: "Согласен",
     save: "Записать ответ",
     answer: "Ответить",
@@ -38,6 +41,7 @@ const words = {
       "Your answer is saved. The agent gets it when you press “Go on anyway” on its tab.",
     waits:
       "Your answer is saved. Claude Code does not say who is signed in. adehq will ask again. Letters and events for the agent are waiting.",
+    given: "The agent has your answer.",
     choose: "Согласен",
     save: "Record verdict",
     answer: "Answer",
@@ -80,6 +84,13 @@ async function open(
   // Under the question's form then stands the button that opens its task.
   for (const mail of setup.waiting.questions)
     if (mail.id === id) mail.task_id = taskId;
+  // The lead has no tab in the other scenes.
+  if (role === leadRole) {
+    const lead = structuredClone(terminals[0]!);
+    lead.id = "01a254bc-f780-7041-8041-000000006600";
+    lead.agent!.role_id = leadRole;
+    setup.waiting.terminals.push(lead);
+  }
   const tab = setup.waiting.terminals.find(
     ({ agent }) => agent?.role_id === role,
   )!;
@@ -243,11 +254,12 @@ async function watches(page: Page) {
       if (document.querySelector(".answer-held:not([data-gone])"))
         seen.came ??= performance.now();
     }).observe(document.body, { childList: true, subtree: true });
-    window.addEventListener(
-      "pointerdown",
-      () => (seen.down = performance.now()),
-      true,
-    );
+    for (const down of ["pointerdown", "keydown"])
+      window.addEventListener(
+        down,
+        () => (seen.down = performance.now()),
+        true,
+      );
   });
   return () =>
     page.evaluate(() => {
@@ -328,6 +340,99 @@ for (const way of ways) {
       );
       await press();
       expect(await named(), "a line that is gone").toBeUndefined();
+    },
+  );
+}
+
+for (const way of ways) {
+  const keys =
+    way[0] === "proposal" ? ["Enter", "Space"] : ["Enter", "Space", "field"];
+  for (const by of keys)
+    test(
+      `a key pressed as the line comes names none that was not read, ${way[0]} ${by}`,
+      { tag: "@chromium" },
+      async ({ page }) => {
+        const { line, send, row, silent, named } = await open(page, "en", way);
+        const between = await watches(page);
+        const from = by === "field" ? row.getByRole("textbox") : send;
+        await from.focus();
+        await silent();
+        await expect(line, "the scene").toBeVisible();
+        await from.press(by === "field" ? "Control+Enter" : by);
+        const read = (await between()) >= 500 ? silence.id : undefined;
+        expect(await named(), "only what had stood there").toBe(read);
+      },
+    );
+  test(
+    `the words follow the answer to the agent, ${way[0]}`,
+    { tag: "@chromium" },
+    async ({ page }) => {
+      const { text, send, said } = await open(page, "ru", way, undefined, {
+        kept: "key",
+        letters_held: key,
+      });
+      await send.click();
+      await expect(said, "the scene").toHaveText(text.payer);
+      await waitingCore(page, "deliver", way[1]);
+      await expect(said, "it has come").toHaveText(text.given);
+      await expect(said, "for a moment").toHaveCount(0);
+    },
+  );
+  test(
+    `an answer that came before the reply never waits, ${way[0]}`,
+    { tag: "@chromium" },
+    async ({ page }) => {
+      const { text, send, said } = await open(page, "ru", way, undefined, {
+        kept: "key",
+        letters_held: key,
+        given: true,
+      });
+      // Also words that stood there for a moment only.
+      await page.evaluate(() => {
+        const seen: string[] = [];
+        Object.assign(window, { SAID: seen });
+        new MutationObserver(() => {
+          const now = document.querySelector(".notice")?.textContent;
+          if (now) seen.push(now);
+        }).observe(document.body, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+        });
+      });
+      await send.click();
+      await expect(said, "it has come").toHaveText(text.given);
+      const seen = await page.evaluate(
+        () => (window as unknown as { SAID: string[] }).SAID,
+      );
+      expect([...new Set(seen)], "what was said").toEqual([text.given]);
+    },
+  );
+  test(
+    `another page tells it too, and the page opened again says nothing old, ${way[0]}`,
+    { tag: "@chromium" },
+    async ({ page }) => {
+      const { text, send, said } = await open(page, "ru", way, undefined, {
+        kept: "key",
+        letters_held: key,
+      });
+      // The rail is a drawer at the phone's width.
+      await page.setViewportSize({ width: 1200, height: 844 });
+      const link = (href: string) =>
+        page.locator(`.sections .section-link[href*="${href}"]`);
+      await send.click();
+      await expect(said, "the scene").toHaveText(text.payer);
+      await link("settings").click();
+      await expect(link("settings")).toHaveAttribute("aria-current", "page");
+      await expect(said, "it still waits").toHaveText(text.payer);
+      await waitingCore(page, "deliver", way[1]);
+      await expect(said, "there as well").toHaveText(text.given);
+      await link("overview").click();
+      await expect(link("overview")).toHaveAttribute("aria-current", "page");
+      await expect(page.locator(".waiting-kind").first()).toBeVisible();
+      await expect(said.filter({ hasText: text.payer })).toHaveCount(0);
+      await expect(said).toHaveCount(0);
+      await expect(page.getByText(text.payer)).toHaveCount(0);
     },
   );
 }

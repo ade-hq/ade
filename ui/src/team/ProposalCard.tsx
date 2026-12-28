@@ -18,10 +18,11 @@ import type {
 import { language, strings } from "../strings";
 import { KeyText } from "./parts";
 import { createAnswerView } from "../core/parts";
-import { lateFor, useNotice } from "../shell/notice";
+import { useNotice } from "../shell/notice";
 import { useWaiting } from "../waiting/waiting";
 import { HeldAnswerLine } from "./HeldAnswerLine";
-import { answerWaits, createHeldAnswer } from "./held-answer";
+import { followAnswer } from "./answer-way";
+import { createHeldAnswer } from "./held-answer";
 
 const text = strings.ownerPages;
 
@@ -148,7 +149,6 @@ export function ProposalCard(props: {
     if (busy()) return;
     const proposal = props.proposal();
     if (!proposal) return;
-    const client = askerTab()?.agent?.client;
     const round = proposal.current_round;
     let operation = pending();
     if (!operation) {
@@ -170,6 +170,17 @@ export function ProposalCard(props: {
       });
       props.setPending(operation);
     }
+    const role = proposal.asked_by.role_id;
+    const way = followAnswer({
+      client: () => waiting?.client(),
+      tab: () =>
+        role ? waiting?.roleTab(proposal.project_id, role) : undefined,
+      isIt: ({ proposal_verdict: verdict }) =>
+        verdict?.proposal_id === proposal.id &&
+        verdict.round === round.number &&
+        verdict.revision > (round.verdict?.revision ?? 0),
+      notice,
+    });
     setBusy(true);
     setProblem("");
     try {
@@ -181,10 +192,11 @@ export function ProposalCard(props: {
         setWords("");
         setChanged(false);
       }
-      if (kept)
-        notice.say(answerWaits({ kept, held: letters_held }, client), lateFor);
+      if (kept) way.waits({ kept, held: letters_held });
+      else way.ends();
       props.onChanged();
     } catch (error) {
+      way.ends();
       if (error instanceof CoreError) {
         props.setPending(undefined);
         if (
