@@ -8,7 +8,7 @@ defaults:
   run:
     shell: bash
 env:
-  PRODUCT_HEAD: fa806ba08733fc3090fad9c4080cf5a5bd43be71
+  PRODUCT_HEAD: 023668d18576633a0c16afcf87ef5e699887b276
   CARGO_INCREMENTAL: "1"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
@@ -104,6 +104,7 @@ jobs:
           run_case a_silent_target_keeps_the_half_hour_beside_a_later_named_reset
           run_case a_named_target_reset_checks_the_source_first_between_half_hours
           run_case a_lost_undated_cut_stays_down_when_reset_recovery_is_off 'a successor already started'
+          run_case turning_off_reset_recovery_during_a_lost_cut_starts_neither_program 'a successor already started'
           run_case stop_of_an_ended_undated_cut_clears_the_wait_with_recovery_off "a person's Stop clears the undated wait"
           run_case stop_of_an_ended_undated_cut_clears_the_wait_with_recovery_on "a person's Stop clears the undated wait"
           run_case stop_of_a_running_undated_cut_clears_the_wait "a person's Stop clears the undated wait"
