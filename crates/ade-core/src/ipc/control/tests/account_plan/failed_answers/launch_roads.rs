@@ -569,24 +569,27 @@ async fn a_handover_timeout_for_a_stopped_agent_uses_the_short_refusal() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let team = CrossClient::start(&core, &mut owner).await;
-    plan(
-        &core,
-        &team.project,
-        &[(&team.claude, None), (&team.antigravity, None)],
-        &[],
-        false,
-    );
     check(&mut owner, &team.antigravity).await;
-    ok(&owner
-        .mutation("agent.stop", stop(&team.started), Uuid::now_v7())
-        .await);
+    let mut stop_now = stop(&team.started);
+    stop_now["stop_now"] = json!(true);
+    ok(&owner.mutation("agent.stop", stop_now, Uuid::now_v7()).await);
     assert!(terminal_generation(&core, &team.started["terminal"], 1).is_none());
 
     let questions = hold_handover_antigravity_version(&core);
     let service = core.service();
     service.pty.test_handover_question_ms(1500);
-    let reply = team.replacement(&mut owner).await;
-    assert_eq!(questions.load(Ordering::Acquire), 1);
+    let reply = owner
+        .mutation(
+            "agent.relaunch",
+            json!({
+                "role_id":team.started["role"]["id"],"expect_generation":1,"grace_ms":0,
+                "session":"new","client":"antigravity","model":MODEL,
+                "account_id":team.antigravity.id,"handover":{"note":"skip","confirm":false}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(questions.load(Ordering::Acquire), 1, "{reply}");
     let error = &reply["error"];
     assert_eq!(error["code"], "timeout", "{reply}");
     assert_eq!(error["retryable"], true, "{reply}");
