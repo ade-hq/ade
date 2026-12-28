@@ -272,6 +272,20 @@ impl Approvals {
         token(&mut entries, request, id).map(|_| ())
     }
 
+    /// A queued dispatch was delivered as mail without a launch or an exception.
+    /// Only the still-pending decision for this exact request has become obsolete.
+    pub(crate) fn retire_pending_launch(&self, service: &Service, request: &Request) {
+        let Some(key) = &request.key else { return };
+        let mut entries = self.entries.lock().expect("approvals poisoned");
+        for entry in entries.values_mut().filter(|entry| {
+            &entry.key == key
+                && entry.card.state == State::Pending
+                && entry.card.subject.same_maker.is_none()
+        }) {
+            transition(service, entry, State::Expired, now());
+        }
+    }
+
     pub(crate) fn queued_proof(
         &self,
         service: &Service,
