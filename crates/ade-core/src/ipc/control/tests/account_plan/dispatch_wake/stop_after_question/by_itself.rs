@@ -2,6 +2,9 @@
 //! question to the account, and without an answer only where work past the plan costs nothing.
 use super::*;
 
+mod said_off;
+mod silent_accounts;
+
 /// What is known of the money when Codex gives no answer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Money {
@@ -29,6 +32,35 @@ fn credits(core: &Core, account: &Account, money: Money) {
         );
         assert_eq!(changed.unwrap(), 1);
     });
+}
+
+/// A page that knows that a limit can stay unknown as the window opens.
+async fn new_page(core: &Core) -> Client {
+    let features: Vec<&str> = FEATURES
+        .iter()
+        .copied()
+        .chain(["restore_limit_unknown"])
+        .collect();
+    core.hello(core.owner_pid, None, &features).await.0
+}
+
+async fn lines(page: &mut Client) -> Vec<Value> {
+    let status = page.req("core.status", json!({})).await;
+    let summary = &ok(&status)["restore_summary"];
+    summary.as_array().cloned().unwrap_or_default()
+}
+
+/// What became of this many agents, once adehq knows it of each.
+async fn whole_summary(page: &mut Client, agents: usize) -> Vec<Value> {
+    let until = Instant::now() + BOUND;
+    loop {
+        let summary = lines(page).await;
+        if summary.len() == agents {
+            return summary;
+        }
+        assert!(Instant::now() < until, "the lines so far: {summary:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 fn check(scene: &Scene, gates: Gates) -> std::result::Result<(), Value> {
@@ -103,6 +135,20 @@ async fn a_road_that_tries_again_passes_no_stop_on_old_room() {
     assert_eq!(scene.program.questions() - asked, 1);
 }
 
+fn names_the_reset(core: &Core, role: &Value, reset: i64) {
+    let limit = json!({"kind":"usage_limit", "resets_at":timestamp(reset),
+        "source":"session_file"});
+    under_lock(core, || {
+        let changed = core.db().execute(
+            "UPDATE generations
+             SET launch = json_set(launch, '$.adapter.binding.limit', json(?2))
+             WHERE terminal_id = ?1",
+            params![role["terminal"]["id"].as_str().unwrap(), limit.to_string()],
+        );
+        assert_eq!(changed.unwrap(), 1);
+    });
+}
+
 /// The person closed the window with agents in it, and another one of their account had come to its
 /// limit since the room was last asked for.
 struct Window {
@@ -116,6 +162,11 @@ struct Window {
 impl Window {
     /// The agents work in projects of their own.
     async fn closed(agents: &[&str], stopped: bool, money: Money) -> Self {
+        Self::closed_at(agents, stopped.then_some(None), money).await
+    }
+
+    /// `stop_at`: the other agent has stopped, with this reset if its stop named one.
+    async fn closed_at(agents: &[&str], stop_at: Option<Option<i64>>, money: Money) -> Self {
         let core = Core::start_fixture(
             FakeContainment::Cgroup,
             "recovery_tick_ms = 600000\nvendor_command_timeout_ms = 12000\n\
@@ -141,8 +192,11 @@ impl Window {
         answered(&core, &account, 20, Some(asked_at + HOUR), asked_at);
         after(asked_at).await;
         let (other, launch) = started.remove(0);
-        if stopped {
+        if let Some(reset) = stop_at {
             codex_reaches_limit(&core, &account, &other, &launch).await;
+            if let Some(reset) = reset {
+                names_the_reset(&core, &other, reset);
+            }
         }
         // The person has stopped that one, so the window does not bring it back.
         ok(&owner
@@ -194,13 +248,11 @@ impl Window {
     async fn opens(&mut self) -> (Client, usize, Vec<Value>) {
         let asked = self.program.questions();
         self.core.restart();
-        let mut owner = self.core.owner().await;
+        let owner = self.core.owner().await;
+        let mut page = new_page(&self.core).await;
+        let summary = whole_summary(&mut page, self.agents.len()).await;
         let asked = self.program.questions() - asked;
-        let status = owner.req("core.status", json!({})).await;
-        let summary = &ok(&status)["restore_summary"];
-        println!("ADE1108 the window opens, {asked} questions: {summary}");
-        let summary = summary.as_array().unwrap().clone();
-        assert_eq!(summary.len(), self.agents.len(), "{summary:?}");
+        println!("ADE1108 the window opens, {asked} questions: {summary:?}");
         (owner, asked, summary)
     }
 
@@ -213,10 +265,10 @@ impl Window {
         assert!(self.launches.try_recv().is_err(), "an agent began twice");
     }
 
-    fn none_back(&self, summary: &[Value]) {
+    fn none_back(&self, summary: &[Value], state: &str) {
         assert!(self.launches.try_recv().is_err(), "started on old room");
         for (role, line) in self.agents.iter().zip(summary) {
-            assert_eq!(line["state"], "waiting_limit", "{summary:?}");
+            assert_eq!(line["state"], state, "{summary:?}");
             assert!(terminal_generation(&self.core, &role["terminal"], 2).is_none());
         }
     }
@@ -236,7 +288,7 @@ async fn a_window_leaves_an_agent_down_whose_account_is_used_up_after_the_stop()
     let mut window = Window::closed(&["one"], true, Money::Off).await;
     window.says(100);
     let (_owner, asked, summary) = window.opens().await;
-    window.none_back(&summary);
+    window.none_back(&summary, "waiting_limit");
     assert_eq!(asked, 1);
     assert!(summary[0]["resets_at"].is_string(), "{summary:?}");
 }
@@ -257,9 +309,23 @@ async fn a_window_leaves_the_start_to_the_person_where_it_may_cost_money() {
     let mut window = Window::closed(&["one"], true, Money::TopUpUnknown).await;
     window.program.fail(&window.account);
     let (mut owner, asked, summary) = window.opens().await;
-    window.none_back(&summary);
+    window.none_back(&summary, "limit_unknown");
     assert_eq!(asked, 1);
     assert!(summary[0]["resets_at"].is_null(), "{summary:?}");
+    // A page from before this state would have no words for it.
+    let old = lines(&mut owner).await;
+    assert_eq!(old[0]["state"], "waiting_limit", "{old:?}");
+    assert!(old[0]["resets_at"].is_null(), "{old:?}");
+    // Nobody knows that the account is used up, so its tab does not say so.
+    let tabs = owner.req("terminal.list", json!({})).await;
+    let tab = ok(&tabs)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == window.agents[0]["terminal"]["id"])
+        .cloned()
+        .unwrap();
+    assert!(tab["restore_limit"].is_null(), "{tab}");
 
     let mut press = stop(&window.agents[0]);
     press["session"] = json!("resume");
@@ -267,6 +333,28 @@ async fn a_window_leaves_the_start_to_the_person_where_it_may_cost_money() {
         .mutation("agent.relaunch", press, Uuid::now_v7())
         .await;
     assert_eq!(answer["ok"], false, "started without a question: {answer}");
+    let details = &answer["error"]["details"];
+    assert_eq!(details["reason"], "vendor_limit_unknown", "{answer}");
+    assert!(details[OFFER]["offer_id"].is_string(), "{answer}");
+}
+
+/// The other agent's stop has named its reset, so the time is known although Codex gives no answer.
+/// The person's own press still asks as at any stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_names_the_reset_that_a_stop_has_named_where_codex_is_silent() {
+    let reset = now() + 2 * HOUR;
+    let mut window = Window::closed_at(&["one"], Some(Some(reset)), Money::TopUpUnknown).await;
+    window.program.fail(&window.account);
+    let (mut owner, asked, summary) = window.opens().await;
+    window.none_back(&summary, "waiting_limit");
+    assert_eq!(asked, 1);
+    assert_eq!(summary[0]["resets_at"], timestamp(reset), "{summary:?}");
+
+    let mut press = stop(&window.agents[0]);
+    press["session"] = json!("resume");
+    let answer = owner
+        .mutation("agent.relaunch", press, Uuid::now_v7())
+        .await;
     let details = &answer["error"]["details"];
     assert_eq!(details["reason"], "vendor_limit_unknown", "{answer}");
     assert!(details[OFFER]["offer_id"].is_string(), "{answer}");
@@ -284,7 +372,7 @@ async fn a_window_asks_an_account_once_for_all_its_agents() {
         }
         let (_owner, asked, summary) = window.opens().await;
         if fails {
-            window.none_back(&summary);
+            window.none_back(&summary, "limit_unknown");
         } else {
             window.all_back(&summary);
         }
