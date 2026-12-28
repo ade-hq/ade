@@ -1,4 +1,4 @@
-name: ADE-1096 start terms on the old page
+name: ADE-1096 start presses and browser comparison
 
 on:
   push:
@@ -28,18 +28,18 @@ jobs:
         run: bun install --frozen-lockfile
       - run: bun run types
 
-  browser:
-    name: Old page (${{ matrix.engine }})
-    runs-on: ubuntu-24.04
+  cases:
+    name: Fifteen press cases (${{ matrix.engine }})
     needs: types
-    timeout-minutes: 12
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
     strategy:
       fail-fast: false
       matrix:
         engine: [chromium, webkit]
     env:
       ENGINE: ${{ matrix.engine }}
-      PLAYWRIGHT_JSON_OUTPUT_FILE: press-terms.json
+      PLAYWRIGHT_JSON_OUTPUT_FILE: artifacts/press-terms.json
     steps:
       - *checkout
       - *node
@@ -47,69 +47,181 @@ jobs:
       - *install
       - run: bun run build
       - run: node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
-      - name: Run the two corrected scenes on the old page
+      - name: Run the fifteen unchanged press cases in this engine
         id: cases
         continue-on-error: true
         run: |
+          mkdir -p artifacts
+          cat > ui/playwright.press-terms.config.ts <<'TS'
+          import config from "./playwright.config";
+          export default {
+            ...config,
+            projects: config.projects?.map((project) => ({
+              ...project,
+              grepInvert: undefined,
+            })),
+            use: { ...config.use, screenshot: "only-on-failure" },
+          };
+          TS
           node node_modules/@playwright/test/cli.js test start-press-terms.spec.ts \
-            --config=ui/playwright.config.ts --project="$ENGINE" \
-            --grep 'global roster Start refuses a pointer click without its own down|the replacement form cannot submit the newly named account after blur' \
-            --retries=0 --workers=2 --trace=retain-on-failure --reporter=line,json
-      - name: Require each case to fall at its own request assertion
+            --config=ui/playwright.press-terms.config.ts --project="$ENGINE" \
+            --retries=0 --workers=4 --trace=retain-on-failure --reporter=line,json
+      - name: Require eleven passes and the four header failures
         if: always() && steps.cases.outcome != 'skipped'
         run: |
           node --input-type=module <<'JS'
           import { readFileSync } from "node:fs";
 
-          const callers = new Map([
-            ["global roster Start refuses a pointer click without its own down", 279],
-            ["the replacement form cannot submit the newly named account after blur", 434],
-          ]);
-          const report = JSON.parse(readFileSync("press-terms.json", "utf8"));
-          const source = readFileSync("ui/e2e/start-press-terms.spec.ts", "utf8").split("\n");
-          if (!source[203].includes("changed terms were accepted"))
-            throw new Error("The expected assertion is no longer at line 204");
-          let mismatches = report.errors?.length ?? 0;
+          const report = JSON.parse(readFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, "utf8"));
+          const header = new Set(["project roster", "global roster", "single-agent tab", "Dialogue header"]
+            .map((surface) => surface + " Start refuses a pointer click without its own down"));
           const seen = new Set();
+          let mismatches = report.errors?.length ?? 0;
+          let expectedRed = 0;
+          let passed = 0;
           function visit(suite) {
             for (const spec of suite.specs ?? []) {
-              const title = spec.title.replace(/ @nightly-webkit$/, "");
-              const caller = callers.get(title);
-              seen.add(title);
+              const title = spec.title.replace(/ (?:@chromium|@nightly-webkit)\b/g, "");
               const result = spec.tests[0]?.results[0];
               const errors = result?.errors ?? [];
-              // Playwright puts the formatted stack in message for assertion failures.
-              const stack = errors[0]?.stack ?? errors[0]?.message ?? "";
+              const error = errors[0];
+              const stack = error?.stack ?? error?.message ?? "";
               const lines = Array.from(
                 stack.matchAll(/start-press-terms\.spec\.ts:(\d+):\d+/g),
                 (match) => Number(match[1]),
               );
-              const correct = caller && source[caller - 1].includes("await expectNoRequest") &&
-                spec.tests.length === 1 && spec.tests[0].results.length === 1 &&
-                result.status === "failed" && errors.length === 1 &&
-                errors[0].message?.includes("changed terms were accepted") &&
-                lines[0] === 204 && lines.includes(caller);
-              console.log(`${correct ? "EXPECTED RED" : "UNEXPECTED"} ${spec.title} | ${result?.status ?? "missing"} | spec lines ${lines.join(", ")} | expected 204, ${caller}`);
-              if (!correct) {
+              const unique = !seen.has(title) && spec.tests.length === 1 && spec.tests[0].results.length === 1;
+              seen.add(title);
+              const correctRed = header.has(title) && result?.status === "failed" && errors.length === 1 &&
+                error.message?.includes("changed terms were accepted") && lines[0] === 204 && lines.includes(279);
+              const correctPass = !header.has(title) && result?.status === "passed" && errors.length === 0;
+              if (unique && correctRed) {
+                expectedRed++;
+                console.log("EXPECTED HEADER RED", title, "| spec lines", lines.join(", "));
+              } else if (unique && correctPass) {
+                passed++;
+                console.log("PASS", title);
+              } else {
                 mismatches++;
-                for (const error of errors) console.log(error.stack ?? error.message);
+                console.error("UNEXPECTED", title, "|", result?.status ?? "missing", "| spec lines", lines.join(", "));
+                for (const error of errors) console.error(error.stack ?? error.message);
               }
             }
             for (const child of suite.suites ?? []) visit(child);
           }
           for (const suite of report.suites) visit(suite);
-          for (const name of callers.keys()) {
-            if (seen.has(name)) continue;
-            mismatches++;
-            console.error(`MISSING ${name}`);
-          }
-          if (mismatches) process.exitCode = 1;
+          console.log("Passed:", passed, "expected header reds:", expectedRed, "unexpected:", mismatches);
+          if (mismatches || passed !== 11 || expectedRed !== 4) process.exitCode = 1;
           JS
-      - name: Save failure frames and trace
+      -
+        name: Save browser results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ade-1096-old-page-${{ matrix.engine }}
-          path: |
-            artifacts/browser
-            press-terms.json
+          name: ade-1096-press-terms-${{ matrix.engine }}
+          path: artifacts
+          if-no-files-found: ignore
+          retention-days: 7
+
+  browser:
+    name: Browser ${{ matrix.tree }} / ${{ matrix.engine }} / ${{ matrix.suite }}
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [base, product]
+        engine: [chromium, webkit]
+        suite: [start, role, creation]
+    env:
+      ENGINE: ${{ matrix.engine }}
+      SUITE: ${{ matrix.suite }}
+      PLAYWRIGHT_JSON_OUTPUT_FILE: artifacts/browser-results.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.tree == 'base' && '1f98d2ed5be15e82e0f1797c36d25e3512f46b85' || github.sha }}
+          persist-credentials: false
+      - *node
+      - *bun
+      - *install
+      - run: bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
+      - name: Run the entire selected files
+        run: |
+          mkdir -p artifacts
+          case "$SUITE" in
+            start)
+              specs=('start-account\.spec\.ts$' 'past-sessions\.spec\.ts$')
+              if [[ -f ui/e2e/full-limit.spec.ts ]]; then specs+=('full-limit\.spec\.ts$'); fi
+              if [[ -f ui/e2e/single-agent.spec.ts ]]; then specs+=('single-agent\.spec\.ts$'); fi
+              ;;
+            role)
+              specs=('role-tab\.spec\.ts$' 'handover\.spec\.ts$' 'roster-start\.spec\.ts$')
+              ;;
+            creation)
+              specs=('new-project\.spec\.ts$' 'new-project-account\.spec\.ts$')
+              ;;
+          esac
+          node node_modules/@playwright/test/cli.js test "${specs[@]}" \
+            --config=ui/playwright.config.ts --project="$ENGINE" \
+            --retries=0 --workers=4 --trace=retain-on-failure --reporter=line,json
+      - name: Save browser results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1096-browser-${{ matrix.tree }}-${{ matrix.engine }}-${{ matrix.suite }}
+          path: artifacts
+          if-no-files-found: ignore
+          retention-days: 7
+
+  phone:
+    name: Phone ${{ matrix.tree }} / single-agent
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [base, product]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.tree == 'base' && '1f98d2ed5be15e82e0f1797c36d25e3512f46b85' || github.sha }}
+          persist-credentials: false
+      - *node
+      - *bun
+      - *install
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Build the real core, relay fixture and phone app
+        id: build
+        run: |
+          printf 'CARGO_TARGET_DIR=%s\n' "$RUNNER_TEMP/ade-phone-target" >> "$GITHUB_ENV"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
+          bun run build
+          ADE_BUILD_RELEASE=43 ADE_BUILD_COMMIT="$(git rev-parse HEAD)" \
+            cargo build --locked -p ade-core --features test-loopback --bin ade-core
+          cargo build --locked -p ade-phone --features relay-fixture --example phone-core
+          core="$CARGO_TARGET_DIR/debug/ade-core"
+          version="$("$core" --version)"
+          build="${version#ade-core }"
+          bash scripts/build-phone.sh "$build"
+          printf 'PHONE_BUILD=%s\n' "$build" >> "$GITHUB_ENV"
+          if [[ ! -S /run/user/$(id -u)/bus ]]; then
+            bash scripts/ci/hosted-setup.sh user-bus
+          fi
+      - name: Run phone single-agent in Chromium
+        run: |
+          node ui/e2e-phone/run.mjs "$CARGO_TARGET_DIR/debug/examples/phone-core" chromium \
+            "$PHONE_BUILD" "$CARGO_TARGET_DIR/debug/ade-core" single-agent
+      - name: Run phone single-agent in WebKit
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          node ui/e2e-phone/run.mjs "$CARGO_TARGET_DIR/debug/examples/phone-core" webkit \
+            "$PHONE_BUILD" "$CARGO_TARGET_DIR/debug/ade-core" single-agent
