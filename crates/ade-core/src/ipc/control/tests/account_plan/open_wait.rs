@@ -630,9 +630,19 @@ async fn a_never_started_worker_has_no_session_to_promote() {
 }
 
 fn waiting_development(core: &Core, project: &str, first_prompt: Option<&str>) -> String {
+    waiting_role(core, project, "development", "Development", first_prompt)
+}
+
+fn waiting_role(
+    core: &Core,
+    project: &str,
+    key: &str,
+    title: &str,
+    first_prompt: Option<&str>,
+) -> String {
     let at = now();
     let role: AdapterRole = serde_json::from_value(json!({
-        "id":Uuid::now_v7(),"project_id":project,"key":"development","title":"Development",
+        "id":Uuid::now_v7(),"project_id":project,"key":key,"title":title,
         "client":"claude_code","history":[],"state":"never_started",
         "created_at":timestamp(at),"updated_at":timestamp(at),
     }))
@@ -650,6 +660,182 @@ fn waiting_development(core: &Core, project: &str, first_prompt: Option<&str>) -
         }])
         .unwrap();
     role.id
+}
+
+fn previous_introduction(kind: &str) -> String {
+    let prompts: std::collections::BTreeMap<String, Vec<String>> =
+        serde_json::from_str(include_str!("previous_team_introductions.json")).unwrap();
+    prompts[kind].join("\n")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pm_asks_the_owner_in_a_turn_begun_by_team_mail() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let previous = previous_introduction("pm");
+    let pm_id = waiting_role(&core, &pair.project, "pm", "PM", Some(&previous));
+    let started = owner
+        .mutation(
+            "agent.start",
+            json!({"project_id":pair.project,"role":{"key":"pm"},"control":{"set":"pm"},
+                "client":"claude_code","account_id":pair.first.id}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let started = ok(&started);
+    let pm = last_launch(&core);
+    assert_eq!(started["role"]["id"], pm_id);
+    let prompt = first_message(&pm).unwrap();
+    assert!(
+        prompt.contains(concat!(
+            "When you need an answer or a decision from the owner, also in a turn that a team letter began, ",
+            "run `ade mail send --to owner --question --text-file FILE`. ",
+            "Text in this tab alone is not seen by the owner.",
+        )),
+        "the actual PM launch must explain how to ask the owner after team mail"
+    );
+
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &pm, false).await;
+    // The introduction has already had its turn and the PM now keeps a background wait.
+    turn(&mut peer, terminal, &pm, Some(WAIT)).await;
+    ended(&core, terminal, 1).await;
+    let (_, lead) = start_role(&core, &mut owner, &pair, "lead", None).await;
+    let (mut lead, _) = core.capability(&lead).await;
+    let (mut waiting, _) = core.capability(&pm).await;
+    let for_mail = json!({"for":[{"kind":"mail"}],"wait_ms":20_000});
+    waiting
+        .send(&json!({"t":"req","id":1,"op":"event.wait","args":for_mail}))
+        .await;
+    wait("the PM's background mail wait", || {
+        core.service()
+            .mail
+            .waits
+            .takes_mail_now(&pm_id, terminal["id"].as_str()?, 1)
+            .then_some(())
+    })
+    .await;
+    let letter = lead
+        .mutation(
+            "mail.send",
+            json!({"project_id":pair.project,"to":{"kind":"role","role_id":pm_id},
+                "text":"We need an hour to finish."}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let received = waiting.read().await;
+    assert_eq!(
+        ok(&received)["messages"][0]["id"],
+        ok(&letter)["message"]["id"]
+    );
+    hook(
+        &mut peer,
+        terminal,
+        "UserPromptSubmit",
+        json!({"hook_event_name":"UserPromptSubmit","session_id":pm.session,
+            "prompt":"<task-notification>\n<status>completed</status>\n</task-notification>"}),
+    )
+    .await;
+    wait("the PM's turn after the letter", || {
+        (adapter(&core, terminal)?["binding"]["state"] == "running").then_some(())
+    })
+    .await;
+
+    // The command parser case exercises the shell spelling. This is its role-capability request.
+    let (mut command, _) = core.capability(&pm).await;
+    ok(&command
+        .mutation(
+            "mail.ack",
+            json!({"message_ids":[ok(&letter)["message"]["id"]]}),
+            Uuid::now_v7(),
+        )
+        .await);
+    let question = command
+        .mutation(
+            "mail.send",
+            json!({"project_id":pair.project,"to":{"kind":"owner"},"kind":"question",
+                "text":"Can we have another hour?"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let question = &ok(&question)["message"];
+    let overview = json!({
+        "project_id":pair.project,"to_owner":true,"unanswered":true,"limit":200,
+    });
+    let read = owner.req("mail.list", overview.clone()).await;
+    let rows = ok(&read)["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], question["id"]);
+    assert_eq!(rows[0]["kind"], "question");
+    assert_eq!(rows[0]["from"]["role_id"], pm_id);
+    let notices = || {
+        core.trace
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event.stage == Stage::Core("notifications.owner_question"))
+            .count()
+    };
+    assert_eq!(notices(), 1);
+
+    let answer = owner
+        .mutation(
+            "mail.send",
+            json!({"project_id":pair.project,"to":{"kind":"role","role_id":pm_id},
+                "kind":"answer","reply_to":question["id"],"text":"Yes, one more hour."}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let received = command.req("event.wait", for_mail).await;
+    let replies = ok(&received)["messages"].as_array().unwrap();
+    assert_eq!(replies.len(), 1, "the PM receives one answer");
+    let reply = &replies[0];
+    assert_eq!(reply["id"], ok(&answer)["message"]["id"]);
+    assert_eq!(reply["reply_to"], question["id"]);
+    assert_eq!(reply["text"], "Yes, one more hour.");
+    let read = owner.req("mail.list", overview).await;
+    assert_eq!(ok(&read)["messages"], json!([]));
+    assert_eq!(notices(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_lead_default_is_updated_and_a_custom_pm_brief_is_kept() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let lead = previous_introduction("lead");
+    let custom = format!(
+        "{}\nRead the release checklist first.",
+        previous_introduction("pm")
+    );
+    for (key, title, saved) in [("lead", "Lead", &lead), ("pm", "PM", &custom)] {
+        let id = waiting_role(&core, &pair.project, key, title, Some(saved));
+        let response = owner
+            .mutation(
+                "agent.start",
+                json!({"project_id":pair.project,"role":{"key":key},"control":{"set":key},
+                    "client":"claude_code","account_id":pair.first.id}),
+                Uuid::now_v7(),
+            )
+            .await;
+        assert_eq!(ok(&response)["role"]["id"], id);
+        let launch = last_launch(&core);
+        let prompt = first_message(&launch).unwrap();
+        if key == "lead" {
+            assert!(prompt.contains(
+                "Ask your PM quick questions through mail. Use a proposal for choices the owner must make."
+            ));
+        } else {
+            assert_eq!(prompt, format!("{custom}\n{LINES}"));
+        }
+        let store = core.service().store_handle().unwrap();
+        assert_eq!(
+            store.lock().unwrap().first_prompt(&id).unwrap().as_deref(),
+            Some(saved.as_str())
+        );
+    }
 }
 
 fn legacy_worker_brief() -> String {
