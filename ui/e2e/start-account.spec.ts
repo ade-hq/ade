@@ -6856,11 +6856,18 @@ for (const width of [1000, 1024, 1200, 1440]) {
         ...saved,
         agent: { ...saved.agent, state: "ended" },
       };
-      const plan = preview(null, "start", {
-        applies: true,
+      const heldUntil = new Date(Date.now() + 60 * 60_000).toISOString();
+      const plan: Preview = {
+        ...preview(null, "start"),
         reason: "account_held",
-      });
-      plan.reason = "account_held";
+        choice: {
+          account_id: legacyIncluded.id,
+          client: legacyIncluded.client,
+          applies: true,
+          reason: "account_held",
+          retry_at: heldUntil,
+        },
+      };
       const view = await open(
         page,
         "ru",
@@ -6897,6 +6904,12 @@ for (const width of [1000, 1024, 1200, 1440]) {
       await start.click();
       const answer = page.locator(".role-view-terminal .stopped-answer");
       await expect(answer).toBeVisible();
+      await expect(answer).toContainText(
+        view.words.refused(
+          legacyIncluded.label,
+          view.words.reasons.held(heldUntil),
+        ),
+      );
       expect(
         await Promise.all([stoppedButtonBox(start), stoppedButtonBox(output)]),
         "The desktop refusal must not move the stopped buttons",
@@ -7804,11 +7817,14 @@ test(
     const question = page.getByRole("group", {
       name: view.role.confirmRunning,
     });
-    const checking = question.getByRole("button", {
-      name: view.words.checkingCharges,
+    const yes = question.getByRole("button", {
+      name: view.role.confirmYes(view.role.newSession),
       exact: true,
     });
-    await expect(checking).toBeDisabled();
+    await expect(yes).toBeDisabled();
+    await expect(
+      question.getByText(ru.terminal.single.limitsLoading, { exact: true }),
+    ).toBeVisible();
     await answerIsLate(page);
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
     await answerWith(page, op, resolvedLaunch(account, "client_default"));
@@ -7820,10 +7836,6 @@ test(
     await expect(
       question.getByRole("button", { name: view.role.cancel, exact: true }),
     ).toBeFocused();
-    const yes = question.getByRole("button", {
-      name: view.role.confirmYes(view.role.newSession),
-      exact: true,
-    });
     await yes.dispatchEvent("click");
     await page.clock.runFor(100);
     expect(
@@ -12376,13 +12388,16 @@ for (const [action, session] of [
     { annotation: stoppedCardChargeCoverage },
     async ({ page }) => {
       const view = await reviewedStoppedPayer(page, true);
-      const overviewUrl = page.url();
       await chooseStoppedPalette(page, action);
       await settled(page);
       await expect(
         page,
         "The palette must keep the single agent on Overview",
-      ).toHaveURL(overviewUrl);
+      ).toHaveURL(
+        (url) =>
+          url.searchParams.get("project") === teamProject.id &&
+          (url.searchParams.get("tab") ?? "overview") === "overview",
+      );
       await expect(
         view.panel,
         "The palette must leave the Overview account and Start in view",
@@ -12546,17 +12561,25 @@ for (const reply of ["known", "error", "timeout"] as const) {
         "The Antigravity restart opens its question",
       ).toBeVisible();
       await answerIsLate(page);
-      const checking = question.getByRole("button", {
-        name: view.words.checkingCharges,
+      const yes = question.getByRole("button", {
+        name: view.role.confirmYes(view.role.newSession),
         exact: true,
       });
       await expect
-        .soft(checking, "Antigravity shows checking while its payer is unknown")
+        .soft(yes, "Antigravity cannot confirm while finding the account")
         .toBeDisabled();
+      await expect(
+        question.getByText(ru.terminal.single.limitsLoading, { exact: true }),
+        "Antigravity shows that it is finding the account",
+      ).toBeVisible();
+      await expect(
+        question.getByText(view.words.checkingCharges, { exact: true }),
+      ).toHaveCount(0);
+      await yes.dispatchEvent("click");
       expect(await view.relaunches()).toEqual([]);
       if (reply === "timeout") {
         await page.clock.runFor(4_899);
-        await expect(checking).toBeDisabled();
+        await expect(yes).toBeDisabled();
         expect(await view.relaunches()).toEqual([]);
         await page.clock.runFor(101);
       } else {
@@ -12571,15 +12594,11 @@ for (const reply of ["known", "error", "timeout"] as const) {
         question.getByText(warning, { exact: true }),
         "The Antigravity confirmation shows the payer answer or the bounded fallback",
       ).toBeVisible();
-      await expect(
-        question.getByRole("button", {
-          name: view.role.confirmYes(view.role.newSession),
-          exact: true,
-        }),
-      ).toBeEnabled();
+      await expect(yes).toBeEnabled();
       await expect(
         question.getByRole("button", { name: view.role.cancel, exact: true }),
       ).toBeFocused();
+      expect(await view.relaunches()).toEqual([]);
     },
   );
 }

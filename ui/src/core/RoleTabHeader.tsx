@@ -225,6 +225,11 @@ type RestartTerms = {
   account?: string;
   cost?: string;
 };
+const sameRestartTerms = (shown: RestartTerms, live: RestartTerms) =>
+  shown.named?.resolution.binding.account_id ===
+    live.named?.resolution.binding.account_id &&
+  shown.account === live.account &&
+  shown.cost === live.cost;
 type RestartDisclosure = {
   session: LaunchSession;
   terms?: RestartTerms;
@@ -705,12 +710,7 @@ export function RoleTabHeader(props: {
         return;
       }
       const live = readRestartTerms(session, true);
-      if (
-        terms.named?.resolution.binding.account_id !==
-          live.named?.resolution.binding.account_id ||
-        terms.account !== live.account ||
-        terms.cost !== live.cost
-      ) {
+      if (!sameRestartTerms(terms, live)) {
         // The first answer belongs to the words already shown.
         setPending({
           ...action,
@@ -801,9 +801,11 @@ export function RoleTabHeader(props: {
     ask: NonNullable<NonNullable<ReturnType<typeof pending>>["resolve"]>;
     named?: ShownResolution;
   }>();
+  // Updating the words in an open question is not a new account lookup.
+  const confirmAsk = createMemo(() => pending()?.resolve);
   createEffect(
-    () => ({ ask: pending()?.resolve, actions: props.controls.accounts() }),
-    ({ ask, actions }) => {
+    () => [confirmAsk(), props.controls.accounts()] as const,
+    ([ask, actions]) => {
       setConfirmLookup(undefined);
       if (!ask || !actions) return;
       let active = true;
@@ -854,7 +856,12 @@ export function RoleTabHeader(props: {
   });
   const confirmAccountLine = () => {
     const restart = pending()?.restart;
-    return restart ? restart.terms?.account : heldConfirmAccountLine();
+    return restart
+      ? (restart.terms?.account ??
+          (checkingRestart()
+            ? strings.terminal.single.limitsLoading
+            : undefined))
+      : heldConfirmAccountLine();
   };
   const losesLine = press.hold(() => props.terminal.unsent_line);
   const moveUnverified = () => !moveBilling()?.verified;
@@ -2287,26 +2294,30 @@ export function RoleTabHeader(props: {
   };
   const heldRestartReading = press.hold(restartReading);
   const checkingRestart = () => restartReading() || heldRestartReading();
-  createEffect(
-    () => {
-      const action = pending();
-      return action?.restart && !action.restart.terms && !restartReading()
-        ? action
-        : undefined;
-    },
-    (action) => {
-      if (!action?.restart) return;
-      const { session } = action.restart;
-      setPending({
-        ...action,
-        restart: {
-          session,
-          terms: readRestartTerms(session, true),
-          renewed: true,
-        },
-      });
-    },
-  );
+  const restartSettlement = press.hold(() => {
+    const action = pending();
+    if (!action?.restart || restartReading()) return undefined;
+    const { session, terms } = action.restart;
+    if (terms && !action.resolve) return undefined;
+    const live = readRestartTerms(session, true);
+    return terms && sameRestartTerms(terms, live)
+      ? undefined
+      : { action, session, live };
+  });
+  createEffect(restartSettlement, (settlement) => {
+    if (!settlement || pending() !== settlement.action) return;
+    const { action, session, live } = settlement;
+    const focusCancel = live.cost && document.activeElement === confirmButton;
+    setPending({
+      ...action,
+      restart: {
+        session,
+        terms: live,
+        renewed: true,
+      },
+    });
+    if (focusCancel) focusQuietly(confirmCancel);
+  });
   const confirmCost = () => {
     const restart = pending()?.restart;
     return restart ? restart.terms?.cost : confirmCloudWarning();
@@ -3119,8 +3130,7 @@ export function RoleTabHeader(props: {
             )}
             onClick={() => confirm(action())}
           >
-            {(action().restart && checkingRestart()) ||
-            (confirmedCharge() && chargeProgress.active())
+            {confirmedCharge() && chargeProgress.active()
               ? strings.core.launchAccount.checkingCharges
               : text.confirmYes(action().label)}
           </button>
