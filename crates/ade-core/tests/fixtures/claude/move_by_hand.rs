@@ -21,6 +21,9 @@ use tokio::io::AsyncReadExt;
 use super::*;
 use crate::claude_answers;
 
+#[path = "ownership_replay.rs"]
+mod ownership_replay;
+
 /// What the fake `claude` says about its limits for one config directory.
 #[derive(Clone, Copy)]
 enum Usage {
@@ -283,8 +286,10 @@ fn moving_with(
                         config,
                         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
                     });
-                    process.write_out(b"ADE role fixture\n").unwrap();
-                    let _ = process.sleep(Duration::from_secs(60));
+                    if !ownership_replay::serve(&process, &home, &args) {
+                        process.write_out(b"ADE role fixture\n").unwrap();
+                        let _ = process.sleep(Duration::from_secs(60));
+                    }
                 }
             }
         }),
