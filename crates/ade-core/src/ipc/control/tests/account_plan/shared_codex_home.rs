@@ -779,6 +779,78 @@ async fn an_unknown_codex_limit_offer_names_the_conversation_payer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_codex_replacement_keeps_the_agent_when_its_payer_changes() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::register(&core, &mut owner, "plain", AccountClient::Codex, false).await;
+    account.catalogue(&[MODEL]);
+    account.reading(&core, 20, now() + FIVE_HOURS);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let terminal = &started["terminal"];
+    let id = terminal["id"].as_str().unwrap();
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    let original = core.machine.identity_of(launch.pid).unwrap();
+    write_codex_rollout(&account, &launch);
+    prove_codex(&core, terminal, &launch, false).await;
+    wait("the Codex rollout is resumable", || {
+        (adapter(&core, terminal)?["binding"]["session"]["resumable"] == true).then_some(())
+    })
+    .await;
+
+    let database = account.home.join("state_5.sqlite");
+    put_thread(&database, &launch.session, "openai");
+    let resolve = json!({
+        "project_id": project, "role_id": started["role"]["id"],
+        "client": "codex", "account_id": account.id,
+    });
+    let mut picker = directory_test_picker(&core).await;
+    let before = picker.req("account.resolve", resolve.clone()).await;
+    assert!(ok(&before).get("paid_elsewhere").is_none(), "{before}");
+
+    let mut args = stop(&started);
+    args["session"] = json!("resume");
+    args["expect_account_id"] = json!(account.id);
+    args["wait_ms"] = json!(20_000);
+    let replacement =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let service = core.service();
+    wait("replacement waiting for a pause", || {
+        (service.pty.test_pending_stops(id) == 1).then_some(())
+    })
+    .await;
+    assert_eq!(
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute(
+                "UPDATE threads SET model_provider = 'local-ollama' WHERE id = ?1",
+                [&launch.session],
+            )
+            .unwrap(),
+        1
+    );
+    {
+        // Exercise the core wait fence directly. Codex completion currently records a separate
+        // turn-end marker, while this fence waits for the adapter's idle observation.
+        let shared = service.store_handle().unwrap();
+        let mut store = shared.lock().unwrap();
+        let mut adapter = store.claude_generation(id, 1).unwrap().unwrap();
+        adapter.binding.idle_confirmed_at = Some(crate::supervisor::timestamp(now()));
+        store.save_claude(id, &adapter).unwrap();
+    }
+
+    let reply = replacement.await.unwrap();
+    assert_eq!(reply["error"]["code"], "conflict", "{reply}");
+    assert_eq!(reply["error"]["details"]["state"], "terms_changed", "{reply}");
+    assert_eq!(core.machine.identity_of(launch.pid), Some(original));
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+    assert!(launches.try_recv().is_err());
+    let next = picker.req("account.resolve", resolve).await;
+    assert_eq!(ok(&next)["paid_elsewhere"], json!({"kind":"way"}), "{next}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_managed_codex_limit_offer_names_the_payer_after_its_rollout_returns() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);
