@@ -755,6 +755,7 @@ async fn recovery_tries_claude_when_the_first_handover_program_is_silent() {
 enum BeforeHandoverSpawn {
     ClaudeKey,
     CodexProvider,
+    CodexPin,
     CodexStaleLimits,
 }
 
@@ -766,6 +767,11 @@ async fn a_handover_refuses_a_claude_key_set_after_admission() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_handover_refuses_a_codex_provider_set_after_admission() {
     handover_after_account_change(BeforeHandoverSpawn::CodexProvider).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_pins_the_codex_provider_in_the_spawned_arguments() {
+    handover_after_account_change(BeforeHandoverSpawn::CodexPin).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -814,6 +820,7 @@ async fn handover_after_account_change(change: BeforeHandoverSpawn) {
     let replacement = json!({
         "role_id":team.started["role"]["id"],"expect_generation":1,"grace_ms":0,
         "by_plan":true,"client":client,"model":model,"session":"new",
+        "effort":(client == AccountClient::Codex).then_some("high"),
         "expect_account_id":target.id,"handover":{"note":"skip","confirm":false}
     });
     let (reply, (parked, admitted, before, write)) = tokio::join!(
@@ -840,6 +847,7 @@ async fn handover_after_account_change(change: BeforeHandoverSpawn) {
                         target.home.join("config.toml"),
                         "model_catalog_json = 'fixture-models.json'\nmodel_provider = 'fixture'\n[model_providers.fixture]\nname = 'Fixture'\nbase_url = 'https://fixture.invalid/v1'\nenv_key = 'FIXTURE_KEY'\n",
                     ).map_err(|error| error.to_string()),
+                    BeforeHandoverSpawn::CodexPin => Ok(()),
                     BeforeHandoverSpawn::CodexStaleLimits => core.db().execute(
                         "DELETE FROM account_readings WHERE account_id = ?1",
                         [&target.id],
@@ -865,6 +873,18 @@ async fn handover_after_account_change(change: BeforeHandoverSpawn) {
         );
         assert_account(ok(&reply), &target);
         assert_home(&codex.recv_timeout(BOUND).unwrap(), &target);
+    } else if matches!(change, BeforeHandoverSpawn::CodexPin) {
+        assert_account(ok(&reply), &target);
+        let launch = codex.recv_timeout(BOUND).unwrap();
+        assert_home(&launch, &target);
+        assert!(
+            launch
+                .args
+                .windows(2)
+                .any(|pair| pair == ["-c", r#"model_provider="openai""#]),
+            "the Codex handover did not pin the built-in provider: {:?}",
+            launch.args
+        );
     } else {
         assert_eq!(
             reply["error"]["details"]["reason"], "billing_unverified",

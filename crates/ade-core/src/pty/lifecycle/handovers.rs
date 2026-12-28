@@ -1910,9 +1910,8 @@ impl Flow<'_> {
                     .ok_or_else(internal)?
                     .carry(self.service, &account, &mut launch.plan)
                     .map_err(|cause| cause.error(&account.account.id))?;
-            } else {
-                // Antigravity pins before these locks because its proof can ask the program.
-                // The other programs' pins read local settings and set up the plan we spawn.
+            } else if account.account.client != AccountClient::ClaudeCode {
+                // Claude only reads settings. The final billing check does that before spawn.
                 pick.pin(self.service, &account, &mut launch.plan)?;
             }
             launch.saves_account = false;
