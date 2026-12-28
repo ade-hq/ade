@@ -316,7 +316,124 @@ impl AntigravityPreflight {
     }
 }
 
+/// How the account of a start is judged for the last time.
+#[derive(Clone, Copy)]
+struct AccountCheck {
+    gated: bool,
+    gates: Gates,
+    by_person: bool,
+    /// The dispatch that the start answers was queued before its billing terms were known.
+    queued: bool,
+    rollback: bool,
+    non_metered: bool,
+}
+
+impl AccountCheck {
+    /// The limits, the holds and the payer of the account as they stand now. The time of the full
+    /// reading that the person has confirmed, if they did.
+    fn judge(
+        self,
+        service: &Service,
+        store: &Store,
+        account: &crate::store::AccountRecord,
+        (role_project, project): (&str, Option<&str>),
+        recovery: Option<&recovery::Admission>,
+        replaces_running: bool,
+    ) -> Result<Option<i64>> {
+        if !self.gated {
+            return Ok(None);
+        }
+        // A replacement that a pause saved since the stop lets through never costs money. Rules
+        // that cannot be read may hold a pause.
+        let non_metered = self.non_metered
+            || replaces_running
+                && !self.by_person
+                && paused(service, store, role_project).unwrap_or(true);
+        if self.by_person
+            && self.queued
+            && let Some(refusal) = crate::accounts::moves::metered_refusal(account)
+        {
+            return Err(refusal);
+        }
+        if self.by_person
+            && (self.gates.asked() || self.gates == Gates::StrictHandover)
+            && !self.rollback
+            && recovery.is_none()
+        {
+            return gate::check_person_start(
+                service,
+                store,
+                account,
+                project,
+                self.gates,
+                non_metered,
+            );
+        }
+        // A move's rollback returns to work that was already running there.
+        if !self.rollback {
+            gate::refuse_held(store, &account.account.id)?;
+        }
+        if non_metered && let Some(refusal) = crate::accounts::moves::metered_refusal(account) {
+            return Err(refusal);
+        }
+        // A limit or a reading can change while a relaunch waits.
+        let refusal = match recovery {
+            Some(admission) => admission.start_refusal(service, store, account, project)?,
+            None => {
+                let at = now();
+                if self.gates.asked() {
+                    gate::asked_refusal(service, store, account, project, at, self.gates)
+                } else {
+                    let fresh_ms = service.accounts.limits.fresh_ms;
+                    gate::start_refusal(store, account, project, at, fresh_ms)
+                }
+                .map_err(store_failure)?
+            }
+        };
+        refusal.map_or(Ok(None), Err)
+    }
+}
+
 impl RoleLaunch {
+    fn account_check(&self, asks: Option<&Principal>) -> AccountCheck {
+        AccountCheck {
+            gated: self.gated,
+            gates: self.gates,
+            by_person: self.by_person || asks.is_some_and(is_person),
+            queued: (self.task_start.as_ref()).is_some_and(|start| start.queued.is_some()),
+            rollback: self.rollback,
+            non_metered: self.non_metered
+                || self.plan.antigravity_pin.is_some() && !self.named_antigravity_pin,
+        }
+    }
+
+    /// What `launch_role` judges after the stop, while the agent that it replaces still runs.
+    fn check_account_before_stop(
+        &self,
+        service: &Service,
+        store: &Store,
+        asks: &Principal,
+        replaces_running: bool,
+    ) -> Result<()> {
+        let Some(binding) = &self.account else {
+            return Ok(());
+        };
+        let account = store
+            .account(&binding.account_id)
+            .map_err(store_failure)?
+            .ok_or_else(|| not_found("account", &binding.account_id))?;
+        self.account_check(Some(asks))
+            .judge(
+                service,
+                store,
+                &account,
+                (&self.role.project_id, self.row.project_id.as_deref()),
+                self.recovery.as_ref(),
+                replaces_running,
+            )
+            .map(|_| ())
+    }
+
     /// The owner's rules about models for a request, beside `check_pause`. The person may start
     /// past them, and the picker has asked them of the account it chose.
     fn check_model(&self, service: &Service, store: &Store, asks: &Principal) -> Result<()> {
@@ -3511,22 +3628,6 @@ impl Manager {
                         let process = session.running();
                         position.set(process.map(|one| one.writer.owner_input().position));
                     }
-                    if let Some(target) = &moved_to
-                        && is_person(&receipt.request.principal)
-                    {
-                        let account = store
-                            .account(target)
-                            .map_err(store_failure)?
-                            .ok_or_else(|| not_found("account", target))?;
-                        gate::check_person_start(
-                            service,
-                            store,
-                            &account,
-                            Some(&project),
-                            gates,
-                            false,
-                        )?;
-                    }
                     if let Some(account) = &launch.account {
                         gate::check_unknown_press(
                             service,
@@ -3551,7 +3652,13 @@ impl Manager {
                             approval.sandbox(store, &launch.role)?.mode,
                         )?;
                     }
-                    Ok(())
+                    // The question who pays can have brought new limits since the launch was planned.
+                    launch.check_account_before_stop(
+                        service,
+                        store,
+                        &receipt.request.principal,
+                        session.running().is_some(),
+                    )
                 },
             )?;
             let replacing = session.replace_running(store);
@@ -4004,6 +4111,7 @@ impl Manager {
         admitted: bool,
     ) -> Result<JsonObject> {
         self.check_stopping()?;
+        let account_check = launch.account_check(receipt.map(|receipt| &receipt.request.principal));
         let RoleLaunch {
             mut role,
             row,
@@ -4024,10 +4132,11 @@ impl Manager {
             by_person,
             replaces_running,
             gated,
-            gates,
             rollback,
-            non_metered,
-            named_antigravity_pin,
+            // `account_check` has them.
+            gates: _,
+            non_metered: _,
+            named_antigravity_pin: _,
             // Only the question before the start needs it.
             unnamed: _,
             mut handover,
@@ -4102,11 +4211,6 @@ impl Manager {
             if let Some(launching) = &unless_banned {
                 launching.check(service, &store)?;
             }
-            // A replacement that a pause saved since the stop lets through never costs money. Rules
-            // that cannot be read may hold a pause.
-            let paused_since_stop = replaces_running
-                && !by_person
-                && paused(service, &store, &role.project_id).unwrap_or(true);
             match &account_pick {
                 Some(pick) if admits => drop(pick.recheck(service, &store, None)?),
                 Some(pick) => drop(pick.recheck_admitted(service, &store, None)?),
@@ -4126,68 +4230,16 @@ impl Manager {
                         .recheck(service, &record, &plan.spec.program)
                         .map_err(|cause| cause.error(&record.account.id))?;
                 }
-                let project = row.project_id.as_deref();
-                // The caller queued the dispatch before these billing terms were known.
-                if gated
-                    && by_person
-                    && task_start
-                        .as_ref()
-                        .is_some_and(|start| start.queued.is_some())
-                    && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
-                {
-                    return Err(refusal);
-                }
-                if gated
-                    && by_person
-                    && (gates.asked() || gates == Gates::StrictHandover)
-                    && !rollback
-                    && recovery.is_none()
-                {
-                    plan.generation.vendor_quota_confirmed_at = gate::check_person_start(
-                        service,
-                        &store,
-                        &record,
-                        project,
-                        gates,
-                        non_metered
-                            || paused_since_stop
-                            || (plan.antigravity_pin.is_some() && !named_antigravity_pin),
-                    )?;
-                } else {
-                    // A move's rollback returns to work that was already running there.
-                    if gated && !rollback {
-                        gate::refuse_held(&store, &account.account_id)?;
-                    }
-                    if gated {
-                        if (non_metered
-                            || paused_since_stop
-                            || (plan.antigravity_pin.is_some() && !named_antigravity_pin))
-                            && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
-                        {
-                            return Err(refusal);
-                        }
-                        // A limit or a reading can change while a relaunch waits.
-                        let refusal = match &recovery {
-                            Some(admission) => {
-                                admission.start_refusal(service, &store, &record, project)?
-                            }
-                            None => {
-                                let at = now();
-                                let fresh_ms = service.accounts.limits.fresh_ms;
-                                if gates.asked() {
-                                    gate::asked_refusal(
-                                        service, &store, &record, project, at, gates,
-                                    )
-                                } else {
-                                    gate::start_refusal(&store, &record, project, at, fresh_ms)
-                                }
-                                .map_err(store_failure)?
-                            }
-                        };
-                        if let Some(refusal) = refusal {
-                            return Err(refusal);
-                        }
-                    }
+                let confirmed = account_check.judge(
+                    service,
+                    &store,
+                    &record,
+                    (&role.project_id, row.project_id.as_deref()),
+                    recovery.as_ref(),
+                    replaces_running,
+                )?;
+                if confirmed.is_some() {
+                    plan.generation.vendor_quota_confirmed_at = confirmed;
                 }
             }
             if let Some(selection) = &past {
