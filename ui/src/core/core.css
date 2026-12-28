@@ -687,6 +687,13 @@
     > .terminals-bar {
       grid-area: 2 / 2;
     }
+
+    &:has(.role-tab-lead button.primary) {
+      .role-tab-actions > :is(.role-tab-dialog, .role-tab-more),
+      > .terminals-bar {
+        align-self: center;
+      }
+    }
   }
 
   .terminal-tabs {
@@ -1637,6 +1644,10 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   padding-inline: var(--space-1);
   white-space: normal;
   overflow-wrap: normal;
+
+  &.primary {
+    padding-inline: var(--space-3);
+  }
 }
 
 .terminal-head .role-tab-actions > .role-tab-dialog {

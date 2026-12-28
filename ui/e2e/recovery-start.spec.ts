@@ -274,6 +274,27 @@ const startLabelLines = (start: Locator) =>
     return range.getClientRects().length;
   });
 
+const startInsets = (start: Locator) =>
+  start.evaluate((button) => {
+    const label = button.querySelector(".role-action-label");
+    const icon = button.querySelector("svg");
+    if (!label || !icon) throw new Error("Start must have a label and icon");
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    const box = button.getBoundingClientRect();
+    const style = getComputedStyle(button);
+    return {
+      paddingStart: Number.parseFloat(style.paddingInlineStart),
+      paddingEnd: Number.parseFloat(style.paddingInlineEnd),
+      iconInset: icon.getBoundingClientRect().left - box.left,
+      labelInset: box.right - range.getBoundingClientRect().right,
+    };
+  });
+
+const ordinaryStartPadding = 12;
+const centerY = ({ y, height }: { y: number; height: number }) =>
+  y + height / 2;
+
 for (const [language, label, menuLabel] of [
   ["ru", newStart, "Ещё действия"],
   ["en", "Start with a new session", "More actions"],
@@ -295,7 +316,8 @@ for (const [language, label, menuLabel] of [
           width: 390,
         });
         const head = page.locator(".project-terminals > .terminal-head");
-        if (view === "dialogue") await head.locator(".role-tab-dialog").click();
+        const dialogue = head.locator(".role-tab-dialog");
+        if (view === "dialogue") await dialogue.click();
         await expect(page.locator(".role-view-dialogue")).toBeVisible();
         const start = head.locator(".role-tab-lead").getByRole("button", {
           name: label,
@@ -342,6 +364,32 @@ for (const [language, label, menuLabel] of [
             ? `the Russian Dialogue label fits on three lines with a measured 140 px button (actual: ${startBox.width} px)`
             : `the start label fits on two lines at ${startBox.width} px`,
         ).toBeLessThanOrEqual(maxLines);
+        const insets = await startInsets(start);
+        expect(insets.paddingStart).toBe(insets.paddingEnd);
+        expect(
+          insets.iconInset,
+          "the Start icon keeps its left inset",
+        ).toBeGreaterThanOrEqual(ordinaryStartPadding);
+        expect(
+          insets.labelInset,
+          "the Start label keeps its right inset",
+        ).toBeGreaterThanOrEqual(ordinaryStartPadding);
+        expect(
+          centerY(menuBox),
+          "the role menu is centred on Start",
+        ).toBeCloseTo(centerY(startBox), 0);
+        expect(
+          centerY(barBox),
+          "the terminals bar is centred on Start",
+        ).toBeCloseTo(centerY(startBox), 0);
+        if (view === "dialogue") {
+          const dialogueBox = await dialogue.boundingBox();
+          if (!dialogueBox) throw new Error("Dialogue must have a box");
+          expect(
+            centerY(dialogueBox),
+            "Dialogue is centred on Start",
+          ).toBeCloseTo(centerY(startBox), 0);
+        }
         await menu.click();
         await expect(menu).toHaveAttribute("aria-expanded", "true");
         await expect(
@@ -370,18 +418,19 @@ test(
     const refusal = head.getByText(
       "Не восстановлен: прежний разговор не удалось прочитать.",
     );
-    const heightWith = async (label: string) => {
+    const layoutWith = async (label: string) => {
       const start = actions.getByRole("button", { name: label, exact: true });
       await expect(start).toBeEnabled();
       await expect(refusal).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
       expect(await startLabelLines(start), label).toBe(1);
-      return actions.evaluate(
+      const rowHeight = await actions.evaluate(
         (element) => element.getBoundingClientRect().height,
       );
+      return { rowHeight, insets: await startInsets(start) };
     };
 
-    const freshHeight = await heightWith(newStart);
+    const fresh = await layoutWith(newStart);
     await actions.getByRole("button", { name: "Ещё действия" }).click();
     await head
       .getByRole("group", { name: "Ещё действия" })
@@ -389,7 +438,15 @@ test(
       .click();
     await expectLaunch(page, "resume");
     await expect(head.locator(".managed-notice")).toBeVisible();
-    expect(await heightWith("Запустить")).toBe(freshHeight);
+    const ordinary = await layoutWith("Запустить");
+    expect(fresh.rowHeight).toBe(ordinary.rowHeight);
+    expect(fresh.insets.paddingStart).toBe(fresh.insets.paddingEnd);
+    expect(fresh.insets.iconInset).toBeGreaterThanOrEqual(
+      ordinary.insets.paddingStart,
+    );
+    expect(fresh.insets.labelInset).toBeGreaterThanOrEqual(
+      ordinary.insets.paddingEnd,
+    );
   },
 );
 
@@ -411,5 +468,9 @@ test(
     await page.evaluate(() => document.fonts.ready);
     expect(await startLabelLines(start)).toBe(1);
     expect(await start.boundingBox()).toMatchObject({ width: 128, height: 44 });
+    expect(await startInsets(start)).toMatchObject({
+      paddingStart: ordinaryStartPadding,
+      paddingEnd: ordinaryStartPadding,
+    });
   },
 );
