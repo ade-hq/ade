@@ -1,0 +1,95 @@
+name: ADE-1088 dated Claude Stop through gate shutdown
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1088-dated-gate"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  NO_COLOR: "1"
+
+jobs:
+  compile:
+    name: Compile ${{ matrix.arm }} with Clippy
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arm: linux-dated, os: ubuntu-24.04 }
+          - { arm: windows-dated, os: windows-2025 }
+          - { arm: without-dated-filter, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - run: bash .github/probes/ade-1088-dated-gate/run.sh compile "${{ matrix.arm }}"
+
+  rounds:
+    name: Dated gate cases ${{ matrix.arm }}
+    needs: compile
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arm: linux-dated, os: ubuntu-24.04 }
+          - { arm: windows-dated, os: windows-2025 }
+          - { arm: without-dated-filter, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - run: bash .github/probes/ade-1088-dated-gate/run.sh rounds "${{ matrix.arm }}"
+      - name: Upload the per-round logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1088-dated-gate-${{ matrix.arm }}
+          path: artifacts/ade-1088-dated-gate/
+          if-no-files-found: ignore
+          retention-days: 7
