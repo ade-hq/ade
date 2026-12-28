@@ -338,6 +338,70 @@ async fn third_account_requires_consent(equal_transcript: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_spare_waits_for_an_eligible_account_and_gives_up_after_a_day() {
+    let (core, pair, worker, _) = failed_spare().await;
+    let role = worker.started["role"]["id"].as_str().unwrap();
+    let terminal = &worker.started["terminal"];
+    assert_eq!(source(&core, terminal), Some(pair.first.id.clone()));
+
+    // Home stays over its project share. The spare has room, but the picker
+    // cannot use it after the registered folder's identity changes.
+    due(&core, || {
+        assert_eq!(
+            core.db()
+                .execute(
+                    "UPDATE accounts SET home_file_id = ?1 WHERE id = ?2",
+                    params!["fixture-prior-home-id", pair.second.id],
+                )
+                .unwrap(),
+            1
+        );
+        pair.second.reading(&core, 20, far_reset());
+    });
+    let store = core.service().store_handle().unwrap();
+    let visible = wait("the wait for an eligible recovery account", || {
+        let store = store.lock().unwrap();
+        let episode = store.open_episode(role).unwrap()?;
+        if episode.wait_reason.as_deref() != Some("no_resume_account") {
+            return None;
+        }
+        assert_eq!(episode.account_id.as_deref(), Some(pair.second.id.as_str()));
+        assert_eq!(episode.current_generation, 2);
+        assert!(episode.due_at.is_some_and(|due| due <= episode.deadline_at));
+        store.role_recovery_view(role).unwrap()
+    })
+    .await;
+    assert_eq!(visible.waiting.as_deref(), Some("no_resume_account"));
+    assert!(visible.next_check_at.is_some());
+    assert_no_launch(&core);
+
+    due(&core, || {
+        assert_eq!(
+            core.db()
+                .execute(
+                    "UPDATE recovery_episodes SET wait_started_at = wait_started_at - ?2
+                     WHERE role_id = ?1 AND state = 'waiting' AND wait_reason = 'no_resume_account'",
+                    params![role, 24 * 60 * MINUTE],
+                )
+                .unwrap(),
+            1
+        );
+    });
+    wait(
+        "the recovery that ran out of time without an eligible account",
+        || {
+            let store = store.lock().unwrap();
+            let visible = store.role_recovery_view(role).unwrap()?;
+            let last = visible.last?;
+            (visible.waiting.is_none() && last.reason.as_deref() == Some("no_resume_account"))
+                .then_some(())
+        },
+    )
+    .await;
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hold_after_a_spare_failed_before_spawn_names_the_account_that_ran() {
     use crate::ipc::control::tests::account_plan::holds;
     use crate::wire::accounts::{MoveSignal, MoveSkipReason};

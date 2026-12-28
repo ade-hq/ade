@@ -274,6 +274,10 @@ pub(crate) fn words(
         "attempts" => ("three attempts failed", "три попытки не удались"),
         "deadline" => ("eight days passed", "прошло восемь дней"),
         "no_evidence" => ("no limit reading for a day", "сутки нет данных о лимите"),
+        "no_resume_account" => (
+            "no eligible account could resume the conversation",
+            "ни один подходящий аккаунт не смог продолжить разговор",
+        ),
         "project_paused" => ("the project is paused", "проект на паузе"),
         "invalid_pick_policy" => (
             "the model selection rules cannot be read",

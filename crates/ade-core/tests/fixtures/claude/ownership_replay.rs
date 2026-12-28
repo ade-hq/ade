@@ -740,16 +740,23 @@ fn approving_a_copy_does_not_approve_extra_charges() {
         json!({"account_id":setup.target,"overage":"possible"}),
     ));
     enable_automatic(&setup, true);
-    let skipped = poll("the automatic move reports its billing refusal", || {
+    let stopped = poll("the source stops after the move is refused", || {
         let row = setup.fixture.mv_tab(&tab);
-        row["account_move_blocked"]["skipped"]
-            .as_array()?
-            .iter()
-            .find(|skip| skip["account_id"] == setup.target)
-            .cloned()
+        (row["state"] == "exited").then_some(row)
     });
+    // The generation's end clears the block from the tab, but keeps its decision.
+    let reason = setup
+        .fixture
+        .mv_row(
+            "SELECT json_extract(skip.value, '$.reason')
+             FROM account_move_blocks AS block, json_each(block.skipped) AS skip
+             WHERE block.terminal_id = ?1 AND json_extract(skip.value, '$.account_id') = ?2
+             ORDER BY block.created_at DESC, block.block_id DESC LIMIT 1",
+            params![tab.as_str().unwrap(), setup.target.as_str().unwrap()],
+        )
+        .expect("the stored billing decision for this tab and target");
     assert_eq!(
-        skipped["reason"], "metered",
+        reason, "metered",
         "copy approval must leave the billing refusal in place"
     );
     assert_eq!(
@@ -757,7 +764,7 @@ fn approving_a_copy_does_not_approve_extra_charges() {
         1,
         "copy approval alone must never start a metered successor"
     );
-    assert_eq!(setup.fixture.mv_tab(&tab)["generation"], setup.generation());
+    assert_eq!(stopped["generation"], setup.generation());
 }
 
 #[test]

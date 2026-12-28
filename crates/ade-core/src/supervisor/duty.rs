@@ -27,8 +27,8 @@ use crate::{
     notifications::{Language, recovery_words, successor_charge_words, unreadable_conversation},
     pick::CAPACITY_BLOCK_MS,
     pty::{
-        ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, RecoveryAttempt as Attempt, SESSION_OPEN,
-        SIGN_IN_CHECK,
+        ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, NO_RESUME_ACCOUNT, RecoveryAttempt as Attempt,
+        SESSION_OPEN, SIGN_IN_CHECK,
     },
     store::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
@@ -229,7 +229,11 @@ pub(crate) fn tick(service: &Arc<Service>) {
             let reason = episode.wait_reason.as_deref();
             let own = closed.contains(&Some(episode.project_id.clone()));
             (anywhere && reason == Some(SESSION_OPEN))
-                || (own && matches!(reason, Some(SESSION_OPEN | "busy" | "settling")))
+                || (own
+                    && matches!(
+                        reason,
+                        Some(SESSION_OPEN | "busy" | "settling" | NO_RESUME_ACCOUNT)
+                    ))
         });
         if woken.is_err() {
             service.trace("recovery.write_failed");
@@ -402,6 +406,7 @@ fn newer_evidence(service: &Service, store: &Store, episode: &Episode) -> bool {
                 | "gate"
                 | "sign_in"
                 | SIGN_IN_CHECK
+                | NO_RESUME_ACCOUNT
                 | ANTIGRAVITY_PROOF
                 | "model_overloaded"
         )
@@ -1373,6 +1378,7 @@ fn schedule_wait(
                 "sign_in" => RecoveryEndReason::SignIn,
                 crate::pick::PolicyError::CODE => RecoveryEndReason::InvalidPickPolicy,
                 SESSION_OPEN => RecoveryEndReason::SessionOpen,
+                NO_RESUME_ACCOUNT => RecoveryEndReason::NoResumeAccount,
                 _ => RecoveryEndReason::NoEvidence,
             };
             return finish_failed(service, store, &mut episode, &why, Vec::new(), at);

@@ -136,6 +136,7 @@ async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
         );
         let current = json!({"id": worker.terminal["id"], "generation": 2});
         let _peer = verified_claude(&core, &current, &moved, true).await;
+        approve_claude_copy(&core, &pair.project, &[&pair.first]);
         under_lock(&core, || {
             pair.second.reading(&core, 100, now() + 300 * MINUTE);
         });
