@@ -2780,6 +2780,15 @@ impl Run {
                     }
                 }
                 let last_write = process.writer.last_write();
+                if let Some(expected) = self.automatic {
+                    let store = self.store.lock().expect("store poisoned");
+                    if prompt_key(&store, &adapter, &process, now()) != Some(expected)
+                        || adapter.binding.session.id.as_deref()
+                            != Some(&self.record.vendor_session_id)
+                    {
+                        return Err(Exit::Failed(unsupported("not_at_limit")));
+                    }
+                }
                 self.check_automatic_setting()?;
                 // Keep the return acceptance and an automatic move's writer fence ordered.
                 let mut automatic_store = self

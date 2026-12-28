@@ -264,11 +264,12 @@ async fn two_codex_agents_on_one_exhausted_key_send_one_account_notice() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enabled() {
     for (auto_move, target_key, target_reports_key, extra_charges, should_move) in [
-        (true, false, false, false, true),
-        (false, false, false, false, false),
-        (true, true, false, false, false),
-        (true, false, true, false, false),
-        (true, false, false, true, false),
+        (true, false, false, "none", true),
+        (false, false, false, "none", false),
+        (true, true, false, "none", false),
+        (true, false, true, "none", false),
+        (true, false, false, "possible", false),
+        (true, false, false, "unknown", false),
     ] {
         let core = Core::start_fixture(
             FakeContainment::Cgroup,
@@ -300,15 +301,14 @@ async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enable
         if target_reports_key {
             fs::write(target.home.join(SIGNED_IN_WITH), "apiKey").unwrap();
         }
-        if extra_charges {
-            ok(&owner
+        if extra_charges != "none" {
+            let updated = owner
                 .req(
                     "account.update",
-                    json!({
-                        "account_id":target.id, "overage":"possible",
-                    }),
+                    json!({"account_id":target.id, "overage":extra_charges}),
                 )
-                .await);
+                .await;
+            assert_eq!(ok(&updated)["account"]["overage"], extra_charges);
         }
         plan(
             &core,
@@ -425,6 +425,66 @@ async fn a_person_continuing_a_codex_balance_wait_releases_one_letter_until_a_ne
     assert_eq!(letter["delivery"]["kept"], BALANCE_WAIT);
     let inbox = worker.req("mail.inbox", json!({})).await;
     assert_eq!(ok(&inbox)["messages"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_event_wait_keeps_the_letter_until_the_person_continues() {
+    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    let (mut listener, _) = scene.core.capability(&scene.launch).await;
+    listener
+        .send(&json!({"t":"req", "id":1, "op":"event.wait",
+            "args":{"for":[{"kind":"mail"}], "wait_ms":20_000}}))
+        .await;
+    let service = scene.core.service();
+    let terminal = scene.terminal["id"].as_str().unwrap().to_owned();
+    let generation = scene.terminal["generation"].as_u64().unwrap();
+    let listening = || {
+        service
+            .mail
+            .waits
+            .takes_mail_now(&scene.role, &terminal, generation)
+    };
+    wait("the event wait is listening for mail", || {
+        listening().then_some(())
+    })
+    .await;
+
+    quota_failure(&scene).await;
+    let reason = scene.tab().await["waits"].clone();
+    assert_eq!(reason["reason"], BALANCE_WAIT);
+    let letter = balance_letter(&mut scene, "Review the waiting dispatch").await;
+    assert_eq!(letter["delivery"]["kept"], BALANCE_WAIT);
+    assert!(
+        !service.mail.waits.calls(&terminal, generation).is_empty(),
+        "the event remains open while the key is exhausted"
+    );
+    let (mut inbox, _) = scene.core.capability(&scene.launch).await;
+    assert_eq!(
+        ok(&inbox.req("mail.inbox", json!({})).await)["messages"],
+        json!([])
+    );
+    ok(&scene
+        .owner
+        .req(
+            "agent.go_on",
+            json!({"terminal_id":terminal, "id":reason["id"]}),
+        )
+        .await);
+
+    let answer = listener.read().await;
+    let result = ok(&answer);
+    assert_eq!(result["state"], "met");
+    let messages = result["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["id"], letter["id"]);
+    let ack = inbox
+        .req("mail.ack", json!({"message_ids":[letter["id"]]}))
+        .await;
+    assert_eq!(ok(&ack)["messages"][0]["delivery"]["state"], "acked");
+    assert_eq!(
+        ok(&inbox.req("mail.inbox", json!({})).await)["messages"],
+        json!([])
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
