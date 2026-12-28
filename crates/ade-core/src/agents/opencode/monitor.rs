@@ -699,7 +699,14 @@ impl Snapshot {
                 Turn::Interrupted | Turn::Refused => TurnOutcome::Interrupted,
                 _ => TurnOutcome::Done,
             };
-            // It says nothing about background work.
+            // The monitor reports the outcome of each completed request, including several
+            // requests read in one look. None of them replaces another request's outcome.
+            if outcome == TurnOutcome::Done
+                && generation.binding.state != AdapterState::AtLimit
+                && generation.binding.limit.is_none()
+            {
+                generation.turn.remember_done(at);
+            }
             generation.turn.ended(at, outcome, None, Named::default());
             generation.binding.last_error = match turn {
                 Turn::Failed => Some("OpenCode execution failed".into()),

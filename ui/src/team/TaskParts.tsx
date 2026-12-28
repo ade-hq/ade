@@ -17,13 +17,14 @@ import {
 import type { JSX } from "@solidjs/web";
 import { revealQuietly } from "../actions/arrival";
 import { ChevronDown } from "../components/icons";
-import { ErrorMessage, createAnswerView } from "../core/parts";
+import { ErrorMessage, createAnswerView, useCore } from "../core/parts";
 import { CoreNotReady } from "../data/core-source";
 import { isRendered } from "../format";
 import { Markdown } from "../output/Markdown";
 import { useNotice } from "../shell/notice";
 import { PHONE_QUERY } from "../shell/phone";
 import { createAnswerDrafts } from "../waiting/answer-drafts";
+import { heldDispatchWait, undatedLimitWait } from "../waiting/agent-wait";
 import { useWaiting } from "../waiting/waiting";
 import { strings } from "../strings";
 import { PartyLink } from "./PartyLink";
@@ -322,7 +323,28 @@ function ThreadItem(props: {
   found: boolean;
 }) {
   const waiting = useWaiting();
-  const label = () => deliveryLabel(props.message);
+  const core = useCore();
+  const label = () => {
+    if (core && props.message.delivery?.state === "queued") {
+      const { to } = props.message;
+      for (const { id } of core.cachedProjects() ?? []) {
+        const recipient = core
+          .terminals(id)
+          ?.find((tab) => tab.agent?.role_id === to);
+        if (
+          recipient?.agent &&
+          (undatedLimitWait(recipient.waits) ||
+            heldDispatchWait(recipient.waits))
+        ) {
+          return strings.waiting.undatedLimit.sender(
+            strings.accounts.clients[recipient.agent.client],
+            recipient.agent.limit?.resets_at,
+          );
+        }
+      }
+    }
+    return deliveryLabel(props.message);
+  };
   const asks = () => {
     const { id } = props.message;
     if (!id) return undefined;

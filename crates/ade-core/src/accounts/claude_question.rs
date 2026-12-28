@@ -692,10 +692,17 @@ impl Service {
                     .zip(self.accounts.proofs.given(&row))
                     .is_some_and(|(read, given)| read > given);
             let interval = self.accounts.limits.min_interval_ms;
-            reading.floor_until = asked
-                .filter(|asked| at.saturating_sub(*asked) < interval)
-                .map(|asked| asked.saturating_add(interval));
-            if repeats || reading.floor_until.is_some() {
+            let recent = if let Some(stop) = reading.after_stop {
+                self.accounts
+                    .limits
+                    .asked_after_stop(&store, id, stop, at)?
+            } else {
+                reading.floor_until = asked
+                    .filter(|asked| at.saturating_sub(*asked) < interval)
+                    .map(|asked| asked.saturating_add(interval));
+                repeats || reading.floor_until.is_some()
+            };
+            if recent {
                 return Ok((self.limit_result(id, row.account.limits, at), false));
             }
             if let Some(why) = unavailable {

@@ -105,8 +105,11 @@ import { strings } from "../strings";
 import { quotaRemaining } from "../i18n/quota";
 import {
   payerUnknown,
+  heldDispatchWait,
+  undatedTabLine,
   refusedAgain,
   restartObstacle,
+  undatedLimitWait,
 } from "../waiting/agent-wait";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import { DeafMark, useDeafFor } from "./DeafMark";
@@ -1432,6 +1435,18 @@ export function RoleTabHeader(props: {
   const limitNoteId = createUniqueId();
   const limitNote = () => {
     if (props.sandbox) return undefined;
+    const wait = props.terminal.waits;
+    if (wait && (undatedLimitWait(wait) || heldDispatchWait(wait))) {
+      const reset = props.terminal.agent?.limit?.resets_at;
+      return {
+        line: reset
+          ? `${text.limitLine(currentAccountLabel(), reset)} ${strings.waiting.undatedLimit.lettersWaiting}`
+          : undatedTabLine(wait, props.terminal.agent?.client ?? "codex"),
+        restore: false,
+        limit: true,
+        describes: false,
+      };
+    }
     // ADE-483: once the limit has reset, the line names what still bars the
     // start, which the button only describes.
     if (restoreLimit())

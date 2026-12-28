@@ -51,6 +51,8 @@ use crate::{
     },
 };
 
+mod without_reset;
+
 #[cfg(test)]
 use super::tests_hook::Gate;
 
@@ -257,8 +259,15 @@ impl Manager {
                         && role.since == one.since
                 })
             });
+        let slow_accounts = without_reset::look(service, &store, now()).unwrap_or_else(|_| {
+            service.trace("recovery.undated_limit_look_failed");
+            Default::default()
+        });
         for role in &found {
-            if self.look_at_limit(service, &store, role).is_err() {
+            if self
+                .look_at_limit(service, &store, role, slow_accounts.contains(&role.account))
+                .is_err()
+            {
                 service.trace("recovery.limit_look_failed");
             }
         }
@@ -268,11 +277,18 @@ impl Manager {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_look_at_undated_limits(&self, service: &Arc<Service>, at: i64) {
+        let store = service.store_handle().unwrap();
+        without_reset::look(service, &store, at).unwrap();
+    }
+
     fn look_at_limit(
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
         role: &AtLimit,
+        slow_account: bool,
     ) -> Result<()> {
         // Retained only for the same generation and limit, so what is there is this role's.
         let new = !self
@@ -283,10 +299,18 @@ impl Manager {
             .contains_key(&role.terminal);
         let (reading, answer_at, held, spent) = {
             let store = store.lock().expect("store poisoned");
-            let reading = store
-                .account(&role.account)
-                .map_err(store_failure)?
-                .and_then(|account| account.account.limits);
+            let account = store.account(&role.account).map_err(store_failure)?;
+            if let Some(account) = account.as_ref()
+                && account.account.client == AccountClient::ClaudeCode
+                && let Some(reset) = account.account.limits.as_ref().and_then(|reading| {
+                    crate::agents::standing::claude_read_reset(reading, role.since)
+                })
+            {
+                store
+                    .remember_live_limit_reset(&role.terminal, role.generation, role.since, reset)
+                    .map_err(store_failure)?;
+            }
+            let reading = account.and_then(|account| account.account.limits);
             let answer_at = match &reading {
                 Some(reading) => store
                     .limit_evidence_at(&role.account, reading)
@@ -334,7 +358,7 @@ impl Manager {
                 self.wait_changed(&role.terminal, role.generation);
             }
         }
-        if read {
+        if read && (!slow_account || self.with_standing(role, |one| one.resets_at().is_some())) {
             // Without the lock: a vendor may take seconds, and the tab reads this state.
             let _ = service.read_limits_beside_session(&role.account);
             let interval = service.accounts.limits.min_interval_ms;

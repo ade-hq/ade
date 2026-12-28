@@ -414,7 +414,7 @@ impl Store {
     ) -> Result<RecoveryMark, StoreError> {
         Ok(read_one(
             &self.connection,
-            "SELECT stop_reason, at_limit, resets_at FROM recovery_marks
+            "SELECT stop_reason, at_limit, CASE WHEN at_limit THEN resets_at END FROM recovery_marks
              WHERE terminal_id = ?1 AND generation = ?2",
             params![terminal, sqlite_integer(generation)?],
             |row| {
@@ -426,6 +426,43 @@ impl Store {
             },
         )?
         .unwrap_or_default())
+    }
+
+    /// Keep the date of this live stop while its full reading can still be seen. `at_limit`
+    /// remains false until the generation ends, and a later stop has a different `since`.
+    pub(crate) fn remember_live_limit_reset(
+        &self,
+        terminal: &str,
+        generation: u64,
+        since: Millis,
+        reset: Millis,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO recovery_marks (terminal_id, generation, resets_at, recorded_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (terminal_id, generation) DO UPDATE
+             SET resets_at = excluded.resets_at, recorded_at = excluded.recorded_at
+             WHERE NOT recovery_marks.at_limit AND (recovery_marks.resets_at IS NOT excluded.resets_at
+                 OR recovery_marks.recorded_at <> excluded.recorded_at)",
+            params![terminal, sqlite_integer(generation)?, reset, since],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn live_limit_reset(
+        &self,
+        terminal: &str,
+        generation: u64,
+        since: Millis,
+    ) -> Result<Option<Millis>, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT resets_at FROM recovery_marks
+             WHERE terminal_id = ?1 AND generation = ?2 AND recorded_at = ?3 AND NOT at_limit",
+            params![terminal, sqlite_integer(generation)?, since],
+            |row| row.get(0).map_err(StoreError::from),
+        )?
+        .flatten())
     }
 
     /// Closed episodes whose owner notification was allocated and not yet delivered.

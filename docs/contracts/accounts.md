@@ -519,6 +519,10 @@ The time of a reading is the time at which the service gave the numbers. The ans
 
 A reading older than the stored one is not taken. When the client gave no answer in time (`claude_no_answer`), failed, gave an unrecognised answer or gave numbers more than 65 s old, the last reading stays with its own time, and `usage.limits` marks it with `no_new_data`. It stays too when the account cannot be asked (`claude_platform_unsupported`, `probe_not_eligible`): only a sign-out, or a sign-in that has expired, takes it away then. A refusal of the plan (`claude_plan_unsupported`) takes away what the question gave and keeps what a session told, without `no_new_data`. The other reasons replace the reading.
 
+A question to Codex that failed (no answer in time, an error, an unreadable answer) leaves the last reading when a window in it is used up and its reset has not passed, or has no time. The reading stays with its own time and `no_new_data` until a good answer comes, whatever that one shows, or until the reset. The failed question counts for `reading_min_interval_ms`. Any other Codex reading is replaced by one without windows, with the verdict `unknown`.
+
+An answer about the limits of any client replaces a used-up window whose reset has not passed, or has no time, only when its question began after the time of that reading. Of two questions that overlap, or began in the same millisecond, the used-up window stays.
+
 Model-call evidence, including an API retry event, blocks idle probes for that account and CLI version across restarts. A read without any reading returns `reading: null` and records a reason for `usage.limits`. A blocked read checks the installed version before deciding whether the account can be tried again. Live ADE sessions continue to report limits through the status line.
 
 #### Display fields for Limits (ADE-310)
