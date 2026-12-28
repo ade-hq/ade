@@ -219,6 +219,15 @@ const dropRepeatedEnter = (event: KeyboardEvent) => {
 
 /** The role and generation an action is meant for (adapters.md 8). */
 type RoleTarget = { role_id: string; expect_generation: number };
+type RestartTerms = {
+  named?: ShownResolution;
+  account?: string;
+  cost?: string;
+};
+type RestartDisclosure = {
+  session: LaunchSession;
+  terms?: RestartTerms;
+};
 
 /**
  * What every place that names a role's state shows (adapters.md 6.1): what
@@ -598,6 +607,7 @@ export function RoleTabHeader(props: {
   const [moveTo, setMoveTo] = createSignal("");
   const moveToId = createUniqueId();
   const confirmNoteId = createUniqueId();
+  const confirmAccountId = createUniqueId();
   const confirmCloudId = createUniqueId();
   // ADE-58 N2: an action that stops a working agent asks first. The question
   // stays bound to the role and generation it was asked about: if another
@@ -608,11 +618,12 @@ export function RoleTabHeader(props: {
     run: (target: RoleTarget, named?: ShownResolution) => void;
     /** What is lost, where the usual warning does not say it. */
     warning?: string;
-    /** The account it starts on, in a project with a plan. */
+    /** The account it starts on. */
     account?: string;
     checksCharges?: () => boolean;
     accountId?: string;
     resolve?: Pick<ShownResolution, "request" | "session">;
+    restart?: RestartDisclosure;
   }>();
   const [confirmedCharge, setConfirmedCharge] = createSignal(false);
   const chargeProgress = createChargeProgress(
@@ -640,6 +651,7 @@ export function RoleTabHeader(props: {
       checksCharges?: () => boolean,
       accountId?: string,
       resolve?: Pick<ShownResolution, "request" | "session">,
+      restart?: RestartDisclosure,
     ) =>
     () => {
       setRestarted(false);
@@ -657,10 +669,15 @@ export function RoleTabHeader(props: {
         checksCharges,
         accountId,
         resolve,
+        restart,
       });
       onSettled(() =>
         focusQuietly(
-          resolve || readConfirmCloudWarning() ? confirmCancel : confirmButton,
+          resolve ||
+            (restart && (!restart.terms || restart.terms.cost)) ||
+            readConfirmCloudWarning()
+            ? confirmCancel
+            : confirmButton,
         ),
       );
     };
@@ -675,8 +692,29 @@ export function RoleTabHeader(props: {
       setRestarted(true);
       return;
     }
-    const named = confirmationAccount();
+    let named = confirmationAccount();
     if (action.resolve && !named) return;
+    if (action.restart) {
+      if (checkingRestart() || !action.restart.terms) return;
+      const { session, terms } = action.restart;
+      if (!usesRestartDisclosure(session)) {
+        setPending(undefined);
+        return;
+      }
+      const live = readRestartTerms(session, true);
+      if (
+        terms.named?.resolution.binding.account_id !==
+          live.named?.resolution.binding.account_id ||
+        terms.account !== live.account ||
+        terms.cost !== live.cost
+      ) {
+        // The first answer belongs to the words already shown.
+        setPending({ ...action, restart: { session, terms: live } });
+        focusQuietly(confirmCancel);
+        return;
+      }
+      named = terms.named;
+    }
     if (action.checksCharges?.()) setConfirmedCharge(true);
     else setPending(undefined);
     action.run(action.target, named);
@@ -799,7 +837,7 @@ export function RoleTabHeader(props: {
     );
   };
   const confirmCloudWarning = press.hold(readConfirmCloudWarning);
-  const confirmAccountLine = press.hold(() => {
+  const heldConfirmAccountLine = press.hold(() => {
     const action = pending();
     const named = confirmationAccount();
     if (named) return resolutionLine(named.resolution, named.session);
@@ -808,6 +846,10 @@ export function RoleTabHeader(props: {
       ? strings.terminal.single.limitsNoAnswer
       : strings.terminal.single.limitsLoading;
   });
+  const confirmAccountLine = () => {
+    const restart = pending()?.restart;
+    return restart ? restart.terms?.account : heldConfirmAccountLine();
+  };
   const losesLine = press.hold(() => props.terminal.unsent_line);
   const moveUnverified = () => !moveBilling()?.verified;
   const billingUnverified = press.hold(moveUnverified);
@@ -1417,6 +1459,20 @@ export function RoleTabHeader(props: {
     props.terminal.accounts?.find(
       (binding) => binding.client === agent().session.client,
     )?.account_id;
+  const restartClient = (session: LaunchSession) =>
+    session === "resume"
+      ? agent().session.client
+      : (props.controls.savedModel(agent().role_id).client ?? agent().client);
+  const usesRestartDisclosure = (session: LaunchSession) => {
+    const client = restartClient(session);
+    return (
+      (client === "codex" || client === "claude_code") &&
+      !local() &&
+      !props.sandbox &&
+      Boolean(props.controls.accounts()) &&
+      accountPlan.mode() === "none"
+    );
+  };
   const resolutionOf = (session: LaunchSession) =>
     createLegacyResolution({
       actions: props.controls.accounts,
@@ -1425,6 +1481,7 @@ export function RoleTabHeader(props: {
         !props.sandbox &&
         accountPlan.mode() === "none" &&
         (menuOpen() ||
+          pending()?.restart?.session === session ||
           (stopped() &&
             ((session === "new" && !props.startOnly) ||
               (session === "resume") ===
@@ -1474,10 +1531,16 @@ export function RoleTabHeader(props: {
       (accountPlan.mode() === "none"
         ? resolutions[session].loading()
         : launchPreviews[session].loading()));
-  const boundStoppedLookup = (session: LaunchSession) => {
+  const readingRestartPayer = (session: LaunchSession) =>
+    pending()?.restart?.session === session ||
+    (menuOpen() && usesRestartDisclosure(session));
+  const boundPayerLookup = (session: LaunchSession) => {
     const [expired, setExpired] = createSignal(false);
     // Both the plan read and its preview are one wait, even when they answer in order.
-    const reading = createMemo(() => stopped() && readingPayer(session));
+    const reading = createMemo(
+      () =>
+        (stopped() || readingRestartPayer(session)) && readingPayer(session),
+    );
     createEffect(reading, (reading) => {
       setExpired(false);
       if (!reading) return;
@@ -1487,13 +1550,13 @@ export function RoleTabHeader(props: {
     return expired;
   };
   const payerWaitExpired = {
-    new: boundStoppedLookup("new"),
-    resume: boundStoppedLookup("resume"),
+    new: boundPayerLookup("new"),
+    resume: boundPayerLookup("resume"),
   };
-  /** Give the stopped Start its payer line before it can spend. */
+  /** Give Start and the restart menu their payer line before they can spend. */
   const naming = (session: LaunchSession) =>
     (
-      stopped()
+      stopped() || readingRestartPayer(session)
         ? readingPayer(session) && !payerWaitExpired[session]()
         : !local() &&
           (accountPlan.mode() === "loading" ||
@@ -1558,9 +1621,8 @@ export function RoleTabHeader(props: {
     ) =>
     () => {
       if (props.controls.busy() || naming(session)) return;
-      const resolution = legacyVisible()
-        ? resolutions[session].shown()
-        : undefined;
+      const visible = legacyVisible();
+      const resolution = visible ? resolutions[session].shown() : undefined;
       const request = (at: RoleTarget): Args<"agent.relaunch"> => ({
         ...at,
         session,
@@ -1589,12 +1651,16 @@ export function RoleTabHeader(props: {
       const accountId = shown.account_id ?? shown.expect_account_id;
       const lookup = confirmationLookup(
         session,
-        session === "resume"
-          ? agent().session.client
-          : (props.controls.savedModel(agent().role_id).client ??
-              agent().client),
+        restartClient(session),
         accountId,
       );
+      const restart: RestartDisclosure | undefined =
+        !stopped() && usesRestartDisclosure(session)
+          ? {
+              session,
+              terms: visible ? readRestartTerms(session) : undefined,
+            }
+          : undefined;
       const chargeAccount = () =>
         pressChargeAccount(
           launchPreviews[session].preview(),
@@ -1615,13 +1681,13 @@ export function RoleTabHeader(props: {
               {
                 ...shown,
                 ...at,
-                ...(named && {
-                  expect_account_id: named.resolution.binding.account_id,
+                ...((restart || named) && {
+                  expect_account_id: named?.resolution.binding.account_id,
                 }),
               },
               props.rosterStart ? true : undefined,
               undefined,
-              named ?? resolution,
+              restart ? named : (named ?? resolution),
             );
           },
           undefined,
@@ -1629,6 +1695,7 @@ export function RoleTabHeader(props: {
           () => Boolean(chargeAccount()),
           accountId,
           lookup,
+          restart,
         ),
       );
     };
@@ -2167,6 +2234,43 @@ export function RoleTabHeader(props: {
     ]
       .filter(Boolean)
       .join(" ") || undefined;
+  const readRestartTerms = (
+    session: LaunchSession,
+    live = false,
+  ): RestartTerms => {
+    const named = sessionResolution(session, live);
+    return {
+      named,
+      account: named && resolutionLine(named.resolution, session),
+      cost: named
+        ? sessionCost(session, live)
+        : strings.core.launchAccount.maybePaidStart,
+    };
+  };
+  const restartReading = () => {
+    const restart = pending()?.restart;
+    return Boolean(restart && naming(restart.session));
+  };
+  const heldRestartReading = press.hold(restartReading);
+  const checkingRestart = () => restartReading() || heldRestartReading();
+  createEffect(
+    () => {
+      const action = pending();
+      return action?.restart && !action.restart.terms && !restartReading()
+        ? action
+        : undefined;
+    },
+    (action) => {
+      if (!action?.restart) return;
+      const { session } = action.restart;
+      setPending({
+        ...action,
+        restart: { session, terms: readRestartTerms(session, true) },
+      });
+    },
+  );
+  const confirmCost = () =>
+    pending()?.restart?.terms?.cost ?? confirmCloudWarning();
   const menuCostRoom = (session: LaunchSession) => {
     if (local() || props.sandbox || managedFallback()) return undefined;
     const account = sessionCostAccount(session, true);
@@ -2244,9 +2348,13 @@ export function RoleTabHeader(props: {
   const menuCost = (session: LaunchSession) =>
     stopped()
       ? startCostLine(false, undefined, session, "menu")
-      : !naming(session) && launchAccount(session)
-        ? sessionCost(session)
-        : undefined;
+      : naming(session)
+        ? undefined
+        : usesRestartDisclosure(session)
+          ? readRestartTerms(session).cost
+          : launchAccount(session)
+            ? sessionCost(session)
+            : undefined;
   const startAccountId = createUniqueId();
   const checkStartCharges = () => {
     if (!startCost() || !props.controls.accounts()) return undefined;
@@ -2925,8 +3033,10 @@ export function RoleTabHeader(props: {
                 ? text.returnStopWarning
                 : text.confirmDetail(action().label))}
           </p>
-          <Show when={confirmAccountLine()}>{(line) => <p>{line()}</p>}</Show>
-          <Show when={confirmCloudWarning()}>
+          <Show when={confirmAccountLine()}>
+            {(line) => <p id={confirmAccountId}>{line()}</p>}
+          </Show>
+          <Show when={confirmCost()}>
             {(line) => (
               <p id={confirmCloudId} class="role-launch-cost">
                 {line()}
@@ -2937,17 +3047,25 @@ export function RoleTabHeader(props: {
             type="button"
             class="danger"
             ref={(element) => (confirmButton = element)}
-            aria-describedby={
-              confirmCloudWarning()
-                ? `${confirmNoteId} ${confirmCloudId}`
-                : confirmNoteId
-            }
+            aria-describedby={[
+              confirmNoteId,
+              action().restart && confirmAccountLine()
+                ? confirmAccountId
+                : undefined,
+              confirmCost() ? confirmCloudId : undefined,
+            ]
+              .filter(Boolean)
+              .join(" ")}
             disabled={Boolean(
-              busyReason() || (action().resolve && !confirmationAccount()),
+              busyReason() ||
+              (action().resolve && !confirmationAccount()) ||
+              (action().restart &&
+                (!action().restart?.terms || checkingRestart())),
             )}
             onClick={() => confirm(action())}
           >
-            {confirmedCharge() && chargeProgress.active()
+            {(action().restart && checkingRestart()) ||
+            (confirmedCharge() && chargeProgress.active())
               ? strings.core.launchAccount.checkingCharges
               : text.confirmYes(action().label)}
           </button>
