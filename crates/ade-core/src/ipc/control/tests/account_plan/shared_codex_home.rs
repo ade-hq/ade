@@ -778,6 +778,94 @@ async fn an_unknown_codex_limit_offer_names_the_conversation_payer() {
     codex_payer_at_a_limit(false).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_managed_codex_limit_offer_names_the_payer_after_its_rollout_returns() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::register(&core, &mut owner, "plain", AccountClient::Codex, false).await;
+    account.catalogue(&[MODEL]);
+    account.reading(&core, 20, now() + FIVE_HOURS);
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let terminal = &started["terminal"];
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&account, &launch);
+    prove_codex(&core, terminal, &launch, false).await;
+    wait("the Codex rollout is resumable", || {
+        (adapter(&core, terminal)?["binding"]["session"]["resumable"] == true).then_some(())
+    })
+    .await;
+    codex_notify(&mut owner, terminal, &launch.session).await;
+
+    let rollout = account.home.join("sessions/2026/12/18").join(format!(
+        "rollout-2026-12-18T00-00-00-{}.jsonl",
+        launch.session
+    ));
+    let hidden = core.root.path().join("rollout-away.jsonl");
+    fs::rename(&rollout, &hidden).unwrap();
+    let mut args = stop(&started);
+    ok(&owner
+        .mutation("agent.stop", args.clone(), Uuid::now_v7())
+        .await);
+    let binding = core
+        .service()
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .role(args["role_id"].as_str().unwrap())
+        .unwrap()
+        .unwrap()
+        .session
+        .unwrap();
+    assert_eq!(binding.id.as_deref(), Some(launch.session.as_str()));
+    assert_eq!(
+        binding.verification,
+        crate::wire::agents::AdapterVerification::Verified
+    );
+    assert!(!binding.resumable, "the last drain had no rollout");
+    fs::rename(&hidden, &rollout).unwrap();
+    put_thread(
+        &account.home.join("state_5.sqlite"),
+        &launch.session,
+        "local-ollama",
+    );
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id,"overage":"none"}),
+        )
+        .await);
+    let reset = now() + FIVE_HOURS;
+    account.reading(&core, 100, reset);
+    fs::write(
+        account.home.join(CODEX_LIMIT_ANSWER),
+        json!({"rateLimits":{
+            "limitId":"codex","rateLimitReachedType":"primary",
+            "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":reset/1000},
+            "credits":{"hasCredits":false,"balance":"0","unlimited":false},
+        }})
+        .to_string(),
+    )
+    .unwrap();
+
+    args["session"] = json!("resume");
+    let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let details = &refused["error"]["details"];
+    assert_eq!(refused["error"]["admitted"], false, "{refused}");
+    assert_eq!(details["account_id"], account.id, "{refused}");
+    let offer = &details["confirm_full_limit"];
+    assert!(offer["read_at"].is_string(), "{refused}");
+    assert_eq!(
+        offer["paid_elsewhere"],
+        json!({"kind":"way"}),
+        "the route's full-limit offer must name the restored conversation's payer: {refused}"
+    );
+    assert!(launches.try_recv().is_err());
+}
+
 fn fake_codex_with_default_limit_home(core: &Core) -> mpsc::Receiver<Launch> {
     let program = core.root.path().join("bin/codex");
     fs::write(&program, "fixture Codex executable").unwrap();
