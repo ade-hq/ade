@@ -166,6 +166,7 @@ fn compaction_discards_the_prior_count_and_prices_the_new_input() {
     );
     request.after_compaction = true;
 
+    // The complete $2.43176 hold rounds up once to $2.44.
     let opus = UsageMicros {
         input: 4_000_000,
         cache_read: 400_000,
@@ -180,7 +181,7 @@ fn compaction_discards_the_prior_count_and_prices_the_new_input() {
         Admission::Reserve {
             input: 223_970,
             output: 32_000,
-            cents: 243
+            cents: 244
         }
     );
 }
