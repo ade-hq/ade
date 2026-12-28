@@ -524,6 +524,40 @@
   flex-wrap: nowrap;
 }
 
+/* The facts use the phone header's full row above the shared controls. */
+@media (width < 30rem) {
+  .terminal-head:not([data-compact]) .role-tab-header[data-folded] {
+    row-gap: var(--space-2);
+  }
+
+  .terminal-head:not([data-compact])
+    .role-tab-header[data-folded]
+    > .role-tab-row:has(> .role-tab-who) {
+    display: contents;
+  }
+
+  .terminal-head:not([data-compact])
+    .role-tab-header[data-folded]
+    > .role-tab-row
+    > .role-tab-who {
+    grid-area: 1 / 1 / 2 / -1;
+  }
+
+  .terminal-head:not([data-compact])
+    .role-tab-header[data-folded]
+    > .role-tab-row
+    > .role-tab-actions {
+    grid-area: 2 / 1;
+    justify-self: end;
+  }
+
+  .terminal-head:not([data-compact])
+    .role-tab-header[data-folded]:has(.role-tab-row > .role-tab-who)
+    > .terminals-bar {
+    grid-row: 2;
+  }
+}
+
 .terminal-head .terminal-new,
 .terminal-head .role-tab-dialog {
   justify-content: center;
