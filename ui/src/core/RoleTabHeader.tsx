@@ -2463,7 +2463,8 @@ export function RoleTabHeader(props: {
         waitsForKey(props.terminal)
           ? "waiting_key"
           : hasOpenDecision(props.terminal) &&
-              props.terminal.key_sign_in_refusal
+              (props.terminal.key_sign_in_refusal ||
+                props.terminal.key_balance_refusal)
             ? "waiting_approval"
             : waitsForDecision(props.terminal)
               ? "waiting_decision"

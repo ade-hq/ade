@@ -379,7 +379,7 @@ const waitIcon: Record<Common_Waits["reason"], () => JSX.Element> = {
   try_failed: TerminalIcon,
   payer_changed: TerminalIcon,
   key_sign_in: ShieldIcon,
-  key_balance: UnplugIcon,
+  key_balance: ShieldIcon,
 };
 
 export function KeyAccountWaitRow(props: {
@@ -407,7 +407,7 @@ export function KeyAccountWaitRow(props: {
   return (
     <LinkRow
       id={props.account}
-      icon={<ShieldIcon />}
+      icon={balance() ? waitIcon.key_balance() : waitIcon.key_sign_in()}
       title={
         balance()
           ? text.keyBalance(

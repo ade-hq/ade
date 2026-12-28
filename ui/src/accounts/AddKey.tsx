@@ -15,23 +15,9 @@ import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
 import { keyErrorText } from "./errors";
 import { createKeySubmission } from "./key-submission";
+import { keyVendorInfo, type KeyClient } from "./key-vendor";
 
 const text = strings.accounts.keys;
-export const keyVendorInfo = {
-  claude_code: {
-    name: "Anthropic",
-    keys: "https://platform.claude.com/settings/keys",
-    balance: "https://platform.claude.com/settings/billing",
-  },
-  codex: {
-    name: "OpenAI",
-    keys: "https://platform.openai.com/api-keys",
-    balance:
-      "https://platform.openai.com/settings/organization/billing/overview",
-  },
-};
-
-export type KeyClient = keyof typeof keyVendorInfo;
 type KeyModel = Result<"account.key_add">["models"][number];
 type Answer = Result<"account.key_add">;
 

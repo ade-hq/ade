@@ -414,21 +414,18 @@ for (const { kind: refusalKind, title } of [
     await open(page, linkedSetup);
     await settled(page);
 
-    // The fixture sends the new wire shape while the product still has the old schema.
-    const atBalance = (terminal: Common_Terminal) =>
-      ({
-        ...terminal,
-        key_balance_refusal: {
-          account_id: linked.id,
-          kind: refusalKind,
-          ...(refusalKind === "spend_limit" ? { scope: "key" } : {}),
-        },
-        waits: {
-          id: `key_balance:${terminal.id}`,
-          reason: "key_balance",
-          since: terminal.agent!.state_since,
-        },
-      }) as unknown as Common_Terminal;
+    const atBalance = (terminal: Common_Terminal): Common_Terminal => ({
+      ...terminal,
+      key_balance_refusal:
+        refusalKind === "spend_limit"
+          ? { account_id: linked.id, kind: "spend_limit", scope: "key" }
+          : { account_id: linked.id, kind: "balance" },
+      waits: {
+        id: `key_balance:${terminal.id}`,
+        reason: "key_balance",
+        since: terminal.agent!.state_since,
+      },
+    });
     await publishTerminal(page, atBalance(worker));
     await publishTerminal(page, atBalance(reviewer));
 

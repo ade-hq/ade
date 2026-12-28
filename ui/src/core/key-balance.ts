@@ -1,16 +1,11 @@
+import { keyVendorInfo } from "../accounts/key-vendor";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
 
 export function keyBilling(client: Common_Terminal["agent"]) {
-  return client?.client === "codex"
-    ? {
-        vendor: "OpenAI",
-        href: "https://platform.openai.com/settings/organization/billing/overview",
-      }
-    : {
-        vendor: "Anthropic",
-        href: "https://platform.claude.com/spending/billing",
-      };
+  const info =
+    keyVendorInfo[client?.client === "codex" ? "codex" : "claude_code"];
+  return { vendor: info.name, href: info.balance };
 }
 
 export function keyBalanceWords(

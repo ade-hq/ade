@@ -32,7 +32,7 @@ export function LettersHeldLine(props: {
   const balanceWait = () =>
     balance() &&
     props.terminal.waits?.reason === "key_balance" &&
-    props.client?.welcome.features.includes("letters_held")
+    props.client?.welcome.features.includes("key_balance_wait")
       ? props.terminal.waits
       : undefined;
   const pressId = () => (balanceWait() ?? held())?.id;

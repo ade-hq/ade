@@ -1262,7 +1262,7 @@ Errors: `not_found`, `terminal_not_running`, `conflict`, `invalid_argument`, `ti
 
 #### 4.5.17 `agent.go_on`
 
-Feature `letters_held` (2.7), for the owner's window and a paired phone. The core does not offer it to a role, a guest or `ade`, as `agent.answer`.
+Feature `letters_held` or `key_balance_wait` (2.7), for the owner's window and a paired phone. The core does not offer it to a role, a guest or `ade`, as `agent.answer`.
 
 While another payer than the plan has come during an agent's work, or its client does not say who is signed in, letters and events wait there (accounts.md 1.7). The tab says so in the field `letters_held`: `{id, since, paid_elsewhere?}`. It comes with a change also while nothing waits yet, and for a silent client only once something waits. `paid_elsewhere` names what pays or hides who pays, and is absent for a silent client. `terminal.updated` comes when the field comes, changes or goes.
 

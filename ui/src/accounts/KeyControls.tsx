@@ -6,14 +6,9 @@ import { CoreError, prepareOperation } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type { Common_Account, Common_AccountKey } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import {
-  AddKey,
-  KeyCleanupNotice,
-  KeyFacts,
-  keyVendorInfo,
-  type KeyClient,
-} from "./AddKey";
+import { AddKey, KeyCleanupNotice, KeyFacts } from "./AddKey";
 import { accountErrorText, keyErrorText } from "./errors";
+import { keyVendorInfo, type KeyClient } from "./key-vendor";
 
 const text = strings.accounts.keys;
 
