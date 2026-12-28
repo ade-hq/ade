@@ -2766,6 +2766,7 @@
                 "cause": { "$ref": "#/$defs/RecoveryCause" },
                 "reason": { "oneOf": [{ "type": "string", "maxLength": 64 }, { "type": "null" }] },
                 "replacement_generation": { "type": "integer", "minimum": 1 },
+                "fresh_session": { "$ref": "#/$defs/RecoveryFreshSession" },
                 "successor_charges": {
                   "type": "object",
                   "required": ["possible", "unchecked"],
@@ -2789,6 +2790,18 @@
         "waiting_account_id": {
           "description": "The account whose sign-in the waiting recovery needs, present only with waiting: sign_in.",
           "$ref": "#/$defs/Uuid7"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RecoveryFreshSession": {
+      "description": "Recovery started a verified new conversation with context from the previous conversation, which was read in place.",
+      "type": "object",
+      "required": ["switched_to"],
+      "properties": {
+        "switched_to": {
+          "description": "The new program, or null when the same program could not resume.",
+          "oneOf": [{ "$ref": "#/$defs/AccountClient" }, { "type": "null" }]
         }
       },
       "additionalProperties": false
@@ -2850,6 +2863,7 @@
         "to_generation": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
         "account_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
         "reason": { "oneOf": [{ "type": "string", "maxLength": 64 }, { "type": "null" }] },
+        "fresh_session": { "$ref": "#/$defs/RecoveryFreshSession" },
         "due_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
         "op_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }
       },

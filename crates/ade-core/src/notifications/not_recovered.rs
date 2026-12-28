@@ -12,6 +12,17 @@ use crate::{
     },
 };
 
+pub(crate) fn unreadable_conversation(language: Language) -> &'static str {
+    match language {
+        Language::English => {
+            "Not recovered: the previous conversation could not be read. Restart the agent with a new session."
+        }
+        Language::Russian => {
+            "Не восстановлен: прежний разговор не удалось прочитать. Перезапустите агента с новой сессией."
+        }
+    }
+}
+
 fn fresh_after_billing_russian(outcome: FreshAfterBilling) -> &'static str {
     match outcome {
         FreshAfterBilling::WithContext => {
@@ -128,6 +139,13 @@ impl Notifications {
         let missing_program = reason == Some("client_not_installed");
         let needs_new_session = matches!(reason, Some("not_resumable" | "unsupported_resume"));
         let (unnamed, text) = match language {
+            _ if reason == Some("handover_transcript_unavailable") => (
+                match language {
+                    Language::English => "A role",
+                    Language::Russian => "Роль",
+                },
+                unreadable_conversation(language).into(),
+            ),
             Language::English if reason == Some("extra_charges_unchecked") => (
                 "A role",
                 format!("Not recovered{why}. Start the agent yourself."),
@@ -299,6 +317,10 @@ pub(crate) fn words(
         "unsupported_resume" => (
             "the agent program cannot resume this session",
             "программа агента не может возобновить эту сессию",
+        ),
+        "handover_transcript_unavailable" => (
+            "the previous conversation could not be read",
+            "прежний разговор не удалось прочитать",
         ),
         "no_account" => ("the role has no account", "у роли нет аккаунта"),
         "account_policy" => (
