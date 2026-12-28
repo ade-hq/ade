@@ -1,0 +1,84 @@
+name: ADE-1089 page review controls
+on:
+  push:
+    branches: [DXVSI/probe-ade-1089-review-page]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  compile:
+    if: github.repository == 'ade-hq/ade'
+    name: Type-check the red carrier
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and core build dependencies
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Type-check the fixtures
+        run: |
+          bun install --frozen-lockfile
+          bun run types
+
+  browser:
+    name: Billing copy reds in ${{ matrix.browser }}
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ADE_BROWSER_NIGHT: "true"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Require the exact red assertions
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: |
+          failed=0
+          require_red() {
+            local file="$1" title="$2" expected="$3" log="$RUNNER_TEMP/browser.log" status=0
+            bash scripts/browser-e2e.sh "$file" --project="$BROWSER" --workers 1 --reporter=list \
+              --grep "$title$" >"$log" 2>&1 || status=$?
+            cat "$log"
+            if [[ $status != 1 ]] || ! grep -Fq 'Running 1 test' "$log" ||
+              ! grep -Fq '1 failed' "$log" || ! grep -Fq "$expected" "$log"; then
+              failed=1
+            fi
+          }
+          for language in ru en; do
+            require_red roster-start.spec.ts "Continue releases a balance wait without letters_held in $language" 'await expect(button).toBeVisible()'
+          done
+          require_red waiting.spec.ts "the English project card names the linked key's balance or limit" 'await expect(card).toContainText("key balance or limit used up")'
+          exit "$failed"
