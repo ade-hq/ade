@@ -21,7 +21,6 @@ use tokio::io::AsyncReadExt;
 use super::*;
 use crate::claude_answers;
 
-#[cfg(target_os = "linux")]
 #[path = "ownership_replay.rs"]
 mod ownership_replay;
 
@@ -176,7 +175,7 @@ fn moving_with(
     lines: String,
     before_resolve: Option<Arc<ResolveHook>>,
 ) -> Option<(Fixture, Arc<Claude>)> {
-    if std::env::consts::OS != "linux" {
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
         return None;
     }
     let fixture = Fixture::with_resolve_hook(
@@ -288,7 +287,6 @@ fn moving_with(
                         config,
                         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
                     });
-                    #[cfg(target_os = "linux")]
                     if ownership_replay::serve(&process, &home, &args) {
                         return;
                     }

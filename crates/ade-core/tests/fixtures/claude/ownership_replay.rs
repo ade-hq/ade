@@ -191,12 +191,8 @@ fn confirmation_key(process: &ProcCtx) -> bool {
     }
 }
 
-fn prepared_scene(dialog_at: DialogAt, matches: bool) -> (Setup, PathBuf) {
-    prepare_scene(
-        at_limit().expect("ownership replay runs on Linux"),
-        dialog_at,
-        matches,
-    )
+fn prepared_scene(dialog_at: DialogAt, matches: bool) -> Option<(Setup, PathBuf)> {
+    Some(prepare_scene(at_limit()?, dialog_at, matches))
 }
 
 fn prepare_scene(setup: Setup, dialog_at: DialogAt, matches: bool) -> (Setup, PathBuf) {
@@ -276,8 +272,8 @@ fn enable_automatic(setup: &Setup, approved: bool) {
     ok(fixture.core.read(&mut *editor));
 }
 
-fn scene(automatic: bool, dialog_at: DialogAt) -> (Setup, Value, PathBuf) {
-    let (mut setup, original) = prepared_scene(dialog_at, dialog_at != DialogAt::Startup);
+fn scene(automatic: bool, dialog_at: DialogAt) -> Option<(Setup, Value, PathBuf)> {
+    let (mut setup, original) = prepared_scene(dialog_at, dialog_at != DialogAt::Startup)?;
     let moved = if automatic {
         enable_automatic(&setup, true);
         let id = poll("the automatic ownership move", || {
@@ -316,7 +312,7 @@ fn scene(automatic: bool, dialog_at: DialogAt) -> (Setup, Value, PathBuf) {
         "ownership modal: generation={next} agent_state={} move_state={move_state}",
         confirmed["agent"]["state"]
     );
-    (setup, moved, original)
+    Some((setup, moved, original))
 }
 
 fn terminal_has(fixture: &mut Fixture, tab: &Value, marker: &str) -> bool {
@@ -410,7 +406,9 @@ fn ambiguous_copy(setup: &Setup) {
 }
 
 fn queued_letter_survives_copy(ambiguous: bool) {
-    let (mut setup, original) = prepared_scene(DialogAt::FirstMessage, true);
+    let Some((mut setup, original)) = prepared_scene(DialogAt::FirstMessage, true) else {
+        return;
+    };
     let source = fs::read(&original).unwrap();
     if ambiguous {
         ambiguous_copy(&setup);
@@ -492,11 +490,10 @@ fn recovers_at_the_limit(ambiguous: bool) {
         "move_confirm_ms = 120000\nrecovery_confirm_ms = 3000\nrecovery_watch_ms = 300\nrecovery_retry_ms = 10\n".into(),
         None,
     );
-    let (mut setup, original) = prepare_scene(
-        at_limit_in(moving).expect("ownership replay runs on Linux"),
-        DialogAt::FirstMessage,
-        true,
-    );
+    let Some(setup) = at_limit_in(moving) else {
+        return;
+    };
+    let (mut setup, original) = prepare_scene(setup, DialogAt::FirstMessage, true);
     if ambiguous {
         ambiguous_copy(&setup);
     }
@@ -597,7 +594,9 @@ fn post_limit_recovery_does_not_resend_an_ambiguous_continuation() {
 
 #[test]
 fn a_manual_move_must_not_show_free_while_the_ownership_dialog_is_open() {
-    let (mut setup, _, _) = scene(false, DialogAt::Startup);
+    let Some((mut setup, _, _)) = scene(false, DialogAt::Startup) else {
+        return;
+    };
     let tab = setup.tab();
     assert_ne!(
         setup.fixture.mv_tab(&tab)["agent"]["state"],
@@ -608,7 +607,9 @@ fn a_manual_move_must_not_show_free_while_the_ownership_dialog_is_open() {
 
 #[test]
 fn an_automatic_move_must_not_show_free_while_the_ownership_dialog_is_open() {
-    let (mut setup, _, _) = scene(true, DialogAt::Startup);
+    let Some((mut setup, _, _)) = scene(true, DialogAt::Startup) else {
+        return;
+    };
     let tab = setup.tab();
     assert_ne!(
         setup.fixture.mv_tab(&tab)["agent"]["state"],
@@ -619,7 +620,9 @@ fn an_automatic_move_must_not_show_free_while_the_ownership_dialog_is_open() {
 
 #[test]
 fn an_automatic_move_waits_for_copy_approval_without_stopping_the_source() {
-    let (mut setup, _) = prepared_scene(DialogAt::Startup, true);
+    let Some((mut setup, _)) = prepared_scene(DialogAt::Startup, true) else {
+        return;
+    };
     let tab = setup.tab();
     let generation = setup.generation();
     enable_automatic(&setup, false);
@@ -641,7 +644,9 @@ fn an_automatic_move_waits_for_copy_approval_without_stopping_the_source() {
 
 #[test]
 fn granting_copy_approval_retries_the_same_limit_prompt_once() {
-    let (mut setup, _) = prepared_scene(DialogAt::Startup, true);
+    let Some((mut setup, _)) = prepared_scene(DialogAt::Startup, true) else {
+        return;
+    };
     let previous = setup.generation();
     let tab = setup.tab();
     enable_automatic(&setup, false);
@@ -668,7 +673,9 @@ fn granting_copy_approval_retries_the_same_limit_prompt_once() {
 
 #[test]
 fn approving_a_copy_does_not_approve_extra_charges() {
-    let (mut setup, _) = prepared_scene(DialogAt::Startup, true);
+    let Some((mut setup, _)) = prepared_scene(DialogAt::Startup, true) else {
+        return;
+    };
     let tab = setup.tab();
     ok(setup.fixture.read(
         "account.update",
@@ -697,7 +704,9 @@ fn approving_a_copy_does_not_approve_extra_charges() {
 
 #[test]
 fn an_ownership_copy_must_keep_the_same_role_and_adopt_the_new_conversation() {
-    let (mut setup, move_, original) = scene(false, DialogAt::FirstMessage);
+    let Some((mut setup, move_, original)) = scene(false, DialogAt::FirstMessage) else {
+        return;
+    };
     let tab = setup.tab();
     let generation = setup.generation() + 1;
     let contents = fs::read(&original).unwrap();
@@ -748,7 +757,9 @@ fn an_ownership_copy_must_keep_the_same_role_and_adopt_the_new_conversation() {
 
 #[test]
 fn a_resume_without_an_ownership_question_keeps_the_original_session() {
-    let (mut setup, move_, _) = scene(false, DialogAt::Never);
+    let Some((mut setup, move_, _)) = scene(false, DialogAt::Never) else {
+        return;
+    };
     let moved = setup.fixture.mv_wait(&move_["move_id"], "done");
     assert_eq!(moved["outcome"], "moved");
     let tab = setup.tab();
@@ -762,7 +773,9 @@ fn a_resume_without_an_ownership_question_keeps_the_original_session() {
 
 #[test]
 fn a_stopped_role_can_continue_the_proven_copy_of_its_conversation() {
-    let (mut setup, move_, _) = scene(false, DialogAt::Never);
+    let Some((mut setup, move_, _)) = scene(false, DialogAt::Never) else {
+        return;
+    };
     setup.fixture.mv_wait(&move_["move_id"], "done");
     let tab = setup.tab();
     let generation = setup.generation() + 1;
