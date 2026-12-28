@@ -1,0 +1,162 @@
+name: ADE-1061 product r7
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1061-product-r7"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  compile:
+    name: Types, Clippy and fixture build (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify that the carrier holds the product tree
+        run: |
+          git diff --exit-code HEAD^ HEAD -- . ":!.github/workflows/quick.yml" ":!.github/workflows/ade-1061-product-r7.yml"
+          git show -s --format='%H %s' HEAD^
+          node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Check page types including tests
+        run: |
+          bun install --frozen-lockfile
+          bun run types
+      - name: Install Linux build and test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Build the UI assets
+        run: |
+          bun run build
+          test -f ui/dist/index.html
+      - name: Clippy with test targets
+        run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+      - name: Compile fixture cases
+        run: |
+          if ! cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"; then
+            jq -r 'select(.message.rendered?) | .message.rendered' "$RUNNER_TEMP/build.json" >&2
+            exit 1
+          fi
+          binary=$(jq -er 'select(.target.name? == "ade_core" and .profile.test and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          executable=ade-core-tests
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            binary=$(cygpath -u "$binary")
+            executable+=.exe
+          fi
+          mkdir -p artifacts/ade-1061-bin
+          cp -- "$binary" "artifacts/ade-1061-bin/$executable"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1061-bin-${{ matrix.os }}
+          path: artifacts/ade-1061-bin/
+          if-no-files-found: error
+      - name: Page wording and catalogues
+        run: bun run test:ui -- silent-sign-in.test.ts moves.test.ts strings.test.ts
+
+  standing:
+    name: Undated limit group (${{ matrix.os }})
+    needs: compile
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux fixture dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ade-1061-bin-${{ matrix.os }}
+          path: artifacts/ade-1061-bin/
+      - name: Run the whole undated limit group
+        run: |
+          binary="$PWD/artifacts/ade-1061-bin/ade-core-tests"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            binary+=.exe
+          else
+            chmod +x "$binary"
+          fi
+          cd crates/ade-core
+          "$binary" --list 'ipc::control::tests::account_plan::standing::undated_wait::' > "$RUNNER_TEMP/undated-tests.txt"
+          grep -E '^ipc::control::tests::account_plan::standing::undated_wait::.*: test$' "$RUNNER_TEMP/undated-tests.txt"
+          "$binary" 'ipc::control::tests::account_plan::standing::undated_wait::' --nocapture
+
+  integration:
+    name: Linux integration programs (${{ matrix.suite }})
+    needs: compile
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [workspace, loopback]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Set up hosted Linux fixtures and build UI assets
+        run: |
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+          bash scripts/ci/tests-in-memory.sh
+      - name: Run all integration programs
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          node --input-type=module <<'JS'
+          import { execFileSync, spawnSync } from "node:child_process";
+          import { rustTestCommands } from "./scripts/ci/rust-tests.mjs";
+
+          const metadata = JSON.parse(execFileSync("cargo", [
+            "metadata", "--locked", "--no-deps", "--format-version", "1",
+          ], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+          const loopback = process.env.SUITE === "loopback";
+          const commands = rustTestCommands(metadata)[loopback ? "loopback-rest" : "rest"];
+          // The gate runs these targets beside the library. This job runs all programs together.
+          commands[0].push("--test=claude_adapter");
+          if (loopback) commands[0].push("--test=ade_cli");
+          let failed = false;
+          for (const command of commands) {
+            const args = ["test", "--locked", "--no-fail-fast", ...command];
+            console.log("cargo", args.join(" "));
+            if (spawnSync("cargo", args, { stdio: "inherit" }).status !== 0) failed = true;
+          }
+          process.exitCode = failed ? 1 : 0;
+          JS
