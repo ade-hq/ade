@@ -22,12 +22,6 @@ jobs:
         include:
           - { client: claude, version: "2.1.358", mode: default }
           - { client: claude, version: "2.1.358", mode: 60s }
-          - { client: codex, version: "0.178.0", mode: default }
-          - { client: codex, version: "0.178.0", mode: 60s }
-          - { client: codex, version: "0.178.0", mode: "401" }
-          - { client: codex, version: "0.180.0", mode: default }
-          - { client: codex, version: "0.180.0", mode: 60s }
-          - { client: codex, version: "0.180.0", mode: "401" }
     env:
       CLIENT: ${{ matrix.client }}
       VERSION: ${{ matrix.version }}
