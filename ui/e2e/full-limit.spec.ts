@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
+import type { Args } from "../src/ipc/wire";
 import type {
   Common_Account,
   Common_AdapterRole,
@@ -1152,3 +1153,144 @@ test(
     await expect(dialog).toHaveCount(0);
   },
 );
+
+for (const scenario of ["full", "older core", "unknown"] as const) {
+  test(
+    `89b payer review: a ${scenario} limit question for a Codex conversation`,
+    {
+      annotation: {
+        type: "why-engines",
+        description:
+          "Both engines must show the payer warning before a limit confirmation and keep focus on Cancel.",
+      },
+    },
+    async ({ page }) => {
+      const account: Common_Account = {
+        ...accounts[0]!,
+        client: "codex",
+        label: "Подписка Codex",
+        overage: "none",
+        sign_in: { ...accounts[0]!.sign_in, method: "chatgpt" },
+      };
+      const original = terminals[0]!;
+      const tab: Common_Terminal = {
+        ...original,
+        state: "lost",
+        accounts: [
+          { client: "codex", account_id: account.id, resolved_by: "role" },
+        ],
+        agent: {
+          ...original.agent!,
+          client: "codex",
+          session: {
+            ...original.agent!.session,
+            client: "codex",
+            resumable: true,
+            verification: "verified",
+          },
+        },
+      };
+      const paidElsewhere = { kind: "way" } as const;
+      const readAt = "2026-12-27T07:00:00.000Z";
+      const offerId = "5ed392f8-2cfd-44cb-8495-6f8d45e59f45";
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.addInitScript(() =>
+        localStorage.setItem("ade.ui.language.v1", "ru"),
+      );
+      await addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+        accounts: [account],
+        roles: [{ ...roles[1]!, client: "codex" }],
+        terminals: [tab],
+        launches: ["started"],
+        ...(scenario === "unknown"
+          ? {
+              unknownLimit: {
+                account: account.id,
+                name: account.label,
+                offerId,
+                mayChargeExtra: true,
+                paidElsewhere,
+              },
+            }
+          : {
+              fullLimit: {
+                account: account.id,
+                readAt,
+                refusesResolve: true,
+                ...(scenario === "full" && { paidElsewhere }),
+              },
+            }),
+      });
+      await page.goto("/?section=agents");
+      const text = ru.core.launchAccount.fullLimit;
+      await page
+        .locator(".global-roster-relaunch")
+        .getByRole("button", {
+          name: text.resume,
+          exact: true,
+        })
+        .click();
+      const dialog = page.getByRole("dialog", {
+        name: (scenario === "unknown" ? text.unknown : text.full)(
+          account.label,
+        ),
+      });
+      await expect(dialog).toBeVisible();
+      const warning = dialog.getByText(
+        ru.waiting.payer.unknown(paidElsewhere),
+        {
+          exact: true,
+        },
+      );
+      if (scenario === "older core") await expect(warning).toHaveCount(0);
+      else {
+        await expect(
+          warning,
+          "Limit confirmation names the conversation payer",
+        ).toBeVisible();
+        if (scenario === "unknown") {
+          const extra = dialog.getByText(ru.core.launchAccount.overageStart, {
+            exact: true,
+          });
+          await expect(extra).toBeVisible();
+          expect((await warning.boundingBox())!.y).toBeLessThan(
+            (await extra.boundingBox())!.y,
+          );
+        }
+      }
+      await expect(
+        dialog.getByRole("button", { name: text.cancel }),
+      ).toBeFocused();
+      const attempts = async () =>
+        (await controlRequests(page)).filter(
+          ({ op }) => op === "agent.relaunch",
+        );
+      const first = await attempts();
+      expect(first).toHaveLength(1);
+      expect(first[0]?.args).toMatchObject({ session: "resume" });
+      expect(first[0]?.args).not.toHaveProperty("confirm_full_limit");
+      expect(first[0]?.args).not.toHaveProperty("confirm_unknown_limit");
+      if (scenario === "older core") {
+        await dialog.getByRole("button", { name: text.cancel }).click();
+        expect(await attempts()).toHaveLength(1);
+      } else {
+        await dialog
+          .getByRole("button", { name: text.resume, exact: true })
+          .click();
+        await expect.poll(attempts).toHaveLength(2);
+        const second = (await attempts())[1]?.args as Args<"agent.relaunch">;
+        expect(second.session).toBe("resume");
+        if (scenario === "unknown")
+          expect(second.confirm_unknown_limit).toEqual({
+            offer_id: offerId,
+            confirm_extra_charge: true,
+          });
+        else expect(second.confirm_full_limit).toEqual({ read_at: readAt });
+      }
+    },
+  );
+}

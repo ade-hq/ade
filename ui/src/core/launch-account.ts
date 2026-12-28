@@ -14,7 +14,7 @@ import {
   leftToPerson,
   type LeftToPerson,
 } from "../accounts/extra-charges";
-import { paidBilling } from "../accounts/paid-billing";
+import { paidBilling, usesPaidBilling } from "../accounts/paid-billing";
 import { refusedUnasked, unmeasuredName } from "../accounts/unmeasured";
 import type { PlanAtLimit, PlanMode } from "../accounts/AccountPlanStatus";
 import { sameStamp } from "../data/kept";
@@ -26,6 +26,7 @@ import type {
   Common_AccountClient,
   Common_AccountModelOption,
   Common_AdapterRole,
+  Common_PaidElsewhere,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { chosenClientLine, endsWithReset } from "./holds";
@@ -96,7 +97,9 @@ export function createLaunchPreview(input: {
   const [answer, setAnswer] = createSignal<{
     key: string;
     preview?: LaunchPreview;
+    receivedAt: number;
   }>();
+  const [refresh, setRefresh] = createSignal(0);
   const key = () => {
     const args = input.args();
     return args && JSON.stringify(args);
@@ -105,28 +108,39 @@ export function createLaunchPreview(input: {
     () => {
       const actions = input.actions();
       const connection = actions?.shownConnection();
-      return [actions, key(), connection, ...input.version()] as const;
+      return [
+        actions,
+        key(),
+        connection,
+        refresh(),
+        ...input.version(),
+      ] as const;
     },
     { equals: sameStamp },
   );
-  createEffect(request, ([actions, key]) => {
+  let asked:
+    { stamp: ReturnType<typeof request>; pending: boolean } | undefined;
+  createEffect(request, (stamp) => {
+    const [actions, key] = stamp;
     if (!actions || !key) return;
     // An earlier lookup of this press failed, and this one may name the account after all.
     setAnswer((held) =>
       held?.key === key && !held.preview ? undefined : held,
     );
-    let active = true;
+    const current = { stamp, pending: true };
+    asked = current;
+    const finish = (preview?: LaunchPreview) => {
+      if (!current.pending) return;
+      current.pending = false;
+      setAnswer({ key, preview, receivedAt: performance.now() });
+    };
     actions.previewPlan(JSON.parse(key) as Asked).then(
-      (preview) => {
-        if (active) setAnswer({ key, preview: withCharged(preview, actions) });
-      },
+      (preview) => finish(withCharged(preview, actions)),
       // The press goes without the account then, and the core still picks it.
-      () => {
-        if (active) setAnswer({ key });
-      },
+      () => finish(),
     );
     return () => {
-      active = false;
+      current.pending = false;
     };
   });
   const own = () => {
@@ -144,6 +158,22 @@ export function createLaunchPreview(input: {
   return {
     preview: () => own()?.preview,
     loading: () => key() !== undefined && own() === undefined,
+    /** Reuse a recent answer or wait for the next answer to this request. */
+    checkFresh(maxAge: number) {
+      const stamp = request();
+      const [actions, key] = stamp;
+      if (!actions || !key) return;
+      const previous = own();
+      if (asked?.stamp === stamp && !asked.pending) {
+        if (previous && performance.now() - previous.receivedAt < maxAge)
+          return;
+        setRefresh((revision) => revision + 1);
+      }
+      return () => {
+        const next = own();
+        return !next || next === previous || next.key !== key;
+      };
+    },
   };
 }
 
@@ -180,6 +210,22 @@ export const antigravityCloudWarning = (account: Common_Account | undefined) =>
   account?.client === "antigravity" && account.antigravity_google_cloud
     ? strings.core.antigravityRoute.warning
     : undefined;
+
+export function conversationPayerWarning(
+  payer: Common_PaidElsewhere | undefined,
+  account: Common_Account | undefined,
+): string | undefined {
+  if (!payer) return;
+  if (
+    payer.kind === "key" &&
+    !payer.path &&
+    !payer.variable &&
+    account &&
+    usesPaidBilling(account)
+  )
+    return;
+  return strings.waiting.payer.unknown(payer);
+}
 
 export function accountCostHint(
   account: Common_Account | undefined,
