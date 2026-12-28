@@ -378,11 +378,19 @@ async fn the_plan_picks_codex_from_the_selected_npm_launchers_catalogue() {
     let env = service.platform.shells.base_environment(false).unwrap().env;
     let on_path =
         crate::clients::start::find(&service.platform, AccountClient::Codex, &env).unwrap();
-    assert_eq!(on_path, core.root.path().join("bin/codex"));
+    assert_eq!(
+        fs::canonicalize(on_path).unwrap(),
+        fs::canonicalize(core.root.path().join("bin/codex")).unwrap()
+    );
     service
         .ui_preference("codex_launcher", None, Some(json!(launcher)))
         .unwrap();
-    assert_eq!(service.preferred_codex_launcher(), Some(launcher));
+    assert_eq!(
+        service
+            .preferred_codex_launcher()
+            .map(|path| fs::canonicalize(path).unwrap()),
+        Some(fs::canonicalize(launcher).unwrap())
+    );
 
     let response = planned_start(&mut owner, &project).await;
     assert_eq!(
