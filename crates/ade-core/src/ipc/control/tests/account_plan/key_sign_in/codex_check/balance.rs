@@ -293,11 +293,11 @@ async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enable
         let project = core.project("codex-balance-move");
         let source = Account::create_codex(&mut owner, "Exhausted Codex key").await;
         let target = Account::create_codex(&mut owner, "Fallback Codex").await;
-        crate::ipc::control::tests::account_plan::paid_sign_in::trust_hooks(&core, &target);
         for account in [&source, &target] {
             account.catalogue(&["gpt-6.2-sol"]);
             account.reading(&core, 20, now() + 60 * 60 * 1000);
         }
+        crate::ipc::control::tests::account_plan::paid_sign_in::trust_hooks(&core, &target);
         let started = start_codex(&mut owner, &project, &source, "worker").await;
         let terminal = &started["terminal"];
         let launch = launches.recv_timeout(BOUND).unwrap();
