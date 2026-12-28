@@ -6851,7 +6851,11 @@ for (const width of [1000, 1024, 1200, 1440]) {
     `ADE-1092 a desktop refusal stays below the stopped buttons at ${width}px`,
     { annotation: desktopStoppedCardCoverage },
     async ({ page }, info) => {
-      const terminal = legacyStopped(false);
+      const saved = legacyStopped(false);
+      const terminal: Common_Terminal = {
+        ...saved,
+        agent: { ...saved.agent, state: "ended" },
+      };
       const plan = preview(null, "start", {
         applies: true,
         reason: "account_held",
@@ -7882,7 +7886,7 @@ for (const mode of ["managed", "none"] as const) {
             "terminals",
             running,
           );
-          await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+          await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
           await view.openMenu();
           if (running)
             await publishEvent(page, "terminal.updated", 800, {
@@ -12370,7 +12374,13 @@ for (const [action, session] of [
     { annotation: stoppedCardChargeCoverage },
     async ({ page }) => {
       const view = await reviewedStoppedPayer(page, true);
+      const overviewUrl = page.url();
       await chooseStoppedPalette(page, action);
+      await settled(page);
+      await expect(
+        page,
+        "The palette must keep the single agent on Overview",
+      ).toHaveURL(overviewUrl);
       await expect(
         view.panel,
         "The palette must leave the Overview account and Start in view",
@@ -12521,7 +12531,7 @@ for (const reply of ["known", "error", "timeout"] as const) {
       await addLateAnswers(page, op);
       if (reply === "error") await refuseFromLoad(page, [op]);
       const view = await runningAntigravity(page);
-      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
       const question = await paletteRelaunch(page, "new");
       await answerIsLate(page);
       const checking = question.getByRole("button", {
