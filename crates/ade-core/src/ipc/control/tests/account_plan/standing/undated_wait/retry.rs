@@ -756,3 +756,61 @@ async fn a_lost_undated_cut_stays_down_when_reset_recovery_is_off() {
     );
     assert!(service.notifications.test_shown().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turning_off_reset_recovery_during_a_lost_cut_starts_neither_program() {
+    let (mut scene, mut owner) = Retry::new(false).await;
+    let worker = &scene.stopped[0];
+    let terminal = &worker["terminal"];
+    let id = terminal["id"].as_str().unwrap();
+    set_reset_recovery(&mut owner, worker, false, true).await;
+    scene.first_refusal(Some("reading_full")).await;
+    scene.target_quota(20, Some(now() + 60 * MINUTE));
+    drop(owner);
+    scene.core.restart();
+    let mut owner = scene.core.owner().await;
+    assert_source_ended(&scene);
+
+    let service = scene.core.service();
+    let pack = service.pty.park_handover_pack_of(id);
+    let wait_for_pack = pack.clone();
+    let due = scene.first_look + HALF_HOUR;
+    let attempt = tokio::task::spawn_blocking(move || {
+        service.pty.test_look_at_undated_limits(&service, due);
+    });
+    let parked = tokio::task::spawn_blocking(move || wait_for_pack.parks_within(BOUND))
+        .await
+        .unwrap();
+    let switch = if parked {
+        Some(
+            owner
+                .req(
+                    "role.recovery.set",
+                    json!({"role_id":worker["role"]["id"], "on_reboot":false, "on_reset":false,
+                        "on_crash":false, "authority":"ade", "expect_revision":1}),
+                )
+                .await,
+        )
+    } else {
+        None
+    };
+    pack.open();
+    attempt.await.unwrap();
+    ok(&switch.expect("the checked successor reached the handover before the switch changed"));
+
+    scene.no_start();
+    let result = owner
+        .req("terminal.list", json!({"project_id":scene.pair.project}))
+        .await;
+    let tab = ok(&result)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == id)
+        .unwrap();
+    assert_eq!(tab["generation"], terminal["generation"]);
+    assert_eq!(
+        tab["waits"]["obstacle"], "off",
+        "the tab says why the ended agent stays down"
+    );
+}
