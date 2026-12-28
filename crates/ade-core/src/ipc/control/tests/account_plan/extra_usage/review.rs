@@ -742,8 +742,54 @@ async fn a_stop_while_extra_charges_are_checked_wins_over_the_start() {
     }
 }
 
+async fn wait_for_refusal_question(
+    vendor: &ClaudeProbe,
+    reads_before: usize,
+    launches_before: usize,
+    press: &mut tokio::task::JoinHandle<Value>,
+    scene: &str,
+) {
+    let vendor_event = async {
+        loop {
+            let launched = vendor.launches.load(Ordering::SeqCst) > launches_before;
+            if vendor.reads.load(Ordering::SeqCst) > reads_before {
+                return true;
+            }
+            if launched {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let question_bound = BOUND * 2;
+    tokio::select! {
+        biased;
+        asked = vendor_event => {
+            if !asked {
+                let answer = if press.is_finished() {
+                    Some((&mut *press).await.unwrap())
+                } else {
+                    None
+                };
+                panic!("{scene}: started without a question to the client; press answer: {answer:?}");
+            }
+        }
+        answer = &mut *press => {
+            let answer = answer.unwrap();
+            if vendor.reads.load(Ordering::SeqCst) > reads_before {
+                panic!("{scene}: the press answered before the interruption: {answer}");
+            }
+            let event = if answer["ok"] == true { "started" } else { "answered" };
+            panic!("{scene}: {event} without a question to the client; press answer: {answer}");
+        }
+        _ = tokio::time::sleep(question_bound) => {
+            panic!("{scene}: no question to the client after {} s; the press is still pending", question_bound.as_secs());
+        }
+    }
+}
+
 /// What happens to the agent while the client is asked and says nothing.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Meanwhile {
     Stopped,
     Removed,
@@ -776,12 +822,13 @@ async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) 
         enabled: false,
     };
     let before = vendor.reads.load(Ordering::SeqCst);
+    let launches_before = vendor.launches.load(Ordering::SeqCst);
     let gate = matches!(meanwhile, Meanwhile::Renamed).then(|| core.service().pty.park_choice());
     let mut window = core.owner().await;
     let restart = json!({"role_id": role, "expect_generation": 1, "grace_ms": 0,
         "session": "new"});
     let restarts = op == "agent.relaunch";
-    let press = tokio::spawn(async move {
+    let mut press = tokio::spawn(async move {
         if restarts {
             let id = Uuid::now_v7();
             window.mutation("agent.relaunch", restart, id).await
@@ -789,10 +836,8 @@ async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) 
             start(&mut window, &project, "worker").await
         }
     });
-    wait("the question to the client", || {
-        (vendor.reads.load(Ordering::SeqCst) > before).then_some(())
-    })
-    .await;
+    let scene = format!("{op}, chosen={chosen}, meanwhile={meanwhile:?}");
+    wait_for_refusal_question(&vendor, before, launches_before, &mut press, &scene).await;
     match meanwhile {
         Meanwhile::Stopped => {
             let stop = stop(&started);
