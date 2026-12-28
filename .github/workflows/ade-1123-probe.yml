@@ -1,0 +1,185 @@
+name: ADE-1123 Codex hook admission
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1123-codex-hooks]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  ADE_PRODUCT_HEAD: 8f5050ced3e0cc55c2a21fdfdbfee602500d071b
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  clippy:
+    name: Clippy for ade-core tests (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - name: Keep checkout line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and exact product tree
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . \
+            ':!.github/workflows/ade-1123-probe.yml' ':!.github/workflows/quick.yml' \
+            ':!.github/ade-1123-probe/'
+          git show -s --format='%H %s' "$ADE_PRODUCT_HEAD"
+      - name: Install Linux build and test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Keep Windows fixture paths short
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Clippy for ade-core test targets
+        id: clippy
+        run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+  macos:
+    name: Clippy and hook proof timing (macOS)
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    runs-on: macos-15
+    outputs:
+      clippy: ${{ steps.clippy.outcome }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and exact product tree
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . \
+            ':!.github/workflows/ade-1123-probe.yml' ':!.github/workflows/quick.yml' \
+            ':!.github/ade-1123-probe/'
+          git show -s --format='%H %s' "$ADE_PRODUCT_HEAD"
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Clippy for ade-core test targets
+        id: clippy
+        run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+      - name: Measure the same core proof as on Linux
+        run: bash .github/ade-1123-probe/run.sh timings
+      - name: Preserve macOS hook proof timings
+        if: ${{ always() && steps.clippy.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1123-proof-macos
+          path: proof/
+          if-no-files-found: error
+
+  native:
+    name: ${{ matrix.arm }} (${{ matrix.os }})
+    if: ${{ !cancelled() && needs.clippy.result == 'success' && needs.macos.outputs.clippy == 'success' }}
+    needs: [clippy, macos]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        arm: [starts-and-migrations, conformance-and-programs, ca1db44f4-controls-with-visibility-fix]
+    steps:
+      - name: Keep checkout line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and exact product tree
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . \
+            ':!.github/workflows/ade-1123-probe.yml' ':!.github/workflows/quick.yml' \
+            ':!.github/ade-1123-probe/'
+          git show -s --format='%H %s' "$ADE_PRODUCT_HEAD"
+      - name: Install Linux build and test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Keep Windows fixture paths short
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Hook admission cases and proof timings
+        if: matrix.arm == 'starts-and-migrations'
+        id: starts
+        run: bash .github/ade-1123-probe/run.sh starts
+      - name: Compare timing of one answered proof on all three systems
+        if: ${{ !cancelled() && steps.starts.outcome != 'skipped' }}
+        run: bash .github/ade-1123-probe/run.sh timings
+      - name: Migration cases
+        if: ${{ !cancelled() && steps.starts.outcome != 'skipped' }}
+        run: bash .github/ade-1123-probe/run.sh migrations
+      - name: Conformance and all core integration programs
+        if: matrix.arm == 'conformance-and-programs'
+        run: bash .github/ade-1123-probe/run.sh programs
+      - name: Two controls on ca1db44f4 with only the visibility fix and the cases
+        if: matrix.arm == 'ca1db44f4-controls-with-visibility-fix'
+        run: bash .github/ade-1123-probe/run.sh controls
+      - name: Preserve case logs and proof timings
+        if: ${{ always() && hashFiles('proof/*.log') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1123-${{ matrix.arm }}-${{ matrix.os }}
+          path: proof/
+          if-no-files-found: error
