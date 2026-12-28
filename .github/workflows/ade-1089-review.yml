@@ -51,8 +51,8 @@ jobs:
           suite() {
             check "$1" a_long_codex_turn_keeps_the_linked_key_refusal_after_its_start_leaves_the_tail 79
             check "$1" a_late_quota_failure_on_the_previous_key_never_sets_a_subscription_limit 110
-            check "$1" continuing_a_codex_key_wait_does_not_expose_a_subscription_limit_prompt 128
-            check "$1" replacing_a_codex_key_clears_the_wait_for_the_previous_keys_balance 128
+            check "$1" continuing_a_codex_key_wait_does_not_expose_a_subscription_limit_prompt 130
+            check "$1" replacing_a_codex_key_clears_the_wait_for_the_previous_keys_balance 130
           }
           suite green
           check green a_codex_subscription_quota_failure_stays_at_its_subscription_limit 0
