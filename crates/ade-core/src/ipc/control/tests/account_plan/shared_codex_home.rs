@@ -780,6 +780,15 @@ async fn an_unknown_codex_limit_offer_names_the_conversation_payer() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_codex_replacement_keeps_the_agent_when_its_payer_changes() {
+    waiting_codex_replacement(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_codex_replacement_starts_once_when_its_payer_is_unchanged() {
+    waiting_codex_replacement(false).await;
+}
+
+async fn waiting_codex_replacement(changes: bool) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);
     let mut owner = core.owner().await;
@@ -820,29 +829,44 @@ async fn a_waiting_codex_replacement_keeps_the_agent_when_its_payer_changes() {
         (service.pty.test_pending_stops(id) == 1).then_some(())
     })
     .await;
-    assert_eq!(
-        rusqlite::Connection::open(&database)
-            .unwrap()
-            .execute(
-                "UPDATE threads SET model_provider = 'local-ollama' WHERE id = ?1",
-                [&launch.session],
-            )
-            .unwrap(),
-        1
-    );
+    if changes {
+        assert_eq!(
+            rusqlite::Connection::open(&database)
+                .unwrap()
+                .execute(
+                    "UPDATE threads SET model_provider = 'local-ollama' WHERE id = ?1",
+                    [&launch.session],
+                )
+                .unwrap(),
+            1
+        );
+    }
     {
         // Exercise the core wait fence directly. Codex completion currently records a separate
         // turn-end marker, while this fence waits for the adapter's idle observation.
         let shared = service.store_handle().unwrap();
         let mut store = shared.lock().unwrap();
         let mut adapter = store.claude_generation(id, 1).unwrap().unwrap();
+        if let Some(last_write) = service.pty.test_prompt_last_write(id) {
+            adapter.input(last_write);
+        }
         adapter.binding.idle_confirmed_at = Some(crate::supervisor::timestamp(now()));
         store.save_claude(id, &adapter).unwrap();
     }
 
     let reply = replacement.await.unwrap();
+    if !changes {
+        assert_eq!(ok(&reply)["terminal"]["generation"], 2, "{reply}");
+        assert_eq!(launches.recv_timeout(BOUND).unwrap().session, launch.session);
+        assert!(core.machine.identity_of(launch.pid).is_none());
+        assert!(launches.try_recv().is_err());
+        return;
+    }
     assert_eq!(reply["error"]["code"], "conflict", "{reply}");
-    assert_eq!(reply["error"]["details"]["state"], "terms_changed", "{reply}");
+    assert_eq!(
+        reply["error"]["details"]["state"], "terms_changed",
+        "{reply}"
+    );
     assert_eq!(core.machine.identity_of(launch.pid), Some(original));
     assert!(terminal_generation(&core, terminal, 1).is_some());
     assert!(launches.try_recv().is_err());
