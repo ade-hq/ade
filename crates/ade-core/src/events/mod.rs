@@ -603,6 +603,7 @@ impl Hub {
             ControlApprovalUpdated(data) => (Topic::Control, data.approval.project_id.clone()),
             ControlSessionUpdated(data) => (Topic::Control, Some(data.session.project_id.clone())),
             UsageChanged(data) => (Topic::Usage, Some(data.project_id.clone())),
+            UsageLimitsUpdated { .. } => (Topic::Usage, None),
             TaskUpdated(data) => (Topic::Tasks, Some(data.task.project_id.clone())),
             SprintChanged { project_id, .. }
             | SprintMembershipChanged { project_id }

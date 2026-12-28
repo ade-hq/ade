@@ -9,6 +9,7 @@ pub(crate) mod claude_usage;
 pub mod codex;
 pub(crate) mod departure;
 mod detection;
+pub(crate) mod display_limits;
 pub(crate) mod extra_usage;
 pub(crate) mod gate;
 mod generator;
@@ -1085,6 +1086,7 @@ impl Service {
                 Change::ClearAccountPreferences(id),
             ],
         )?;
+        self.usage.visible.forget_account(id);
         self.accounts.model_catalogs.remove(id);
         let paths = self.platform.paths.as_ref();
         self.accounts.model_catalogs.lists.remove(paths, id);

@@ -87,6 +87,7 @@ export function AccountChoiceRow(props: {
   noReading: boolean;
   reading: boolean;
   readFailed: boolean;
+  visibleRefresh?: boolean | undefined;
   working: readonly string[] | undefined;
   hidden: boolean;
   /** The person ticks accounts here; else the list is only to read. */
@@ -314,6 +315,7 @@ export function AccountChoiceRow(props: {
       hidden={props.hidden}
       reading={props.reading}
       readFailed={props.readFailed}
+      visibleRefresh={props.visibleRefresh}
       noReading={props.noReading}
       before={
         <Show when={props.choosing}>

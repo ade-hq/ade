@@ -506,7 +506,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
     } else {
         &[]
     };
-    // A paired phone that negotiated `usage` gets its three read operations (usage.md 5.1).
+    // A paired phone that negotiated `usage` gets its usage operations (usage.md 5.1).
     let usage_ops = if usage && principal.kind == PrincipalKind::Phone {
         crate::wire::usage::OPS
     } else {
@@ -1241,6 +1241,7 @@ pub(crate) async fn connection(
     service.hub.close_replaced_by(id);
     service.control_roles.disconnect(&binding, id);
     service.hub.detach(id);
+    service.usage.visible.release(id);
     dispatcher.abort();
     if local && features.window_close && principal.kind == PrincipalKind::Owner {
         service.window_close_disconnected(id).await;

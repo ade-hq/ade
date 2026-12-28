@@ -7,7 +7,7 @@ use super::{
     account_plan::{self, AccountPlanMode, AccountPlanSource, EffectiveAccountPlan},
     entities::{
         apply_changes, enum_text, from_json, from_text, optional_json, optional_text, read_many,
-        read_one, to_json,
+        read_one, to_json, unsigned,
     },
 };
 use crate::{
@@ -915,6 +915,21 @@ impl Store {
             |row| Ok(row.get::<_, Option<u8>>(0)?),
         )?
         .flatten())
+    }
+
+    pub(crate) fn live_account_generations(
+        &self,
+        id: &str,
+    ) -> Result<Vec<(String, u64)>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT t.id, t.generation FROM terminals t JOIN generations g
+             ON g.terminal_id = t.id AND g.n = t.generation
+             WHERE t.state IN ('starting', 'running')
+               AND json_extract(g.launch, '$.account_id') = ?1",
+            [id],
+            |row| Ok((row.get(0)?, unsigned(row.get(1)?)?)),
+        )
     }
 
     pub(crate) fn has_live_claude_account(&self, id: &str) -> Result<bool, StoreError> {

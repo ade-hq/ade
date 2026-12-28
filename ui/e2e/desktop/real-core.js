@@ -1482,7 +1482,7 @@
    * ADE-133: «Лимиты» and «Ресурсы» on the real core, after the single agent's
    * turns left recorded usage in beta. A Codex and a Qwen Code account are
    * made in the settings with an empty folder each: no client signs in, and
-   * the Codex on PATH is the harness's stand-in that cannot start, so reading
+   * the single-agent stand-in records the app-server request and reading
    * its limits ends without windows. usage.spec.ts counts the requests. The
    * reload starts this file again; `usageMark` tells that second run apart.
    */
@@ -1546,16 +1546,27 @@
     await check(
       "«Лимиты» reads Codex on opening and not Qwen Code",
       async () => {
+        await call("e2e_note", { name: "limits-armed", text: "ready" });
+        const end = Date.now() + 30_000;
         await open("limits");
-        // The row went from no reading to what the read left, with no tap.
-        await until(
-          "the Codex read without windows",
-          () =>
-            text(usageRow("account", "Codex e2e")).includes(
-              "Codex не вернул данные о лимитах. Проверьте вход в Codex и нажмите «Обновить».",
-            ),
-          30_000,
+        await call("e2e_wait", {
+          name: "limits-read",
+          timeoutMs: Math.max(0, end - Date.now()),
+        });
+        const codex = await until(
+          "the Codex row after the automatic request",
+          () => usageRow("account", "Codex e2e"),
+          Math.max(0, end - Date.now()),
         );
+        if (
+          /Не удаётся узнать лимит|Codex не вернул|Обновить/i.test(
+            text(codex),
+          ) ||
+          button("Обновить лимиты: Codex e2e", codex)
+        )
+          throw new Error(
+            `early Codex failure or refresh prompt: ${text(codex)}`,
+          );
         const qwen = usageRow("account", "Qwen e2e");
         if (!text(qwen).includes("Окно Qwen закрыто"))
           throw new Error(`the Qwen Code row says «${text(qwen)}»`);
