@@ -18,6 +18,7 @@ import { ModelPicker, demoModelOptions } from "../clients/ModelPicker";
 import { teamClientIcon } from "../clients/marks";
 import { Bar } from "../overview/parts";
 import { Dropdown } from "../shell/Dropdown";
+import { dropRepeatedEnter } from "../shell/press";
 import { strings } from "../strings";
 import { quotaRemaining, quotaTone } from "../i18n/quota";
 import {
@@ -300,6 +301,7 @@ function LiveRoleForm(props: LiveRoleFormProps) {
     <form
       class="role-form role-form-live"
       aria-labelledby={props.labelledBy}
+      onKeyDown={dropRepeatedEnter}
       onSubmit={(event) => {
         event.preventDefault();
         if (props.busy || props.submitDisabled) return;

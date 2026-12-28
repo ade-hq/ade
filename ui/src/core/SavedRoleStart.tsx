@@ -466,24 +466,21 @@ export function SavedRoleStart(props: {
       legacy()?.resolution,
       model().trim() || props.role.model,
     );
-  const cloudWarning = props.hold(() => {
-    if (legacyWords()?.cost) return;
-    const id = charged()?.start?.id ?? ready()?.id ?? launch.account();
-    return antigravityCloudWarning(
-      controls
-        .accounts()
-        ?.list()
-        .find((account) => account.id === id),
-    );
-  });
-  const plannedCostAccount = props.hold(() => {
-    if (!launch.planned() || props.role.local) return undefined;
-    const id = charged()?.start?.id ?? ready()?.id ?? launch.account();
+  const pickedForStart = () => charged()?.start?.id ?? accountChoice();
+  const costAccount = props.hold(() => {
+    if (props.role.local) return undefined;
+    const id = launch.accountForStart(pickedForStart(), legacy());
     return controls
       .accounts()
       ?.list()
-      .find((account) => account.id === id);
+      .find((row) => row.id === id);
   });
+  const cloudWarning = props.hold(() => {
+    if (legacyWords()?.cost) return;
+    return antigravityCloudWarning(costAccount());
+  });
+  const plannedCostAccount = () =>
+    launch.planned() ? costAccount() : undefined;
   const plannedCost = () =>
     cloudWarning()
       ? undefined
@@ -502,7 +499,7 @@ export function SavedRoleStart(props: {
   };
   const startTerms = () => ({
     launch: launch.terms(
-      charged()?.start?.id ?? accountChoice(),
+      pickedForStart(),
       needsModel() ? model().trim() : undefined,
       legacy(),
     ),

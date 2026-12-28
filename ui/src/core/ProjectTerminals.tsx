@@ -53,6 +53,7 @@ import { ManagedComposer } from "../dialogue/ManagedComposer";
 import { PreviousMessages } from "../dialogue/PreviousMessages";
 import { createWide } from "../dialogue/wide";
 import { TerminalSessionDialog } from "./PastSessions";
+import { LaunchCostLine } from "./LaunchCostLine";
 import {
   newRoleProfile as newRoleValues,
   type RoleProfileValues,
@@ -76,7 +77,12 @@ import {
 import { UnreadMail } from "./UnreadMail";
 import type { RoleTask } from "./CoreRoster";
 import type { RolePlaces } from "./RolePlace";
-import type { AttemptedLaunch } from "./launch-account";
+import {
+  accountCostHint,
+  launchChargeTerms,
+  shownAccount,
+  type AttemptedLaunch,
+} from "./launch-account";
 import { createResolutionRetry, type ShownResolution } from "./legacy-launch";
 import { startInPlace, type GivesPlace } from "./sent-role";
 import { StartError } from "./StartError";
@@ -85,7 +91,7 @@ import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
 import { createMedia, PHONE_QUERY, SHORT_TERMINALS } from "../shell/phone";
-import { createPress } from "../shell/press";
+import { createPointerPress, createPress } from "../shell/press";
 
 const TerminalView = lazy(async () => ({
   default: (await import("../terminal/view")).TerminalView,
@@ -1184,16 +1190,29 @@ export function createProjectTerminals(
     launch: (
       program: AgentProgram,
       resume?: Args<"terminal.create">["resume_past"],
-      target?: string,
+      account?: string,
     ) =>
       create(
         resume
           ? {
               cwd: { kind: "project", project_id: projectId() },
               resume_past: resume,
-              ...(target ? { target_account_id: target } : {}),
+              ...(account ? { target_account_id: account } : {}),
             }
-          : agentLaunchRequest(program, projectId(), worktreeId() || null),
+          : {
+              ...agentLaunchRequest(program, projectId(), worktreeId() || null),
+              ...(account
+                ? {
+                    accounts: [
+                      {
+                        client: agents[program].client,
+                        account_id: account,
+                        resolved_by: "explicit",
+                      },
+                    ],
+                  }
+                : {}),
+            },
         program,
       ),
   };
@@ -1255,6 +1274,37 @@ export function ProjectTerminals(props: {
     },
     refusal: () => props.controls.operationError(),
   });
+  const dialogueCostId = createUniqueId();
+  const dialogueAccountId = () => {
+    if (accountPlan.enabled()) {
+      const preview = accountPlan.preview.result();
+      return shownAccount(preview) ?? preview?.charge_check?.account_id;
+    }
+    if (accountPlan.mode() !== "none") return undefined;
+    return terminal()?.accounts?.find(({ client }) => client === "claude_code")
+      ?.account_id;
+  };
+  const dialogueCostAccount = () => {
+    const id = dialogueAccountId();
+    return props.controls
+      .accounts()
+      ?.list()
+      .find((row) => row.id === id);
+  };
+  const enableDialoguePress = createPointerPress(() => {
+    const tab = terminal();
+    const account = dialogueAccountId();
+    return [
+      tab?.id,
+      tab?.generation,
+      tab?.agent?.role_id,
+      tab?.agent?.session.id,
+      accountPlan.mode(),
+      account,
+      accountPlan.preview.result()?.paid_elsewhere,
+      launchChargeTerms(props.controls.accounts(), account),
+    ];
+  });
   // What a new tab gets per client; a client whose program is missing cannot
   // be started by its button (accounts.md 3.3).
   const starts = createStarts(
@@ -1271,13 +1321,14 @@ export function ProjectTerminals(props: {
   // separately for the selected session or copy target.
   const launchBlocked = (program: AgentProgram) =>
     starts.notInstalled(agents[program].client);
+  const launchAccount = (program: AgentProgram) => {
+    const client = agents[program].client;
+    return starts.starts()?.find((entry) => entry.client === client)?.start;
+  };
   /** Review B2: the account a launch uses, or why it goes without one. */
   const launchHint = (program: AgentProgram) => {
-    const client = agents[program].client;
-    const start = starts
-      .starts()
-      ?.find((entry) => entry.client === client)?.start;
-    return start ? startHint(client, start) : undefined;
+    const start = launchAccount(program);
+    return start ? startHint(agents[program].client, start) : undefined;
   };
   const launchError = () => {
     const program = props.controls.attemptedAgent();
@@ -2106,6 +2157,10 @@ export function ProjectTerminals(props: {
               program={program}
               single={Boolean(props.single)}
               freshLabel={launchName(program)}
+              defaultAccount={(() => {
+                const start = launchAccount(program);
+                return start?.kind === "account" ? start.accountId : undefined;
+              })()}
               operationError={() => operationError()}
               programBlock={
                 launchBlocked(program) ? launchHint(program) : undefined
@@ -2428,19 +2483,34 @@ export function ProjectTerminals(props: {
                       type="button"
                       class="quiet managed-enable"
                       disabled={busy()}
-                      onClick={() => {
+                      aria-describedby={
+                        accountCostHint(dialogueCostAccount(), "narrow-card")
+                          ? dialogueCostId
+                          : undefined
+                      }
+                      onPointerDown={enableDialoguePress.begin}
+                      onKeyDown={enableDialoguePress.key}
+                      onClick={(event) => {
+                        if (!enableDialoguePress.accept(event) || busy())
+                          return;
                         const tab = current();
                         if (!tab.agent) return;
+                        const account = dialogueAccountId();
                         props.controls.mutateRole("agent.relaunch", {
                           role_id: tab.agent.role_id,
                           expect_generation: tab.generation,
                           session: "resume",
                           managed: true,
+                          ...(account ? { expect_account_id: account } : {}),
                         });
                       }}
                     >
                       {strings.terminal.dialogue.composer.enable}
                     </button>
+                    <LaunchCostLine
+                      account={dialogueCostAccount()}
+                      id={dialogueCostId}
+                    />
                   </Show>
                 </DialoguePane>
               </div>

@@ -378,6 +378,7 @@ export function TerminalSessionDialog(props: {
   program: AgentProgram;
   single: boolean;
   freshLabel: string;
+  defaultAccount?: string;
   programBlock?: string;
   operationError: () => JSX.Element;
   close: () => void;
@@ -395,8 +396,6 @@ export function TerminalSessionDialog(props: {
   );
   let dialog: HTMLDialogElement | undefined;
 
-  // The fresh account can be different from both the source and the copy
-  // target. The unregistered client profile has no account to resolve.
   const gate = createMemo(() => {
     const id = picker.destination() ?? picker.selected()?.account_id;
     const actions = props.controls.accounts();
@@ -445,11 +444,17 @@ export function TerminalSessionDialog(props: {
       gateError() ||
       (gate() && gate() !== checked()?.request),
     );
-  const costAccount = press.hold(() => {
+  const startAccountId = () => {
     const resume = picker.resume();
+    return resume
+      ? (picker.destination() ?? resume.account_id ?? undefined)
+      : props.defaultAccount;
+  };
+  const shownAccountId = press.hold(startAccountId);
+  const costAccount = press.hold(() => {
     // A saved Codex session needs the core's answer about its payer.
-    if (resume?.client === "codex") return undefined;
-    const id = picker.destination() ?? resume?.account_id;
+    if (picker.resume()?.client === "codex") return undefined;
+    const id = shownAccountId();
     return props.controls
       .accounts()
       ?.list()
@@ -463,10 +468,8 @@ export function TerminalSessionDialog(props: {
       props.program,
       resume,
       destination,
-      launchChargeTerms(
-        props.controls.accounts(),
-        destination ?? resume?.account_id,
-      ),
+      shownAccountId(),
+      launchChargeTerms(props.controls.accounts(), shownAccountId()),
       blocked(),
     ];
   };
@@ -481,7 +484,7 @@ export function TerminalSessionDialog(props: {
     const started = await props.controls.launch(
       props.program,
       resume,
-      picker.destination(),
+      resume ? picker.destination() : shownAccountId(),
     );
     if (!dialog?.isConnected) return;
     if (started) props.close();

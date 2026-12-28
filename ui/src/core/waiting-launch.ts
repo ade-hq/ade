@@ -279,10 +279,21 @@ export function createWaitingLaunch(
     if (account() || isPaused(shown) || shown.choice?.applies) return;
     return shown;
   };
+  const accountForStart = (picked?: string, fromCard?: ShownResolution) => {
+    const resolution = fromCard ?? shownLegacy();
+    const shown = preview();
+    return (
+      picked ||
+      resolution?.resolution.binding.account_id ||
+      shownArgs(shown).expect_account_id ||
+      shown?.charge_check?.account_id
+    );
+  };
   return {
     naming,
     preview,
     account,
+    accountForStart,
     refusal,
     /** The same where the project's accounts are only full: nothing to set up, only to wait. */
     full: () => {
@@ -353,8 +364,7 @@ export function createWaitingLaunch(
       const shown = preview();
       const planned = shownArgs(shown).expect_account_id;
       const resolved = resolution?.resolution.binding.account_id;
-      const id =
-        picked || resolved || planned || shown?.charge_check?.account_id;
+      const id = accountForStart(picked, fromCard);
       return {
         expected: picked || own.local ? undefined : (resolved ?? planned),
         terms: [

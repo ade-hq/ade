@@ -26,6 +26,8 @@ import {
   answerWith,
   holdAnswers,
   publishEvent,
+  receivedTimes,
+  refuseFromLoad,
   releaseAnswers,
   sentTimes,
 } from "./support/late-answer";
@@ -204,6 +206,17 @@ async function expectNoRequest(page: Page, operation: string, before = 0) {
   expect(count, "changed terms were accepted").toBe(before);
 }
 
+async function expectFreshPress(
+  button: Locator,
+  operation: string,
+  before = 0,
+) {
+  const page = button.page();
+  await button.click();
+  await expect.poll(() => sentTimes(page, operation)).toBe(before + 1);
+  await expectNoRequest(page, operation, before + 1);
+}
+
 async function changePlan(
   page: Page,
   next: Result<"account.plan.preview">,
@@ -308,6 +321,7 @@ test.describe("ADE-1096 start terms", () => {
         await expect(row.getByText(/Sonnet 4\.6/i)).toBeVisible();
       });
       await expectNoRequest(page, "agent.start");
+      await expectFreshPress(button, "agent.start");
     },
   );
 
@@ -343,6 +357,7 @@ test.describe("ADE-1096 start terms", () => {
         await expect(warning).toBeVisible();
       });
       await expectNoRequest(page, "agent.start");
+      await expectFreshPress(button, "agent.start");
     },
   );
 
@@ -403,6 +418,7 @@ test.describe("ADE-1096 start terms", () => {
           await expect(form.getByText(/Sonnet 4\.6/i).first()).toBeVisible();
         });
         await expectNoRequest(page, "agent.start");
+        await expectFreshPress(button, "agent.start");
       },
     );
   }
@@ -437,6 +453,7 @@ test.describe("ADE-1096 start terms", () => {
           ({ op }) => op === "agent.handover_confirm",
         ),
       ).toEqual([]);
+      await expectFreshPress(button, "agent.relaunch");
     },
   );
 
@@ -496,6 +513,7 @@ test.describe("ADE-1096 start terms", () => {
         await expect(button).toHaveText(accountText.startByPlan(third.label));
       });
       await expectNoRequest(page, "agent.relaunch", before);
+      await expectFreshPress(button, "agent.relaunch", before);
     },
   );
 });
@@ -533,6 +551,506 @@ function resolution(account: Common_Account): Result<"account.resolve"> {
     },
   };
 }
+
+test.describe("ADE-1096 outside review controls", () => {
+  async function openRoleForm(page: Page, holdResolve = false) {
+    await setup(
+      page,
+      {
+        terminals: [],
+        roles: [],
+        planPreviews: {},
+        ...(holdResolve ? { accounts: [chargeable, alternative] } : {}),
+      },
+      holdResolve ? "account.resolve" : undefined,
+    );
+    await page.goto(`/?project=${teamId}&tab=agents`);
+    await answerWith(page, "account.resolve", {
+      ...resolution(original),
+      binding: {
+        ...resolution(original).binding,
+        resolved_by: "client_default",
+      },
+    } satisfies Result<"account.resolve">);
+    await page
+      .getByRole("button", { name: ru.team.roster.add, exact: true })
+      .click();
+    const form = page.getByRole("form", { name: ru.team.roleForm.title });
+    await form
+      .getByRole("textbox", { name: ru.team.roleForm.name, exact: true })
+      .fill("Штатный агент");
+    return form;
+  }
+
+  test(
+    "a role form rejects charges changed on the default account during its press",
+    engines,
+    async ({ page }) => {
+      const form = await openRoleForm(page);
+      const start = form.locator('button[type="submit"]');
+      await expect(start).toBeEnabled();
+      await start.scrollIntoViewIfNeeded();
+      const box = (await start.boundingBox())!;
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      const latest = { ...chargeable, updated_at: ago(0) };
+      await updateAccount(page, latest);
+      await expect(start).toBeEnabled();
+      await page.mouse.up();
+      await expectNoRequest(page, "agent.start");
+
+      await start.click();
+      await expect.poll(() => sentTimes(page, "agent.start")).toBe(1);
+      await expectNoRequest(page, "agent.start", 1);
+    },
+  );
+
+  test(
+    "a role form rejects a different default account named during its press",
+    engines,
+    async ({ page }) => {
+      const form = await openRoleForm(page);
+      const start = form.locator('button[type="submit"]');
+      await expect(start).toBeEnabled();
+      await start.scrollIntoViewIfNeeded();
+      const box = (await start.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      const next = {
+        ...alternative,
+        is_default: true,
+        overage: "possible" as const,
+        updated_at: ago(0),
+      };
+      const resolved = resolution(next);
+      await answerWith(page, "account.resolve", {
+        ...resolved,
+        binding: { ...resolved.binding, resolved_by: "client_default" },
+      } satisfies Result<"account.resolve">);
+      await updateAccount(page, {
+        ...original,
+        is_default: false,
+        updated_at: ago(0),
+      });
+      await updateAccount(page, next);
+      await page.mouse.up();
+      await expectNoRequest(page, "agent.start");
+
+      await expect(
+        form.getByRole("combobox", { name: ru.terminal.single.account }),
+      ).toContainText(next.label);
+      await start.click();
+      await expect.poll(() => sentTimes(page, "agent.start")).toBe(1);
+      const requests = (await controlRequests(page)).filter(
+        ({ op }) => op === "agent.start",
+      );
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.args).toMatchObject({ expect_account_id: next.id });
+      await expectNoRequest(page, "agent.start", 1);
+    },
+  );
+
+  test(
+    "holding Enter in the role name cannot start again after charges change",
+    engines,
+    async ({ page }) => {
+      const form = await openRoleForm(page);
+      await form
+        .getByRole("combobox", {
+          name: ru.terminal.single.account,
+          exact: true,
+        })
+        .click();
+      await page
+        .getByRole("option", { name: original.label, exact: true })
+        .click();
+      const name = form.getByRole("textbox", {
+        name: ru.team.roleForm.name,
+        exact: true,
+      });
+      const start = form.locator('button[type="submit"]');
+      await expect(start).toBeEnabled();
+      await name.focus();
+      await page.keyboard.down("Enter");
+      await expect.poll(() => sentTimes(page, "agent.start")).toBe(1);
+      await expect(start).toBeEnabled();
+      await updateAccount(page, { ...chargeable, updated_at: ago(0) });
+      await name.focus();
+      await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+      await expectNoRequest(page, "agent.start", 1);
+
+      await name.focus();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => sentTimes(page, "agent.start")).toBe(2);
+      await expectNoRequest(page, "agent.start", 2);
+    },
+  );
+
+  test(
+    "holding Enter makes new lines in the role's first task without starting",
+    engines,
+    async ({ page }) => {
+      const form = await openRoleForm(page);
+      const task = form.getByRole("textbox", {
+        name: ru.team.roleForm.instruction,
+        exact: true,
+      });
+      await expect(form.locator('button[type="submit"]')).toBeEnabled();
+      await task.fill("Первая строка");
+      await page.keyboard.down("End");
+      await page.keyboard.up("End");
+      await page.keyboard.down("Enter");
+      await page.keyboard.down("Enter");
+      await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+      await page.keyboard.insertText("Последняя строка");
+      await expect(task, "the first task keeps all the new lines").toHaveValue(
+        "Первая строка\n\n\nПоследняя строка",
+      );
+      await expectNoRequest(page, "agent.start");
+    },
+  );
+
+  async function checkHeldEnterInModel(form: Locator, operation: string) {
+    const page = form.page();
+    const list = form.getByRole("combobox", {
+      name: ru.modelPicker.model,
+      exact: true,
+    });
+    const model = form.getByRole("textbox", {
+      name: ru.modelPicker.custom,
+      exact: true,
+    });
+    await list.click();
+    await expect(
+      page.getByRole("option", { name: ru.modelPicker.other, exact: true }),
+    ).toBeVisible();
+    await page.keyboard.press("End");
+    // The first keydown belongs to the list. Its repeat reaches the new field.
+    await page.keyboard.down("Enter");
+    await expect(model).toBeFocused();
+    await model.fill("claude-opus-5-5");
+    await expect(form.locator('button[type="submit"]')).toBeEnabled();
+    await expectNoRequest(page, operation);
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await expectNoRequest(page, operation);
+
+    await expect(model).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => sentTimes(page, operation)).toBe(1);
+    await expectNoRequest(page, operation, 1);
+  }
+
+  test(
+    "holding Enter from the model list cannot start the single agent",
+    engines,
+    async ({ page }) => {
+      const role = roles[2]!;
+      await setup(page, {
+        roles: [{ ...role, state: "ended", terminal_id: null }],
+        terminals: [],
+        planPreviews: { [role.id]: plan() },
+      });
+      await page.goto(`/?project=${singleId}&tab=overview`);
+      await page
+        .getByRole("button", { name: ru.projectRun.startAgent, exact: true })
+        .click();
+      const form = page.locator(".single-agent-start:visible");
+      await form
+        .getByRole("combobox", {
+          name: ru.terminal.single.account,
+          exact: true,
+        })
+        .click();
+      await page
+        .getByRole("option", { name: original.label, exact: true })
+        .click();
+      await checkHeldEnterInModel(form, "agent.start");
+    },
+  );
+
+  test(
+    "holding Enter from the model list cannot submit a handover",
+    engines,
+    async ({ page }) => {
+      await withTerminal(page, ended(terminals[0]!, true), "terminals");
+      await page.locator(".terminal-head .role-tab-more").click();
+      await page
+        .getByRole("group", { name: roleText.more })
+        .getByRole("button", { name: ru.handover.menu, exact: true })
+        .click();
+      const form = page.getByRole("dialog", { name: ru.handover.title });
+      await expect(
+        form.getByRole("combobox", { name: ru.handover.account, exact: true }),
+      ).toContainText(original.label);
+      await checkHeldEnterInModel(form, "agent.relaunch");
+    },
+  );
+
+  async function releaseWithNamedDefault(form: Locator, button: Locator) {
+    const page = form.page();
+    const before = await sentTimes(page, "agent.start");
+    const pointer = {
+      button: 0,
+      pointerId: 1,
+      pointerType: "mouse",
+      bubbles: true,
+    };
+    await button.dispatchEvent("pointerdown", { ...pointer, buttons: 1 });
+    const late = resolution(chargeable);
+    await answerWith(page, "account.resolve", {
+      ...late,
+      binding: { ...late.binding, resolved_by: "client_default" },
+    } satisfies Result<"account.resolve">);
+    await releaseAnswers(page);
+    await expect
+      .poll(() => receivedTimes(page, "account.resolve"))
+      .toBeGreaterThan(0);
+    await button.dispatchEvent("pointerup", pointer);
+    await clickFromPointer(button);
+    await expectNoRequest(page, "agent.start", before);
+    await expect(
+      form.getByRole("combobox", { name: ru.terminal.single.account }),
+    ).toContainText(chargeable.label);
+    await expectFreshPress(button, "agent.start", before);
+  }
+
+  test(
+    "a role form can ask after five seconds of silence from account.resolve",
+    engines,
+    async ({ page }) => {
+      const form = await openRoleForm(page, true);
+      const start = form.locator('button[type="submit"]');
+      await answerIsLate(page);
+      await expect(start).toBeDisabled();
+      await expect(
+        start,
+        "Start opens after the five-second account wait",
+      ).toBeEnabled({
+        timeout: 6_500,
+      });
+      expect(await receivedTimes(page, "account.resolve")).toBe(0);
+      await releaseWithNamedDefault(form, start);
+    },
+  );
+
+  test(
+    "a silent account.resolve does not disable the single-agent form",
+    engines,
+    async ({ page }) => {
+      const role = roles[2]!;
+      await setup(
+        page,
+        {
+          planPreviews: {},
+          accounts: [chargeable, alternative],
+          roles: [{ ...role, state: "ended", terminal_id: null }],
+          terminals: [],
+        },
+        "account.resolve",
+      );
+      await page.goto(`/?project=${singleId}&tab=overview`);
+      await page
+        .getByRole("button", { name: ru.projectRun.startAgent, exact: true })
+        .click();
+      const form = page.locator(".single-agent-start:visible");
+      const start = form.locator('button[type="submit"]');
+      await answerIsLate(page);
+      await expect(start).toBeEnabled();
+      expect(await receivedTimes(page, "account.resolve")).toBe(0);
+      await releaseWithNamedDefault(form, start);
+    },
+  );
+});
+
+test.describe("ADE-1096 unnamed account at Start", () => {
+  const resolveOp = "account.resolve";
+  const checking = ru.accounts.plan.checking;
+  const choose = ru.accounts.extraCharges.unchosen;
+
+  for (const surface of ["role form", "single-agent form"] as const) {
+    const single = surface === "single-agent form";
+    async function open(page: Page, account: Common_Account, refused = false) {
+      const role = roles[2]!;
+      await setup(
+        page,
+        {
+          accounts: [account],
+          roles: single ? [{ ...role, state: "ended", terminal_id: null }] : [],
+          terminals: [],
+          planPreviews: {},
+        },
+        refused ? undefined : resolveOp,
+      );
+      if (refused) await refuseFromLoad(page, [resolveOp]);
+      await page.goto(
+        single
+          ? `/?project=${singleId}&tab=overview`
+          : `/?project=${teamId}&tab=agents`,
+      );
+      await page
+        .getByRole("button", {
+          name: single ? ru.projectRun.startAgent : ru.team.roster.add,
+          exact: true,
+        })
+        .click();
+      const form = single
+        ? page.locator(".single-agent-start:visible")
+        : page.getByRole("form", { name: ru.team.roleForm.title });
+      if (!single)
+        await form
+          .getByRole("textbox", { name: ru.team.roleForm.name, exact: true })
+          .fill("Штатный агент");
+      const start = form.locator('button[type="submit"]');
+      if (refused) {
+        await expect
+          .poll(() => receivedTimes(page, resolveOp))
+          .toBeGreaterThan(0);
+      } else {
+        await answerIsLate(page);
+      }
+      await expect(start).toBeEnabled({ timeout: single ? 1_500 : 6_500 });
+      return { form, start };
+    }
+
+    const resolveAs = async (page: Page, account: Common_Account) => {
+      const next = resolution(account);
+      await answerWith(page, resolveOp, {
+        ...next,
+        binding: { ...next.binding, resolved_by: "client_default" },
+      } satisfies Result<"account.resolve">);
+      await releaseAnswers(page);
+    };
+
+    const selectAccount = async (form: Locator, account: Common_Account) => {
+      await form
+        .getByRole("combobox", { name: ru.terminal.single.account })
+        .click();
+      await form
+        .page()
+        .getByRole("option", { name: account.label, exact: true })
+        .click();
+    };
+
+    for (const overage of ["possible", "unknown"] as const) {
+      test(
+        `${surface} asks before starting on an unnamed account with ${overage} charges`,
+        engines,
+        async ({ page }) => {
+          const account = { ...original, overage };
+          const { form, start } = await open(page, account);
+          const unnamed = form.getByText(accountText.maybePaidStart, {
+            exact: true,
+          });
+          await expect
+            .soft(unnamed, "An unnamed account has the unknown-charge line")
+            .toBeVisible();
+          await expect
+            .soft(start)
+            .toHaveAccessibleDescription(accountText.maybePaidStart, {
+              timeout: 1_000,
+            });
+          const initialReads = await sentTimes(page, resolveOp);
+          await start.click();
+          await expectNoRequest(page, "agent.start");
+          await expect(start).toHaveText(checking);
+          await expect(start).toBeDisabled();
+          await expect
+            .poll(() => sentTimes(page, resolveOp))
+            .toBe(initialReads + 1);
+
+          await resolveAs(page, account);
+          await expect(unnamed).toHaveCount(0);
+          await expect(
+            form.getByRole("combobox", { name: ru.terminal.single.account }),
+          ).toContainText(account.label);
+          const cost =
+            overage === "possible"
+              ? accountText.overagePossible
+              : accountText.overageUnknown;
+          await expect(
+            form.getByText(cost(account.label), { exact: true }),
+          ).toBeVisible();
+          await expectNoRequest(page, "agent.start");
+          await expectFreshPress(start, "agent.start");
+          const requests = (await controlRequests(page)).filter(
+            ({ op }) => op === "agent.start",
+          );
+          expect(requests[0]?.args).toMatchObject({
+            expect_account_id: account.id,
+          });
+        },
+      );
+    }
+
+    test(
+      `${surface} starts with one press on a named account with no extra charges`,
+      engines,
+      async ({ page }) => {
+        const { form, start } = await open(page, original);
+        await resolveAs(page, original);
+        await expect(
+          form.getByRole("combobox", { name: ru.terminal.single.account }),
+        ).toContainText(original.label);
+        await expect(
+          form.getByText(accountText.maybePaidStart, { exact: true }),
+        ).toHaveCount(0);
+        await expectFreshPress(start, "agent.start");
+        const requests = (await controlRequests(page)).filter(
+          ({ op }) => op === "agent.start",
+        );
+        expect(requests[0]?.args).toMatchObject({
+          expect_account_id: original.id,
+        });
+      },
+    );
+
+    for (const outcome of ["silent", "refused"] as const) {
+      test(
+        `${surface} can name an account by hand after the check is ${outcome} twice`,
+        engines,
+        async ({ page }) => {
+          const { form, start } = await open(
+            page,
+            chargeable,
+            outcome === "refused",
+          );
+          const initialReads = await sentTimes(page, resolveOp);
+          await start.click();
+          await expectNoRequest(page, "agent.start");
+          await expect
+            .poll(() => sentTimes(page, resolveOp))
+            .toBe(initialReads + 1);
+          await expect(
+            form.getByText(choose, { exact: true }),
+            "The form asks for a manual choice when the check cannot name an account",
+          ).toBeVisible({ timeout: 6_500 });
+          await expect(start).toHaveAccessibleDescription(
+            `${accountText.maybePaidStart} ${choose}`,
+          );
+          await expectNoRequest(page, "agent.start");
+          await selectAccount(form, chargeable);
+          await expect(
+            form.getByText(accountText.overagePossible(chargeable.label), {
+              exact: true,
+            }),
+          ).toBeVisible();
+          await expectFreshPress(start, "agent.start");
+          const requests = (await controlRequests(page)).filter(
+            ({ op }) => op === "agent.start",
+          );
+          expect(requests[0]?.args).toMatchObject({
+            account_id: chargeable.id,
+          });
+        },
+      );
+    }
+  }
+});
 
 for (const single of [true, false]) {
   test(
@@ -579,6 +1097,10 @@ for (const single of [true, false]) {
         await expect(next).toHaveAttribute("aria-pressed", "true");
       });
       await expectNoRequest(page, single ? "agent.start" : "terminal.create");
+      await expectFreshPress(
+        button,
+        single ? "agent.start" : "terminal.create",
+      );
     },
   );
 }
@@ -590,6 +1112,51 @@ const google: Common_Account = {
   sign_in: { ...original.sign_in, method: "google" },
 };
 const googleCloud = { ...google, antigravity_google_cloud: true };
+
+test(
+  "ADE-1096 a failed plan read keeps the single-agent default's Google Cloud warning",
+  engines,
+  async ({ page }) => {
+    await setup(page, {
+      accounts: [googleCloud],
+      roles: [{ ...roles[2]!, state: "ended", terminal_id: null }],
+      terminals: [],
+      planPreviews: {},
+    });
+    await refuseFromLoad(page, ["account.plan.get"]);
+    await page.goto(`/?project=${singleId}&tab=overview`);
+    const resolvedCloud = resolution(googleCloud);
+    await answerWith(page, "account.resolve", {
+      ...resolvedCloud,
+      binding: { ...resolvedCloud.binding, resolved_by: "client_default" },
+    } satisfies Result<"account.resolve">);
+    await page
+      .getByRole("button", { name: ru.projectRun.startAgent, exact: true })
+      .click();
+    const form = page.locator(".single-agent-start:visible");
+    await form
+      .getByRole("combobox", { name: ru.terminal.single.client })
+      .click();
+    await page
+      .getByRole("option", { name: "Antigravity", exact: true })
+      .click();
+    await expect(
+      form.getByRole("combobox", { name: ru.terminal.single.account }),
+    ).toHaveText(ru.terminal.single.launchOrderAccount(googleCloud.label));
+    const start = form.locator('button[type="submit"]');
+    await expect(start).toBeEnabled();
+    const planReads = await sentTimes(page, "account.plan.get");
+    await start.click();
+    await expect
+      .poll(() => sentTimes(page, "account.plan.get"))
+      .toBeGreaterThan(planReads);
+    await expectNoRequest(page, "agent.start");
+    await expect(
+      form.getByText(ru.core.antigravityRoute.warning, { exact: true }),
+      "The named Google Cloud account keeps its warning after the plan read fails",
+    ).toBeVisible();
+  },
+);
 
 test(
   "ADE-1096 single-agent adoption requires its own pointer-down",
@@ -759,6 +1326,7 @@ for (const continuing of [false, true]) {
         await expect(warning).toBeVisible();
       });
       await expectNoRequest(page, "project.create", before);
+      await expectFreshPress(button, "project.create", before);
     },
   );
 }

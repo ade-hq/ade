@@ -42,7 +42,11 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
-import { createPointerPress, createPress } from "../shell/press";
+import {
+  createPointerPress,
+  createPress,
+  dropRepeatedEnter,
+} from "../shell/press";
 import { strings } from "../strings";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
@@ -840,35 +844,6 @@ export function HandoverPanel(props: {
           ? { expect_account_id: unread }
           : shownArgs(shown);
   };
-  const cloudWarning = press.hold(() => {
-    if (local() || legacyWords()?.cost) return;
-    const plan = planAccount();
-    const id =
-      planMode() === "none"
-        ? ((fresh() || accountMoves()) && account()) ||
-          shownLegacy()?.resolution.binding.account_id ||
-          (sameClient() ? props.currentAccount() : defaultAccount()?.id)
-        : (plan.account_id ?? plan.expect_account_id);
-    return antigravityCloudWarning(
-      props.controls
-        .accounts()
-        ?.list()
-        .find((row) => row.id === id),
-    );
-  });
-  const accountHintId = createUniqueId();
-  const cloudWarningId = createUniqueId();
-  const costId = createUniqueId();
-  const planCostAccount = press.hold(() => {
-    if (local() || !planned() || legacyWords()?.cost || cloudWarning())
-      return undefined;
-    const plan = planAccount();
-    const id = plan.account_id ?? plan.expect_account_id;
-    return props.controls
-      .accounts()
-      ?.list()
-      .find((row) => row.id === id);
-  });
   const send = () => {
     if (submitWhy()) return;
     // A pause that came during the press is drawn after it.
@@ -951,10 +926,35 @@ export function HandoverPanel(props: {
           : undefined,
     };
   };
+  const accountForRequest = (args: HandoverSubmit["args"]) =>
+    args.local
+      ? undefined
+      : (args.account_id ??
+        args.expect_account_id ??
+        (planMode() === "none"
+          ? sameClient()
+            ? props.currentAccount()
+            : defaultAccount()?.id
+          : undefined));
+  const costAccount = press.hold(() => {
+    const id = accountForRequest(request().args);
+    return props.controls
+      .accounts()
+      ?.list()
+      .find((row) => row.id === id);
+  });
+  const cloudWarning = () =>
+    legacyWords()?.cost ? undefined : antigravityCloudWarning(costAccount());
+  const accountHintId = createUniqueId();
+  const cloudWarningId = createUniqueId();
+  const costId = createUniqueId();
+  const planCostAccount = () =>
+    planned() && !legacyWords()?.cost && !cloudWarning()
+      ? costAccount()
+      : undefined;
   const terms = () => {
     const { args, resolution, interrupts, refusal } = request();
-    const id =
-      args.account_id ?? args.expect_account_id ?? props.currentAccount();
+    const id = accountForRequest(args);
     return {
       expected:
         interrupts || refusal || args.account_id || args.local
@@ -1050,6 +1050,7 @@ export function HandoverPanel(props: {
       ref={(element) => props.ref?.(element)}
       onPointerDown={press.begin}
       onKeyDown={(event) => {
+        dropRepeatedEnter(event);
         if (event.key !== "Escape" || event.defaultPrevented) return;
         event.preventDefault();
         if (showing()) hidePack();

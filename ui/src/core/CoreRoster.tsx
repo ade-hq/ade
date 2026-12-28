@@ -678,8 +678,14 @@ function WaitingRow(props: {
               aria-busy={naming() ? "true" : undefined}
               aria-label={live.start(title())}
               aria-describedby={
-                planCost.descriptionId() ??
-                (launch.resolved() || until() ? launchAccountId : undefined)
+                [
+                  launch.resolved() || launch.account() || until()
+                    ? launchAccountId
+                    : undefined,
+                  planCost.descriptionId(),
+                ]
+                  .filter(Boolean)
+                  .join(" ") || undefined
               }
               onPointerDown={startPress.begin}
               onKeyDown={startPress.key}
@@ -1371,6 +1377,7 @@ export function CoreRoster(props: {
         {(form) => (
           <CoreRoleForm
             controls={props.controls}
+            sandbox={props.sandbox}
             defaults={form.kind === "adopt" ? form.defaults : undefined}
             draft={form.draft}
             roles={

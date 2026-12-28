@@ -379,6 +379,57 @@ function costDisclosure() {
     );
   });
 
+  test("Past Sessions fresh Start discloses and uses the resolved default", async ({
+    page,
+  }) => {
+    await setup(page);
+    await page.goto(`/?project=${singleId}&tab=terminals`);
+    await resolveSubscription(page, "client_default");
+    await answerWith(page, "terminal.list", {
+      terminals: [],
+      past_sessions: {
+        plan_account_id: null,
+        sessions: [
+          {
+            client: "claude_code",
+            account_id: spare.id,
+            session_id: "49a74f00-4a17-442e-b4ca-d660142e17d2",
+            title: "Первый разговор",
+            worktree_id: null,
+            last_activity: ago(1),
+            live: false,
+            can_move_to_plan: false,
+          },
+        ],
+      },
+    } satisfies Result<"terminal.list">);
+    await page
+      .getByRole("button", { name: "Терминал с агентом", exact: true })
+      .click();
+    await page
+      .getByRole("button", {
+        name: ru.terminal.single.separateAgent("Claude Code"),
+      })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "Claude Code" });
+    await dialog
+      .getByRole("button", { name: ru.terminal.past.fresh, exact: true })
+      .click();
+    await expectChargeDisclosure(
+      dialog,
+      dialog.locator('button[type="submit"]'),
+      subscription,
+      "terminal.create",
+    );
+    const request = (await controlRequests(page)).find(
+      ({ op }) => op === "terminal.create",
+    );
+    expect(request?.args).toMatchObject({
+      accounts: [{ client: subscription.client, account_id: subscription.id }],
+    });
+    expect(request?.args).not.toHaveProperty("resume_past");
+  });
+
   test("Retry after a refusal discloses changed charges on the named alternate account", async ({
     page,
   }) => {
