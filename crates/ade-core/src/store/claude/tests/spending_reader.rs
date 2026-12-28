@@ -373,7 +373,7 @@ fn a_repeated_unreserved_response_raises_its_charge_and_leaves_later_answers_rea
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap();
-    assert_eq!(charges, [("first".into(), 22), ("next".into(), 10)]);
+    assert_eq!(charges, [("first".to_owned(), 22), ("next".to_owned(), 10)]);
     assert_eq!(cursor(&fixture.store, &transcript.path) as u64, end);
     assert_eq!(totals(&fixture.store), Totals { spent: 32, held: 0 });
 }
@@ -384,8 +384,11 @@ fn folder_keys_and_prepaid_accounts_can_renew_a_hold_without_a_linked_slot() {
         for enabled in [true, false] {
             let (mut fixture, state, transcript) = paid_fixture(true);
             let db = &fixture.store.connection;
-            db.execute("UPDATE accounts SET kind = ?1, key_binding = NULL", [kind])
-                .unwrap();
+            db.execute(
+                "UPDATE accounts SET kind = ?1, home_origin = 'adopted', key_binding = NULL",
+                [kind],
+            )
+            .unwrap();
             db.execute(
                 "UPDATE account_spending SET enabled = ?1, key_slot = NULL",
                 [enabled],
@@ -464,6 +467,7 @@ fn renewal_books_the_answer_and_names_why_the_account_can_no_longer_pay() {
             "key_spending_replaced",
         ),
         ("UPDATE accounts SET removed_at = 1", "key_spending_off"),
+        ("UPDATE accounts SET key_binding = NULL", "key_spending_off"),
         (
             "UPDATE accounts SET key_binding = json_object('slot', 'different-entry')",
             "key_spending_replaced",
@@ -577,14 +581,15 @@ fn a_transcript_locked_at_exit_counts_as_spent_from_that_exit() {
     fs::create_dir(&transcript.path).unwrap();
     state.usage_ends.insert(transcript.path.clone(), end);
 
+    state.home = fixture.root.path().into();
+    state.binding.session.verification = AdapterVerification::Verified;
     let ended = now();
-    let result = fixture
+    fixture
         .store
-        .reconcile_observed_usage(TERMINAL, &state, true, ended)
+        .finalize_claude_usage(TERMINAL, &mut state, ended)
         .unwrap();
     assert_eq!(unresolved_at(&fixture.store), Some(ended));
-    assert!(!result.waiting_for_paid_file);
-    assert!(result.unreadable);
+    assert!(state.binding.notes.contains(&AdapterNote::UsageUnreadable));
     assert_eq!(
         totals(&fixture.store),
         Totals {
@@ -598,7 +603,7 @@ fn a_transcript_locked_at_exit_counts_as_spent_from_that_exit() {
     fs::rename(saved, &transcript.path).unwrap();
     fixture
         .store
-        .reconcile_observed_usage(TERMINAL, &state, true, ended)
+        .finalize_claude_usage(TERMINAL, &mut state, ended)
         .unwrap();
     assert_eq!(
         totals(&fixture.store),
@@ -616,6 +621,7 @@ fn the_first_open_failure_in_recovery_counts_as_spent_from_the_saved_exit() {
     let end = append(&transcript, "answer", 10_000, true);
     fs::remove_file(&transcript.path).unwrap();
     fs::create_dir(&transcript.path).unwrap();
+    state.home = fixture.root.path().into();
     state.usage_ends.insert(transcript.path, end);
     state.confirmation = Some(Confirmation::Confirmed(
         crate::claude::SessionStartEvidence {

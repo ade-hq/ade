@@ -439,16 +439,17 @@ fn current_caps(tx: &Transaction<'_>, next: &Hold<'_>) -> Result<CurrentCaps, St
     if restored == Some(true) {
         return Ok(Err(StopReason::Restored));
     }
-    let Some(slot) = slot.as_deref() else {
+    let slot = slot.as_deref();
+    if slot.is_none() && next.key_slot.is_some() {
         return Ok(Err(StopReason::Off));
-    };
-    if Some(slot) != next.key_slot {
+    }
+    if slot != next.key_slot {
         return Ok(Err(StopReason::Replaced));
     }
     let (Some(true), Some(limit), Some(period)) = (on, limit, period) else {
         return Ok(Err(StopReason::Off));
     };
-    if policy_slot.as_deref() != Some(slot) {
+    if policy_slot.as_deref() != slot {
         return Ok(Err(StopReason::Off));
     }
     let cap = AccountSpendCap {

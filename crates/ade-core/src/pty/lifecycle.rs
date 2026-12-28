@@ -1718,7 +1718,7 @@ impl Manager {
                 Some(monitor) if adapter.profile.current() => {
                     monitor.record(&mut store, &row.id, process.generation, &mut adapter)
                 }
-                _ => store.sync_claude_usage(&row.id, &mut adapter, true),
+                _ => store.finalize_claude_usage(&row.id, &mut adapter, at),
             };
             if usage.is_err() {
                 service.trace("adapter.usage.drain_failed");
@@ -1733,7 +1733,7 @@ impl Manager {
             if !adapter.profile.current() {
                 adapter = before_drain;
                 store
-                    .sync_claude_usage(&row.id, &mut adapter, true)
+                    .finalize_claude_usage(&row.id, &mut adapter, at)
                     .map_err(store_failure)?;
             }
             captured = handovers::capture(service, &store, &row, &adapter)?;
