@@ -320,7 +320,7 @@ async fn balance_mail_needs_no_resume_binding_and_retires_the_pending_launch_car
         ) else {
             panic!("the launch needs a decision")
         };
-        assert_eq!(store.connection.execute(
+        assert_eq!(core.db().execute(
             "UPDATE roles SET session = json_set(session, '$.verification', 'unverified') WHERE id = ?1",
             [&entry.view.target_role_id],
         ).unwrap(), 1);
