@@ -901,6 +901,16 @@ impl Runtime {
         Ok(())
     }
 
+    /// A repeated message id only reads the result of the first press.
+    pub(crate) fn sends_message(&self, action: &DialogueTurnAction) -> bool {
+        match action {
+            DialogueTurnAction::Submit { id, .. } | DialogueTurnAction::SendWaiting { id } => {
+                !self.queue.0.iter().any(|turn| turn.view.id == *id)
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn action(
         &mut self,
         action: &DialogueTurnAction,

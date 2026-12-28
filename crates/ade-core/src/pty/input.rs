@@ -67,7 +67,7 @@ impl Queue {
             self.typed = Some(crate::supervisor::now());
         }
         // Escape and Enter together make a new line, not a message.
-        if data.ends_with(b"\r") && !data.ends_with(b"\x1b\r") {
+        if presses_enter(data) {
             self.entered = Some(crate::supervisor::now());
         }
         for (index, &byte) in data.iter().enumerate() {
@@ -85,6 +85,10 @@ impl Queue {
             }
         }
     }
+}
+
+pub(super) fn presses_enter(data: &[u8]) -> bool {
+    data.ends_with(b"\r") && !data.ends_with(b"\x1b\r")
 }
 
 /// Capacity reserved in the input queue for one request.

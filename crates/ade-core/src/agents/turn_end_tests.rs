@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{OwnWork, TaskKind, Turn, TurnOutcome, holds_until, only_event_wait};
+use super::{Named, OwnWork, TaskKind, Turn, TurnOutcome, holds_until, only_event_wait};
 use crate::{
     agents::{
         claude::{Generation, LaunchedGeneration},
@@ -430,6 +430,125 @@ fn qwen_names_subagents_and_jobs_and_empty_lists_prove_nothing() {
         agent.report("UserPromptSubmit", json!({"prompt": "Go on"}), AT + 2);
         agent.report("StopFailure", json!({"error": code}), AT + 3);
         assert_eq!(agent.outcome(), Some((outcome, Some(code))));
+    }
+}
+
+#[test]
+fn qwen_and_opencode_only_count_a_proved_completion() {
+    let root = tempfile::tempdir().unwrap();
+    for client in [AccountClient::QwenCode, AccountClient::OpenCode2] {
+        let mut state = generation(client, root.path());
+        state.last_stop = Some(AT);
+        assert_eq!(state.ended_well_at(), None, "{client:?}");
+
+        state.turn.remember_done(AT + 1);
+        state.last_stop = Some(AT + 2);
+        assert_eq!(state.ended_well_at(), Some(AT + 1), "{client:?}");
+    }
+}
+
+#[test]
+fn claude_does_not_count_a_stop_from_a_turn_cut_by_the_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    agent.report(
+        "UserPromptSubmit",
+        json!({"prompt": "Go on", "prompt_id": "first-prompt"}),
+        AT + 1,
+    );
+    agent.report(
+        "StopFailure",
+        json!({"error": "rate_limit", "prompt_id": "first-prompt"}),
+        AT + 2,
+    );
+    assert_eq!(agent.state.binding.state, AdapterState::AtLimit);
+    agent.report("Stop", json!({"prompt_id": "first-prompt"}), AT + 3);
+    assert_eq!(agent.state.ended_well_at(), None);
+
+    agent.report(
+        "UserPromptSubmit",
+        json!({"prompt": "Try again", "prompt_id": "next-prompt"}),
+        AT + 4,
+    );
+    agent.report("Stop", json!({"prompt_id": "first-prompt"}), AT + 5);
+    assert_eq!(agent.state.ended_well_at(), None);
+    agent.report("Stop", json!({"prompt_id": "next-prompt"}), AT + 6);
+    assert_eq!(agent.state.ended_well_at(), Some(AT + 6));
+}
+
+#[test]
+fn claude_records_the_end_of_a_turn_without_a_prompt_id_while_its_limit_is_held() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    agent.report("StopFailure", json!({"error": "rate_limit"}), AT + 1);
+    agent.report("UserPromptSubmit", json!({"prompt": "Try again"}), AT + 2);
+    assert!(agent.state.turn.end.is_none());
+    agent.report("Stop", json!({}), AT + 3);
+    assert_eq!(agent.state.turn.reported_end(), Some(AT + 3));
+    assert_eq!(agent.state.ended_well_at(), None);
+    assert!(agent.state.binding.limit.is_some());
+}
+
+#[test]
+fn claude_records_background_work_named_by_a_stop_after_a_cut() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    agent.report(
+        "UserPromptSubmit",
+        json!({"prompt": "Keep an eye on it"}),
+        AT + 1,
+    );
+    agent.report("StopFailure", json!({"error": "rate_limit"}), AT + 2);
+    agent.report(
+        "Stop",
+        json!({"background_tasks": [shell("watch", "npm test")], "session_crons": []}),
+        AT + 3,
+    );
+    assert_eq!(agent.state.turn.reported_end(), Some(AT + 3));
+    assert_eq!(agent.state.turn.own_work(), OwnWork::GoesOn);
+    assert_eq!(agent.state.ended_well_at(), None);
+}
+
+#[test]
+fn antigravity_does_not_count_a_stop_from_a_turn_cut_by_the_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::Antigravity, root.path());
+    let exhausted = json!({
+        "terminationReason": "ERROR",
+        "error": "Error 429, Status: RESOURCE_EXHAUSTED",
+    });
+    let completed = json!({"terminationReason": "NO_TOOL_CALL"});
+    agent.report("PreInvocation", json!({}), AT + 1);
+    agent.report("Stop", exhausted.clone(), AT + 2);
+    assert_eq!(agent.state.binding.state, AdapterState::AtLimit);
+    agent.report("Stop", completed.clone(), AT + 3);
+    assert_eq!(agent.state.ended_well_at(), None);
+
+    agent.report("PreInvocation", json!({}), AT + 4);
+    agent.report("Stop", completed.clone(), AT + 5);
+    assert_eq!(agent.state.ended_well_at(), Some(AT + 5));
+    agent.report("PreInvocation", json!({}), AT + 6);
+    agent.report("Stop", exhausted, AT + 7);
+    agent.report("Stop", completed, AT + 8);
+    assert_eq!(agent.state.ended_well_at(), Some(AT + 5));
+}
+
+#[test]
+fn payment_sign_in_and_personal_interruptions_cannot_prove_completion() {
+    for (outcome, code) in [
+        (TurnOutcome::Failed, Some("billing_error")),
+        (TurnOutcome::SignedOut, Some("authentication_failed")),
+        (TurnOutcome::Interrupted, None),
+    ] {
+        let mut turn = Turn::default();
+        turn.ended_by_client(AT, outcome, code, Named::default(), false);
+        turn.ended_by_client(AT + 1, TurnOutcome::Done, None, Named::default(), false);
+        turn.ended_by_client(AT + 2, TurnOutcome::Done, None, Named::default(), false);
+        assert_eq!(turn.done_at, None, "{outcome:?}");
+        assert_eq!(turn.reported_end(), Some(AT + 2));
+        turn.began();
+        turn.ended_by_client(AT + 3, TurnOutcome::Done, None, Named::default(), false);
+        assert_eq!(turn.done_at, Some(AT + 3), "{outcome:?}");
     }
 }
 

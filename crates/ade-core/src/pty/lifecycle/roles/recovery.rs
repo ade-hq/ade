@@ -20,7 +20,7 @@ use crate::{
     pick::{Hold, PolicyError, Purpose},
     store::{
         AccountRecord, Episode, EpisodeState, HistoryRow, RecoveryPolicy, RecoveryWrite,
-        account_plan::EffectiveAccountPlan,
+        StoreError, account_plan::EffectiveAccountPlan,
     },
     supervisor::{
         duty::{self, MAX_ATTEMPTS},
@@ -42,6 +42,56 @@ use crate::{
 
 /// The role's session is open in a plain terminal: it goes on when that one has ended.
 pub(crate) const SESSION_OPEN: &str = "session_open";
+
+/// Compare the reading's evidence time with the stopped turn's end, falling back to the
+/// generation's end. A Claude reset no later than the evidence already accounts for the stop.
+/// A full reading can also date the stop without showing room.
+fn room_predates_stop(
+    store: &Store,
+    episode: &Episode,
+    account: &AccountRecord,
+) -> std::result::Result<bool, StoreError> {
+    let terminal = &episode.terminal_id;
+    let generation = episode.current_generation;
+    let Some(reading) = account.account.limits.as_ref() else {
+        return Ok(false);
+    };
+    let mark = store.recovery_mark(terminal, generation)?;
+    if !mark.at_limit
+        || !store
+            .claude_account(terminal, generation)?
+            .is_some_and(|bound| bound.account_id == account.account.id)
+    {
+        return Ok(false);
+    }
+    let ended = store
+        .claude_generation(terminal, generation)?
+        .and_then(|state| {
+            if state.binding.client == AccountClient::Codex {
+                crate::agents::codex_binding::own_turn_ended_at(&state)
+            } else {
+                state.turn.end.as_ref().map(|end| end.at)
+            }
+        });
+    let since = match ended {
+        Some(ended) => Some(ended),
+        None => store
+            .generation(terminal, generation)?
+            .and_then(|row| row.ended_at),
+    };
+    let Some(evidence) = store.limit_evidence_at(&account.account.id, reading)? else {
+        return Ok(false);
+    };
+    if account.account.client == AccountClient::ClaudeCode
+        && (mark.resets_at.is_some_and(|reset| reset <= evidence)
+            || since.is_some_and(|since| {
+                crate::agents::standing::claude_read_reset(reading, since).is_some()
+            }))
+    {
+        return Ok(false);
+    }
+    Ok(since.is_some_and(|since| evidence < since))
+}
 
 /// Crash episodes with admitted launches per role in a rolling day.
 const CRASH_EPISODES: u32 = 3;
@@ -746,6 +796,17 @@ impl Admission {
             && (*folder != account.file_id || !mark.allows_start(&service.sign_in_mark(&account)))
         {
             return Err(refused("sign_in_changed"));
+        }
+        if self.purpose == Purpose::Start && !self.by_time {
+            let unresolved = store
+                .undated_limit(&self.episode.terminal_id, self.episode.current_generation)
+                .map_err(store_failure)?
+                .is_some_and(|(id, _)| id == self.account_id);
+            if unresolved
+                || room_predates_stop(store, &self.episode, &account).map_err(store_failure)?
+            {
+                return Err(refused("reading"));
+            }
         }
         let account = self.judged(service, &account);
         let verdict = match self.purpose {
@@ -1553,9 +1614,36 @@ impl Manager {
         // The client whose numbers have no time is still held in the folder, and nothing newer
         // comes from it.
         let told = unknown && ran && service.undated_verdict(&account).is_some();
+        let (unresolved, due, handed_off, older) = {
+            let db = store.lock().expect("store poisoned");
+            let unresolved = db
+                .undated_limit(&episode.terminal_id, episode.current_generation)
+                .map_err(store_failure)?
+                .is_some_and(|(id, _)| id == account.account.id);
+            let due = if unresolved {
+                db.undated_limit_due(&account.account.id)
+                    .map_err(store_failure)?
+            } else {
+                None
+            };
+            let handed_off = unresolved
+                && db
+                    .undated_limit_handed_off(&account.account.id)
+                    .map_err(store_failure)?;
+            (
+                unresolved,
+                due,
+                handed_off,
+                room_predates_stop(&db, episode, &account).map_err(store_failure)?,
+            )
+        };
         if !told
+            && due.is_none()
             && !heard.limits
-            && (unknown || gate::needs_full_answer(&account, now()) || unknown_gate(&account)?)
+            && (unknown
+                || older
+                || gate::needs_full_answer(&account, now())
+                || unknown_gate(&account)?)
         {
             heard.open = Some(Question::Limits(account.account.id.clone()));
             return Ok(Attempt::busy(source));
@@ -1591,6 +1679,7 @@ impl Manager {
             .resets_at
             .filter(|reset| *reset > now());
         let verdict = service.start_verdict(&account);
+        let limit_due = due.or(recorded_reset);
         let undated = verdict == LimitVerdict::Unknown && ran;
         if verdict == LimitVerdict::Unknown {
             match service.undated_verdict(&account).filter(|_| undated) {
@@ -1598,6 +1687,10 @@ impl Manager {
                 Some((LimitVerdict::Full, reset)) => {
                     return replace(wait("limit", reset, reset.is_some()));
                 }
+                _ if handed_off || (older && recorded_reset.is_some()) => {
+                    return replace(wait("limit", limit_due, limit_due.is_some()));
+                }
+                _ if unresolved => return replace(wait("reading", None, false)),
                 _ => {
                     let reason = if account.account.client == AccountClient::Antigravity {
                         ANTIGRAVITY_PROOF
@@ -1607,6 +1700,12 @@ impl Manager {
                     return replace(wait(reason, recorded_reset, recorded_reset.is_some()));
                 }
             }
+        }
+        if unresolved || (verdict != LimitVerdict::Full && older && !by_time) {
+            if unresolved && !handed_off && recorded_reset.is_none() {
+                return replace(wait("reading", None, false));
+            }
+            return replace(wait("limit", limit_due, limit_due.is_some()));
         }
         // Every blocker counts: the latest known reset among the full
         // windows and the gates schedules the wake when all of them have one

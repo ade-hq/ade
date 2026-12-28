@@ -521,6 +521,50 @@ async fn a_limit_in_dialogue_waits_at_once_and_is_told_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialogue_worker_under_a_pm_tells_the_person_at_its_undated_limit() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let Some(core) = with_dialogue(core).await else {
+        return;
+    };
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let _pm = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "pm", "pm")
+        .await;
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    let args = dialogue_start(&pair.project, "claude_code", "developer", "worker");
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let started = ok(&response);
+    assert!(writes_in_dialogue(started));
+    let terminal = &started["terminal"];
+    for (event, payload) in [
+        ("SessionStart", json!({"source": "startup"})),
+        ("UserPromptSubmit", json!({"prompt": "Go on"})),
+        ("StopFailure", json!({"error": "rate_limit"})),
+    ] {
+        claude_reports(&core, terminal, event, payload);
+    }
+    assert_eq!(
+        shown(&mut owner, &pair.project, terminal).await,
+        (json!("at_limit"), json!("limit"))
+    );
+    wait("the dialogue worker's immediate limit notice", || {
+        core.trace
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event.stage == Stage::Core("notifications.owner_limit"))
+            .then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_claude_began_in_dialogue_is_not_the_persons_answer() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let Some((program, version)) = dialogue_package(&core).await else {

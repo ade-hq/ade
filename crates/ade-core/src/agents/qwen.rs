@@ -682,8 +682,13 @@ impl Generation {
                 Running
             }
             Some("Stop") => {
-                self.turn
-                    .ended(at, TurnOutcome::Done, None, named_work(body, at));
+                self.turn.ended_by_client(
+                    at,
+                    TurnOutcome::Done,
+                    None,
+                    named_work(body, at),
+                    self.binding.limit.is_some() || self.binding.state == AtLimit,
+                );
                 self.quota_prompt = None;
                 // The turn succeeded when the session file says its last request did.
                 self.success_prompt = prompt();
