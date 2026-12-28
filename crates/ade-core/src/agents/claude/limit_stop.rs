@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::Generation;
 use crate::wire::{
     JsonObject,
-    agents::{AdapterState, ReportArgs},
+    agents::{AdapterReportSource, AdapterState, AdapterVerification, ReportArgs},
 };
 
 /// A person who has just seen the stop can still press a key.
@@ -83,6 +83,10 @@ impl LimitStop {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TurnAfterLimit {
     prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undated: Option<super::CarriedLimit>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stopped_without_proof: bool,
 }
 
 impl TurnAfterLimit {
@@ -95,6 +99,37 @@ impl TurnAfterLimit {
 }
 
 impl Generation {
+    /// The client ended a turn without proving that it answered the prompt after this stop.
+    pub(crate) fn unproved_undated_stop(&self) -> Option<&super::CarriedLimit> {
+        let turn = self.turn_after_limit.as_ref()?;
+        turn.stopped_without_proof.then_some(turn.undated.as_ref()?)
+    }
+
+    /// A named Stop from the turn the limit cut must not end the next turn.
+    pub(crate) fn stop_of_another_prompt(&self, report: &ReportArgs) -> bool {
+        report.source == AdapterReportSource::ClaudeHook
+            && report.event.as_deref() == Some("Stop")
+            && !report.truncated
+            && report
+                .payload
+                .get("agent_id")
+                .and_then(Value::as_str)
+                .is_none()
+            && self.binding.session.verification == AdapterVerification::Verified
+            && report.payload.get("session_id").and_then(Value::as_str)
+                == self.binding.session.id.as_deref()
+            && matches!(
+                self.binding.state,
+                AdapterState::Running | AdapterState::WaitingApproval
+            )
+            && self
+                .turn_after_limit
+                .as_ref()
+                .and_then(|turn| turn.prompt.as_deref())
+                .zip(report.payload.get("prompt_id").and_then(Value::as_str))
+                .is_some_and(|(current, reported)| current != reported)
+    }
+
     /// The limit of the session is over once the model has answered a turn that began after it. The
     /// prompt alone proves nothing, since it can meet the same limit again. Work that the turn cut by
     /// the limit left behind can still report a tool, and its `Stop` can come late, before the next
@@ -106,19 +141,63 @@ impl Generation {
     pub(super) fn answered_after_limit(&mut self, report: &ReportArgs, at: i64) {
         use AdapterState::{Running, WaitingApproval};
         let said = |name: &str| report.payload.get(name).and_then(Value::as_str);
-        let prompt = said("prompt_id");
+        let prompt = if report.truncated {
+            None
+        } else {
+            said("prompt_id")
+        };
         let event = report.event.as_deref();
+        if event == Some("StopFailure")
+            && said("error") == Some("rate_limit")
+            && said("agent_id").is_none()
+        {
+            self.turn_after_limit = None;
+            return;
+        }
         if event == Some("UserPromptSubmit") {
             // A notice that joins a running turn begins none.
             let joins = crate::agents::client_began(report)
                 && matches!(self.binding.state, Running | WaitingApproval);
             if self.binding.limit.is_some() && !joins {
+                let undated = if self.binding.state == AdapterState::AtLimit {
+                    let since =
+                        crate::wire::accounts::parse_limit_timestamp(&self.binding.state_since);
+                    self.carried()
+                        .cloned()
+                        .or_else(|| {
+                            Some(super::CarriedLimit {
+                                generation: self.generation,
+                                since: since?,
+                                resets_at: self.limit_reset(i64::MIN),
+                                by_person: false,
+                            })
+                        })
+                        .filter(|limit| limit.resets_at.is_none())
+                } else {
+                    self.turn_after_limit
+                        .as_ref()
+                        .and_then(|turn| turn.undated.clone())
+                };
                 let prompt = prompt.map(str::to_owned);
-                self.turn_after_limit = Some(TurnAfterLimit { prompt });
+                self.turn_after_limit = Some(TurnAfterLimit {
+                    prompt,
+                    undated,
+                    stopped_without_proof: false,
+                });
             }
             return;
         }
-        if !(self.turn_after_limit.as_ref()).is_some_and(|turn| turn.is_named(prompt)) {
+        let Some(turn) = &mut self.turn_after_limit else {
+            return;
+        };
+        if !turn.is_named(prompt) {
+            if event == Some("Stop")
+                && said("agent_id").is_none()
+                && (prompt.is_none() || turn.prompt.is_none())
+                && turn.undated.is_some()
+            {
+                turn.stopped_without_proof = true;
+            }
             return;
         }
         match event {

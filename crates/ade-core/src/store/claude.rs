@@ -491,6 +491,15 @@ impl Store {
             } else {
                 past.turn.end.as_ref().map(|end| end.at)
             };
+            if same && let Some(unproved) = past.unproved_undated_stop() {
+                let mut limit = unproved.clone();
+                limit.by_person |= by_person;
+                limit.resets_at = mark.resets_at.or_else(|| read_reset(limit.since));
+                if limit.resets_at.is_none() {
+                    limit.resets_at = self.live_limit_reset(terminal, n, limit.since)?;
+                }
+                return Ok(still_waits(limit));
+            }
             if n + 1 == generation
                 && same
                 && row.ended_at.is_none()
@@ -577,13 +586,17 @@ impl Store {
         state: &Generation,
     ) -> Result<Option<Option<Millis>>, StoreError> {
         let held = super::recovery::held_limit(state);
-        if held != Some(None)
-            || state.binding.client != AccountClient::ClaudeCode
-            || state.binding.state != AdapterState::AtLimit
+        let unproved = state.unproved_undated_stop();
+        if unproved.is_none()
+            && (held != Some(None)
+                || state.binding.client != AccountClient::ClaudeCode
+                || state.binding.state != AdapterState::AtLimit)
         {
             return Ok(held);
         }
-        let Some(since) = crate::wire::accounts::parse_limit_timestamp(&state.binding.state_since)
+        let Some(since) = unproved
+            .map(|limit| limit.since)
+            .or_else(|| crate::wire::accounts::parse_limit_timestamp(&state.binding.state_since))
         else {
             return Ok(held);
         };
@@ -596,10 +609,16 @@ impl Store {
         let reset = reading
             .as_ref()
             .and_then(|reading| standing::claude_read_reset(reading, since));
-        Ok(Some(match reset {
+        let reset = match reset {
             Some(reset) => Some(reset),
             None => self.live_limit_reset(terminal, state.generation, since)?,
-        }))
+        };
+        // Without a date, a crash still qualifies as a crash. The adapter keeps the
+        // pending stop and recovery admission checks its quota before any launch.
+        if unproved.is_some() && reset.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(reset))
     }
 
     /// Whether a move to another account ended this generation, on either side of it. A move ends

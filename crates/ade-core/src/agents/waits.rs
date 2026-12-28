@@ -73,6 +73,7 @@ pub(crate) struct Reset {
     pub written: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct Tab<'a> {
     pub id: &'a str,
     pub project: Option<&'a str>,
@@ -150,29 +151,36 @@ pub(crate) fn read_with_mail(
             .into(),
         ));
     }
+    let unproved_stop = adapter.and_then(Generation::unproved_undated_stop);
     let moves = Moves {
         blocked: store
             .active_move_block(tab.id)?
             .map(|block| (block.block_id, block.created_at)),
         running: store.running_move(&tab.binding.role_id)?.is_some(),
         automatic: match tab.project {
-            Some(project) if tab.binding.state == AdapterState::AtLimit => {
+            Some(project)
+                if tab.binding.state == AdapterState::AtLimit || unproved_stop.is_some() =>
+            {
                 store.moves_by_itself(project)?
             }
             _ => false,
         },
     };
-    let mut wait = rule(tab, &moves, now);
-    if wait
-        .as_ref()
-        .is_some_and(|wait| wait.reason == WaitReason::Limit)
-        && line_bound(tab).is_some_and(|bound| now < bound)
-        && store
-            .recovery_policy(&tab.binding.role_id)?
-            .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset))
-    {
-        wait = None;
-    }
+    let visible_wait = |tab: &Tab| -> Result<Option<Waits>, StoreError> {
+        let wait = rule(tab, &moves, now);
+        if wait
+            .as_ref()
+            .is_some_and(|wait| wait.reason == WaitReason::Limit)
+            && line_bound(tab).is_some_and(|bound| now < bound)
+            && store
+                .recovery_policy(&tab.binding.role_id)?
+                .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset))
+        {
+            return Ok(None);
+        }
+        Ok(wait)
+    };
+    let wait = visible_wait(tab)?;
     if moves.running
         || wait
             .as_ref()
@@ -183,7 +191,19 @@ pub(crate) fn read_with_mail(
     if let Some((account, limit)) = store.undated_limit(tab.id, tab.generation)? {
         // Keep the ordinary rule for when a limit calls for a person, including Claude's
         // idle confirmation and the time a project gives its own move.
-        let immediate = wait.is_some()
+        let ordinary_wait = if wait.is_none() && unproved_stop.is_some() {
+            let mut binding = tab.binding.clone();
+            binding.state = AdapterState::AtLimit;
+            binding.state_since = timestamp(limit.since);
+            visible_wait(&Tab {
+                binding: &binding,
+                ..(*tab).clone()
+            })?
+            .is_some_and(|wait| wait.reason == WaitReason::Limit)
+        } else {
+            wait.is_some()
+        };
+        let immediate = ordinary_wait
             && if let Some(project) = tab.project {
                 store.agent_mode(project)? == Some(AdapterAgentMode::Single)
                     || tab.binding.notes.contains(&AdapterNote::ManagedDialogue)

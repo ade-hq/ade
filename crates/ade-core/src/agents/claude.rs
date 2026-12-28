@@ -819,6 +819,7 @@ impl Generation {
                 Some("quota_auto_resume_fired") => {
                     self.binding.limit = None;
                     self.notice_limit = None;
+                    self.turn_after_limit = None;
                     Running
                 }
                 Some("idle_prompt") => {
@@ -999,6 +1000,7 @@ impl Generation {
     }
 
     pub(super) fn bind(&mut self, id: &str, by: AdapterBoundBy, at: i64) {
+        self.turn_after_limit = None;
         self.compaction_observed_at = None;
         self.compaction_reread = None;
         self.compaction_half = None;
@@ -1023,6 +1025,7 @@ impl Generation {
     }
 
     pub(super) fn unverify(&mut self, at: i64) {
+        self.turn_after_limit = None;
         self.observed_model = None;
         self.binding.session.verification = AdapterVerification::Unverified;
         self.binding.session.resumable = false;

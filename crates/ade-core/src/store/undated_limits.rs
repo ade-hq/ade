@@ -49,6 +49,7 @@ impl Store {
                 state.binding.session.id.is_some()
                     && (state.binding.state == AdapterState::AtLimit
                         || state.ended_in == Some(AdapterState::AtLimit)
+                        || state.unproved_undated_stop().is_some()
                         || (!matches!(
                             state.binding.state,
                             AdapterState::Running | AdapterState::WaitingApproval
@@ -86,6 +87,7 @@ impl Store {
                AND (?1 IS NULL OR json_extract(g.launch, '$.account_id') = ?1)
                AND (json_extract(g.launch, '$.adapter.binding.state') = 'at_limit'
                     OR json_extract(g.launch, '$.adapter.ended_in') = 'at_limit'
+                    OR json_extract(g.launch, '$.adapter.turn_after_limit.stopped_without_proof') = 1
                     OR (json_extract(g.launch, '$.adapter.binding.state') NOT IN ('running', 'waiting_approval')
                         AND json_type(g.launch, '$.adapter.carried_limit') = 'object'
                         AND json_type(g.launch, '$.adapter.carried_limit.resets_at') = 'null'))",
@@ -118,6 +120,38 @@ impl Store {
         }
         waits.sort_by(|a, b| (a.since, &a.terminal).cmp(&(b.since, &b.terminal)));
         Ok(waits)
+    }
+
+    /// Keep a proved return of room even if the account subsequently gets a different reading.
+    pub(crate) fn release_unproved_stop_on_room(
+        &self,
+        terminal: &str,
+        generation: u64,
+        account: &str,
+    ) -> Result<bool, StoreError> {
+        let Some(state) = self.claude_generation(terminal, generation)? else {
+            return Ok(false);
+        };
+        if state.unproved_undated_stop().is_none()
+            || !self
+                .limit_before_resume(
+                    terminal,
+                    generation + 1,
+                    &state.binding.session,
+                    Some(account),
+                )?
+                .1
+        {
+            return Ok(false);
+        }
+        self.connection.execute(
+            "UPDATE generations SET launch = json_set(json_remove(launch,
+                '$.adapter.turn_after_limit', '$.adapter.carried_limit'),
+                '$.adapter.binding.limit', NULL, '$.adapter.released_undated_resume', json('true'))
+             WHERE terminal_id = ?1 AND n = ?2",
+            params![terminal, super::entities::sqlite_integer(generation)?],
+        )?;
+        Ok(true)
     }
 
     /// Claim the ordinary notice before the account handoff can count this stop.

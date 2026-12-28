@@ -696,6 +696,9 @@ impl Manager {
         if state.binding.session.verification == AdapterVerification::Unverified {
             return Ok(ClaudeReport::Admitted);
         }
+        if state.stop_of_another_prompt(report) {
+            return Ok(ClaudeReport::DisplayOnly);
+        }
         let before = state.clone();
         if let Some(at) = process.writer.last_write() {
             state.input(at);
@@ -1930,9 +1933,15 @@ impl Manager {
 
     pub(crate) fn follow_limit_account(&self, service: &Service, store: &Store, account: &str) {
         let publish_resolved = || -> std::result::Result<(), StoreError> {
-            if store.undated_limit_handed_off(account)? {
+            let handed_off = store.undated_limit_handed_off(account)?;
+            let claude = store
+                .account(account)?
+                .is_some_and(|row| row.account.client == AccountClient::ClaudeCode);
+            if handed_off || claude {
                 for (id, generation, _, _) in store.undated_limit_candidates(Some(account))? {
-                    if store.undated_limit(&id, generation)?.is_none()
+                    let released =
+                        claude && store.release_unproved_stop_on_room(&id, generation, account)?;
+                    if (released || handed_off && store.undated_limit(&id, generation)?.is_none())
                         && let Some(row) = store.terminal(&id)?
                     {
                         let _ = self.publish_updated(service, store, row);
