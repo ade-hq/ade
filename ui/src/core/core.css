@@ -1544,6 +1544,16 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   --role-lead-width: minmax(max-content, 8rem);
 }
 
+@container role-head (max-width: 36rem) {
+  .terminal-head .role-tab-actions:has(> .role-tab-lead button.primary) {
+    --role-lead-width: minmax(0, 8rem);
+  }
+
+  .terminal-head .role-tab-lead button.primary .role-action-label {
+    white-space: normal;
+  }
+}
+
 .terminal-head .role-tab-actions:has(> .role-tab-lead:empty) {
   --role-lead-width: 0px;
 }
