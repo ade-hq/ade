@@ -6910,17 +6910,25 @@ test(
   "ADE-1092 the palette cannot start a stopped agent before the payer answer",
   { annotation: stoppedCardChargeCoverage },
   async ({ page }) => {
+    await page.clock.install();
     const account: Common_Account = { ...legacyIncluded, overage: "possible" };
     const view = await stoppedCardWithAccount(page, 390, account, true);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
     await page.keyboard.press("Control+K");
     const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
     const label = ru.actions.labels.roleStart;
     await palette.getByRole("combobox").fill(label);
-    await palette.getByRole("option", { name: label, exact: true }).click();
+    // Attempt the press while the row is disabled. A regular Playwright click
+    // waits for the deadline, when a new press is allowed.
+    await palette
+      .getByRole("option", { name: label, exact: true })
+      .dispatchEvent("click");
+    await page.clock.runFor(500);
     expect(
       await view.relaunches(),
       "The palette sends no Start before the payer answer",
     ).toEqual([]);
+    await page.clock.resume();
     if (await palette.isVisible()) await page.keyboard.press("Escape");
     await answerWith(
       page,
@@ -7164,7 +7172,15 @@ test(
     await expect(accountLine).toContainText(account.label);
     await expect(start).toBeEnabled();
     await expect(cost).toHaveCount(0);
+    await start.scrollIntoViewIfNeeded();
     const box = await stoppedButtonBox(start);
+    expect(
+      await start.evaluate(
+        (button, { x, y }) => button.contains(document.elementFromPoint(x, y)),
+        box,
+      ),
+      "The pointer must land on Start",
+    ).toBe(true);
     await page.mouse.move(box.x, box.y);
     await page.mouse.down();
     try {
