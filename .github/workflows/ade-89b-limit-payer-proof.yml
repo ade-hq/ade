@@ -1,0 +1,84 @@
+name: ADE-89b Codex payer proof
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-89b-codex-limit-proof]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+  BEFORE: 65da82d34a1a881e30c692541d01400d994850e0
+  PRODUCT: f8ebc1162ae3b6821bef329d807b9113776796ff
+
+jobs:
+  compile:
+    name: Clippy (${{ matrix.os }}, ${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: &focused-matrix
+        include:
+          - { os: ubuntu-24.04, arm: before }
+          - { os: windows-2025, arm: before }
+          - { os: ubuntu-24.04, arm: candidate }
+          - { os: windows-2025, arm: candidate }
+    defaults: &bash
+      run:
+        shell: bash
+    steps:
+      - &line-endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - &cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - &prepare
+        run: bash scripts/ci/ade-89b-limit-payer-proof.sh "${{ matrix.arm }}" prepare
+      - run: bash scripts/ci/ade-89b-limit-payer-proof.sh "${{ matrix.arm }}" compile
+
+  focused:
+    name: Limit offers (${{ matrix.os }}, ${{ matrix.arm }})
+    needs: compile
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: *focused-matrix
+    defaults: *bash
+    steps:
+      - *line-endings
+      - *checkout
+      - *cache
+      - *prepare
+      - &tmp-linux
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - &tmp-windows
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - run: bash scripts/ci/ade-89b-limit-payer-proof.sh "${{ matrix.arm }}" cases
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: limit-offers-${{ matrix.os }}-${{ matrix.arm }}
+          path: proof-logs
