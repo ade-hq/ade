@@ -1276,7 +1276,7 @@ test(
   },
 );
 
-test("ADE-1145 role rows keep the same height in every state", async ({
+test("ADE-1145 phone cards fit their content and desktop rows keep equal height", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 900 });
@@ -1286,7 +1286,18 @@ test("ADE-1145 role rows keep the same height in every state", async ({
     has: page.locator("a.agent-row"),
   });
   await expect(rows).toHaveCount(7);
-  for (const width of [390, 1440]) {
+  expect(await horizontalOverflow(page)).toEqual([]);
+  for (const card of await rows.all()) {
+    const link = card.locator("a.agent-row");
+    await expect(link).toBeVisible();
+    const action = card.locator(".global-roster-relaunch");
+    if (!(await action.count())) continue;
+    await expect(action).toBeVisible();
+    const linkBox = (await link.boundingBox())!;
+    const actionBox = (await action.boundingBox())!;
+    expect(actionBox.y).toBeGreaterThanOrEqual(linkBox.y + linkBox.height);
+  }
+  for (const width of [1024, 1440, 2560]) {
     await page.setViewportSize({ width, height: 900 });
     await expect
       .poll(

@@ -271,13 +271,20 @@
   display: none;
 }
 
+@container (width < 52rem) {
+  .global-roster .roster-item:has(> .global-roster-relaunch) {
+    row-gap: var(--space-1);
+    padding-block-end: var(--space-2);
+  }
+}
+
 /* The link reserves a track for its sibling button, before the arrow. */
 @container (min-width: 52rem) {
   .global-roster :is(.roster-columns, .roster-item) {
-    --roster-action-width: 7rem;
+    --roster-action-width: 7.75rem;
     --roster-arrow-width: 1.25rem;
     --roster-action-end: calc(
-      var(--space-3) + 1px + var(--space-3) + var(--roster-arrow-width)
+      var(--space-3) + 1px + var(--space-2) + var(--roster-arrow-width)
     );
   }
 
@@ -293,10 +300,18 @@
     position: relative;
   }
 
+  .global-roster:has(.global-roster-next-account) .roster-table {
+    --roster-account-width: 11rem;
+  }
+
   .global-roster :is(.roster-columns, .agent-row) {
+    column-gap: var(--space-2);
     grid-template-columns:
-      2.5rem minmax(8rem, 1.15fr) minmax(0, 1.3fr) minmax(0, 1fr)
-      minmax(0, 0.9fr) minmax(0, 1.15fr)
+      2.5rem minmax(9.25rem, 1.15fr) minmax(0, 1.3fr) minmax(
+        var(--roster-account-width, 0px),
+        1fr
+      )
+      minmax(11rem, 1fr) minmax(0, 0.9fr)
       var(--roster-action-width) var(--roster-arrow-width);
   }
 
@@ -355,8 +370,8 @@
 
   .global-roster-relaunch:not([data-checking-charges]) .role-action-label {
     max-inline-size: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    line-height: 1.1;
   }
 
   .global-roster a.agent-row {

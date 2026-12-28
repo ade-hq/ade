@@ -4277,6 +4277,7 @@ export const en = {
     },
     /** ADE-182: «Агенты» in the rail, the roles of every project. */
     global: {
+      nextAccount: (account: string) => `Next: ${account}`,
       loading: "Reading the projects' roles…",
       summary: (roles: number, projects: number) =>
         `${counted(roles, {

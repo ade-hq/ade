@@ -17,6 +17,7 @@ import {
   createProjectTerminals,
   type ProjectTerminalActions,
 } from "../core/ProjectTerminals";
+import { accountName } from "../core/launch-account";
 import { StartError } from "../core/StartError";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import {
@@ -53,7 +54,7 @@ export function RowStart(props: {
   terminal: Common_Terminal;
   sandbox?: true;
   accountId?: string;
-  onNextAccount: (line: string | undefined) => void;
+  onNextAccount: (line: { label: string; title: string } | undefined) => void;
 }) {
   const line = createRoleStartLine({
     get controls() {
@@ -80,12 +81,15 @@ export function RowStart(props: {
     return account &&
       account.id !== props.accountId &&
       !line.hasChargeDisclosure()
-      ? account.line
+      ? {
+          label: accountName(props.controls.accounts(), account.id),
+          title: account.line,
+        }
       : undefined;
   }, props.onNextAccount);
   onCleanup(() => props.onNextAccount(undefined));
   const label = () =>
-    props.terminal.state === "exited" && !line.hasChargeDisclosure()
+    props.terminal.state === "exited" && !checkingCharges()
       ? strings.terminal.role.start
       : line.action.label;
   const checkingCharges = () => {

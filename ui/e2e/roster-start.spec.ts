@@ -929,7 +929,8 @@ test("ADE-1145 the roster names the account the guarded Start selects", async ({
   await expect(start(changed.title)).toBeEnabled();
   await expect(start(same.title)).toBeEnabled();
   await expect(next(changed.title)).toBeVisible();
-  await expect(next(changed.title)).toContainText(
+  await expect(next(changed.title)).toHaveText("Дальше: " + selected.label);
+  expect(await next(changed.title).getAttribute("title")).toContain(
     ru.core.launchAccount.newChosen(selected.label),
   );
   await expect(next(changed.title)).not.toContainText(plannedAccount.label);
@@ -1024,6 +1025,16 @@ test("ADE-1145 a disabled Start keeps its reason visible at 390px", async ({
       ) => {
         for (const viewport of viewports) {
           await page.setViewportSize(viewport);
+          if (phase === "ready") await expectWholeRowWords(next(changed));
+          if (phase === "refused")
+            await expectWholeRowWords(item(same).locator(".agent-row-state"));
+          if (
+            phase === "starting" &&
+            (viewport.width === 390 || viewport.width === 1440)
+          ) {
+            await expect(button(same)).toBeDisabled();
+            await expectWholeRowWords(reason);
+          }
           await shot(page, {
             path: info.outputPath(
               `ade-1145-${info.project.name}-${language}-${viewport.width}-${phase}.png`,
@@ -1035,6 +1046,7 @@ test("ADE-1145 a disabled Start keeps its reason visible at 390px", async ({
       await expect(button(changed)).toBeEnabled();
       await expect(button(same)).toBeEnabled();
       await expect(next(changed)).toContainText(selected.label);
+      await expect(button(paid)).toBeEnabled();
       await expect(next(same)).toHaveCount(0);
       await expect(
         item(paid).getByText(

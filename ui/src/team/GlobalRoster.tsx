@@ -111,7 +111,7 @@ function RosterRow(props: {
   /** What a card says of the account: it has no column names. `alone`: of the model too. */
   onCard?: { line: string; alone: boolean };
   accountMissing: boolean;
-  nextAccount?: string;
+  nextAccount?: { label: string; title: string };
   state: string;
   progress?: { line: string; late?: string };
   task: RoleTask | null | undefined;
@@ -197,8 +197,8 @@ function RosterRow(props: {
           </Show>
           <Show when={props.nextAccount}>
             {(line) => (
-              <span class="global-roster-next-account" title={line()}>
-                {line()}
+              <span class="global-roster-next-account" title={line().title}>
+                {text.global.nextAccount(line().label)}
               </span>
             )}
           </Show>
@@ -371,7 +371,10 @@ function CoreTabRow(props: {
     props.controls,
     () => props.terminal,
   );
-  const [nextAccount, setNextAccount] = createSignal<string>();
+  const [nextAccount, setNextAccount] = createSignal<{
+    label: string;
+    title: string;
+  }>();
   const recovery = useRoleRecovery(() => agent().role_id);
   const local = () => Boolean(props.controls.savedModel(agent().role_id).local);
   const back = () => comesBack(props.terminal, recovery())?.kind;
