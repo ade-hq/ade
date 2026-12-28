@@ -1324,9 +1324,25 @@
       await working();
       await more();
       await press(action, header());
-      const asked = await until("the question", question);
+      let checking = false;
+      const asked = await until("the question and its final action", () => {
+        const group = question();
+        if (!group) {
+          if (checking) throw new Error("the question closed during the check");
+          return null;
+        }
+        const pending = button("Проверяем доплату…", group);
+        if (!pending) return group;
+        if (!pending.disabled)
+          throw new Error("confirmation enabled during the charge check");
+        if (!checking) void log(`waiting for the charge check before «${yes}»`);
+        checking = true;
+        return null;
+      });
       if (!button(yes, asked))
-        throw new Error(`the question offers no «${yes}»`);
+        throw new Error(
+          `the question offers no «${yes}»: ${all("button", asked).map(text).join(", ")}`,
+        );
       await press("Отмена", asked);
       await until("the question to close", () => !question());
       if (reported() !== "running")
