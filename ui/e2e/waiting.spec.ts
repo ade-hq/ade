@@ -301,6 +301,16 @@ test("the Overview names a question ahead of an older rejected-key wait", async 
   page,
 }) => {
   const setup = nothingWaits();
+  const subscription = accounts.find(({ id }) => id === mainAccount)!;
+  const linked = {
+    ...subscription,
+    kind: "api_key",
+    key: {
+      state: "stored",
+      added_at: subscription.created_at,
+      checked_at: subscription.updated_at,
+    },
+  } as const;
   const worker = setup.waiting.terminals.find(
     ({ id }) => id === workerTerminal,
   )!;
@@ -316,24 +326,40 @@ test("the Overview names a question ahead of an older rejected-key wait", async 
     id: "01a254bc-f780-7041-8041-000000000103",
     title: "ПМ",
     key_sign_in_refusal: undefined,
-    agent: { ...worker.agent!, role_id: leadRole, state: "waiting_approval" },
+    agent: { ...worker.agent!, role_id: leadRole, state: "waiting_input" },
+    waits: undefined,
+  } satisfies Common_Terminal;
+  setup.waiting.terminals.push(pm);
+  const linkedSetup = {
+    ...setup,
+    accounts: accounts.map((account) =>
+      account.id === mainAccount ? linked : account,
+    ),
+  };
+  await open(page, linkedSetup, { url: "/" });
+  const card = page.locator(
+    `.rail [data-project-id="${teamId}"] .project-item-state`,
+  );
+  await expect(card).toContainText("ключ API отклонён");
+  await page
+    .locator(".workspace > .sections")
+    .getByRole("link", { name: labels.ru.overview, exact: true })
+    .click();
+  const summary = page.locator(
+    `.project-now[data-project="${teamProject.key}"] .project-now-line[data-line="stands"]`,
+  );
+  await expect(summary).toContainText("ключ API отклонён");
+  await publishTerminal(page, {
+    ...pm,
+    agent: { ...pm.agent, state: "waiting_approval" },
     waits: {
       id: "permission:1:question",
       reason: "question",
       since: new Date().toISOString(),
     },
-  } satisfies Common_Terminal;
-  setup.waiting.terminals.push(pm);
-
-  await open(page, setup);
-  const card = page.locator(
-    `.rail [data-project-id="${teamId}"] .project-item-state`,
-  );
-  const summary = page.locator(
-    `.project-now[data-project="${teamProject.key}"] .project-now-line[data-line="stands"]`,
-  );
-  await expect(card).toContainText("ждёт ответа");
-  await expect(summary).toContainText("ждёт ответа");
+  });
+  await expect.soft(card).toContainText("ждёт ответа");
+  await expect.soft(summary).toContainText("ждёт ответа");
 });
 
 test("a replaced Codex key leaves the idle worker's unread row in the Overview", async ({
