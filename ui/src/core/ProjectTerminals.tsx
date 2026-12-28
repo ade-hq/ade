@@ -6,8 +6,6 @@ import {
   createSignal,
   createUniqueId,
   lazy,
-  onCleanup,
-  onMount,
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -111,6 +109,10 @@ function stoppedRoleReason(terminal: Common_Terminal) {
     return text.stoppedRole.failed;
 }
 
+// A phone viewport already guarantees a narrow card. A wide viewport can
+// contain either layout, so its controls wait for the pane's first measurement.
+const narrowStoppedWindow = () => window.matchMedia("(width < 30rem)").matches;
+
 function StoppedCard(props: {
   terminal: Common_Terminal;
   transcript: string | undefined;
@@ -120,22 +122,34 @@ function StoppedCard(props: {
   buttonRef: (element: HTMLButtonElement) => void;
   startRef: (element: HTMLDivElement) => void;
   notesRef: (element: HTMLDivElement) => void;
-  narrow: boolean;
-  setNarrow: (narrow: boolean) => void;
+  narrow: boolean | undefined;
+  measured: (start: HTMLDivElement, narrow: boolean) => void;
 }) {
   let card!: HTMLDivElement;
   let actions!: HTMLDivElement;
-  onMount(() => {
-    const measure = () =>
-      props.setNarrow(
+  let start!: HTMLDivElement;
+  const narrow = () => props.narrow ?? narrowStoppedWindow();
+  onSettled(() => {
+    const observer = new ResizeObserver(() => {
+      const measured =
         getComputedStyle(actions)
           .getPropertyValue("--stopped-card-narrow")
-          .trim() === "1",
-      );
-    measure();
-    const observer = new ResizeObserver(measure);
+          .trim() === "1";
+      if (measured === props.narrow) return;
+      const focused = document.activeElement;
+      const keepStartFocus =
+        measured !== narrow() &&
+        focused instanceof HTMLButtonElement &&
+        start.contains(focused);
+      props.measured(start, measured);
+      if (keepStartFocus)
+        onSettled(() => {
+          if (focused.isConnected && document.activeElement === document.body)
+            focusQuietly(focused, { preventScroll: true });
+        });
+    });
     observer.observe(card);
-    onCleanup(() => observer.disconnect());
+    return () => observer.disconnect();
   });
   const at = () => props.terminal.exit?.at;
   const reason = () => stoppedRoleReason(props.terminal);
@@ -146,12 +160,12 @@ function StoppedCard(props: {
   const state = () => (
     <>
       <p class="stopped-role-state" role="status">
-        {props.narrow ? ordinary() : (reason() ?? ordinary())}
+        {narrow() ? ordinary() : (reason() ?? ordinary())}
       </p>
-      <Show when={!props.narrow && reason() ? at() : undefined}>
+      <Show when={!narrow() && reason() ? at() : undefined}>
         {(time) => <time datetime={time()}>{text.stoppedRole.at(time())}</time>}
       </Show>
-      <Show when={!props.narrow && endedUnreported(props.terminal.agent)}>
+      <Show when={!narrow() && endedUnreported(props.terminal.agent)}>
         {(line) => (
           <p class="ended-unreported" role="status">
             {line()}
@@ -162,14 +176,22 @@ function StoppedCard(props: {
   );
   const controls = () => (
     <div class="stopped-role-actions" ref={actions}>
-      <div ref={(element) => props.startRef(element)} />
+      <div
+        ref={(element) => {
+          start = element;
+          props.startRef(element);
+        }}
+      />
       <button
         type="button"
         class="quiet"
         ref={(element) => props.buttonRef(element)}
         aria-expanded={props.expanded ? "true" : "false"}
         aria-controls={props.transcript}
-        disabled={props.disabled}
+        disabled={
+          props.disabled ||
+          (props.narrow === undefined && !narrowStoppedWindow())
+        }
         onClick={() => props.onToggle()}
         onKeyDown={(event) => {
           if (event.key !== "Escape" || !props.expanded) return;
@@ -184,13 +206,9 @@ function StoppedCard(props: {
   );
   const notes = () => <div class="stopped-role-notes" ref={props.notesRef} />;
   const parts = () =>
-    props.narrow ? [controls, notes, state] : [state, controls, notes];
+    narrow() ? [controls, notes, state] : [state, controls, notes];
   return (
-    <div
-      class="stopped-role"
-      data-narrow={props.narrow || undefined}
-      ref={card}
-    >
+    <div class="stopped-role" data-narrow={narrow() || undefined} ref={card}>
       <For each={parts()}>{(part) => part()}</For>
     </div>
   );
@@ -1566,9 +1584,14 @@ export function ProjectTerminals(props: {
   };
   const [stoppedStart, setStoppedStart] = createSignal<HTMLDivElement>();
   const [stoppedNotes, setStoppedNotes] = createSignal<HTMLDivElement>();
-  const [narrowStopped, setNarrowStopped] = createSignal(
-    window.matchMedia("(width < 30rem)").matches,
-  );
+  const [stoppedLayout, setStoppedLayout] = createSignal<{
+    start: HTMLDivElement;
+    narrow: boolean;
+  }>();
+  const narrowStopped = () => {
+    const layout = stoppedLayout();
+    return layout?.start === stoppedStart() ? layout?.narrow : undefined;
+  };
   const stoppedPress = createPress();
   /**
    * The refused start of the stopped role on the screen. It stands under the role's card: above
@@ -1624,7 +1647,7 @@ export function ProjectTerminals(props: {
           startRef={setStoppedStart}
           notesRef={setStoppedNotes}
           narrow={narrowStopped()}
-          setNarrow={setNarrowStopped}
+          measured={(start, narrow) => setStoppedLayout({ start, narrow })}
         />
       )}
     </Show>
@@ -1805,7 +1828,13 @@ export function ProjectTerminals(props: {
             stoppedNotesMount={
               stoppedRole() && terminalShown() ? stoppedNotes() : undefined
             }
-            narrowStoppedNotes={narrowStopped()}
+            stoppedLayoutPending={
+              stoppedRole() &&
+              terminalShown() &&
+              narrowStopped() === undefined &&
+              !narrowStoppedWindow()
+            }
+            narrowStoppedNotes={narrowStopped() ?? narrowStoppedWindow()}
             stoppedReasons={
               stoppedRole()
                 ? [
