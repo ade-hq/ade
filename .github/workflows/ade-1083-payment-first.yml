@@ -53,6 +53,7 @@ jobs:
   focused:
     name: Payment cases (${{ matrix.os }}, ${{ matrix.arm }})
     needs: clippy
+    if: github.repository == 'ade-hq/ade'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -105,6 +106,7 @@ jobs:
   whole-core:
     name: Whole core (${{ matrix.suite }})
     needs: clippy
+    if: github.repository == 'ade-hq/ade'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -170,6 +172,7 @@ jobs:
   browser:
     name: Payment page (${{ matrix.engine }}, ${{ matrix.arm }})
     needs: clippy
+    if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
