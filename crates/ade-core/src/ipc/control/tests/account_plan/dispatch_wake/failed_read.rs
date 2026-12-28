@@ -272,3 +272,107 @@ async fn a_failed_codex_question_holds_the_next_one_back_for_a_minute() {
     assert_eq!(program.questions(), asked + 2, "a later stop asks anew");
     assert_eq!(stored(&core, &account), full);
 }
+
+/// Codex named no reset with its 100 percent, and that was ten minutes ago.
+async fn used_up_without_a_reset(
+    core: &Core,
+) -> (
+    Program,
+    mpsc::Receiver<Launch>,
+    Team,
+    (Account, Value, Launch),
+    i64,
+) {
+    core.service().pty.test_queue_turn_gates();
+    let (program, launches) = Program::start(core, Failure::NoNetwork);
+    let mut team = Team::start(core).await;
+    let (account, worker, first) = team.codex(core, &launches).await;
+    program.fail(&account);
+    codex_reaches_limit(core, &account, &worker, &first).await;
+    let full_at = now() - 10 * 60_000;
+    answered(core, &account, 100, None, full_at);
+    (program, launches, team, (account, worker, first), full_at)
+}
+
+/// The worker's tab as the window gets it.
+async fn tab(team: &mut Team, worker: &Value) -> Value {
+    let listed = team
+        .owner
+        .req("terminal.list", json!({"project_id":team.project}))
+        .await;
+    let tabs = ok(&listed)["terminals"].as_array().unwrap();
+    let id = &worker["terminal"]["id"];
+    tabs.iter().find(|tab| tab["id"] == *id).unwrap().clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_used_up_without_a_reset_is_asked_about_at_any_age() {
+    let core = core("reading_min_interval_ms = 1\n");
+    let (program, launches, mut team, (account, worker, first), full_at) =
+        used_up_without_a_reset(&core).await;
+    let full = stored(&core, &account);
+    let asked = program.questions();
+    let args = team
+        .assignment(&worker, "Dispatch to Codex used up without a date")
+        .await;
+    let given = dispatch(&mut team.owner, args).await;
+    assert!(ok(&given)["assignment_id"].is_string(), "{given}");
+    assert!(launches.try_recv().is_err());
+
+    let mut args = stop(&worker);
+    args["session"] = json!("resume");
+    let refused = team
+        .owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert!(launches.try_recv().is_err(), "started without a question");
+    let details = &refused["error"]["details"];
+    assert_eq!(details["reason"], "vendor_limit_reached", "{refused}");
+    assert_eq!(
+        details["confirm_full_limit"],
+        json!({"read_at":timestamp(full_at),"may_charge_extra":true,"stale_undated":true}),
+        "the question gives the time of the last good answer: {refused}"
+    );
+    assert!(details["resets_at"].is_null(), "{refused}");
+    assert!(program.questions() > asked, "the press asks Codex first");
+    assert_eq!(stored(&core, &account), full);
+    let stopped = tab(&mut team, &worker).await;
+    assert_eq!(stopped["agent"]["state"], "at_limit", "{stopped}");
+    assert!(
+        stopped["agent"]["limit"]["resets_at"].is_null(),
+        "nobody named a date: {stopped}"
+    );
+
+    let (resumed, launch) = team
+        .resume_with_full_limit_confirmation(&worker, &account, &launches)
+        .await;
+    assert_eq!(launch.session, first.session);
+    assert!(launches.try_recv().is_err(), "one press starts once");
+    assert_eq!(
+        launch.args.last(),
+        Some(&first.session),
+        "Codex must receive no first prompt at its limit: {:?}",
+        launch.args
+    );
+    assert!(
+        resumed["terminal"]["agent"]["limit"]["resets_at"].is_null(),
+        "nobody named a date: {resumed}"
+    );
+    assert_eq!(stored(&core, &account), full);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_good_answer_at_the_press_opens_an_account_used_up_without_a_reset() {
+    let core = core("reading_min_interval_ms = 1\n");
+    let (program, launches, mut team, (account, worker, first), full_at) =
+        used_up_without_a_reset(&core).await;
+    program.answer(&account);
+
+    // Nobody is asked: Codex says that there is room.
+    let (_, launch) = team.resume(&worker, &launches).await;
+    assert_eq!(launch.session, first.session);
+    assert!(launches.try_recv().is_err(), "one press starts once");
+    let room = stored(&core, &account);
+    assert_eq!(room["reading"]["windows"][0]["used_percent"], 20, "{room}");
+    assert!(room["asked_at"].as_i64().unwrap() > full_at, "{room}");
+}
