@@ -245,13 +245,21 @@ export function ModelPicker(props: {
   const current = () => models().find((item) => item.id === chosen());
   const selection = () =>
     editing() ? other : chosen() ? listed(chosen()) : "";
-  const efforts = () =>
-    modelEfforts(
+  const efforts = () => {
+    const error = catalog()?.error;
+    if (
+      error?.startsWith("profile_") ||
+      error === "auth_required" ||
+      error === "access_denied"
+    )
+      return [];
+    return modelEfforts(
       models(),
       chosen() || (editing() || props.plan ? undefined : defaultModel()),
       sourcedOptions()?.efforts,
       props.live?.client(),
     );
+  };
   const savedEffort = () => {
     const value = chosenEffort();
     return value && !efforts().includes(value) ? value : undefined;
@@ -283,11 +291,10 @@ export function ModelPicker(props: {
     props.onModel(custom ? "" : value.slice(6));
     if (custom) onSettled(() => input?.focus());
   };
-  // The client's default applies only when this press has settled on the account.
+  // Launch order warns that another account can have a different default.
+  // A pending plan has yet to supply the model for this field.
   const namedDefault = () =>
-    props.planned || props.plan || props.launchOrder
-      ? undefined
-      : defaultModel();
+    props.planned || props.plan ? undefined : defaultModel();
   const defaultModelName = () => {
     const model = namedDefault();
     return (
