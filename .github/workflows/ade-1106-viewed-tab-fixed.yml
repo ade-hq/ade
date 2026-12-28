@@ -1,7 +1,7 @@
 name: ADE-1106 corrected stop
 on:
   push:
-    branches: [DXVSI/probe-ade-1106-viewed-tab-fixed]
+    branches: [DXVSI/probe-ade-1106-viewed-tab-node]
 permissions:
   contents: read
 defaults:
@@ -46,7 +46,7 @@ jobs:
           bun run build
           test -f ui/dist/index.html
       - name: Check the generated wire declarations
-        run: bun ui/src/ipc/generate-wire.mjs --check
+        run: node ui/src/ipc/generate-wire.mjs --check
       - name: Clippy with test targets
         run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
 
