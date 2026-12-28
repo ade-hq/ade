@@ -1,0 +1,74 @@
+name: ADE-1095 and ADE-1104 pause type compile
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1095-1104-pause-type]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+  PRODUCT: bca3d4e9793aa0e2b5d01ce6aca451b0c9076a66
+  STANDALONE: 9ef9498344b45f802ccdb5bcd0d7d7bf3d9becfc
+
+jobs:
+  compile:
+    name: ${{ matrix.name }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: Linux trial, os: ubuntu-24.04, standalone: false}
+          - {name: Windows trial, os: windows-2025, standalone: false}
+          - {name: Linux ADE-1104 before the type fix, os: ubuntu-24.04, standalone: true}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - if: matrix.standalone
+        run: |
+          git fetch --no-tags --depth=1 origin "$STANDALONE"
+          git checkout --detach "$STANDALONE"
+          test "$(git rev-parse HEAD)" = "$STANDALONE"
+      - if: '!matrix.standalone'
+        run: |
+          test "$(git rev-parse HEAD^)" = "$PRODUCT"
+          git diff --exit-code "$PRODUCT" -- . ':(exclude).github/workflows'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: |
+          mkdir -p ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - if: '!matrix.standalone'
+        run: cargo clippy --locked -p ade-core --features sandbox --tests -- -D warnings
+      - if: '!matrix.standalone'
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --tests -- -D warnings
+      - if: matrix.standalone
+        run: |
+          result=0
+          cargo clippy --locked -p ade-core --features sandbox --tests -- -D warnings > clippy.log 2>&1 || result=$?
+          cat clippy.log
+          if [ "$result" -ne 101 ] || ! grep -A 3 -F 'error[E0271]' clippy.log | grep -F 'roles.rs:4782:'; then
+            echo 'Expected the same payer-result inference error on standalone ADE-1104.' >&2
+            exit 1
+          fi
