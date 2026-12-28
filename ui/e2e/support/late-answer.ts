@@ -131,6 +131,8 @@ export async function addLateAnswers(page: Page, first?: string) {
             } = JSON.parse(
               decoder.decode((args as Uint8Array).subarray(1)),
             ) as { op?: string; id: number; args?: ResolutionRequest };
+            if (op === "account.plan.preview")
+              console.info("PAYER_TRACE wire", JSON.stringify(request));
             if (op === "account.resolve" && request)
               late.resolutions.push({
                 client: request.client,
