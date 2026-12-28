@@ -95,13 +95,16 @@ async function setup(
   });
 }
 
-async function resolveSubscription(page: Page) {
+async function resolveSubscription(
+  page: Page,
+  resolvedBy: Result<"account.resolve">["binding"]["resolved_by"] = "explicit",
+) {
   await answerWith(page, "account.resolve", {
     account: subscription,
     binding: {
       client: subscription.client,
       account_id: subscription.id,
-      resolved_by: "explicit",
+      resolved_by: resolvedBy,
     },
   } satisfies Result<"account.resolve">);
 }
@@ -557,5 +560,171 @@ function costDisclosure() {
       subscription,
       "agent.start",
     );
+  });
+
+  test("A role form resuming a Claude conversation discloses changed charges", async ({
+    page,
+  }) => {
+    const adoption = {
+      client: subscription.client,
+      account_id: subscription.id,
+      session_id: "2d47d174-fe55-4550-aa7a-32e3c7a48fa5",
+    };
+    const source: Common_Terminal = {
+      ...terminals[0]!,
+      agent: undefined,
+      hand_session: adoption,
+    };
+    await setup(page, { terminals: [source] });
+    await page.goto(`/?project=${teamId}&tab=agents`);
+    await answerWith(page, "terminal.list", {
+      terminals: [source],
+      adoption,
+    } satisfies Result<"terminal.list">);
+    await page
+      .locator(".roster-standalone")
+      .getByRole("button", { name: roster.makeRole, exact: true })
+      .click();
+    const form = page.getByRole("form", { name: roster.makeRole });
+    await expect(form).toContainText(subscription.label);
+    await form
+      .getByRole("radio", { name: ru.team.roleForm.areas.design, exact: true })
+      .check();
+    await form.getByRole("checkbox", { name: roster.confirmStop }).check();
+    await expectChargeDisclosure(
+      form,
+      form.getByRole("button", { name: roster.resumeAsRole, exact: true }),
+      subscription,
+      "agent.start",
+    );
+  });
+
+  test("A single-agent form resuming a Claude conversation discloses changed charges", async ({
+    page,
+  }) => {
+    const title = "Первый разговор";
+    await setup(page);
+    await page.goto(`/?project=${singleId}&tab=overview`);
+    await resolveSubscription(page);
+    await answerWith(page, "terminal.list", {
+      terminals: [],
+      past_sessions: {
+        plan_account_id: null,
+        sessions: [
+          {
+            client: "claude_code",
+            account_id: subscription.id,
+            session_id: "c4058e3f-1249-42bf-95ef-3f66c9bb5ad8",
+            title,
+            worktree_id: null,
+            last_activity: ago(1),
+            live: false,
+            can_move_to_plan: false,
+          },
+        ],
+      },
+    } satisfies Result<"terminal.list">);
+    await page
+      .getByRole("button", { name: ru.projectRun.startAgent, exact: true })
+      .click();
+    const form = page.locator(".single-agent-start:visible");
+    await expect(
+      form.getByRole("button", { name: new RegExp(title) }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expectChargeDisclosure(
+      form,
+      form.locator('button[type="submit"]'),
+      subscription,
+      "agent.start",
+    );
+  });
+
+  test("A single-agent form starting on the default account discloses changed charges", async ({
+    page,
+  }) => {
+    await setup(page, { planPreviews: {} });
+    await page.goto(`/?project=${singleId}&tab=overview`);
+    await resolveSubscription(page, "client_default");
+    await page
+      .getByRole("button", { name: ru.projectRun.startAgent, exact: true })
+      .click();
+    const form = page.locator(".single-agent-start:visible");
+    await expect(
+      form.getByText(
+        ru.terminal.single.launchOrderAccount(subscription.label),
+        {
+          exact: true,
+        },
+      ),
+    ).toBeVisible();
+    await expectChargeDisclosure(
+      form,
+      form.locator('button[type="submit"]'),
+      subscription,
+      "agent.start",
+    );
+  });
+
+  test("A role form starting on the default account discloses changed charges", async ({
+    page,
+  }) => {
+    await setup(page, { planPreviews: {} });
+    await page.goto(`/?project=${teamId}&tab=agents`);
+    await resolveSubscription(page, "client_default");
+    await page
+      .getByRole("button", { name: ru.team.roster.add, exact: true })
+      .click();
+    const form = page.getByRole("form", { name: ru.team.roleForm.title });
+    await form
+      .getByRole("radio", { name: ru.team.roleForm.areas.design, exact: true })
+      .check();
+    const button = form.locator('button[type="submit"]');
+    await expect(button).toBeEnabled();
+    await expect(wording(form, subscription.label, "unknown")).toHaveCount(0);
+    await expect(wording(form, subscription.label, "possible")).toHaveCount(0);
+
+    // Without a default-account read this form can send the held press. Show
+    // the two missing lines independently before exercising the press itself.
+    await updateAccount(page, {
+      ...subscription,
+      overage: "unknown",
+      updated_at: ago(2),
+    });
+    await expect
+      .soft(
+        wording(form, subscription.label, "unknown"),
+        "The unknown default-account cost line is visible beside Start",
+      )
+      .toBeVisible();
+    await updateAccount(page, {
+      ...subscription,
+      overage: "possible",
+      updated_at: ago(1),
+    });
+    await expect(
+      wording(form, subscription.label, "possible"),
+      "The possible default-account cost line is visible beside Start",
+    ).toBeVisible();
+
+    const before = await sentTimes(page, "agent.start");
+    await button.scrollIntoViewIfNeeded();
+    await rendered(page);
+    const startBox = await button.boundingBox();
+    await releaseOnNewTerms(button, () =>
+      updateAccount(page, {
+        ...subscription,
+        overage: "unknown",
+        updated_at: ago(0),
+      }),
+    );
+    await expect(wording(form, subscription.label, "unknown")).toBeVisible();
+    await expect(wording(form, subscription.label, "possible")).toHaveCount(0);
+    expect(await sentTimes(page, "agent.start")).toBe(before);
+    expect(await button.boundingBox()).toEqual(startBox);
+    await button.focus();
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await expect.poll(() => sentTimes(page, "agent.start")).toBe(before + 1);
   });
 }
