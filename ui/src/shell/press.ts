@@ -50,3 +50,34 @@ export function createPress() {
     hold,
   };
 }
+
+/** Keep what a button showed at pointer-down, even if its layout hold ends first. */
+export function createPointerPress<T>(read: () => T) {
+  let down:
+    { button: EventTarget | null; pointer: number; value: T } | undefined;
+  function cancel(event: PointerEvent) {
+    if (down?.pointer === event.pointerId) clear();
+  }
+  function clear() {
+    down = undefined;
+    window.removeEventListener("pointercancel", cancel, true);
+  }
+  onCleanup(clear);
+  return {
+    begin(event: PointerEvent) {
+      if (event.button !== 0) return;
+      down = {
+        button: event.currentTarget,
+        pointer: event.pointerId,
+        value: read(),
+      };
+      window.addEventListener("pointercancel", cancel, true);
+    },
+    take(event: MouseEvent) {
+      if (!event.detail || !down || down.button !== event.currentTarget) return;
+      const { value } = down;
+      clear();
+      return value;
+    },
+  };
+}
