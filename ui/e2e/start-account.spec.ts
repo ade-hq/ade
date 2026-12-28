@@ -6727,6 +6727,46 @@ async function stoppedCardWithAccount(
   return view;
 }
 
+test("ADE-1092 no-plan desktop placement comparison", async ({
+  page,
+}, info) => {
+  const account = {
+    ...legacyIncluded,
+    overage: "possible",
+  } satisfies Common_Account;
+  const view = await stoppedCardWithAccount(page, 1200, account, true);
+  await answerWith(
+    page,
+    "account.resolve",
+    resolvedLaunch(account, "client_default"),
+  );
+  await releaseAnswers(page);
+  const { start, output, cost } = stoppedCardActions(page);
+  await expect(start).toBeEnabled();
+  await expect(cost).toHaveText(view.words.narrowOveragePossible);
+  await expect(output).toBeEnabled();
+  await shot(page, {
+    path: info.outputPath("ade-1092-ru-1200-no-plan-current.png"),
+  });
+  // Compare the same page with the desktop card anchored before the plan read.
+  await page.addStyleTag({
+    content: `
+    @media (min-width: 70rem) {
+      .role-view-terminal:not(:has(> .transcript-drawer)) > .stopped-role {
+        align-self: start;
+        margin-block: 0;
+      }
+      .role-view-terminal:has(> .stopped-role):not(:has(> .transcript-drawer))::before {
+        content: none;
+      }
+    }
+  `,
+  });
+  await shot(page, {
+    path: info.outputPath("ade-1092-ru-1200-no-plan-top.png"),
+  });
+});
+
 const desktopStoppedCardCoverage = [
   stoppedCardChargeCoverage,
   {
