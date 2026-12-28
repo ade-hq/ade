@@ -2244,6 +2244,12 @@
           "description": "Reset after which adehq will try to continue the restored turn once.",
           "$ref": "#/$defs/Timestamp"
         },
+        "account_move_skips": {
+          "description": "Display-only skips from the stopped generation's last automatic move when nothing waits. Absent without the agents and accounts features.",
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/AccountMoveSkip" }
+        },
         "limit_move": {
           "description": "The core moved this agent by itself from an account at its limit to the one it works on now (accounts.md 5.2). Present until that limit resets, while the agent runs there and is not at a limit again. Absent without the accounts feature and from a core older than the field.",
           "type": "object",
@@ -4505,6 +4511,28 @@
     "AccountMoveSkipReason": {
       "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "model_overloaded", "unavailable"]
     },
+    "MoveSkipExplanation": {
+      "description": "What to display for a passed-over account. This does not affect the move's retry.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["reason", "client"],
+          "properties": {
+            "reason": { "const": "paid_key" },
+            "client": { "$ref": "#/$defs/AccountClient" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["reason"],
+          "properties": {
+            "reason": { "enum": ["home", "signed_out", "account_held", "antigravity_adc", "possible_overage", "unchecked_overage", "metered", "antigravity_settings", "antigravity_version", "billing_route_unknown", "codex_trust_pending", "left_on_limit", "reading_full", "reading_unknown", "slowed", "model_overloaded", "model_paused", "model_unavailable"] }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "AccountMoveSkip": {
       "description": "A target the admission rule turned down (accounts.md 5.3).",
       "type": "object",
@@ -4512,6 +4540,7 @@
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "reason": { "oneOf": [{ "$ref": "#/$defs/AccountMoveSkipReason" }, { "enum": ["reset_soon", "successor_did_not_start"] }] },
+        "explanation": { "$ref": "#/$defs/MoveSkipExplanation" },
         "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again, and the core tries the move again (accounts.md 5.3). Absent when no reset is known, when the project does not move its agents there, and once the core has tried. model_overloaded: when the core tries the move again (pick.md). Absent once it has. reading_unknown: the next try for an account whose kept reserve has ended and whose limits are still unread (accounts.md 5.3). With `unanswered`: when the core asks that account's client again. With `unread_since`: when it looks again. Absent otherwise.", "$ref": "#/$defs/Timestamp" },
         "unanswered": { "description": "reading_unknown: the account's client did not say who is signed in, so nobody was started there (accounts.md 5.3). With `until` the core asks it again then. Without it the core asks no more, and a person has to start the agent.", "type": "object", "required": ["client", "since"], "properties": { "client": { "$ref": "#/$defs/AccountClient" }, "since": { "description": "When the client was silent for the first time.", "$ref": "#/$defs/Timestamp" } } },
         "unread_since": { "description": "reading_unknown: when the core first found the account without a reading after its kept reserve (accounts.md 5.3). With `until` it looks again then. Without it the core looks no more, and a person has to start the agent.", "$ref": "#/$defs/Timestamp" },

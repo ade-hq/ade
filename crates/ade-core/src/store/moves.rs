@@ -15,6 +15,7 @@ use super::{
     operations::write_progress,
 };
 use crate::{
+    accounts::billing_route::AntigravityRefusal,
     supervisor::timestamp,
     wire::{
         accounts::{
@@ -125,12 +126,33 @@ fn read_skips(row: &Row<'_>) -> Result<Vec<AccountMoveSkip>, StoreError> {
     Ok(read.collect())
 }
 
+#[cfg(test)]
+#[test]
+fn a_stored_move_block_without_explanations_keeps_its_words() {
+    let connection = Connection::open_in_memory().unwrap();
+    let stored = r#"[
+        {"account_id":"unchecked","reason":"metered"},
+        {"account_id":"unverified","reason":"billing_route_unknown"}
+    ]"#;
+    let skipped = read_one(&connection, "SELECT ?1 AS skipped", [stored], read_skips)
+        .unwrap()
+        .unwrap();
+    assert!(skipped.iter().all(|skip| skip.explanation.is_none()));
+    assert_eq!(
+        crate::tasks::stop_text::test_move_refusal(&skipped, &MoveBilling::new()),
+        "No other account can take it by itself.\n\
+         Another account: Work on this account can cost money.\n\
+         Another account: Subscription billing could not be verified."
+    );
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum MoveSkipBilling {
     Key(AccountClient),
     PossibleOverage,
     UncheckedOverage,
+    Antigravity(AntigravityRefusal),
 }
 
 pub(crate) type MoveBilling = BTreeMap<String, MoveSkipBilling>;
@@ -225,6 +247,40 @@ impl Store {
             [terminal],
             move_block,
         )
+    }
+
+    /// Keep display-only skips with the exact stopped generation, without creating a wait.
+    pub(crate) fn keep_move_skips(
+        &self,
+        terminal: &str,
+        generation: u64,
+        skipped: &[AccountMoveSkip],
+    ) -> Result<bool, StoreError> {
+        let skipped = to_json(&skipped)?;
+        let changed = self.connection.execute(
+            "UPDATE generations SET launch = json_set(launch, '$.account_move_skips', json(?3))
+             WHERE terminal_id = ?1 AND n = ?2 AND launch IS NOT NULL
+               AND COALESCE(json_extract(launch, '$.account_move_skips'), '[]') IS NOT json(?3)",
+            params![terminal, sqlite_integer(generation)?, skipped],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub(crate) fn shown_move_skips(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<Option<Vec<AccountMoveSkip>>, StoreError> {
+        let found = read_one(
+            &self.connection,
+            "SELECT json_extract(launch, '$.account_move_skips') AS skipped
+             FROM generations WHERE terminal_id = ?1 AND n = ?2",
+            params![terminal, sqlite_integer(generation)?],
+            |row| optional_json(row, "skipped"),
+        )?;
+        Ok(found
+            .flatten()
+            .filter(|skipped: &Vec<AccountMoveSkip>| !skipped.is_empty()))
     }
 
     /// The decision the letter refers to, even if it is no longer the active wait.

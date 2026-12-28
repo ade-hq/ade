@@ -745,7 +745,15 @@ fn automatic_move_records_every_skipped_claude_target_in_order() {
             _ => {}
         }
         allowed.push(json!({"account_id":id,"spend_cap":null}));
-        expected.push(json!({"account_id":id,"reason":reason}));
+        let mut skip = json!({"account_id":id,"reason":reason});
+        match reason {
+            "metered" => skip["explanation"] = json!({"reason":"unchecked_overage"}),
+            "billing_route_unknown" => {
+                skip["explanation"] = json!({"reason":"paid_key","client":"claude_code"});
+            }
+            _ => {}
+        }
+        expected.push(skip);
     }
     ok(setup.fixture.read(
         "account.project.set",

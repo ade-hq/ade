@@ -808,6 +808,8 @@ Idle at the limit (Codex, ADE-137). The current generation runs with a verified 
 
 ### 5.3 The admission rule and choosing the target
 
+The optional `AccountMoveSkip.explanation` selects the reason shown in the refusal letter and on the stopped agent's tab. It uses the reasons and billing evidence from the same move attempt. It carries the program for a known API-key route and distinguishes possible extra charges from charges nobody has checked. `reason` and `until` still govern admission, waits and retries. When a limit stop finishes with no wait, the terminal can carry the details for its stopped generation in `account_move_skips` instead of a move block.
+
 One rule admits a target, for moves by hand and automatic moves alike. A target T for a session of role R on account S must pass all four checks; the `AccountMoveSkip` reason for each failure is in brackets:
 
 1. T is a live account of the same client and not S. Its home is `ok` (`home`) and its sign-in is not `signed_out` or `expired` (`signed_out`).

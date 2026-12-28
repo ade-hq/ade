@@ -117,7 +117,7 @@ import {
   moveErrorText,
   moveSessionBlock,
   moveSessionFileReason,
-  moveSkipText,
+  displayedMoveSkipText,
   moveStepText,
   moveTargets as targetsOf,
   noticeSkips,
@@ -3810,29 +3810,35 @@ export function RoleTabHeader(props: {
           </p>
         )}
       </Show>
-      <Show when={props.terminal.account_move_blocked && !moveNotice()}>
+      <Show
+        when={
+          (props.terminal.account_move_blocked && !moveNotice()) ||
+          props.terminal.account_move_skips?.length
+        }
+      >
         <div class="role-tab-notice">
-          <p>
-            {moveNoticeText(
-              props.terminal,
-              accountLabel,
-              clock(),
-              limitNote()?.limit || limitOver() !== null,
-            )}
-            <Show when={blockedByHold(props.terminal)}>
-              {" "}
-              <LiftHoldLink />
-            </Show>
-          </p>
+          <Show when={props.terminal.account_move_blocked && !moveNotice()}>
+            <p>
+              {moveNoticeText(
+                props.terminal,
+                accountLabel,
+                clock(),
+                limitNote()?.limit || limitOver() !== null,
+              )}
+              <Show when={blockedByHold(props.terminal)}>
+                {" "}
+                <LiftHoldLink />
+              </Show>
+            </p>
+          </Show>
           <Show when={noticeSkips(props.terminal).length}>
             <ul>
-              {noticeSkips(props.terminal).map(
-                ({ account_id, reason, until }) => (
-                  <li>
-                    {accountLabel(account_id)} · {moveSkipText(reason, until)}
-                  </li>
-                ),
-              )}
+              {noticeSkips(props.terminal).map((skip) => (
+                <li>
+                  {accountLabel(skip.account_id)} ·{" "}
+                  {displayedMoveSkipText(skip)}
+                </li>
+              ))}
             </ul>
           </Show>
         </div>

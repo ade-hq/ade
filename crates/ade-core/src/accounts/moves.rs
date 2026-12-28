@@ -26,8 +26,8 @@ use crate::{
     wire::{
         accounts::{
             AccountClient, AccountKind, AccountLimitReading, AccountOverage, AccountSignIn,
-            HomeLocation, HomeState, LimitSource, LimitVerdict, MoveAsked, MoveSkipReason,
-            PaidElsewhere, Payer, SignInState, parse_limit_timestamp,
+            HomeLocation, HomeState, LimitSource, LimitVerdict, MoveAsked, MoveSkipExplanation,
+            MoveSkipReason, PaidElsewhere, Payer, SignInState, parse_limit_timestamp,
         },
         agents::RolePermission,
         common::ErrorCode,
@@ -276,10 +276,31 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> bool {
+        self.inspect_move_billing(row, cwd, billing, || {})
+    }
+
+    /// Keep a key named by the existing route check without changing its verdict.
+    pub(crate) fn inspect_move_billing(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+        observe_key: impl FnOnce(),
+    ) -> bool {
+        if !non_metered(row) {
+            return false;
+        }
         let codex = CodexBilling::Move {
             openai: billing.codex_openai_thread,
         };
-        self.prepare_billing(row, cwd, &mut billing.env.clone(), codex, Whose::Any)
+        match self.route_shown(row, cwd, &mut billing.env.clone(), codex, Whose::Any) {
+            Ok(()) => true,
+            Err(NoPlan::Named(payer)) if payer.is_key() => {
+                observe_key();
+                false
+            }
+            Err(_) => false,
+        }
     }
 
     /// Whether the token of a subscription pays there: it stands in the settings, and nothing beside
@@ -613,8 +634,18 @@ impl Service {
                 let budget = (asks != Asks::Nothing).then_some(self.accounts.vendor_timeout);
                 self.antigravity_move_route(&row, billing.env, budget)
                     .map_err(|cause| left_out(&row, cause))?;
-            } else if !self.move_billing_verified(&row, request.cwd, billing) {
-                return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
+            } else {
+                let mut key = false;
+                if !self.inspect_move_billing(&row, request.cwd, billing, || key = true) {
+                    let mut refusal = skipped(id, MoveSkipReason::BillingRouteUnknown);
+                    if key {
+                        refusal.details["skipped"]["explanation"] =
+                            json!(MoveSkipExplanation::PaidKey {
+                                client: row.account.client
+                            });
+                    }
+                    return Err(refusal);
+                }
             }
         }
         // Nobody is asked between the stop and the start, so what the client named last counts.
@@ -988,6 +1019,17 @@ impl Service {
         env: &Environment,
         budget: Option<Duration>,
     ) -> std::result::Result<(), RouteFailure> {
+        self.inspect_antigravity_move_route(row, env, budget, |_| {})
+    }
+
+    /// The picker also keeps the billing fact for the explanation of a refused move.
+    pub(crate) fn inspect_antigravity_move_route(
+        &self,
+        row: &AccountRecord,
+        env: &Environment,
+        budget: Option<Duration>,
+        observed: impl FnOnce(AntigravityRefusal),
+    ) -> std::result::Result<(), RouteFailure> {
         self.require_account_home(row)
             .map_err(|_| RouteFailure::GiveUp(RecoveryEndReason::Home))?;
         if matches!(
@@ -997,6 +1039,9 @@ impl Service {
             return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn));
         }
         if row.account.has_no_plan() {
+            if row.account.kind == AccountKind::ApiKey || row.account.payer() == Payer::Key {
+                observed(AntigravityRefusal::Key);
+            }
             return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
         }
         if !non_metered(row) {
@@ -1004,12 +1049,17 @@ impl Service {
         }
         billing_route::antigravity_settings(self, row)
             .and_then(|()| billing_route::antigravity_version(self, env, budget))
-            .map_err(|cause| match cause {
-                AntigravityRefusal::ExtraCharges => {
-                    RouteFailure::GiveUp(RecoveryEndReason::Metered)
+            .map_err(|cause| {
+                observed(cause);
+                match cause {
+                    AntigravityRefusal::ExtraCharges => {
+                        RouteFailure::GiveUp(RecoveryEndReason::Metered)
+                    }
+                    AntigravityRefusal::SubscriptionUnverified => {
+                        RouteFailure::Wait(cause.reason())
+                    }
+                    _ => RouteFailure::GiveUp(RecoveryEndReason::BillingRoute),
                 }
-                AntigravityRefusal::SubscriptionUnverified => RouteFailure::Wait(cause.reason()),
-                _ => RouteFailure::GiveUp(RecoveryEndReason::BillingRoute),
             })
     }
 

@@ -673,6 +673,7 @@ fn settle_rollback(
             skipped: vec![AccountMoveSkip {
                 account_id: target,
                 reason: MoveSkipReason::SuccessorDidNotStart,
+                explanation: None,
                 until: None,
                 unanswered: None,
                 asked: None,

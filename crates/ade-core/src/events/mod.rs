@@ -12,7 +12,7 @@ use tokio::sync::Notify;
 use crate::{
     ipc::Fault,
     wire::{
-        accounts::AccountMoveBlocked,
+        accounts::{AccountMoveBlocked, AccountMoveSkip},
         common::{Cursor, ErrorCode, Seq, Topic},
         envelope::{EventTag, Failure, Success},
         events::{
@@ -48,6 +48,7 @@ struct StoppedLimitView {
     answer: Option<bool>,
     room: bool,
     block: Option<AccountMoveBlocked>,
+    skips: Option<Vec<AccountMoveSkip>>,
 }
 
 impl StoppedLimitView {
@@ -57,6 +58,7 @@ impl StoppedLimitView {
             answer: terminal.limit_goes_on,
             room: terminal.limit_room,
             block: terminal.account_move_blocked.clone(),
+            skips: terminal.account_move_skips.clone(),
         })
     }
 }

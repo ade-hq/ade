@@ -125,6 +125,29 @@ fn a_stopped_limit_snapshot_is_the_first_answer_after_a_restart() {
 }
 
 #[test]
+fn a_stopped_limit_update_includes_a_new_explanation_with_the_same_answer() {
+    let mut tab = stopped_limit_tab();
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    let window = window_with_stopped_limit(&hub, tab.clone());
+    tab.account_move_skips = Some(
+        serde_json::from_value(json!([{
+            "account_id": "01a254bc-f780-7001-8000-5eed00000001",
+            "reason": "metered",
+            "explanation": {"reason": "possible_overage"}
+        }]))
+        .unwrap(),
+    );
+    assert!(hub.publish_if_limit_changed(tab.clone()));
+    let sent = next(&hub, window);
+    assert_eq!(
+        sent["data"]["terminal"]["account_move_skips"][0]["explanation"]["reason"],
+        "possible_overage"
+    );
+    assert!(!hub.publish_if_limit_changed(tab));
+    assert!(hub.next(window).is_none());
+}
+
+#[test]
 fn a_late_stopped_limit_snapshot_does_not_take_the_answer_from_the_first_window() {
     let mut tab = stopped_limit_tab();
     let hub = Hub::new(EPOCH.into(), default_limits());

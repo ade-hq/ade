@@ -1242,6 +1242,15 @@ impl Manager {
                 &adapter,
             )?
             .map(crate::supervisor::timestamp);
+            if terminal.account_move_blocked.is_none()
+                && matches!(terminal.state, State::Exited | State::Lost)
+                && adapter.binding.gate_stop.as_ref().is_some_and(|stop| {
+                    stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
+                })
+            {
+                terminal.account_move_skips =
+                    store.shown_move_skips(&terminal.id, terminal.generation)?;
+            }
             let account = (terminal.accounts.iter().flatten())
                 .find(|account| account.client == adapter.binding.client)
                 .filter(|_| {

@@ -120,6 +120,7 @@ pub(in crate::pty::lifecycle) fn mark(
             skipped.push(AccountMoveSkip {
                 account_id: id.clone(),
                 reason: MoveSkipReason::BillingRouteUnknown,
+                explanation: None,
                 until: None,
                 unanswered: None,
                 asked: None,
@@ -179,6 +180,7 @@ pub(in crate::pty::lifecycle) fn mark(
         skipped.push(AccountMoveSkip {
             account_id,
             reason: MoveSkipReason::ReadingUnknown,
+            explanation: None,
             until: next.map(timestamp),
             asked: None,
             unanswered: Some(UnansweredSignIn {

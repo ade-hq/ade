@@ -299,6 +299,7 @@ pub(crate) fn terminal(
         accounts: None,
         account_move_blocked: None,
         cut_turn_reset_at: None,
+        account_move_skips: None,
         limit_move: None,
         account_return_delay: None,
         waits: None,

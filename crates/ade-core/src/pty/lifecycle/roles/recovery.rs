@@ -1960,7 +1960,13 @@ impl Manager {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
                     let mut skipped = Vec::new();
-                    managed_plan::move_skips(&cause, &excluded, &Default::default(), &mut skipped);
+                    managed_plan::move_skips(
+                        &cause,
+                        &excluded,
+                        &Default::default(),
+                        &billing,
+                        &mut skipped,
+                    );
                     let free = skipped
                         .iter()
                         .filter(|skip| skip.reason == MoveSkipReason::ModelOverloaded)

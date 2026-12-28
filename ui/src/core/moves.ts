@@ -7,9 +7,11 @@ import type { PageRead } from "../data/page-read";
 import type {
   Common_Account,
   Common_AccountMove,
+  Common_AccountMoveSkip,
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { clientNames } from "../terminal/agents";
 import { boundReached } from "../team/stop";
 import type { ErrorTexts } from "./errors";
 import { details as detailsOf } from "./launch-account";
@@ -164,6 +166,20 @@ export function noTargetText(
   return originBars(value, currentId)
     ? text.moveOnlyCreated
     : text.moveNoTarget;
+}
+
+export function displayedMoveSkipText(skip: Common_AccountMoveSkip) {
+  const shown = skip.explanation;
+  if (!shown) return moveSkipText(skip.reason, skip.until);
+  if (shown.reason === "paid_key")
+    return text.moveSkipExplanation.paidKey(clientNames[shown.client]);
+  return (
+    text.moveSkipExplanation.words[shown.reason] ??
+    moveSkipText(
+      shown.reason,
+      shown.reason === skip.reason ? skip.until : undefined,
+    )
+  );
 }
 
 export function moveSkipText(reason: string, until?: string) {
@@ -382,6 +398,7 @@ export const noticeSkips = (terminal: Common_Terminal) => {
   const first = blockedBy(terminal);
   const said = saidSilent(terminal);
   const unread = unreadForGood(terminal);
+  if (!terminal.account_move_blocked) return terminal.account_move_skips ?? [];
   return standingSkips(terminal).filter(
     ({ account_id, reason, until, unanswered }) =>
       account_id !== unread?.account_id &&

@@ -199,6 +199,9 @@ pub struct Terminal {
     /// adehq will try to continue the restored turn once after this reset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut_turn_reset_at: Option<Timestamp>,
+    /// What the last move tried for this stopped generation, when it left no wait block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_move_skips: Option<Vec<super::accounts::AccountMoveSkip>>,
     /// Until the reset of the limit that the agent left (accounts.md 5.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_move: Option<super::accounts::AccountLimitMove>,
@@ -326,6 +329,7 @@ impl Terminal {
         }
         if !agents || !accounts {
             self.account_move_blocked = None;
+            self.account_move_skips = None;
             self.limit_move = None;
             self.gate_waits_until = None;
         }

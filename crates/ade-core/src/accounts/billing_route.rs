@@ -93,11 +93,13 @@ pub(crate) enum CodexResumeStore {
     Adopted,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum AntigravityRefusal {
     Key,
     ExtraCharges,
     Version,
+    VersionTooOld,
     Settings,
     GoogleCloud,
     Limit,
@@ -111,7 +113,7 @@ impl AntigravityRefusal {
         match self {
             Self::Key => "paid_key",
             Self::ExtraCharges => "metered",
-            Self::Version => "antigravity_version",
+            Self::Version | Self::VersionTooOld => "antigravity_version",
             Self::Settings => "antigravity_settings",
             Self::GoogleCloud => "antigravity_adc",
             Self::Limit => "vendor_limit_reached",
@@ -134,12 +136,23 @@ impl AntigravityRefusal {
                 "Antigravity subscription billing could not be verified",
             )
         };
-        super::error(
+        let mut failure = super::error(
             code,
             message,
             true,
             serde_json::json!({"reason": self.reason(), "account_id": account}),
-        )
+        );
+        if self == Self::VersionTooOld {
+            failure
+                .details
+                .insert("version_too_old".into(), true.into());
+        }
+        if self == Self::ExtraCharges {
+            failure
+                .details
+                .insert("extra_charges_possible".into(), true.into());
+        }
+        failure
     }
 }
 
@@ -231,7 +244,7 @@ pub(super) fn antigravity_version(
         .ok_or(SubscriptionUnverified)?;
     antigravity::supported(Some(version.trim_start_matches('v')))
         .then_some(())
-        .ok_or(Version)
+        .ok_or(VersionTooOld)
 }
 
 #[derive(Clone)]
@@ -440,7 +453,7 @@ pub(crate) fn pin_antigravity_subscription(
             let version =
                 detection::version(platform, &env, program.as_path(), timeout).ok_or(Version)?;
             if !antigravity::supported(Some(version.trim_start_matches('v'))) {
-                return Err(Version);
+                return Err(VersionTooOld);
             }
             let Some(Answer::Windows(windows)) =
                 agy_usage::read_usage(platform, env.clone(), program.as_path().to_owned(), until)
