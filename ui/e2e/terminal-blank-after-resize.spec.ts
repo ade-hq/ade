@@ -1,5 +1,4 @@
-// ADE-1120. Hold the core's attach reply at the wire, then check the ink
-// drawn by the actual renderer after a resize and subsequent agent writes.
+// ADE-1120. Replay the wide-to-narrow transition with an idle agent's draft.
 import { expect, test, type Page } from "@playwright/test";
 import type { Args, Result } from "../src/ipc/wire";
 import type { Common_Size, Wire } from "../src/ipc/wire.generated";
@@ -22,18 +21,26 @@ type Setup = FixtureBuild & {
 
 type StreamProbe = {
   releaseAttach?: () => void;
-  deliverSnapshot?: () => void;
-  finishOutput(): number;
+  releaseResize?: () => number;
   attachRequests: number;
   acknowledged: number;
-  size?: Common_Size;
-  intersecting?: boolean;
+  resizeRequest?: Common_Size;
+  resizeRequestedAt?: number;
+  sentBytes: number;
+  pastes: number;
+  clears: number;
+  draftLength: number;
 };
 
 declare global {
   interface Window {
     terminalStreamProbe: StreamProbe;
-    terminalPaintTrace: { parsed: number; rendered: number; renders: number };
+    terminalPaintTrace: {
+      parsed: number;
+      rendered: number;
+      renders: number;
+      buffer?: () => { nonemptyRows: number; tick?: number };
+    };
   }
 }
 
@@ -46,9 +53,12 @@ function bridge(setup: Setup) {
   const stream = 1;
   const terminal = setup.terminal;
   const snapshot = encoder.encode(
-    "\x1b[?1049h\x1b[?25l\x1b[1;1H\x1b[38;2;0;255;0mAgent ready\x1b[0m",
+    "\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[1;1H\x1b[38;2;0;255;0mFixture tick 0\x1b[0m",
   );
   let seq = snapshot.length;
+  let draft = "";
+  let tick = 0;
+  let size = terminal.size;
 
   function post(type: 0 | 1, payload: Uint8Array) {
     const message = new Uint8Array(payload.length + 1);
@@ -71,13 +81,25 @@ function bridge(setup: Setup) {
     header.setBigUint64(8, BigInt(seq));
     frame.set(bytes, 16);
     post(1, frame);
+    probe.sentBytes += bytes.length;
     if (kind === 1) seq += bytes.length;
   }
-  function writeAt(row: number, color: string, message: string) {
+  function redraw() {
+    const lines = draft.split("\n").flatMap((line) => {
+      const parts = [];
+      for (let i = 0; i < line.length; i += size.cols - 2)
+        parts.push(line.slice(i, i + size.cols - 2));
+      return parts.length ? parts : [""];
+    });
+    const room = size.rows - 3;
+    const visible = lines.slice(0, room);
+    if (visible.length < lines.length)
+      visible[room - 1] = `${lines.length - room + 1} more`;
+    const title = `\x1b[38;2;0;255;0mFixture tick ${tick++}\x1b[0m`;
     data(
       1,
       encoder.encode(
-        `\x1b[?2026h\x1b[${row};1H\x1b[38;2;${color}m${message}\x1b[0m\x1b[?2026l`,
+        `\x1b[?2026h\x1b[H\x1b[J${title}\r\n\r\n${visible.join("\r\n")}\x1b[?2026l`,
       ),
     );
   }
@@ -85,10 +107,10 @@ function bridge(setup: Setup) {
   const probe: StreamProbe = {
     attachRequests: 0,
     acknowledged: 0,
-    finishOutput() {
-      writeAt(3, "255;0;255", "Agent still writing");
-      return seq;
-    },
+    sentBytes: 0,
+    pastes: 0,
+    clears: 0,
+    draftLength: 0,
   };
   const limits = {
     max_frame_bytes: 4194304,
@@ -215,27 +237,57 @@ function bridge(setup: Setup) {
               output_epoch: setup.epoch,
               seq_head: seq,
             } satisfies Result<"terminal.attach">);
-            probe.deliverSnapshot = () => {
-              delete probe.deliverSnapshot;
-              event("stream.snapshot", {
-                snap: 1,
-                seq,
-                generation,
-                ...size,
-                encoding: "vt-replay-1",
-                bytes: snapshot.length,
-              });
-              data(2, snapshot);
-            };
+            event("stream.snapshot", {
+              snap: 1,
+              seq,
+              generation,
+              ...size,
+              encoding: "vt-replay-1",
+              bytes: snapshot.length,
+            });
+            data(2, snapshot);
           };
           return null;
         }
         if (op === "terminal.resize") {
           const { cols, rows } = frame.args as Args<"terminal.resize">;
-          probe.size = { cols, rows };
-          reply(id, { size: probe.size } satisfies Result<"terminal.resize">);
-          event("stream.resized", { seq, cols, rows });
-          writeAt(2, "0;255;255", "Agent resized");
+          if (size.cols === 64) {
+            reply(id, { size } satisfies Result<"terminal.resize">);
+            return null;
+          }
+          probe.resizeRequest = { cols, rows };
+          const arrived = performance.now();
+          probe.resizeRequestedAt = arrived;
+          probe.releaseResize = () => {
+            delete probe.releaseResize;
+            // The fixture fixes the authoritative remote grid at 64 columns.
+            size = { cols: 64, rows: 12 };
+            reply(id, { size } satisfies Result<"terminal.resize">);
+            event("stream.resized", { seq, ...size });
+            setInterval(redraw, 300);
+            return performance.now() - arrived;
+          };
+          return null;
+        }
+        if (op === "terminal.input") {
+          const { data: encoded } = frame.args as Args<"terminal.input">;
+          const input = atob(encoded);
+          const cleared = input.split("\x15").length - 1;
+          if (cleared) {
+            probe.clears += cleared;
+            draft = "";
+          } else {
+            probe.pastes += 1;
+            draft += input
+              .replaceAll("\x1b[200~", "")
+              .replaceAll("\x1b[201~", "")
+              .replaceAll("\r", "\n");
+          }
+          probe.draftLength = draft.length;
+          reply(id, {
+            written: input.length,
+          } satisfies Result<"terminal.input">);
+          redraw();
           return null;
         }
         const result = answer(op);
@@ -294,216 +346,146 @@ async function ink(page: Page, png: Buffer, area: { x: number; y: number }) {
   );
 }
 
-const timings = [
-  "before attach reply",
-  "between reply and first write",
-  "after first paint",
-  "hidden at attach",
-] as const;
-
-const requiredRenderer = process.env.ADE_PROBE_RENDERER;
-if (
-  requiredRenderer === "webgl" &&
-  process.env.ADE_PROBE_ENGINE === "chromium"
-) {
-  test.use({
-    launchOptions: {
-      args: ["--enable-unsafe-swiftshader"],
+test(
+  "a wide terminal with a long draft after a delayed resize",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Compare live terminal ink after the 290-to-64 resize in Chromium and WebKit.",
     },
-  });
-}
+  },
+  async ({ page }, testInfo) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await addCoreBridge<Setup>(page, bridge, {
+      project: teamProject,
+      terminal: { ...terminals[0]!, size: { cols: 290, rows: 15 } },
+      accounts,
+      roles,
+      epoch,
+    });
+    await page.goto(`/?project=${teamProject.id}&tab=terminals`);
 
-for (const timing of timings) {
-  test(
-    `a slowly attached agent still paints after resize: ${timing}`,
-    {
-      annotation: {
-        type: "why-engines",
-        description:
-          "Both engines must present the frame after attach, resize and live output (ADE-1120).",
-      },
-    },
-    async ({ page }, testInfo) => {
-      await page.setViewportSize({ width: 1440, height: 950 });
-      await addCoreBridge<Setup>(page, bridge, {
-        project: teamProject,
-        terminal: terminals[0]!,
-        accounts,
-        roles,
-        epoch,
+    const screen = page.locator(".project-terminals .terminal-screen");
+    const grid = screen.locator(".xterm-screen");
+    const field = screen.locator(".xterm-helper-textarea");
+    const paste = (value: string) =>
+      field.evaluate((element, text) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", text);
+        element.dispatchEvent(
+          new ClipboardEvent("paste", { bubbles: true, clipboardData }),
+        );
+      }, value);
+    const read = () =>
+      page.evaluate(() => {
+        const { acknowledged, sentBytes, pastes, clears, draftLength } =
+          window.terminalStreamProbe;
+        const { parsed, rendered, renders, buffer } = window.terminalPaintTrace;
+        return {
+          acknowledged,
+          sentBytes,
+          pastes,
+          clears,
+          draftLength,
+          parsed,
+          rendered,
+          renders,
+          ...buffer?.(),
+        };
       });
-      await page.goto(`/?project=${teamProject.id}&tab=terminals`);
-      const terminal = page.locator(".project-terminals .terminal-screen");
-      const grid = terminal.locator(".xterm-screen");
-      const readInk = async () => {
-        const box = await grid.boundingBox();
-        expect(box, "the terminal grid has a visible box").not.toBeNull();
-        return ink(page, await shot(page, { scale: "css" }), box!);
+    const capture = async (name: string) => {
+      const area = await grid.boundingBox();
+      const png = await shot(page, { scale: "css" });
+      await testInfo.attach(name, { body: png, contentType: "image/png" });
+      return area ? (await ink(page, png, area)).green : 0;
+    };
+
+    await expect(screen).toHaveAttribute("data-attachment", "attaching");
+    await expect(screen).toHaveAttribute("data-renderer", /^(webgl|dom)$/);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.terminalStreamProbe.attachRequests),
+      )
+      .toBe(1);
+    await paste("queued while connecting");
+    expect((await read()).pastes).toBe(0);
+
+    await page.evaluate(() => window.terminalStreamProbe.releaseAttach!());
+    await expect(screen).toHaveAttribute("data-attachment", "attached");
+    await expect(screen).toHaveAttribute("data-cols", "290");
+    await expect.poll(async () => (await read()).pastes).toBe(1);
+    await expect
+      .poll(() =>
+        page.evaluate(() => Boolean(window.terminalStreamProbe.releaseResize)),
+      )
+      .toBe(true);
+    const renderer = await screen.getAttribute("data-renderer");
+    expect(await capture("wide-before-resize")).toBeGreaterThan(5);
+
+    await field.focus();
+    await paste("another draft before the clear keys");
+    for (let press = 0; press < 3; press++)
+      await page.keyboard.press("Control+u");
+    const draft = `${"standing draft ".repeat(50)}\n${"second draft line ".repeat(48)}`;
+    await paste(draft);
+    await expect.poll(async () => (await read()).clears).toBe(3);
+    await expect.poll(async () => (await read()).pastes).toBe(3);
+    await expect
+      .poll(async () => (await read()).draftLength)
+      .toBe(draft.length);
+    await expect(screen).toHaveAttribute("data-cols", "290");
+
+    const pending = await page.evaluate(async () => {
+      const stream = window.terminalStreamProbe;
+      const elapsed = performance.now() - stream.resizeRequestedAt!;
+      await new Promise<void>((done) =>
+        setTimeout(done, Math.max(15_000 - elapsed, 0)),
+      );
+      return { request: stream.resizeRequest, heldMs: stream.releaseResize!() };
+    });
+    const resized = performance.now();
+    console.log(
+      `ADE-1120 RESIZE ${JSON.stringify({ engine: testInfo.project.name, renderer, ...pending })}`,
+    );
+
+    const samples = [];
+    for (const seconds of [1, 5, 30, 60]) {
+      const wait = Math.max(resized + seconds * 1000 - performance.now(), 0);
+      await new Promise<void>((done) => setTimeout(done, wait));
+      const state = await read();
+      const columns = Number(
+        await screen
+          .getAttribute("data-cols", { timeout: 1000 })
+          .catch(() => null),
+      );
+      const attachment = await screen
+        .getAttribute("data-attachment", { timeout: 1000 })
+        .catch(() => null);
+      const sample = {
+        engine: testInfo.project.name,
+        renderer,
+        seconds,
+        elapsedMs: Math.round(performance.now() - resized),
+        columns,
+        attachment,
+        ...state,
+        ink: await capture(`narrow-${seconds}s`),
       };
-      async function narrow() {
-        const width = await terminal.evaluate((element) => element.clientWidth);
-        await page.setViewportSize({ width: 1360, height: 950 });
-        await expect
-          .poll(() => terminal.evaluate((element) => element.clientWidth))
-          .toBeLessThan(width);
-        await page.evaluate(
-          () =>
-            new Promise<void>((done) =>
-              requestAnimationFrame(() => requestAnimationFrame(() => done())),
-            ),
-        );
-      }
-      async function setHidden(hidden: boolean) {
-        // Keep the same mounted terminal. The browser's own intersection
-        // observer reports whether the screen is clipped or visible.
-        await grid.evaluate((screen, hide) => {
-          const mount = screen.closest<HTMLElement>(".terminal-mount")!;
-          const stream = window.terminalStreamProbe;
-          delete stream.intersecting;
-          const observer = new IntersectionObserver(([entry]) => {
-            if (entry?.isIntersecting !== !hide) return;
-            stream.intersecting = entry.isIntersecting;
-            observer.disconnect();
-          });
-          observer.observe(screen);
-          mount.hidden = hide;
-        }, hidden);
-        await expect
-          .poll(() =>
-            page.evaluate(() => window.terminalStreamProbe.intersecting),
-          )
-          .toBe(!hidden);
-      }
-      async function fitted() {
-        await expect
-          .poll(() =>
-            page.evaluate(() => window.terminalStreamProbe.size?.cols),
-          )
-          .toBeGreaterThan(0);
-        const size = await page.evaluate(
-          () => window.terminalStreamProbe.size!,
-        );
-        await expect(terminal).toHaveAttribute("data-cols", String(size.cols));
-        await expect(terminal).toHaveAttribute("data-rows", String(size.rows));
-        return size;
-      }
+      samples.push(sample);
+      console.log(`ADE-1120 RESULT ${JSON.stringify(sample)}`);
+    }
 
-      let end: number | undefined;
-      let afterAck: typeof window.terminalPaintTrace | undefined;
-      let success = false;
-      try {
-        await expect(terminal).toHaveAttribute("data-attachment", "attaching");
-        await expect(terminal.getByRole("status")).toHaveText(
-          "Ждём подключения к терминалу.",
-        );
-        await expect(terminal).toHaveAttribute(
-          "data-renderer",
-          /^(webgl|dom)$/,
-        );
-        expect(
-          await terminal.getAttribute("data-renderer"),
-          "the requested renderer initialized",
-        ).toBe(requiredRenderer);
-        await expect
-          .poll(() =>
-            page.evaluate(() => window.terminalStreamProbe.attachRequests),
-          )
-          .toBe(1);
-        if (timing === "hidden at attach") await setHidden(true);
-        if (timing === "before attach reply" || timing === "hidden at attach")
-          await narrow();
-
-        await page.evaluate(() => window.terminalStreamProbe.releaseAttach!());
-        if (timing === "between reply and first write") {
-          await narrow();
-          await expect(terminal).toHaveAttribute(
-            "data-attachment",
-            "attaching",
-          );
-        }
-
-        await page.evaluate(() =>
-          window.terminalStreamProbe.deliverSnapshot!(),
-        );
-        await expect(terminal).toHaveAttribute("data-attachment", "attached");
-
-        if (timing === "hidden at attach") await setHidden(false);
-        const before = await fitted();
-        if (timing === "after first paint") {
-          await expect
-            .poll(async () => (await readInk()).green, {
-              message: "the snapshot must paint before resizing the window",
-            })
-            .toBeGreaterThan(5);
-          await narrow();
-          await expect
-            .poll(async () => Number(await terminal.getAttribute("data-cols")))
-            .toBeLessThan(before.cols);
-        }
-
-        end = await page.evaluate(() =>
-          window.terminalStreamProbe.finishOutput(),
-        );
-        await expect
-          .poll(() =>
-            page.evaluate(() => window.terminalStreamProbe.acknowledged),
-          )
-          .toBe(end);
-        afterAck = await page.evaluate(() => window.terminalPaintTrace);
-        expect(
-          afterAck.parsed,
-          "the xterm write callback was instrumented",
-        ).toBeGreaterThan(0);
-        await expect(terminal).toHaveAttribute("data-attachment", "attached");
-
-        await expect
-          .poll(
-            async () => {
-              const { green, cyan, magenta } = await readInk();
-              return Math.min(green, cyan, magenta);
-            },
-            {
-              message:
-                "the connected terminal must paint the snapshot and both live lines after resize without a tab switch",
-            },
-          )
-          .toBeGreaterThan(5);
-        success = true;
-      } finally {
-        const state = await page.evaluate(() => ({
-          trace: window.terminalPaintTrace,
-          acknowledged: window.terminalStreamProbe.acknowledged,
-          attachRequests: window.terminalStreamProbe.attachRequests,
-        }));
-        const paintedLastWrite =
-          end !== undefined &&
-          state.acknowledged === end &&
-          state.trace.parsed > 0 &&
-          state.trace.rendered >= state.trace.parsed;
-        console.log(
-          "ADE-1120 RESULT " +
-            JSON.stringify({
-              timing,
-              engine: testInfo.project.name,
-              requestedRenderer: requiredRenderer,
-              renderer: await terminal
-                .getAttribute("data-renderer", { timeout: 1000 })
-                .catch(() => null),
-              columns: await terminal
-                .getAttribute("data-cols", { timeout: 1000 })
-                .catch(() => null),
-              end,
-              afterAck,
-              ...state,
-              onRenderAfterLastWrite: paintedLastWrite,
-              screenshotAssertionPassed: success,
-            }),
-        );
-        await testInfo.attach("after-resize", {
-          body: await shot(page, { scale: "css" }),
-          contentType: "image/png",
-        });
-      }
-    },
-  );
-}
+    for (const sample of samples) {
+      const label = `${sample.seconds}s after the held resize`;
+      expect.soft(sample.columns, label).toBe(64);
+      expect.soft(sample.attachment, label).toBe("attached");
+      expect.soft(sample.nonemptyRows, label).toBeGreaterThan(0);
+      expect.soft(sample.ink, label).toBeGreaterThan(5);
+    }
+    expect(samples.at(-1)?.acknowledged).toBeGreaterThan(
+      samples[0]!.acknowledged,
+    );
+  },
+);

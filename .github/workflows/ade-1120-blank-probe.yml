@@ -1,8 +1,8 @@
-name: ADE-1120 terminal paint probe
+name: ADE-1120 wide draft resize probe
 
 on:
   push:
-    branches: [DXVSI/probe-ade-1120-blank]
+    branches: [DXVSI/probe-ade-1120-resize]
 
 permissions:
   contents: read
@@ -46,6 +46,20 @@ jobs:
             "        trace.renders++;",
             "      }",
           ]);
+          inject("    terminal.open(host);", [
+            "    if (window.terminalPaintTrace) window.terminalPaintTrace.buffer = () => {",
+            "      const buffer = terminal.buffer.active;",
+            "      let nonemptyRows = 0;",
+            "      let tick: number | undefined;",
+            "      for (let row = buffer.viewportY; row < buffer.viewportY + terminal.rows; row++) {",
+            "        const line = buffer.getLine(row)?.translateToString(true) ?? '';",
+            "        if (line.trim()) nonemptyRows++;",
+            "        const match = /Fixture tick (\\d+)/.exec(line);",
+            "        if (match) tick = Number(match[1]);",
+            "      }",
+            "      return { nonemptyRows, tick };",
+            "    };",
+          ]);
           inject("          terminal.write(bytes, () => {", [
             "            if (window.terminalPaintTrace) window.terminalPaintTrace.parsed++;",
           ]);
@@ -55,7 +69,7 @@ jobs:
         run: bun run types
 
   browser:
-    name: ${{ matrix.engine }} / ${{ matrix.renderer }}
+    name: ${{ matrix.engine }} wide draft resize
     needs: types
     runs-on: ubuntu-24.04
     timeout-minutes: 16
@@ -63,10 +77,8 @@ jobs:
       fail-fast: false
       matrix:
         engine: [chromium, webkit]
-        renderer: [dom, webgl]
     env:
       ADE_PROBE_ENGINE: ${{ matrix.engine }}
-      ADE_PROBE_RENDERER: ${{ matrix.renderer }}
       LIBGL_ALWAYS_SOFTWARE: "1"
       WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     steps:
@@ -76,12 +88,10 @@ jobs:
       - *deps
       - *instrument
       - name: Build the instrumented window
-        env:
-          ADE_RENDERER: ${{ matrix.renderer }}
         run: bun run build
       - name: Install the selected browser and its system libraries
         run: node node_modules/@playwright/test/cli.js install --with-deps "$ADE_PROBE_ENGINE"
-      - name: Run the four attach and resize timings
+      - name: Run the delayed resize and collect all four samples
         shell: bash
         run: |
           mkdir -p artifacts
@@ -92,7 +102,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-1120-${{ matrix.engine }}-${{ matrix.renderer }}-attempt-${{ github.run_attempt }}
+          name: ade-1120-resize-${{ matrix.engine }}-attempt-${{ github.run_attempt }}
           path: artifacts/
           if-no-files-found: ignore
           retention-days: 7
