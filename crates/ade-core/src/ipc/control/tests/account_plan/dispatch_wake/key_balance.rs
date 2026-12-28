@@ -97,7 +97,22 @@ impl HeldDispatch {
                 json!({"terminal_id":self.worker["terminal"]["id"], "id":self.wait}),
             )
             .await;
-        ok(&result);
+        // The same wait ID acknowledges an already recorded decision without doing more.
+        assert_eq!(ok(&result), &json!({}));
+    }
+
+    async fn settled(&self, owner: &mut Client) -> Value {
+        tokio::time::timeout(BOUND, async {
+            loop {
+                let detail = task_detail(owner, &self.task).await;
+                if detail["queued_dispatches"][0]["state"] != "queued" {
+                    return detail;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the queued dispatch must settle")
     }
 }
 
@@ -116,17 +131,7 @@ async fn continuing_a_balance_wait_delivers_the_queued_dispatch_once_without_a_n
     let held = HeldDispatch::at_balance(&core, &mut team, &launches).await;
     held.continue_with(&mut team.owner).await;
 
-    let detail = tokio::time::timeout(BOUND, async {
-        loop {
-            let detail = task_detail(&mut team.owner, &held.task).await;
-            if detail["queued_dispatches"][0]["state"] != "queued" {
-                return detail;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("Continue must deliver the queued dispatch to the same generation");
+    let detail = held.settled(&mut team.owner).await;
     let queue = &detail["queued_dispatches"][0];
     assert_eq!(queue["op_id"], held.queued);
     assert_eq!(
@@ -194,8 +199,15 @@ async fn a_person_stopping_a_balance_wait_is_not_started_by_the_queued_dispatch(
         .mutation("agent.stop", args, Uuid::now_v7())
         .await;
     assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
-    let (mut owner, _) = core.hello(core.owner_pid, None, FEATURES).await;
-    let detail = task_detail(&mut owner, &held.task).await;
+    let detail = held.settled(&mut team.owner).await;
+    let queue = &detail["queued_dispatches"][0];
+    assert_eq!(queue["op_id"], held.queued);
+    assert_eq!(queue["state"], "refused", "{queue}");
+    assert_eq!(queue["error"]["code"], "conflict", "{queue}");
+    assert_eq!(
+        queue["error"]["details"]["reason"], "stopped_by_person",
+        "{queue}"
+    );
     assert_eq!(
         detail["holder"]["holder"]["role_id"],
         team.lead["role"]["id"]
