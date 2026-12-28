@@ -605,7 +605,7 @@ impl Store {
             if !same || past.ended_in != Some(AdapterState::AtLimit) {
                 return Ok((None, false));
             }
-            let since = ended.or(row.ended_at);
+            let since = past.ended_at_undated_cut.or(ended).or(row.ended_at);
             return Ok(since.map_or((None, false), |since| {
                 let resets_at = resets_at.or_else(|| read_reset(since));
                 still_waits(CarriedLimit {

@@ -119,6 +119,21 @@ impl Policy {
         })
     }
 
+    pub(crate) fn undated_read_cooling(
+        &self,
+        store: &Store,
+        id: &str,
+        stop: i64,
+        at: i64,
+    ) -> std::result::Result<bool, crate::store::StoreError> {
+        Ok(self
+            .beside_floor(id, at, self.min_interval_ms, Some(stop))
+            .is_some()
+            || store.limits_asked_at(id)?.is_some_and(|asked| {
+                asked > stop && (0..self.min_interval_ms).contains(&at.saturating_sub(asked))
+            }))
+    }
+
     fn beside_floor(&self, id: &str, at: i64, within: i64, after: Option<i64>) -> Option<i64> {
         let beside = self.beside.lock().expect("account probes poisoned");
         beside

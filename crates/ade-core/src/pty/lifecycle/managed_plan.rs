@@ -2349,6 +2349,7 @@ pub(super) fn choose_asked(
 pub(super) struct RecoveryLimitWait {
     pub account: String,
     pub until: Option<i64>,
+    pub dated_accounts: BTreeSet<String>,
 }
 
 /// A reset is a reason to look again. The refused choice supplies the same billing, plan and
@@ -2395,14 +2396,21 @@ fn recovery_limit_wait(store: &Store, decision: &Decision) -> Result<Option<Reco
             })
             .collect::<Option<Vec<_>>>()
             .and_then(|times| times.into_iter().max());
-        waits.push(RecoveryLimitWait {
-            account: id.clone(),
-            until,
-        });
+        waits.push((id.clone(), until));
     }
+    let dated_accounts = waits
+        .iter()
+        .filter(|(_, until)| until.is_some())
+        .map(|(id, _)| id.clone())
+        .collect();
     Ok(waits
         .into_iter()
-        .min_by_key(|wait| wait.until.unwrap_or(i64::MAX)))
+        .min_by_key(|(_, until)| until.unwrap_or(i64::MAX))
+        .map(|(account, until)| RecoveryLimitWait {
+            account,
+            until,
+            dated_accounts,
+        }))
 }
 
 type MoveChoice<'a> = (

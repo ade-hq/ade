@@ -216,6 +216,8 @@ pub(crate) struct UndatedStop {
 pub(crate) struct UndatedMove {
     pub(crate) stop: UndatedStop,
     pub(crate) next_at: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) by_target_reset: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) billing: BTreeMap<String, UndatedBilling>,
 }

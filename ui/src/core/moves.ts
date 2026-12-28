@@ -434,6 +434,9 @@ function blockedText(
   return overloadEnded(terminal) ? text.moveStartAgain(title) : nowhere();
 }
 
+export const undatedLimitWait = (wait: Common_Terminal["waits"]) =>
+  wait?.reason === "limit" && wait.id.startsWith("limit_undated:");
+
 export function isCutTurnRefusal(terminal: Common_Terminal) {
   const signal = terminal.account_move_blocked?.evidence?.signal;
   return (
@@ -453,9 +456,13 @@ export function moveBlockedText(terminal: Common_Terminal): string {
       : signal === "claude_cut_turn_antigravity_failed"
         ? strings.accounts.clients.antigravity
         : undefined;
-  if (block && isCutTurnRefusal(terminal)) {
-    const reset =
-      terminal.agent?.limit?.resets_at ?? terminal.agent?.gate_stop?.resets_at;
+  const reset =
+    terminal.agent?.limit?.resets_at ?? terminal.agent?.gate_stop?.resets_at;
+  if (
+    block &&
+    isCutTurnRefusal(terminal) &&
+    (reset || undatedLimitWait(terminal.waits))
+  ) {
     const first = block.skipped[0];
     const skip = (first && displayedMoveSkipText(first)) || text.moveNowhere;
     const startsWithName = [

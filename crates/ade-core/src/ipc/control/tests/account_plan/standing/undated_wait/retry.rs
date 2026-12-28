@@ -17,6 +17,7 @@ struct Retry {
     vendor: Arc<Vendor>,
     reply: Arc<Mutex<TargetQuota>>,
     questions: Arc<AtomicUsize>,
+    quota_questions: Arc<AtomicUsize>,
     launches: mpsc::Receiver<Launch>,
     stopped: Vec<Value>,
     original_session: String,
@@ -39,6 +40,8 @@ impl Retry {
         }));
         let questions = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&questions);
+        let quota_questions = Arc::new(AtomicUsize::new(0));
+        let quota_counted = Arc::clone(&quota_questions);
         let answer = Arc::clone(&reply);
         let launches = fake_codex_with_limit_reply(
             &core,
@@ -46,6 +49,9 @@ impl Retry {
             move |_, method| {
                 if matches!(method, "account/read" | "account/rateLimits/read") {
                     counted.fetch_add(1, Ordering::SeqCst);
+                }
+                if method == "account/rateLimits/read" {
+                    quota_counted.fetch_add(1, Ordering::SeqCst);
                 }
             },
             |_, _| {},
@@ -100,6 +106,7 @@ impl Retry {
             vendor,
             reply,
             questions,
+            quota_questions,
             launches,
             stopped,
             original_session,
@@ -354,7 +361,7 @@ async fn an_undated_cut_does_not_recheck_unchanged_billing() {
         scene.target_quota(20, Some(now() + 60 * MINUTE));
         let provider = scene.target.home.join(SIGNED_IN_WITH);
         if reason == "billing_route_unknown" {
-            fs::write(&provider, ANOTHER_PROVIDER).unwrap();
+            fs::write(&provider, "apiKey").unwrap();
         } else {
             ok(&owner
                 .req(
@@ -416,6 +423,22 @@ async fn the_next_undated_cut_look_survives_a_core_restart() {
     drop(owner);
     scene.core.restart();
     let _owner = scene.core.owner().await;
+    let terminal_id = scene.stopped[0]["terminal"]["id"].as_str().unwrap();
+    let ended: (String, bool) = scene
+        .core
+        .db()
+        .query_row(
+            "SELECT t.state, g.ended_at IS NOT NULL FROM terminals t
+             JOIN generations g ON g.terminal_id = t.id AND g.n = t.generation
+             WHERE t.id = ?1",
+            [terminal_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(
+        matches!(ended.0.as_str(), "lost" | "exited") && ended.1,
+        "the Claude process ended before the retry: {ended:?}"
+    );
     assert_eq!(
         stops_for_account(&scene.core, &scene.pair.first),
         [scene.since]
@@ -431,4 +454,162 @@ async fn the_next_undated_cut_look_survives_a_core_restart() {
         shown + scene.core.service().notifications.test_shown().len(),
         1
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unanswered_undated_charges_are_asked_again_at_the_half_hour() {
+    let (scene, mut owner) = Retry::new(false).await;
+    scene.target_quota(20, Some(now() + 60 * MINUTE));
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":scene.target.id, "overage":"unknown"}),
+        )
+        .await);
+    under_lock(&scene.core, || {
+        assert_eq!(
+            scene
+                .core
+                .db()
+                .execute(
+                    "UPDATE accounts SET extra_charge_evidence =
+                        json_remove(extra_charge_evidence, '$.program') WHERE id = ?1",
+                    [&scene.target.id],
+                )
+                .unwrap(),
+            1
+        );
+    });
+    let answer = scene.target.home.join(CODEX_LIMIT_ANSWER);
+    fs::write(
+        &answer,
+        json!({"rateLimits":{"limitId":"codex","primary":{
+            "usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let before = scene.quota_questions.load(Ordering::SeqCst);
+    scene.first_refusal(Some("metered")).await;
+    assert!(
+        scene.quota_questions.load(Ordering::SeqCst) > before,
+        "the charge question was unanswered"
+    );
+    let next = scene.first_look + HALF_HOUR;
+    scene.no_question_before(next - 1).await;
+    fs::remove_file(answer).unwrap();
+    scene.start_at(next).await;
+    assert_eq!(scene.core.service().notifications.test_shown().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_the_local_paid_route_reopens_the_undated_cut() {
+    let (scene, _owner) = Retry::new(false).await;
+    scene.target_quota(20, Some(now() + 60 * MINUTE));
+    let route = scene.target.home.join("config.toml");
+    let original = match fs::read(&route) {
+        Ok(original) => Some(original),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("the fixture's existing settings could not be read: {error}"),
+    };
+    fs::write(&route, "forced_login_method = 'api'\n").unwrap();
+    let questions = scene.target_questions();
+    scene.first_refusal(Some("billing_route_unknown")).await;
+    assert_eq!(scene.target_questions(), questions);
+    let next = scene.first_look + HALF_HOUR;
+    scene.no_question_before(next).await;
+    if let Some(original) = original {
+        fs::write(route, original).unwrap();
+    } else {
+        fs::remove_file(route).unwrap();
+    }
+    scene.no_question_before(next + HALF_HOUR - 1).await;
+    scene.start_at(next + HALF_HOUR).await;
+    assert_eq!(scene.core.service().notifications.test_shown().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_target_keeps_the_half_hour_beside_a_later_named_reset() {
+    let (mut scene, mut owner) = Retry::new(false).await;
+    let late = now() + 180 * MINUTE;
+    scene.target_quota(100, Some(late));
+    let silent = Account::create_codex(&mut owner, "silent-successor").await;
+    silent.catalogue(&["gpt-6.2-sol"]);
+    store_program_no(&scene.core, &silent, now());
+    let no_quota = silent.home.join(TELLS_NO_LIMITS);
+    fs::write(&no_quota, "").unwrap();
+    under_lock(&scene.core, || {
+        scene
+            .core
+            .db()
+            .execute(
+                "DELETE FROM account_readings WHERE account_id = ?1",
+                [&silent.id],
+            )
+            .unwrap();
+    });
+    plan(
+        &scene.core,
+        &scene.pair.project,
+        &[
+            (&scene.pair.first, None),
+            (&scene.target, None),
+            (&silent, None),
+        ],
+        &[],
+        true,
+    );
+    scene.first_refusal(Some("reading_full")).await;
+    let skips: String = scene
+        .core
+        .db()
+        .query_row(
+            "SELECT skipped FROM account_move_blocks WHERE terminal_id = ?1 AND cleared_at IS NULL",
+            [scene.stopped[0]["terminal"]["id"].as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let skips: Vec<Value> = serde_json::from_str(&skips).unwrap();
+    assert!(
+        skips
+            .iter()
+            .any(|skip| { skip["account_id"] == silent.id && skip["reason"] == "reading_unknown" })
+    );
+    fs::remove_file(no_quota).unwrap();
+    scene.target = silent;
+    scene.target_quota(20, Some(late));
+    let next = scene.first_look + HALF_HOUR;
+    scene.no_question_before(next - 1).await;
+    scene.start_at(next).await;
+    assert_eq!(scene.core.service().notifications.test_shown().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_target_reset_checks_the_source_first_between_half_hours() {
+    let (scene, _owner) = Retry::new(false).await;
+    let reset = (scene.since / 1000) * 1000 + 47 * MINUTE;
+    scene.target_quota(100, Some(reset));
+    scene.first_refusal(Some("reading_full")).await;
+    scene.target_quota(20, Some(now() + 60 * MINUTE));
+    let reads = scene.vendor.asked_of(&scene.pair.first);
+    let target_questions = scene.target_questions();
+    scene.no_question_before(reset - 1).await;
+    assert_eq!(scene.vendor.asked_of(&scene.pair.first), reads);
+    if has_a_probe() {
+        scene
+            .vendor
+            .without_window_end
+            .store(false, Ordering::SeqCst);
+        scene.vendor.says(20, now() + 60 * MINUTE);
+        look(&scene.core, reset).await;
+        assert_eq!(scene.vendor.asked_of(&scene.pair.first), reads + 1);
+        assert!(stops_for_account(&scene.core, &scene.pair.first).is_empty());
+        let claude = adapter(&scene.core, &scene.stopped[0]["terminal"]).unwrap();
+        assert_eq!(claude["binding"]["session"]["id"], scene.original_session);
+        assert_eq!(scene.target_questions(), target_questions);
+        scene.no_start();
+    } else {
+        scene.start_at(reset).await;
+        assert_eq!(scene.vendor.asked_of(&scene.pair.first), reads);
+    }
 }

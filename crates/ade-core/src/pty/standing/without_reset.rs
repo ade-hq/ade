@@ -42,14 +42,18 @@ pub(super) fn look(
             if claude {
                 accounts.insert(account.clone());
             }
+            let cooling = if let Some(since) = since.filter(|_| reader) {
+                service
+                    .accounts
+                    .limits
+                    .undated_read_cooling(&store, &account, since, now())?
+            } else {
+                false
+            };
             if at.saturating_sub(first.since) < UNDATED_LIMIT_HANDOFF_MS {
                 if let Some(since) = since.filter(|_| reader) {
                     // A due slot survives the reader's cooldown, even if the preceding question
                     // began a little after its own slot.
-                    let cooling = store.limits_asked_at(&account)?.is_some_and(|asked| {
-                        asked > since
-                            && now().saturating_sub(asked) < service.accounts.limits.min_interval_ms
-                    });
                     if !cooling && store.claim_early_undated_read(&account, first.since, at)? {
                         due.push((account, None, true, Some(since)));
                     }
@@ -57,18 +61,26 @@ pub(super) fn look(
                 continue;
             }
             accounts.insert(account.clone());
+            let mut at_target_reset = false;
             if claude {
                 for stop in &waits {
                     if at.saturating_sub(stop.since) >= UNDATED_LIMIT_HANDOFF_MS
                         && undated_move::may_check(&store, stop)?
-                        && let Some(claim) = store.claim_undated_move(stop, at)?
+                        && let Some((claim, by_target_reset)) =
+                            store.claim_undated_move(stop, at, cooling)?
                     {
+                        at_target_reset |= by_target_reset;
                         moves.push((stop.clone(), claim));
                     }
                 }
             }
             let next = reader.then(|| at.saturating_add(UNDATED_LIMIT_HANDOFF_MS));
             let Some(notify) = store.claim_undated_limit_read(&account, at, next)? else {
+                // A named target reset can fall between the ordinary account reads. The role
+                // claims above share this one source check before any successor is considered.
+                if reader && at_target_reset {
+                    due.push((account, None, true, since));
+                }
                 continue;
             };
             let notice = if notify {

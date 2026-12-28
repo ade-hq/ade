@@ -191,7 +191,8 @@ impl Store {
         &self,
         stop: &UndatedLimitWait,
         at: Millis,
-    ) -> Result<Option<UndatedMove>, StoreError> {
+        reader_cooling: bool,
+    ) -> Result<Option<(UndatedMove, bool)>, StoreError> {
         let mut wait = self
             .undated_limit_account_wait(&stop.account)?
             .unwrap_or_default();
@@ -199,17 +200,19 @@ impl Store {
             .moves
             .get(&stop.terminal)
             .filter(|one| one.stop == stop.stop());
-        if prior.is_some_and(|one| one.next_at > at) {
+        if prior.is_some_and(|one| one.next_at > at || (one.by_target_reset && reader_cooling)) {
             return Ok(None);
         }
         let attempt = UndatedMove {
             stop: stop.stop(),
             next_at: at.saturating_add(UNDATED_LIMIT_HANDOFF_MS),
+            by_target_reset: false,
             billing: prior.map(|one| one.billing.clone()).unwrap_or_default(),
         };
+        let by_target_reset = prior.is_some_and(|one| one.by_target_reset);
         wait.moves.insert(stop.terminal.clone(), attempt.clone());
         self.write_undated_limit_wait(&stop.account, &wait)?;
-        Ok(Some(attempt))
+        Ok(Some((attempt, by_target_reset)))
     }
 
     pub(crate) fn settle_undated_move(

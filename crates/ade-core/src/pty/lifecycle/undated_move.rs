@@ -9,7 +9,10 @@ use super::{
     *,
 };
 use crate::{
-    accounts::extra_usage::{UndatedBilling, UndatedMove, UndatedStop},
+    accounts::{
+        billing_route::{self, AntigravityRefusal},
+        extra_usage::{UndatedBilling, UndatedMove, UndatedStop},
+    },
     claude::Generation,
     store::{
         AccountRecord, HandoverRecord, MoveLetter, StoreError, UNDATED_LIMIT_HANDOFF_MS,
@@ -121,13 +124,11 @@ pub(super) fn stands(
         return Ok(false);
     };
     // An undated idle reading or model-list refusal is not an interrupted Claude turn.
-    if original.limit_stop.is_none() || original.person_chose_at_limit(None) {
-        return Ok(false);
-    }
     Ok(match process {
         Some(process) if expected.running && process.generation == tab.generation => {
             let writer = &process.writer;
-            writer.last_write() == expected.input
+            original.limit_stop.is_some()
+                && writer.last_write() == expected.input
                 && expected
                     .input
                     .is_none_or(|input| input <= expected.stop.since)
@@ -135,7 +136,13 @@ pub(super) fn stands(
                 && !writer.message_queued()
                 && !original.person_chose_at_limit(writer.typed())
         }
-        None if !expected.running => tab.state == State::Exited,
+        None if !expected.running && matches!(tab.state, State::Exited | State::Lost) => {
+            original.ended_at_undated_cut == Some(limit.since)
+                && db
+                    .generation(&tab.id, tab.generation)
+                    .map_err(store_failure)?
+                    .is_some_and(|row| row.ended_at.is_some() && row.survivors == Survivors::None)
+        }
         _ => false,
     })
 }
@@ -234,7 +241,8 @@ pub(in crate::pty) fn attempt(
                 .map_err(store_failure)?
                 .as_ref()
                 .is_some_and(|row| {
-                    billing_evidence(service, row, refusal.payer) == refusal.evidence
+                    billing_evidence(service, row, tab.cwd_canonical.as_path(), refusal.payer)
+                        == refusal.evidence
                 })
             {
                 unchanged.insert(id.clone());
@@ -257,7 +265,7 @@ pub(in crate::pty) fn attempt(
     };
     let mut billing = MoveBilling::new();
     let mut skipped = Vec::new();
-    let mut next_window = None;
+    let mut target_wait = None;
     while allowed.iter().any(|id| !excluded.contains(id)) {
         let mut limit_wait = None;
         let picked = managed_plan::choose_after_reset(
@@ -285,9 +293,7 @@ pub(in crate::pty) fn attempt(
                     &billing,
                     &mut skipped,
                 );
-                next_window = limit_wait
-                    .and_then(|wait| wait.until)
-                    .filter(|reset| *reset > at);
+                target_wait = limit_wait;
                 break;
             }
             Err(error) => return Err(error),
@@ -358,7 +364,6 @@ pub(in crate::pty) fn attempt(
         return Ok(());
     }
     let mut next = claim.clone();
-    next.next_at = next_window.unwrap_or(at.saturating_add(UNDATED_LIMIT_HANDOFF_MS));
     next.billing
         .retain(|id, _| unchanged.contains(id) && allowed.contains(id));
     // Skips continue to name a previously billed account while that same proof still stands.
@@ -381,19 +386,33 @@ pub(in crate::pty) fn attempt(
     }
     managed_plan::name_causes(&db, &mut skipped)?;
     for skip in &skipped {
+        let cwd = row.cwd_canonical.as_path();
         if !next.billing.contains_key(&skip.account_id)
-            && let Some(payer) = billing_refusal(skip)
             && let Some(account) = db.account(&skip.account_id).map_err(store_failure)?
+            && let Some(payer) = billing_refusal(service, &account, cwd, skip)
         {
             next.billing.insert(
                 skip.account_id.clone(),
                 UndatedBilling {
                     payer,
-                    evidence: billing_evidence(service, &account, payer),
+                    evidence: billing_evidence(service, &account, cwd, payer),
                 },
             );
         }
     }
+    let reset = target_wait
+        .and_then(|wait| {
+            wait.until.filter(|_| {
+                skipped.iter().all(|skip| {
+                    next.billing.contains_key(&skip.account_id)
+                        || !might_pass(skip)
+                        || wait.dated_accounts.contains(&skip.account_id)
+                })
+            })
+        })
+        .filter(|reset| *reset > at);
+    next.by_target_reset = reset.is_some();
+    next.next_at = reset.unwrap_or(at.saturating_add(UNDATED_LIMIT_HANDOFF_MS));
     db.settle_undated_move(wait, &claim, next)
         .map_err(store_failure)?;
     if skipped.is_empty() {
@@ -440,28 +459,54 @@ pub(in crate::pty) fn attempt(
     service.pty.publish_updated(service, &db, tab)
 }
 
-/// Whether a refusal is about the payer (true) or extra charges (false).
-fn billing_refusal(skip: &AccountMoveSkip) -> Option<bool> {
-    match skip.explanation {
-        Some(
-            MoveSkipExplanation::PaidKey { .. }
-            | MoveSkipExplanation::AntigravityAdc
-            | MoveSkipExplanation::BillingRouteUnknown,
-        ) => Some(true),
-        Some(
-            MoveSkipExplanation::PossibleOverage
-            | MoveSkipExplanation::UncheckedOverage
-            | MoveSkipExplanation::Metered,
-        ) => Some(false),
-        _ => match skip.reason {
-            MoveSkipReason::BillingRouteUnknown => Some(true),
-            MoveSkipReason::Metered => Some(false),
-            _ => None,
-        },
+/// A refused program can be asked at a later look. A locally blocked billing route can
+/// be checked again without starting the program.
+fn billing_refusal(
+    service: &Service,
+    row: &AccountRecord,
+    cwd: &Path,
+    skip: &AccountMoveSkip,
+) -> Option<bool> {
+    if matches!(
+        skip.explanation,
+        Some(MoveSkipExplanation::PaidKey { .. } | MoveSkipExplanation::AntigravityAdc)
+    ) || local_payer(service, row, cwd).is_some()
+    {
+        Some(true)
+    } else if skip.explanation == Some(MoveSkipExplanation::PossibleOverage)
+        || (skip.reason == MoveSkipReason::Metered
+            && row.account.overage == crate::wire::accounts::AccountOverage::Possible)
+    {
+        Some(false)
+    } else {
+        None
     }
 }
 
-fn billing_evidence(service: &Service, row: &AccountRecord, payer: bool) -> serde_json::Value {
+fn local_payer(service: &Service, row: &AccountRecord, cwd: &Path) -> Option<serde_json::Value> {
+    if row.account.client == crate::wire::accounts::AccountClient::Antigravity
+        && billing_route::antigravity_settings(service, row) == Err(AntigravityRefusal::GoogleCloud)
+    {
+        return Some(json!("google_cloud"));
+    }
+    super::moves::paid_elsewhere(service, row, None, cwd)
+        .filter(crate::wire::accounts::PaidElsewhere::is_key)
+        .map(|payer| json!(payer))
+}
+
+fn might_pass(skip: &AccountMoveSkip) -> bool {
+    !matches!(
+        skip.explanation,
+        Some(MoveSkipExplanation::ModelUnavailable | MoveSkipExplanation::AntigravityVersion)
+    )
+}
+
+fn billing_evidence(
+    service: &Service,
+    row: &AccountRecord,
+    cwd: &Path,
+    payer: bool,
+) -> serde_json::Value {
     let account = &row.account;
     let charges = (!payer).then(|| {
         json!([
@@ -486,6 +531,10 @@ fn billing_evidence(service: &Service, row: &AccountRecord, payer: bool) -> serd
         account.sign_in.identity,
         account.sign_in.plan,
         account.antigravity_google_cloud,
+        payer.then(|| local_payer(service, row, cwd)),
+        (!payer && row.account.client == crate::wire::accounts::AccountClient::Antigravity)
+            .then(|| billing_route::antigravity_settings(service, row)
+                == Err(AntigravityRefusal::ExtraCharges)),
         charges,
     ])
 }

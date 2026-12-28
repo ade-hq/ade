@@ -375,6 +375,9 @@ pub struct Generation {
     /// The state the generation ended in; `None` when an older core ended it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ended_in: Option<AdapterState>,
+    /// The date of the interrupted turn's undated limit, if nobody acted at that stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_at_undated_cut: Option<i64>,
     /// What a recovery's launch chose about the line that tells the agent to go on
     /// (recovery.md, going on with the work); `None` for every other launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -470,6 +473,7 @@ impl Generation {
             released_undated_resume: false,
             pressed_with_held_dispatch: false,
             ended_in: None,
+            ended_at_undated_cut: None,
             continuation: None,
             session_model: None,
             model_before: None,
@@ -974,6 +978,20 @@ impl Generation {
             return;
         }
         self.ended_in = Some(self.binding.state);
+        if started
+            && self.binding.client == AccountClient::ClaudeCode
+            && self.binding.state == AdapterState::AtLimit
+            && self
+                .binding
+                .limit
+                .as_ref()
+                .is_some_and(|limit| limit.resets_at.is_none())
+            && self.limit_stop.is_some()
+            && !self.person_chose_at_limit(self.last_input)
+        {
+            self.ended_at_undated_cut =
+                crate::wire::accounts::parse_limit_timestamp(&self.binding.state_since);
+        }
         // A Codex resume that ended before the expected id was reported (homes.md 3.3).
         let codex_resume = self.binding.client == AccountClient::Codex
             && self.binding.session_mode == AdapterSessionMode::Resume

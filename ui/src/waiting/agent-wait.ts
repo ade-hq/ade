@@ -7,7 +7,7 @@ import type {
   Common_Terminal,
   Common_Waits,
 } from "../ipc/wire.generated";
-import { moveBlockedText } from "../core/moves";
+import { moveBlockedText, undatedLimitWait } from "../core/moves";
 import { strings } from "../strings";
 
 export function agentWait(terminal: Common_Terminal): Common_Waits | undefined {
@@ -21,8 +21,7 @@ export function agentWait(terminal: Common_Terminal): Common_Waits | undefined {
 export const heldDispatchWait = (wait: Common_Waits | undefined) =>
   wait?.reason === "limit" && wait.id.startsWith("limit_dispatch:");
 
-export const undatedLimitWait = (wait: Common_Waits | undefined) =>
-  wait?.reason === "limit" && wait.id.startsWith("limit_undated:");
+export { undatedLimitWait };
 
 const noLimitReader = (wait: Common_Waits) =>
   wait.id.startsWith("limit_undated:manual:");
