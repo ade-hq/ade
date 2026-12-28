@@ -100,6 +100,15 @@ pub(super) fn queued(core: &Core, role: &Role) -> i64 {
     row.unwrap()
 }
 
+/// The agent has got its letters. adehq notes that once the answer is written to the connection, so
+/// the agent can have the answer a moment earlier (docs/contracts/tasks.md 3.2).
+pub(super) async fn noted(core: &Core, role: &Role) {
+    wait("the letter to be noted as given", || {
+        (queued(core, role) == 0).then_some(())
+    })
+    .await;
+}
+
 /// Events: an agent stands with its wait open and gets a letter there. Then the settings name another
 /// payer, or somebody signs in with a key or with a sign-in that may be billed by use. The next wait
 /// keeps the next letter back and stays open. When the plan pays again, the same wait hands it over.
