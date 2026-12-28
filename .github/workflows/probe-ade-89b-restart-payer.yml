@@ -1,0 +1,81 @@
+name: 89b restart payer reply
+on:
+  push:
+    branches: ["DXVSI/probe-ade-89b-restart-payer"]
+permissions:
+  contents: read
+jobs:
+  browser:
+    name: Restart payer reply (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ENGINE: ${{ matrix.engine }}
+      CASE: "89b restart charges"
+      EXPECTED_FAILURE: Restart cannot be confirmed while its payer answer is held
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install and build
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
+      - name: Prove the early answer passes and the late answer fails
+        run: |
+          set +e
+          node node_modules/@playwright/test/cli.js test ui/e2e/start-account.spec.ts --config=ui/playwright.config.ts --project="$ENGINE" --grep "$CASE" --retries=0 --reporter=json > payer-order.json
+          status=$?
+          set -e
+          cat payer-order.json
+          if [ "$status" -ne 1 ]; then exit 1; fi
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path("payer-order.json").read_text())
+          def cases(suite):
+              for spec in suite.get("specs", []):
+                  for test in spec["tests"]:
+                      yield spec["title"], test["results"]
+              for child in suite.get("suites", []):
+                  yield from cases(child)
+
+          observed = list(cases(report))
+          assert not report["errors"], report["errors"]
+          assert len(observed) == 2, observed
+          for title, rounds in observed:
+              assert len(rounds) == 1, rounds
+              result = rounds[0]
+              if "before the press" in title:
+                  assert result["status"] == "passed", result
+              else:
+                  assert "after the press" in title, title
+                  assert result["status"] == "failed", result
+                  assert any(
+                      os.environ["EXPECTED_FAILURE"] in error["message"]
+                      for error in result["errors"]
+                  ), result
+              print(f'{result["status"]}: {title}', flush=True)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: payer-order-${{ matrix.engine }}
+          path: |
+            payer-order.json
+            test-results/
+          retention-days: 3
