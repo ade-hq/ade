@@ -245,9 +245,8 @@ fn three_parts_keep_unchanged_approvals_through_two_repairs() {
         dispatch(&repo, &id, "c", None).unwrap();
         let receipt_c = submit(&repo, &id, &head, "c.txt", false);
 
-        let mut latest = head;
         for change in ["first fix to B", "second fix to B"] {
-            latest = repo.commit("b.txt", change, change);
+            let latest = repo.commit("b.txt", change, change);
             repo.call(&repo.pm, "task.update", json!({"task_id":id,"head":latest}))
                 .unwrap();
             dispatch(&repo, &id, "b", Some(json!([b]))).unwrap();

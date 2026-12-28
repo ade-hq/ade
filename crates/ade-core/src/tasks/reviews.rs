@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use serde_json::json;
 use uuid::Uuid;
 
 use super::{
@@ -11,7 +10,7 @@ use super::{
     returns::{self, Checkout},
 };
 use crate::{
-    ipc::{Caller, error, internal},
+    ipc::{Caller, internal},
     store::{
         Millis, Store,
         tasks::{Reviews, TaskMutation, TaskRecord, TaskWrite, millis},
