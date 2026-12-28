@@ -28,7 +28,7 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { holdPlace } from "../shell/hold-place";
-import { createPress, type Hold } from "../shell/press";
+import { createPointerPress, createPress, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import { AgentRowName, agentShort } from "../team/parts";
 import { keepShown } from "../team/roster-target";
@@ -554,6 +554,11 @@ function WaitingRow(props: {
   const title = () => shownRoleTitle(props.role);
   const { launch } = props;
   const { naming } = launch;
+  const terms = () => launch.terms();
+  const startPress = createPointerPress(
+    terms,
+    () => props.hold.live?.(terms) ?? terms(),
+  );
   const [asking, setAsking] = createSignal(false);
   /** The card below says whose account it is, so the head does not say that the launch chooses. */
   const [decided, setDecided] = createSignal(false);
@@ -657,8 +662,10 @@ function WaitingRow(props: {
               aria-describedby={
                 launch.resolved() || until() ? launchAccountId : undefined
               }
-              onClick={() => {
-                if (!until()) launch.start();
+              onPointerDown={startPress.begin}
+              onKeyDown={startPress.key}
+              onClick={(event) => {
+                if (startPress.accept(event) && !until()) launch.start();
               }}
             >
               {live.startShort}

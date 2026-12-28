@@ -42,12 +42,13 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
-import { createPress } from "../shell/press";
+import { createPointerPress, createPress } from "../shell/press";
 import { strings } from "../strings";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
   antigravityCloudWarning,
   accountName,
+  launchChargeTerms,
   changedAccount,
   clientAtLimit,
   createLaunchPreview,
@@ -867,6 +868,9 @@ export function HandoverPanel(props: {
       unnamed.made();
       return;
     }
+    props.onSubmit(request());
+  };
+  const request = (): HandoverSubmit => {
     const wait = running()
       ? { wait_ms: chosenWhen() === "wait" ? WAIT_MS : 0 }
       : {};
@@ -922,7 +926,7 @@ export function HandoverPanel(props: {
             ...wait,
             ...expectation,
           };
-    props.onSubmit({
+    return {
       args,
       pack: fresh(),
       interrupts: running() && chosenWhen() === "now",
@@ -932,8 +936,26 @@ export function HandoverPanel(props: {
         !local() && picked() === undefined
           ? refusedBeforePress(launch.preview(), agent().role_id)
           : undefined,
-    });
+    };
   };
+  const terms = () => {
+    const { args, resolution } = request();
+    const id =
+      args.account_id ?? args.expect_account_id ?? props.currentAccount();
+    return [
+      agent().role_id,
+      props.terminal.generation,
+      args,
+      resolution?.resolution.binding.resolved_by,
+      resolution?.resolution.paid_elsewhere ?? shownLaunch()?.paid_elsewhere,
+      launchChargeTerms(props.controls.accounts(), id),
+      shownLaunch()?.next,
+      legacyWords()?.cost,
+      cloudWarning(),
+      submitWhy(),
+    ];
+  };
+  const startPress = createPointerPress(terms, () => press.live(terms));
 
   createEarlyChargeCheck(props.controls.accounts, () => {
     if (local() || props.sandbox) return;
@@ -1417,6 +1439,7 @@ export function HandoverPanel(props: {
           type="submit"
           class={props.planOffered ? "quiet" : "primary"}
           disabled={Boolean(submitWhy())}
+          {...startPress.submit}
           aria-describedby={
             [
               !submitWhy() && legacyWords() ? accountHintId : undefined,
