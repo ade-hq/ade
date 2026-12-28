@@ -590,7 +590,10 @@ export type WaitingFixture = {
     letters_held?: Common_LettersHeld;
     /** It reaches the agent before the window has the reply. */
     given?: boolean;
-    /** The reply comes only once `waitingCore(page, "release")` says so. */
+    /**
+     * The reply comes only once `waitingCore(page, "release")` says so, also the
+     * one to a note that answers nothing.
+     */
     late?: boolean;
   };
   /** The messages of tasks, newest first; without them a thread is empty. */
@@ -1218,12 +1221,14 @@ function controlBridge(setup: BridgeSetup) {
       reply_to: id,
       sent_at: new Date().toISOString(),
     };
-    publish("mail.updated", { message });
     const waits = waiting?.answerWaits;
+    // The question can be read already, the answer to it is not.
+    if (waits) message.delivery = { ...question.delivery, state: "queued" };
+    publish("mail.updated", { message });
     if (!waits) return { message };
     if (waits.given) deliverAnswer(id);
     const { kept, letters_held } = waits;
-    const delivery = { ...question.delivery, reach: "on_read", kept };
+    const delivery = { ...message.delivery, reach: "on_read", kept };
     return { message: { ...message, delivery }, letters_held };
   }
 
@@ -1312,6 +1317,12 @@ function controlBridge(setup: BridgeSetup) {
             if (kept) reply(id, kept);
             else refuse(id, "not_found");
           };
+          return () => undefined;
+        }
+        // A note of the owner to an agent answers nothing.
+        if (waiting.answerWaits?.late && target === undefined) {
+          const message = { ...waiting.questions[0], ...args, reply_to: null };
+          waiting.held = () => reply(id, { message });
           return () => undefined;
         }
         const settled = settleWaiting(

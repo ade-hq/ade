@@ -991,6 +991,13 @@
   overflow-wrap: anywhere;
 }
 
+/* A phone's browser can lay its bar over the lower edge of the page. */
+.answer-held,
+.answer-form button[type="submit"],
+.owner-page-primary:has(+ .answer-held) {
+  scroll-margin-block-end: var(--space-4);
+}
+
 /* Its place stays, so the button does too. */
 .answer-held[data-gone] {
   visibility: hidden;

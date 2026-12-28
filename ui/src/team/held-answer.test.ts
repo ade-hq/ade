@@ -13,6 +13,7 @@ test("only a line that had stood there as the press began was read", () => {
     const held = createHeldAnswer(
       () => ({ payer_unanswered: line() }) as Common_Terminal,
     );
+    held.watched({ since: () => 0 });
     return { held, setLine, dispose };
   });
   const shows = (line: string | undefined, stands = 500) => {
@@ -53,6 +54,32 @@ test("only a line that had stood there as the press began was read", () => {
   }
 });
 
+test("only a line that had been on the screen as a whole was read", () => {
+  vi.useFakeTimers();
+  const { held, dispose } = createRoot((dispose) => {
+    const tab = { payer_unanswered: silent } as Common_Terminal;
+    return { held: createHeldAnswer(() => tab), dispose };
+  });
+  let since: number | undefined;
+  try {
+    flush();
+    vi.advanceTimersByTime(1000);
+    expect(held.shown(), "nothing is known of the screen").toBeUndefined();
+    held.watched({ since: () => since });
+    expect(held.shown(), "a part of it is cut off").toBeUndefined();
+    since = performance.now();
+    vi.advanceTimersByTime(499);
+    expect(held.shown(), "it has just come into view").toBeUndefined();
+    vi.advanceTimersByTime(1);
+    expect(held.shown(), "all of it was there").toBe(silent);
+    since = undefined;
+    expect(held.shown(), "it is cut off again").toBeUndefined();
+  } finally {
+    dispose();
+    vi.useRealTimers();
+  }
+});
+
 test("Enter and Space begin a press as a finger does, and no other key", () => {
   vi.useFakeTimers();
   const { held, setLine, dispose } = createRoot((dispose) => {
@@ -60,6 +87,7 @@ test("Enter and Space begin a press as a finger does, and no other key", () => {
     const held = createHeldAnswer(
       () => ({ payer_unanswered: line() }) as Common_Terminal,
     );
+    held.watched({ since: () => 0 });
     return { held, setLine, dispose };
   });
   const down = (key: string, repeat = false) => {

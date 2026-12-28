@@ -9,6 +9,7 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import type { LineView } from "./line-view";
 
 /** An answer that is stored and has not gone to the agent. */
 export interface AnswerWaits {
@@ -17,8 +18,9 @@ export interface AnswerWaits {
 }
 
 /**
- * Only a line that had stood there for a moment as the press began was read: the
- * answer names it, and the core lets the answer through for that one alone.
+ * Only a line that had been on the screen for a moment as the press began, all of
+ * it, was read: the answer names it, and the core lets the answer through for that
+ * one alone. After any other press the answer is stored and waits.
  */
 export function createHeldAnswer(tab: () => Common_Terminal | undefined) {
   const line = () => tab()?.payer_unanswered;
@@ -28,15 +30,23 @@ export function createHeldAnswer(tab: () => Common_Terminal | undefined) {
     drawn = now ? { line: now, at: performance.now() } : undefined;
     if (now) setPlaced(true);
   });
-  const read = () =>
-    drawn && performance.now() - drawn.at >= WARNING_STANDS_MS
+  let view: LineView | undefined;
+  const read = () => {
+    const seen = view?.since();
+    if (!drawn || seen === undefined) return undefined;
+    return performance.now() - Math.max(drawn.at, seen) >= WARNING_STANDS_MS
       ? drawn.line
       : undefined;
+  };
   let before: { read?: string } | undefined;
   return {
     line,
     /** It has been there, and what stands under it keeps its place when it goes. */
     placed,
+    /** What the page has of it on the screen, while it has a place there. */
+    watched(by: LineView | undefined) {
+      view = by;
+    },
     /** Each event of the button with which a press can begin. */
     begins(event: Event) {
       if (beginsPress(event)) before = { read: read() };
