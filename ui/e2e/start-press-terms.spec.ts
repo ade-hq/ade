@@ -119,12 +119,12 @@ async function withTerminal(
     {
       terminals: [terminal],
       roles: [{ ...role, state: terminal.agent!.state }],
-      planPreviews: {
-        [role.id]: plan(
-          original,
-          terminal.agent!.session.resumable ? "resume" : "start",
-        ),
-      },
+      planPreviews: global
+        ? undefined
+        : {
+            [role.id]: plan(),
+          },
+      handoverFiles: [],
       dialogueTurn: null,
     },
     global ? "account.resolve" : undefined,
