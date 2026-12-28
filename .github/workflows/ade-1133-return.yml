@@ -1,0 +1,72 @@
+name: ADE-1133 six recovery cases
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1133-return]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Check four returns and two recovery paths
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare the Linux test environment
+        run: |
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          mkdir -p ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+      - name: Preserve all six case outcomes
+        run: |
+          mkdir -p "$RUNNER_TEMP/ade-1133-logs"
+          result=0
+          run_case() {
+            local label=$1 test_name=$2 log="$RUNNER_TEMP/ade-1133-logs/$1.log"
+            local -a statuses
+            printf '\n%s: %s\n' "$label" "$test_name"
+            set +e
+            cargo test --locked -p ade-core --lib --features test-loopback,sandbox \
+              "$test_name" -- --exact --nocapture 2>&1 | tee "$log"
+            statuses=("${PIPESTATUS[@]}")
+            set -e
+            if [[ ${statuses[0]} != 0 || ${statuses[1]} != 0 ]] ||
+              ! grep -qx 'running 1 test' "$log"; then
+              result=1
+            fi
+            printf '%s: cargo=%s log=%s\n' "$label" "${statuses[0]}" "${statuses[1]}"
+          }
+          run_case same-account-reset ipc::control::tests::account_plan::standing::stopped_work::own_stops::an_agent_whose_move_finds_no_account_comes_back_after_the_reset
+          run_case cross-account-reboot ipc::control::tests::account_plan::history::a_recovery_on_another_account_is_kept_as_the_cores_own
+          run_case a_spare_refused_before_spawn_returns_home_without_copy_consent ipc::control::tests::account_plan::standing::stopped_work::return_source::a_spare_refused_before_spawn_returns_home_without_copy_consent
+          run_case a_manual_move_after_window_restore_waits_can_resume_at_home ipc::control::tests::account_plan::standing::stopped_work::return_source::a_manual_move_after_window_restore_waits_can_resume_at_home
+          run_case a_spare_that_continued_requires_copy_consent_to_return_home ipc::control::tests::account_plan::standing::stopped_work::return_source::a_spare_that_continued_requires_copy_consent_to_return_home
+          run_case after_a_spare_fails_a_third_account_requires_consent_and_copies_from_home ipc::control::tests::account_plan::standing::stopped_work::return_source::after_a_spare_fails_a_third_account_requires_consent_and_copies_from_home
+          exit "$result"
+      - name: Save all six raw case logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1133-return
+          path: ${{ runner.temp }}/ade-1133-logs/
+          if-no-files-found: ignore
