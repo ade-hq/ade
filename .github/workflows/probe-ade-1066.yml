@@ -1,0 +1,244 @@
+name: ADE-1066 answer
+
+# On the probe branch only, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1066-over"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  compile:
+    name: Probe ${{ matrix.part }} ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: compile, os: ubuntu-24.04 }
+          - { part: compile, os: windows-2025 }
+    defaults:
+      run:
+        shell: bash
+    steps: &steps
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 120
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check that nothing private is quoted
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: |
+          if [[ $RUNNER_OS == Linux ]]; then
+            bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+          else
+            bash scripts/ci/hosted-setup.sh bun
+          fi
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check types and build web assets
+        run: |
+          bun run types
+          bun run build
+      - name: Keep Linux test files in memory
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Put the files of the Windows tests on drive D
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the probe
+        timeout-minutes: 70
+        env:
+          PART: ${{ matrix.part }}
+          CARGO_INCREMENTAL: "1"
+          PYTHONUTF8: "1"
+        run: bash scripts/ci/probe-ade-1066.sh
+
+  cases:
+    name: Probe ${{ matrix.part }} ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    needs: compile
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: signed, os: ubuntu-24.04 }
+          - { part: signed, os: windows-2025 }
+          - { part: red-tab, os: ubuntu-24.04 }
+          - { part: red-over, os: ubuntu-24.04 }
+          - { part: red-go, os: ubuntu-24.04 }
+          - { part: red-limits, os: ubuntu-24.04 }
+          - { part: red-windows, os: windows-2025 }
+          - { part: answer, os: ubuntu-24.04 }
+          - { part: answer, os: windows-2025 }
+          - { part: red-answer, os: ubuntu-24.04 }
+          - { part: red-dialogue, os: ubuntu-24.04 }
+          - { part: brought, os: ubuntu-24.04 }
+          - { part: brought, os: windows-2025 }
+          - { part: touched, os: ubuntu-24.04 }
+          - { part: touched, os: windows-2025 }
+          - { part: neighbours, os: ubuntu-24.04 }
+          - { part: letters, os: ubuntu-24.04 }
+          - { part: letters, os: windows-2025 }
+          - { part: wire, os: ubuntu-24.04 }
+          - { part: wire, os: windows-2025 }
+    defaults:
+      run:
+        shell: bash
+    steps: *steps
+
+  page:
+    name: Probe page
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/probe-ade-1066-page.sh
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1066-frames
+          path: frames/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The whole phone suite as the gate runs it, with its limits.
+  phone:
+    name: Probe phone ${{ matrix.engine }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.job-minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { engine: chromium, step-minutes: 14, job-minutes: 18 }
+          - { engine: webkit, step-minutes: 18, job-minutes: 22 }
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the phone suite
+        timeout-minutes: ${{ matrix.step-minutes }}
+        env:
+          PHONE_ENGINE: ${{ matrix.engine }}
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
+          bun run e2e:phone "$PHONE_ENGINE"
+
+  # The one phone scene that did not end on d9a57159a, on that head and on this one.
+  owner-pages:
+    name: Probe owner pages ${{ matrix.head }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { head: before, ref: d9a57159a6cb9f186f2f2f063ab6dc638cf52ab0 }
+          - { head: now, ref: "" }
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      HEAD: ${{ matrix.head }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - run: sudo apt-get install -y -q gdb > /dev/null
+      - name: Run the scene, and look at the core after 90 seconds
+        timeout-minutes: 12
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
+          sed '/^projects=/,$d' scripts/phone-e2e.sh > scripts/phone-part.sh
+          source scripts/phone-part.sh
+          set +e
+          node ui/e2e-phone/run.mjs "$fixture" chromium "$build" "$core" owner-pages &
+          scene=$!
+          for ((second = 0; second < 90; second++)); do
+            kill -0 $scene 2> /dev/null || break
+            sleep 1
+          done
+          if kill -0 $scene 2> /dev/null; then
+            echo "=== NOT OVER AFTER 90 SECONDS"
+            for process in $(pgrep -f 'debug/(ade-core|examples/phone-core)'); do
+              echo "=== STACKS $process $(cat /proc/$process/comm)"
+              sudo gdb -p "$process" -batch -ex 'thread apply all bt 14' 2> /dev/null | grep -aE '^(Thread|#)' | cut -c1-200 | head -400
+            done
+            find .tmp /tmp -name ade.sqlite3 2> /dev/null | while read -r file; do
+              echo "=== LETTERS"
+              FILE=$file node -e 'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.env.FILE, { readOnly: true }); console.table(db.prepare("SELECT kind, state, sent_at FROM messages").all())'
+            done
+          fi
+          wait $scene; status=$?
+          echo "=== THE SCENE ended with $status"
+          find artifacts/phone/owner-pages -name error-context.md -exec sed -n 1,160p {} +
+          if [ "$HEAD" = before ]; then [ $status != 0 ]; else [ $status = 0 ]; fi
