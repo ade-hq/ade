@@ -292,6 +292,7 @@ export function AnswerForm(props: {
       async (body) =>
         (await session.answer(questionId, body, shown)) ??
         (await waiting?.answerDraft(questionId, body, shown)),
+      closed(),
     );
     if (kept && typeof kept === "object") {
       way.waits(kept);
@@ -458,13 +459,15 @@ function WriteForm(props: { session: TeamSession; task: Task }) {
   // the holder shown may be an older one, so the note waits in its field.
   const waiting = () => props.session.team.ready === false;
   const send = async () => {
-    const body = field?.value.trim() ?? "";
+    const typed = field?.value ?? "";
+    const body = typed.trim();
     if (!body || busy() || waiting()) return;
     setBusy(true);
     setError(null);
     try {
       await props.session.write(props.task.id, body);
-      if (field) field.value = "";
+      // What the person has typed since then stays.
+      if (field?.value === typed) field.value = "";
       notice.say(detail.write.sent(holder()));
     } catch (cause) {
       setError({ cause });

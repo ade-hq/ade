@@ -17,7 +17,7 @@ import type {
 } from "../ipc/wire.generated";
 import { language, strings } from "../strings";
 import { KeyText } from "./parts";
-import { createAnswerView } from "../core/parts";
+import { bringIntoView, createAnswerView } from "../core/parts";
 import { useNotice } from "../shell/notice";
 import { useWaiting } from "../waiting/waiting";
 import { HeldAnswerLine } from "./HeldAnswerLine";
@@ -346,6 +346,11 @@ export function ProposalCard(props: {
                           setSelected(option.id);
                           setProblem("");
                           storeDraft(words(), false);
+                          // The next press is of the button above the line.
+                          if (held.line())
+                            bringIntoView(
+                              document.getElementById(lineId) ?? undefined,
+                            );
                         }}
                       >
                         {/* One item of the button's flex row. */}

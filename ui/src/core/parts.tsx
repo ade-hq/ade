@@ -167,7 +167,7 @@ export function Progress(props: { action: Action; what: string }) {
   );
 }
 
-const bringIntoView = (element: HTMLElement | undefined) =>
+export const bringIntoView = (element: HTMLElement | undefined) =>
   element?.scrollIntoView({ block: "nearest" });
 
 const settleMs = 5_000;
