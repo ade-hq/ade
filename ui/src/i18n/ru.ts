@@ -1946,6 +1946,8 @@ export const ru: typeof en = {
       changeClient: "Сменить программу",
       limitLine: (account: string | null, reset: string | null) =>
         `Лимит аккаунта${account ? ` «${account}»` : ""} исчерпан${reset ? `, сброс ${at(reset)}` : ""}.`,
+      linkedKeySpendHint:
+        "Возможно, достигнут предел расходов ключа: проверьте его у Anthropic.",
       /** The role's state while its limit has reset and it stands (ADE-529). */
       limitWasReset: "Лимит сброшен",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */

@@ -1181,6 +1181,14 @@ export function RoleTabHeader(props: {
     const reached = reachedLimit();
     if (!reached) return undefined;
     const line = text.limitLine(currentAccountLabel(), reached.resetsAt);
+    const spendHint =
+      agent().client === "claude_code" &&
+      agent().limit?.kind === "rate_limit" &&
+      agent().limit?.source === "forwarder" &&
+      !reached.resetsAt &&
+      readingAccount()?.key
+        ? text.linkedKeySpendHint
+        : undefined;
     const stopped = props.terminal.state !== "running";
     const more = lineHoldsMove()
       ? text.unsentHoldsMove
@@ -1188,7 +1196,7 @@ export function RoleTabHeader(props: {
         ? text.limitStartRefused
         : undefined;
     return {
-      line: more ? `${line} ${more}` : line,
+      line: [line, spendHint, more].filter(Boolean).join(" "),
       restore: false,
       limit: true,
       describes: stopped,

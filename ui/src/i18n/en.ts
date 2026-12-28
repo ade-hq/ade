@@ -1949,6 +1949,8 @@ export const en = {
       changeClient: "Switch program",
       limitLine: (account: string | null, reset: string | null) =>
         `${account ? `Account “${account}”` : "The account"} reached its limit${reset ? `. It resets ${at(reset)}` : ""}.`,
+      linkedKeySpendHint:
+        "The key's spending limit may be reached: check it at Anthropic.",
       /** The role's state while its limit has reset and it stands (ADE-529). */
       limitWasReset: "Limit reset",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
