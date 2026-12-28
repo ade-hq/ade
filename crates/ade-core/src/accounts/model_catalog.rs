@@ -93,7 +93,7 @@ impl From<&AccountRecord> for AccountBinding {
 #[derive(Default)]
 pub(crate) struct Catalogs {
     scopes: Mutex<Scopes>,
-    #[cfg(feature = "test-loopback")]
+    #[cfg(any(test, feature = "test-loopback"))]
     pub(crate) key_vendor: std::sync::OnceLock<reqwest::Url>,
     /// The lists that Claude Code gave for subscription accounts.
     pub(in crate::accounts) lists: claude_list::Lists,
@@ -561,7 +561,7 @@ impl Service {
     }
 
     fn key_endpoint(&self, endpoint: &str) -> std::result::Result<reqwest::Url, Why> {
-        #[cfg(feature = "test-loopback")]
+        #[cfg(any(test, feature = "test-loopback"))]
         if let Some(origin) = self.accounts.model_catalogs.key_vendor.get() {
             return origin.join("/v1/models").map_err(|_| Why::SourceFailed);
         }

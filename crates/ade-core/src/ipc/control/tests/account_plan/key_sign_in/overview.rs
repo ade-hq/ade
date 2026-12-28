@@ -5,13 +5,13 @@ use super::*;
 const FEATURE: &str = "key_sign_in_wait";
 const NOTICE: Stage = Stage::Core("notifications.owner_key_sign_in");
 
-async fn window(core: &Core) -> Client {
+pub(super) async fn window(core: &Core) -> Client {
     drop(core.owner().await);
     let offered = [FEATURES, &[FEATURE]].concat();
     core.hello(core.owner_pid, None, &offered).await.0
 }
 
-fn notices(core: &Core) -> usize {
+pub(super) fn notices(core: &Core) -> usize {
     core.trace
         .0
         .lock()
