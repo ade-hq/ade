@@ -939,7 +939,13 @@ test.describe("ADE-1096 unnamed account at Start", () => {
 
     test(
       `${surface} focuses the account field and accepts a late answer without starting`,
-      engines,
+      {
+        annotation: {
+          type: "why-engines",
+          description:
+            "Both engines must keep the focus indicator and label visible below the sticky project bar.",
+        },
+      },
       async ({ page }, info) => {
         const { form, start } = await open(page, chargeable);
         await page.setViewportSize({ width: 390, height: 900 });
@@ -960,7 +966,28 @@ test.describe("ADE-1096 unnamed account at Start", () => {
           name: ru.terminal.single.account,
         });
         await expect(field).toBeFocused();
-        await expect(field).toBeInViewport();
+        await expect(field).toHaveCSS("outline-style", "solid");
+        await expect(field).toHaveCSS("outline-width", "2px");
+        await expect(field).toBeInViewport({ ratio: 1 });
+        const label = form
+          .locator("label")
+          .and(form.getByText(ru.terminal.single.account, { exact: true }));
+        const projectBar = page.locator(".project-head-main:visible");
+        await expect(label).toBeInViewport({ ratio: 1 });
+        await expect
+          .poll(
+            async () => {
+              const [labelBox, barBox] = await Promise.all([
+                label.boundingBox(),
+                projectBar.boundingBox(),
+              ]);
+              return labelBox && barBox
+                ? labelBox.y - (barBox.y + barBox.height)
+                : -1;
+            },
+            { message: "The account label clears the sticky project bar" },
+          )
+          .toBeGreaterThanOrEqual(0);
         const png = await shot(page, {
           scale: "css",
           path: info.outputPath(

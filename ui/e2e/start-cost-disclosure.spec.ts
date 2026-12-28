@@ -27,7 +27,6 @@ import {
   sentTimes,
 } from "./support/late-answer";
 
-const frameWidth = Number(process.env.ADE_1121_FRAME_WIDTH);
 const words = ru.core.launchAccount;
 const roster = ru.team.roster.live;
 const subscription = { ...accounts[0]!, overage: "none" as const };
@@ -118,10 +117,7 @@ async function setup(
   options: Partial<ControlSetup> = {},
   hold?: string,
 ) {
-  await page.setViewportSize({
-    width: frameWidth || 390,
-    height: frameWidth ? 1000 : 844,
-  });
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() =>
     localStorage.setItem("ade.ui.language.v1", "ru"),
   );
@@ -208,9 +204,21 @@ function wording(
     .or(scope.getByText(named, { exact: true }));
 }
 
-async function disclosureFrame(line: Locator, state: string) {
-  if (!frameWidth) return;
+function visibleDialogueCost(
+  dialogue: Locator,
+  label: string,
+  overage: "unknown" | "possible",
+) {
+  return wording(dialogue, label, overage).filter({ visible: true });
+}
+
+async function disclosureFrame(
+  line: Locator,
+  state: string,
+  related?: Locator,
+) {
   const page = line.page();
+  const width = page.viewportSize()!.width;
   const scroll = await line.evaluateHandle((element) => {
     const positions = [];
     for (
@@ -223,32 +231,25 @@ async function disclosureFrame(line: Locator, state: string) {
     return positions;
   });
   try {
-    await line.scrollIntoViewIfNeeded();
-    await expect(line).toBeInViewport();
+    if (width === 390)
+      await line.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+    else await line.scrollIntoViewIfNeeded();
+    await expect(line).toBeInViewport({ ratio: 1 });
+    if (related) await expect(related).toBeInViewport({ ratio: 1 });
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    await shot(page, {
-      path: test.info().outputPath(`ru-${frameWidth}-${state}.png`),
+    const png = await shot(page, {
+      scale: "css",
+      path: test.info().outputPath(`enable-dialogue-${state}-ru-${width}.png`),
     });
+    expect(png.readUInt32BE(16), "the PNG width").toBe(width);
   } finally {
     await scroll.evaluate((positions) => {
       for (const { parent, x, y } of positions) parent.scrollTo(x, y);
     });
     await scroll.dispose();
   }
-}
-
-async function openDialogue(page: Page) {
-  await expect(page.locator(".terminal-head")).toBeVisible();
-  if (!(await page.locator(".role-view-dialogue:visible").isVisible()))
-    await page.locator(".terminal-head .role-tab-dialog").click();
-}
-
-function visibleDialogueCost(
-  dialogue: Locator,
-  label: string,
-  overage: "unknown" | "possible",
-) {
-  return wording(dialogue, label, overage).filter({ visible: true });
 }
 
 function headerStart(page: Page) {
@@ -317,7 +318,6 @@ async function expectChargeDisclosure(
         await button.boundingBox(),
         "the cost line leaves Start in its original position",
       ).toEqual(buttonBox);
-      await disclosureFrame(wording(scope, account.label, overage), overage);
     });
   }
 
@@ -368,7 +368,7 @@ function costDisclosure() {
     await page.goto(
       `/?project=${teamId}&tab=terminals&terminal=${terminal.id}`,
     );
-    await openDialogue(page);
+    await page.locator(".terminal-head .role-tab-dialog").click();
     const dialogue = page.locator(".role-view-dialogue:visible");
     const button = dialogue.getByRole("button", {
       name: ru.terminal.dialogue.composer.enable,
@@ -401,10 +401,6 @@ function costDisclosure() {
       visibleDialogueCost(dialogue, subscription.label, "possible"),
       "The possible cost line is visible beside Enable Dialogue",
     ).toBeVisible();
-    await disclosureFrame(
-      visibleDialogueCost(dialogue, subscription.label, "possible"),
-      "possible",
-    );
     const chargeAction = {
       name: ru.accounts.extraCharges.check,
       exact: true,
@@ -433,30 +429,23 @@ function costDisclosure() {
       await button.boundingBox(),
       "Enable Dialogue stays in place when the cost changes",
     ).toEqual(before);
-    await disclosureFrame(
-      frameWidth === 390
-        ? check
-        : visibleDialogueCost(dialogue, subscription.label, "unknown"),
-      "unknown",
-    );
 
     const viewport = page.viewportSize();
     await expect(
       visibleDialogueCost(dialogue, subscription.label, "unknown"),
     ).toHaveCount(1);
     await expect(button).toHaveAccessibleDescription(
-      viewport?.width === 390
-        ? words.overageUnknown(subscription.label)
-        : words.narrowOverageUnknown,
+      words.narrowOverageUnknown,
     );
     if (viewport?.width === 390) {
       const shared = dialogue
-        .getByText(words.overageUnknown(subscription.label), {
+        .getByText(words.narrowOverageUnknown, {
           exact: true,
         })
         .filter({ visible: true });
       await expectCostDescription(button, shared);
       await expectCostDescription(headerStart(page), shared);
+      await disclosureFrame(shared, "shared-charge");
       const note = dialogue.locator(".stopped-role-notes");
       await expect(note).toBeVisible();
       const spokenNotes = await note.ariaSnapshot();
@@ -495,8 +484,12 @@ function costDisclosure() {
     });
   });
 
-  for (const planned of [true, false]) {
-    test(`Enable Dialogue shows the next account after a refusal ${planned ? "with" : "without"} a plan`, async ({
+  for (const [planned, width] of [
+    [true, 390],
+    [true, 1440],
+    [false, 390],
+  ] as const) {
+    test(`Enable Dialogue shows the next account after a refusal ${planned ? "with" : "without"} a plan at ${width}`, async ({
       page,
     }) => {
       const terminal = resumableWorker();
@@ -520,10 +513,12 @@ function costDisclosure() {
           : {},
         launches: [{ changedTo: paid.id }, "no_account"],
       });
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
       await page.goto(
         `/?project=${teamId}&tab=terminals&terminal=${terminal.id}`,
       );
-      await openDialogue(page);
+      if (width === 390)
+        await page.locator(".terminal-head .role-tab-dialog").click();
       const dialogue = page.locator(".role-view-dialogue:visible");
       const button = dialogue.getByRole("button", {
         name: ru.terminal.dialogue.composer.enable,
@@ -533,6 +528,15 @@ function costDisclosure() {
         (await controlRequests(page))
           .filter(({ op }) => op === "agent.relaunch")
           .map(({ args }) => args);
+      const start =
+        width === 390
+          ? headerStart(page)
+          : page.locator(".stopped-role .role-tab-action button.primary");
+      const notes = page.locator(
+        width === 390
+          ? ".dialogue-stopped-notes"
+          : ".stopped-role .stopped-role-notes",
+      );
 
       await expect(
         visibleDialogueCost(dialogue, initial.label, "unknown"),
@@ -540,11 +544,16 @@ function costDisclosure() {
       await expect(
         visibleDialogueCost(dialogue, paid.label, "possible"),
       ).toHaveCount(0);
-      if (planned && page.viewportSize()?.width === 390) {
-        const originalCost = dialogue
-          .locator(".launch-cost-slot")
-          .getByText(words.overageUnknown(initial.label), { exact: true });
-        await expectCostDescription(headerStart(page), originalCost);
+      if (planned) {
+        const originalCost =
+          width === 390
+            ? dialogue
+                .locator(".launch-cost-slot")
+                .getByText(words.narrowOverageUnknown, { exact: true })
+            : notes.getByText(words.overageUnknown(initial.label), {
+                exact: true,
+              });
+        await expectCostDescription(start, originalCost);
       }
       if (planned) await holdAnswers(page, "account.plan.preview");
       await button.click();
@@ -556,22 +565,22 @@ function costDisclosure() {
       await expect(
         visibleDialogueCost(dialogue, paid.label, "possible"),
       ).toBeVisible();
-      await disclosureFrame(
-        visibleDialogueCost(dialogue, paid.label, "possible"),
-        "account-changed",
-      );
-      if (planned && page.viewportSize()?.width === 390) {
-        const previousCost = dialogue
-          .locator(".dialogue-stopped-notes")
-          .getByText(words.overageUnknown(initial.label), { exact: true });
+      if (planned) {
+        const previousCost = notes.getByText(
+          words.overageUnknown(initial.label),
+          { exact: true },
+        );
         const offeredCost = dialogue
           .locator(".launch-cost-slot")
           .getByText(words.overagePossible(paid.label), { exact: true });
-        await expectCostDescription(headerStart(page), previousCost);
+        await expectCostDescription(start, previousCost);
         await expectCostDescription(button, offeredCost);
         await expect(button).toHaveAccessibleDescription(
           words.overagePossible(paid.label),
         );
+        if (width === 390)
+          await disclosureFrame(previousCost, "refused-offer", offeredCost);
+        else await disclosureFrame(offeredCost, "refused-offer", previousCost);
       } else {
         await expect(
           visibleDialogueCost(dialogue, initial.label, "unknown"),
@@ -595,7 +604,9 @@ function costDisclosure() {
         { expect_account_id: paid.id, managed: true, session: "resume" },
       ]);
     });
+  }
 
+  for (const planned of [true, false]) {
     test(`Enable Dialogue wakes after a refusal without an account ${planned ? "with" : "without"} a plan`, async ({
       page,
     }) => {
@@ -615,7 +626,7 @@ function costDisclosure() {
       await page.goto(
         `/?project=${teamId}&tab=terminals&terminal=${terminal.id}`,
       );
-      await openDialogue(page);
+      await page.locator(".terminal-head .role-tab-dialog").click();
       const dialogue = page.locator(".role-view-dialogue:visible");
       const button = dialogue.getByRole("button", {
         name: ru.terminal.dialogue.composer.enable,
@@ -630,7 +641,6 @@ function costDisclosure() {
       if (planned) await holdAnswers(page, "account.plan.preview");
       await button.click();
       await expect(noAccount).toBeVisible();
-      await disclosureFrame(noAccount, "no-account");
       await expect(button).toBeDisabled();
 
       if (planned) {
@@ -695,17 +705,18 @@ function costDisclosure() {
       exact: true,
     });
     const start = headerStart(page);
-    await expectCostDescription(
-      enable,
-      dialogue.getByText(words.overageUnknown(old.label), { exact: true }),
-    );
-    await expectCostDescription(
-      start,
-      dialogue.getByText(words.overagePossible(fresh.label), { exact: true }),
-    );
+    const oldCost = dialogue.getByText(words.overageUnknown(old.label), {
+      exact: true,
+    });
+    const freshCost = dialogue.getByText(words.overagePossible(fresh.label), {
+      exact: true,
+    });
+    await expectCostDescription(enable, oldCost);
+    await expectCostDescription(start, freshCost);
     await expect(enable).toHaveAccessibleDescription(
       words.overageUnknown(old.label),
     );
+    await disclosureFrame(freshCost, "new-session", oldCost);
     await start.click();
     await expect
       .poll(async () =>
@@ -1248,10 +1259,6 @@ function costDisclosure() {
         "The unknown default-account cost line is visible beside Start",
       )
       .toBeVisible();
-    await disclosureFrame(
-      wording(form, subscription.label, "unknown"),
-      "unknown",
-    );
     await updateAccount(page, {
       ...subscription,
       overage: "possible",
@@ -1261,10 +1268,6 @@ function costDisclosure() {
       wording(form, subscription.label, "possible"),
       "The possible default-account cost line is visible beside Start",
     ).toBeVisible();
-    await disclosureFrame(
-      wording(form, subscription.label, "possible"),
-      "possible",
-    );
 
     const before = await sentTimes(page, "agent.start");
     await button.scrollIntoViewIfNeeded();

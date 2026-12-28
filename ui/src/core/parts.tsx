@@ -49,8 +49,19 @@ export function ChooseLaunchAccount(props: {
             aria-controls={props.fieldId}
             onClick={() => {
               const field = document.getElementById(props.fieldId);
-              field?.scrollIntoView({ block: "nearest" });
-              field?.focus({ preventScroll: true });
+              if (!field) return;
+              (field.closest(".single-agent-field") ?? field).scrollIntoView({
+                block: "nearest",
+              });
+              if (!field.hasAttribute("data-choose-account-focus")) {
+                field.setAttribute("data-choose-account-focus", "");
+                field.addEventListener(
+                  "blur",
+                  () => field.removeAttribute("data-choose-account-focus"),
+                  { once: true },
+                );
+              }
+              field.focus({ preventScroll: true });
             }}
           >
             {strings.accounts.extraCharges.unchosen}
