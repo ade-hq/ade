@@ -236,7 +236,7 @@ impl Store {
         generation: u64,
         skipped: &[AccountMoveSkip],
     ) -> Result<bool, StoreError> {
-        let skipped = to_json(skipped)?;
+        let skipped = to_json(&skipped)?;
         let changed = self.connection.execute(
             "UPDATE generations SET launch = json_set(launch, '$.account_move_skips', json(?3))
              WHERE terminal_id = ?1 AND n = ?2 AND launch IS NOT NULL
