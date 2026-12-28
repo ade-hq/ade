@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
-const head = "fd5f69fd5fad83cbe0920abc76d9c8e9e6a2990c";
+const head = "b9b7c53e5d7265ef0ef55e441433f5d8d1b47f7c";
 const root = "crates/ade-core/src";
 const path = "ipc/control/tests/account_plan";
 const prefix = path.replaceAll("/", "::");
@@ -85,7 +85,7 @@ const controls = {
     checks: [
       [
         carried,
-        "dispatch_wake/stop_after_question/by_itself/said_off.rs:337:",
+        "dispatch_wake/stop_after_question/by_itself/said_off.rs:390:",
         /ADE1108 EndsAtOnce[\s\S]*left:.*limit_unknown[\s\S]*right:.*continued/,
       ],
     ],

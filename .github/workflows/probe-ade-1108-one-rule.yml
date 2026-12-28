@@ -371,7 +371,7 @@ jobs:
       - name: The tree of the arm
         run: |
           cp -r .github/ade-1108 "$RUNNER_TEMP/ade-1108"
-          bash "$RUNNER_TEMP/ade-1108/arm.sh" joined
+          bash "$RUNNER_TEMP/ade-1108/arm.sh" head
       - if: runner.os == 'Linux'
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - if: runner.os != 'Linux'

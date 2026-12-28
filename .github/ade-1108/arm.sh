@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Makes the tree of one arm in the checkout: arm.sh <joined|head|switch|old-...>
-# joined: the joined commit itself. head: the same with the mend of the reserve and its cases.
-# old-reserve: these cases without the mend. switch: head with switches that turn one check off at a time.
+# Makes the tree of one arm in the checkout: arm.sh <head|switch|old-...>
+# head: the integrated commit itself. switch: the same with switches that turn one check off at a time.
+# old-reserve: its parent, which has the cases of the start reserve and not their mend.
 # old-...: cases of the card on the product code from before their mend, on the card's own base.
 set -euo pipefail
 own=$(cd "$(dirname "$0")" && pwd)
-joined=fd5f69fd5fad83cbe0920abc76d9c8e9e6a2990c
+head=b9b7c53e5d7265ef0ef55e441433f5d8d1b47f7c
+reserve=0e9ee59be951db42036e43dc60a341ee16c10a7e
 base=87e3ddbe3e3619ac6d27ed4262cd23a2b731cef3
 case $1 in
-  joined) base=$joined patches='' tree=9273b970aae47eb5b2c0bad20efd152da04eafed ;;
-  head) base=$joined patches=reserve tree=423507f5ea7f82bbfa2f46cd7663f63a8d99f045 ;;
-  old-reserve) base=$joined patches=old-reserve tree=94234b90e8e273d01eecf90544ac3e2e31c3fda5 ;;
-  switch) base=$joined patches='reserve switch' tree=3e23d0952836375e04aa3edf16de21a1b67692ed ;;
+  head) base=$head patches='' tree=258a86158a6016a56bbce377998584e4a434c99b ;;
+  old-reserve) base=$reserve patches='' tree=c4c74bec89e9e108da06e3e4c939e6209335918d ;;
+  switch) base=$head patches=switch tree=1afc08044319fdb3f5c2cb79e86befebb6dc6de2 ;;
   old-agents) patches=old-agents tree=d445ae331232110e649c641767c7ae30de682b57 ;;
   old-press) patches=old-press tree=3cde06ef442bdc2ef4a6df7e564634b448ee5aae ;;
   old-itself) patches=old-itself tree=1cf3c1ece2ebb90e7c53a2a203de4eb70eb7e8ac ;;
