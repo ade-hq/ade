@@ -17,6 +17,7 @@ import type {
 } from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
 import {
+  accounts,
   addControlCore,
   agentRole,
   ago,
@@ -95,6 +96,31 @@ async function open(page: Page, path: string, setup: Partial<ControlSetup>) {
   await page.goto(path);
 }
 
+async function openWithDefault(
+  page: Page,
+  path: string,
+  setup: Partial<ControlSetup>,
+) {
+  await addLateAnswers(page, "account.resolve");
+  await open(page, path, setup);
+  const account = accounts.find(({ id }) => id === mainAccount)!;
+  await answerWith(page, "account.resolve", {
+    account,
+    binding: {
+      client: account.client,
+      account_id: account.id,
+      resolved_by: "default",
+    },
+  });
+  await releaseAnswers(page);
+}
+
+async function waitForDefault(form: Locator) {
+  await expect(
+    form.getByRole("combobox", { name: "Аккаунт", exact: true }),
+  ).toContainText("По порядку запуска: «Claude, основной»");
+}
+
 const launches = async (page: Page) =>
   (await controlRequests(page)).filter(
     ({ op }) => op === "agent.start" || op === "agent.relaunch",
@@ -154,7 +180,7 @@ async function frame(page: Page, info: TestInfo, name: string) {
 test("the refused package comes into view under the role form", async ({
   page,
 }, info) => {
-  await open(page, `/?project=${teamId}&tab=agents`, {
+  await openWithDefault(page, `/?project=${teamId}&tab=agents`, {
     launches: ["package_unavailable", "package_unavailable"],
   });
   const panel = page.getByRole("tabpanel", { name: "Агенты" });
@@ -163,6 +189,7 @@ test("the refused package comes into view under the role form", async ({
   await form.getByRole("switch", { name: text.managed }).click();
   const name = form.getByRole("textbox", { name: text.name });
   await name.fill(text.role);
+  await waitForDefault(form);
   const start = form.getByRole("button", { name: text.start, exact: true });
   await expect(start).not.toBeInViewport();
   await name.press("Enter");
@@ -227,7 +254,7 @@ test("the general list brings the refusal of a role form into view", async ({
 test("the general list brings the refused package of a new agent into view", async ({
   page,
 }) => {
-  await open(page, "/?section=agents", {
+  await openWithDefault(page, "/?section=agents", {
     terminals: [worker],
     roles: roles.filter((item) => item.id !== agentRole),
     launches: ["package_unavailable"],
@@ -240,6 +267,7 @@ test("the general list brings the refused package of a new agent into view", asy
     .click();
   const form = project.getByRole("form");
   await form.getByRole("switch", { name: text.managed }).click();
+  await waitForDefault(form);
   const start = form.getByRole("button", {
     name: text.startClaude,
     exact: true,
@@ -462,12 +490,13 @@ test("a new session refused on the terminals leaves no copy with the agents", as
   browserName,
 }) => {
   test.skip(browserName !== "webkit", oneEngine);
-  await open(page, `/?project=${teamId}&tab=agents`, {
+  await openWithDefault(page, `/?project=${teamId}&tab=agents`, {
     terminals: [],
     roles: [],
     launches: [held],
   });
   const panel = page.getByRole("tabpanel", { name: "Агенты" });
+  await waitForDefault(panel);
   const start = panel.locator('.single-agent-start button[type="submit"]');
   await expect(start).toBeEnabled();
   await expect(start).not.toHaveAttribute("aria-disabled", "true");

@@ -83,6 +83,24 @@ jobs:
             console.log(`${title}: failed at the expected assertion on 427bea43b`);
           }
           JS
+      - name: Original refusal-in-view cases on ADE-1096 before the follow-ups
+        if: ${{ !cancelled() }}
+        run: |
+          base=59b281e2f4679030f412a6398024b92752190bbf
+          baseline="$RUNNER_TEMP/ade-1096-baseline"
+          output="$PWD/artifacts/refusal-baseline"
+          git fetch --depth=1 origin "$base"
+          git worktree add --detach "$baseline" "$base"
+          trap 'git worktree remove --force "$baseline"' EXIT
+          (
+            cd "$baseline"
+            bun install --frozen-lockfile
+            bun run types
+            bun run build
+            node node_modules/@playwright/test/cli.js test 'refusal-in-view\.spec\.ts$' \
+              --config=ui/playwright.config.ts --project="$ENGINE" --retries=0 --workers=4 \
+              --output="$output" --trace=retain-on-failure --reporter=line
+          )
       - id: build
         name: Build the product
         if: ${{ !cancelled() }}
@@ -93,6 +111,13 @@ jobs:
           node node_modules/@playwright/test/cli.js test 'start-cost-disclosure\.spec\.ts$' \
             --config=ui/playwright.config.ts --project="$ENGINE" --retries=0 --workers=3 \
             --output=artifacts/disclosure --trace=retain-on-failure --reporter=line
+      - name: Four Start presses while the default account is still being read
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          node node_modules/@playwright/test/cli.js test 'start-press-terms\.spec\.ts$' \
+            --config=ui/playwright.config.ts --project="$ENGINE" --retries=0 --workers=2 \
+            --grep='asks before starting on an unnamed account with (possible|unknown) charges' \
+            --output=artifacts/held-start --trace=retain-on-failure --reporter=line
       - name: Whole Start, role tab, refusal and handover specs
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -113,9 +138,11 @@ jobs:
           path: |
             artifacts/control*
             artifacts/disclosure
+            artifacts/held-start
             artifacts/start-account
             artifacts/role-tab
             artifacts/refusal-in-view
+            artifacts/refusal-baseline
             artifacts/handover
           if-no-files-found: ignore
           retention-days: 7

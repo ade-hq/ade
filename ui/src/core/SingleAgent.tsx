@@ -2047,6 +2047,24 @@ export function StartForm(props: {
                         )}
           </button>
         </div>
+        <Show when={refusal()}>
+          {(error) => (
+            <div class="press-answer" ref={answer.place}>
+              <Show
+                when={props.controls.managedLaunchFor()}
+                fallback={
+                  <StartError
+                    controls={props.controls}
+                    error={error()}
+                    texts={adoptionText}
+                  />
+                }
+              >
+                <ManagedLaunchNotice controls={props.controls} />
+              </Show>
+            </div>
+          )}
+        </Show>
         <Show when={!launchCost()?.above && launchCost()?.line}>
           {(line) => (
             <p id={ids.launchCost} class="role-launch-cost">
@@ -2058,24 +2076,6 @@ export function StartForm(props: {
           {(line) => <p class="muted">{line()}</p>}
         </Show>
       </form>
-      <Show when={refusal()}>
-        {(error) => (
-          <div class="press-answer" ref={answer.place}>
-            <Show
-              when={props.controls.managedLaunchFor()}
-              fallback={
-                <StartError
-                  controls={props.controls}
-                  error={error()}
-                  texts={adoptionText}
-                />
-              }
-            >
-              <ManagedLaunchNotice controls={props.controls} />
-            </Show>
-          </div>
-        )}
-      </Show>
       <Show when={!props.collapsed && blocked()}>
         {(reason) => (
           <Show

@@ -2016,10 +2016,6 @@
   max-inline-size: 48rem;
 }
 
-.core-role-form > .managed-notice {
-  margin-block-start: var(--space-4);
-}
-
 /* As far from the buttons as the grey line there (.press-note). */
 .core-role-refusal {
   margin-block-start: var(--space-2);

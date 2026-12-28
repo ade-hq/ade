@@ -497,7 +497,9 @@ function costDisclosure() {
       await expect(terminalsPanel.getByRole("alert")).toHaveCount(1);
       const cost = dialogue.getByText(nextCost, { exact: true });
       await expect(enable).toHaveAccessibleDescription(nextCost);
-      await expect(start).toHaveAccessibleDescription(firstCost);
+      await expect(start).toHaveAccessibleDescription(
+        `${words.same(initial.label)} ${firstCost}`,
+      );
       await expect
         .poll(
           async () => {
@@ -597,7 +599,7 @@ function costDisclosure() {
     });
     const alert = dialogue.getByRole("alert");
     const refusal = alert.getByText(composer.fetchFailed, { exact: true });
-    const cost = words.overageUnknown(account.label);
+    const cost = words.narrowOverageUnknown;
     await expect(enable).toHaveAccessibleDescription(cost);
     await enable.click();
     await expect(refusal).toBeVisible();
@@ -1366,6 +1368,75 @@ function costDisclosure() {
       "agent.start",
     );
   });
+
+  for (const managed of [false, true]) {
+    test(`The role form puts its ${managed ? "package" : "account"} refusal before the cost`, async ({
+      page,
+    }) => {
+      const account = { ...subscription, overage: "unknown" as const };
+      await setup(page, {
+        accounts: [account],
+        planPreviews: {},
+        launches: [
+          managed
+            ? "package_unavailable"
+            : { held: ago(-20), account: account.id },
+        ],
+      });
+      await page.goto(`/?project=${teamId}&tab=agents`);
+      await answerWith(page, "account.resolve", {
+        account,
+        binding: {
+          client: account.client,
+          account_id: account.id,
+          resolved_by: "client_default",
+        },
+      } satisfies Result<"account.resolve">);
+      await page
+        .getByRole("button", { name: ru.team.roster.add, exact: true })
+        .click();
+      const form = page.getByRole("form", { name: ru.team.roleForm.title });
+      await form
+        .getByRole("radio", {
+          name: ru.team.roleForm.areas.design,
+          exact: true,
+        })
+        .check();
+      if (managed)
+        await form.getByRole("switch", { name: /Писать в диалоге/ }).click();
+      await expect(
+        form.getByRole("combobox", { name: ru.terminal.single.account }),
+      ).toContainText(account.label);
+      const start = form.locator('button[type="submit"]');
+      const cost = form.getByText(words.overageUnknown(account.label), {
+        exact: true,
+      });
+      await expect(cost).toBeVisible();
+      await start.click();
+      const refusal = page.locator(".core-role-form").getByRole("alert");
+      await expect(refusal).toBeVisible();
+      await expect
+        .poll(
+          async () => {
+            const [button, alert, line] = await Promise.all([
+              start.boundingBox(),
+              refusal.boundingBox(),
+              cost.boundingBox(),
+            ]);
+            return !!(
+              button &&
+              alert &&
+              line &&
+              button.y + button.height <= alert.y &&
+              alert.y + alert.height <= line.y
+            );
+          },
+          { message: "The role form's refusal stands between Start and cost" },
+        )
+        .toBe(true);
+      expect(await sentTimes(page, "agent.start")).toBe(1);
+    });
+  }
 
   test("A role form starting on the default account discloses changed charges", async ({
     page,
