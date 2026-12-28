@@ -156,6 +156,33 @@ enum CodexHistoryHome {
 }
 
 impl CodexHistory {
+    fn for_resume(
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+        binding: &AdapterSession,
+        account: Option<String>,
+        cwd: &Path,
+    ) -> Result<Option<Self>> {
+        if binding.client != AccountClient::Codex || !binding.resumable {
+            return Ok(None);
+        }
+        let Some(session) = binding.id.clone() else {
+            return Ok(None);
+        };
+        let home = match account {
+            Some(id) => CodexHistoryHome::Account(id),
+            None => {
+                CodexHistoryHome::Plain(plain_resume_home(service, store, row, binding.client)?)
+            }
+        };
+        Ok(Some(Self {
+            home,
+            session,
+            cwd: cwd.to_owned(),
+        }))
+    }
+
     fn payer(
         &self,
         service: &Service,
@@ -175,7 +202,10 @@ impl CodexHistory {
         if !same_home {
             return None;
         }
-        super::moves::paid_elsewhere(service, account, Some(&self.session), &self.cwd)
+        let Ok(env) = super::moves::billing_environment(service, AccountClient::Codex) else {
+            return Some(PaidElsewhere::unnamed());
+        };
+        service.paid_elsewhere(account, Some(&self.session), &self.cwd, &env)
     }
 }
 
@@ -2964,8 +2994,8 @@ impl Manager {
         let mut pristine_account = None;
         let mut moved_to = None;
         let mut restore_limit = None;
-        let mut codex_home = None;
-        let (mut role, row, location, resume, project_record, pristine) = {
+        let mut codex_account = None;
+        let (mut role, row, location, resume, project_record, pristine, codex_history) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
@@ -3052,15 +3082,8 @@ impl Manager {
                         moved_to = Some(target.clone());
                     }
                     if binding.client == AccountClient::Codex {
-                        codex_home = Some(CodexHistoryHome::Account(target));
+                        codex_account = Some(target);
                     }
-                } else if binding.client == AccountClient::Codex {
-                    codex_home = Some(CodexHistoryHome::Plain(plain_resume_home(
-                        service,
-                        &store,
-                        &row,
-                        binding.client,
-                    )?));
                 }
                 if let Some(wait) = &args.go_on {
                     let target = (row.id.as_str(), row.generation);
@@ -3083,7 +3106,26 @@ impl Manager {
             };
             let location = role_location(service, &store, &project, &role_cwd(&row))?;
             let project_record = role_project_record(&store, &project)?;
-            (role, row, location, resume, project_record, pristine)
+            let codex_history = match resume.as_ref() {
+                Some(binding) => CodexHistory::for_resume(
+                    service,
+                    &store,
+                    &row,
+                    binding,
+                    codex_account,
+                    location.cwd.as_path(),
+                )?,
+                None => None,
+            };
+            (
+                role,
+                row,
+                location,
+                resume,
+                project_record,
+                pristine,
+                codex_history,
+            )
         };
         drop(order);
         let client = args
@@ -3219,13 +3261,7 @@ impl Manager {
                 gates
             };
         let mut mail_prompt = None;
-        attempt.codex_history = codex_home
-            .zip(resume.as_ref().and_then(|binding| binding.id.clone()))
-            .map(|(home, session)| CodexHistory {
-                home,
-                session,
-                cwd: location.cwd.as_path().to_owned(),
-            });
+        attempt.codex_history = codex_history;
         let mut launch = plan_launch(
             service,
             role,
@@ -5732,17 +5768,33 @@ pub(crate) fn resolved_codex_payer(
     }
     let (role_id, project_id) = (args.role_id.as_deref()?, args.project_id.as_deref()?);
     let account_id = resolved.account_id.as_str();
-    let (account, session, cwd) = {
+    let (account, history) = {
         let shared = service.store_handle()?;
         let store = shared.lock().expect("store poisoned");
-        let role = store.role(role_id).ok()??;
-        if role.project_id != project_id {
+        let role = live_role(&store, role_id).ok()?;
+        if role.removed_at.is_some() || role.project_id != project_id {
             return None;
         }
-        let (session, cwd) = codex_role_conversation(&store, &role, account_id, None)?;
-        (store.account(account_id).ok()??, session, cwd)
+        let row = role_terminal(&store, &role).ok()?;
+        let pristine;
+        let binding = match verified_binding(&role) {
+            Ok(binding) => binding,
+            Err(_) => {
+                pristine = service
+                    .pty
+                    .pristine_resume(service, &store, &row, &role)
+                    .ok()??;
+                &pristine.binding
+            }
+        };
+        let source = resume_source(&store, &row, binding).ok()?;
+        let cwd = role_location(service, &store, project_id, &role_cwd(&row)).ok()?;
+        let history =
+            CodexHistory::for_resume(service, &store, &row, binding, source, cwd.cwd.as_path())
+                .ok()??;
+        (store.account(account_id).ok()??, history)
     };
-    super::moves::paid_elsewhere(service, &account, Some(&session), &cwd)
+    history.payer(service, &account)
 }
 
 fn codex_role_conversation(
