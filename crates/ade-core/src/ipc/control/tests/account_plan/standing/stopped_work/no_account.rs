@@ -664,6 +664,63 @@ async fn wait_at_all_accounts_limit(core: &Core, owner: &mut Client, pair: &Pair
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paid_source_waits_for_a_planned_successor_at_its_limit() {
+    // Drive the same order as the forced limit-tab probe: wait, change the payer, then look again.
+    let config = RECOVERY.replace("recovery_tick_ms = 50\n", "recovery_tick_ms = 600000\n");
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        &config,
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    recovers(&core, &mut owner, &worker, true).await;
+    let successor_reset = now() + 2 * HOUR;
+    pair.second.reading(&core, 100, successor_reset);
+    pair.first.reading(&core, 100, successor_reset + HOUR);
+    check_gates(&core, &pair.project);
+    looks_until_it_waits_for(&core, "limit").await;
+
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    let role = worker.started["role"]["id"].as_str().unwrap();
+    let generation = worker.started["terminal"]["generation"].as_u64().unwrap();
+    let episode = || store.lock().unwrap().episode_of(role, generation).unwrap();
+    let before = episode().expect("the limit stop opened a recovery");
+    assert_eq!(before.account_id.as_deref(), Some(pair.first.id.as_str()));
+    let departures = store.lock().unwrap().departures(role).unwrap();
+    assert!(!departures.contains(&pair.second.id));
+    let checked = before
+        .checked_at
+        .expect("the initial limit wait was checked");
+    wait("the payer edit can be newer than the first look", || {
+        (now() > checked).then_some(())
+    })
+    .await;
+
+    let overage = json!({"account_id": pair.first.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    crate::supervisor::duty::tick(&service);
+    let after = episode().expect("the recovery survives its payer changing");
+    assert_eq!(
+        after.state,
+        crate::store::EpisodeState::Waiting,
+        "the recovery waits for the free successor's known reset: {after:?}"
+    );
+    assert!(after.closed_at.is_none(), "{after:?}");
+    assert_eq!(after.wait_reason.as_deref(), Some("limit"), "{after:?}");
+    assert_eq!(after.account_id.as_deref(), Some(pair.second.id.as_str()));
+    assert_eq!(after.wait_due_at, Some(successor_reset));
+    assert_eq!(after.attempts, 0);
+    assert_no_launch(&core);
+
+    let mut window = window_with_limit_answer(&core).await;
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    assert_eq!(tab["limit_goes_on"], true, "{tab}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_limit_tab_follows_a_subscription_becoming_a_key() {
     let (core, mut owner, pair, worker) = all_accounts_limit_team().await;
     wait_at_all_accounts_limit(&core, &mut owner, &pair, &worker).await;
