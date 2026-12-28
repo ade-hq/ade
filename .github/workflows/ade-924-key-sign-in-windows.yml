@@ -1,0 +1,51 @@
+name: ADE-924 refused Claude key on Windows
+on:
+  push:
+    branches: [DXVSI/probe-ade-924-key-sign-in-windows]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  core:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - name: Keep LF endings on Windows
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the files of the Windows tests on drive D
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the original nine named cases and retain startup records
+        run: |
+          set -euo pipefail
+          output=$(mktemp)
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+            'ipc::control::tests::account_plan::key_sign_in::' --skip 'announced_mail::' \
+            --nocapture >"$output" 2>&1 || status=$?
+          cat "$output"
+          if [[ "$status" != 0 ]]; then
+            grep -F 'the core was not ready in 10s' "$output" || :
+            exit "$status"
+          fi
+          grep -F 'test result: ok. 9 passed; 0 failed' "$output"
