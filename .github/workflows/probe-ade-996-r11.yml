@@ -1,4 +1,4 @@
-name: ADE-996 trace dated recovery decisions
+name: ADE-996 dated recovery and explicit Stop proof
 on:
   push:
     branches: ["DXVSI/probe-ade-996-r11-stop"]
@@ -13,12 +13,25 @@ env:
   NO_COLOR: "1"
 
 jobs:
-  compile:
-    name: Compile dated recovery diagnostic with Clippy
+  compile-core:
+    name: Compile the core on ${{ matrix.arm }}
     if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arm: linux-native, os: ubuntu-24.04 }
+          - { arm: linux-loopback, os: ubuntu-24.04 }
+          - { arm: windows-native, os: windows-2025 }
+          - { arm: windows-loopback, os: windows-2025 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -26,15 +39,26 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - run: bash .github/probes/ade-996-r11/room-decision.sh compile
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - run: bash .github/probes/ade-996-r11/run.sh compile "${{ matrix.arm }}"
 
-  trace:
-    name: Trace room before the stop and after the reset
-    needs: compile
+  compile-cases:
+    name: Compile named arm ${{ matrix.arm }}
     if: github.repository == 'ade-hq/ade'
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [room-head, room-base-full, room-base-room, head, old-completion, old-stop, old-carry]
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,12 +68,108 @@ jobs:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - run: bash .github/probes/ade-996-r11/room-decision.sh trace
-      - name: Upload both traces
+      - run: bash .github/probes/ade-996-r11/proof.sh compile "${{ matrix.arm }}"
+
+  room:
+    name: Dated recovery ${{ matrix.arm }}
+    needs: [compile-core, compile-cases]
+    if: github.repository == 'ade-hq/ade'
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [room-head, room-base-full, room-base-room]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bash .github/probes/ade-996-r11/proof.sh cases "${{ matrix.arm }}"
+      - name: Upload the run log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-996-dated-room-traces
-          path: artifacts/ade-996-room/
+          name: ade-996-room-${{ matrix.arm }}
+          path: artifacts/ade-996-r11/${{ matrix.arm }}/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  focused:
+    name: Completion and Stop ${{ matrix.arm }}
+    needs: [compile-core, compile-cases, room]
+    if: always() && needs.compile-core.result == 'success' && needs.compile-cases.result == 'success'
+    timeout-minutes: 32
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [head, old-completion, old-stop, old-carry]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bash .github/probes/ade-996-r11/proof.sh cases "${{ matrix.arm }}"
+      - name: Upload the run log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-focused-${{ matrix.arm }}
+          path: artifacts/ade-996-r11/${{ matrix.arm }}/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  core:
+    name: Whole core ${{ matrix.arm }}
+    needs: compile-core
+    if: github.repository == 'ade-hq/ade'
+    timeout-minutes: 85
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arm: linux-native, os: ubuntu-24.04 }
+          - { arm: linux-loopback, os: ubuntu-24.04 }
+          - { arm: windows-native, os: windows-2025 }
+          - { arm: windows-loopback, os: windows-2025 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - run: bash .github/probes/ade-996-r11/run.sh cases "${{ matrix.arm }}"
+      - name: Upload the run log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-core-${{ matrix.arm }}
+          path: artifacts/ade-996-r11/${{ matrix.arm }}/
           if-no-files-found: ignore
           retention-days: 7
