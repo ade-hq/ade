@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { Terminal } from "@xterm/xterm";
+import { isRendered } from "../format";
 import type { TerminalRenderer } from "./renderer";
 
 export type RepairCheck = {
@@ -68,7 +69,8 @@ export function terminalRepair(
   let finishReset: (() => void) | undefined;
   let resetTimeout: ReturnType<typeof setTimeout> | undefined;
 
-  const visible = () => intersects && document.visibilityState === "visible";
+  const visible = () =>
+    intersects && document.visibilityState === "visible" && isRendered(host);
   const connected = () => visible() && options.connected();
   const protectedView = () => {
     const { viewportY, baseY } = terminal.buffer.active;
@@ -115,6 +117,7 @@ export function terminalRepair(
 
   function cancel() {
     clearTimeout(timer);
+    timer = undefined;
     nextLook = undefined;
     due = undefined;
   }
@@ -159,14 +162,19 @@ export function terminalRepair(
   }
 
   function visibilityChanged() {
-    clearTimeout(timer);
-    if (!visible()) return;
+    if (!visible()) {
+      clearTimeout(timer);
+      timer = undefined;
+      return;
+    }
+    if (timer !== undefined) return;
     const look = nextLook;
     if (!look) {
       useSnapshot();
       return;
     }
     timer = setTimeout(() => {
+      timer = undefined;
       if (!visible()) return;
       nextLook = undefined;
       look.run();
@@ -174,9 +182,8 @@ export function terminalRepair(
   }
 
   const intersection = new IntersectionObserver(([entry]) => {
-    const before = visible();
     intersects = entry?.isIntersecting ?? false;
-    if (before !== visible()) visibilityChanged();
+    visibilityChanged();
   });
   intersection.observe(host);
   document.addEventListener("visibilitychange", visibilityChanged);
@@ -186,6 +193,7 @@ export function terminalRepair(
   return {
     schedule,
     cancel,
+    visibilityChanged,
     renderCount: () => renders,
     rendered: () => renders++,
     // A user can start selecting or scrolling after the request left the page.
@@ -201,13 +209,11 @@ export function terminalRepair(
     releaseReset,
     completed(check: RepairCheck, attached: boolean) {
       if (check.late) log(check, "late size");
-      else if (visible() && !attached) log(check, "not repaired");
-      else if (
-        connected() &&
-        attached &&
-        hasText(0, terminal.buffer.active.length)
-      )
-        log(check, "repaired");
+      else if (visible()) {
+        if (!attached) log(check, "not repaired");
+        else if (hasText(0, terminal.buffer.active.length))
+          log(check, "repaired");
+      }
     },
     dispose() {
       cancel();

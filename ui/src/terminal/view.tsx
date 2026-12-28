@@ -665,7 +665,10 @@ export function TerminalView(props: {
           (x, y) => takeTap?.(x, y) ?? false,
         )
       : undefined;
-    const resizeObserver = new ResizeObserver(scheduleFit);
+    const resizeObserver = new ResizeObserver(() => {
+      repair.visibilityChanged();
+      scheduleFit();
+    });
     resizeObserver.observe(host);
     window.addEventListener("resize", scheduleFit);
     // The WebGL renderer keeps each glyph it has drawn; one drawn before its
