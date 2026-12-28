@@ -27,6 +27,7 @@ pub(crate) mod events;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub(crate) mod forecast;
+pub(crate) mod holds;
 mod limits;
 mod outcomes;
 mod pace;
