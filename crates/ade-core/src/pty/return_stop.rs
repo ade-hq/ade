@@ -187,7 +187,7 @@ impl Evidence {
                 self.prompt = (!self.active
                     && text.is_some_and(matches_prompt)
                     && input.submissions == self.submissions + 1)
-                    .then(|| (input.position, prompt_id.map(str::to_owned)));
+                    .then(|| (input.person_position, prompt_id.map(str::to_owned)));
                 self.active = true;
             }
             (
@@ -199,7 +199,7 @@ impl Evidence {
                 self.active = false;
                 if let Some((position, start_id)) = self.prompt.take()
                     && start_id.as_deref() == prompt_id
-                    && input.position == position
+                    && input.person_position == position
                     && writer_idle
                 {
                     self.settled_input = position;
@@ -247,7 +247,7 @@ impl Evidence {
                     && writer_idle
                 {
                     self.submissions = input.submissions;
-                    self.settled_input = input.position;
+                    self.settled_input = input.person_position;
                 }
             }
             (
@@ -264,7 +264,9 @@ impl Evidence {
 
     fn clear_input(&self, input: OwnerInput, at_return: u64, observation: u64) -> Option<u64> {
         self.complete.filter(|ended| *ended > observation)?;
-        (input.position >= at_return && input.position == self.settled_input)
+        (!input.unfinished
+            && input.person_position >= at_return
+            && input.person_position == self.settled_input)
             .then_some(input.position)
     }
 }
@@ -404,7 +406,7 @@ impl Manager {
         mutation.writes.push(TaskWrite::ReturnStop(
             terminal_id.clone(),
             *generation,
-            process.writer.owner_input().position,
+            process.writer.owner_input().person_position,
             observation,
         ));
         Ok(true)
@@ -687,11 +689,14 @@ mod tests {
             let before = OwnerInput::default();
             let queued = OwnerInput {
                 position: 1,
+                person_position: 1,
+                unfinished: false,
                 submissions: 1,
                 submitted: Some((Sha256::digest(b"follow up").into(), 2)),
             };
             let draft = OwnerInput {
                 position: 2,
+                person_position: 2,
                 submitted: None,
                 ..queued
             };
@@ -799,11 +804,14 @@ mod tests {
         let mut evidence = Evidence::default();
         let queued = OwnerInput {
             position: 1,
+            person_position: 1,
+            unfinished: false,
             submissions: 1,
             submitted: Some((Sha256::digest(b"repeated text").into(), 2)),
         };
         let draft = OwnerInput {
             position: 2,
+            person_position: 2,
             submitted: None,
             ..queued
         };

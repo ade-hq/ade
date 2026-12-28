@@ -1665,11 +1665,11 @@ impl Manager {
         }
         let _pass = enter(fence, principal)?;
         let stood = process.writer.line_stands();
-        let completion = reserved.submit(data)?;
+        let (completion, activity) = reserved.submit_from(data, Some(key))?;
         if process.writer.line_stands() != stood {
             process.adapter_dirty.store(true, Ordering::Release);
         }
-        if let Some(agent) = &process.agent {
+        if activity && let Some(agent) = &process.agent {
             agent.input();
         }
         Ok(completion)
