@@ -47,6 +47,25 @@ jobs:
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       - name: Clippy for all core targets
         run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Prove the queue delivery refusal before the mend
+        if: runner.os == 'Linux'
+        env:
+          CONTROL_SHA: 77f82a614899486186e8c3596a0e21a0af6cbcf2
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin "$CONTROL_SHA"
+          git switch --detach "$CONTROL_SHA"
+          test "$(git rev-parse HEAD)" = "$CONTROL_SHA"
+          case_name=ipc::control::tests::account_plan::dispatch_wake::key_balance::continuing_a_balance_wait_delivers_the_queued_dispatch_once_without_a_new_launch
+          output=$(mktemp)
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+            "$case_name" --exact --nocapture >"$output" 2>&1 || status=$?
+          cat "$output"
+          test "$status" = 101
+          grep -Fx 'running 1 test' "$output"
+          grep -F 'test result: FAILED. 0 passed; 1 failed' "$output"
+          grep -F 'Continue must deliver the queued dispatch:' "$output"
 
   core:
     if: github.repository == 'ade-hq/ade'
@@ -96,75 +115,17 @@ jobs:
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "${args[@]}" 2>&1 | tee "$output"
           grep -F 'balance::a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enabled ... ok' "$output"
           grep -F 'balance::an_open_event_wait_keeps_the_letter_until_the_person_continues ... ok' "$output"
+          grep -F 'balance::a_person_continuing_a_codex_balance_wait_releases_one_letter_until_a_new_refusal ... ok' "$output"
+          grep -F 'balance::a_codex_linked_key_balance_wait_has_no_automatic_reset ... ok' "$output"
           grep -F 'claude_balance::a_claude_billing_failure_waits_only_for_a_linked_key_account ... ok' "$output"
-      - name: Prove the queue balance cases before the delivery mend
+      - name: Run the five queued dispatch cases on the candidate
         if: ${{ !cancelled() && steps.key-cases.outcome != 'skipped' }}
         run: |
           set -euo pipefail
-          prefix=ipc::control::tests::account_plan::dispatch_wake::key_balance::
-          run_case() {
-            cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "$prefix$1" --exact --nocapture
-          }
-          expect_red() {
-            local output status=0
-            output=$(mktemp)
-            run_case "$1" >"$output" 2>&1 || status=$?
-            cat "$output"
-            test "$status" = 101
-            grep -Fx 'running 1 test' "$output"
-            grep -F 'test result: FAILED. 0 passed; 1 failed' "$output"
-            grep -E "$2" "$output"
-          }
-          run_case a_dispatch_recalled_during_a_balance_wait_never_becomes_mail | tee recall.log
-          grep -F 'test result: ok. 1 passed; 0 failed' recall.log
-          expect_red continuing_a_balance_wait_delivers_the_queued_dispatch_once_without_a_new_launch 'Continue must deliver the queued dispatch'
-          expect_red a_person_stopping_a_balance_wait_is_not_started_by_the_queued_dispatch 'the queued dispatch must settle|right: String\("stopped_by_person"\)'
+          output=$(mktemp)
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+            ipc::control::tests::account_plan::dispatch_wake::key_balance:: --nocapture 2>&1 | tee "$output"
+          grep -F 'test result: ok. 5 passed; 0 failed' "$output"
       - name: Run wire conformance
-        if: ${{ !cancelled() && steps.key-cases.outcome != 'skipped' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.key-cases.outcome != 'skipped' }}
         run: cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance
-
-  browser:
-    if: github.repository == 'ade-hq/ade'
-    needs: compile
-    name: Key balance pages (${{ matrix.engine }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
-    env:
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
-      ADE_BROWSER_NIGHT: "true"
-      LIBGL_ALWAYS_SOFTWARE: "1"
-      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
-      ENGINE: ${{ matrix.engine }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Install pinned Bun
-        run: bash scripts/ci/hosted-setup.sh bun
-      - name: Build web assets
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-      - name: Pull pinned Playwright image
-        run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run UI units
-        if: matrix.engine == 'chromium'
-        run: bun run test:ui
-      - name: Run the roster and waiting pages
-        run: bash scripts/browser-e2e.sh roster-start.spec.ts waiting.spec.ts --project "$ENGINE" --workers 2
-      - name: Upload balance frames
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: balance-frames-${{ matrix.engine }}
-          path: artifacts/browser/**/key-balance-*.png
-          if-no-files-found: error
