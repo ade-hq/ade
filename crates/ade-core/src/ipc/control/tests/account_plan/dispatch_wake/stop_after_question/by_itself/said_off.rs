@@ -14,6 +14,9 @@ enum Reply {
     Hangs,
     /// It says something that adehq cannot read.
     Unreadable,
+    /// It says anew that nothing is charged. Meanwhile another session has told the limits, as they
+    /// were before the stop, so of this answer adehq keeps the word on charges alone.
+    SaysOff,
 }
 
 const SILENT: [Reply; 2] = [Reply::EndsAtOnce, Reply::Hangs];
@@ -78,9 +81,9 @@ impl Vendor {
                         claude_answers::answer(&ctx);
                         return;
                     };
-                    if claude_answers::request(&ctx).is_none() {
+                    let Some(request) = claude_answers::request(&ctx) else {
                         return;
-                    }
+                    };
                     state.questions.lock().unwrap().push(now());
                     match change {
                         Change::SignInMeanwhile => signs_in(home.as_ref().unwrap()),
@@ -107,6 +110,19 @@ impl Vendor {
                             while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
                                 ctx.next_event(true, 2 * BOUND)
                             {}
+                        }
+                        Reply::SaysOff => {
+                            while !state.answered.load(Ordering::Acquire) {
+                                if !matches!(ctx.sleep(Duration::from_millis(10)), Ok(None)) {
+                                    return;
+                                }
+                            }
+                            let limits = claude_answers::Limits::recorded(now());
+                            let (mut answer, kept) = limits.told();
+                            answer["response"]["response"]["rate_limits"]["extra_usage"] =
+                                json!({"is_enabled": false});
+                            claude_answers::keep(&ctx, kept);
+                            claude_answers::reply(&ctx, &request, answer);
                         }
                         Reply::Unreadable => {
                             let _ = ctx.write_out(b"{\"type\":\"another-answer\"}\n");
@@ -166,6 +182,7 @@ async fn opens_where(reply: Reply, change: Change, person: &str) -> Opened {
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     core.service().pty.test_queue_turn_gates();
+    let before_the_stop = now();
     let vendor = Vendor::install(&mut core);
     let mut owner = core.owner().await;
     let project = core.project("team");
@@ -236,15 +253,20 @@ async fn opens_where(reply: Reply, change: Change, person: &str) -> Opened {
     *vendor.asked_for.lock().unwrap() = Some((reply, change, word + FRESH));
     core.restart();
     let mut page = new_page(&core).await;
-    if change == Change::PossibleMeanwhile {
+    if change == Change::PossibleMeanwhile || reply == Reply::SaysOff {
         wait("the question", || {
             (!vendor.questions.lock().unwrap().is_empty()).then_some(())
         })
         .await;
-        says(&mut page, &account, "possible").await;
+        if change == Change::PossibleMeanwhile {
+            says(&mut page, &account, "possible").await;
+        }
+        if reply == Reply::SaysOff {
+            account.reading_at(&core, 31, now() + HOUR, before_the_stop);
+        }
         assert!(
             lines(&mut page).await.is_empty(),
-            "the question was over before the person's answer, so this case has shown nothing"
+            "the question was over too soon, so this case has shown nothing"
         );
         vendor.answered.store(true, Ordering::Release);
     }
@@ -255,6 +277,16 @@ async fn opens_where(reply: Reply, change: Change, person: &str) -> Opened {
     let questions = vendor.questions.lock().unwrap().clone();
     println!("ADE1108 {reply:?}, {change:?}, {person}: {summary:?}, the account: {shown}");
     assert_eq!(questions.len(), 1, "{reply:?}, {change:?}: {questions:?}");
+    if reply == Reply::SaysOff {
+        let last = &shown["extra_charges"]["last_known"];
+        assert_eq!(last["overage"], "none", "{shown}");
+        assert_ne!(
+            last["checked_at"],
+            timestamp(word),
+            "no new word was kept, so this case has shown nothing: {shown}"
+        );
+        assert_eq!(shown["limits"]["windows"][0]["used_percent"], 31, "{shown}");
+    }
     if change == Change::GrowsOld {
         assert!(
             questions[0] < word + FRESH,
@@ -397,4 +429,23 @@ async fn without_a_word_of_the_vendor_a_persons_no_counts_as_before() {
     for reply in SILENT {
         opens_where(reply, Change::NoWord, "none").await.is_back();
     }
+}
+
+/// The question brings a new word that nothing is charged, and no new limits, so the stop stands.
+/// That word brings the agent back, unless the person says that it may cost money or the vendor has
+/// charged on this sign-in before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_word_without_new_limits_passes_neither_the_person_nor_an_earlier_charge() {
+    if not_run() {
+        return;
+    }
+    opens(Reply::SaysOff, Change::Nothing).await.is_back();
+    for change in [Change::PossibleBefore, Change::PossibleMeanwhile] {
+        opens(Reply::SaysOff, change)
+            .await
+            .is_down("the new word passed the person's");
+    }
+    opens(Reply::SaysOff, Change::Contradicted)
+        .await
+        .is_down("the new word passed an earlier charge");
 }
