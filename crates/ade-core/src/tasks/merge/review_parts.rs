@@ -712,3 +712,63 @@ fn closing_a_report_as_merged_waits_for_all_parts() {
         assert_eq!(closed["task"]["outcome"], "merged");
     });
 }
+
+#[test]
+fn a_lower_limit_keeps_the_review_and_one_owner_grant_allows_exactly_one_round() {
+    run(async {
+        let repo = Repo::new().await;
+        repo.no_ci();
+        let head = repo.commit("work.txt", "implementation", "Implement the change");
+        let (id, _) = repo.task(None);
+        let limit = |max| {
+            repo.call(
+                &Caller::Owner,
+                "task.update",
+                json!({"task_id":id,"max_review_rounds":max}),
+            )
+            .unwrap();
+        };
+        limit(3);
+        let dispatch = || {
+            repo.call(
+                &repo.pm,
+                "task.dispatch",
+                json!({"task_id":id,"to":crate::tasks::caller_holder(&repo.reviewer),"purpose":"review"}),
+            )
+        };
+        for _ in 0..2 {
+            dispatch().unwrap();
+            submit(&repo, &id, &head, "work.txt", false);
+        }
+        dispatch().unwrap();
+        limit(2);
+        submit(&repo, &id, &head, "work.txt", false);
+        assert_eq!(repo.check(&[&id])["ready"], true);
+        assert_eq!(dispatch().unwrap_err().code, ErrorCode::RoundLimit);
+
+        let review = repo.detail(&id)["review"].clone();
+        assert_eq!(review["rounds_used"], 3);
+        assert_eq!(review["max_rounds"], 2);
+        let grant = |caller| {
+            repo.call(
+                caller,
+                "task.update",
+                json!({
+                    "task_id":id,
+                    "allow_review_round":{
+                        "opening":review["opening"],"rounds_used":3,"max_rounds":2
+                    }
+                }),
+            )
+        };
+        assert!(grant(&repo.pm).is_err());
+        grant(&Caller::Owner).unwrap();
+        grant(&Caller::Owner).unwrap();
+        dispatch().unwrap();
+        submit(&repo, &id, &head, "work.txt", false);
+        assert_eq!(repo.detail(&id)["review"]["rounds_used"], 4);
+        assert_eq!(repo.check(&[&id])["ready"], true);
+        assert!(grant(&Caller::Owner).is_err());
+        assert_eq!(dispatch().unwrap_err().code, ErrorCode::RoundLimit);
+    });
+}

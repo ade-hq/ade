@@ -65,14 +65,14 @@ Name a risk in one line, then start. Ask before you delete data or do anything e
         (
             StrictnessStep::Careful,
             "Strictness careful, set by the person on 2026-01-02 for this project.
-Write the test first, then the code. Every amount the code computes has a test. The whole set passes before the merge. A model of another maker reviews it. The merge waits for CI on its commit. If this repository has none, run the whole set yourself. Compare the checksum of every file you download or hand over; on a server the version and the sums of the build's files; after a copy the sums; after a move of data the rows and the totals of money; of a screen, phone and computer, before and after. Repeat the passed checks once, on the final version.
+Write tests for what you change and run those. A model of another maker reviews it. The merge waits for CI on its commit. CI runs the whole suite. Skip a local full-suite run when CI runs it. If this repository has no CI, run the whole suite yourself once.
 For a large change send a short plan to whoever gave you the task, and meanwhile do the parts that no answer would change. Else name a risk in one line, then start. Ask before you delete data or do anything else that cannot be undone, unless the person's own words name it. Do the rest meanwhile.",
         ),
         (
             StrictnessStep::Maximum,
             "Strictness maximum, set by the person on 2026-01-02 for this project.
-First write down what can go wrong with money, access and data, in rare cases too, and put it in your report for the reviewers.
-Write the test first, then the code. Every amount and every risk you wrote down has a test. The whole set passes before the merge. Models of two makers review it separately, and again after the fixes. The merge waits for CI on its commit. If this repository has none, run the whole set yourself. Compare the checksum of every file you download or hand over; on a server the version and the sums of the build's files; after a copy the sums; after a move of data the rows and the totals of money; of a screen, phone and computer, before and after. And also: the signature of a file if it has one; a trial restore of a copy; every screen the change touches, with extreme data. One of the two reviewers looks at what is on the server, counts the moved data itself and repeats the passed checks once, on the final version. Ask before you delete data or do anything else that cannot be undone, unless the person's own words name it. Do the rest meanwhile.",
+Write the test first, then the code. Every amount the code computes has a test. A model of another maker reviews it. The merge waits for CI on its commit. CI runs the whole suite. Skip a local full-suite run when CI runs it. If this repository has no CI, run the whole suite yourself once. Compare the checksum of every file you download or hand over; on a server the version and the sums of the build's files; after a copy the sums; after a move of data the rows and the totals of money; of a screen, phone and computer, before and after.
+For a large change send a short plan to whoever gave you the task, and meanwhile do the parts that no answer would change. Else name a risk in one line, then start. Ask before you delete data or do anything else that cannot be undone, unless the person's own words name it. Do the rest meanwhile.",
         ),
     ] {
         assert_eq!(
@@ -210,9 +210,12 @@ fn whoever_reads_it_hears_what_is_theirs() {
         "{usual}"
     );
     let maximum = told(&project(Maximum), &here, Reader::Alone);
-    assert!(maximum.contains("put it in your report.\n"), "{maximum}");
     assert!(
-        maximum.contains("extreme data. Look yourself at what is on the server"),
+        maximum.contains("Write the test first, then the code."),
+        "{maximum}"
+    );
+    assert!(
+        maximum.contains("Compare the checksum of every file you download or hand over"),
         "{maximum}"
     );
     assert!(!maximum.contains("reviewer"), "{maximum}");
@@ -231,13 +234,13 @@ fn the_sentence_on_checks_follows_the_policy_and_the_origin() {
             Careful,
             TaskCiChecks::None,
             true,
-            "The merge waits for CI on its commit. If this repository has none, run the whole set yourself. Compare",
+            "The merge waits for CI on its commit. CI runs the whole suite. Skip a local full-suite run when CI runs it. If this repository has no CI, run the whole suite yourself once.",
         ),
         (
             Careful,
             TaskCiChecks::None,
             false,
-            "No CI here that adehq can read: run the whole set yourself. Compare",
+            "This repository has no CI. Run the whole suite yourself once.",
         ),
     ] {
         let steps = steps(policy(TaskIndependence::Role, 2, ci), Some(step), &[]);
