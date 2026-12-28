@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     ipc::internal,
-    store::AccountRecord,
+    store::{AccountRecord, Store},
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
@@ -815,6 +815,42 @@ impl Service {
         Ok(())
     }
 
+    /// The client has no sign-in any more, and the limits were those of the one that is over.
+    fn store_ended(
+        &self,
+        store: &mut Store,
+        mut current: AccountRecord,
+        refused: bool,
+        at: i64,
+    ) -> Result<()> {
+        self.forget_claude_models(&current.account.id);
+        let sign_in = ended(&current.account.sign_in, refused, at);
+        store
+            .save_account_sign_in(&mut current, sign_in, at)
+            .map_err(store_error)?;
+        store
+            .save_account_limits(&mut current, None, at)
+            .map_err(store_error)?;
+        self.publish_account_after_limit_answer(store, current);
+        Ok(())
+    }
+
+    /// The same where only who is signed in was asked, about the account as it was then. A key that has
+    /// come into the settings since says nothing of the sign-in in the folder.
+    pub(super) fn sign_in_is_over(&self, asked: &AccountRecord, refused: bool) -> Result<()> {
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let mut store = handle.lock().expect("store poisoned");
+        let current = get(&store, &asked.account.id)?;
+        // Known already, or an answer from across a sign-in change.
+        if current.file_id != asked.file_id
+            || current.account.sign_in != asked.account.sign_in
+            || current.account.sign_in.state != SignInState::SignedIn
+        {
+            return Ok(());
+        }
+        self.store_ended(&mut store, current, refused, now())
+    }
+
     /// Stores what the client said about the account as it was when it was asked. `mark`: the sign-in
     /// in its folder then.
     fn store_claude_answer(
@@ -877,16 +913,7 @@ impl Service {
         }
         let at = now();
         if let Some(said @ (Said::Nobody | Said::Refused)) = answer.said {
-            self.forget_claude_models(id);
-            let sign_in = ended(&current.account.sign_in, said == Said::Refused, at);
-            store
-                .save_account_sign_in(&mut current, sign_in, at)
-                .map_err(store_error)?;
-            store
-                .save_account_limits(&mut current, None, at)
-                .map_err(store_error)?;
-            self.publish_account_after_limit_answer(&store, current);
-            return Ok(());
+            return self.store_ended(&mut store, current, said == Said::Refused, at);
         }
         let answer = if answer
             .read_at

@@ -1286,13 +1286,13 @@ impl Manager {
         let before = service.sign_in_mark(&row);
         let _renews = signed_out(row.account.sign_in.state).map(|_| self.questions.renews(account));
         let said = pays_now(service, &row, tab.cwd_canonical.as_path());
-        Some(match service.renews_what_is_known(account, said) {
+        Some(match service.renews_what_is_known(&row, said) {
             PaysNow::Plan => Said::Plan(SignedIn::answered(service, &row, before)),
             PaysNow::Untold(signed_out) => {
                 service.trace("changed_payer.unanswered");
                 Said::Nothing(SignedIn::before(&row, before), signed_out)
             }
-            PaysNow::Another => {
+            PaysNow::Another(_) => {
                 service.trace("changed_payer.unpaid");
                 Said::Another(SignedIn::before(&row, before))
             }

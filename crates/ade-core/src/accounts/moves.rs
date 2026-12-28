@@ -117,8 +117,9 @@ impl Payers {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaysNow {
     Plan,
-    /// Something else, and it has a name: `Service::payers` gives it.
-    Another,
+    /// Something else, and it has a name: `Service::payers` gives it. With a reason the client has said
+    /// as well that nobody is signed in to the folder.
+    Another(Option<SignedOut>),
     /// Nobody has said who does. With a reason the client has said that nobody is signed in.
     Untold(Option<SignedOut>),
 }
@@ -1159,7 +1160,7 @@ impl Service {
         let whose = Whose::AgentsOwn;
         let shown = self.route_shown(row, cwd, &mut env.clone(), CodexBilling::New, whose);
         if row.account.has_no_plan() || matches!(shown, Err(NoPlan::Named(_))) {
-            return PaysNow::Another;
+            return PaysNow::Another(None);
         }
         if shown.is_err()
             || self.require_account_home(row).is_err()
@@ -1170,26 +1171,36 @@ impl Service {
         let start = Start::Unpressed {
             renew_charges: false,
         };
-        match self.plan_signed_in(row, cwd, env, start, whose) {
-            Ok(()) => PaysNow::Plan,
+        let over = match self.plan_signed_in(row, cwd, env, start, whose) {
+            Ok(()) => return PaysNow::Plan,
             // A client that says nothing leaves open what it named before.
-            Err(NotNamed::Route(RouteFailure::Wait(_))) => PaysNow::Untold(None),
-            Err(_) if !self.payers(row, cwd, env).is_empty() => PaysNow::Another,
+            Err(NotNamed::Route(RouteFailure::Wait(_))) => return PaysNow::Untold(None),
             // After it has refused a sign-in, the client says no more than that nobody is signed in.
-            Err(NotNamed::SignedOut(state)) => PaysNow::Untold(
-                signed_out(row.account.sign_in.state)
-                    .filter(|stored| *stored == SignedOut::Expired)
-                    .or_else(|| signed_out(state)),
-            ),
-            Err(NotNamed::Route(RouteFailure::GiveUp(_))) => PaysNow::Untold(None),
+            Err(NotNamed::SignedOut(state)) => signed_out(row.account.sign_in.state)
+                .filter(|stored| *stored == SignedOut::Expired)
+                .or_else(|| signed_out(state)),
+            Err(NotNamed::Route(RouteFailure::GiveUp(_))) => None,
+        };
+        if self.payers(row, cwd, env).is_empty() {
+            PaysNow::Untold(over)
+        } else {
+            PaysNow::Another(over)
         }
     }
 
     /// The limits and the word about extra charges are those of one sign-in (accounts.md 1.7). Where
-    /// the client has just said that it is over and adehq did not know, they go now. Where it names the
-    /// plan after that, they are read anew before its word counts: once, since the new sign-in is
-    /// stored first. A reading that fails leaves them unknown and holds nothing.
-    pub(crate) fn renews_what_is_known(&self, id: &str, said: PaysNow) -> PaysNow {
+    /// the client has just said that it is over and adehq did not know, they go now, whoever else pays
+    /// there meanwhile. Where it names the plan after that, they are read anew before its word counts:
+    /// once, since the new sign-in is stored first. A reading that fails leaves them unknown and holds
+    /// nothing. `asked`: the account as it was before the question.
+    pub(crate) fn renews_what_is_known(&self, asked: &AccountRecord, said: PaysNow) -> PaysNow {
+        let id = &asked.account.id;
+        if let PaysNow::Another(Some(why)) | PaysNow::Untold(Some(why)) = said {
+            if (self.sign_in_is_over(asked, why == SignedOut::Expired)).is_err() {
+                self.trace("changed_payer.sign_out_failed");
+            }
+            return said;
+        }
         let stored = || {
             let handle = self.store_handle()?;
             get(&handle.lock().expect("store poisoned"), id).ok()
@@ -1197,11 +1208,8 @@ impl Service {
         let Some(row) = stored() else {
             return said;
         };
-        let state = row.account.sign_in.state;
-        if matches!(said, PaysNow::Untold(Some(_))) && state == SignInState::SignedIn {
-            let _ = self.check_sign_in(id, None);
-        } else if said == PaysNow::Plan
-            && signed_out(state).is_some()
+        if said == PaysNow::Plan
+            && signed_out(row.account.sign_in.state).is_some()
             // A token of the settings is no sign-in of the folder.
             && self.accounts.proofs.names_the_plan(&row)
             && self.store_live_sign_in(&row, by_answer(now())).is_ok()
