@@ -49,3 +49,34 @@ jobs:
           bash scripts/browser-e2e.sh waiting.spec.ts \
             --project "$ENGINE" --workers 2 --reporter list 2>&1 | tee "$output"
           grep -F "a replaced Codex key leaves the idle worker's unread row in the Overview" "$output"
+      - name: Remove the unread agent row in the Chromium control
+        if: matrix.engine == 'chromium'
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const file = "ui/src/waiting/waiting.ts";
+          const before = 'if (wait && wait.reason !== "key_sign_in")';
+          const after = 'if (wait && wait.reason !== "key_sign_in" && wait.reason !== "unread")';
+          const source = readFileSync(file, "utf8");
+          if (source.split(before).length !== 2) throw Error("Expected one agent row guard");
+          writeFileSync(file, source.replace(before, after));
+          JS
+          test "$(git diff --name-only)" = ui/src/waiting/waiting.ts
+          bun run build
+          case_name="a replaced Codex key leaves the idle worker's unread row in the Overview"
+          line=$(grep -nFx '  await expect(unread).toHaveCount(1);' ui/e2e/waiting.spec.ts | cut -d: -f1)
+          test -n "$line"
+          output=$(mktemp)
+          if bash scripts/browser-e2e.sh waiting.spec.ts --project chromium --workers 1 \
+            --reporter list --grep "$case_name" > "$output" 2>&1; then
+            tail -n 35 "$output"
+            exit 1
+          fi
+          tail -n 45 "$output"
+          grep -F 'Running 1 test ' "$output"
+          grep -F '1 failed' "$output"
+          grep -F "$case_name" "$output"
+          grep -F "waiting.spec.ts:$line:" "$output"
+          grep -F 'Expected: 1' "$output"
+          grep -F 'Received: 0' "$output"
