@@ -820,7 +820,7 @@ test.describe("ADE-1096 outside review controls", () => {
   }
 
   test(
-    "a role form can start after five seconds of silence from account.resolve",
+    "a role form can ask after five seconds of silence from account.resolve",
     engines,
     async ({ page }) => {
       const form = await openRoleForm(page, true);
@@ -834,11 +834,6 @@ test.describe("ADE-1096 outside review controls", () => {
         timeout: 6_500,
       });
       expect(await receivedTimes(page, "account.resolve")).toBe(0);
-      await expectFreshPress(start, "agent.start");
-      const requests = (await controlRequests(page)).filter(
-        ({ op }) => op === "agent.start",
-      );
-      expect(requests[0]?.args).not.toHaveProperty("expect_account_id");
       await releaseWithNamedDefault(form, start);
     },
   );
@@ -847,9 +842,15 @@ test.describe("ADE-1096 outside review controls", () => {
     "a silent account.resolve does not disable the single-agent form",
     engines,
     async ({ page }) => {
+      const role = roles[2]!;
       await setup(
         page,
-        { planPreviews: {}, accounts: [chargeable, alternative] },
+        {
+          planPreviews: {},
+          accounts: [chargeable, alternative],
+          roles: [{ ...role, state: "ended", terminal_id: null }],
+          terminals: [],
+        },
         "account.resolve",
       );
       await page.goto(`/?project=${singleId}&tab=overview`);
@@ -942,12 +943,17 @@ test.describe("ADE-1096 unnamed account at Start", () => {
         async ({ page }) => {
           const account = { ...original, overage };
           const { form, start } = await open(page, account);
-          const unnamed = form.getByText(accountText.narrowOverageUnknown, {
+          const unnamed = form.getByText(accountText.maybePaidStart, {
             exact: true,
           });
           await expect
             .soft(unnamed, "An unnamed account has the unknown-charge line")
             .toBeVisible();
+          await expect
+            .soft(start)
+            .toHaveAccessibleDescription(accountText.maybePaidStart, {
+              timeout: 1_000,
+            });
           const initialReads = await sentTimes(page, resolveOp);
           await start.click();
           await expectNoRequest(page, "agent.start");
@@ -991,7 +997,7 @@ test.describe("ADE-1096 unnamed account at Start", () => {
           form.getByRole("combobox", { name: ru.terminal.single.account }),
         ).toContainText(original.label);
         await expect(
-          form.getByText(accountText.narrowOverageUnknown, { exact: true }),
+          form.getByText(accountText.maybePaidStart, { exact: true }),
         ).toHaveCount(0);
         await expectFreshPress(start, "agent.start");
         const requests = (await controlRequests(page)).filter(
@@ -1023,6 +1029,9 @@ test.describe("ADE-1096 unnamed account at Start", () => {
             form.getByText(choose, { exact: true }),
             "The form asks for a manual choice when the check cannot name an account",
           ).toBeVisible({ timeout: 6_500 });
+          await expect(start).toHaveAccessibleDescription(
+            `${accountText.maybePaidStart} ${choose}`,
+          );
           await expectNoRequest(page, "agent.start");
           await selectAccount(form, chargeable);
           await expect(

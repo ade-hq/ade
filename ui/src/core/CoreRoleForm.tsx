@@ -60,6 +60,7 @@ import { ManagedLaunchNotice } from "./RoleTabHeader";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
   antigravityCloudWarning,
+  accountCostHint,
   accountName,
   launchChargeTerms,
   accountOptions,
@@ -84,7 +85,12 @@ import {
   usesAccountLaunchOrder,
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
-import { createLegacyResolution, legacyDefault } from "./legacy-launch";
+import {
+  createLegacyResolution,
+  createStartAccountCheck,
+  DEFAULT_ACCOUNT_WAIT_MS,
+  legacyDefault,
+} from "./legacy-launch";
 import {
   createChargeProgress,
   createEarlyChargeCheck,
@@ -114,8 +120,6 @@ import {
   type Choice,
   type RoleDraft,
 } from "./start-draft";
-
-const DEFAULT_ACCOUNT_WAIT_MS = 5_000;
 
 // The clients «Писать в диалоге» is offered for, as the core's
 // `check_launch_client` admits them. A client that gets the mode joins both.
@@ -153,6 +157,7 @@ export function CoreRoleForm(props: {
   controls: ProjectTerminalActions;
   defaults?: RoleLaunchDefaults;
   single?: boolean;
+  sandbox?: true;
   /** The surrounding roster shows the project's operation state. */
   hideOperation?: boolean;
   /** Kept by the page around the form; without it the choices go with the form. */
@@ -174,6 +179,8 @@ export function CoreRoleForm(props: {
   const pausedAccountId = createUniqueId();
   const confirmStopHintId = createUniqueId();
   const warningId = createUniqueId();
+  const launchCostId = createUniqueId();
+  const chooseLaunchAccountId = createUniqueId();
   /** ADE-620: the client the person picked. Without a pick a plan gives the client. */
   const [picked, setPicked] = createClientPick(
     () =>
@@ -423,20 +430,34 @@ export function CoreRoleForm(props: {
         chargesToCheck()?.client ||
         client(),
   );
+  const legacyRequest = () =>
+    !props.sandbox &&
+    !local() &&
+    !resume() &&
+    !selectedAccount() &&
+    planMode() === "none"
+      ? { client: startClient(), project_id: props.controls.projectId() }
+      : undefined;
   const launchOrder = createLegacyResolution({
     actions: props.controls.accounts,
     waitMs: DEFAULT_ACCOUNT_WAIT_MS,
-    request: () =>
-      !local() && !resume() && !selectedAccount() && planMode() === "none"
-        ? { client: startClient(), project_id: props.controls.projectId() }
-        : undefined,
+    request: legacyRequest,
     session: () => "new",
     refusal: props.controls.operationError,
     retry: () => undefined,
     version: () =>
       props.controls.accounts()?.projectRevision(props.controls.projectId()),
   });
-  const shownLaunchOrder = press.hold(() => launchOrder.shown()?.resolution);
+  const launchCheck = createStartAccountCheck(
+    props.controls.accounts,
+    legacyRequest,
+  );
+  const shownLaunchOrder = press.hold(
+    () => launchCheck.resolution() ?? launchOrder.shown()?.resolution,
+  );
+  const checkingLaunchAccount = () =>
+    !shownLaunchOrder() && launchCheck.waiting();
+  const chooseLaunchAccount = () => !shownLaunchOrder() && launchCheck.choose();
   const startAccountId = () =>
     local()
       ? undefined
@@ -481,12 +502,17 @@ export function CoreRoleForm(props: {
     () => press.live(terms),
     ({ expected }) => expected,
   );
-  const googleCloudWarning = press.hold(() => {
+  const launchCost = press.hold(() => {
     const id = startAccountId();
-    const account = props.controls
-      .accounts()
-      ?.list()
-      .find((row) => row.id === id);
+    const account =
+      props.controls
+        .accounts()
+        ?.list()
+        .find((row) => row.id === id) ?? shownLaunchOrder()?.account;
+    if (!props.sandbox && !local() && !resume() && planMode() === "none")
+      return account
+        ? accountCostHint(account)
+        : strings.core.launchAccount.maybePaidStart;
     return antigravityCloudWarning(account);
   });
   // ADE-550: what «Как у клиента» means for the start that a press would make.
@@ -665,17 +691,29 @@ export function CoreRoleForm(props: {
         submitLabel={
           chargeProgress.active()
             ? strings.core.launchAccount.checkingCharges
-            : submitLabel()
+            : checkingLaunchAccount()
+              ? strings.accounts.plan.checking
+              : submitLabel()
         }
         submitDisabled={
           sandboxBlocked() ||
           gone() ||
           naming() ||
+          checkingLaunchAccount() ||
+          chooseLaunchAccount() ||
           (local() ? !destination() : modelAsked()?.missing) ||
           (introduces() && roleControl() && !roles())
         }
         submitPress={startPress.submit}
-        submitDescribedBy={modelAsked()?.empty ? modelWhyId : undefined}
+        submitDescribedBy={
+          [
+            modelAsked()?.empty ? modelWhyId : undefined,
+            launchCost() ? launchCostId : undefined,
+            chooseLaunchAccount() ? chooseLaunchAccountId : undefined,
+          ]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
         onCancel={props.onClose}
         identity={{ area: draft.area, name: draft.name }}
         onSubmit={({ area, name }) => {
@@ -688,6 +726,10 @@ export function CoreRoleForm(props: {
           const id = selectedAccount(shownAccounts());
           const expected =
             shownPlanAccount() ?? shownLaunchOrder()?.binding.account_id;
+          if (legacyRequest() && !expected) {
+            if (!chooseLaunchAccount()) launchCheck.check();
+            return;
+          }
           // The plan may give an account by now, with a client nobody saw: this press only asks.
           if (
             !local() &&
@@ -903,6 +945,7 @@ export function CoreRoleForm(props: {
                         : undefined,
                       charged() && unchosen() ? unchosenId : undefined,
                       charged() ? chargedId : undefined,
+                      chooseLaunchAccount() ? chooseLaunchAccountId : undefined,
                     ]
                       .filter(Boolean)
                       .join(" ") || undefined
@@ -1103,8 +1146,17 @@ export function CoreRoleForm(props: {
         <Show when={chargeHint()}>
           {(line) => <p class="muted">{line()}</p>}
         </Show>
-        <Show when={googleCloudWarning()}>
-          {(line) => <p class="role-launch-cost">{line()}</p>}
+        <Show when={launchCost()}>
+          {(line) => (
+            <p id={launchCostId} class="role-launch-cost">
+              {line()}
+            </p>
+          )}
+        </Show>
+        <Show when={chooseLaunchAccount()}>
+          <p id={chooseLaunchAccountId} class="role-error" role="status">
+            {strings.accounts.extraCharges.unchosen}
+          </p>
         </Show>
       </RoleForm>
       <Show when={modelAsked()?.empty}>

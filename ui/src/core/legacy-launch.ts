@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
 import type { Args, Result } from "../ipc/wire";
 import { strings } from "../strings";
@@ -23,6 +23,8 @@ type Retry = {
 };
 
 const text = strings.core.launchAccount;
+
+export const DEFAULT_ACCOUNT_WAIT_MS = 5_000;
 
 export function hasBinding(
   resolution: AccountResolution | undefined,
@@ -57,6 +59,70 @@ export const legacyDefault = (
   accounts
     ?.list()
     .find((account) => account.client === client && account.is_default);
+
+/** The first press on an unnamed account only reads the launch order. */
+export function createStartAccountCheck(
+  actions: () => AccountActions | null,
+  request: () => ResolveLaunch | undefined,
+) {
+  const args = createMemo(request, {
+    equals: (a, b) => (a && b ? sameResolutionRequest(a, b) : a === b),
+  });
+  const defaultId = createMemo(
+    () => legacyDefault(actions(), args()?.client)?.id,
+  );
+  const scope = createMemo(() => {
+    const owner = actions();
+    const current = args();
+    if (!owner || !current?.project_id) return undefined;
+    owner.projectRevision(current.project_id);
+    defaultId();
+    return { owner, args: current };
+  });
+  const [result, setResult] = createSignal<{
+    check: { scope: NonNullable<ReturnType<typeof scope>> };
+    waiting: boolean;
+    resolution?: AccountResolution;
+  }>();
+  const current = () => {
+    const answer = result();
+    return answer?.check.scope === scope() ? answer : undefined;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => {
+    clearTimeout(timer);
+    setResult(undefined);
+  });
+  return {
+    check() {
+      const context = scope();
+      if (!context || current()?.waiting) return;
+      clearTimeout(timer);
+      const check = { scope: context };
+      setResult({ check, waiting: true });
+      const finish = (resolution?: AccountResolution) => {
+        if (current()?.check !== check) return;
+        clearTimeout(timer);
+        setResult({
+          check,
+          waiting: false,
+          resolution: hasBinding(resolution) ? resolution : undefined,
+        });
+      };
+      timer = setTimeout(finish, DEFAULT_ACCOUNT_WAIT_MS);
+      void context.owner.resolve(context.args).then(finish, () => finish());
+    },
+    waiting: () => Boolean(current()?.waiting),
+    choose: () => {
+      const answer = current();
+      return Boolean(answer && !answer.waiting && !answer.resolution);
+    },
+    resolution: () => {
+      const resolution = current()?.resolution;
+      return resolution && liveResolution(resolution, actions());
+    },
+  };
+}
 
 export function liveResolution(
   resolution: AccountResolution,

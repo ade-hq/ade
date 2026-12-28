@@ -1346,6 +1346,7 @@ export function CoreRoster(props: {
         {(form) => (
           <CoreRoleForm
             controls={props.controls}
+            sandbox={props.sandbox}
             defaults={form.kind === "adopt" ? form.defaults : undefined}
             draft={form.draft}
             roles={

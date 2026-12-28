@@ -110,6 +110,7 @@ import {
 } from "./ApprovalRows";
 import {
   antigravityCloudWarning,
+  accountCostHint,
   accountName,
   launchChargeTerms,
   accountOptions,
@@ -131,6 +132,7 @@ import {
   unnamedReason,
   usesAccountLaunchOrder,
 } from "./launch-account";
+import { createStartAccountCheck } from "./legacy-launch";
 import {
   createChargeProgress,
   createEarlyChargeCheck,
@@ -1238,6 +1240,8 @@ export function StartForm(props: {
     goneAccount: createUniqueId(),
     goneFolder: createUniqueId(),
     warning: createUniqueId(),
+    launchCost: createUniqueId(),
+    chooseLaunchAccount: createUniqueId(),
     reason: createUniqueId(),
   };
   const choice = createClientChoice(
@@ -1400,6 +1404,34 @@ export function StartForm(props: {
         chargesToCheck()?.client ||
         client(),
   );
+  const legacyRequest = () =>
+    props.open &&
+    !props.collapsed &&
+    !local() &&
+    !past.selected() &&
+    !account() &&
+    planMode() === "none"
+      ? { client: startClient(), project_id: props.controls.projectId() }
+      : undefined;
+  const launchCheck = createStartAccountCheck(
+    props.controls.accounts,
+    legacyRequest,
+  );
+  const namedDefault = press.hold(() => {
+    const checked = launchCheck.resolution()?.account;
+    if (checked)
+      return { id: checked.id, label: checked.label, account: checked };
+    const start = resolved();
+    if (start?.kind !== "account" || !start.accountId) return undefined;
+    const account = props.controls
+      .accounts()
+      ?.list()
+      .find((row) => row.id === start.accountId);
+    return { id: start.accountId, label: start.label, account };
+  });
+  const shownDefault = () => (legacyRequest() ? namedDefault() : undefined);
+  const checkingLaunchAccount = () => !shownDefault() && launchCheck.waiting();
+  const chooseLaunchAccount = () => !shownDefault() && launchCheck.choose();
   // ADE-550: what «Как у клиента» means for the start that a press would make.
   const clientPrompts = press.hold(
     createClientPrompts({
@@ -1471,32 +1503,30 @@ export function StartForm(props: {
         ? strings.core.launchAccount.byPlan(nameOf(id))
         : planItem(selection()?.preview, nameOf, pickedClient());
     }
-    const start = resolved();
-    return start?.kind === "account"
-      ? text.launchOrderAccount(start.label)
-      : text.launchOrder;
+    const order = namedDefault();
+    return order ? text.launchOrderAccount(order.label) : text.launchOrder;
   };
   const launchWarning = press.hold(() => {
     if (local()) return;
     const resume = past.resume();
-    const order = resolved();
     const id = resume
       ? (past.destination() ?? resume.account_id)
-      : account() ||
-        shownPlanned() ||
-        (!planned() && order?.kind === "account" ? order.accountId : undefined);
-    return antigravityCloudWarning(
+      : account() || shownPlanned() || shownDefault()?.id;
+    const row =
       props.controls
         .accounts()
         ?.list()
-        .find((row) => row.id === id),
-    );
+        .find((row) => row.id === id) ?? shownDefault()?.account;
+    if (!past.selected() && planMode() === "none")
+      return row
+        ? accountCostHint(row)
+        : strings.core.launchAccount.maybePaidStart;
+    return antigravityCloudWarning(row);
   });
   const shownNextModel = press.hold(() => selection()?.preview?.next?.model);
   const startTerms = () => {
     const resume = local() ? undefined : past.resume();
     const destinationId = resume ? past.destination() : undefined;
-    const order = resolved();
     const expected =
       local() || resume || account() ? undefined : shownPlanned();
     const id = resume
@@ -1504,7 +1534,7 @@ export function StartForm(props: {
       : account() ||
         shownPlanned() ||
         chargesToCheck()?.id ||
-        (order?.kind === "account" ? order.accountId : undefined);
+        shownDefault()?.id;
     return {
       expected,
       terms: [
@@ -1602,7 +1632,11 @@ export function StartForm(props: {
           const effort = String(values.get("effort") ?? "");
           const folder = String(values.get("folder") ?? "");
           const selected = startClient();
-          const expected = shownPlanned();
+          const expected = shownPlanned() ?? shownDefault()?.id;
+          if (legacyRequest() && !expected) {
+            if (!chooseLaunchAccount()) launchCheck.check();
+            return;
+          }
           // The plan may give an account by now, with a client nobody saw: this press only asks.
           if (
             !local() &&
@@ -1757,13 +1791,15 @@ export function StartForm(props: {
                     }
                     label={text.account}
                     describedBy={
-                      unoffered()?.why
-                        ? ids.goneAccount
-                        : !unoffered() && planLine()
-                          ? ids.planPick
-                          : charged()
-                            ? ids.charged
-                            : undefined
+                      chooseLaunchAccount()
+                        ? ids.chooseLaunchAccount
+                        : unoffered()?.why
+                          ? ids.goneAccount
+                          : !unoffered() && planLine()
+                            ? ids.planPick
+                            : charged()
+                              ? ids.charged
+                              : undefined
                     }
                     name="account"
                     value={unoffered()?.id ?? account()}
@@ -1928,7 +1964,16 @@ export function StartForm(props: {
           <PastSessions picker={past} disabled={busy()} />
         </Show>
         <Show when={launchWarning()}>
-          {(line) => <p class="role-launch-cost">{line()}</p>}
+          {(line) => (
+            <p id={ids.launchCost} class="role-launch-cost">
+              {line()}
+            </p>
+          )}
+        </Show>
+        <Show when={chooseLaunchAccount()}>
+          <p id={ids.chooseLaunchAccount} class="role-error" role="status">
+            {strings.accounts.extraCharges.unchosen}
+          </p>
         </Show>
         <div class="core-form-actions">
           <button
@@ -1940,6 +1985,8 @@ export function StartForm(props: {
               Boolean(blocked()) ||
               sandboxBlocked() ||
               gone() ||
+              checkingLaunchAccount() ||
+              chooseLaunchAccount() ||
               (local() && unchecked())
             }
             aria-disabled={
@@ -1949,19 +1996,31 @@ export function StartForm(props: {
               (!local() && past.loading()) || naming() ? "true" : undefined
             }
             aria-describedby={
-              blocked() || unnamedWhy() || serverWhy() ? ids.reason : undefined
+              [
+                blocked() || unnamedWhy() || serverWhy()
+                  ? ids.reason
+                  : undefined,
+                launchWarning() ? ids.launchCost : undefined,
+                chooseLaunchAccount() ? ids.chooseLaunchAccount : undefined,
+              ]
+                .filter(Boolean)
+                .join(" ") || undefined
             }
           >
             <ClientMark client={startClient()} />
             {chargeProgress.active()
               ? strings.core.launchAccount.checkingCharges
-              : !local() && (past.selected() || past.lost())
-                ? strings.terminal.past.submit
-                : startClient() === "codex"
-                  ? strings.shell.palette.actions.launchCodex
-                  : startClient() === "claude_code"
-                    ? text.start
-                    : text.startClient(strings.accounts.clients[startClient()])}
+              : checkingLaunchAccount()
+                ? strings.accounts.plan.checking
+                : !local() && (past.selected() || past.lost())
+                  ? strings.terminal.past.submit
+                  : startClient() === "codex"
+                    ? strings.shell.palette.actions.launchCodex
+                    : startClient() === "claude_code"
+                      ? text.start
+                      : text.startClient(
+                          strings.accounts.clients[startClient()],
+                        )}
           </button>
         </div>
         <Show when={chargeHint()}>
