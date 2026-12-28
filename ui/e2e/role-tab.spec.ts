@@ -7,6 +7,7 @@ import {
   answerWith,
   holdAnswers,
   pressThroughAnswer,
+  publishEvent,
   refuseFromLoad,
   refuseNoMore,
   releaseAnswers,
@@ -4512,6 +4513,87 @@ test.describe("account move", () => {
           () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
         ),
       ).toEqual([expect.objectContaining({ expect_account_id: second.id })]);
+    },
+  );
+
+  test(
+    "Replace ignores a press across changed charges on the same account",
+    {
+      annotation: {
+        type: "why-engines",
+        description: "Both engines must reread the charge at pointer release.",
+      },
+    },
+    async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const account: Common_Account = { ...subscription, overage: "none" };
+      const running: Common_Terminal = {
+        ...stopped,
+        agent: {
+          ...stopped.agent!,
+          state: "waiting_input",
+          model: "claude-sonnet-5-5",
+          limit: null,
+        },
+      };
+      await addLateAnswers(page);
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: running,
+        epoch,
+        at,
+        accounts: [account, second],
+      });
+      await page.goto(`/?project=${projectId}`);
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      await header
+        .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+        .click();
+      const form = header.getByRole("form", { name: "Заменить агента" });
+      await form.getByRole("combobox", { name: "Модель" }).click();
+      await form.getByRole("option", { name: /^Claude Opus 5\.5/ }).click();
+      await form.getByRole("radio", { name: "Дождаться паузы" }).check();
+      const cost = form.locator(".role-launch-cost");
+      await expect(cost).toHaveCount(0);
+      const replace = form.getByRole("button", {
+        name: "Заменить",
+        exact: true,
+      });
+      await expect(replace).toBeEnabled();
+      await replace.scrollIntoViewIfNeeded();
+      const button = await replace.boundingBox();
+      if (!button) throw new Error("Replace has no pointer target");
+      await page.mouse.move(
+        button.x + button.width / 2,
+        button.y + button.height / 2,
+      );
+      await page.mouse.down();
+      try {
+        await publishEvent(page, "account.updated", 800, {
+          account: { ...account, overage: "possible" },
+        });
+        await page.evaluate(async () => {
+          for (let frame = 0; frame < 3; frame++)
+            await new Promise((done) => requestAnimationFrame(done));
+        });
+        await expect(cost).toHaveCount(0);
+      } finally {
+        await page.mouse.up();
+      }
+      expect(
+        await sentTimes(page, "agent.relaunch"),
+        "A cost change during the press sends no replacement",
+      ).toBe(0);
+      expect(await sentTimes(page, "agent.stop")).toBe(0);
+      await expect(cost).toContainText(account.label);
+      await replace.click();
+      await expect.poll(() => sentTimes(page, "agent.relaunch")).toBe(1);
+      expect(
+        await page.evaluate(
+          () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+        ),
+      ).toEqual([expect.objectContaining({ expect_account_id: account.id })]);
     },
   );
 
