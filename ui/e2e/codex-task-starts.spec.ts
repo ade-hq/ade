@@ -522,10 +522,16 @@ for (const language of ["en", "ru"] as const) {
           exact: true,
         })
         .click();
-      const startButton = page.getByRole("button", {
-        name: copy.team.roster.live.start(worker.title),
-        exact: true,
-      });
+      await page.locator(`[data-opener="roster:${workerTerminal}"]`).click();
+      const terminalsPane = page.locator(".project-panel-terminals");
+      await expect(
+        terminalsPane.locator(
+          `[role="tab"][data-terminal="${workerTerminal}"]`,
+        ),
+      ).toHaveAttribute("aria-selected", "true");
+      const startButton = terminalsPane
+        .locator(".stopped-role")
+        .getByRole("button", { name: copy.terminal.role.start, exact: true });
       const warning = copy.core.launchAccount.overagePossible(account.label);
       await expect(startButton).toBeVisible();
       await expect(
@@ -534,7 +540,9 @@ for (const language of ["en", "ru"] as const) {
       ).toHaveAccessibleDescription(
         new RegExp(warning.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "u"),
       );
-      await expect(page.getByText(warning, { exact: true })).toBeVisible();
+      await expect(
+        terminalsPane.getByText(warning, { exact: true }),
+      ).toBeVisible();
       expect(
         (await controlRequests(page)).filter(
           ({ op }) => op === "agent.start" || op === "agent.relaunch",
@@ -560,13 +568,30 @@ test("a waiting Codex row stays under the pointer as an earlier order clears @we
     exact: true,
   });
   await cancel.scrollIntoViewIfNeeded();
-  const before = (await cancel.boundingBox())!;
+  const target = (await cancel.boundingBox())!;
   await page.mouse.move(
-    before.x + before.width / 2,
-    before.y + before.height / 2,
+    target.x + target.width / 2,
+    target.y + target.height / 2,
   );
   await page.mouse.down();
   try {
+    await expect
+      .poll(() =>
+        cancel.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          return (
+            box.width > 0 &&
+            box.height > 0 &&
+            button.matches(":active") &&
+            button
+              .getAnimations()
+              .every(({ playState }) => playState === "finished")
+          );
+        }),
+      )
+      .toBe(true);
+    const before = await cancel.boundingBox();
+    expect(before).not.toBeNull();
     const read = await page.evaluate((id) => {
       const fixture = window.ADE_CODEX_SCENE;
       fixture.remove(id);
