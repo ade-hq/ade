@@ -12,6 +12,10 @@ const MODEL: &str = "claude-opus-5-6";
 const RESPONSE: &str = "busy-settlement-response";
 
 pub(super) async fn linked_claude(core: &Core, owner: &mut Client) -> Account {
+    linked_claude_with_vendor(core, owner).await.0
+}
+
+async fn linked_claude_with_vendor(core: &Core, owner: &mut Client) -> (Account, TcpListener) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin =
         reqwest::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
@@ -23,43 +27,49 @@ pub(super) async fn linked_claude(core: &Core, owner: &mut Client) -> Account {
         .expect("one stand-in for the account's vendor");
 
     let synthetic = format!("stand-in-{}", Uuid::now_v7());
-    let expected = format!("x-api-key: {synthetic}");
-    let vendor = async {
-        let (mut peer, _) = listener.accept().await.unwrap();
-        let mut request = Vec::new();
-        let mut buffer = [0; 1024];
-        while !request.ends_with(b"\r\n\r\n") {
-            let count = peer.read(&mut buffer).await.unwrap();
-            assert!(count > 0 && request.len() + count < 8192);
-            request.extend_from_slice(&buffer[..count]);
-        }
-        assert!(request.starts_with(b"GET /v1/models HTTP/1.1\r\n"));
-        assert!(
-            String::from_utf8_lossy(&request)
-                .lines()
-                .any(|line| line == expected),
-            "the stand-in must receive the submitted synthetic key"
-        );
-        let body = json!({
-            "data": [{"type":"model", "id":MODEL, "display_name":"Claude Opus 5.6"}],
-            "has_more": false,
-        })
-        .to_string();
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        peer.write_all(response.as_bytes()).await.unwrap();
-    };
     let add = owner.mutation(
         "account.key_add",
         json!({"client":"claude_code", "key":synthetic, "label":"Spending fixture"}),
         Uuid::now_v7(),
     );
-    let (answer, ()) = tokio::time::timeout(BOUND, async { tokio::join!(add, vendor) })
-        .await
-        .expect("key add and its vendor check must finish");
-    Account::from_response(&answer, AccountClient::ClaudeCode)
+    let (answer, ()) = tokio::time::timeout(BOUND, async {
+        tokio::join!(add, answer_claude_models(&listener, &synthetic))
+    })
+    .await
+    .expect("key add and its vendor check must finish");
+    (
+        Account::from_response(&answer, AccountClient::ClaudeCode),
+        listener,
+    )
+}
+
+async fn answer_claude_models(listener: &TcpListener, synthetic: &str) {
+    let expected = format!("x-api-key: {synthetic}");
+    let (mut peer, _) = listener.accept().await.unwrap();
+    let mut request = Vec::new();
+    let mut buffer = [0; 1024];
+    while !request.ends_with(b"\r\n\r\n") {
+        let count = peer.read(&mut buffer).await.unwrap();
+        assert!(count > 0 && request.len() + count < 8192);
+        request.extend_from_slice(&buffer[..count]);
+    }
+    assert!(request.starts_with(b"GET /v1/models HTTP/1.1\r\n"));
+    assert!(
+        String::from_utf8_lossy(&request)
+            .lines()
+            .any(|line| line == expected),
+        "the stand-in must receive the submitted synthetic key"
+    );
+    let body = json!({
+        "data": [{"type":"model", "id":MODEL, "display_name":"Claude Opus 5.6"}],
+        "has_more": false,
+    })
+    .to_string();
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    peer.write_all(response.as_bytes()).await.unwrap();
 }
 
 pub(super) async fn turn_spending_on(
@@ -191,6 +201,52 @@ async fn only_the_owner_can_enable_or_raise_spending_with_current_consent() {
     assert_eq!(current["revision"], 2);
     assert_eq!(current["limit"]["amount_minor"], 1500);
     turn_spending_on(&mut owner, &account, 3000, 2).await;
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_the_key_switches_spending_off_with_the_new_binding() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (account, vendor) = linked_claude_with_vendor(&core, &mut owner).await;
+    turn_spending_on(&mut owner, &account, 2000, 0).await;
+    let synthetic = format!("stand-in-replacement-{}", Uuid::now_v7());
+    let id = Uuid::now_v7();
+    let replacement = owner.mutation(
+        "account.key_replace",
+        json!({"account_id":account.id, "key":synthetic}),
+        id,
+    );
+    let (response, ()) = tokio::time::timeout(BOUND, async {
+        tokio::join!(replacement, answer_claude_models(&vendor, &synthetic))
+    })
+    .await
+    .expect("replacement reaches the synthetic vendor");
+    let replacing = &ok(&response)["account"]["spending"];
+    assert_eq!(replacing["on"], false, "{replacing}");
+    assert_eq!(replacing["revision"], 2);
+    assert_eq!(replacing["limit"]["amount_minor"], 2000);
+
+    core.restart();
+    let mut owner = core.owner().await;
+    let restored = spending(&mut owner, &account).await;
+    assert_eq!(restored["on"], false, "{restored}");
+    assert_eq!(restored["revision"], 2);
+    let old_consent = owner
+        .mutation(
+            "account.spending_set",
+            json!({
+                "account_id":account.id, "expected_revision":1, "on":true, "confirm_spend":true,
+                "limit":{"amount_minor":2000, "currency":"USD", "period":"month"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(
+        old_consent["error"]["details"]["reason"], "stale_revision",
+        "{old_consent}"
+    );
+    turn_spending_on(&mut owner, &account, 2000, 2).await;
     assert_no_launch(&core);
 }
 
