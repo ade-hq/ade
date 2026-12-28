@@ -35,7 +35,7 @@ pub(super) async fn press(core: &Core, role: &Role, held: &Value) -> Value {
 }
 
 /// The sign-in in the folder is another one now, as far as its file shows.
-fn signs_in_anew(pair: &Pair, text: &str) {
+pub(super) fn signs_in_anew(pair: &Pair, text: &str) {
     fs::write(pair.first.home.join(".credentials.json"), text).unwrap();
 }
 

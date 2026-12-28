@@ -65,6 +65,9 @@ impl Vendor {
     }
 }
 
+/// A client whose saved sign-in has expired.
+const EXPIRED: &str = "expired";
+
 /// The fixture's Claude, which also answers readings. Without figures its answer is unreadable.
 fn with_readings(core: &mut Core) -> Arc<Vendor> {
     // A reading asks the client for its version in the person's home, which this machine lacks.
@@ -99,14 +102,28 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                         ctx.exit(1);
                         return;
                     }
-                    let status = json!({"authMethod": method, "subscriptionType": "pro",
-                                        "configDirectory": home.map(PathBuf::from)});
+                    let mut status = json!({"authMethod": method, "subscriptionType": "pro",
+                                            "configDirectory": home.map(PathBuf::from)});
+                    if method == EXPIRED {
+                        status["authMethod"] = json!("claude.ai");
+                        status["loginExpiresAt"] = json!(now() - 60_000);
+                    }
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
                 ["mcp", "serve"] => claude_answers::answer(&ctx),
                 ["--safe-mode", ..] if registrations.open(&ctx) => claude_answers::answer(&ctx),
                 ["--safe-mode", ..] if *double.method.lock().unwrap() == Some(NOBODY) => {
                     claude_answers::nobody(&ctx);
+                }
+                ["--safe-mode", ..] if *double.method.lock().unwrap() == Some(EXPIRED) => {
+                    let Some(request) = claude_answers::request(&ctx) else {
+                        return;
+                    };
+                    // It has a saved sign-in, and the service does not take it any more.
+                    let nobody = claude_answers::nobody_line();
+                    let mut refused: Value = serde_json::from_str(&nobody).unwrap();
+                    refused["response"]["response"]["rate_limits_available"] = json!(true);
+                    claude_answers::reply(&ctx, &request, refused);
                 }
                 ["--safe-mode", ..] => {
                     let request = protocol_line(&ctx, &mut Vec::new()).unwrap();
