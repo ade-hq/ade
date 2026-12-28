@@ -57,10 +57,12 @@ impl Manager {
         else {
             return Rest::Working;
         };
-        if matches!(
-            adapter.binding.state,
-            AdapterState::WaitingApproval | AdapterState::AtLimit
-        ) {
+        if process.ownership_waits()
+            || matches!(
+                adapter.binding.state,
+                AdapterState::WaitingApproval | AdapterState::AtLimit
+            )
+        {
             return Rest::NeedsOwner;
         }
         let last_write = process.writer.last_write();

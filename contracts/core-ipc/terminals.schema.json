@@ -56,7 +56,16 @@
               "required": ["sessions", "plan_account_id"],
               "properties": {
                 "plan_account_id": { "oneOf": [{ "$ref": "common.schema.json#/$defs/Uuid7" }, { "type": "null" }] },
-                "sessions": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/PastSession" } }
+                "sessions": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/PastSession" } },
+                "ownership_copy": {
+                  "type": "object",
+                  "required": ["session", "last_message_at"],
+                  "properties": {
+                    "session": { "$ref": "common.schema.json#/$defs/PastSessionRef" },
+                    "last_message_at": { "$ref": "common.schema.json#/$defs/Timestamp" }
+                  },
+                  "additionalProperties": false
+                }
               }
             },
             "terminals": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Terminal" } },

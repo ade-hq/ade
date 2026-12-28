@@ -176,9 +176,10 @@ impl crate::pty::Running {
         adapter: &crate::agents::claude::Generation,
         last_write: Option<i64>,
     ) -> bool {
-        self.ordinary_idle(adapter, last_write)
-            || adapter.binding.client == AccountClient::ClaudeCode
-                && waiting_since(adapter, last_write)
+        !self.ownership_waits()
+            && (self.ordinary_idle(adapter, last_write)
+                || adapter.binding.client == AccountClient::ClaudeCode
+                    && waiting_since(adapter, last_write))
     }
 }
 

@@ -212,6 +212,7 @@ async fn a_try_for_another_account_leaves_the_repeat_its_time() {
     let tries = traced(&team.core, TRIED);
     let until = timestamp(now() + 9_000);
     let named = until.clone();
+    approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
     closed_within_the_question(&mut team, &role, "claude.ai", move |skip| {
         // The time of the one more look has passed, so any other try would end the wait.
         skip["unanswered"]["since"] = json!(timestamp(now() - 6_000));

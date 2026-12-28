@@ -387,6 +387,7 @@ async fn a_wait_goes_on_when_another_account_of_its_plan_gets_room() {
                 read(&core, &pair.second, 60);
             }
         }
+        approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
         let on = (pair.project.as_str(), &pair.first);
         let agent = agent(&core, &mut owner, on, "worker").await;
         at_its_limit(&core, &pair.project, &pair.first, &[&agent]).await;
@@ -437,6 +438,9 @@ async fn a_wait_goes_on_when_the_person_saves_a_plan_with_room() {
         }
         assert_no_launch(&core);
 
+        if added {
+            approve_claude_copy(&core, project, &[first, second]);
+        }
         save_plan(&core, project, true, &[(first, None), (second, None)]).await;
         goes_on(&core, &agent, if added { second } else { first });
     }
@@ -482,6 +486,7 @@ async fn a_wait_goes_on_when_the_hold_of_another_account_is_lifted() {
     let core = core(50);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     let on = (pair.project.as_str(), &pair.first);
     let agent = agent(&core, &mut owner, on, "worker").await;
     let held = hold(&core, &pair.project, &pair.second).await;
@@ -584,11 +589,13 @@ async fn waits_of_two_projects_both_go_on_on_their_shared_account() {
     let core = core(50);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     let other = core.project("other");
     let third =
         Account::register(&core, &mut owner, "third", AccountClient::ClaudeCode, false).await;
     read(&core, &third, 20);
     let shared = [(&third, None), (&pair.second, None)];
+    approve_claude_copy(&core, &other, &[&third, &pair.second]);
     plan(&core, &other, &shared, &[], true);
     read(&core, &pair.second, 100);
     let on = (pair.project.as_str(), &pair.first);
@@ -647,6 +654,7 @@ async fn an_agent_that_the_person_stopped_is_not_started_again() {
     let core = core(50);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     read(&core, &pair.second, 100);
     let on = (pair.project.as_str(), &pair.first);
     let stopped = agent(&core, &mut owner, on, "stopped").await;

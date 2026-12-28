@@ -43,7 +43,7 @@ import "../team/owner-pages.css";
 import { moveBlockedText, waitsForTry } from "../core/moves";
 import { refusedAgain, waitReason, waitTitle } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
-import type { LostProvider } from "./project-reads";
+import type { ClaudeCopyApproval, LostProvider } from "./project-reads";
 import { raisedToOwner, saysHowLong, type UnreadCase } from "./raised";
 import { answeredInDialogue, waitsSince, type Waiting } from "./waiting";
 import "./waiting.css";
@@ -469,6 +469,57 @@ export function MoveRow(props: AgentRowProps) {
       )}
       onOpen={() => props.open.terminal(props.projectId, props.terminal.id)}
     />
+  );
+}
+
+export function ClaudeCopyRow(props: {
+  row: ClaudeCopyApproval;
+  waiting: Waiting;
+  project?: string;
+}) {
+  const words = strings.accounts.choice;
+  const [state, setState] = createSignal<"sending" | "failed">();
+  const answer = async (allowed: boolean) => {
+    if (state() === "sending") return;
+    setState("sending");
+    try {
+      await props.waiting.answerCopyApproval(props.row, allowed);
+      setState(undefined);
+    } catch {
+      setState("failed");
+    }
+  };
+  return (
+    <PanelRow
+      id={props.row.id}
+      waiting={props.waiting}
+      icon={<ShieldIcon />}
+      title={words.claudeCopyAsk(props.waiting.copyLabels(props.row))}
+      whole
+      where={[props.project]}
+    >
+      <div class="account-choice-buttons">
+        <button
+          type="button"
+          class="ov-button primary"
+          disabled={state() === "sending"}
+          onClick={() => void answer(true)}
+        >
+          {words.claudeCopyAllow}
+        </button>
+        <button
+          type="button"
+          class="ov-button quiet"
+          disabled={state() === "sending"}
+          onClick={() => void answer(false)}
+        >
+          {words.claudeCopyDecline}
+        </button>
+      </div>
+      <Show when={state() === "failed"}>
+        <p role="alert">{strings.windowClose.saveFailed}</p>
+      </Show>
+    </PanelRow>
   );
 }
 

@@ -135,6 +135,8 @@ wire_enum!(AdapterNote {
     ResumeFailed,
     LeaseHeld,
     UsageUnreadable,
+    OwnershipQuestion,
+    OwnershipDeliveryUnconfirmed,
     ManagedDialogue,
     StatuslineUnavailable,
     LanguageNotApplied,

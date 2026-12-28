@@ -343,6 +343,16 @@ impl Before {
         else {
             return Choice::Unconfirmed;
         };
+        if let Some(delivered) = past.state.ownership_copy_delivery(session) {
+            return if delivered {
+                Choice::AlreadySent
+            } else {
+                Choice::Unconfirmed
+            };
+        }
+        if past.state.ownership_delivery_unconfirmed() {
+            return Choice::Unconfirmed;
+        }
         let held = record(&past.state, session)
             .and_then(|path| holds(past.state.binding.client, &path, cause, at, None));
         match held {

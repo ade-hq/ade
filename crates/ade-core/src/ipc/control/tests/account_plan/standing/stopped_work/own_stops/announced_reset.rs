@@ -96,7 +96,8 @@ async fn an_account_that_cannot_be_asked_takes_its_agent_back_after_the_announce
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_kept_try_is_made_after_the_announced_reset() {
     for &settings in ways() {
-        let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+        let (core, pair, worker, reset, _) =
+            tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
         of_an_organisation(&pair.first, settings);
         works_again(&core);
         past_reset(&core, reset, || {}).await;
@@ -121,6 +122,7 @@ async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
             pair.first.reading(&core, 60, reset);
             pair.second.reading(&core, 10, now() + 300 * MINUTE);
         });
+        approve_claude_copy(&core, &pair.project, &[&pair.second]);
         let share = [(&pair.first, Some(50)), (&pair.second, Some(50))];
         let terminal = worker.terminal["id"].as_str().unwrap();
         let gate = core.service().pty.park_check_of(terminal);
@@ -135,6 +137,7 @@ async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
         );
         let current = json!({"id": worker.terminal["id"], "generation": 2});
         let _peer = verified_claude(&core, &current, &moved, true).await;
+        approve_claude_copy(&core, &pair.project, &[&pair.first]);
         under_lock(&core, || {
             pair.second.reading(&core, 100, now() + 300 * MINUTE);
         });
@@ -820,6 +823,7 @@ async fn an_agent_waiting_past_its_reset_on_accounts_that_cannot_be_asked_has_th
         of_an_organisation(&pair.first, settings);
         of_an_organisation(&pair.second, settings);
         let reset = far_reset();
+        approve_claude_copy(&core, &pair.project, &[&pair.second]);
         under_lock(&core, || pair.first.reading(&core, 60, reset));
         let share = [(&pair.first, Some(50)), (&pair.second, None)];
         let full = NoStart::AccountFull;
@@ -977,6 +981,7 @@ async fn a_try_that_runs_into_its_limit_goes_on_on_the_account_with_room() {
         let terminal = json!({"id": worker.terminal["id"], "generation": 2});
         let mut peer = verified_claude(&core, &terminal, &tried, true).await;
         meets_its_limit(&core, &mut peer, &terminal, &tried, &pair.first).await;
+        approve_claude_copy(&core, &pair.project, &[&pair.second]);
         under_lock(&core, || {
             pair.second.reading(&core, 20, now() + 300 * MINUTE);
         });
@@ -995,6 +1000,7 @@ async fn an_account_read_as_full_before_the_announced_time_is_not_tried() {
         of_an_organisation(&pair.second, settings);
         let later = now() + 300 * MINUTE;
         under_lock(&core, || pair.first.reading(&core, 100, later));
+        approve_claude_copy(&core, &pair.project, &[&pair.second]);
         past_reset(&core, reset, || pair.second.reading(&core, 20, later)).await;
         assert_resume(&last_launch(&core), &pair.second, &worker.launch);
         two_looks(&core).await;
@@ -1321,7 +1327,8 @@ async fn a_key_is_no_way_back_by_the_time() {
     for &settings in ways() {
         for method in METHODS {
             eprintln!("ran: body of the way back, settings {settings}, {method:?}");
-            let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+            let (core, pair, worker, reset, _) =
+                tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
             of_an_organisation(&pair.first, settings);
             client_says(&pair.second, "claude.ai");
             ends_at_its_start_as_told(&core);
@@ -1451,7 +1458,8 @@ async fn a_try_woken_before_the_announced_reset_starts_no_key_that_only_the_clie
     let mut expected = Vec::new();
     for &way in unasked_ways() {
         for method in ["api_key", "silent", "claude.ai"] {
-            let (core, pair, _worker, reset, _) = tries_spent_on_the_second_account().await;
+            let (core, pair, _worker, reset, _) =
+                tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
             never_asked_by(&core, &pair.second, way);
             works_after_the_failed_tries(&core).await;
             client_says(&pair.second, method);
@@ -1591,8 +1599,12 @@ fn left_alone(core: &Core, before: usize, left: &Account) {
 }
 
 /// The tries on the second account are spent, and the first is never asked in this way.
-async fn ready_for_the_way_back(way: Unasked) -> (Core, Pair, Worker, i64) {
-    let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+async fn ready_for_the_way_back(
+    way: Unasked,
+    approve_copy_to_second: bool,
+) -> (Core, Pair, Worker, i64) {
+    let (core, pair, worker, reset, _) =
+        tries_spent_on_the_second_account(approve_copy_to_second).await;
     never_asked_by(&core, &pair.first, way);
     works_after_the_failed_tries(&core).await;
     assert_eq!(stored_reset(&core, &pair.first), Some(timestamp(reset)));
@@ -1608,7 +1620,8 @@ async fn a_key_signed_in_outside_adehq_is_no_way_back() {
         .flat_map(|way| ["api_key", "oauth_token"].map(|method| (way, method)))
     {
         eprintln!("ran: body of the way back, signed in outside with {method}, {way:?}");
-        let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
+        let (core, pair, worker, reset) =
+            ready_for_the_way_back(way, /* approve_copy_to_second */ true).await;
         client_says(&pair.first, method);
         client_says(&pair.second, "claude.ai");
         let before = admitted(&core).len();
@@ -1636,7 +1649,8 @@ async fn an_askable_spare_does_not_inherit_the_left_accounts_announced_reset() {
     if !has_a_probe() {
         return;
     }
-    let (core, pair, _worker, reset) = ready_for_the_way_back(Unasked::Rule).await;
+    let (core, pair, _worker, reset) =
+        ready_for_the_way_back(Unasked::Rule, /* approve_copy_to_second */ true).await;
     fs::create_dir_all(core.service().platform.paths.home()).unwrap();
     let asks = Arc::new(AtomicUsize::new(0));
     let starts = Arc::new(AtomicUsize::new(0));
@@ -1749,7 +1763,8 @@ fn passed_over(core: &Core, account: &Account) -> usize {
 async fn a_silent_left_account_is_passed_over_and_keeps_its_try() {
     for &way in unasked_ways() {
         eprintln!("ran: body of a silent left account, {way:?}");
-        let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+        let (core, pair, worker, reset, _) =
+            tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
         never_asked_by(&core, &pair.first, way);
         client_says(&pair.first, "silent");
         client_says(&pair.second, "claude.ai");
@@ -1787,7 +1802,8 @@ async fn a_silent_left_account_with_no_other_to_go_to_is_waited_for() {
     for &way in unasked_ways() {
         for second in ["api_key", "silent"] {
             eprintln!("ran: body of a silent left account, the second says {second}, {way:?}");
-            let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
+            let (core, pair, worker, reset) =
+                ready_for_the_way_back(way, /* approve_copy_to_second */ true).await;
             client_says(&pair.first, "silent");
             client_says(&pair.second, second);
             let before = generations(&core, &worker);
@@ -1821,7 +1837,8 @@ async fn a_silent_left_account_with_no_other_to_go_to_is_waited_for() {
 async fn a_key_on_both_accounts_known_only_to_the_clients_starts_nothing() {
     for &way in unasked_ways() {
         eprintln!("ran: body of two keys signed in outside, {way:?}");
-        let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+        let (core, pair, worker, reset, _) =
+            tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
         never_asked_by(&core, &pair.first, way);
         never_asked_by(&core, &pair.second, way);
         works_after_the_failed_tries(&core).await;
@@ -1887,7 +1904,8 @@ fn the_last_try_told_its_session(core: &Core, terminal: &Value) {
 /// stays green with the question off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_kept_try_goes_to_a_codex_account_while_a_key_pays_for_the_left_one() {
-    let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    let (core, pair, worker, reset, _) =
+        tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
     never_asked_by(&core, &pair.first, Unasked::Rule);
     pack_git(&core, true);
     let codex_launches = fake_codex(&core);
@@ -1968,7 +1986,8 @@ async fn an_aged_answer_starts_nothing_in_a_new_core() {
 async fn an_aged_answer_starts_nothing_on_the_way_back() {
     for &way in unasked_ways() {
         eprintln!("ran: body of an aged answer, way back, {way:?}");
-        let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
+        let (core, pair, worker, reset) =
+            ready_for_the_way_back(way, /* approve_copy_to_second */ true).await;
         asked_again_before_the_start(&core, &pair, &worker, reset).await;
     }
 }
@@ -1982,7 +2001,8 @@ async fn a_refused_admission_on_the_way_back_is_no_end_of_the_recovery() {
     for &way in unasked_ways() {
         for why in ["reading", "plan_changed", "account"] {
             eprintln!("ran: body of a refused admission, way back, {way:?}, {why}");
-            let (core, pair, _worker, reset) = ready_for_the_way_back(way).await;
+            let (core, pair, _worker, reset) =
+                ready_for_the_way_back(way, /* approve_copy_to_second */ true).await;
             client_says(&pair.first, "claude.ai");
             let tried = waiting(&core).0;
             let refused = &crate::supervisor::duty::REFUSED;
@@ -2035,7 +2055,8 @@ async fn a_refused_admission_on_the_way_back_is_no_end_of_the_recovery() {
 async fn the_way_back_control() {
     for &way in unasked_ways() {
         eprintln!("ran: body of the way back control, {way:?}");
-        let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
+        let (core, pair, worker, reset) =
+            ready_for_the_way_back(way, /* approve_copy_to_second */ true).await;
         client_says(&pair.first, "claude.ai");
         eprintln!(
             "ran: the left account is {}, the second {}",
@@ -2093,6 +2114,7 @@ async fn a_reading_with_room_takes_no_agent_to_an_account_that_a_key_pays() {
             let (core, pair, worker, _) = stopped_with_nowhere_to_go(false).await;
             // What the client said at the registration is as old as the reading.
             core.service().accounts.proofs.age(ago);
+            approve_claude_copy(&core, &pair.project, &[&pair.second]);
             client_says(&pair.second, method);
             under_lock(&core, || {
                 pair.second.reading_at(&core, 20, far_reset(), now() - ago);
@@ -2151,6 +2173,7 @@ async fn a_silent_other_account_is_asked_again_and_never_ends_the_recovery() {
     assert_eq!(day.unwrap(), None, "the day in which nothing is known runs");
     assert!(core.launches.try_recv().is_err());
 
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     client_says(&pair.second, "claude.ai");
     under_lock(&core, || looks_again(&core));
     let launch = (core.launches.recv_timeout(BOUND)).expect("the agent goes on");

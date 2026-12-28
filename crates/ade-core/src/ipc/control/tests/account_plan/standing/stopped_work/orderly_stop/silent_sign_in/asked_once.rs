@@ -139,6 +139,7 @@ async fn a_client_that_answers_at_the_one_look_takes_the_agent() {
             assert_no_launch(&team.core);
             assert_eq!(asked(&team), 1, "the start of the core asks nobody");
         }
+        approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
         let after = watch_for_the_answer(&team);
         client_says(&team.pair.second, "claude.ai");
         let launch = last_launch(&team.core);
@@ -164,6 +165,7 @@ async fn a_core_that_stops_within_the_one_look_asks_once_more_at_the_named_time(
     within_the_hour("the one look", || asked(&team) > 1).await;
     // The client leaves once the stopping core can save nothing more. Until then it says nothing, and
     // a client that stayed would hold the stop until the hour is over.
+    approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
     let (trace, home) = (team.core.trace.clone(), team.pair.second.home.clone());
     let leaves = thread::spawn(move || {
         let closed = |event: &TraceEvent| {

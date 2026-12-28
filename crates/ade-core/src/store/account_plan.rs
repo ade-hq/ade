@@ -123,6 +123,12 @@ pub struct DefaultAccountPlan {
     pub plan: Option<AccountPlan>,
 }
 
+#[derive(Serialize)]
+pub(crate) struct ClaudeCopyAccounts {
+    pub(crate) eligible: Vec<String>,
+    pub(crate) approved: Vec<String>,
+}
+
 impl Store {
     pub fn project_account_plan(&self, project: &str) -> Result<ProjectAccountPlan, StoreError> {
         self.read_snapshot(|store| store.project_account_plan_in_snapshot(project))
@@ -175,13 +181,81 @@ impl Store {
         expected_revision: i64,
         plan: AccountPlan,
     ) -> Result<ProjectAccountPlan, StoreError> {
+        self.replace_account_plan_with_copy_accounts(project, expected_revision, Some(plan), None)
+    }
+
+    pub(crate) fn replace_account_plan_with_copy_accounts(
+        &mut self,
+        project: &str,
+        expected_revision: i64,
+        plan: Option<AccountPlan>,
+        approved: Option<&[String]>,
+    ) -> Result<ProjectAccountPlan, StoreError> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        replace_in_transaction(&tx, project, expected_revision, plan)?;
-        let stored = read_project(&tx, project)?;
+        if let Some(plan) = plan {
+            replace_in_transaction(&tx, project, expected_revision, plan)?;
+        } else {
+            let current = read_project(&tx, project)?;
+            require_revision(expected_revision, current.revision)?;
+        }
+        let mut stored = read_project(&tx, project)?;
+        if let Some(approved) = approved {
+            let mut approved = approved.to_vec();
+            approved.sort_unstable();
+            let scope = claude_copy_accounts(&tx, project, &stored.plan)?;
+            // A nonempty approval covers the exact list the person saw. With All Accounts,
+            // the eligible list can change independently of the plan revision.
+            if !approved.is_empty() && (!stored.plan.auto_move || approved != scope.eligible) {
+                return Err(StoreError::InvalidData("Claude copy account list changed"));
+            }
+            if approved != scope.approved {
+                tx.execute(
+                    "DELETE FROM project_claude_copy_accounts WHERE project_id = ?1",
+                    [project],
+                )?;
+                for account in &approved {
+                    tx.execute(
+                        "INSERT INTO project_claude_copy_accounts (project_id, account_id)
+                         VALUES (?1, ?2)",
+                        [project, account],
+                    )?;
+                }
+                if stored.revision == expected_revision {
+                    tx.execute(
+                        "UPDATE project_account_settings SET revision = revision + 1
+                         WHERE project_id = ?1",
+                        [project],
+                    )?;
+                    stored.revision += 1;
+                }
+            }
+        }
         tx.commit()?;
         Ok(stored)
+    }
+
+    pub(crate) fn claude_copy_accounts(
+        &self,
+        project: &str,
+        plan: &AccountPlan,
+    ) -> Result<ClaudeCopyAccounts, StoreError> {
+        claude_copy_accounts(&self.connection, project, plan)
+    }
+
+    pub(crate) fn allows_claude_copy(
+        &self,
+        project: &str,
+        account: &str,
+    ) -> Result<bool, StoreError> {
+        let plan = self.project_account_plan_in_snapshot(project)?.plan;
+        if !plan.auto_move {
+            return Ok(false);
+        }
+        let scope = self.claude_copy_accounts(project, &plan)?;
+        Ok(scope.eligible.iter().any(|id| id == account)
+            && scope.approved.iter().any(|id| id == account))
     }
 
     pub fn default_account_plan(&self) -> Result<DefaultAccountPlan, StoreError> {
@@ -212,6 +286,29 @@ impl Store {
         tx.commit()?;
         Ok(stored)
     }
+}
+
+fn claude_copy_accounts(
+    connection: &Connection,
+    project: &str,
+    plan: &AccountPlan,
+) -> Result<ClaudeCopyAccounts, StoreError> {
+    let listed = account_ids(plan);
+    let mut eligible = subscriptions(connection)?
+        .into_iter()
+        .filter(|entry| entry.account.client == Some(AccountClient::ClaudeCode))
+        .map(|entry| entry.account.account_id)
+        .filter(|account| listed.contains(account))
+        .collect::<Vec<_>>();
+    eligible.sort_unstable();
+    let approved = read_many(
+        connection,
+        "SELECT account_id FROM project_claude_copy_accounts WHERE project_id = ?1
+         ORDER BY account_id",
+        [project],
+        |row| Ok(row.get(0)?),
+    )?;
+    Ok(ClaudeCopyAccounts { eligible, approved })
 }
 
 pub(super) fn is_managed(connection: &Connection, project: &str) -> Result<bool, StoreError> {
@@ -510,6 +607,10 @@ pub(super) fn replace_in_transaction(
     // The person has just taken these away, so an earlier choice of one no longer holds an agent
     // there.
     for account in before {
+        tx.execute(
+            "DELETE FROM project_claude_copy_accounts WHERE project_id = ?1 AND account_id = ?2",
+            [project, account.as_str()],
+        )?;
         tx.execute(
             "UPDATE role_accounts SET chosen_by = NULL WHERE account_id = ?1
              AND role_id IN (SELECT id FROM roles WHERE project_id = ?2)",

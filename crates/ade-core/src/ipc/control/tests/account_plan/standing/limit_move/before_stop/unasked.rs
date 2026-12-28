@@ -93,6 +93,7 @@ async fn no_agent_goes_from_its_limit_to_a_key_where_the_limits_are_not_asked() 
         let mut core = looks_often("");
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
+        approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
         let mut role = worker(&core, &mut owner, &pair, "worker").await;
         of_an_organisation(&pair.second);
         let client = SignedIn::install(&mut core, &pair.second, method);

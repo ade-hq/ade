@@ -330,6 +330,17 @@ impl Manager {
         else {
             return Ok(DispatchReadiness::Mail);
         };
+        let unread = |resume, resume_by_owner| {
+            DispatchReadiness::Unread(TaskUnreadDispatch {
+                role: role.key.clone(),
+                title: role.shown_title().into(),
+                resume,
+                resume_by_owner,
+            })
+        };
+        if process.ownership_waits() {
+            return Ok(unread(false, false));
+        }
         let Some(adapter) = store
             .claude_generation(&row.id, row.generation)
             .map_err(store_failure)?
@@ -342,14 +353,6 @@ impl Manager {
         {
             return Ok(DispatchReadiness::Mail);
         }
-        let unread = |resume, resume_by_owner| {
-            DispatchReadiness::Unread(TaskUnreadDispatch {
-                role: role.key.clone(),
-                title: role.shown_title().into(),
-                resume,
-                resume_by_owner,
-            })
-        };
         if matches!(state, AdapterState::AtLimit | AdapterState::WaitingApproval) {
             return Ok(unread(false, false));
         }

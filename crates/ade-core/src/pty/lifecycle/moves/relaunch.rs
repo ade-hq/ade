@@ -141,8 +141,16 @@ impl Manager {
             if let Some(result) = receipt.check(&*db)? {
                 return Ok(result);
             }
+            let generation = db
+                .conversation_generation(
+                    &src.row.id,
+                    src.row.generation,
+                    src.binding.client,
+                    Some(id),
+                )
+                .map_err(store_failure)?;
             let adapter = db
-                .claude_generation(&src.row.id, src.row.generation)
+                .claude_generation(&src.row.id, generation)
                 .map_err(store_failure)?
                 .ok_or_else(|| not_resumable("missing"))?;
             let target_row = db
@@ -307,6 +315,9 @@ impl Manager {
             service: service.clone(),
             store: store.clone(),
             session: session.clone(),
+            copy_approved_by_press: managed_plan::is_person(&receipt.request.principal)
+                && args.account_id.as_ref() == Some(&record.to_account_id),
+            returning_home: false,
             record,
             project: source.role.project_id,
             binding: source.binding,

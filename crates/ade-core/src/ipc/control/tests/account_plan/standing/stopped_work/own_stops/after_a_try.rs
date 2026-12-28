@@ -236,7 +236,8 @@ async fn a_try_at_a_share_stop_cut_by_a_restart_says_that_stop_again() {
 /// for that reset.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tries_before_the_reset_keep_the_reason_and_its_time() {
-    let (core, _pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    let (core, _pair, worker, reset, _) =
+        tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
     let told = worker.work.rows(&core);
     let record = json!({"reason": "gate_stop", "evidence": "adapter_state",
         "gate": "five_hour_share", "goes_on": true, "until": timestamp(reset),
@@ -526,6 +527,7 @@ async fn an_agent_whose_account_left_the_plan_is_not_tried() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_try_after_the_account_left_the_plan_names_no_time_of_it() {
     let at = stopped_at(Bound::Share, 5000, false).await;
+    approve_claude_copy(&at.core, &at.pair.project, &[&at.pair.second]);
     ends_at_its_start(&at.core, None);
     plan(
         &at.core,
@@ -579,6 +581,7 @@ async fn a_recovery_that_waits_for_a_sign_in_after_a_failed_try_promises_nothing
     can_be_asked(&pair.first);
     can_be_asked(&pair.second);
     let reset = far_reset();
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     under_lock(&core, || pair.first.reading(&core, 60, reset));
     let share = [(&pair.first, Some(50)), (&pair.second, None)];
     let ends = (NoStart::ClientEnds, reset);

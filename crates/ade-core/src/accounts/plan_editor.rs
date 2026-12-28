@@ -35,16 +35,40 @@ impl Service {
         saved: &ProjectAccountPlan,
     ) -> Result<JsonObject> {
         let plan = saved.adoption_draft();
+        let claude_copy_accounts = store
+            .claude_copy_accounts(project, &plan)
+            .map_err(store_error)?;
         let limits = self.editor_plan_limits(store, project, &plan)?;
-        let roles: Vec<_> = store
-            .roles(Some(project), false)
-            .map_err(store_error)?
+        let roles = store.roles(Some(project), false).map_err(store_error)?;
+        let mut participants = claude_copy_accounts.eligible.clone();
+        for role in &roles {
+            if role.client == AccountClient::ClaudeCode
+                && let Some(id) = &role.terminal_id
+                && let Some(terminal) = store.terminal(id).map_err(store_error)?
+                && let Some(binding) = store
+                    .claude_account(id, terminal.generation)
+                    .map_err(store_error)?
+                && !participants.contains(&binding.account_id)
+            {
+                participants.push(binding.account_id);
+            }
+        }
+        let asks = participants.len() > 1
+            && self
+                .accounts
+                .proofs
+                .same_copy_organization(store, &participants)
+                != Some(true);
+        let roles: Vec<_> = roles
             .into_iter()
             .map(|role| json!({"id": role.id, "title": role.shown_title()}))
             .collect();
         Ok(object(json!({
             "revision": saved.revision, "mode": saved.mode, "plan": plan,
-            "roles": roles, "limits": limits
+            "roles": roles, "limits": limits, "claude_copy_accounts": {
+                "eligible": claude_copy_accounts.eligible, "approved": claude_copy_accounts.approved,
+                "ask": asks
+            }
         })))
     }
 
@@ -112,6 +136,9 @@ impl Service {
             return Err(empty_plan_error());
         }
         let Some(project) = args.project_id.as_deref() else {
+            if args.claude_copy_accounts.is_some() {
+                return Err(invalid("/args/claude_copy_accounts", "requires a project"));
+            }
             let saved = store
                 .set_default_account_plan(args.revision, args.plan.clone())
                 .map_err(plan_error)?;
@@ -121,12 +148,16 @@ impl Service {
             })));
         };
         validate_project(store, project)?;
-        let plan = args
-            .plan
-            .clone()
-            .ok_or_else(|| invalid("/args/plan", "required"))?;
+        if args.plan.is_none() && args.claude_copy_accounts.is_none() {
+            return Err(invalid("/args/plan", "required"));
+        }
         let saved = store
-            .replace_account_plan(project, args.revision, plan)
+            .replace_account_plan_with_copy_accounts(
+                project,
+                args.revision,
+                args.plan.clone(),
+                args.claude_copy_accounts.as_deref(),
+            )
             .map_err(plan_error)?;
         if saved.revision != args.revision {
             crate::supervisor::duty::look_again_waiting(store, |_, episode| {

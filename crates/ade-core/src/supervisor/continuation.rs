@@ -187,6 +187,9 @@ fn arrived(store: &Arc<Mutex<Store>>, one: &mut GoingOn, adapter: &Generation) -
     let Some((client, session)) = &one.episode.session else {
         return Ok(false);
     };
+    if let Some(delivered) = adapter.ownership_copy_delivery(session) {
+        return Ok(delivered);
+    }
     if one.record.is_none() {
         one.record = continuation::record(adapter, session);
     }

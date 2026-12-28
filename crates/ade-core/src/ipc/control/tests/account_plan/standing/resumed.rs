@@ -339,6 +339,7 @@ async fn the_plan_moves_an_agent_that_a_person_stopped_only_after_their_next_mes
     }
     pair.second.reading(&core, 10, now() + 60 * MINUTE);
     let accounts = [(&pair.first, None), (&pair.second, None)];
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     plan(&core, &pair.project, &accounts, &[], true);
 
     let moved = last_launch(&core);
@@ -498,6 +499,7 @@ async fn a_turn_that_the_client_begins_leaves_an_agent_where_its_person_stopped_
     }
     pair.second.reading(&core, 10, now() + 60 * MINUTE);
     let accounts = [(&pair.first, None), (&pair.second, None)];
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     plan(&core, &pair.project, &accounts, &[], true);
 
     let moved = last_launch(&core);

@@ -44,6 +44,156 @@ pub struct Batch {
 }
 
 impl Generation {
+    pub(crate) fn ownership_organization(&self) -> Option<Uuid> {
+        let transcript = self.transcript().ok()??;
+        let file = File::open(transcript.path).ok()?;
+        let mut organization = None;
+        for row in BufReader::new(file.take(MAX_RECORD_BYTES))
+            .lines()
+            .take(BATCH_LINES)
+        {
+            let row: Value = serde_json::from_str(&row.ok()?).ok()?;
+            if row.get("type").and_then(Value::as_str) != Some("session-owner") {
+                continue;
+            }
+            let current = Uuid::parse_str(row.get("organizationUuid")?.as_str()?).ok()?;
+            if organization.is_some_and(|previous| previous != current) {
+                return None;
+            }
+            organization = Some(current);
+        }
+        organization
+    }
+
+    /// Check a claimed ownership copy in the same transcript directory as the
+    /// resumed conversation. A report by itself cannot change the binding.
+    pub(crate) fn ownership_copy(
+        &self,
+        report: &crate::wire::agents::ReportArgs,
+    ) -> Option<(PathBuf, Uuid)> {
+        let original = self.transcript().ok()??;
+        let previous = original.path.canonicalize().ok()?;
+        let id = report.payload.get("session_id")?.as_str()?;
+        if id == original.session_id || Uuid::parse_str(id).is_err() {
+            return None;
+        }
+        let reported = super::transcript_path(report)?;
+        let path = previous.with_file_name(format!("{id}.jsonl"));
+        if !reported.is_absolute() || reported.canonicalize().ok()? != path || !path.is_file() {
+            return None;
+        }
+        let organization = Self::copy_organization(&path, &original.session_id)?;
+        Some((path, organization))
+    }
+
+    pub(crate) fn copy_organization(path: &Path, previous: &str) -> Option<Uuid> {
+        let file = File::open(path).ok()?;
+        let mut rows = BufReader::new(file.take(MAX_RECORD_BYTES)).lines();
+        let owner: Value = serde_json::from_str(&rows.next()?.ok()?).ok()?;
+        if owner.get("type")?.as_str()? != "session-owner" {
+            return None;
+        }
+        let organization = Uuid::parse_str(owner.get("organizationUuid")?.as_str()?).ok()?;
+        for row in rows.take(BATCH_LINES) {
+            let row: Value = serde_json::from_str(&row.ok()?).ok()?;
+            if row.get("type").and_then(Value::as_str) != Some("derived-from")
+                || row.get("v").and_then(Value::as_u64) != Some(1)
+            {
+                continue;
+            }
+            let Some(parents) = row.get("sessions").and_then(Value::as_object) else {
+                continue;
+            };
+            if parents.values().any(|parent| {
+                parent.get("type").and_then(Value::as_str) == Some("claude_code_session")
+                    && parent.get("id").and_then(Value::as_str) == Some(previous)
+                    && matches!(
+                        parent.get("via").and_then(Value::as_str),
+                        Some("branch" | "fork")
+                    )
+            }) {
+                return Some(organization);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn copy_last_message_time(path: &Path) -> Option<String> {
+        let mut file = File::open(path).ok()?;
+        let start = file.metadata().ok()?.len().saturating_sub(MAX_RECORD_BYTES);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut reader = BufReader::new(file.take(MAX_RECORD_BYTES));
+        let mut line = String::new();
+        if start != 0 {
+            reader.read_line(&mut line).ok()?;
+        }
+        let mut last = None;
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).ok()? == 0 {
+                break;
+            }
+            let row: Value = serde_json::from_str(&line).ok()?;
+            if row["isSidechain"] == true
+                || row["isMeta"] == true
+                || !matches!(row["type"].as_str(), Some("user" | "assistant"))
+            {
+                continue;
+            }
+            let Some(time) = row["timestamp"]
+                .as_str()
+                .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
+            else {
+                continue;
+            };
+            last = Some(last.map_or(time, |last| std::cmp::max(last, time)));
+        }
+        last.map(|time| time.to_rfc3339())
+    }
+
+    /// Copied rows carry forkedFrom. Only one new user row can acknowledge the
+    /// message that reached the account question.
+    pub(crate) fn ownership_message_delivered(path: &Path, prompt: &str) -> Option<bool> {
+        let file = File::open(path).ok()?;
+        let mut completed = 0;
+        let mut reader = BufReader::new(file.take(MAX_RECORD_BYTES + 1));
+        let mut line = String::new();
+        let mut bytes = 0;
+        loop {
+            line.clear();
+            let count = reader.read_line(&mut line).ok()?;
+            if count == 0 {
+                return Some(completed == 1);
+            }
+            bytes += count as u64;
+            if bytes > MAX_RECORD_BYTES || !line.ends_with('\n') {
+                return None;
+            }
+            let row: Value = serde_json::from_str(&line).ok()?;
+            if row["type"] != "user"
+                || row.get("forkedFrom").is_some()
+                || row["message"]["role"] != "user"
+            {
+                continue;
+            }
+            let content = &row["message"]["content"];
+            let text = content.as_str().or_else(|| {
+                let [block] = content.as_array()?.as_slice() else {
+                    return None;
+                };
+                (block["type"] == "text")
+                    .then(|| block["text"].as_str())
+                    .flatten()
+            });
+            if text == Some(prompt) {
+                completed += 1;
+                if completed > 1 {
+                    return Some(false);
+                }
+            }
+        }
+    }
+
     /// Whether the Resume preflight, which looks under the generation's home, finds this file.
     /// A Qwen session the CLI keeps elsewhere (a runtime directory ADE cannot see, adapters.md
     /// 4.4) is still read for usage, but is not marked resumable.
@@ -465,4 +615,31 @@ fn decode(line: &[u8], launch_model: Option<&str>, at: i64) -> Result<Option<Row
         at: millis,
         tokens,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_copy_receipt_needs_exactly_one_new_user_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.jsonl");
+        let message = "Please check the punctuation in the draft.";
+        let row = json!({"type":"user", "message":{"role":"user","content":message}});
+        let mut fork = row.clone();
+        fork["forkedFrom"] = json!({"sessionId":"a-fixture-parent"});
+        for (rows, delivered) in [
+            (format!("{fork}\n"), false),
+            (format!("{fork}\n{row}\n"), true),
+            (format!("{fork}\n{row}\n{row}\n"), false),
+        ] {
+            fs::write(&path, rows).unwrap();
+            assert_eq!(
+                Generation::ownership_message_delivered(&path, message),
+                Some(delivered)
+            );
+        }
+    }
 }

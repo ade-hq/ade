@@ -2050,4 +2050,7 @@ pub struct AccountPlanSetArgs {
     pub project_id: Option<Uuid7>,
     pub revision: i64,
     pub plan: Option<crate::store::account_plan::AccountPlan>,
+    /// The exact list shown when allowing copies, or an empty list to withdraw approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_copy_accounts: Option<Vec<Uuid7>>,
 }

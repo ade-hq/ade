@@ -854,9 +854,9 @@ impl Store {
         client: AccountClient,
         session: &str,
     ) -> Result<Option<String>, StoreError> {
-        read_one(
+        let found: Option<(String, u64, String)> = read_one(
             &self.connection,
-            "SELECT json_extract(g.launch, '$.account_id') FROM generations g
+            "SELECT g.terminal_id, g.n, json_extract(g.launch, '$.account_id') FROM generations g
              JOIN terminals t ON t.id = g.terminal_id
              LEFT JOIN roles r ON r.id = t.role_id
              WHERE json_extract(g.launch, '$.client') = ?1
@@ -867,8 +867,18 @@ impl Store {
                  OR (json_extract(r.session, '$.id') = ?2 AND g.n = t.generation))
              ORDER BY g.started_at DESC, g.n DESC, g.terminal_id LIMIT 1",
             params![enum_text(client)?, session],
-            |row| Ok(row.get(0)?),
-        )
+            |row| Ok((row.get(0)?, super::entities::unsigned(row.get(1)?)?, row.get(2)?)),
+        )?;
+        let Some((terminal, attempted, account)) = found else {
+            return Ok(None);
+        };
+        let source = self.conversation_generation(&terminal, attempted, client, Some(session))?;
+        if source == attempted {
+            return Ok(Some(account));
+        }
+        Ok(self
+            .claude_account(&terminal, source)?
+            .map(|binding| binding.account_id))
     }
 
     /// Weighted tokens on an account (accounts.md 4.4): the project's own from
@@ -1056,6 +1066,14 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+
+    pub(crate) fn revoke_claude_copy_account(&self, id: &str) -> Result<(), StoreError> {
+        self.connection.execute(
+            "DELETE FROM project_claude_copy_accounts WHERE account_id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
 }
 
 pub(super) fn replace_project_accounts(
@@ -1077,7 +1095,14 @@ pub(super) fn replace_project_accounts(
         connection,
         project,
         settings.allowed.iter().map(|entry| (entry, None, None)),
-    )
+    )?;
+    connection.execute(
+        "DELETE FROM project_claude_copy_accounts WHERE project_id = ?1 AND account_id NOT IN (
+           SELECT account_id FROM project_accounts WHERE project_id = ?1
+         )",
+        [project],
+    )?;
+    Ok(())
 }
 
 pub(super) fn set_terminal_accounts(

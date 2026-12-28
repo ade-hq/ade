@@ -252,6 +252,7 @@ async fn a_recovery_on_another_account_goes_by_the_numbers_from_before_the_resta
         case.own.reading(&case.core, 100, now() + HOUR);
         case.other.reading(&case.core, 20, now() + HOUR);
         let before = asked_who(&case.other);
+        approve_claude_copy(&case.core, &case.project, &[&case.other]);
         drop(peer);
         case.core.restart();
         let asked = || asked_who(&case.other) > before;

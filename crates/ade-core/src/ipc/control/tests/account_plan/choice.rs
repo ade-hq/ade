@@ -624,6 +624,7 @@ async fn a_new_session_after_a_finished_move_goes_by_the_plan() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, now() + HOUR);
     check_gates(&core, &pair.project);
     let moved = last_launch(&core);
@@ -655,6 +656,7 @@ async fn a_new_session_after_an_interrupted_move_goes_by_the_plan() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, now() + HOUR);
     check_gates(&core, &pair.project);
     assert_resume(&last_launch(&core), &pair.second, &role.launch);
@@ -833,7 +835,10 @@ async fn an_agents_request_on_another_account_leaves_the_persons_choice() {
 }
 
 /// A role on the account its person chose, which has no room left when the core comes back.
-async fn restarted_without_room(auto_move: bool) -> (Core, Pair, Value, Launch) {
+async fn restarted_without_room(
+    auto_move: bool,
+    approve_copy_to_second: bool,
+) -> (Core, Pair, Value, Launch) {
     let mut core = Core::start_fixture(
         FakeContainment::Cgroup,
         "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
@@ -852,6 +857,9 @@ async fn restarted_without_room(auto_move: bool) -> (Core, Pair, Value, Launch) 
     } = role;
     assert_eq!(person_choice(&core, &started), Some(first.id.clone()));
     reboot_policy(&mut owner, &started).await;
+    if approve_copy_to_second {
+        approve_claude_copy(&core, &pair.project, &[&pair.second]);
+    }
     first.reading(&core, 100, now() + HOUR);
     drop((peer, owner));
     core.restart();
@@ -860,7 +868,8 @@ async fn restarted_without_room(auto_move: bool) -> (Core, Pair, Value, Launch) 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_with_moves_off_waits_for_the_chosen_account() {
-    let (core, pair, started, _) = restarted_without_room(false).await;
+    let approve_copy_to_second = false;
+    let (core, pair, started, _) = restarted_without_room(false, approve_copy_to_second).await;
     let mut owner = core.owner().await;
     let until = Instant::now() + BOUND;
     loop {
@@ -879,7 +888,8 @@ async fn a_recovery_with_moves_off_waits_for_the_chosen_account() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_with_moves_on_goes_by_the_plan_and_keeps_the_choice() {
-    let (core, pair, started, source) = restarted_without_room(true).await;
+    let approve_copy_to_second = true;
+    let (core, pair, started, source) = restarted_without_room(true, approve_copy_to_second).await;
     let successor = last_launch(&core);
     assert_resume(&successor, &pair.second, &source);
     let current = json!({"id":started["terminal"]["id"], "generation":2});

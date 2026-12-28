@@ -55,7 +55,9 @@ async fn the_return_waits_for_no_command_where_the_settings_name_another_payer()
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
         let reset = far_reset();
+        approve_claude_copy(&core, &pair.project, &[&pair.second]);
         let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+        approve_claude_copy(&core, &pair.project, &[&pair.first]);
         let current = json!({"id": first["terminal"]["id"], "generation": 2});
         for (event, mut payload) in [
             ("UserPromptSubmit", json!({"prompt": "Push and wait"})),

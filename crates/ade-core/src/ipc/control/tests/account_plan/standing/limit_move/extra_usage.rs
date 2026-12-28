@@ -24,6 +24,7 @@ async fn tries_to_move(enabled: bool) {
         true,
     );
 
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     let mut role = worker(&core, &mut owner, &pair, "worker").await;
     play(&mut role, "menu_open", in_an_hour()).await;
     if enabled {

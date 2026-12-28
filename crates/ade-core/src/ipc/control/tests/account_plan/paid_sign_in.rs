@@ -370,8 +370,9 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                         NOBODY => "none",
                         method => method,
                     };
-                    let status = json!({"authMethod": method,
-                                        "configDirectory": home.map(PathBuf::from)});
+                    let mut status = json!({"authMethod": method,
+                                            "configDirectory": home.map(PathBuf::from)});
+                    add_claude_organization(&mut status, home.map(Path::new));
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                     if method == "none" {
                         // So the client says that nobody is signed in.
@@ -550,6 +551,10 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_by_the_plan_to_a_free
             stands(&case.core, &case.own, row);
             assert_said(&case.core, &case.own, row);
             println!("{client:?}, by an agent: {by_agent}; the preview is asked");
+            if client == AccountClient::ClaudeCode {
+                let organization = Uuid::now_v7();
+                claude_copy_organizations(&role.launch, &case.other, organization, organization);
+            }
             let shown = role.preview(&case.core, &case.project, "resume").await;
             println!("the preview: {shown}");
             let named = shown["next"]["account_id"].clone();
@@ -609,6 +614,46 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_by_the_plan_to_a_free
             assert_said(&case.core, &case.other, free);
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_cannot_copy_to_another_organization_with_auto_move_off() {
+    use crate::agents::claude::Transcript;
+
+    let mut case = Case::new(AccountClient::ClaudeCode).await;
+    let mut lead = case.lead().await;
+    let role = case.working().await;
+    let original = case.core.machine.identity_of(role.launch.pid).unwrap();
+    claude_copy_organizations(&role.launch, &case.other, Uuid::now_v7(), Uuid::now_v7());
+    plan(
+        &case.core,
+        &case.project,
+        &[(&case.other, None)],
+        &[],
+        false,
+    );
+
+    let args = json!({"session": "resume", "by_plan": true, "expect_account_id": case.other.id});
+    let answer = role.relaunch(&mut lead, 1, args).await;
+    assert_eq!(answer["error"]["code"], "not_ready", "{answer}");
+    assert_eq!(
+        answer["error"]["details"]["reason"], "claude_copy_approval",
+        "{answer}"
+    );
+    assert_eq!(
+        answer["error"]["details"]["account_id"], case.other.id,
+        "{answer}"
+    );
+    role.assert_untouched(&case.core, 1);
+    assert_eq!(
+        case.core.machine.identity_of(role.launch.pid),
+        Some(original)
+    );
+    assert!(
+        Transcript::find(&case.other.home, &role.launch.session)
+            .unwrap()
+            .is_none()
+    );
 }
 
 /// Every account that can cost money, in both lists of the plan, with a free one behind it.

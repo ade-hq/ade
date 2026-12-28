@@ -450,6 +450,8 @@ async fn held_in_a_worktree(press: Press) {
             let worker = in_a_worktree(&mut case).await;
             let role = &worker.1;
             if press == Press::Move {
+                let organization = Uuid::now_v7();
+                claude_copy_organizations(&role.launch, &case.other, organization, organization);
                 let both = [(&case.own, None), (&case.other, None)];
                 plan(&case.core, &case.project, &both, &[], false);
                 let id = &role.started["role"]["id"];

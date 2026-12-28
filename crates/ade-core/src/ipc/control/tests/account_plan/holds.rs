@@ -209,6 +209,7 @@ async fn move_past_a_hold(after_the_choice: bool) {
     let third =
         Account::register(&core, &mut owner, "third", AccountClient::ClaudeCode, false).await;
     third.reading(&core, 20, now() + HOUR);
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second, &third]);
     plan(
         &core,
         &pair.project,
@@ -459,6 +460,7 @@ async fn a_recovery_whose_successor_was_held_after_the_choice_chooses_again() {
     let third =
         Account::register(&core, &mut owner, "third", AccountClient::ClaudeCode, false).await;
     third.reading(&core, 20, now() + HOUR);
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second, &third]);
     plan(
         &core,
         &pair.project,

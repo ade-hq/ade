@@ -201,6 +201,7 @@ async fn a_move_at_a_gate_keeps_the_agents_own_model_and_effort() {
         let two = Pair::claude(&core, &mut owner, false).await;
         assert_unlisted(&core, &two.project, pair);
         let agent = Named::start(&core, &mut owner, &two.project, &two.first, pair).await;
+        approve_claude_copy(&core, &two.project, &[&two.second]);
         agent.at_the_gate(&core, &two.project, &two.first);
         let moved = last_launch(&core);
         assert_resume(&moved, &two.second, &agent.launch);
@@ -228,6 +229,7 @@ async fn a_move_at_a_limit_prompt_keeps_the_agents_own_model_and_effort() {
     let two = Pair::claude(&core, &mut owner, false).await;
     assert_unlisted(&core, &two.project, pair);
     let mut agent = Named::start(&core, &mut owner, &two.project, &two.first, pair).await;
+    approve_claude_copy(&core, &two.project, &[&two.second]);
     let terminal = agent.terminal(1);
     let failure = json!({"hook_event_name":"StopFailure", "error":"rate_limit",
         "session_id":agent.launch.session});
@@ -270,6 +272,7 @@ async fn a_failback_keeps_the_agents_own_model_and_effort() {
     let two = Pair::claude(&core, &mut owner, false).await;
     assert_unlisted(&core, &two.project, pair);
     let agent = Named::start(&core, &mut owner, &two.project, &two.first, pair).await;
+    approve_claude_copy(&core, &two.project, &[&two.second]);
     agent.at_the_gate(&core, &two.project, &two.first);
     let away = last_launch(&core);
     assert_resume(&away, &two.second, &agent.launch);
@@ -279,6 +282,7 @@ async fn a_failback_keeps_the_agents_own_model_and_effort() {
     })
     .await;
     idle(&core, &mut peer, &agent.terminal(2), &away).await;
+    approve_claude_copy(&core, &two.project, &[&two.first]);
     window_ends(&core, &two.first, &agent.started, 1);
     check_gates(&core, &two.project);
     let back = last_launch(&core);
@@ -310,6 +314,7 @@ async fn a_recovery_on_another_account_keeps_the_agents_own_model_and_effort() {
     assert_unlisted(&core, &two.project, pair);
     let agent = Named::start(&core, &mut owner, &two.project, &two.first, pair).await;
     reboot_policy(&mut owner, &agent.started).await;
+    approve_claude_copy(&core, &two.project, &[&two.second]);
     two.first.reading(&core, 100, now() + HOUR);
     let terminal = agent.terminal(2);
     let Named {
@@ -518,6 +523,7 @@ async fn a_lower_ceiling_lowers_the_effort_and_keeps_the_model_until_it_is_raise
     for pair in [pair, [OPUS, "medium"]] {
         assert_unlisted(&core, &two.project, pair);
     }
+    approve_claude_copy(&core, &two.project, &[&two.second]);
     agent.at_the_gate(&core, &two.project, &two.first);
     let lowered = last_launch(&core);
     assert_resume(&lowered, &two.second, &agent.launch);
@@ -533,6 +539,7 @@ async fn a_lower_ceiling_lowers_the_effort_and_keeps_the_model_until_it_is_raise
 
     idle(&core, &mut peer, &agent.terminal(2), &lowered).await;
     policy(&core, |_| {});
+    approve_claude_copy(&core, &two.project, &[&two.first]);
     window_ends(&core, &two.first, &agent.started, 1);
     agent.at_the_gate(&core, &two.project, &two.second);
     let raised = last_launch(&core);
@@ -569,6 +576,9 @@ async fn a_paused_model_goes_on_in_its_session_and_starts_no_new_one() {
             let history = two.second.home.join("projects/team-fixture").join(name);
             fs::create_dir_all(history.parent().unwrap()).unwrap();
             fs::write(history, b"another history\n").unwrap();
+        }
+        if carried {
+            approve_claude_copy(&core, &two.project, &[&two.second]);
         }
         agent.at_the_gate(&core, &two.project, &two.first);
         let moved = last_launch(&core);
@@ -660,6 +670,7 @@ async fn a_changed_table_does_not_reach_a_session_that_goes_on() {
             json!([{"client":CLAUDE, "model":OPUS, "tier":4, "effort":"high"}]);
     });
     assert_unlisted(&core, &two.project, pair);
+    approve_claude_copy(&core, &two.project, &[&two.second]);
     two.first.reading(&core, 100, now() + HOUR);
     check_gates(&core, &two.project);
     let moved = last_launch(&core);
