@@ -8666,12 +8666,10 @@ for (const change of ["wording only", "account charges"] as const) {
           await publishEvent(page, "account.updated", 800, {
             account: { ...account, overage: "unknown" },
           });
+          await expect(cost).toHaveText(
+            view.words.overageUnknown(account.label),
+          );
         }
-        await expect(cost).toHaveText(
-          change === "wording only"
-            ? view.words.overagePossible(account.label)
-            : view.words.overageUnknown(account.label),
-        );
         // Deliver the click to the original button even though the browser
         // may drop a click whose target moved across the viewport.
         await start.dispatchEvent("click", { detail: 1 });
@@ -8690,6 +8688,10 @@ for (const change of ["wording only", "account charges"] as const) {
       await expect
         .poll(view.relaunches)
         .toMatchObject([{ session: "new", expect_account_id: account.id }]);
+      if (change === "wording only")
+        await expect(cost).toHaveText(
+          view.words.overagePossible(account.label),
+        );
       await settled(page);
       expect(await view.relaunches()).toHaveLength(1);
     },
