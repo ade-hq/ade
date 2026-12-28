@@ -226,6 +226,13 @@ impl Setup {
         ok(self.fixture.read("project.set_agent_mode", team));
         let worker = json!({"role_id":self.first["role"]["id"], "set":"worker"});
         ok(self.fixture.read("role.set_control", worker));
+        // The project's folder is no repository, so its policy is not read from one.
+        let policy = json!({"prefix":"FIX", "target":{"branch":"main", "remote":null},
+            "independence":"role", "max_review_rounds":2,
+            "handin":{"pushed":false, "ci":{"mode":"none"}}, "ci":{"mode":"none"},
+            "refuse_attribution":false, "require_files_named":false});
+        let policy = json!({"project_id":self.fixture.project, "policy":policy});
+        ok(self.fixture.read("task.policy.set", policy));
     }
 
     /// A task for the agent, which comes to it as a letter.
