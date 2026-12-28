@@ -460,17 +460,15 @@ export function ModelPicker(props: {
                     <span class="model-label-prefix">
                       {text.namedDefault("")}
                     </span>
-                    <span class="model-label-name">{name}</span>
+                    <span class="model-label-name">
+                      {name}
+                      {origin ? "," : ""}
+                    </span>
                   </>
                 ) : (
                   text.default
                 )}
-                {origin && (
-                  <>
-                    {", "}
-                    {originLabel(origin)}
-                  </>
-                )}
+                {origin && <> {originLabel(origin)}</>}
               </>
             );
           }}
