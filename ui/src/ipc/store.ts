@@ -3,6 +3,8 @@ import { CoreClient, CoreError } from "./client";
 import { replacesInstall } from "./installs";
 import type { Args, Result } from "./wire";
 import type {
+  Common_Account,
+  Common_AccountClient,
   Common_AdapterRole,
   Common_ControlApproval,
   Common_ControlSession,
@@ -30,6 +32,26 @@ function upsert<T>(
 }
 
 const id = (entity: { id: string }) => entity.id;
+
+/** A cosmetic edit or a timestamp-only sign-in check leaves the start decision alone. */
+function resolveInputs(account: Common_Account): string {
+  const { checked_at: _checkedAt, ...signIn } = account.sign_in;
+  return JSON.stringify([
+    account.client,
+    account.kind,
+    account.is_default,
+    account.home,
+    signIn,
+    account.limits,
+    account.limit_ceiling_percent,
+    account.ceiling,
+    account.overage,
+    account.extra_charges,
+    account.antigravity_google_cloud,
+    account.projection,
+    account.projection_state,
+  ]);
+}
 
 type Subscription = {
   client: CoreClient;
@@ -66,8 +88,9 @@ export function createCoreStore(
   /**
    * Add the `accounts` topic on a connection whose core negotiated it, and
    * the `control` and `roles` topics on one that negotiated `control`.
+   * `usage` tracks changes to the ledger behind project account shares.
    */
-  options: { accounts?: boolean; control?: boolean } = {},
+  options: { accounts?: boolean; control?: boolean; usage?: boolean } = {},
 ) {
   const [core, setCore] = createSignal<Snapshot["core"]>();
   const [machineLoad, setMachineLoad] =
@@ -87,6 +110,11 @@ export function createCoreStore(
   const [accounts, setAccounts] = createSignal<
     Readonly<NonNullable<Snapshot["accounts"]>>
   >([]);
+  let accountRows: readonly Common_Account[] = [];
+  function replaceAccounts(rows: readonly Common_Account[]) {
+    accountRows = rows;
+    setAccounts(rows);
+  }
   // Creations not done nor dismissed (projects.md 2.6): `project.list` brings
   // them, the `projects` topic keeps them; the snapshot has none.
   const [creations, setCreations] = createSignal<
@@ -144,9 +172,17 @@ export function createCoreStore(
   let synced = false;
   // Counts the times an account's copied files changed state (homes.md 1.8).
   const [projectionChanges, setProjectionChanges] = createSignal(0);
+  // Reads can start in the event's turn, before Solid commits its signals.
+  // Use one clock for the whole registry, the affected clients and the project.
+  let accountRevision = 0;
+  let accountReadRevision = 0;
+  let accountSnapshotRevision = 0;
+  const clientAccountRevisions = new Map<Common_AccountClient, number>();
+  const [accountResolveChanges, setAccountResolveChanges] = createSignal(0);
+  let projectAccountRevisions = new Map<string, number>();
   const [projectAccountChanges, setProjectAccountChanges] = createSignal<
     ReadonlyMap<string, number>
-  >(new Map());
+  >(projectAccountRevisions);
   // The move of each role that ended last. That end writes the person's choice of account, and one
   // that goes back changes nothing else in the role's tab.
   const [moveEnds, setMoveEnds] = createSignal<ReadonlyMap<string, string>>(
@@ -164,21 +200,36 @@ export function createCoreStore(
   let cursor: Cursor | undefined;
   let current: Subscription | undefined;
 
+  function accountsChanged(clients: readonly Common_AccountClient[]) {
+    accountReadRevision = ++accountRevision;
+    for (const client of clients)
+      clientAccountRevisions.set(client, accountRevision);
+    if (clients.length) setAccountResolveChanges(accountRevision);
+  }
+
+  function allAccountsChanged() {
+    accountReadRevision = accountSnapshotRevision = ++accountRevision;
+    clientAccountRevisions.clear();
+    setAccountResolveChanges(accountRevision);
+  }
+
   function load(snapshot: Snapshot) {
+    allAccountsChanged();
+    projectAccountRevisions = new Map();
     setCore(snapshot.core);
     setMachineLoad(snapshot.machine_load);
     setProjects(snapshot.projects ?? []);
     setWorktrees(snapshot.worktrees ?? []);
     setTerminals(snapshot.terminals ?? []);
     setOperations(snapshot.operations ?? []);
-    setAccounts(snapshot.accounts ?? []);
+    replaceAccounts(snapshot.accounts ?? []);
     // A fresh picture: the core lists its creations again after it.
     setCreations([]);
     setApprovals([]);
     setSessions([]);
     setRolesReady(false);
     setRoles([]);
-    setProjectAccountChanges(new Map());
+    setProjectAccountChanges(projectAccountRevisions);
     setMoveEnds(new Map());
     // A snapshot starts the picture over: a new core instance, or a journal that no longer reaches
     // back. An install record seen before it may have missed its end, so views read it again.
@@ -257,14 +308,27 @@ export function createCoreStore(
         );
         break;
       case "account.added":
-      case "account.updated":
-        setAccounts((items) => upsert(items, event.data.account, id));
+      case "account.updated": {
+        const next = event.data.account;
+        const previous = accountRows.find((account) => account.id === next.id);
+        const affected =
+          !previous || resolveInputs(previous) !== resolveInputs(next)
+            ? [next.client, previous?.client ?? next.client]
+            : [];
+        accountsChanged(affected);
+        replaceAccounts(upsert(accountRows, next, id));
         break;
-      case "account.removed":
-        setAccounts((items) =>
-          items.filter(({ id }) => id !== event.data.account_id),
+      }
+      case "account.removed": {
+        const removed = accountRows.find(
+          (account) => account.id === event.data.account_id,
+        );
+        accountsChanged(removed ? [removed.client] : []);
+        replaceAccounts(
+          accountRows.filter(({ id }) => id !== event.data.account_id),
         );
         break;
+      }
       case "account.client_version.updated": {
         const { client, program } = event.data;
         setClientVersions((versions) =>
@@ -280,8 +344,12 @@ export function createCoreStore(
         break;
       case "account.projection.updated": {
         const { account_id, projection } = event.data;
-        setAccounts((items) =>
-          items.map((item) =>
+        const affected = accountRows.find(
+          (account) => account.id === account_id,
+        );
+        accountsChanged(affected ? [affected.client] : []);
+        replaceAccounts(
+          accountRows.map((item) =>
             item.id === account_id
               ? { ...item, projection_state: projection }
               : item,
@@ -291,9 +359,16 @@ export function createCoreStore(
         break;
       }
       case "account.project.updated":
-        setProjectAccountChanges((changes) =>
-          new Map(changes).set(event.data.settings.project_id, event.ev),
+        projectAccountRevisions = new Map(projectAccountRevisions).set(
+          event.data.settings.project_id,
+          ++accountRevision,
         );
+        setProjectAccountChanges(projectAccountRevisions);
+        break;
+      case "usage.changed":
+        // The ledger changes project shares. A fresh account reading has its
+        // own account event, which is what the start list follows.
+        accountReadRevision = ++accountRevision;
         break;
       case "account.move.updated": {
         const { role_id, move_id, state } = event.data.move;
@@ -431,6 +506,9 @@ export function createCoreStore(
         ...topics,
         ...(withAccounts ? (["accounts"] as const) : []),
         ...(withControl ? (["control", "roles"] as const) : []),
+        ...(options.usage && client.welcome.features.includes("usage")
+          ? (["usage"] as const)
+          : []),
       ],
       ...(projectId === undefined ? {} : { project_id: projectId }),
     };
@@ -462,6 +540,7 @@ export function createCoreStore(
           cursor = resume ?? result.cursor;
           subscription.sub = result.sub;
           if (!resume && result.snapshot) load(result.snapshot);
+          else if (resume) allAccountsChanged();
           setStatus("live");
           if (synced) {
             setDialogueResync((count) => count + 1);
@@ -608,6 +687,24 @@ export function createCoreStore(
     dialogueResync,
     dialogueSnapshots,
     projectAccountChanges,
+    projectAccountReadStamp(projectId: string): number {
+      return Math.max(
+        accountReadRevision,
+        projectAccountRevisions.get(projectId) ?? 0,
+      );
+    },
+    accountResolveStamp(
+      client: Common_AccountClient,
+      projectId?: string,
+    ): number {
+      accountResolveChanges();
+      projectAccountChanges();
+      return Math.max(
+        accountSnapshotRevision,
+        clientAccountRevisions.get(client) ?? 0,
+        projectId ? (projectAccountRevisions.get(projectId) ?? 0) : 0,
+      );
+    },
     moveEnds,
     projectionChanges,
     lastExit,

@@ -186,6 +186,103 @@ async function sent(core: CoreHarness, op: string): Promise<Request> {
 }
 
 describe("core-backed projects source", () => {
+  it("shares one fresh account read after events in the same turn", async () => {
+    const core = new CoreHarness();
+    serve(core);
+    const source = createCoreSource({
+      connect: () =>
+        core.connect({ ...fixtureWelcome, features: ["accounts", "usage"] }),
+      listRepositories: async () => [],
+      wait: immediate,
+    });
+    source.start();
+    try {
+      await source.listProjects();
+      const accounts = source.core.accounts();
+      if (!accounts) throw new Error("No account actions");
+      const requests = () =>
+        core.requests.filter(({ op }) => op === "account.project.get");
+      const settings = (autoMove: boolean) => ({
+        project_id: alpha.id,
+        auto_move: autoMove,
+        allowed: [],
+      });
+      const original = accounts.getProject(alpha.id);
+      const same = accounts.getProject(alpha.id);
+      const first = await sent(core, "account.project.get");
+
+      core.frame({
+        t: "evt",
+        sub: 1,
+        ev: 6,
+        name: "account.project.updated",
+        data: { settings: settings(true) },
+      });
+      const afterSettings = accounts.getProject(alpha.id);
+      core.frame({
+        t: "evt",
+        sub: 1,
+        ev: 7,
+        name: "usage.changed",
+        data: {
+          project_id: beta.id,
+          first_hour: at,
+          last_hour: at,
+          account_ids: [],
+        },
+      });
+      const afterUsage = accounts.getProject(alpha.id);
+      await Promise.resolve();
+      expect(requests()).toEqual([first]);
+      core.reply(first, { settings: settings(false) }, 7);
+      for (const answer of [original, same])
+        expect(await answer).toEqual({ settings: settings(false) });
+      await vi.waitFor(() => expect(requests()).toHaveLength(2));
+      const refreshed = await sent(core, "account.project.get");
+      const whileFreshIsPending = accounts.getProject(alpha.id);
+      core.reply(refreshed, { settings: settings(true) }, 7);
+      for (const answer of [afterSettings, afterUsage, whileFreshIsPending])
+        expect(await answer).toEqual({ settings: settings(true) });
+      expect(requests()).toEqual([first, refreshed]);
+
+      const refused = accounts.getProject(alpha.id);
+      const rejection = expect(refused).rejects.toMatchObject({
+        code: "store_unavailable",
+      });
+      await vi.waitFor(() => expect(requests()).toHaveLength(3));
+      const third = await sent(core, "account.project.get");
+      core.frame({
+        t: "evt",
+        sub: 1,
+        ev: 8,
+        name: "account.project.updated",
+        data: { settings: settings(false) },
+      });
+      const next = accounts.getProject(alpha.id);
+      core.refuse(
+        third,
+        {
+          code: "store_unavailable",
+          message: "Store is unavailable",
+          retryable: true,
+          admitted: false,
+          details: {},
+        },
+        8,
+      );
+      await rejection;
+      await vi.waitFor(() => expect(requests()).toHaveLength(4));
+      core.reply(
+        await sent(core, "account.project.get"),
+        { settings: settings(false) },
+        8,
+      );
+      expect(await next).toEqual({ settings: settings(false) });
+    } finally {
+      source.stop();
+    }
+  });
+
   it("lists the core's projects and worktrees and follows its events", async () => {
     const core = new CoreHarness();
     serve(core);
