@@ -116,7 +116,13 @@ impl Service {
         if let Some(told) = self.told_by_settings(row, cwd) {
             return told;
         }
-        let until = Instant::now() + self.accounts.vendor_timeout;
+        let until = super::handover_deadline::limit(
+            AccountClient::ClaudeCode,
+            Instant::now() + self.accounts.vendor_timeout,
+        );
+        if Instant::now() >= until {
+            return None;
+        }
         let turn = if turn.beside() {
             turn
         } else {

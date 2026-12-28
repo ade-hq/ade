@@ -565,6 +565,40 @@ async fn a_handover_question_timeout_keeps_the_outgoing_agent() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_timeout_for_a_stopped_agent_uses_the_short_refusal() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let team = CrossClient::start(&core, &mut owner).await;
+    plan(
+        &core,
+        &team.project,
+        &[(&team.claude, None), (&team.antigravity, None)],
+        &[],
+        false,
+    );
+    check(&mut owner, &team.antigravity).await;
+    ok(&owner
+        .mutation("agent.stop", stop(&team.started), Uuid::now_v7())
+        .await);
+    assert!(terminal_generation(&core, &team.started["terminal"], 1).is_none());
+
+    let questions = hold_handover_antigravity_version(&core);
+    let service = core.service();
+    service.pty.test_handover_question_ms(1500);
+    let reply = team.replacement(&mut owner).await;
+    assert_eq!(questions.load(Ordering::Acquire), 1);
+    let error = &reply["error"];
+    assert_eq!(error["code"], "timeout", "{reply}");
+    assert_eq!(error["retryable"], true, "{reply}");
+    assert_eq!(error["details"]["outgoing_running"], false, "{reply}");
+    assert_eq!(
+        error["message"],
+        "Antigravity is not responding, so the replacement was not started. Try again.",
+    );
+    assert!(terminal_generation(&core, &team.started["terminal"], 2).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recovery_waits_between_handover_questions_and_notifies_once_for_the_program() {
     const MINUTE: i64 = 60_000;
     let mut core = Core::start_fixture(
@@ -676,8 +710,34 @@ async fn recovery_waits_between_handover_questions_and_notifies_once_for_the_pro
         1,
         "one notice for both agents waiting for Antigravity"
     );
+    assert_eq!(notices[0].title, "Agents waiting: 2");
+    assert_eq!(
+        notices[0].text,
+        "Antigravity has not responded for half an hour. adehq will ask again. Check whether the program opens in a terminal.",
+    );
     assert!(episode(&team.started).notified_at.is_some());
     assert!(episode(&second).notified_at.is_some());
+
+    let mut owner = core.owner().await;
+    ok(&owner
+        .req(
+            "role.recovery.set",
+            json!({
+                "role_id":team.started["role"]["id"], "on_reboot":false, "on_reset":false,
+                "on_crash":false, "authority":"ade", "expect_revision":wait.revision,
+            }),
+        )
+        .await);
+    assert!(episode(&team.started).closed_at.is_some());
+    core.db()
+        .execute(
+            "UPDATE recovery_episodes SET wait_started_at = ?2 WHERE id = ?1",
+            params![episode(&second).id, now() - 30 * MINUTE],
+        )
+        .unwrap();
+    crate::supervisor::duty::tick(&service);
+    assert!(episode(&second).closed_at.is_none());
+    assert_eq!(service.notifications.test_desktop_notices().len(), 1);
 }
 
 fn hold_handover_antigravity_version(core: &Core) -> Arc<AtomicUsize> {
@@ -1124,6 +1184,7 @@ async fn stop_during_handover_question(stop_source: Option<bool>) {
             "the outgoing agent did not stop: {stopped}"
         );
         assert_eq!(handover["ok"], false, "{handover}");
+        assert_eq!(handover["error"]["code"], "interrupted", "{handover}");
         assert!(
             launches.try_recv().is_err(),
             "the handover launched a successor"
@@ -1750,6 +1811,18 @@ async fn a_codex_limit_prompt_with_a_silent_successor(recover: bool) {
                     .then_some(())
             },
         )
+        .await;
+        wait("the desktop received the no-account notice", || {
+            service
+                .notifications
+                .test_desktop_notices()
+                .into_iter()
+                .find(|notice| {
+                    notice.text.starts_with(
+                        "Stopped at the account limit: the project plan has no account to move to.",
+                    )
+                })
+        })
         .await;
         let features = [FEATURES, &["limit_goes_on"]].concat();
         let (mut window, _) = core.hello(core.owner_pid, None, &features).await;

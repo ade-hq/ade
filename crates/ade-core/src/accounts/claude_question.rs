@@ -503,6 +503,7 @@ impl Service {
 
     fn holds_claude(&self, row: &AccountRecord, bound: Duration) -> bool {
         let folder = row.canonical.as_path();
+        let bound = super::handover_deadline::duration(AccountClient::ClaudeCode, bound);
         self.accounts.folders.holds(folder, bound)
     }
 
@@ -680,6 +681,9 @@ impl Service {
             at + self.accounts.vendor_timeout,
         );
         let timeout = until.saturating_duration_since(at);
+        if timeout.is_zero() {
+            return Ok(Asked::NoAnswer);
+        }
         if let Some(why) = claude_usage::unaskable(row) {
             return Ok(Asked::Unable(why, turn));
         }

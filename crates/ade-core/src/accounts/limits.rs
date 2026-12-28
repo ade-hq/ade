@@ -228,10 +228,23 @@ impl Service {
         // Without a running server nothing is asked, and the last answer stays.
         let asked_at = now();
         let answer = endpoint.map(|endpoint| {
+            let remaining = super::handover_deadline::remaining(AccountClient::OpenCode2);
+            if remaining == Some(std::time::Duration::ZERO) {
+                return quota::Answer::Unread;
+            }
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .and_then(|runtime| runtime.block_on(endpoint.quota()))
+                .and_then(|runtime| {
+                    runtime.block_on(async {
+                        match remaining {
+                            Some(bound) => tokio::time::timeout(bound, endpoint.quota())
+                                .await
+                                .map_err(std::io::Error::from)?,
+                            None => endpoint.quota().await,
+                        }
+                    })
+                })
                 .map_or(quota::Answer::Unread, |data| quota::answer(data, now()))
         });
         let at = now();

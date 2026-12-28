@@ -1394,17 +1394,14 @@ fn schedule_wait(
     let was_held = episode.wait_reason.as_deref() == Some("account_held");
     let changed =
         episode.wait_reason.as_deref() != Some(reason) || episode.wait_due_at != shown(until);
-    if reason != EXTRA_CHARGES_UNANSWERED {
-        episode.finish_charge_wait(at);
-    }
     let silent_program = silent_handover_program(Some(reason));
     let previous_program = silent_handover_program(episode.wait_reason.as_deref());
-    if previous_program.is_some() && previous_program != silent_program {
-        if let Some(started) = episode.wait_started_at.take() {
-            let elapsed = at.saturating_sub(started.max(episode.opened_at)).max(0);
-            episode.deadline_at = episode.deadline_at.saturating_add(elapsed);
-        }
-        episode.notified_at = None;
+    let same_charge_wait = reason == EXTRA_CHARGES_UNANSWERED
+        && episode.wait_reason.as_deref() == Some(reason)
+        && episode.account_id == account;
+    let same_silent_wait = silent_program.is_some() && previous_program == silent_program;
+    if !same_charge_wait && !same_silent_wait {
+        episode.finish_unanswered_wait(at);
     }
     // The reset that a kept try waits behind stays while the reading after it is still to come.
     let behind = until.filter(|until| reason == "reading" && *until <= began);
@@ -1426,10 +1423,7 @@ fn schedule_wait(
         };
         at.saturating_add(delay)
     } else if reason == EXTRA_CHARGES_UNANSWERED {
-        let same_charge_wait =
-            episode.wait_reason.as_deref() == Some(reason) && episode.account_id == account;
         if !same_charge_wait {
-            episode.finish_charge_wait(at);
             episode.wait_started_at = Some(at);
         }
         let row = account
@@ -2734,9 +2728,7 @@ fn write_failed(
     let (mail, given) = failure_mails(store, episode, work.clone(), at, &mut history)?;
     let notice = Uuid::now_v7().to_string();
     episode.notice_id = Some(notice.clone());
-    if silent_handover_program(episode.wait_reason.as_deref()).is_some() {
-        episode.notified_at = None;
-    }
+    episode.notified_at = None;
     let mut owner = HistoryRow::of(episode, RecoveryHistoryKind::OwnerNotice, at);
     owner.reason = Some(reason.into());
     owner.op_id = Some(notice);

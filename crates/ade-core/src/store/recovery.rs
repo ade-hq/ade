@@ -160,8 +160,8 @@ impl Episode {
         }
     }
 
-    pub(crate) fn finish_charge_wait(&mut self, at: Millis) {
-        if self.wait_reason.as_deref() != Some(crate::pty::EXTRA_CHARGES_UNANSWERED) {
+    pub(crate) fn finish_unanswered_wait(&mut self, at: Millis) {
+        if !crate::pty::waits_without_deadline(self.wait_reason.as_deref()) {
             return;
         }
         if let Some(started) = self.wait_started_at.take() {
@@ -169,6 +169,7 @@ impl Episode {
             self.deadline_at = self.deadline_at.saturating_add(elapsed);
         }
         self.probe = 0;
+        self.notified_at = None;
     }
 }
 
@@ -1070,6 +1071,7 @@ mod unanswered_wait_tests {
     fn unanswered_episode() -> Episode {
         Episode {
             id: "episode".into(),
+            project_id: "project".into(),
             role_id: "role".into(),
             terminal_id: "terminal".into(),
             generation: 1,
@@ -1103,7 +1105,7 @@ mod unanswered_wait_tests {
     fn leaving_a_silent_handover_wait_gives_back_the_waited_time() {
         let mut episode = unanswered_episode();
         let resumed_at = 1_900_000;
-        episode.finish_charge_wait(resumed_at);
+        episode.finish_unanswered_wait(resumed_at);
         assert_eq!(
             episode.deadline_at, 1_990_000,
             "silence used the recovery deadline"
@@ -1114,7 +1116,7 @@ mod unanswered_wait_tests {
     #[test]
     fn leaving_a_silent_handover_wait_clears_its_notice_for_a_later_failure() {
         let mut episode = unanswered_episode();
-        episode.finish_charge_wait(1_900_000);
+        episode.finish_unanswered_wait(1_900_000);
         assert_eq!(
             episode.notified_at, None,
             "a later failure would look already delivered"

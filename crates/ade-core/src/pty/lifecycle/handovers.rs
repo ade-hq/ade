@@ -1852,9 +1852,14 @@ impl Flow<'_> {
             return Err(stale());
         }
         if let Ok((launch, program)) = &mut planned {
-            if program.as_ref().is_some_and(|program| {
-                !program.matches(&self.service.platform, &launch.plan.spec.program)
-            }) {
+            if self
+                .program
+                .as_ref()
+                .or(program.as_ref())
+                .is_some_and(|program| {
+                    !program.matches(&self.service.platform, &launch.plan.spec.program)
+                })
+            {
                 return Err(stale());
             }
             launch.row.size = current_tab.size;

@@ -982,6 +982,7 @@ impl Service {
     /// Settle a cold model list before an actual start chooses between the plan and the
     /// ordinary approval path. The caller supplies the same deadline as the rest of the start.
     pub(crate) fn refresh_antigravity_for_start(&self, row: &AccountRecord, until: Instant) {
+        let until = super::handover_deadline::limit(AccountClient::Antigravity, until);
         if Instant::now() >= until || self.catalogue_access(row).is_err() {
             return;
         }

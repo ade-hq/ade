@@ -735,7 +735,7 @@ impl Admission {
             return Err(refused("stopped"));
         }
         let at = now();
-        episode.finish_charge_wait(at);
+        episode.finish_unanswered_wait(at);
         if at >= episode.deadline_at {
             return Err(refused("deadline"));
         }

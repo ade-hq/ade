@@ -40,7 +40,8 @@ use crate::{
             ResolveArgs, parse_limit_timestamp,
         },
         agents::{
-            AdapterLimitKind, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
+            AdapterLimitKind, AdapterNote, AdapterRole, AdapterSessionMode, AdapterState,
+            AdapterVerification,
         },
         projects::ProjectOrigin,
         terminals::Survivors,
@@ -651,6 +652,14 @@ fn may_wait(adapter: &Generation, last_write: Option<i64>) -> bool {
         && !adapter.confirmed_idle(last_write)
 }
 
+fn recovers_after_limit(store: &Store, role: &AdapterRole) -> Result<bool> {
+    Ok(role.local.is_none()
+        && store
+            .recovery_policy(&role.id)
+            .map_err(store_failure)?
+            .is_some_and(|policy| policy.on_reset && policy.writer().is_some()))
+}
+
 /// Whether an account that the choice left out as unknown has other numbers now than the choice saw.
 fn answered_since(
     service: &Service,
@@ -845,10 +854,10 @@ impl Manager {
                 (excluded.clone(), Some(asked.clone()), &mut billing_reasons),
             ) {
                 Ok(pick) => Arc::new(pick),
-                Err(cause) if cause.code == ErrorCode::NoAccount && program_timeout.is_some() => {
-                    return Err(program_timeout.unwrap_or(cause));
-                }
                 Err(cause) if cause.code == ErrorCode::NoAccount && !at_limit => {
+                    if let Some(timeout) = program_timeout {
+                        return Err(timeout);
+                    }
                     if let ManagedBoundary::Failback { checked_return, .. } = &boundary {
                         let db = store.lock().expect("store poisoned");
                         let reason = super::gates::refusal(&cause, &checked_return.account);
@@ -867,6 +876,12 @@ impl Manager {
                 // silence. The record keeps who asked and when, and the next core asks once more.
                 Err(cause) if at_limit && self.check_stopping().is_err() => return Err(cause),
                 Err(cause) => {
+                    if cause.code == ErrorCode::NoAccount
+                        && let Some(timeout) = program_timeout
+                        && recovers_after_limit(&store.lock().expect("store poisoned"), &role)?
+                    {
+                        return Err(timeout);
+                    }
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &waited, &mut skipped);
                     managed_plan::name_causes(
@@ -1345,20 +1360,13 @@ impl Manager {
             let automatic = Some((prompt, apart));
             let result =
                 (service.pty).move_from_prompt(&service, &store, &id, generation, None, automatic);
-            let waiting = result
-                .as_ref()
-                .is_err_and(|error| super::handovers::unanswered_program(error).is_some());
             {
                 let mut tries = shared.lock().expect("limit tries poisoned");
                 tries.trying = false;
                 tries.ended_at = now();
                 // Nothing began, and no refusal says that something had changed meanwhile.
-                tries.stays =
-                    prompt.may_wait && (waiting || result.as_ref().is_ok_and(JsonObject::is_empty));
-                tries.unanswered = waiting || unanswered.load(std::sync::atomic::Ordering::Acquire);
-            }
-            if waiting {
-                return;
+                tries.stays = prompt.may_wait && result.as_ref().is_ok_and(JsonObject::is_empty);
+                tries.unanswered = unanswered.load(std::sync::atomic::Ordering::Acquire);
             }
             if result.is_err_and(|error| error.code == ErrorCode::Internal) {
                 service.trace("account.auto_move_failed");
@@ -1671,6 +1679,7 @@ impl Manager {
         };
         let mut settings_at_admission = None;
         let mut plan_pick = None;
+        let mut silent_successor = false;
         let mut seen = managed_plan::history::Seen::default();
         let target = if let Some((_, args)) = manual {
             if args.to_account_id == source.account_id {
@@ -1741,7 +1750,6 @@ impl Manager {
                     )
                 };
                 seen = asked.seen();
-                let mut program_timeout = None;
                 loop {
                     let pick = match managed_plan::choose(
                         service,
@@ -1754,9 +1762,6 @@ impl Manager {
                     ) {
                         Ok(pick) => pick,
                         Err(error) if error.code == ErrorCode::NoAccount => {
-                            if let Some(timeout) = program_timeout {
-                                return Err(timeout);
-                            }
                             spares =
                                 managed_plan::ranked_spares(&plan.plan, &source.account_id, &error);
                             managed_plan::move_skips(
@@ -1870,7 +1875,7 @@ impl Manager {
                                     &account_id,
                                     client,
                                 )?;
-                                program_timeout.get_or_insert(error);
+                                silent_successor = true;
                                 continue;
                             }
                             // One held since the choice is weighed again with its hold.
@@ -2110,6 +2115,7 @@ impl Manager {
                 evidence
             };
             let Some(target) = target else {
+                let hand_to_recovery = silent_successor && recovers_after_limit(&store, &role)?;
                 let keys = managed_plan::kept_off::named_keys(
                     service,
                     &store,
@@ -2184,14 +2190,16 @@ impl Manager {
                     store
                         .update_move_block_with_letter(&told, &letter)
                         .map_err(store_failure)?;
-                } else if !managed_plan::still_blocked(
-                    service,
-                    &mut store,
-                    &current,
-                    &waited,
-                    &block.skipped,
-                    &letter.billing,
-                )? {
+                } else if !hand_to_recovery
+                    && !managed_plan::still_blocked(
+                        service,
+                        &mut store,
+                        &current,
+                        &waited,
+                        &block.skipped,
+                        &letter.billing,
+                    )?
+                {
                     store
                         .record_move_block_with_letter(&block, &role.id, at, &letter)
                         .map_err(store_failure)?;
@@ -2245,23 +2253,27 @@ impl Manager {
                             generation,
                             None,
                         )?;
-                        // The stop answered the block above.
-                        let waits = managed_plan::wait_for_account(
-                            service,
-                            &mut shared_store.lock().expect("store poisoned"),
-                            &role,
-                            generation,
-                            &block.from_account_id,
-                            managed_plan::Looked::AtStop(Some(block.evidence)),
-                            (block.skipped, &letter.billing),
-                        );
-                        let after = self.told_down(service, shared_store, &row.id, true);
-                        if let Some(agent) =
-                            process.as_ref().and_then(|running| running.agent.as_ref())
-                        {
-                            agent.gate_stopped(service, &Stopped::NoSuccessor, &after);
+                        if hand_to_recovery {
+                            self.told_down(service, shared_store, &row.id, false);
+                        } else {
+                            // The stop answered the block above.
+                            let waits = managed_plan::wait_for_account(
+                                service,
+                                &mut shared_store.lock().expect("store poisoned"),
+                                &role,
+                                generation,
+                                &block.from_account_id,
+                                managed_plan::Looked::AtStop(Some(block.evidence)),
+                                (block.skipped, &letter.billing),
+                            );
+                            let after = self.told_down(service, shared_store, &row.id, true);
+                            if let Some(agent) =
+                                process.as_ref().and_then(|running| running.agent.as_ref())
+                            {
+                                agent.gate_stopped(service, &Stopped::NoSuccessor, &after);
+                            }
+                            waits?;
                         }
-                        waits?;
                     }
                 }
                 return Ok(JsonObject::new());
