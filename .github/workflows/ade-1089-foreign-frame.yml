@@ -12,8 +12,13 @@ env:
 jobs:
   diagnostic:
     if: github.repository == 'ade-hq/ade'
+    name: Whole loopback library (${{ matrix.attempt }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 65
+    strategy:
+      fail-fast: true
+      matrix:
+        attempt: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,49 +35,12 @@ jobs:
           bun run build
       - name: Check committed content before printing diagnostic frames
         run: node scripts/check-public.mjs
-      - name: Compile the loopback library tests
+      - name: Run the whole ade-core loopback library
         run: |
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
-            --message-format=json > "$RUNNER_TEMP/ade-1089-build.jsonl"
-          node --input-type=module - "$RUNNER_TEMP/ade-1089-build.jsonl" <<'JS' >> "$GITHUB_ENV"
-          import { readFileSync } from "node:fs";
-          const messages = readFileSync(process.argv[2], "utf8").trim().split("\n").map(line => JSON.parse(line));
-          const tests = messages.filter(message => message.reason === "compiler-artifact" &&
-            message.target.name === "ade_core" && message.profile.test && message.executable);
-          if (tests.length !== 1) throw Error("Expected one ade-core library test executable");
-          console.log("ADE_1089_TEST_EXECUTABLE=" + tests[0].executable);
-          JS
-      - name: Repeat the mail case beside the linked-key cases
-        run: |
-          group=ipc::control::tests::account_plan::key_sign_in::
-          case_name="${group}announced_mail::replacing_the_key_after_a_late_billing_record_reannounces_the_returned_letter_once"
-          records="$RUNNER_TEMP/ade-1089-foreign-frame"
-          mkdir -p "$records"
-          (
-            for batch in 1 2 3 4; do
-              log="$records/group-$batch.log"
-              if ! "$ADE_1089_TEST_EXECUTABLE" "$group" --skip "$case_name" --test-threads=4 --color never > "$log" 2>&1; then
-                cat "$log"
-                exit 1
-              fi
-              grep -F 'test result:' "$log"
-            done
-          ) &
-          group_pid=$!
-          result=0
-          for round in $(seq 1 40); do
-            echo "Exact case round $round"
-            log="$records/case-$round.log"
-            if ! "$ADE_1089_TEST_EXECUTABLE" "$case_name" --exact --color never > "$log" 2>&1; then
-              cat "$log"
-              result=1
-              break
-            fi
-            cat "$log"
-            if ! grep -Fx 'running 1 test' "$log"; then
-              result=1
-              break
-            fi
-          done
-          wait "$group_pid" || result=1
-          exit "$result"
+          log="$RUNNER_TEMP/ade-1089-loopback.log"
+          status=0
+          cargo test --color never --locked -p ade-core --features test-loopback,sandbox \
+            --no-fail-fast --lib 2>&1 | tee "$log" || status=${PIPESTATUS[0]}
+          test "$status" -eq 0
+          case_name=ipc::control::tests::account_plan::key_sign_in::announced_mail::replacing_the_key_after_a_late_billing_record_reannounces_the_returned_letter_once
+          grep -Fx "test $case_name ... ok" "$log"
