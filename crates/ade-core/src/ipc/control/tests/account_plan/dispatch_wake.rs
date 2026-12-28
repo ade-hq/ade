@@ -1665,7 +1665,7 @@ async fn a_pm_resume_does_not_promise_automatic_mail_without_a_quota_reader() {
     assert!(!launch.args.last().unwrap().contains("ade mail inbox"));
     assert_eq!(
         waiting["unread_dispatch_after_reset"],
-        json!({"by_itself":false,"at":null}),
+        json!({"by_itself":false}),
         "a resume without a quota reader must not promise automatic dispatch"
     );
     assert_one_letter(&core, &worker);
