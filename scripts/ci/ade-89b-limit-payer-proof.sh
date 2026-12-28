@@ -9,6 +9,7 @@ if [[ "$RUNNER_OS" == Linux ]]; then
 fi
 
 if [[ "$phase" == prepare ]]; then
+  git fetch --depth=1 origin "$PRODUCT"
   git diff --exit-code "$PRODUCT" -- crates contracts ui
   if [[ "$arm" == before ]]; then
     git fetch --depth=1 origin "$BEFORE"
