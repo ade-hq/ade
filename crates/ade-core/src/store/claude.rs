@@ -1234,7 +1234,16 @@ impl Store {
                 at,
             ) {
                 Ok(batch) => batch,
-                Err(_) => return read(true, compactions),
+                Err(_) => {
+                    if paid.is_some() {
+                        let tx = self
+                            .connection
+                            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                        spending::reader::unread(&tx, line, at)?;
+                        tx.commit()?;
+                    }
+                    return read(true, compactions);
+                }
             };
             if !state.profile.current() {
                 return read(true, compactions);

@@ -247,3 +247,28 @@ fn a_paid_transcript_without_a_hold_records_which_line_must_stop() {
     );
     assert_eq!(cursor(&fixture.store, &transcript.path) as u64, end);
 }
+
+#[test]
+fn an_observed_paid_transcript_that_disappears_stops_and_keeps_its_hold() {
+    let (mut fixture, state, transcript) = paid_fixture(true);
+    let end = append(&transcript, "unreadable", 10_000, true);
+    fs::remove_file(&transcript.path).unwrap();
+
+    let result = fixture
+        .store
+        .drain_claude(TERMINAL, &state, &transcript, true, end)
+        .unwrap();
+    assert!(result.unreadable);
+    assert_eq!(
+        stopped(&fixture.store),
+        Some(("spend_unread".into(), "main".into()))
+    );
+    assert_eq!(cursor(&fixture.store, &transcript.path), 0);
+    assert_eq!(
+        totals(&fixture.store),
+        Totals {
+            spent: 164,
+            held: 0
+        }
+    );
+}
