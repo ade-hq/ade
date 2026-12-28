@@ -1982,6 +1982,15 @@ export function RoleTabHeader(props: {
     // A form that comes back with the header has no button that opened it.
     () => optionsAnchor ?? menuButton,
     () => optionsPanel,
+    {
+      // A refusal makes the move window higher: it takes the room it needs, buttons included.
+      expanded: () => {
+        if (!moveRefusal() && restarted() !== "move") return false;
+        // The question of the next press stands under it, and the window is placed anew for both.
+        pending();
+        return true;
+      },
+    },
   );
   // The keyboard shortens the replacement's fields: the one being typed in
   // comes back into view. Only in the phone's sheet: a desktop window dragged
