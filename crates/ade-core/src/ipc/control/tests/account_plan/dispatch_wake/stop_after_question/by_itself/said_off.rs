@@ -1,7 +1,11 @@
 //! Claude Code said shortly before the window opened that nothing is charged past the plan. An
 //! agent has stopped at the limit there without a date, and the one question brings no answer.
 use super::*;
-use crate::ipc::control::tests::account_plan::extra_usage::store_program_no;
+use crate::ipc::control::tests::account_plan::extra_usage::{
+    recorded_claude_reply, store_program_no,
+};
+
+mod reserve;
 
 /// How long such a word counts.
 const FRESH: i64 = 300_000;
@@ -17,6 +21,20 @@ enum Reply {
     /// It says anew that nothing is charged. Meanwhile another session has told the limits, as they
     /// were before the stop, so of this answer adehq keeps the word on charges alone.
     SaysOff,
+    /// It says that the limit is used up, and that nothing is charged.
+    UsedUp,
+}
+
+/// The last numbers of the account, from before the stop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Numbers {
+    /// As the case finds them.
+    Unwritten,
+    /// Between the start reserve and the vendor's own stop.
+    NinetyNine,
+    UsedUp,
+    /// The vendor has refused work there, whatever its percent.
+    Refused,
 }
 
 /// How long a word counts where the first one is to be too old, and how old that one is.
@@ -137,6 +155,13 @@ impl Vendor {
                             claude_answers::keep(&ctx, kept);
                             claude_answers::reply(&ctx, &request, answer);
                         }
+                        Reply::UsedUp => {
+                            let mut limits = claude_answers::Limits::recorded(now());
+                            limits.five_hour = (100, now() + HOUR);
+                            let (answer, kept) = recorded_claude_reply(limits, json!(false));
+                            claude_answers::keep(&ctx, kept);
+                            claude_answers::reply(&ctx, &request, answer);
+                        }
                         Reply::Unreadable => {
                             let _ = ctx.write_out(b"{\"type\":\"another-answer\"}\n");
                         }
@@ -189,6 +214,10 @@ async fn says(page: &mut Client, account: &Account, overage: &str) {
 
 /// `person`: what the person has answered about extra charges before the window opens.
 async fn opens_where(reply: Reply, change: Change, person: &str) -> Opened {
+    opens_at(reply, change, person, Numbers::Unwritten).await
+}
+
+async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) -> Opened {
     let fresh = match change {
         Change::NoWordThenOld => SHORT,
         _ => FRESH,
@@ -238,6 +267,23 @@ async fn opens_where(reply: Reply, change: Change, person: &str) -> Opened {
         _ => now(),
     };
     store_program_no(&core, &account, word);
+    match numbers {
+        Numbers::Unwritten => {}
+        Numbers::NinetyNine | Numbers::Refused => {
+            account.reading_at(&core, 99, now() + HOUR, before_the_stop);
+        }
+        Numbers::UsedUp => account.reading_at(&core, 100, now() + HOUR, before_the_stop),
+    }
+    if numbers == Numbers::Refused {
+        under_lock(&core, || {
+            let changed = core.db().execute(
+                "UPDATE account_readings SET reading = json_set(reading, '$.verdict', 'full',
+                    '$.windows[0].reached', json('true')) WHERE account_id = ?1",
+                [&account.id],
+            );
+            assert_eq!(changed.unwrap(), 1);
+        });
+    }
     let person = match change {
         Change::PossibleBefore => "possible",
         _ => person,
@@ -306,8 +352,15 @@ async fn opens_where(reply: Reply, change: Change, person: &str) -> Opened {
     let shown = ok(&accounts)["accounts"].as_array().unwrap();
     let shown = shown.iter().find(|row| row["id"] == account.id).unwrap();
     let questions = vendor.questions.lock().unwrap().clone();
-    println!("ADE1108 {reply:?}, {change:?}, {person}: {summary:?}, the account: {shown}");
-    assert_eq!(questions.len(), 1, "{reply:?}, {change:?}: {questions:?}");
+    println!(
+        "ADE1108 {reply:?}, {change:?}, {person}, {numbers:?}: {summary:?}, the account: {shown}"
+    );
+    // Of a limit known as used up there is nothing to ask.
+    if matches!(numbers, Numbers::UsedUp | Numbers::Refused) {
+        assert_eq!(questions.len(), 0, "{reply:?}, {change:?}: {questions:?}");
+    } else {
+        assert_eq!(questions.len(), 1, "{reply:?}, {change:?}: {questions:?}");
+    }
     if reply == Reply::SaysOff {
         let last = &shown["extra_charges"]["last_known"];
         assert_eq!(last["overage"], "none", "{shown}");
