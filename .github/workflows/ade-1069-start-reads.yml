@@ -1,4 +1,4 @@
-name: ADE-1069 B launch order
+name: ADE-1069 B Antigravity preflight
 
 on:
   push:
@@ -13,25 +13,15 @@ env:
 
 jobs:
   native_clippy:
-    name: ${{ matrix.platform }} native Clippy
+    name: Windows native Clippy
     if: github.repository == 'ade-hq/ade'
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-2025
     timeout-minutes: 40
     defaults:
       run:
         shell: bash
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-        include:
-          - os: ubuntu-24.04
-            platform: Linux
-          - os: windows-2025
-            platform: Windows
     steps:
       - name: Keep line endings
-        if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,18 +32,13 @@ jobs:
           package-manager-cache: false
       - name: Private-content check
         run: node scripts/check-public.mjs
-      - name: Install Linux test dependencies
-        if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Install Bun on Windows
-        if: runner.os == 'Windows'
         run: bash scripts/ci/hosted-setup.sh bun
       - name: Build web assets
         run: |
           bun install --frozen-lockfile
           bun run build
       - name: Put the Windows test files on drive D
-        if: runner.os == 'Windows'
         run: |
           test -d 'D:/'
           mkdir -p /d/t
@@ -61,10 +46,10 @@ jobs:
       - name: Native Clippy
         run: cargo clippy --locked -p ade-core --lib --tests -- -D warnings
 
-  loopback_clippy:
-    name: ${{ matrix.platform }} Clippy (${{ matrix.mode }})
+  proof_clippy:
+    name: Windows Clippy (${{ matrix.mode }})
     needs: native_clippy
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-2025
     timeout-minutes: 40
     defaults:
       run:
@@ -72,16 +57,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
-        mode: [loopback, without-position]
-        include:
-          - os: ubuntu-24.04
-            platform: Linux
-          - os: windows-2025
-            platform: Windows
+        mode: [ended-source, live-source, without-preflight]
     steps:
       - name: Keep line endings
-        if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,49 +70,38 @@ jobs:
           package-manager-cache: false
       - name: Private-content check
         run: node scripts/check-public.mjs
-      - name: Install Linux test dependencies
-        if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Install Bun on Windows
-        if: runner.os == 'Windows'
         run: bash scripts/ci/hosted-setup.sh bun
       - name: Build web assets
         run: |
           bun install --frozen-lockfile
           bun run build
       - name: Put the Windows test files on drive D
-        if: runner.os == 'Windows'
         run: |
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Drop only the final position assignment
-        if: matrix.mode == 'without-position'
-        run: node scripts/ci/ade-1069-b-arm.mjs without-position
+      - name: Prepare this proof arm
+        env:
+          PROBE_MODE: ${{ matrix.mode }}
+        run: node scripts/ci/ade-1069-b-arm.mjs "$PROBE_MODE"
       - name: Loopback Clippy
         run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --lib --tests -- -D warnings
 
   cases:
-    name: ${{ matrix.platform }} core (${{ matrix.mode }})
-    needs: [native_clippy, loopback_clippy]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 76
+    name: Windows Antigravity preflight (${{ matrix.mode }})
+    needs: proof_clippy
+    runs-on: windows-2025
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
-        mode: [native, loopback, focused, without-position]
-        include:
-          - os: ubuntu-24.04
-            platform: Linux
-          - os: windows-2025
-            platform: Windows
+        mode: [ended-source, live-source, without-preflight]
     steps:
       - name: Keep line endings
-        if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,108 +112,59 @@ jobs:
           package-manager-cache: false
       - name: Private-content check
         run: node scripts/check-public.mjs
-      - name: Install Linux test dependencies
-        if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Install Bun on Windows
-        if: runner.os == 'Windows'
         run: bash scripts/ci/hosted-setup.sh bun
       - name: Build web assets
         run: |
           bun install --frozen-lockfile
           bun run build
       - name: Put the Windows test files on drive D
-        if: runner.os == 'Windows'
         run: |
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Drop only the final position assignment
-        if: matrix.mode == 'without-position'
-        run: node scripts/ci/ade-1069-b-arm.mjs without-position
-      - name: Finish runner setup
-        id: ready
-        run: git rev-parse HEAD
-      - name: Run the named launch and dispatch cases
-        if: matrix.mode == 'focused'
-        run: |
-          set -euo pipefail
-          prefix=ipc::control::tests::account_plan
-          tests=(cargo test --locked -p ade-core --features test-loopback,sandbox --lib)
-          failed=0
-          one() {
-            local name=$1
-            local log=$2
-            if ! "${tests[@]}" "$prefix::$name" -- --exact --nocapture 2>&1 | tee "$log" ||
-               ! grep -Eq '^test result: ok\. 1 passed; 0 failed;' "$log"; then
-              echo "::error::$name did not pass exactly one case"
-              failed=1
-            fi
-          }
-          position=open_wait::a_tab_delayed_by_a_version_question_takes_the_next_free_position
-          for round in {1..10}; do
-            echo "Tab position round $round"
-            one "$position" "ade-1069-position-$round.log"
-          done
-          cases=(
-            open_wait::simultaneous_starts_reserve_distinct_english_titles
-            holds::a_hold_set_after_the_choice_makes_the_start_choose_again
-            paid_sign_in::unpressed::a_start_that_is_asked_for_again_while_the_client_is_silent_starts_one_agent
-            paid_sign_in::unpressed::a_repeat_while_the_client_is_silent_gets_the_first_launch_receipt
-            codex_rights::another_agent_in_the_project_can_stop_while_codex_reads_its_rights
-            codex_rights::a_codex_replaced_during_version_read_is_asked_again_before_launch
-            codex_rights::a_codex_config_write_during_the_resume_read_gets_one_more_question
-            standing::restart::a_standing_codex_recovery_tries_soon_after_two_config_writes
-            dispatch_wake::a_project_dispatches_two_queued_entries_in_order
-            dispatch_wake::an_entry_recalled_while_its_project_is_waiting_never_starts
-            dispatch_wake::a_persons_queued_antigravity_dispatch_on_a_key_settles_as_paid_key
-            dispatch_wake::a_preflighted_antigravity_new_session_reads_limits_only_once
-          )
-          for name in "${cases[@]}"; do
-            one "$name" "ade-1069-${name##*::}.log"
-          done
-          exit "$failed"
-      - name: Run the whole unpressed payer group
-        if: ${{ !cancelled() && matrix.mode == 'focused' && steps.ready.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
-            ipc::control::tests::account_plan::paid_sign_in::unpressed 2>&1 | tee ade-1069-unpressed.log
-          grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed;' ade-1069-unpressed.log
-      - name: Prove the tab position assertion
-        if: matrix.mode == 'without-position'
-        run: |
-          set -euo pipefail
-          name=ipc::control::tests::account_plan::open_wait::a_tab_delayed_by_a_version_question_takes_the_next_free_position
-          log=ade-1069-without-position.log
-          if cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
-            "$name" -- --exact --nocapture 2>&1 | tee "$log"; then
-            echo "::error::The tab position control passed without the recomputed position"
-            exit 1
-          fi
-          grep -F 'two starts reused the same tab position' "$log"
-          grep -Eq '^test result: FAILED\. 0 passed; 1 failed;' "$log"
-      - name: Run the whole core library in this build
-        if: matrix.mode == 'native' || matrix.mode == 'loopback'
+      - name: Prepare this proof arm
+        env:
+          PROBE_MODE: ${{ matrix.mode }}
+        run: node scripts/ci/ade-1069-b-arm.mjs "$PROBE_MODE"
+      - name: Compare caller traces and the final assertion
         env:
           PROBE_MODE: ${{ matrix.mode }}
         run: |
-          set -uo pipefail
-          flags=()
-          if [[ "$PROBE_MODE" == loopback ]]; then flags=(--features test-loopback,sandbox); fi
-          log="ade-1069-core-$PROBE_MODE.log"
-          cargo test --locked -p ade-core --no-fail-fast --lib "${flags[@]}" 2>&1 | tee "$log"
-          status=${PIPESTATUS[0]}
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            node scripts/ci/ade-1069-core-results.mjs "$log" "$status"
-          else
-            test "$status" -eq 0 && grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$log"
-          fi
-      - name: Upload core logs
+          set -euo pipefail
+          name=ipc::control::tests::account_plan::dispatch_wake::a_preflighted_antigravity_new_session_reads_limits_only_once
+          assertion='the new-session route asked for limits again after its preflight'
+          rounds=10
+          if [[ "$PROBE_MODE" == without-preflight ]]; then rounds=1; fi
+          failed=0
+          for ((round=1; round<=rounds; round++)); do
+            echo "Round $round of $rounds ($PROBE_MODE)"
+            log="ade-1069-$PROBE_MODE-$round.log"
+            status=0
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+              "$name" -- --exact --nocapture 2>&1 | tee "$log" || status=$?
+            if ! grep -F 'Antigravity usage read 1:' "$log"; then
+              echo "::error::The scene never reached its first usage call"
+              failed=1
+            fi
+            if [[ "$PROBE_MODE" != without-preflight && "$status" == 0 ]] &&
+               grep -Eq '^test result: ok\. 1 passed; 0 failed;' "$log"; then
+              continue
+            fi
+            if [[ "$PROBE_MODE" != ended-source && "$status" != 0 ]] &&
+               grep -F "$assertion" "$log" &&
+               grep -Eq '^test result: FAILED\. 0 passed; 1 failed;' "$log"; then
+              continue
+            fi
+            echo "::error::$PROBE_MODE round $round did not reach the expected result"
+            failed=1
+          done
+          exit "$failed"
+      - name: Upload logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-1069-b-${{ matrix.platform }}-${{ matrix.mode }}
+          name: ade-1069-b-preflight-${{ matrix.mode }}
           path: ade-1069-*.log
           if-no-files-found: ignore
           retention-days: 7
