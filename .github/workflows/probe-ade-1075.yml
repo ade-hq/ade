@@ -29,7 +29,7 @@ jobs:
           git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
           git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
           git add -A && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
+          [ "$(git write-tree)" = 211512b5f42600c56b9c841e5d03e45704f4f310 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -69,7 +69,7 @@ jobs:
           git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
           git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
           git add -A && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
+          [ "$(git write-tree)" = 211512b5f42600c56b9c841e5d03e45704f4f310 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -110,7 +110,7 @@ jobs:
           git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
           git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
           git add -A && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
+          [ "$(git write-tree)" = 211512b5f42600c56b9c841e5d03e45704f4f310 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -156,7 +156,7 @@ jobs:
           git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
           git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
           git add -A && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
+          [ "$(git write-tree)" = 211512b5f42600c56b9c841e5d03e45704f4f310 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -202,7 +202,7 @@ jobs:
           git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
           git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
           git add -A && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
+          [ "$(git write-tree)" = 211512b5f42600c56b9c841e5d03e45704f4f310 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -238,6 +238,14 @@ jobs:
           red ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::the_limit_tab_no_longer_speaks_of_room_after_a_refusal_at_the_limit ' right: [Null]'
           red ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::the_limit_tab_no_longer_speaks_of_room_after_a_sign_out 'the account is signed_out'
           [ "$bad" = 0 ]
+      - name: The case that fell once, twenty times
+        if: success() || failure()
+        run: |
+          fell=0
+          for i in $(seq 20); do
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::" > r.log 2>&1 || { fell=$((fell+1)); grep -aE 'FAILED$|^assertion|^waiting' r.log | cut -c1-300; }
+          done
+          echo "FELL $fell OF 20"
   halves:
     name: "each bound and each piece taken back, Linux"
     needs: clippy
@@ -259,7 +267,7 @@ jobs:
           git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
           git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
           git add -A && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
+          [ "$(git write-tree)" = 211512b5f42600c56b9c841e5d03e45704f4f310 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -312,13 +320,20 @@ jobs:
           red no_terms ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_open_tab_at_a_bound_hears_that_the_bound_is_gone 'Ceiling raised'
           red vendor_only ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_open_tab_at_a_bound_hears_of_room_from_a_status_line 'Ceiling after a status line with 20 percent'
           red not_lifted ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_says_when_there_is_room_and_when_the_bound_is_gone 'Ceiling set to Some(55) at 60 percent'
+          red vendor_tabs ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_open_tab_at_a_bound_hears_that_the_bound_is_gone 'Ceiling raised'
+          red vendor_tabs ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_open_tab_at_a_bound_hears_of_room_from_a_status_line 'Ceiling after a status line with 20 percent'
           green '' ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::
           [ "$bad" = 0 ]
-  page:
-    name: "the page: format, lint, types, unit cases"
+  wide:
+    name: "wide, ${{ matrix.group }}"
+    needs: clippy
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ["ipc::control::tests::account_plan::standing::", "ipc::control::tests::account_plan:: --skip ipc::control::tests::account_plan::standing::", "accounts:: pty:: supervisor:: tasks:: --skip ipc::"]
     defaults:
       run:
         shell: bash
@@ -334,150 +349,66 @@ jobs:
           git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
           git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
           git add -A && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
+          [ "$(git write-tree)" = 211512b5f42600c56b9c841e5d03e45704f4f310 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run format:check
-      - if: success() || failure()
-        run: bun run lint
-      - if: success() || failure()
-        run: bun run types
-      - if: success() || failure()
-        run: node ui/src/ipc/generate-wire.mjs --check
-      - name: The page unit cases, whole
-        if: success() || failure()
-        run: bun run test:ui
-  chromium:
-    name: "role-tab.spec.ts, Chromium"
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/p_1075.patch .github/p_1075_product.patch "$RUNNER_TEMP/"
-          git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
-          git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
-          git add -A && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - run: bash scripts/browser-e2e.sh --pull-image
-        env: { ADE_CONTAINER_ENGINE: docker }
-      - name: role-tab.spec.ts, whole
-        env: { ADE_PLAYWRIGHT_CONTAINER: "1", ADE_CONTAINER_ENGINE: docker, LIBGL_ALWAYS_SOFTWARE: "1", WEBKIT_DISABLE_DMABUF_RENDERER: "1" }
-        run: bun run e2e:browser --project=chromium --workers="$(nproc)" /role-tab.spec.ts
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: frames-chromium
-          path: artifacts/
-          retention-days: 7
-  webkit:
-    name: "role-tab.spec.ts, WebKit"
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The group
         run: |
-          cp .github/p_1075.patch .github/p_1075_product.patch "$RUNNER_TEMP/"
-          git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
-          git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
-          git add -A && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - run: bash scripts/browser-e2e.sh --pull-image
-        env: { ADE_CONTAINER_ENGINE: docker }
-      - name: role-tab.spec.ts, whole
-        env: { ADE_PLAYWRIGHT_CONTAINER: "1", ADE_CONTAINER_ENGINE: docker, LIBGL_ALWAYS_SOFTWARE: "1", WEBKIT_DISABLE_DMABUF_RENDERER: "1" }
-        run: bun run e2e:browser --project=webkit --workers="$(nproc)" /role-tab.spec.ts
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: frames-webkit
-          path: artifacts/
-          retention-days: 7
-  pagehalf:
-    name: "the bound cases without the logic of the page"
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/p_1075.patch .github/p_1075_product.patch "$RUNNER_TEMP/"
-          git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
-          git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
-          git add -A && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - name: The words stay, the logic of the page goes
-        run: |
-          git apply -R --include=ui/src/accounts/gates.ts --include=ui/src/core/RoleTabHeader.tsx --include=ui/src/core/moves.ts "$RUNNER_TEMP/p_1075_product.patch"
-          git diff --stat
-          [ "$(git diff --name-only | wc -l)" = 3 ]
-      - run: bun run build
-      - run: bash scripts/browser-e2e.sh --pull-image
-        env: { ADE_CONTAINER_ENGINE: docker }
-      - name: The cases of the bound, red at their words
-        env: { ADE_PLAYWRIGHT_CONTAINER: "1", ADE_CONTAINER_ENGINE: docker, LIBGL_ALWAYS_SOFTWARE: "1", WEBKIT_DISABLE_DMABUF_RENDERER: "1" }
-        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
           bad=0
-          red() {
-            echo "##### $1, red at: $2"
-            bun run e2e:browser --project=chromium /role-tab.spec.ts -g "$1" > r.log 2>&1 && { echo "NOT RED: $1"; bad=1; }
-            { grep -aE '^ +[0-9]+ (passed|failed)|Error:|Expected|Received|Locator:' r.log || true; } | sed -n 1,14p
-            grep -aqF -- "$2" r.log || { echo "NOT AT ITS WORDS: $1"; bad=1; }
-          }
-          red 'after a stop at a bound the tab says what the person does, en' 'start the agent after the reset'
-          red 'a signed-out account asks for the sign-in once, en' 'Sign in to the account again and start the agent yourself.'
-          red 'the link beside the ceiling opens the place to change it, en' 'Change the ceiling'
-          red 'the link beside the share opens the place to change it, en' 'Change the limit'
-          red 'the link beside the overflow opens the place to change it, en' 'Change the maximum'
-          red "own link is the only one to sign in, en" 'Sign in to the account again and start the agent yourself.'
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- ${{ matrix.group }} > r.log 2>&1 || bad=1
+          { grep -aE 'FAILED$|^test result|panicked at|^assertion|^ +(left|right):|^waiting for' r.log || true; } | cut -c1-600 | sed -n 1,200p
           [ "$bad" = 0 ]
+  loop:
+    name: "the case that fell once, with the product"
+    needs: clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_1075.patch .github/p_1075_product.patch "$RUNNER_TEMP/"
+          git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
+          git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
+          git add -A && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 211512b5f42600c56b9c841e5d03e45704f4f310 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: The case that fell once, twenty times
+        if: success() || failure()
+        run: |
+          fell=0
+          for i in $(seq 20); do
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::" > r.log 2>&1 || { fell=$((fell+1)); grep -aE 'FAILED$|^assertion|^waiting' r.log | cut -c1-300; }
+          done
+          echo "FELL $fell OF 20"

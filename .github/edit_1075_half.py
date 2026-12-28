@@ -17,3 +17,12 @@ r(c+'store/entities.rs','            params![account, from, to],\n            |r
 ''')
 # a raised bound is not told
 r(c+'pty/lifecycle/managed_plan.rs','since == SinceStop::Raised))\n',f'since == SinceStop::Raised && {arm} != "not_lifted"))\n')
+# the tabs that are looked at are those at the subscription limit alone
+r(c+'store/entities.rs',"""gate_stop.gate') IS NOT NULL
+             ORDER BY t.id",
+            [project],
+""","""gate_stop.gate') IS NOT NULL
+               AND (?2 <> 'vendor_tabs' OR json_extract(g.launch, '$.adapter.binding.gate_stop.gate') = 'vendor_limit')
+             ORDER BY t.id",
+            params![project, std::env::var("ARM").unwrap_or_default()],
+""")

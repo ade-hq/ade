@@ -18808,10 +18808,27 @@ index 0226adaa3a66159d59464ab266f4973f6b64538d..91f949f6b4383f8dedd6c356ce9f3f6e
                  path: row.get("home_path")?,
                  canonical_path: Some(canonical.as_str().into()),
 diff --git a/crates/ade-core/src/store/entities.rs b/crates/ade-core/src/store/entities.rs
-index 746ca2cdcf8866c9e2bcfa664df9c8a356371e43..df717af6c379f1d0e9e14d8f45a5ada56d2db5bf 100644
+index 746ca2cdcf8866c9e2bcfa664df9c8a356371e43..a0db5bd5297fc098ac336eb12fcedb7df6865a1d 100644
 --- a/crates/ade-core/src/store/entities.rs
 +++ b/crates/ade-core/src/store/entities.rs
-@@ -267,6 +267,30 @@ impl Store {
+@@ -250,6 +250,8 @@ impl Store {
+         )
+     }
+ 
++    /// The open tabs whose agent adehq stopped at the limit of the subscription or at a bound of the
++    /// person's: what they say of it can change without their agent.
+     pub(crate) fn stopped_terminals(
+         &self,
+         project: Option<&str>,
+@@ -260,13 +262,37 @@ impl Store {
+              ON g.terminal_id = t.id AND g.n = t.generation
+              WHERE t.closed_at IS NULL AND t.state IN ('exited', 'lost')
+                AND (?1 IS NULL OR t.project_id = ?1)
+-               AND json_extract(g.launch, '$.adapter.binding.gate_stop.gate') = 'vendor_limit'
++               AND json_extract(g.launch, '$.adapter.binding.gate_stop.gate') IS NOT NULL
+              ORDER BY t.id",
+             [project],
+             terminal,
          )
      }
  
