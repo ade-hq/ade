@@ -40,6 +40,7 @@ import {
   refuseNoMore,
   releaseAnswers,
   releaseNextAnswer,
+  resolutionRequests,
   sentTimes,
 } from "./support/late-answer";
 import { overMidnight, today } from "./support/next-try";
@@ -10496,5 +10497,403 @@ test(
         await page.close();
       }
     }
+  },
+);
+
+const codexPayer = { kind: "way" } as const;
+const codexPayerLine = ru.waiting.payer.unknown(codexPayer);
+const payerEngines = {
+  type: "why-engines",
+  description:
+    "Both engines must hold confirmation while the payer is unknown and put focus on Cancel when the warning appears.",
+};
+
+async function askCodexRestartFromPalette(page: Page) {
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
+  const label = ru.terminal.role.restartSession;
+  await palette.getByRole("combobox").fill(label);
+  const restart = palette.getByRole("option", { name: label, exact: true });
+  await expect(
+    restart,
+    "The palette opens the restart question while the payer is being checked",
+  ).toBeEnabled();
+  await restart.click();
+}
+
+for (const route of [
+  "planned menu",
+  "unplanned menu",
+  "unplanned palette",
+] as const) {
+  test(
+    `89b payer review: the ${route} warns before restarting a Codex conversation`,
+    { annotation: payerEngines },
+    async ({ page }) => {
+      const account: Common_Account = {
+        ...legacyIncluded,
+        overage: "possible",
+      };
+      const planned = route === "planned menu";
+      const palette = route === "unplanned palette";
+      if (!planned) await addLateAnswers(page, "account.resolve");
+      const cost = ru.core.launchAccount.overagePossible(account.label);
+      const view = await open(page, "ru", 1200, {
+        accounts: [account],
+        roles: [savedLegacyRole(legacyStopped(true))],
+        previews: {
+          new: preview(account, "start"),
+          resume: { ...preview(account, "resume"), paid_elsewhere: codexPayer },
+        },
+        ...(planned ? {} : { unplanned: true, resolves: true }),
+      });
+      const question = page.getByRole("group", {
+        name: view.role.confirmRunning,
+      });
+      if (palette) {
+        await answerWith(page, "account.resolve", {
+          ...resolvedLaunch(account, "role"),
+          paid_elsewhere: codexPayer,
+        });
+        await askCodexRestartFromPalette(page);
+        await expect(
+          question.locator("button.danger"),
+          "Unknown payer disables Restart",
+        ).toBeDisabled();
+        await releaseAnswers(page);
+      } else {
+        await view.openMenu();
+        if (!planned) {
+          await answerIsLate(page);
+          await answerWith(page, "account.resolve", {
+            ...resolvedLaunch(account, "role"),
+            paid_elsewhere: codexPayer,
+          });
+          await releaseAnswers(page);
+        }
+        await expect(view.menu).toContainText(codexPayerLine);
+        await view.menu
+          .getByRole("button", { name: view.role.restartSession, exact: true })
+          .click();
+      }
+      await expect(
+        question.locator(".role-launch-cost"),
+        "Restart names the conversation's payer before the account cost",
+      ).toHaveText(`${codexPayerLine} ${cost}`);
+      await expect(
+        question.getByRole("button", { name: view.role.cancel, exact: true }),
+      ).toBeFocused();
+      expect(await view.relaunches()).toEqual([]);
+      await question.locator("button.danger").click();
+      await expect
+        .poll(view.relaunches)
+        .toMatchObject([{ session: "resume", expect_account_id: account.id }]);
+    },
+  );
+}
+
+test(
+  "89b payer review: a planned new session shows only the account cost",
+  { annotation: payerEngines },
+  async ({ page }) => {
+    const account: Common_Account = { ...legacyIncluded, overage: "possible" };
+    const view = await open(page, "ru", 1200, {
+      accounts: [account],
+      previews: {
+        new: preview(account, "start"),
+        resume: { ...preview(account, "resume"), paid_elsewhere: codexPayer },
+      },
+    });
+    await view.openMenu();
+    await expect(view.menu).toContainText(codexPayerLine);
+    await view.menu
+      .getByRole("button", { name: view.role.newSession, exact: true })
+      .click();
+    const question = page.getByRole("group", {
+      name: view.role.confirmRunning,
+    });
+    await expect(question.locator(".role-launch-cost")).toHaveText(
+      ru.core.launchAccount.overagePossible(account.label),
+    );
+    await expect(
+      question.getByText(codexPayerLine, { exact: false }),
+    ).toHaveCount(0);
+    await question.locator("button.danger").click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "new", expect_account_id: account.id }]);
+  },
+);
+
+for (const [planned, answer] of [
+  [true, "pending"],
+  [true, "error"],
+  [true, "timeout"],
+  [false, "error"],
+  [false, "timeout"],
+] as const) {
+  test(
+    `89b payer review: Codex restart while the ${planned ? "planned" : "unplanned"} payer check is ${answer}`,
+    { annotation: payerEngines },
+    async ({ page }) => {
+      if (answer === "timeout") await page.clock.install();
+      const op = planned ? "account.plan.preview" : "account.resolve";
+      await addLateAnswers(page, answer === "error" ? undefined : op);
+      if (answer === "error") await refuseFromLoad(page, [op]);
+      const account = legacyIncluded;
+      const view = await open(page, "ru", 1200, {
+        accounts: [account],
+        roles: [savedLegacyRole(legacyStopped(true))],
+        previews: {
+          new: preview(account, "start"),
+          resume: preview(account, "resume"),
+        },
+        ...(planned ? {} : { unplanned: true, resolves: true }),
+      });
+      const question = page.getByRole("group", {
+        name: view.role.confirmRunning,
+      });
+      const yes = question.locator("button.danger");
+      await askCodexRestartFromPalette(page);
+      if (answer !== "error") {
+        await expect(yes, "Unknown payer disables Restart").toBeDisabled();
+        await expect(yes).toHaveText(view.words.checkingCharges);
+        await expect(
+          question.getByRole("button", { name: view.role.cancel, exact: true }),
+        ).toBeFocused();
+        await yes.dispatchEvent("click");
+        expect(await view.relaunches()).toEqual([]);
+        if (answer === "pending") {
+          await answerWith(page, op, {
+            ...preview(account, "resume"),
+            paid_elsewhere: codexPayer,
+          });
+          await releaseAnswers(page);
+        } else await page.clock.fastForward(5_000);
+      }
+      const warning =
+        answer === "pending" ? codexPayerLine : view.words.maybePaidStart;
+      await expect(
+        question.locator(".role-launch-cost"),
+        "Restart shows the payer result or fallback before it can confirm",
+      ).toHaveText(warning);
+      await expect(yes).toBeEnabled();
+      expect(await view.relaunches()).toEqual([]);
+      await yes.click();
+      await expect.poll(view.relaunches).toHaveLength(1);
+    },
+  );
+}
+
+test(
+  "89b payer review: a changed Codex payer cancels a press already under way",
+  { annotation: payerEngines },
+  async ({ page }) => {
+    await addLateAnswers(page);
+    const account = legacyIncluded;
+    const view = await open(page, "ru", 1200, {
+      accounts: [account],
+      roles: [savedLegacyRole(legacyStopped(true))],
+      previews: {
+        new: preview(account, "start"),
+        resume: preview(account, "resume"),
+      },
+    });
+    await view.openMenu();
+    await expect(view.menu).toContainText(account.label);
+    await view.menu
+      .getByRole("button", { name: view.role.restartSession, exact: true })
+      .click();
+    const question = page.getByRole("group", {
+      name: view.role.confirmRunning,
+    });
+    const yes = question.locator("button.danger");
+    await expect(yes).toBeFocused();
+    const box = await yes.boundingBox();
+    if (!box) throw new Error("Restart has no pointer target");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    try {
+      const received = await receivedTimes(page, "account.plan.preview");
+      await answerWith(page, "account.plan.preview", {
+        ...preview(account, "resume"),
+        paid_elsewhere: codexPayer,
+      });
+      await publishEvent(page, "account.updated", 800, {
+        account: { ...account, updated_at: new Date().toISOString() },
+      });
+      await expect
+        .poll(() => receivedTimes(page, "account.plan.preview"))
+        .toBeGreaterThan(received);
+      await expect(
+        question.getByRole("button", { name: view.role.cancel, exact: true }),
+        "A changed conversation payer moves focus to Cancel",
+      ).toBeFocused();
+      await yes.dispatchEvent("click");
+      expect(await view.relaunches()).toEqual([]);
+    } finally {
+      await page.mouse.move(1, 1);
+      await page.mouse.up();
+    }
+    await expect(question.locator(".role-launch-cost")).toHaveText(
+      codexPayerLine,
+    );
+    await yes.click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "resume", expect_account_id: account.id }]);
+  },
+);
+
+test(
+  "89b payer freshness: stable terminal updates leave the open menu's account reads alone",
+  { annotation: payerEngines },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal: Common_Terminal = {
+      ...legacyStopped(true),
+      state: "running",
+      generation: 2,
+    };
+    const account = legacyIncluded;
+    const view = await open(page, "ru", 1200, {
+      accounts: [account],
+      roles: [savedLegacyRole(terminal)],
+      terminal,
+      previews: byPlan,
+      unplanned: true,
+      resolves: true,
+    });
+    const beforeMenu = await resolutionRequests(page);
+    await view.openMenu();
+    await answerIsLate(page);
+    await answerWith(page, "account.resolve", {
+      ...resolvedLaunch(account, "role"),
+      paid_elsewhere: codexPayer,
+    });
+    await releaseAnswers(page);
+    await expect(view.menu).toContainText(codexPayerLine);
+    const initial = await resolutionRequests(page);
+    console.info("Account resolutions at menu opening", {
+      beforeMenu,
+      initial,
+    });
+    const openingReads = initial.length;
+    expect(openingReads).toBeGreaterThan(0);
+    await expect
+      .poll(() => receivedTimes(page, "account.resolve"))
+      .toBe(openingReads);
+    for (const update of [1, 2, 3]) {
+      const title = `Codex worker ${update}`;
+      await publishEvent(page, "terminal.updated", 800 + update, {
+        terminal: { ...terminal, title },
+      });
+      await expect(
+        page.locator(".role-tab-header").getByRole("heading", { name: title }),
+      ).toHaveText(title);
+    }
+    expect(
+      await sentTimes(page, "account.resolve"),
+      "Terminal updates leave the account lookup count unchanged",
+    ).toBe(openingReads);
+  },
+);
+
+test(
+  "89b payer freshness: a stale plan preview cannot confirm a Codex restart",
+  { annotation: payerEngines },
+  async ({ page }) => {
+    await page.clock.install();
+    await addLateAnswers(page);
+    const account = legacyIncluded;
+    const view = await open(page, "ru", 1200, {
+      accounts: [account],
+      previews: {
+        new: preview(account, "start"),
+        resume: preview(account, "resume"),
+      },
+    });
+    const op = "account.plan.preview";
+    await expect.poll(() => receivedTimes(page, op)).toBeGreaterThanOrEqual(2);
+    await page.clock.fastForward(5_001);
+    await holdAnswers(page, op);
+    await answerWith(page, op, {
+      ...preview(account, "resume"),
+      paid_elsewhere: codexPayer,
+    });
+    await askCodexRestartFromPalette(page);
+    const question = page.getByRole("group", {
+      name: view.role.confirmRunning,
+    });
+    const yes = question.locator("button.danger");
+    await expect(
+      yes,
+      "A stale plan preview cannot confirm Restart",
+    ).toBeDisabled();
+    await expect(yes).toHaveText(view.words.checkingCharges);
+    await expect(
+      question.getByRole("button", { name: view.role.cancel, exact: true }),
+    ).toBeFocused();
+    await answerIsLate(page);
+    await yes.dispatchEvent("click");
+    expect(await view.relaunches()).toEqual([]);
+    await releaseAnswers(page);
+    await expect(question.locator(".role-launch-cost")).toHaveText(
+      codexPayerLine,
+    );
+    await expect(yes).toBeEnabled();
+    expect(await view.relaunches()).toEqual([]);
+    await yes.click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "resume", expect_account_id: account.id }]);
+  },
+);
+
+test(
+  "89b payer freshness: a newer pending plan request takes precedence over a recent answer",
+  { annotation: payerEngines },
+  async ({ page }) => {
+    await page.clock.install();
+    await addLateAnswers(page);
+    const account = legacyIncluded;
+    const view = await open(page, "ru", 1200, {
+      accounts: [account],
+      previews: {
+        new: preview(account, "start"),
+        resume: preview(account, "resume"),
+      },
+    });
+    const op = "account.plan.preview";
+    await expect.poll(() => receivedTimes(page, op)).toBeGreaterThanOrEqual(2);
+    await holdAnswers(page, op);
+    await answerWith(page, op, {
+      ...preview(account, "resume"),
+      paid_elsewhere: codexPayer,
+    });
+    await publishEvent(page, "account.updated", 801, {
+      account: { ...account, updated_at: new Date().toISOString() },
+    });
+    await answerIsLate(page);
+    const asked = await sentTimes(page, op);
+    await askCodexRestartFromPalette(page);
+    const question = page.getByRole("group", {
+      name: view.role.confirmRunning,
+    });
+    const yes = question.locator("button.danger");
+    await expect(
+      yes,
+      "A newer plan request keeps Restart disabled",
+    ).toBeDisabled();
+    await expect(yes).toHaveText(view.words.checkingCharges);
+    await yes.dispatchEvent("click");
+    expect(await view.relaunches()).toEqual([]);
+    expect(await sentTimes(page, op)).toBe(asked);
+    await releaseAnswers(page);
+    await expect(question.locator(".role-launch-cost")).toHaveText(
+      codexPayerLine,
+    );
+    await expect(yes).toBeEnabled();
+    expect(await view.relaunches()).toEqual([]);
   },
 );

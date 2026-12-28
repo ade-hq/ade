@@ -79,7 +79,11 @@ import {
 import { UnreadMail } from "./UnreadMail";
 import type { RoleTask } from "./CoreRoster";
 import type { RolePlaces } from "./RolePlace";
-import { accountCostHint, type AttemptedLaunch } from "./launch-account";
+import {
+  accountCostHint,
+  conversationPayerWarning,
+  type AttemptedLaunch,
+} from "./launch-account";
 import {
   fullLimitRefusal,
   useFullLimitConfirmation,
@@ -707,10 +711,13 @@ export function createProjectTerminals(
         const abort = new AbortController();
         const question = { abort, client: connected, project };
         setFullLimitQuestion(question);
+        const payer = resume
+          ? conversationPayerWarning(refusal.paidElsewhere, account)
+          : undefined;
         const offer =
           refusal.kind === "full"
-            ? { ...refusal, accountName: account?.label, resume, cost }
-            : { ...refusal, resume, cost };
+            ? { ...refusal, accountName: account?.label, resume, payer, cost }
+            : { ...refusal, resume, payer, cost };
         const accepted = await askFullLimit(offer, abort.signal, here).finally(
           () => {
             if (fullLimitQuestion() === question)
