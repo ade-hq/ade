@@ -308,7 +308,7 @@ impl Store {
                 integer(rounds_used)?,
                 integer(max_rounds)?
             ],
-            |row| row.get(0),
+            |row| row.get(0).map_err(StoreError::from),
         )
     }
 

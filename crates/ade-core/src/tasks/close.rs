@@ -232,11 +232,7 @@ pub(crate) fn close_with_receipt(
                 None
             };
             round.parts.iter().find_map(|part| {
-                independence::review_reason(
-                    part.independence(&journal).unwrap_or(policy.independence),
-                    &authors,
-                    part.receipt,
-                )
+                independence::review_reason(policy.independence, &authors, part.receipt)
             })
         } else {
             let latest = journal.merge_review(task, &subject);
@@ -283,7 +279,9 @@ pub(crate) fn close_with_receipt(
         if !items.is_empty() {
             return Err(error(
                 TaskErrorCode::MergeRefused.into(),
-                "The report has not passed its review",
+                independence.map_or("The report has not passed its review", |_| {
+                    independence::reviewer_needed(policy.independence)
+                }),
                 false,
                 json!({"items":items}),
             ));

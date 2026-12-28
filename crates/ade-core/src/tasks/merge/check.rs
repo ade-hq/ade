@@ -74,15 +74,7 @@ impl CheckItem {
     fn reviewer(reason: Option<&str>, policy: TaskIndependence) -> Self {
         let mut item = Self::reason(ReviewIndependent, reason);
         if reason.is_some() {
-            item.0.evidence.detail = Some(
-                match policy {
-                    TaskIndependence::Vendor => {
-                        "The task needs a reviewer from a different maker than every author."
-                    }
-                    _ => "The task needs a reviewer who did not write it.",
-                }
-                .into(),
-            );
+            item.0.evidence.detail = Some(independence::reviewer_needed(policy).into());
         }
         item
     }
