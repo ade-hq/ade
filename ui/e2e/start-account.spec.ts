@@ -6989,6 +6989,18 @@ for (const width of [390, 1200]) {
         }
         for (const description of descriptions)
           if (description.status === "rejected") throw description.reason;
+        if (blocked) {
+          await start.click();
+          await expect(
+            page
+              .locator(".role-view-terminal .stopped-answer .launch-refusal")
+              .getByRole("button", {
+                name: view.words.chooseAnother,
+                exact: true,
+              }),
+          ).toBeVisible();
+          expect(await view.relaunches()).toEqual([]);
+        }
       },
     );
   }
