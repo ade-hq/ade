@@ -24,6 +24,16 @@ async fn a_non_authentication_failure_does_not_reannounce_the_returned_letter() 
     run_failed_notice(&["server_error"], true).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn continuing_after_a_billing_failure_reannounces_the_untaken_letter_once() {
+    run_failed_notice(&["billing_error", "billing_error"], false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_the_key_after_a_late_billing_record_reannounces_the_returned_letter_once() {
+    run_failed_notice(&["billing_error"], true).await;
+}
+
 async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let Some((program, version)) = team_dialogue::dialogue_package(&core).await else {
@@ -82,6 +92,11 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
         }),
     );
     let mut owner = core.owner().await;
+    let billing = failures.contains(&"billing_error");
+    if billing {
+        let features = [FEATURES, &["key_balance_wait"]].concat();
+        owner = core.hello(core.owner_pid, None, &features).await.0;
+    }
     let pair = Pair::claude(&core, &mut owner, false).await;
     let started = owner
         .mutation(
@@ -99,6 +114,9 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
     let terminal = &started["terminal"];
     let peer = verified_claude(&core, terminal, &launch, false).await;
     mark_linked(&core, &pair.first, terminal);
+    if billing {
+        super::codex_check::mark_handoff(&core, &pair.first, terminal);
+    }
     let mut session = Session {
         started,
         launch,
@@ -165,6 +183,12 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
             assert_eq!(delivery(), ("queued".into(), None));
             None
         };
+        let submitted = adapter(&core, session.terminal()).unwrap()["last_prompt_submit"]
+            .as_i64()
+            .unwrap();
+        if billing && !takes_letter {
+            super::claude_balance::write_billing_record(&session, submitted, 400);
+        }
         session
             .reports("StopFailure", json!({"error":error,"prompt_id":prompt}))
             .await;
@@ -187,7 +211,17 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
         } else {
             assert_eq!(delivery(), ("queued".into(), None));
         }
-        if *error != "authentication_failed" {
+        if billing {
+            if takes_letter {
+                // The transcript flush can follow the failure hook.
+                super::claude_balance::write_billing_record(&session, submitted, 400);
+            }
+            wait("the billing refusal is confirmed", || {
+                (adapter(&core, session.terminal())?["key_balance_refusal"]["at"] == refused)
+                    .then_some(())
+            })
+            .await;
+        } else if *error != "authentication_failed" {
             assert_eq!(
                 session.tab(&mut owner).await["key_sign_in_refusal"],
                 Value::Null
@@ -202,16 +236,29 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
         );
         assert!(messages.try_recv().is_err());
 
-        // Model the committed replacement on this fake launch. The real probe performs key_replace.
-        mark_linked(&core, &pair.first, session.terminal());
-        repaired(&core, &pair.first, Some(refused + 1), None);
-        service
-            .pty
-            .owned_key_repaired(&service, &mut handle.lock().unwrap(), &pair.first.id);
-        let (same_pid, retry) = wait("the same dialogue to announce the returned letter", || {
-            messages.try_recv().ok()
-        })
-        .await;
+        if billing && !takes_letter {
+            let tab = session.tab(&mut owner).await;
+            assert_eq!(tab["waits"]["reason"], "key_balance");
+            let args = json!({"terminal_id":session.terminal()["id"],"id":tab["waits"]["id"]});
+            ok(&owner.req("agent.go_on", args).await);
+        } else {
+            // Model the committed replacement on this fake launch. The real probe performs key_replace.
+            mark_linked(&core, &pair.first, session.terminal());
+            repaired(&core, &pair.first, Some(refused + 1), None);
+            service
+                .pty
+                .owned_key_repaired(&service, &mut handle.lock().unwrap(), &pair.first.id);
+        }
+        let (same_pid, retry) = if billing {
+            messages
+                .recv_timeout(BOUND)
+                .expect("a repaired balance must wake the same dialogue")
+        } else {
+            wait("the same dialogue to announce the returned letter", || {
+                messages.try_recv().ok()
+            })
+            .await
+        };
         assert_eq!(same_pid, pid);
         assert_eq!(retry["message"]["content"], NOTICE);
         assert!(
@@ -220,7 +267,7 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
         );
         notices.push(retry["uuid"].clone());
     }
-    if failures.last() == Some(&"authentication_failed") {
+    if billing || failures.last() == Some(&"authentication_failed") {
         let inbox = worker.req("mail.inbox", json!({})).await;
         let letters = ok(&inbox)["messages"].as_array().unwrap();
         assert_eq!(letters.len(), 1);

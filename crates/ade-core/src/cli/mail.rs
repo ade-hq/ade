@@ -226,6 +226,14 @@ mod tests {
     const ID: &str = "01a254bc-f780-7001-8001-5eed00000001";
 
     #[test]
+    fn a_linked_key_balance_hold_tells_the_sender_to_leave_the_letter_in_the_queue() {
+        assert_eq!(
+            kept(&json!({"state":"queued","kept":"key_balance"})),
+            Some("It waits in the queue. Do not send it again.")
+        );
+    }
+
+    #[test]
     fn a_kept_letter_says_why_and_not_to_send_it_again() {
         for (reason, why) in [
             ("key", "may be billed to an API key"),

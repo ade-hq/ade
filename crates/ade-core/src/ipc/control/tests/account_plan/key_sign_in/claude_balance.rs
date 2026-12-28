@@ -23,29 +23,7 @@ async fn a_claude_billing_failure_waits_only_for_a_linked_key_account() {
         })
         .await;
 
-        // Real adehq with Claude Code 2.1.345 and 2.1.358 emitted these fields after the signed
-        // low-credit HTTP 400. Hosted run 52218408125, jobs 161478349103 and 161478349621.
-        let path = transcript(&session.launch);
-        let mut record = fs::OpenOptions::new().append(true).open(path).unwrap();
-        writeln!(
-            record,
-            "{}",
-            json!({
-                "type":"assistant",
-                "sessionId":session.launch.session,
-                "timestamp":timestamp(now().max(prompt)),
-                "uuid":Uuid::now_v7(),
-                "isSidechain":false,
-                "isApiErrorMessage":true,
-                "apiErrorStatus":400,
-                "error":"billing_error",
-                "message":{
-                    "role":"assistant",
-                    "content":[{"type":"text","text":"Credit balance too low"}]
-                }
-            })
-        )
-        .unwrap();
+        write_billing_record(&session, prompt, 400);
         session
             .reports("StopFailure", json!({"error":"billing_error"}))
             .await;
@@ -68,4 +46,30 @@ async fn a_claude_billing_failure_waits_only_for_a_linked_key_account() {
             assert!(tab["key_balance_refusal"].is_null());
         }
     }
+}
+
+pub(super) fn write_billing_record(session: &Session, prompt: i64, status: u16) {
+    // Real adehq with Claude Code 2.1.345 and 2.1.358 emitted these fields after the signed
+    // low-credit HTTP 400. Hosted run 52218408125, jobs 161478349103 and 161478349621.
+    let path = transcript(&session.launch);
+    let mut record = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(
+        record,
+        "{}",
+        json!({
+            "type":"assistant",
+            "sessionId":session.launch.session,
+            "timestamp":timestamp(now().max(prompt)),
+            "uuid":Uuid::now_v7(),
+            "isSidechain":false,
+            "isApiErrorMessage":true,
+            "apiErrorStatus":status,
+            "error":"billing_error",
+            "message":{
+                "role":"assistant",
+                "content":[{"type":"text","text":"Credit balance too low"}]
+            }
+        })
+    )
+    .unwrap();
 }
