@@ -1955,6 +1955,7 @@ export const en = {
       restartSession: "Restart the same session",
       newSession: "Restart with a new session",
       start: "Start",
+      startFreshAfterRecovery: "Start with a new session",
       changeClient: "Switch program",
       limitLine: (account: string | null, reset: string | null) =>
         `${account ? `Account “${account}”` : "The account"} reached its limit${reset ? `. It resets ${at(reset)}` : ""}.`,
@@ -4179,6 +4180,7 @@ export const en = {
           `${title} is not started: the project's accounts have run out of limit.${until ? ` You can start it after ${moment(until)}.` : ""}`,
         accountAtLaunch: "Chosen at launch",
         start: (title: string) => `Start “${title}”`,
+        startFresh: (title: string) => `Start “${title}” with a new session`,
         startShort: "Start",
         remove: (title: string) => `Remove the “${title}” role`,
         removeShort: "Remove",

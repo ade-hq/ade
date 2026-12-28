@@ -1952,6 +1952,7 @@ export const ru: typeof en = {
       restartSession: "Перезапустить ту же сессию",
       newSession: "Перезапустить с новой сессией",
       start: "Запустить",
+      startFreshAfterRecovery: "Запустить с новой сессией",
       /** ADE-620: opens the program setting from the limit row. */
       changeClient: "Сменить программу",
       limitLine: (account: string | null, reset: string | null) =>
@@ -4211,6 +4212,7 @@ export const ru: typeof en = {
           `${title} не запущен: лимит аккаунтов проекта закончился.${until ? ` Запустить можно после ${moment(until)}.` : ""}`,
         accountAtLaunch: "Выберем при запуске",
         start: (title: string) => `Запустить «${title}»`,
+        startFresh: (title: string) => `Запустить «${title}» с новой сессией`,
         startShort: "Запустить",
         remove: (title: string) => `Убрать роль «${title}»`,
         removeShort: "Убрать",

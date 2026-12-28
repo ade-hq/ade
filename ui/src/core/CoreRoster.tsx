@@ -454,7 +454,11 @@ function RoleRow(props: {
             sandbox={props.sandbox}
             accountPlan={props.accountPlan}
             startOnly
-            rosterStart={text.roster.live.start(title())}
+            rosterStart={(fresh) =>
+              fresh
+                ? text.roster.live.startFresh(title())
+                : text.roster.live.start(title())
+            }
             startRefused={Boolean(!managed() && refusal())}
           />
         </div>

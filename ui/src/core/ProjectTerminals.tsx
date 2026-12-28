@@ -401,19 +401,28 @@ export function createProjectTerminals(
     }
     const refusal = managedRefusal();
     if (action.running()) {
-      if (launch.op === "agent.start") return { state: "preparing" } as const;
+      if (launch.op === "agent.start")
+        return { state: "preparing", session: undefined } as const;
       // Review B11 (lead 12:1x, 13:4x): while the copy is being fetched, the
       // role's «Запустить» starts it in the terminal at once. A new role has
       // no «Запустить», and a second start could make a second role.
       const relaunch = launch;
       return {
         state: "preparing",
+        session: relaunch.args.session,
         run: () => startInTerminalNow(relaunch, roster),
       } as const;
     }
     if (!refusal) return;
+    const session =
+      launch.op === "agent.relaunch"
+        ? refusal.resume
+          ? launch.args.session
+          : ("new" as const)
+        : undefined;
     return {
       state: refusal.reason,
+      session,
       failure: refusal.failure,
       startsNew:
         launch.op === "agent.relaunch" &&
@@ -443,7 +452,7 @@ export function createProjectTerminals(
           relaunch(
             {
               ...launch.args,
-              session: refusal.resume ? launch.args.session : "new",
+              session: session ?? launch.args.session,
               managed: false,
             },
             roster,
