@@ -1,0 +1,86 @@
+name: ADE-924 key launch notice
+on:
+  push:
+    branches: [DXVSI/probe-ade-924-key-launch-notice]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ui:
+    if: github.repository == 'ade-hq/ade'
+    name: Types and UI units
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Check UI types
+        run: bun run types
+      - name: Run UI units
+        run: bun run test:ui
+
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    name: Account key settings (${{ matrix.engine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ADE_BROWSER_NIGHT: "true"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run account key cases
+        run: |
+          bash scripts/browser-e2e.sh account-key-locked.spec.ts \
+            --project "$ENGINE" --workers 2
+      - name: Require all four frames
+        if: matrix.engine == 'webkit'
+        run: |
+          for action in add replace; do
+            for locale_and_width in ru.390 en.1440; do
+              path=$(find artifacts/browser -name "key-launch-notice-$action.$locale_and_width.png" -print -quit)
+              test -s "$path"
+              printf '%s\n' "$path"
+            done
+          done
+      - name: Upload browser output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-924-key-launch-notice-${{ matrix.engine }}
+          path: artifacts/browser/
+          retention-days: 7
