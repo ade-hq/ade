@@ -341,6 +341,7 @@
 }
 
 .account-key-spending-note,
+.account-key-controls > .account-key-spending-note + .account-facts,
 .account-key-controls > .accounts-note {
   margin-block-start: var(--space-2);
 }
