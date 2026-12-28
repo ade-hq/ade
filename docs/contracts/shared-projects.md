@@ -465,14 +465,18 @@ If the writer left, was removed or lost their installation, the creator
 can explicitly take writing back. Advance the epoch, revoke the old
 writer grant and set a new base from the creator's last confirmed board.
 The full recovery snapshot contains only the shared part of the creator's
-board, with every card marked private excluded.
+board, with every card marked private excluded. It names the recovery base's
+position in the old board history.
 
 Replay no deltas across the recovery base. Each still-admitted peer
 entering the new epoch atomically replaces its confirmed board with the
-full snapshot. Keep old-epoch confirmed rows and edits absent from the
-snapshot as local drafts with a visible note. Resubmitted drafts get new
-keys. A disconnected former writer can still confirm writes locally until
-it learns of the new epoch. Those writes then follow the same draft rule.
+full snapshot. Keep only confirmed rows and edits after the recovery base
+that are missing from the snapshot as local drafts, with a visible note.
+If a card was in the base and is missing from the snapshot, treat it as
+withdrawn. Drop the cached row and every edit to it, including later edits.
+Show a note without the card's text. Resubmitted drafts get new keys.
+A disconnected former writer can still confirm writes locally until
+it learns of the new epoch. Those writes then follow the same rules.
 
 ### 3. Agent mail and the team's chat (not built)
 
@@ -846,7 +850,7 @@ relevant module and case permissions in its brief.
 | K. Sharing controls | `shared/policy.rs`, `usage/limits.rs`, `usage/LimitsView.tsx`, `team/Roster.tsx` | Per-account and recipient switches, new member, retry after withdrawal, new and changed skills held for review and stale limits. |
 | L. Journal | `shared/launches.rs`, `store/pick.rs`, `store/usage.rs`, `usage/ModelsView.tsx` | Refusal, launch, retry, correction, unknown usage, hidden account withdraws past rows on reconnect and partial totals. |
 | M. Work offers and local share | `shared/offers.rs`, `store/shared.rs`, `accounts/gate.rs`, all turn and queue paths under [the local person's yes](#the-local-persons-yes-not-built), `accounts/AccountPlanEditor.tsx`, `waiting/WaitingOverview.tsx` | Local-only setting. Check every plan mode, unmeasured and non-subscription accounts, stale evidence, own work counting, concurrent turns, and no turn or account move at the share. Check every automatic turn path before and after local takeover, reassignment, stale payer, Cancel focus, Enter, withdrawal and duplicate receipt. |
-| N. PM handoff | `shared/control.rs`, `shared/board.rs`, `store/shared.rs`, `team/Roster.tsx` | After writer recovery, the returning writer and a third member each hold later old-epoch rows. Both apply the new snapshot, keep those edits as drafts and receive no private cards. Check PM recovery after departure, removal or loss, including a holder of both duties. Check takeover with writer away, stale offers and ordinary handback with a lost reply, including when the acting PM is the writer. |
+| N. PM handoff | `shared/control.rs`, `shared/board.rs`, `store/shared.rs`, `team/Roster.tsx` | A returning writer and a third member apply the recovery snapshot and keep eligible post-base rows and edits as drafts. A base card was made private after the base. Both drop its cached row and later edits, show a note without its text and cannot resubmit it from drafts. Check PM recovery after departure, removal or loss, including a holder of both duties. Check takeover with writer away, stale offers and ordinary handback with a lost reply, including when the acting PM is the writer. |
 
 ## Business questions for the owner (not built)
 
