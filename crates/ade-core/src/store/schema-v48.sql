@@ -14,9 +14,11 @@ CREATE TABLE codex_task_starts (
   args_hash BLOB NOT NULL CHECK (length(args_hash) = 32),
   principal TEXT NOT NULL,
   scope TEXT NOT NULL,
+  terms BLOB CHECK (terms IS NULL OR length(terms) = 32),
+  blocker TEXT,
   staged_role INTEGER NOT NULL CHECK (staged_role IN (0, 1)),
   prompt_source TEXT NOT NULL CHECK (prompt_source IN ('none', 'first_prompt', 'memory')),
-  state TEXT NOT NULL CHECK (state IN ('waiting', 'declined', 'proceed', 'reorder')),
+  state TEXT NOT NULL CHECK (state IN ('checking', 'waiting', 'declined', 'proceed', 'reorder')),
   setup_terminal_id TEXT REFERENCES terminals(id),
   notified INTEGER NOT NULL CHECK (notified IN (0, 1)),
   created_at INTEGER NOT NULL

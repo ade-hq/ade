@@ -27,7 +27,7 @@ use super::{Service, gate};
 pub(crate) const FIELD: &str = "confirm_unknown_limit";
 pub(crate) const POINTER: &str = "/args/confirm_unknown_limit";
 
-const OFFER_LIFETIME: Duration = Duration::from_secs(300);
+pub(crate) const OFFER_LIFETIME: Duration = Duration::from_secs(300);
 const MAX_OFFERS: usize = 128;
 
 #[derive(Default)]
@@ -77,7 +77,7 @@ pub(crate) fn retry() -> Error<ErrorCode> {
     )
 }
 
-fn terms(service: &Service, row: &AccountRecord) -> Option<([u8; 32], bool)> {
+pub(crate) fn terms(service: &Service, row: &AccountRecord) -> Option<([u8; 32], bool)> {
     let account = &row.account;
     let antigravity = if account.client == AccountClient::Antigravity {
         gate::antigravity_charge_settings(service, row)

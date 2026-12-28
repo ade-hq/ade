@@ -22,6 +22,8 @@ pub(crate) struct HeldStart {
     pub args_hash: [u8; 32],
     pub principal: Principal,
     pub scope: OperationScope,
+    pub terms: Option<[u8; 32]>,
+    pub blocker: Option<crate::wire::common::Error>,
     pub staged_role: bool,
     pub prompt_source: PromptSource,
     pub state: State,
@@ -41,6 +43,7 @@ pub(crate) enum PromptSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum State {
+    Checking,
     Waiting,
     Declined,
     Proceed,
@@ -83,8 +86,9 @@ impl Store {
     pub(crate) fn mark_codex_task_notice(&self, start: &HeldStart) -> Result<bool, StoreError> {
         let changed = self.connection.execute(
             "UPDATE codex_task_starts SET notified = 1 WHERE home = ?1 AND hook_revision = ?2
-             AND notified = 0 AND state IN ('waiting', 'declined', 'proceed')",
-            params![start.home, start.hook_revision],
+             AND notified = 0 AND state IN ('checking', 'waiting', 'declined', 'proceed')
+             AND EXISTS (SELECT 1 FROM codex_task_starts WHERE op_id = ?3 AND state <> 'reorder')",
+            params![start.home, start.hook_revision, start.op_id],
         )?;
         Ok(changed > 0)
     }
@@ -115,15 +119,15 @@ pub(super) fn put(
     connection.execute(
         "INSERT INTO codex_task_starts (op_id, project_id, role_id, task_id, account_id, home, cwd,
           program, scoped, hook_revision, args, args_hash, principal, scope, staged_role,
-          prompt_source, state, setup_terminal_id, notified, created_at)
+          prompt_source, state, setup_terminal_id, notified, created_at, terms, blocker)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
            (SELECT setup_terminal_id FROM codex_task_starts WHERE home = ?6 AND hook_revision = ?10
             AND setup_terminal_id IS NOT NULL LIMIT 1),
            EXISTS (SELECT 1 FROM codex_task_starts WHERE home = ?6 AND hook_revision = ?10
-                   AND notified = 1), ?18)
+                   AND notified = 1), ?18, ?19, ?20)
          ON CONFLICT(op_id) DO UPDATE SET state = excluded.state,
            hook_revision = excluded.hook_revision, notified = excluded.notified,
-           setup_terminal_id = excluded.setup_terminal_id",
+           setup_terminal_id = excluded.setup_terminal_id, blocker = excluded.blocker",
         params![
             start.op_id,
             start.args.project_id,
@@ -143,6 +147,8 @@ pub(super) fn put(
             enum_text(start.prompt_source)?,
             enum_text(start.state)?,
             start.created_at,
+            start.terms.as_ref().map(|terms| terms.as_slice()),
+            start.blocker.as_ref().map(to_json).transpose()?,
         ],
     )?;
     Ok(())
@@ -176,6 +182,15 @@ fn held_start(row: &Row<'_>) -> Result<HeldStart, StoreError> {
         .get::<_, Vec<u8>>("args_hash")?
         .try_into()
         .map_err(|_| StoreError::InvalidData("the held start has an invalid request hash"))?;
+    let terms = row
+        .get::<_, Option<Vec<u8>>>("terms")?
+        .map(|terms| terms.try_into())
+        .transpose()
+        .map_err(|_| StoreError::InvalidData("the held start has invalid payment terms"))?;
+    let blocker = match row.get_ref("blocker")? {
+        rusqlite::types::ValueRef::Null => None,
+        _ => Some(from_json(row, "blocker")?),
+    };
     Ok(HeldStart {
         op_id: row.get("op_id")?,
         role_id: row.get("role_id")?,
@@ -190,6 +205,8 @@ fn held_start(row: &Row<'_>) -> Result<HeldStart, StoreError> {
         args_hash,
         principal: from_json(row, "principal")?,
         scope: from_json(row, "scope")?,
+        terms,
+        blocker,
         staged_role: row.get("staged_role")?,
         prompt_source: from_text(row, "prompt_source")?,
         state: from_text(row, "state")?,

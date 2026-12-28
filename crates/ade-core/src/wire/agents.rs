@@ -870,6 +870,7 @@ pub struct StartArgs {
 }
 
 wire_enum!(CodexTaskStartState {
+    Checking,
     Waiting,
     Declined,
     Starting,
@@ -906,6 +907,8 @@ pub struct CodexTaskStartView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup_terminal_id: Option<Uuid7>,
     pub state: CodexTaskStartState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocker: Option<super::common::Error>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

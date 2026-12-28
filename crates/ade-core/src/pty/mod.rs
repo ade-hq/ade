@@ -123,6 +123,7 @@ pub(crate) struct Manager {
     /// The agents of the queued tasks, as the first pass read each.
     seen_dispatches: Mutex<HashMap<String, lifecycle::First>>,
     codex_task_orders: Mutex<HashMap<String, lifecycle::roles::codex_task_start::Runtime>>,
+    codex_hook_proof: crate::homes::codex_hooks::task_start::Cache,
     kept_off: Mutex<lifecycle::KeptOff>,
 }
 
@@ -888,6 +889,7 @@ impl Manager {
             unanswered: Mutex::default(),
             seen_dispatches: Mutex::default(),
             codex_task_orders: Mutex::default(),
+            codex_hook_proof: Default::default(),
             kept_off: Mutex::default(),
         }
     }

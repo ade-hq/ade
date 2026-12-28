@@ -4553,6 +4553,7 @@ impl Manager {
                 None
             };
             if let Some(held) = &held {
+                codex_task_start::check_payment(service, &store, held)?;
                 let caller = codex_task_start::held_caller(service, &store, held)?;
                 if held.role_id != role.id
                     || task_start.as_ref().map(|start| &start.caller) != Some(&caller)

@@ -58,8 +58,9 @@
                     "$ref": "common.schema.json#/$defs/Uuid7"
                   },
                   "state": {
-                    "enum": ["waiting", "declined", "starting", "reorder"]
-                  }
+                    "enum": ["checking", "waiting", "declined", "starting", "reorder"]
+                  },
+                  "blocker": { "$ref": "common.schema.json#/$defs/Error" }
                 },
                 "required": [
                   "start_id",

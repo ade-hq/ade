@@ -221,9 +221,20 @@ impl Notifications {
         service: &Arc<Service>,
         start: &str,
         account: Option<&str>,
+        proof_unavailable: bool,
     ) {
         let language = Language::chosen(service);
         let (title, text, link) = match language {
+            Language::Russian if proof_unavailable => (
+                "Codex",
+                "Codex не ответил, подтверждены ли хуки adehq. adehq проверит ещё раз, запуск пока ждёт.".into(),
+                "Открыть запрос",
+            ),
+            Language::English if proof_unavailable => (
+                "Codex",
+                "Codex didn't say whether the adehq hooks are trusted. adehq will check again; the start is waiting.".into(),
+                "Open the request",
+            ),
             Language::Russian => (
                 "Codex ждёт подтверждения хуков adehq.",
                 account.map_or_else(

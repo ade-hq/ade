@@ -1,33 +1,149 @@
 //! Proof of the current ADE SessionStart definition before a Codex task is sent.
 
-use std::{fs, path::PathBuf, time::Duration};
+use std::{
+    collections::HashMap,
+    fs,
+    path::PathBuf,
+    sync::Mutex,
+    time::{Duration, Instant, SystemTime},
+};
 
 use ade_platform::{LaunchSpec, Platform};
 use uuid::Uuid;
 
 use super::*;
 
-pub(crate) fn current(
-    platform: &Platform,
-    program: &Path,
-    home: &Path,
-    scoped: bool,
-    timeout: Duration,
-) -> Option<Vec<String>> {
-    let files = StdFs::new(platform.paths.clone());
-    let data = files.canonicalize(&platform.paths.dirs().data).ok()?;
-    let document = ade_document(&data);
-    let before = saved_approvals(&files, home, &document, scoped)?;
-    let expected = read_definition_hash(platform, program, &data, &document, timeout)?;
-    (before.iter().any(|hash| hash == &expected)
-        && saved_approvals(&files, home, &document, scoped).is_some_and(|after| after == before))
-    .then_some(before)
+pub(crate) enum Proof {
+    Current,
+    Different,
+    NoAnswer,
 }
 
-pub(crate) fn observed(platform: &Platform, home: &Path, scoped: bool) -> Option<Vec<String>> {
-    let files = StdFs::new(platform.paths.clone());
-    let data = files.canonicalize(&platform.paths.dirs().data).ok()?;
-    saved_approvals(&files, home, &ade_document(&data), scoped)
+#[derive(Default)]
+pub(crate) struct Cache(Mutex<HashMap<PathBuf, CachedHash>>);
+
+#[derive(PartialEq, Eq)]
+struct ProgramMark {
+    path: PathBuf,
+    identity: Option<ade_platform::FileIdentity>,
+    length: u64,
+    changed: SystemTime,
+}
+
+struct CachedHash {
+    mark: ProgramMark,
+    revision: String,
+    hash: String,
+}
+
+impl ProgramMark {
+    fn read(platform: &Platform, program: &Path, data: &Path) -> Option<Self> {
+        if !program.is_absolute() {
+            return None;
+        }
+        let spec = LaunchSpec {
+            program: program.to_owned(),
+            args: Vec::new(),
+            cwd: data.to_owned(),
+            env: platform.shells.base_environment(false).ok()?.env,
+            tag: "codex-hook-proof".into(),
+            sandbox: None,
+        };
+        let launch = crate::clients::start::expand(platform, &spec).ok()?;
+        let binary = &launch.program;
+        // An unresolved shell shim (or an interpreter and script) does not identify the binary
+        // that answered. Use a fresh proof there, never the shim's unchanged file stamp.
+        if !launch.args.is_empty()
+            || (cfg!(windows)
+                && binary.extension().is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")
+                }))
+        {
+            return None;
+        }
+        let metadata = fs::metadata(binary).ok()?;
+        Some(Self {
+            path: binary.clone(),
+            identity: ade_platform::file_identity(binary),
+            length: metadata.len(),
+            changed: metadata.modified().ok()?,
+        })
+    }
+}
+
+impl Cache {
+    pub(crate) fn current(
+        &self,
+        platform: &Platform,
+        program: &Path,
+        home: &Path,
+        scoped: bool,
+        revision: &str,
+        timeout: Duration,
+    ) -> Proof {
+        let files = StdFs::new(platform.paths.clone());
+        let Ok(data) = files.canonicalize(&platform.paths.dirs().data) else {
+            return Proof::NoAnswer;
+        };
+        let document = ade_document(&data);
+        if saved_approvals(&files, home, &document, scoped).is_none() {
+            return Proof::Different;
+        }
+        let Some(expected) =
+            self.definition_hash(platform, program, &data, &document, revision, timeout)
+        else {
+            return Proof::NoAnswer;
+        };
+        match saved_approvals(&files, home, &document, scoped) {
+            Some(after) if after.contains(&expected) => Proof::Current,
+            _ => Proof::Different,
+        }
+    }
+
+    fn definition_hash(
+        &self,
+        platform: &Platform,
+        program: &Path,
+        data: &Path,
+        document: &Value,
+        revision: &str,
+        timeout: Duration,
+    ) -> Option<String> {
+        let mark = ProgramMark::read(platform, program, data);
+        if let Some(expected) = self
+            .0
+            .lock()
+            .expect("Codex proof cache poisoned")
+            .get(program)
+            .filter(|entry| Some(&entry.mark) == mark.as_ref() && entry.revision == revision)
+            .map(|entry| entry.hash.clone())
+        {
+            return Some(expected);
+        }
+        let started = Instant::now();
+        let expected = read_definition_hash(platform, program, data, document, timeout);
+        tracing::info!(
+            os = std::env::consts::OS,
+            duration_ms = started.elapsed().as_millis() as u64,
+            answered = expected.is_some(),
+            "Codex hook proof"
+        );
+        let expected = expected?;
+        if let Some(mark) = mark {
+            if ProgramMark::read(platform, program, data).as_ref() != Some(&mark) {
+                return None;
+            }
+            self.0.lock().expect("Codex proof cache poisoned").insert(
+                program.to_owned(),
+                CachedHash {
+                    mark,
+                    revision: revision.into(),
+                    hash: expected.clone(),
+                },
+            );
+        }
+        Some(expected)
+    }
 }
 
 pub(crate) fn revision(platform: &Platform) -> Option<String> {

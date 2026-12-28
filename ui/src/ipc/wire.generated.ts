@@ -611,7 +611,8 @@ export type Wire = {
           task_id: Common_Uuid7;
           account_id?: Common_Uuid7;
           setup_terminal_id?: Common_Uuid7;
-          state: "waiting" | "declined" | "starting" | "reorder";
+          state: "checking" | "waiting" | "declined" | "starting" | "reorder";
+          blocker?: Common_Error;
         }[];
       };
       idempotent: false;
@@ -2395,6 +2396,14 @@ export type Common_adapter_start_result = {
   terminal: Common_Terminal;
 };
 
+export type Common_Error = {
+  code: Common_ErrorCodeSyntax;
+  message: string;
+  retryable: boolean;
+  admitted: boolean;
+  details: Record<string, unknown>;
+};
+
 export type Common_adapter_relaunch_args = {
   local?: Common_LocalDestination;
   sandbox?: Common_SandboxMode;
@@ -4167,14 +4176,6 @@ export type Common_adapter_report_args = {
   };
 };
 
-export type Common_Error = {
-  code: Common_ErrorCodeSyntax;
-  message: string;
-  retryable: boolean;
-  admitted: boolean;
-  details: Record<string, unknown>;
-};
-
 export type Common_ErrorCode =
   | "bad_frame"
   | "frame_too_large"
@@ -4930,6 +4931,8 @@ export type Common_AdapterRole = {
   unread_mail?: boolean;
   unread_mail_count?: number;
 };
+
+export type Common_ErrorCodeSyntax = string;
 
 export type Common_AdapterSessionMode = "new" | "resume";
 
@@ -6808,8 +6811,6 @@ export type Common_Grant = {
   ops: ("*" | Common_OpNameSyntax)[];
   scope: Common_Scope;
 };
-
-export type Common_ErrorCodeSyntax = string;
 
 export type Common_DetailsByCode = unknown &
   unknown &

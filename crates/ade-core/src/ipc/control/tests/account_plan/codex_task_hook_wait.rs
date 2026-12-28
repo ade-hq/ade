@@ -45,13 +45,19 @@ async fn start_request(owner: &mut Client, project: &str, account: &Account) -> 
 }
 
 fn fake_codex_with_current_hook(core: &Core) -> mpsc::Receiver<Launch> {
+    hook_program(core, 0).0
+}
+
+fn hook_program(core: &Core, unanswered: usize) -> (mpsc::Receiver<Launch>, Arc<AtomicUsize>) {
+    let questions = Arc::new(AtomicUsize::new(0));
+    let count = questions.clone();
     let paths = core.service().platform.paths.clone();
     let data = paths
         .canonicalize(&paths.dirs().data)
         .unwrap()
         .as_path()
         .to_owned();
-    fake_codex_at_version(
+    let launches = fake_codex_at_version(
         core,
         "0.178.0",
         move |process, method| {
@@ -60,6 +66,10 @@ fn fake_codex_with_current_hook(core: &Core) -> mpsc::Receiver<Launch> {
             }
             let home = Path::new(process.environment().get(OsStr::new("CODEX_HOME")).unwrap());
             assert!(home.starts_with(&paths.dirs().runtime));
+            if count.fetch_add(1, Ordering::SeqCst) < unanswered {
+                process.exit(0);
+                return;
+            }
             let records = crate::homes::codex_hooks::expected(home, &data);
             let hooks: Vec<_> = records
                 .into_iter()
@@ -78,7 +88,8 @@ fn fake_codex_with_current_hook(core: &Core) -> mpsc::Receiver<Launch> {
                 .unwrap();
         },
         |_, _| {},
-    )
+    );
+    (launches, questions)
 }
 
 async fn account_with_room(core: &Core, owner: &mut Client) -> Account {
@@ -432,4 +443,278 @@ async fn an_existing_roles_explicit_prompt_requires_a_new_order_after_restart() 
     assert_eq!(held_starts(&mut owner).await[0]["state"], "reorder");
     assert_eq!(task_assignments(&mut owner, &task).await, before);
     assert_no_child_task(launches.try_iter());
+}
+
+async fn wait_blocker(core: &Core, op: Uuid, expected: &str) -> Value {
+    let store = core.service().store_handle().unwrap();
+    wait("the held Codex order reports its blocker", || {
+        let db = store.lock().expect("store poisoned");
+        let start = db.codex_task_start(&op.to_string()).unwrap()?;
+        let blocker = start.blocker?;
+        (blocker.details["reason"].as_str() == Some(expected)).then(|| json!(blocker))
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_hook_approval_that_gets_one_silent_proof_still_starts() {
+    for saved_at_start in [true, false] {
+        let core = Core::start(FakeContainment::Cgroup);
+        let (launches, questions) = hook_program(&core, 1);
+        capture_hook_notices(&core);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let account = account_with_room(&core, &mut owner).await;
+        let (_, args) = start_request(&mut owner, &project, &account).await;
+        let op = Uuid::now_v7();
+        if saved_at_start {
+            save_hook_approval(&account, CURRENT_HASH, true);
+        }
+        let answer = owner.mutation("agent.start", args, op).await;
+        if saved_at_start {
+            assert_eq!(
+                answer["error"]["details"]["reason"], "codex_hook_proof_pending",
+                "{answer}"
+            );
+        } else {
+            assert_hold(&answer);
+            save_hook_approval(&account, CURRENT_HASH, true);
+        }
+        wait("the held task starts after the proof replies", || {
+            launches.try_iter().find(task_launch)
+        })
+        .await;
+        assert_eq!(questions.load(Ordering::SeqCst), 2);
+        if saved_at_start {
+            assert!(
+                core.service()
+                    .notifications
+                    .test_desktop_notices()
+                    .is_empty(),
+                "an unanswered proof followed by current trust must not ask for approval"
+            );
+        }
+        assert_eq!(held_starts(&mut owner).await, json!([]));
+        assert_no_child_task(launches.try_iter());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_proof_that_never_answers_keeps_the_order_and_offers_the_owner_a_choice() {
+    for saved_at_start in [true, false] {
+        let core = Core::start(FakeContainment::Cgroup);
+        let (launches, questions) = hook_program(&core, usize::MAX);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let account = account_with_room(&core, &mut owner).await;
+        let (_, args) = start_request(&mut owner, &project, &account).await;
+        let op = Uuid::now_v7();
+        if saved_at_start {
+            save_hook_approval(&account, CURRENT_HASH, true);
+        }
+        let answer = owner.mutation("agent.start", args, op).await;
+        if saved_at_start {
+            assert_eq!(
+                answer["error"]["details"]["reason"], "codex_hook_proof_pending",
+                "{answer}"
+            );
+        } else {
+            assert_hold(&answer);
+            save_hook_approval(&account, CURRENT_HASH, true);
+        }
+        let blocker = wait_blocker(&core, op, "codex_hook_proof_unavailable").await;
+        assert_eq!(blocker["retryable"], true);
+        assert_eq!(
+            questions.load(Ordering::SeqCst),
+            if saved_at_start { 3 } else { 2 }
+        );
+        let starts = held_starts(&mut owner).await;
+        assert_eq!(starts[0]["start_id"], op.to_string());
+        assert_eq!(starts[0]["blocker"], blocker);
+        assert_no_child_task(launches.try_iter());
+        let action = if saved_at_start { "proceed" } else { "cancel" };
+        ok(&hook_start_action(&mut owner, op, action).await);
+        if saved_at_start {
+            wait("the owner chose to launch without confirmation", || {
+                launches.try_iter().find(task_launch)
+            })
+            .await;
+        } else {
+            assert_eq!(held_starts(&mut owner).await, json!([]));
+        }
+        assert_no_child_task(launches.try_iter());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_start_keeps_the_payment_terms_of_its_order() {
+    for (given, changed) in [
+        ("possible", "none"),
+        ("none", "unknown"),
+        ("unknown", "possible"),
+    ] {
+        let core = Core::start(FakeContainment::Cgroup);
+        let launches = fake_codex_with_current_hook(&core);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let account = account_with_room(&core, &mut owner).await;
+        ok(&owner
+            .req(
+                "account.update",
+                json!({"account_id":account.id,"overage":given}),
+            )
+            .await);
+        let (task, args) = start_request(&mut owner, &project, &account).await;
+        let before = task_assignments(&mut owner, &task).await;
+        let op = Uuid::now_v7();
+        assert_hold(&owner.mutation("agent.start", args, op).await);
+        ok(&owner
+            .req(
+                "account.update",
+                json!({"account_id":account.id,"overage":changed}),
+            )
+            .await);
+        save_hook_approval(&account, CURRENT_HASH, true);
+        let blocker = wait_blocker(&core, op, "codex_hook_payment_changed").await;
+        assert_eq!(blocker["retryable"], false, "{given} -> {changed}");
+        let starts = held_starts(&mut owner).await;
+        assert_eq!(starts[0]["state"], "reorder");
+        assert_eq!(starts[0]["blocker"]["details"]["account_id"], account.id);
+        assert_eq!(task_assignments(&mut owner, &task).await, before);
+        assert_no_child_task(launches.try_iter());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_project_keeps_the_held_task_and_starts_it_after_the_pause() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex_with_current_hook(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let (task, mut args) = start_request(&mut owner, &project, &account).await;
+    args["by_plan"] = json!(true);
+    args.as_object_mut().unwrap().remove("account_id");
+    let op = Uuid::now_v7();
+    let before = task_assignments(&mut owner, &task).await;
+    assert_hold(&owner.mutation("agent.start", args, op).await);
+    core.pause_project(&project);
+    save_hook_approval(&account, CURRENT_HASH, true);
+    let blocker = wait_blocker(&core, op, "project_paused").await;
+    assert_eq!(blocker["retryable"], true);
+    assert_eq!(task_assignments(&mut owner, &task).await, before);
+    assert_no_child_task(launches.try_iter());
+
+    let release = crate::pick::ActivePolicy::release();
+    core.write_pick_policy(&serde_json::to_string(&*release).unwrap());
+    wait("the held task starts once the project resumes", || {
+        launches.try_iter().find(task_launch)
+    })
+    .await;
+    assert_eq!(held_starts(&mut owner).await, json!([]));
+    assert_no_child_task(launches.try_iter());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_used_up_limit_leaves_the_owners_held_start_and_its_refusal_visible() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex_with_current_hook(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    let (task, args) = start_request(&mut owner, &project, &account).await;
+    let before = task_assignments(&mut owner, &task).await;
+    let op = Uuid::now_v7();
+    assert_hold(&owner.mutation("agent.start", args, op).await);
+    say_limit(&account, Some(100));
+    account.reading(&core, 100, now() + FIVE_HOURS);
+    save_hook_approval(&account, CURRENT_HASH, true);
+
+    let blocker = wait_blocker(&core, op, "vendor_limit_reached").await;
+    let starts = held_starts(&mut owner).await;
+    assert_eq!(starts[0]["state"], "reorder");
+    assert_eq!(starts[0]["blocker"], blocker);
+    assert_eq!(task_assignments(&mut owner, &task).await, before);
+    assert_no_child_task(launches.try_iter());
+    ok(&hook_start_action(&mut owner, op, "cancel").await);
+    assert_eq!(held_starts(&mut owner).await, json!([]));
+}
+
+fn say_limit(account: &Account, used: Option<u8>) {
+    let mut limit = json!({"limitId":"codex"});
+    if let Some(used) = used {
+        limit["primary"] = json!({
+            "usedPercent":used, "windowDurationMins":300, "resetsAt":(now() + FIVE_HOURS)/1000,
+        });
+    }
+    fs::write(
+        account.home.join(CODEX_LIMIT_ANSWER),
+        json!({"rateLimits":limit}).to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn full_and_unknown_limit_yeses_expire_while_waiting_for_hooks() {
+    for full in [true, false] {
+        let core = Core::start(FakeContainment::Cgroup);
+        let launches = fake_codex_with_current_hook(&core);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let account = account_with_room(&core, &mut owner).await;
+        if full {
+            say_limit(&account, Some(100));
+            account.reading(&core, 100, now() + FIVE_HOURS);
+        } else {
+            let at = now() - 60 * 60 * 1000;
+            account.reading_at(&core, 20, at + FIVE_HOURS, at);
+            fs::write(account.home.join(TELLS_NO_LIMITS), []).unwrap();
+        }
+        let (task, mut args) = start_request(&mut owner, &project, &account).await;
+        let offer = owner
+            .mutation("agent.start", args.clone(), Uuid::now_v7())
+            .await;
+        let details = &offer["error"]["details"];
+        if full {
+            assert!(
+                details["confirm_full_limit"]["read_at"].is_string(),
+                "{offer}"
+            );
+            args["confirm_full_limit"] = json!({
+                "read_at":details["confirm_full_limit"]["read_at"], "confirm_extra_charge":true,
+            });
+        } else {
+            assert!(
+                details["confirm_unknown_limit"]["offer_id"].is_string(),
+                "{offer}"
+            );
+            args["expect_account_id"] = json!(account.id);
+            args["confirm_unknown_limit"] = json!({
+                "offer_id":details["confirm_unknown_limit"]["offer_id"],
+                "confirm_extra_charge":details["confirm_unknown_limit"]["may_charge_extra"],
+            });
+        }
+        let before = task_assignments(&mut owner, &task).await;
+        let op = Uuid::now_v7();
+        assert_hold(&owner.mutation("agent.start", args, op).await);
+        under_lock(&core, || {
+            assert_eq!(
+                core.db()
+                    .execute(
+                        "UPDATE codex_task_starts SET created_at = ?1 WHERE op_id = ?2",
+                        params![now() - 301_000, op.to_string()],
+                    )
+                    .unwrap(),
+                1,
+            );
+        });
+        save_hook_approval(&account, CURRENT_HASH, true);
+
+        let blocker = wait_blocker(&core, op, "codex_hook_limit_confirmation_expired").await;
+        assert_eq!(blocker["retryable"], false);
+        assert_eq!(held_starts(&mut owner).await[0]["state"], "reorder");
+        assert_eq!(task_assignments(&mut owner, &task).await, before);
+        assert_no_child_task(launches.try_iter());
+    }
 }

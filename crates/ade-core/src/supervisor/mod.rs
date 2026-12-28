@@ -707,6 +707,7 @@ impl Service {
                 }
                 if self.set_state(CoreState::Ready, Some(status), Some(installation_id)) {
                     self.trace("core.ready");
+                    self.pty.wait_changed.notify_waiters();
                     // A cancel of a new project that the last stop interrupted goes on (projects.md 7.4).
                     crate::projects::create::resume_cancels(self);
                     Some(backup)
