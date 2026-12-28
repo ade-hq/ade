@@ -5,7 +5,7 @@ use crate::wire::tasks::TaskMailKept;
 
 mod announced_mail;
 mod claude_balance;
-mod codex_check;
+pub(super) mod codex_check;
 mod overview;
 
 struct Session {
@@ -72,7 +72,7 @@ impl Session {
     }
 }
 
-fn mark_linked(core: &Core, account: &Account, terminal: &Value) {
+pub(super) fn mark_linked(core: &Core, account: &Account, terminal: &Value) {
     key_without_limit::mark_key_without_limit(core, account);
     mark_linked_launch(core, terminal);
 }
