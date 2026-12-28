@@ -144,6 +144,28 @@ async fn a_recovery_that_switches_programs_tells_the_pm_and_the_new_agent() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_billing_recovery_asks_the_pm_to_restate_the_task_only_without_context() {
+    adopted_codex_recovery::check_billing_recovery_letters(|core, worker, pm, with_context| {
+        let letter = pm_letter(core, worker, pm);
+        let next_task = "Give the agent its task again.";
+        if with_context {
+            assert!(letter.contains("A new session was started and given the context."));
+            assert!(
+                !letter.contains(next_task),
+                "context was handed over, so the PM keeps the original task: {letter}"
+            );
+        } else {
+            assert!(letter.contains("A new session was started without the context."));
+            assert!(
+                letter.ends_with(next_task),
+                "without context the PM must be asked to give the task again: {letter}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recovering_the_same_session_keeps_the_resume_letter() {
     same_session(false).await;
 }
