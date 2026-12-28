@@ -616,6 +616,8 @@ export function RoleTabHeader(props: {
     checksCharges?: () => boolean;
     accountId?: string;
     resolve?: Pick<ShownResolution, "request" | "session">;
+    /** Asked by the move window, which also says why nothing was sent. */
+    move?: boolean;
   }>();
   const [confirmedCharge, setConfirmedCharge] = createSignal(false);
   const chargeProgress = createChargeProgress(
@@ -644,6 +646,7 @@ export function RoleTabHeader(props: {
       checksCharges?: () => boolean,
       accountId?: string,
       resolve?: Pick<ShownResolution, "request" | "session">,
+      move?: boolean,
     ) =>
     () => {
       setRestarted(undefined);
@@ -661,6 +664,7 @@ export function RoleTabHeader(props: {
         checksCharges,
         accountId,
         resolve,
+        move,
       });
       onSettled(() =>
         focusQuietly(
@@ -668,6 +672,17 @@ export function RoleTabHeader(props: {
         ),
       );
     };
+  const guardedMove = (run: (target: RoleTarget) => void) =>
+    guarded(
+      text.moveApply,
+      run,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
     if (props.controls.busy()) return;
     const now = target();
@@ -676,9 +691,7 @@ export function RoleTabHeader(props: {
       now.expect_generation !== action.target.expect_generation
     ) {
       setPending(undefined);
-      setRestarted(
-        moving() && action.label === text.moveApply ? "move" : "page",
-      );
+      setRestarted(moving() && action.move ? "move" : "page");
       return;
     }
     const named = confirmationAccount();
@@ -1760,7 +1773,16 @@ export function RoleTabHeader(props: {
     if (!linkedCheckout()) return strings.worktreeSandbox.sessionCheckout;
   };
   const pressIn = (form: "replace" | "move") =>
-    props.controls.setPressedForm({ roleId: agent().role_id, form });
+    props.controls.setPressedForm({
+      header: heading,
+      roleId: agent().role_id,
+      form,
+    });
+  /** The other header's form keeps its press. */
+  const releasePress = () =>
+    props.controls.setPressedForm((held) =>
+      held?.header === heading ? undefined : held,
+    );
   /** The session continued from the form, which closes when the core takes it. */
   const goOnInForm = (
     args: Args<"agent.relaunch">,
@@ -1787,7 +1809,8 @@ export function RoleTabHeader(props: {
     const pressed = props.controls.pressedForm();
     return (
       panel() === form &&
-      pressed?.form === form &&
+      pressed?.header === heading &&
+      pressed.form === form &&
       pressed.roleId === agent().role_id
     );
   };
@@ -1797,7 +1820,7 @@ export function RoleTabHeader(props: {
     open
       ? () => {
           setPressedPack(undefined);
-          props.controls.setPressedForm(undefined);
+          releasePress();
         }
       : undefined,
   );
@@ -1805,7 +1828,7 @@ export function RoleTabHeader(props: {
   createEffect(moving, (open) =>
     open
       ? () => {
-          props.controls.setPressedForm(undefined);
+          releasePress();
           setRestarted((place) => place && "page");
         }
       : undefined,
@@ -3543,7 +3566,7 @@ export function RoleTabHeader(props: {
                   const relied = billingUnverified()
                     ? {}
                     : { expect_billing_route_verified: true };
-                  guarded(text.moveApply, (at) => {
+                  guardedMove((at) => {
                     pressIn("move");
                     props.controls.moveAccount(
                       {

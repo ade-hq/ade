@@ -531,8 +531,11 @@ export function createProjectTerminals(
   /**
    * ADE-643, ADE-746: the role and its open form, the replacement or the move, that made the last
    * press. The form stands over the page, on a phone over all of it, and shows the refusal itself.
+   * A single agent has two headers at once, on «Обзор» and on «Терминалы»: `header` is the one
+   * whose form it is.
    */
   const [pressedForm, setPressedForm] = createSignal<{
+    header: string;
     roleId: string;
     form: "replace" | "move";
   }>();

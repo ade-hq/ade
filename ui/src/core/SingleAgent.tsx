@@ -32,7 +32,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { SettingsSwitch } from "../components/SettingsSwitch";
-import { moveBlockedText } from "./moves";
+import { moveBlockedText, moveErrorText } from "./moves";
 import { refusedAgain, waitSentence } from "../waiting/agent-wait";
 import { PastSessions, createPastSessions } from "./PastSessions";
 import {
@@ -343,7 +343,10 @@ export function SingleAgent(props: {
                 <StartError
                   controls={props.controls}
                   error={error()}
-                  texts={adoptionText}
+                  // The closed move window said it in these words.
+                  texts={
+                    props.controls.moveRefusal() ? moveErrorText : adoptionText
+                  }
                 />
               </div>
             )}
