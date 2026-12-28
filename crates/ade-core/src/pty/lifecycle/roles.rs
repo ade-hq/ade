@@ -13,6 +13,7 @@ pub(crate) mod recovery;
 pub(crate) mod window_close;
 
 use ade_platform::{HostOs, Platform};
+use serde_json::Value;
 use std::sync::MutexGuard;
 
 use crate::accounts::billing_route::{self, AntigravityRefusal};
