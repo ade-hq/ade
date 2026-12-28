@@ -30,6 +30,12 @@ interface CodexScene {
   refuseRelease(id: string): void;
 }
 
+declare global {
+  interface Window {
+    ADE_CODEX_SCENE: CodexScene;
+  }
+}
+
 const taskId = "01a254bc-f780-7006-8006-5eed00000901";
 const startId = "01a254bc-f780-7006-8006-5eed00000902";
 const secondId = "01a254bc-f780-7006-8006-5eed00000903";
@@ -426,9 +432,7 @@ test("a silent Codex proof offers both choices and a later proof clears the row 
   ).toBeVisible();
   await frame(page, info, "ade-1123-proof-unanswered-ru-390");
   await page.evaluate((id) => {
-    (window as Window & { ADE_CODEX_SCENE: CodexScene }).ADE_CODEX_SCENE.remove(
-      id,
-    );
+    window.ADE_CODEX_SCENE.remove(id);
     document.dispatchEvent(new Event("visibilitychange"));
   }, startId);
   await expect(row(page)).toHaveCount(0, { timeout: 10_000 });
@@ -436,7 +440,7 @@ test("a silent Codex proof offers both choices and a later proof clears the row 
 
 async function actions(page: Page) {
   return page.evaluate(() =>
-    (window as Window & { ADE_CODEX_SCENE: CodexScene }).ADE_CODEX_SCENE.seen
+    window.ADE_CODEX_SCENE.seen
       .filter(({ op }) => op === "agent.codex_task_start_action")
       .map(({ args }) => args),
   );
@@ -493,9 +497,7 @@ for (const language of ["en", "ru"] as const) {
 
       await updateAccount(page, { ...account, overage: "possible" });
       await page.evaluate((id) => {
-        (
-          window as Window & { ADE_CODEX_SCENE: CodexScene }
-        ).ADE_CODEX_SCENE.refuseRelease(id);
+        window.ADE_CODEX_SCENE.refuseRelease(id);
         document.dispatchEvent(new Event("visibilitychange"));
       }, startId);
       await expect(
@@ -566,20 +568,13 @@ test("a waiting Codex row stays under the pointer as an earlier order clears @we
   await page.mouse.down();
   try {
     const read = await page.evaluate((id) => {
-      const fixture = (window as Window & { ADE_CODEX_SCENE: CodexScene })
-        .ADE_CODEX_SCENE;
+      const fixture = window.ADE_CODEX_SCENE;
       fixture.remove(id);
       document.dispatchEvent(new Event("visibilitychange"));
       return fixture.reads;
     }, startId);
     await expect
-      .poll(() =>
-        page.evaluate(
-          () =>
-            (window as Window & { ADE_CODEX_SCENE: CodexScene }).ADE_CODEX_SCENE
-              .reads,
-        ),
-      )
+      .poll(() => page.evaluate(() => window.ADE_CODEX_SCENE.reads))
       .toBeGreaterThan(read);
     await expect(row(page)).toHaveCount(1);
     expect(
