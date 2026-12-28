@@ -3870,6 +3870,134 @@ test.describe("account move", () => {
     },
   );
 
+  // ADE-746: on a phone the window stands over the page, and the reason was read behind it.
+  test(
+    "a refused move says why inside its window, above the buttons",
+    {
+      annotation: [
+        {
+          type: "why-widths",
+          description: "the window is placed by the width, and frames of both",
+        },
+        {
+          type: "why-languages",
+          description: "the English reason wraps to other lines on a phone",
+        },
+        {
+          type: "why-engines",
+          description:
+            "The task requires the refusal inside the window in both engines.",
+        },
+      ],
+    },
+    async ({ context }, info) => {
+      const reasons = {
+        ru: {
+          refused: /Перенести сейчас нельзя: adehq не видит/,
+          restarted:
+            "Пока вопрос был открыт, агента перезапустили. Ничего не отправлено.",
+          cancel: "Отмена",
+        },
+        en: {
+          refused: /It cannot be moved now: adehq does not see/,
+          restarted:
+            "The agent was restarted while the question was open. Nothing was sent.",
+          cancel: "Cancel",
+        },
+      } as const;
+      for (const [language, width] of [
+        ["ru", 390],
+        ["ru", 1440],
+        ["en", 390],
+      ] as const) {
+        const words = billingWords[language];
+        const { refused, restarted, cancel } = reasons[language];
+        const page = await context.newPage();
+        await page.addInitScript((locale) => {
+          localStorage.setItem("ade.ui.language.v1", locale);
+        }, language);
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: stopped,
+          epoch,
+          at,
+          accounts: [subscription, second],
+          moveRefusal: { reason: "continuation_pending" },
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+        );
+        const head = page.locator(".terminal-head");
+        await head.getByRole("button", { name: words.more }).click();
+        await head
+          .getByRole("group", { name: words.more })
+          .getByRole("button", { name: words.menu })
+          .click();
+        const form = page.getByRole("form", { name: words.form });
+        const move = form.getByRole("button", {
+          name: words.move,
+          exact: true,
+        });
+        const confirm = page.getByRole("button", {
+          name: words.confirm,
+          exact: true,
+        });
+        const said = page.getByRole("alert");
+        const inWindow = form.getByRole("alert");
+
+        await move.click();
+        await confirm.click();
+        await expect(said).toContainText(refused);
+        await expect(inWindow).toContainText(refused);
+        await expect(said).toHaveCount(1);
+        await expect(inWindow).toBeInViewport({ ratio: 1 });
+        await expect(move).toBeInViewport({ ratio: 1 });
+        const [reason, button] = [
+          (await inWindow.boundingBox())!,
+          (await move.boundingBox())!,
+        ];
+        expect(reason.y + reason.height).toBeLessThanOrEqual(button.y);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await shot(page, {
+          path: info.outputPath(`ade-746-refused-${language}-${width}.png`),
+          animations: "disabled",
+        });
+
+        // adehq itself sends nothing when the agent was restarted under the question.
+        await move.click();
+        await expect(confirm).toBeVisible();
+        await page.evaluate(
+          (next) => {
+            const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+              terminal: Common_Terminal,
+            ) => void;
+            update(next);
+          },
+          { ...stopped, generation: 2 },
+        );
+        await confirm.click();
+        const restart = page.getByText(restarted);
+        await expect(form.getByText(restarted)).toBeVisible();
+        await expect(restart).toHaveCount(1);
+
+        // Once the window is closed the page says it.
+        await form.getByRole("button", { name: cancel, exact: true }).click();
+        await expect(form).toHaveCount(0);
+        await expect(said).toHaveCount(1);
+        await expect(said).toContainText(refused);
+        await expect(restart).toBeVisible();
+        await page.close();
+      }
+    },
+  );
+
   test("two presses at once send one request, and the next counts once the warning has stood", async ({
     page,
   }) => {
