@@ -145,7 +145,8 @@ type Setup = FixtureBuild & {
     | "organization"
     | "switch"
     | "fixed"
-    | "passive";
+    | "passive"
+    | "versioned";
 };
 
 function bridge(setup: Setup) {
@@ -372,12 +373,20 @@ function bridge(setup: Setup) {
                         ? []
                         : ["medium", "high", "xhigh"],
                   },
-                  {
-                    id: "claude-opus-5-5",
-                    display_name: "Claude Opus 5.5",
-                    output_micros_per_mtok: null,
-                    efforts: ["medium", "high", "xhigh"],
-                  },
+                  setup.catalogMode === "versioned"
+                    ? {
+                        id: "opus",
+                        resolved_id: "claude-opus-5-6",
+                        display_name: "Opus",
+                        output_micros_per_mtok: null,
+                        efforts: ["low", "medium", "high"],
+                      }
+                    : {
+                        id: "claude-opus-5-5",
+                        display_name: "Claude Opus 5.5",
+                        output_micros_per_mtok: null,
+                        efforts: ["medium", "high", "xhigh"],
+                      },
                 ],
           efforts: unavailable ? [] : ["medium", "high", "xhigh"],
         };
@@ -1724,6 +1733,76 @@ test("watches the negotiated cache only while a rule model menu is open", async 
   await page.clock.runFor(2_100);
   await expect(html).toHaveAttribute("data-pick-passive-reads", "3");
   await expect(html).not.toHaveAttribute("data-pick-refresh-requested", "");
+});
+
+test("model rules show the version, offer family efforts and save a word comparison", async ({
+  page,
+}, info) => {
+  const text = labels.ru;
+  const editor = await open(page, "ru", "valid", {
+    policy: shortPolicy(),
+    catalogMode: "versioned",
+    collide: false,
+    trackPolicyRequests: true,
+  });
+  const standing = editor.locator('[data-pick-kind="standing"]');
+  const row = standing.getByRole("group", { name: `${text.row} 1` });
+  const effort = row.getByRole("combobox", { name: text.effort });
+  const model = row.getByRole("combobox", { name: text.model });
+  const comparison = row.getByRole("combobox", {
+    name: "Как эта модель справляется с задачами по сравнению с Claude Sonnet?",
+  });
+
+  await expect(model).toHaveText("Claude Opus 5.5");
+  await choose(effort, "Среднее", page);
+  await choose(model, "Claude Opus 5.6", page);
+  await expect(comparison).toHaveCount(0);
+  await expect(row.getByRole("spinbutton")).toHaveCount(0);
+  await expect(effort).toHaveText("Среднее");
+  const advanced = await openAdvanced(editor, text);
+  const document = advanced.getByRole("textbox", { name: text.document });
+  expect(JSON.parse(await document.inputValue()).kinds.standing[0]).toMatchObject({
+    model: "opus",
+    effort: "medium",
+    tier: 4,
+  });
+  await advanced.locator("summary").click();
+
+  await choose(model, "Fixture Unrated", page);
+  await choose(comparison, "Слабее", page);
+  await expect(comparison).toHaveText("Слабее");
+  for (const width of [390, 1024, 1200, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await capture(page, info, `strength-${width}`, row);
+  }
+
+  await openAdvanced(editor, text);
+  const draft = JSON.parse(await document.inputValue()) as ReturnType<
+    typeof shortPolicy
+  >;
+  expect(draft.kinds.standing[0]).toMatchObject({
+    model: "fixture-unrated-model",
+    tier: 2,
+  });
+  draft.kinds.standing[0]!.tier = 27;
+  await document.fill(JSON.stringify(draft, null, 2));
+  const save = editor.getByRole("button", { name: text.save, exact: true });
+  await save.click();
+  await expect(
+    editor.getByText(
+      "Недопустимая сила модели. Выберите сравнение с Claude Sonnet.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  expect(await sentPolicy(page)).toBeUndefined();
+  await capture(page, info, "invalid-strength-1440", advanced);
+
+  draft.kinds.standing[0]!.tier = 2;
+  await document.fill(JSON.stringify(draft, null, 2));
+  await save.click();
+  await expect.poll(() => sentPolicy(page)).toEqual(draft);
+  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
+  await capture(page, info, "saved-strength-1440", advanced);
 });
 
 test("shows the full max effort label at 1200px in ru", async ({
