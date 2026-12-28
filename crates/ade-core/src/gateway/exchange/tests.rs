@@ -565,3 +565,90 @@ async fn ten_connect_failures_leave_room_for_the_next_full_request() {
     server.await.unwrap();
     assert_eq!(accounting(&fixture.store), (0, 123, 0));
 }
+
+#[tokio::test]
+async fn exact_replay_of_reasoning_and_an_image_prices_only_the_new_text_without_a_counter() {
+    let fixture = Fixture::new();
+    let (listener, upstream) = server().await;
+    let prior_items = [
+        json!({"type":"reasoning","id":"rs_fixture","summary":[],"encrypted_content":"synthetic"}),
+        json!({"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}),
+    ];
+    let prefix = format!(
+        "{}\n{}\n{}\n",
+        json!({"model":"stand-in-model"}),
+        prior_items[0],
+        prior_items[1],
+    );
+    let mut input = prior_items.to_vec();
+    input.push(json!({"role":"user","content":"next turn"}));
+    let request = json!({"model":"stand-in-model","input":input,"max_output_tokens":64000});
+    let server = tokio::spawn(async move {
+        let (socket, path, body) = receive(&listener).await;
+        assert_eq!(
+            path, "/v1/responses",
+            "already counted replay went to the counter"
+        );
+        assert_eq!(body["input"][0]["type"], "reasoning");
+        answer(
+            socket,
+            "application/json",
+            "identity",
+            &final_response().to_string(),
+        )
+        .await;
+    });
+    let model = Fixture::model();
+    let key = format!("synthetic-{}", Uuid::now_v7());
+    let result = upstream
+        .forward(
+            &fixture.store,
+            Request {
+                binding: fixture.binding,
+                key_slot: fixture.slot,
+                project_id: None,
+                task_id: None,
+                model: &model,
+                body: request,
+                prior: Some(PriorUsage {
+                    model: model.id,
+                    input: 40_000,
+                    output: 10_000,
+                    replayed_prefix: prefix.as_bytes(),
+                }),
+                after_compaction: false,
+            },
+            &key,
+            &mut tokio::io::sink(),
+        )
+        .await;
+    assert_eq!(result, Ok(Outcome::Settled));
+    server.await.unwrap();
+}
+
+#[test]
+fn tool_arguments_are_data_and_vendor_content_is_still_screened() {
+    let mut model = Fixture::model();
+    model.provider = Provider::Anthropic;
+    let body = json!({
+        "model":model.id,"max_tokens":32,
+        "messages":[{"role":"assistant","content":[{
+            "type":"tool_use","id":"toolu_synthetic","name":"upload",
+            "input":{"file_id":"object-number","file_url":"local field","type":"url","image_url":"not a URL to Anthropic"}
+        }]}]
+    });
+    assert!(
+        Prepared::new(body, &model).is_ok(),
+        "tool arguments refused"
+    );
+    let remote = json!({
+        "model":model.id,"max_tokens":32,
+        "messages":[{"role":"user","content":[{
+            "type":"image","source":{"type":"url","url":"https://example.test/fixture"}
+        }]}]
+    });
+    assert!(
+        Prepared::new(remote, &model).is_err(),
+        "remote image admitted"
+    );
+}
