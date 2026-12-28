@@ -1155,6 +1155,16 @@ async fn codex_after_its_reset(
     launches: &mpsc::Receiver<Launch>,
     before_the_limit: impl FnOnce(),
 ) -> Role {
+    codex_reset_with(core, owner, pair, launches, |_| before_the_limit()).await
+}
+
+async fn codex_reset_with(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    launches: &mpsc::Receiver<Launch>,
+    before_the_limit: impl FnOnce(&Launch),
+) -> Role {
     core.service().pty.test_queue_turn_gates();
     for account in [&pair.first, &pair.second] {
         account.catalogue(&["gpt-6.2-sol"]);
@@ -1175,7 +1185,7 @@ async fn codex_after_its_reset(
         peer: core.owner().await,
     };
     allow(owner, &role, "ade", &["reset"], 0).await;
-    before_the_limit();
+    before_the_limit(&role.launch);
     // Codex's own record of a turn that ended at the limit.
     let limit = json!({"message": "Fixture limit", "codex_error_info": "usage_limit_exceeded"});
     for (event, error, state) in [
@@ -1211,6 +1221,55 @@ async fn codex_after_its_reset(
     print_seen(core, owner, pair, &role, "the first look is over").await;
     core.service().pty.age_reset_proofs(MINUTE);
     role
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_standing_letter_checks_the_thread_in_an_adopted_codex_home() {
+    for provider in ["openai", "local-ollama"] {
+        let core = looks_often("");
+        let launches = fake_codex(&core);
+        let mut owner = core.owner().await;
+        let pair = Pair {
+            project: core.project("team"),
+            first: Account::register(&core, &mut owner, "first", AccountClient::Codex, false).await,
+            second: Account::create_codex(&mut owner, "second").await,
+        };
+        let role = codex_reset_with(&core, &mut owner, &pair, &launches, |launch| {
+            super::super::shared_codex_home::put_thread(
+                &pair.first.home.join("state_5.sqlite"),
+                &launch.session,
+                provider,
+            );
+        })
+        .await;
+        if provider == "openai" {
+            let next = launches
+                .recv_timeout(BOUND)
+                .expect("the standing letter went on with OpenAI");
+            assert_eq!(next.session, role.launch.session);
+            assert_eq!(
+                next.env.get(OsStr::new("CODEX_HOME")),
+                Some(pair.first.home.as_os_str())
+            );
+        } else {
+            let until = Instant::now() + BOUND;
+            loop {
+                let held = waits(&mut owner, &pair, &role).await;
+                assert!(
+                    launches.try_recv().is_err(),
+                    "the standing letter began a turn on an unverified payer: {held}"
+                );
+                if held["obstacle"] == "metered" {
+                    assert_eq!(held["paid_elsewhere"], json!({"kind":"way"}), "{held}");
+                    break;
+                }
+                assert!(Instant::now() < until, "no reason was reported: {held}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            held_back(&core, &mut owner, &pair, &role, "metered").await;
+            assert!(lines(&core, &role).is_empty());
+        }
+    }
 }
 
 /// The same for Codex, whose key is a sign-in of its own name.

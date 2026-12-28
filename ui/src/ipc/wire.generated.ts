@@ -2684,6 +2684,7 @@ export type Common_account_plan_preview_result = {
   automatic_accounts?: Common_AccountPlanAutomaticAccount[];
   slowed_from?: Common_AccountPlanSlowedFrom;
   choice?: Common_AccountPlanRoleChoice | null;
+  paid_elsewhere?: Common_PaidElsewhere;
   charge_check?: {
     account_id: Common_Uuid7;
     remaining_percent?: number;
@@ -3042,6 +3043,7 @@ export type Common_account_resolve_args = {
 export type Common_account_resolve_result = {
   binding: Common_AccountBinding;
   account: Common_Account;
+  paid_elsewhere?: Common_PaidElsewhere;
 };
 
 export type Common_account_check_sign_in_args = {
@@ -5220,6 +5222,12 @@ export type Common_AccountPlanRoleChoice = {
   retry_at: Common_Timestamp | null;
 };
 
+export type Common_PaidElsewhere = {
+  kind: Common_PaidElsewhereKind;
+  path?: string;
+  variable?: string;
+};
+
 export type Accounts_profile_choice = {
   id: Common_Uuid7;
   name: string;
@@ -7345,12 +7353,6 @@ export type Common_RestartObstacle =
   | "paused"
   | "refused";
 
-export type Common_PaidElsewhere = {
-  kind: Common_PaidElsewhereKind;
-  path?: string;
-  variable?: string;
-};
-
 export type Projects_ci_job = {
   name: string;
   status:
@@ -7698,6 +7700,9 @@ export type Common_AccountPlanOtherModel = {
   reason?:
     "not_allowed" | "paused" | "not_on_account" | "no_room" | "overloaded";
 };
+
+export type Common_PaidElsewhereKind =
+  "key" | "key_command" | "address" | "way" | "unreadable";
 
 export type Accounts_import_account_choice = {
   label?: string | null;
@@ -8884,9 +8889,6 @@ export type Common_LastKnownExtraCharges = {
 };
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
-
-export type Common_PaidElsewhereKind =
-  "key" | "key_command" | "address" | "way" | "unreadable";
 
 export type Common_AdapterIntroduction = string;
 

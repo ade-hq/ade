@@ -208,6 +208,61 @@ async fn codex_resumed_without_a_brief_starts_the_task_in_the_same_thread() {
     codex_turn(&core, &account, &latest, &next, "task_started").await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_assignment_to_a_brought_back_codex_checks_the_adopted_threads_payer() {
+    for provider in ["openai", "local-ollama"] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let launches = fake_codex(&core);
+        let mut team = Team::start(&core).await;
+        let account =
+            Account::register(&core, &mut team.owner, "added", AccountClient::Codex, false).await;
+        account.catalogue(&["gpt-6.2-sol"]);
+        let first = start_codex(&mut team.owner, &team.project, &account, "worker").await;
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        write_codex_rollout(&account, &launch);
+        prove_codex(&core, &first["terminal"], &launch, false).await;
+        wait("the adopted Codex thread can be resumed", || {
+            (adapter(&core, &first["terminal"])?["binding"]["session"]["resumable"] == true)
+                .then_some(())
+        })
+        .await;
+        let (idle, resumed) = team.resume(&first, &launches).await;
+        assert_eq!(resumed.session, launch.session);
+        super::shared_codex_home::put_thread(
+            &account.home.join("state_5.sqlite"),
+            &launch.session,
+            provider,
+        );
+        super::payer_files::only_brought_back(&core, &idle["terminal"]);
+        let args = team
+            .assignment(&idle, "Assignment after reopening the window")
+            .await;
+        let (mut lead, _) = core.capability(&team.lead_launch).await;
+        let response = dispatch(&mut lead, args).await;
+        let result = ok(&response);
+
+        if provider == "openai" {
+            assert!(result["queued_dispatch"].is_object(), "{response}");
+            let next = launched(
+                &launches,
+                &resumed.session,
+                "the assignment did not reach Codex",
+            );
+            assert_ne!(next.pid, resumed.pid);
+            assert_no_letter(&core, &idle);
+        } else {
+            assert!(
+                result["assignment_id"].is_string() && result["unread_dispatch"].is_object(),
+                "the assignment must stay as a letter on the unproven thread: {response}"
+            );
+            assert_eq!(result["unread_dispatch"]["resume"], false, "{response}");
+            assert!(result["queued_dispatch"].is_null(), "{response}");
+            assert_one_letter(&core, &idle);
+            assert!(launches.try_recv().is_err());
+        }
+    }
+}
+
 async fn billing_approval_keeps_the_source_running(kind: &str, reason: &str) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);

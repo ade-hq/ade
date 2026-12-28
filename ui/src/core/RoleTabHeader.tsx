@@ -2083,12 +2083,25 @@ export function RoleTabHeader(props: {
       props.controls.accounts()?.list(),
     );
   };
+  const payerWarning = (session: LaunchSession) => {
+    if (session !== "resume") return undefined;
+    const payer =
+      accountPlan.mode() === "none"
+        ? resolutions.resume.shown()?.resolution.paid_elsewhere
+        : launchPreviews.resume.preview()?.paid_elsewhere;
+    return payer && strings.waiting.payer.unknown(payer);
+  };
   const sessionCost = (session: LaunchSession) =>
-    accountCostHint(sessionCostAccount(session));
+    [payerWarning(session), accountCostHint(sessionCostAccount(session))]
+      .filter(Boolean)
+      .join(" ") || undefined;
   const startCostId = createUniqueId();
   const cost = useChargeNotice(
     startCostId,
-    () => sessionCostAccount(startSession()),
+    () =>
+      payerWarning(startSession())
+        ? undefined
+        : sessionCostAccount(startSession()),
     () =>
       startHint() && !(props.startOnly && !managedFallback() && startReason())
         ? sessionCost(startSession())
@@ -3039,7 +3052,9 @@ export function RoleTabHeader(props: {
                         ? undefined
                         : (naming("resume") ?? launchAccount("resume")))
                     }
-                    hintNote={resumeOwn() ? undefined : menuCost("resume")}
+                    hintNote={
+                      resumeOwn() ? payerWarning("resume") : menuCost("resume")
+                    }
                     describedBy={menuLine() ? menuLineId : undefined}
                     run={relaunches(
                       text.restartSession,

@@ -1426,7 +1426,14 @@ impl Service {
                 object(result)
             }
             Request::AccountResolve(call) => {
-                object(self.resolve_account_gated(&call.args, Gates::of(principal), false)?)
+                let mut result =
+                    self.resolve_account_gated(&call.args, Gates::of(principal), false)?;
+                result.paid_elsewhere = crate::pty::lifecycle::roles::resolved_codex_payer(
+                    self,
+                    &call.args,
+                    &result.binding,
+                );
+                object(result)
             }
             Request::AccountCheckSignIn(call) => {
                 let id = &call.args.account_id;

@@ -481,7 +481,7 @@ fn continuation_billing<'a>(
     session: Option<&'a str>,
 ) -> Option<CodexBilling<'a>> {
     if account.account.client == AccountClient::Codex {
-        service.codex_recovery_billing(account, session?).ok()
+        service.codex_resume_billing(account, session?, true).ok()
     } else {
         Some(CodexBilling::New)
     }
