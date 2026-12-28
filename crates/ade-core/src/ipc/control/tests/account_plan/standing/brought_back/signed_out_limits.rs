@@ -122,7 +122,7 @@ pub(super) async fn known_by_the_client(
     says_only_who_is_signed_in(core, pair);
     let handle = store(core);
     {
-        let mut store = handle.lock().unwrap();
+        let store = handle.lock().unwrap();
         let mut row = store.account(&pair.first.id).unwrap().unwrap();
         let word = json!({"source": "claude_usage", "answer": "possible", "at": now()});
         let word = serde_json::from_value(word).unwrap();
