@@ -1,0 +1,175 @@
+name: ADE-1079 charge recheck and account frames
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1079-frames]
+
+permissions:
+  contents: read
+
+env:
+  ADE_PRODUCT_HEAD: 9028ba263ccfb350a2409703cd975fa40548c83f
+  ADE_PLAYWRIGHT_CONTAINER: "1"
+  ADE_CONTAINER_ENGINE: docker
+  LIBGL_ALWAYS_SOFTWARE: "1"
+  WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  core:
+    name: Clippy and charge recheck cases (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - name: Keep checkout line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and exact product
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . ':!.github/workflows/ade-1079-frame-probe.yml' ':!.github/workflows/quick.yml'
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - if: runner.os == 'Linux'
+        run: |
+          bun run format:check
+          bun run lint
+          bun run types
+      - run: bun run build
+      - name: Keep Windows fixture paths short
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Run the five charge recheck cases
+        run: |
+          mkdir -p artifacts/ade-1079
+          out=artifacts/ade-1079/core.txt
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib recheck_reason:: \
+            -- --test-threads=1 --nocapture > "$out" 2>&1 || status=$?
+          grep -n -E -A 6 'panicked at|NO START|LATE|NEVER|^error' "$out" || true
+          grep -n -E 'test .*recheck_reason|test result:' "$out" || true
+          test "$status" = 0
+          grep -q 'test result: ok\. 5 passed; 0 failed;' "$out"
+      - name: Run the affected page unit files
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          bun run test:ui ui/src/accounts/extra-charges.test.ts ui/src/strings.test.ts ui/src/ipc/wire.test.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-1079-core-${{ matrix.os }}
+          path: artifacts/ade-1079/core.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  browser:
+    name: Account settings, plan and start (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the account and plan files and capture the changed screens
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          out=artifacts/ade-1079
+          mkdir -p "$out"
+          status=0
+          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=2 --retries=0 --reporter=json \
+            ui/e2e/start-account.spec.ts ui/e2e/account-choice.spec.ts ui/e2e/account-plan.spec.ts \
+            ui/e2e/sign-in-check.spec.ts ui/e2e/new-project.spec.ts > "$out/results.json" || status=$?
+          if [[ -d artifacts/browser ]]; then
+            find artifacts/browser -type f -name 'ade-1079-*.png' -exec cp '{}' "$out/" \;
+          fi
+          jq -r '.stats, ([.. | objects | select(.title? | strings | startswith("ADE-1079 ")) | {title, outcomes: [.tests[]?.status]}][]), (.. | objects | .message? // empty)' "$out/results.json"
+          test "$status" = 0
+          jq -e '.stats | .expected > 0 and .unexpected == 0 and .flaky == 0' "$out/results.json"
+          jq -e '[.. | objects | select(.title? | strings | startswith("ADE-1079 ")) | .tests[] | select(.status == "expected")] | length == 20' "$out/results.json"
+          for frame in ade-1079-plan-ru-390 ade-1079-billing-ru-390 ade-1079-sign_in_changed-ru-390 ade-1079-plan_changed-ru-390; do
+            test -s "$out/$frame.png"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-1079-browser-${{ matrix.engine }}
+          path: |
+            artifacts/ade-1079/
+            artifacts/browser/**/trace.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  phone:
+    name: Phone through the real core (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Build phone wasm and run phone e2e through the local relay
+        env:
+          PHONE_ENGINE: ${{ matrix.engine }}
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
+          bun run e2e:phone "$PHONE_ENGINE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-1079-phone-${{ matrix.engine }}
+          path: artifacts/phone/**/*.png
+          if-no-files-found: ignore
+          retention-days: 7
