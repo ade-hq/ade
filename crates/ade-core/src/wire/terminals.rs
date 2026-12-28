@@ -227,6 +227,10 @@ pub struct Terminal {
     /// so adehq hands over no letter and no event there (accounts.md 1.7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letters_held: Option<LettersHeld>,
+    /// The client does not say who is signed in, whether or not something waits for that: the `id`
+    /// that `letters_held` has or would have. A person's answer names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payer_unanswered: Option<String>,
     /// The role generation stayed stopped at the account limit after restore.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_limit: Option<RestoreLimit>,
@@ -321,6 +325,7 @@ impl Terminal {
             self.hand_session = None;
             self.waits = None;
             self.letters_held = None;
+            self.payer_unanswered = None;
             self.return_stop_pending = false;
             self.unsent_line = false;
             self.unread_mail = false;

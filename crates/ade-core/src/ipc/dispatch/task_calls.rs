@@ -765,6 +765,12 @@ impl Service {
         changes.extend(outgoing.answered.as_ref().map(Change::PutPlainNotice));
         // Admission takes the fence and holds it through the commit.
         let result = self.complete_journal(store, receipt, object(outgoing.result), &changes)?;
+        if let (Some(shown), TaskMailbox::Role { role_id }) =
+            (outgoing.held_shown, &outgoing.mail.to)
+        {
+            self.pty
+                .answered_at_silence(store, role_id, &outgoing.mail.id, shown);
+        }
         mail::sent(self, store, &outgoing.mail);
         Ok(result)
     }

@@ -10,8 +10,9 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    Manager, Result, Running, Session, Store, TerminalRecord, brought_back::may_begin, ensure_open,
-    expect_generation, terminal,
+    Manager, Result, Running, Session, Store, TerminalRecord,
+    brought_back::{answer_let_through, may_begin},
+    ensure_open, expect_generation, terminal,
 };
 use crate::{
     agents::{
@@ -553,13 +554,20 @@ pub(super) fn tick(
             let adapter = store
                 .claude_generation(&session.id, process.generation)
                 .ok()??;
-            let mail = noticed.and_then(|noticed| {
-                letter_for(service, &store, session, process, &adapter, &noticed)
+            let mail = noticed.as_ref().and_then(|noticed| {
+                letter_for(service, &store, session, process, &adapter, noticed)
             });
             // Only something that would begin a turn is a reason to look who pays for it.
             let keeps = (mail.is_some() || others)
                 && !may_begin(service, &store, &session.id, process, &adapter, stands);
-            Some((mail.filter(|_| !keeps), keeps))
+            let mail = if keeps && mail.is_some() {
+                // The person's own answer can go where they read what is not known.
+                let noticed = noticed.as_deref().unwrap_or_default();
+                answer_let_through(service, &store, &session.id, process, &adapter, noticed)
+            } else {
+                mail
+            };
+            Some((mail, keeps))
         })
         .flatten();
     // Without the record what others wrote waits for the next look.

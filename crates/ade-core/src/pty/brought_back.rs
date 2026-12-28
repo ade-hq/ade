@@ -13,6 +13,7 @@ use std::{
 };
 
 use serde_json::json;
+use uuid::Uuid;
 
 use super::{
     Manager, Result, Running, Session, enter, input,
@@ -35,7 +36,7 @@ use crate::{
         agents::{AdapterState, GoOnArgs, GoOnResult},
         common::{CoreState, ErrorCode, Principal},
         events::SubscriptionData,
-        tasks::{TaskMailKept, TaskMailUpdatedData},
+        tasks::{TaskMailDeliveryState, TaskMailKept, TaskMailUpdatedData},
         terminals::{LettersHeld, SignedOut, Terminal},
     },
 };
@@ -79,6 +80,9 @@ struct Read {
     changes: u64,
     since: i64,
     word: Option<Word>,
+    /// The person's answers to the agent's own questions, each with the id of the line on a silent
+    /// client that they had read beside the button. Such an answer goes out while that line stands.
+    answers: HashMap<String, String>,
     /// When an open wait of the agent last found its end held. No letter need be there for that: it
     /// can be the result of a check, the word of a delivery or the wait's own end.
     event_held_at: Option<i64>,
@@ -321,6 +325,66 @@ pub(super) fn may_begin(
     !read.keeps && !read.failed
 }
 
+/// The answers of the person that may begin a turn although the client does not say who pays. They read
+/// that beside the button, and it is still the same silence. Where a payer is known, or nobody is signed
+/// in, none may.
+fn let_through(
+    service: &Service,
+    store: &Store,
+    terminal: &str,
+    process: &Running,
+    adapter: &Generation,
+) -> Vec<String> {
+    {
+        let mut read = process.payer.read.lock().expect("payer poisoned");
+        // One that has come, or whose question is gone, needs it no more.
+        read.answers.retain(|letter, _| {
+            let letter = store.mail(letter).ok().flatten();
+            letter.is_some_and(|letter| letter.delivery.state == TaskMailDeliveryState::Queued)
+        });
+        if read.answers.is_empty() {
+            return Vec::new();
+        }
+    }
+    let row = seat(store, terminal, adapter).ok().flatten();
+    let read_beside = || {
+        let shown = in_silence(service, row.as_ref().map(|(row, _)| row), process)?;
+        let read = process.payer.read.lock().expect("payer poisoned");
+        let answers = read.answers.iter().filter(|(_, line)| **line == shown.id);
+        Some(
+            answers
+                .map(|(letter, _)| letter.clone())
+                .collect::<Vec<_>>(),
+        )
+    };
+    if read_beside().is_none_or(|answers| answers.is_empty()) {
+        return Vec::new();
+    }
+    // The settings can have changed since the last look.
+    process.payer.read.lock().expect("payer poisoned").again_at = 0;
+    if look(service, store, terminal, process, adapter).failed {
+        return Vec::new();
+    }
+    let mut answers = read_beside().unwrap_or_default();
+    // In the order in which they were written.
+    answers.sort();
+    answers
+}
+
+/// The one of them that a dialogue has not been told of.
+pub(super) fn answer_let_through(
+    service: &Service,
+    store: &Store,
+    terminal: &str,
+    process: &Running,
+    adapter: &Generation,
+    noticed: &[String],
+) -> Option<Uuid> {
+    let answers = let_through(service, store, terminal, process, adapter);
+    let answer = answers.iter().find(|answer| !noticed.contains(*answer))?;
+    Uuid::parse_str(answer).ok()
+}
+
 /// Whether the person's word still lets the session go on, nothing without one. It is for the sign-in
 /// that was there at the press, so another one is asked about first, and the word stands where the
 /// client names the same payer again.
@@ -392,6 +456,17 @@ fn held(
         paid_elsewhere: None,
         signed_out: silence.signed_out,
     })
+}
+
+/// What a letter would wait for there while the client does not say who is signed in, and nothing else is
+/// known.
+fn in_silence(
+    service: &Service,
+    row: Option<&AccountRecord>,
+    process: &Running,
+) -> Option<LettersHeld> {
+    held(service, row, process, true)
+        .filter(|held| held.paid_elsewhere.is_none() && held.signed_out.is_none())
 }
 
 /// Since when a client has not said who pays, about which sign-in, and whether it has said that
@@ -686,24 +761,26 @@ impl Manager {
         questions.get(account).is_some_and(Question::takes_long)
     }
 
-    /// Why the letters and events for this tab wait since its payer changed.
+    /// Why the letters and events for this tab wait since its payer changed, and the silence of its
+    /// client that a person's answer would meet, whether or not something waits.
     pub(super) fn letters_held(
         &self,
         service: &Service,
         store: &Store,
         tab: &Terminal,
         letters: bool,
-    ) -> std::result::Result<Option<LettersHeld>, StoreError> {
+    ) -> std::result::Result<(Option<LettersHeld>, Option<String>), StoreError> {
         let process = self.get(&tab.id).and_then(|session| session.running());
         let Some(process) = process.filter(|process| process.generation == tab.generation) else {
-            return Ok(None);
+            return Ok((None, None));
         };
         let account = store.claude_account(&tab.id, tab.generation)?;
         let row = match account {
             Some(account) => store.account(&account.account_id)?,
             None => None,
         };
-        Ok(held(service, row.as_ref(), &process, letters))
+        let silent = in_silence(service, row.as_ref(), &process).map(|held| held.id);
+        Ok((held(service, row.as_ref(), &process, letters), silent))
     }
 
     /// Since when the client has not said who pays, where the sign-in that it was asked about is still
@@ -818,6 +895,73 @@ impl Manager {
         // An open wait hands over at once what it held.
         service.mail.waits.changed.notify_waiters();
         Ok(GoOnResult {})
+    }
+
+    /// The person has answered this agent's question beside the line `shown` on its silent client.
+    pub(crate) fn answered_at_silence(
+        &self,
+        store: &Store,
+        role: &str,
+        letter: &str,
+        shown: String,
+    ) {
+        let Ok(Some((terminal, generation))) = store.live_generation(role) else {
+            return;
+        };
+        let process = self.get(&terminal).and_then(|session| session.running());
+        if let Some(process) = process.filter(|process| process.generation == generation) {
+            let mut read = process.payer.read.lock().expect("payer poisoned");
+            read.answers.retain(|_, line| *line == shown);
+            read.answers.insert(letter.into(), shown);
+        }
+    }
+
+    /// The answers of the person that an open wait of this generation may bring while the rest waits.
+    pub(crate) fn answers_let_through(
+        &self,
+        service: &Service,
+        store: &Store,
+        (terminal, generation): (&str, u64),
+    ) -> Vec<String> {
+        let process = self.get(terminal).and_then(|session| session.running());
+        let Some(process) = process.filter(|process| process.generation == generation) else {
+            return Vec::new();
+        };
+        match store.claude_generation(terminal, generation) {
+            Ok(Some(adapter)) => let_through(service, store, terminal, &process, &adapter),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether this letter is such an answer.
+    pub(crate) fn lets_through(
+        &self,
+        service: &Service,
+        store: &Store,
+        role: &str,
+        letter: &str,
+    ) -> bool {
+        let live = store.live_generation(role).ok().flatten();
+        live.is_some_and(|(terminal, generation)| {
+            self.answers_let_through(service, store, (&terminal, generation))
+                .iter()
+                .any(|answer| answer == letter)
+        })
+    }
+
+    /// The line of this role's tab, for whoever has just written there.
+    pub(crate) fn role_letters_held(
+        &self,
+        service: &Service,
+        store: &Store,
+        role: &str,
+    ) -> Option<LettersHeld> {
+        let (terminal, _) = store.live_generation(role).ok().flatten()?;
+        let tab = store.terminal(&terminal).ok()??;
+        let account = store.claude_account(&tab.id, tab.generation).ok()?;
+        let row = account.and_then(|account| store.account(&account.account_id).ok()?);
+        let process = self.get(&tab.id)?.running()?;
+        held(service, row.as_ref(), &process, true)
     }
 
     /// Whether the end of an open wait of this generation may begin a turn now. `ends`: it brings what

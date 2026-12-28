@@ -302,6 +302,7 @@ pub(crate) fn terminal(
         account_return_delay: None,
         waits: None,
         letters_held: None,
+        payer_unanswered: None,
         restore_limit: None,
         return_stop_pending: false,
         unsent_line: false,

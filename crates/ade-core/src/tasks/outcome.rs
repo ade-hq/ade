@@ -25,6 +25,10 @@ pub(crate) struct Outcome {
     role: String,
     /// Not for a task: its answer has no letter.
     letter: Option<String>,
+    /// A person has answered the agent's own question, and reads why the answer waits.
+    answers: bool,
+    /// Whether that caller knows `letters_held`.
+    held: bool,
     until: Instant,
 }
 
@@ -34,12 +38,33 @@ impl Outcome {
         service: &Arc<Service>,
         request: &Request,
         answer: &JsonObject,
+        held: bool,
     ) -> Option<Self> {
-        let (role, letter) = match request {
+        let (role, letter, answers) = match request {
             Request::MailSend(_) => {
                 let message = answer.get("message")?;
                 let letter = message["id"].as_str()?;
-                (message["to"]["role_id"].as_str()?, Some(letter.into()))
+                let answers = message["kind"] == "answer" && message["from"]["kind"] == "owner";
+                let role = message["to"]["role_id"].as_str()?;
+                (role, Some(letter.into()), answers)
+            }
+            Request::ProposalVerdict(_) => {
+                let proposal = answer.get("proposal")?;
+                let round = &proposal["current_round"];
+                let revision = round["verdict"]["revision"].as_u64()?;
+                let handle = service.store_handle()?;
+                let letter = (handle.lock().expect("store poisoned"))
+                    .owner_verdict_mail(
+                        proposal["id"].as_str()?,
+                        round["number"].as_u64()?,
+                        revision,
+                    )
+                    .ok()??;
+                (
+                    proposal["asked_by"]["role_id"].as_str()?,
+                    Some(letter),
+                    true,
+                )
             }
             Request::TaskDispatch(call)
                 if !["queued_dispatch", "unread_dispatch"]
@@ -49,7 +74,7 @@ impl Outcome {
                 let TaskHolder::Role { role_id } = &call.args.to else {
                     return None;
                 };
-                (role_id.as_str(), None)
+                (role_id.as_str(), None, false)
             }
             _ => return None,
         };
@@ -57,6 +82,8 @@ impl Outcome {
             service: service.clone(),
             role: role.into(),
             letter,
+            answers,
+            held,
             until: Instant::now() + Duration::from_millis(ASKING_MS.unsigned_abs()),
         };
         let says = |message: &Value| !message["delivery"]["kept"].is_null();
@@ -66,6 +93,7 @@ impl Outcome {
             LetterWay::Kept(TaskMailKept::Asking) if !answer.get("message").is_some_and(says) => {
                 Some(outcome)
             }
+            LetterWay::Kept(_) if answers => Some(outcome),
             LetterWay::Open | LetterWay::Kept(_) => None,
         }
     }
@@ -86,6 +114,11 @@ impl Outcome {
             return LetterWay::Open;
         }
         let service = &self.service;
+        if (self.letter.as_ref())
+            .is_some_and(|letter| service.pty.lets_through(service, store, &self.role, letter))
+        {
+            return LetterWay::Open;
+        }
         service.pty.letter_way(service, store, &self.role)
     }
 
@@ -111,6 +144,25 @@ impl Outcome {
             LetterWay::Asks => Some(TaskMailKept::Asking),
             LetterWay::Kept(kept) => Some(kept),
         };
+        if self.answers
+            && self.held
+            && let Some(kept) = kept
+        {
+            // A letter says it itself.
+            if !answer.contains_key("message") {
+                answer.insert("kept".into(), serde_json::to_value(kept).ok()?);
+            }
+            if let Some(held) =
+                self.service
+                    .pty
+                    .role_letters_held(&self.service, &store, &self.role)
+            {
+                answer.insert("letters_held".into(), Value::Object(object(held)));
+            }
+        }
+        if !answer.contains_key("message") && self.answers {
+            return Some(());
+        }
         if let Some(letter) = &self.letter {
             let mut message = store.mail(letter).ok()??;
             super::mail::shows_its_way(&self.service, &store, &mut message);

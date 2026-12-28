@@ -451,6 +451,12 @@ fn kept(service: &Service, store: &Store, message: &TaskMail) -> Option<TaskMail
         TaskMailbox::Role { role_id }
             if message.delivery.state == TaskMailDeliveryState::Queued =>
         {
+            if service
+                .pty
+                .lets_through(service, store, role_id, &message.id)
+            {
+                return None;
+            }
             service.pty.letter_kept(service, store, role_id)
         }
         _ => None,
@@ -593,6 +599,8 @@ pub(crate) struct Outgoing {
     pub(crate) answered: Option<PlainNotice>,
     pub(crate) result: MailResult,
     pub(crate) comparison_assignment: Option<TaskAssignment>,
+    /// What the person read beside the button about a client that does not say who pays.
+    pub(crate) held_shown: Option<String>,
 }
 
 pub(crate) fn prepare_send(
@@ -717,6 +725,8 @@ pub(crate) fn prepare_send(
         answered,
         result: MailResult { message },
         comparison_assignment,
+        held_shown: (args.held_shown.clone())
+            .filter(|_| kind == TaskMailKind::Answer && matches!(caller, Caller::Owner)),
     })
 }
 

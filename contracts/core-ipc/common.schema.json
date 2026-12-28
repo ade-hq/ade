@@ -2207,6 +2207,7 @@
         },
         "background": { "$ref": "#/$defs/Background" },
         "letters_held": { "$ref": "#/$defs/LettersHeld" },
+        "payer_unanswered": { "description": "letters_held feature: the client does not say who is signed in, whether or not something waits for that. The id that letters_held has or would have. A person's answer to the agent's own question names it as held_shown (tasks.md 3.3).", "type": "string", "minLength": 1, "maxLength": 200 },
         "accounts": {
           "description": "S10 accounts feature (accounts.md 3.3): the account per client this tab exports in its environment and shows. Absent without the feature.",
           "type": "array",
@@ -6367,8 +6368,8 @@
       "if": { "properties": { "step": { "const": "own" } } }, "then": { "required": ["own"] }, "else": { "properties": { "own": false } } },
     "strictness_set_result": { "type": "object", "required": ["strictness"], "properties": { "strictness": { "description": "What the place holds now.", "oneOf": [{ "$ref": "#/$defs/Strictness" }, { "type": "null" }] } } },
     "ExpectedTask": { "type": "object", "required": ["assignment_id", "base", "head"], "properties": { "assignment_id": { "$ref": "#/$defs/Uuid7" }, "base": { "$ref": "#/$defs/CommitId" }, "head": { "$ref": "#/$defs/CommitId" } }, "additionalProperties": false },
-    "mail_send_args": { "type": "object", "required": ["project_id", "to", "text"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "to": { "$ref": "#/$defs/TaskMailTo" }, "kind": { "enum": ["note", "question", "answer"] }, "text": { "$ref": "#/$defs/TaskMailText" }, "task_id": { "$ref": "#/$defs/Uuid7" }, "expected_task": { "$ref": "#/$defs/ExpectedTask" }, "reply_to": { "$ref": "#/$defs/Uuid7" } }, "dependentRequired": { "expected_task": ["task_id"] }, "additionalProperties": false },
-    "mail_result": { "type": "object", "required": ["message"], "properties": { "message": { "$ref": "#/$defs/TaskMail" } } },
+    "mail_send_args": { "type": "object", "required": ["project_id", "to", "text"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "to": { "$ref": "#/$defs/TaskMailTo" }, "kind": { "enum": ["note", "question", "answer"] }, "text": { "$ref": "#/$defs/TaskMailText" }, "task_id": { "$ref": "#/$defs/Uuid7" }, "expected_task": { "$ref": "#/$defs/ExpectedTask" }, "reply_to": { "$ref": "#/$defs/Uuid7" }, "held_shown": { "description": "With a person's answer. The payer_unanswered of the asking agent's tab, where its line stood beside the button before the press (tasks.md 3.3).", "type": "string", "minLength": 1, "maxLength": 200 } }, "dependentRequired": { "expected_task": ["task_id"] }, "additionalProperties": false },
+    "mail_result": { "type": "object", "required": ["message"], "properties": { "message": { "$ref": "#/$defs/TaskMail" }, "letters_held": { "description": "With a person's answer that waits: why, as the tab of the agent says it (tasks.md 3.3).", "$ref": "#/$defs/LettersHeld" } } },
     "mail_inbox_args": { "type": "object", "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 100 }, "task_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
     "mail_inbox_result": { "type": "object", "required": ["messages", "more"], "properties": { "messages": { "description": "Oldest first, not acknowledged; now marked delivered to the caller.", "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/TaskMail" } }, "more": { "type": "integer", "minimum": 0 } } },
     "mail_ack_args": { "type": "object", "required": ["message_ids"], "properties": { "message_ids": { "type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true, "items": { "$ref": "#/$defs/Uuid7" } } }, "additionalProperties": false },

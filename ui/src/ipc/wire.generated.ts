@@ -1569,9 +1569,12 @@ export type Wire = {
         expected_verdict_revision: Common_U32;
         option_id: string;
         words: string;
+        held_shown?: string;
       };
       result: {
         proposal: Owner_pages_proposal;
+        kept?: "key" | "unknown" | "asking";
+        letters_held?: Common_LettersHeld;
       };
       idempotent: true;
     };
@@ -1931,6 +1934,7 @@ export type Common_Terminal = {
   limit_goes_on?: boolean;
   background?: Common_Background;
   letters_held?: Common_LettersHeld;
+  payer_unanswered?: string;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
   hand_session?: {
@@ -3741,10 +3745,12 @@ export type Common_mail_send_args = {
   task_id?: Common_Uuid7;
   expected_task?: Common_ExpectedTask;
   reply_to?: Common_Uuid7;
+  held_shown?: string;
 };
 
 export type Common_mail_result = {
   message: Common_TaskMail;
+  letters_held?: Common_LettersHeld;
 };
 
 export type Common_mail_inbox_args = {
@@ -4013,6 +4019,13 @@ export type Owner_pages_verdict = {
   words: string;
   at: Common_Timestamp;
   by: Owner_pages_verdict_actor;
+};
+
+export type Common_LettersHeld = {
+  id: string;
+  since: Common_Timestamp;
+  paid_elsewhere?: Common_PaidElsewhere;
+  signed_out?: "nobody" | "expired";
 };
 
 export type Owner_pages_decision = {
@@ -4479,13 +4492,6 @@ export type Common_Exit = {
 export type Common_Background = {
   kind: "command" | "unknown";
   since: Common_Timestamp;
-};
-
-export type Common_LettersHeld = {
-  id: string;
-  since: Common_Timestamp;
-  paid_elsewhere?: Common_PaidElsewhere;
-  signed_out?: "nobody" | "expired";
 };
 
 export type Common_AccountBinding = {
@@ -6757,6 +6763,12 @@ export type Owner_pages_verdict_actor =
       device_id: Common_Uuid7;
     };
 
+export type Common_PaidElsewhere = {
+  kind: Common_PaidElsewhereKind;
+  path?: string;
+  variable?: string;
+};
+
 export type Session_Feature = string;
 
 export type Session_AuthScheme =
@@ -7238,12 +7250,6 @@ export type Common_ExitStatus =
 
 export type Common_EndReason =
   "exited" | "closed" | "core_stop" | "core_crash" | "reboot" | "spawn_failed";
-
-export type Common_PaidElsewhere = {
-  kind: Common_PaidElsewhereKind;
-  path?: string;
-  variable?: string;
-};
 
 export type Common_RoleProfile = {
   answer_language: Common_AnswerLanguage | null;
@@ -8762,6 +8768,9 @@ export type Pick_candidate = {
   };
 };
 
+export type Common_PaidElsewhereKind =
+  "key" | "key_command" | "address" | "way" | "unreadable";
+
 export type Common_Scope =
   | {
       kind: "all";
@@ -8894,9 +8903,6 @@ export type Common_LastKnownExtraCharges = {
   checked_at: Common_Timestamp;
   check_failed?: boolean;
 };
-
-export type Common_PaidElsewhereKind =
-  "key" | "key_command" | "address" | "way" | "unreadable";
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
 

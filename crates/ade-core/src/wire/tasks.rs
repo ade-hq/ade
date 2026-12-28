@@ -1853,6 +1853,9 @@ pub struct MailSendArgs {
     pub expected_task: Option<ExpectedTask>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<Uuid7>,
+    /// With a person's answer: the `payer_unanswered` of the tab whose line stood beside the button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_shown: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -749,7 +749,10 @@ impl Service {
             }
         };
         let outcome = match &result {
-            Ok(Some(answer)) => crate::tasks::outcome::Outcome::of(self, request, answer),
+            Ok(Some(answer)) => {
+                let held = call.features.letters_held;
+                crate::tasks::outcome::Outcome::of(self, request, answer, held)
+            }
             _ => None,
         };
         let result = match (outcome, result) {

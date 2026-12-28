@@ -696,6 +696,29 @@ impl EventWait {
         }
     }
 
+    /// The answers of the person that this wait may bring while the rest waits.
+    fn answers(
+        &self,
+        store: &Store,
+        skipped: &[String],
+        all_mail: bool,
+        tasks: &[&str],
+    ) -> Result<Vec<TaskMail>, TaskFault> {
+        let Some((terminal, generation)) = self.tab() else {
+            return Ok(Vec::new());
+        };
+        let pty = &self.service.pty;
+        let answers = pty.answers_let_through(&self.service, store, (&terminal, generation));
+        let mut found = Vec::new();
+        for id in answers.iter().filter(|id| !skipped.contains(id)) {
+            let answer = store.mail(id).map_err(|_| internal())?;
+            found.extend(answer.filter(|answer| {
+                all_mail || (answer.task_id.as_deref()).is_some_and(|task| tasks.contains(&task))
+            }));
+        }
+        Ok(found)
+    }
+
     fn look(
         &self,
         store: &Store,
@@ -810,16 +833,41 @@ impl EventWait {
             let ends = ends || !met.is_empty() && !self.looks;
             !pty.wait_may_end(&self.service, store, tab, ends)
         });
-        if held {
+        // The person's own answer can go where they read what is not known. All else waits.
+        let answers = if held {
+            self.answers(store, &skipped, all_mail, &tasks)?
+        } else {
+            Vec::new()
+        };
+        if held && answers.is_empty() {
             let mut later = answer(EventWaitResultState::Timeout, Vec::new(), Vec::new());
             later.held = Some(true);
             return Ok(over.then_some((later, None)));
+        }
+        let mut receipts = receipts;
+        if held {
+            receipts.clear();
+            met.retain(|item| {
+                let on = self
+                    .conditions
+                    .iter()
+                    .find(|(index, _)| *index == item.index);
+                on.is_some_and(|(_, on)| match on {
+                    Condition::Mail => true,
+                    Condition::Task(task) => {
+                        (answers.iter()).any(|answer| answer.task_id.as_ref() == Some(task))
+                    }
+                    Condition::Delivered(_) => false,
+                })
+            });
         }
         met.sort_by_key(|item| item.index);
         let mut messages = Vec::new();
         let mut delivery = None;
         if let Some(reader) = &self.reader {
-            let found = if all_mail {
+            let found = if held {
+                answers
+            } else if all_mail {
                 unread(None, MESSAGES)?
             } else {
                 let mut found = Vec::new();
