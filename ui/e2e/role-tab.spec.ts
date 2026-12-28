@@ -3891,7 +3891,7 @@ test.describe("account move", () => {
       ],
     },
     async ({ context }, info) => {
-      // Three pages, and one of them goes from window to window.
+      // Four pages, and two of them go from window to window.
       test.slow();
       const reasons = {
         ru: {
@@ -3907,10 +3907,11 @@ test.describe("account move", () => {
           cancel: "Cancel",
         },
       } as const;
-      for (const [language, width] of [
-        ["ru", 390],
-        ["ru", 1440],
-        ["en", 390],
+      for (const [language, width, mode] of [
+        ["ru", 390, "team"],
+        ["ru", 1440, "team"],
+        ["en", 390, "team"],
+        ["ru", 1440, "single"],
       ] as const) {
         const words = billingWords[language];
         const { refused, restarted, cancel } = reasons[language];
@@ -3925,7 +3926,7 @@ test.describe("account move", () => {
         await addLateAnswers(page);
         await addCoreBridge(page, coreBridge, {
           // With one agent the palette leads to «Обзор», which has a header of its own.
-          project: { ...project, agent_mode: "team" },
+          project: { ...project, agent_mode: mode },
           terminal: stopped,
           epoch,
           at,
@@ -3978,9 +3979,54 @@ test.describe("account move", () => {
         ).toBeLessThanOrEqual(width);
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await shot(page, {
-          path: info.outputPath(`ade-746-refused-${language}-${width}.png`),
+          path: info.outputPath(
+            `ade-746-refused-${language}-${width}${mode === "single" ? "-single" : ""}.png`,
+          ),
           animations: "disabled",
         });
+
+        const replacing = "Заменить агента, модель или аккаунт…";
+        const replacement = page.getByRole("form", {
+          name: "Заменить агента",
+        });
+        // The keys alone: a press of the mouse beside a window closes it.
+        const goByKeys = async (name: string) => {
+          await page.keyboard.press("Control+K");
+          const palette = page.getByRole("dialog", {
+            name: "Палитра команд",
+          });
+          await palette.getByRole("combobox").fill(name);
+          await expect(
+            palette.getByRole("option", {
+              name,
+              exact: true,
+              selected: true,
+            }),
+          ).toBeVisible();
+          await page.keyboard.press("Enter");
+          await expect(palette).toBeHidden();
+        };
+
+        if (mode === "single") {
+          // The window of the header on «Обзор» opens and closes, and this one keeps its refusal.
+          await goByKeys(replacing);
+          await replacement
+            .getByRole("button", { name: cancel, exact: true })
+            .click();
+          await expect(replacement).toHaveCount(0);
+          await page
+            .getByRole("tab", { name: "Терминалы", exact: true })
+            .click();
+          await expect(form).toBeVisible();
+          await shot(page, {
+            path: info.outputPath("ade-746-returned-ru-1440.png"),
+            animations: "disabled",
+          });
+          await expect(inWindow).toContainText(refused);
+          await expect(said).toHaveCount(1);
+          await page.close();
+          continue;
+        }
 
         // adehq itself sends nothing when the agent was restarted under the question.
         await move.click();
@@ -4007,10 +4053,6 @@ test.describe("account move", () => {
         await expect(restart).toBeVisible();
 
         if (width === 1440) {
-          const replacing = "Заменить агента, модель или аккаунт…";
-          const replacement = page.getByRole("form", {
-            name: "Заменить агента",
-          });
           const replaceNow = async () => {
             await replacement
               .getByRole("radio", { name: "Остановить и применить сейчас" })
@@ -4023,24 +4065,6 @@ test.describe("account move", () => {
             name: "Да, заменить",
             exact: true,
           });
-          // The keys alone: a press of the mouse beside a window closes it.
-          const goByKeys = async (name: string) => {
-            await page.keyboard.press("Control+K");
-            const palette = page.getByRole("dialog", {
-              name: "Палитра команд",
-            });
-            await palette.getByRole("combobox").fill(name);
-            await expect(
-              palette.getByRole("option", {
-                name,
-                exact: true,
-                selected: true,
-              }),
-            ).toBeVisible();
-            await page.keyboard.press("Enter");
-            await expect(palette).toBeHidden();
-          };
-
           // A window takes its question with it: answered in the other one, it
           // would send what no open window answers for.
           await choose(words.menu);
