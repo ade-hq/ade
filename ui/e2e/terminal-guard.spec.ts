@@ -25,6 +25,12 @@ type Setup = FixtureBuild & {
 };
 
 type Probe = {
+  notice(label: string, state?: Record<string, boolean | number | null>): void;
+  notices: Array<{
+    label: string;
+    at: number;
+    state?: Record<string, boolean | number | null>;
+  }>;
   install(terminal: Terminal, host: HTMLElement): void;
   arm(fault: Fault): void;
   hideOnRefresh(): void;
@@ -139,6 +145,11 @@ function bridge(setup: Setup) {
   }
 
   const probe: Probe = {
+    notice(label, state) {
+      if (probe.notices.length < 120)
+        probe.notices.push({ label, at: performance.now(), state });
+    },
+    notices: [],
     install(terminal, mount) {
       xterm = terminal;
       host = mount;
@@ -173,6 +184,7 @@ function bridge(setup: Setup) {
           if (hideOnRefresh) {
             hideOnRefresh = false;
             mount.hidden = true;
+            probe.notice("fixture hid pane");
           }
         }
         refresh(start, end);
@@ -183,6 +195,7 @@ function bridge(setup: Setup) {
     },
     showView() {
       if (host) host.hidden = false;
+      probe.notice("fixture showed pane");
     },
     hideView() {
       if (host) host.hidden = true;
@@ -538,6 +551,14 @@ async function ink(page: Page, path: string) {
 }
 
 const stage = process.env.ADE_GUARD_EXPECT ?? "repair";
+if (process.env.ADE_GUARD_TRACE === "1") {
+  test.afterEach(async ({ page }) => {
+    const notices = await page.evaluate(
+      () => window.adeGuardProbe?.notices ?? [],
+    );
+    for (const notice of notices) console.log(JSON.stringify(notice));
+  });
+}
 if (stage === "guarded") {
   test("a look paused after redraw resumes when the pane is shown", async ({
     page,

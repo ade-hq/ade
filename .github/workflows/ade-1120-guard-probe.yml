@@ -1,15 +1,14 @@
-name: ADE-1120 guard recovery cases
+name: ADE-1120 WebKit visibility trace
 
 on:
   push:
-    branches: [DXVSI/probe-ade-1120-guard-green]
+    branches: [DXVSI/probe-ade-1120-guard-trace]
 
 permissions:
   contents: read
 
 jobs:
   types:
-    name: Compile the instrumented guard fixture
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -32,33 +31,72 @@ jobs:
       - name: Check publishable source before printing diagnostics
         run: node scripts/check-public.mjs
       - &instrument
-        name: Inject faults only in the hosted checkout
+        name: Record the guard's visibility and render counters
         run: |
           node --input-type=module <<'JS'
           import { readFileSync, writeFileSync } from "node:fs";
-          const file = "ui/src/terminal/view.tsx";
-          const source = readFileSync(file, "utf8");
-          const marker = "    terminal.open(host);";
-          if (source.split(marker).length !== 2) throw Error("Terminal fixture injection site changed");
-          writeFileSync(file, source.replace(marker, marker + "\n    window.adeGuardProbe?.install(terminal, host);"));
+          function instrument(file, substitutions) {
+            let source = readFileSync(file, "utf8");
+            for (const [marker, replacement] of substitutions) {
+              if (source.split(marker).length !== 2) throw Error("Trace site changed: " + marker);
+              source = source.replace(marker, replacement);
+            }
+            writeFileSync(file, source);
+          }
+          const site = "    terminal.open(host);";
+          instrument("ui/src/terminal/view.tsx", [
+            [site, site + "\n    window.adeGuardProbe?.install(terminal, host);"],
+            ["      repair.visibilityChanged();", '      window.adeGuardProbe?.notice("resize observer");\n      repair.visibilityChanged();'],
+          ]);
+          const marker = "  const connected = () => visible() && options.connected();";
+          instrument("ui/src/terminal/repair.ts", [
+            [marker, marker + `
+              let traceRenderBefore: number | null = null;
+              let traceBeforeRedraw: number | null = null;
+              function trace(label: string) {
+                window.adeGuardProbe?.notice(label, {
+                  visible: visible(),
+                  intersects,
+                  layout: isRendered(host),
+                  documentVisible: document.visibilityState === "visible",
+                  connected: options.connected(),
+                  nextLook: nextLook?.delay ?? null,
+                  timer: timer !== undefined,
+                  renderBefore: traceRenderBefore,
+                  beforeRedraw: traceBeforeRedraw,
+                  renders,
+                });
+              }
+            `],
+            ["  function cancel() {", '  function cancel() {\n    trace("cancel");'],
+            ["    const beforeRedraw = renders;", '    const beforeRedraw = renders;\n    traceBeforeRedraw = beforeRedraw;\n    trace("refresh requested");'],
+            ["    queueLook(CHECK_MS, () => {", '    queueLook(CHECK_MS, () => {\n      trace("second look entered");'],
+            ["  function schedule(check: RepairCheck) {", '  function schedule(check: RepairCheck) {\n    traceRenderBefore = check.renderBefore;\n    trace("schedule");'],
+            ["  function visibilityChanged() {", '  function visibilityChanged() {\n    trace("visibility notice");'],
+            ["    timer = setTimeout(() => {\n      timer = undefined;", '    timer = setTimeout(() => {\n      trace("timer fired");\n      timer = undefined;'],
+            ["    }, look.delay);", '    }, look.delay);\n    trace("timer armed");'],
+            ["    rendered: () => renders++,", '    rendered() { renders++; trace("onRender"); },'],
+            ["    const renderer = options.renderer();", '    trace("log " + result);\n    const renderer = options.renderer();'],
+          ]);
           JS
-      - name: Check the probe types
+      - name: Compile the fixture
         run: bun run types
 
-  browser:
-    name: ${{ matrix.engine }} / ${{ matrix.renderer }}
+  trace:
     if: github.repository == 'ade-hq/ade'
+    name: Hidden look / WebKit ${{ matrix.renderer }}
     needs: types
     runs-on: ubuntu-24.04
-    timeout-minutes: 14
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        engine: [chromium, webkit]
         renderer: [dom, webgl]
     env:
-      ADE_PROBE_ENGINE: ${{ matrix.engine }}
+      ADE_PROBE_ENGINE: webkit
       ADE_PROBE_RENDERER: ${{ matrix.renderer }}
+      ADE_GUARD_EXPECT: guarded
+      ADE_GUARD_TRACE: "1"
       LIBGL_ALWAYS_SOFTWARE: "1"
       WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     steps:
@@ -67,113 +105,25 @@ jobs:
       - *setup
       - *deps
       - *instrument
-      - name: Build the instrumented view
+      - name: Build the instrumented UI
         env:
           ADE_RENDERER: ${{ matrix.renderer }}
         run: bun run build
-      - name: Install the selected browser
-        run: node node_modules/@playwright/test/cli.js install --with-deps "$ADE_PROBE_ENGINE"
-      - name: Verify recovery and retain the rendered terminal at four widths
-        env:
-          ADE_GUARD_EXPECT: guarded
+      - name: Install WebKit
+        run: node node_modules/@playwright/test/cli.js install --with-deps webkit
+      - name: Print the complete hide and show sequence
         shell: bash
         run: |
           mkdir -p artifacts
           node node_modules/@playwright/test/cli.js test ui/e2e/terminal-guard.spec.ts \
-            --config=ui/playwright.config.ts --project="$ADE_PROBE_ENGINE" --retries=0 \
-            --reporter=list --output=artifacts/repair 2>&1 | tee artifacts/repair.log
-      - name: Retain logs and pictures
+            --config=ui/playwright.config.ts --project=webkit --retries=0 \
+            --grep 'a look paused after redraw resumes when the pane is shown' \
+            --reporter=list --output=artifacts/trace 2>&1 | tee artifacts/trace.log
+      - name: Retain the raw trace
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-1120-guard-${{ matrix.engine }}-${{ matrix.renderer }}-attempt-${{ github.run_attempt }}
+          name: ade-1120-visibility-${{ matrix.renderer }}
           path: artifacts/
           if-no-files-found: ignore
           retention-days: 7
-
-  regression:
-    name: Terminal, focus and opening specs / ${{ matrix.engine }}
-    if: github.repository == 'ade-hq/ade'
-    needs: types
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
-    env:
-      ADE_PROBE_ENGINE: ${{ matrix.engine }}
-      ADE_PROBE_RENDERER: webgl
-      LIBGL_ALWAYS_SOFTWARE: "1"
-      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
-    steps:
-      - *checkout
-      - *node
-      - *setup
-      - *deps
-      - name: Build the product view
-        run: bun run build
-      - name: Install the selected browser
-        run: node node_modules/@playwright/test/cli.js install --with-deps "$ADE_PROBE_ENGINE"
-      - name: Run the whole terminal, focus and opening specs
-        shell: bash
-        run: |
-          mkdir -p artifacts
-          node node_modules/@playwright/test/cli.js test ui/e2e/terminal.spec.ts \
-            ui/e2e/terminal-focus.spec.ts ui/e2e/terminal-keys.spec.ts ui/e2e/terminal-look.spec.ts \
-            ui/e2e/terminal-return.spec.ts ui/e2e/terminal-blank-after-resize.spec.ts \
-            ui/e2e/navigation-focus.spec.ts ui/e2e/projects-terminal-opening.spec.ts \
-            --config=ui/playwright.config.ts --project="$ADE_PROBE_ENGINE" --retries=0 \
-            --reporter=list --output=artifacts/regression 2>&1 | tee artifacts/regression.log
-      - name: Retain regression results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ade-1120-regression-${{ matrix.engine }}-attempt-${{ github.run_attempt }}
-          path: artifacts/
-          if-no-files-found: ignore
-          retention-days: 7
-
-  app:
-    name: Compile the desktop app / ${{ matrix.os }}
-    if: github.repository == 'ade-hq/ade'
-    needs: types
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-    defaults:
-      run:
-        shell: bash
-    env:
-      CARGO_INCREMENTAL: "0"
-    steps: &app-steps
-      - name: Keep line endings on Windows
-        if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
-      - *checkout
-      - *node
-      - *setup
-      - name: Install the Linux desktop libraries
-        if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh build
-      - *deps
-      - name: Build the embedded web assets
-        run: bun run build
-      - name: Compile and lint the desktop app
-        run: cargo clippy --locked -p ade-desktop -- -D warnings
-
-  app-macos:
-    name: Compile the desktop app / macOS
-    if: github.repository == 'ade-hq/ade'
-    needs: app
-    runs-on: macos-15
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: bash
-    env:
-      CARGO_INCREMENTAL: "0"
-    steps: *app-steps
