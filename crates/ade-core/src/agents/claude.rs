@@ -244,6 +244,9 @@ pub struct Generation {
     pub(crate) key_sign_in_refusal: Option<KeySignInRefusal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key_balance_refusal: Option<KeyBalanceRefusal>,
+    /// The hook can precede the transcript. Only a matching HTTP 400 confirms this turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_balance_mail: Option<(i64, Uuid)>,
     /// A proven turn of a manual retry ends the earlier refusal on the same account.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) owned_key_succeeded: bool,
@@ -433,6 +436,8 @@ pub(crate) struct KeyBalanceRefusal {
     pub(crate) at: i64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) continued: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) mail_turn: Option<Uuid>,
 }
 
 impl Generation {
@@ -465,6 +470,7 @@ impl Generation {
             last_codex_key_check: None,
             key_sign_in_refusal: None,
             key_balance_refusal: None,
+            pending_balance_mail: None,
             owned_key_succeeded: false,
             key_sign_in_mail_turn: None,
             failback_plan: None,

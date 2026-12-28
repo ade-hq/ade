@@ -43,26 +43,8 @@ pub(super) fn observe(
                 == Some("authentication_failed") =>
         {
             if let Some(account) = store.claude_account(&report.terminal_id, report.generation)? {
-                adapter.key_sign_in_mail_turn = prompt
-                    .and_then(|prompt| {
-                        process
-                            .managed
-                            .lock()
-                            .expect("managed transport poisoned")
-                            .as_ref()?
-                            .refused_key_mail(prompt)
-                    })
-                    .filter(|(_, letter)| {
-                        store
-                            .mail_waits_for_retry(
-                                &letter.to_string(),
-                                &adapter.binding.role_id,
-                                &report.terminal_id,
-                                report.generation,
-                            )
-                            .unwrap_or(false)
-                    })
-                    .map(|(turn, _)| turn);
+                adapter.key_sign_in_mail_turn =
+                    failed_mail_turn(store, process, adapter, report, prompt);
                 adapter.key_sign_in_refusal = Some(KeySignInRefusal {
                     account_id: account.account_id,
                     at,
@@ -72,7 +54,12 @@ pub(super) fn observe(
                 adapter.owned_key_succeeded = false;
             }
         }
+        Some("StopFailure") if field("error") == Some("billing_error") => {
+            adapter.pending_balance_mail =
+                failed_mail_turn(store, process, adapter, report, prompt).map(|turn| (at, turn));
+        }
         Some("UserPromptSubmit") if new_prompt => {
+            adapter.pending_balance_mail = None;
             if let Some(runtime) = process
                 .managed
                 .lock()
@@ -110,6 +97,35 @@ pub(super) fn observe(
         _ => {}
     }
     Ok(())
+}
+
+fn failed_mail_turn(
+    store: &Store,
+    process: &Running,
+    adapter: &Generation,
+    report: &ReportArgs,
+    prompt: Option<&str>,
+) -> Option<uuid::Uuid> {
+    prompt
+        .and_then(|prompt| {
+            process
+                .managed
+                .lock()
+                .expect("managed transport poisoned")
+                .as_ref()?
+                .refused_key_mail(prompt)
+        })
+        .filter(|(_, letter)| {
+            store
+                .mail_waits_for_retry(
+                    &letter.to_string(),
+                    &adapter.binding.role_id,
+                    &report.terminal_id,
+                    report.generation,
+                )
+                .unwrap_or(false)
+        })
+        .map(|(turn, _)| turn)
 }
 
 fn still_refused(store: &Store, refusal: &KeySignInRefusal) -> Result<bool, StoreError> {

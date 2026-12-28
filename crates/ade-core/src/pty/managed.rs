@@ -554,18 +554,25 @@ pub(super) fn tick(
                 .claude_generation(&session.id, process.generation)
                 .ok()??;
             let mail = noticed.and_then(|mut noticed| {
-                if let Some(turn) = adapter.key_sign_in_mail_turn
-                    && !super::key_sign_in::held(&store, &adapter)
-                    && let Some(letter) = process
+                let balance = adapter
+                    .key_balance_refusal
+                    .as_ref()
+                    .and_then(|refusal| refusal.mail_turn);
+                if (adapter.key_sign_in_mail_turn.is_some() || balance.is_some())
+                    && super::brought_back::linked_key_kept(&store, &adapter).is_none()
+                    && let Some(runtime) = process
                         .managed
                         .lock()
                         .expect("managed transport poisoned")
                         .as_ref()
-                        .and_then(|runtime| runtime.retry_letter(turn))
                 {
-                    // Only the still-queued or returned letter of this failed turn can retry.
-                    let letter = letter.to_string();
-                    noticed.retain(|announced| *announced != letter);
+                    // Only a still-queued or returned letter without a later turn can retry.
+                    for turn in adapter.key_sign_in_mail_turn.into_iter().chain(balance) {
+                        if let Some(letter) = runtime.retry_letter(turn) {
+                            let letter = letter.to_string();
+                            noticed.retain(|announced| *announced != letter);
+                        }
+                    }
                 }
                 letter_for(service, &store, session, process, &adapter, &noticed)
             });

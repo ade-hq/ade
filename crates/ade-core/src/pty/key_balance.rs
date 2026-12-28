@@ -87,6 +87,11 @@ pub(super) fn record(
             kind,
             at,
             continued: false,
+            mail_turn: adapter
+                .pending_balance_mail
+                .take()
+                .filter(|(failed, _)| *failed == at)
+                .map(|(_, turn)| turn),
         });
         adapter.settle_key_balance_limit(at);
     }
