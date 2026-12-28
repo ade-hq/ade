@@ -11,6 +11,7 @@ import {
   addControlCore,
   agentTerminal,
   controlRequests,
+  keyAccount,
   leadRole,
   mainAccount,
   publishTerminal,
@@ -217,6 +218,60 @@ test("two agents with a refused key share one account row in the Overview", asyn
   await expect(page).toHaveURL(
     new RegExp(`[?&]settings=accounts.*#account-${mainAccount}$`),
   );
+});
+
+test("a replaced Codex key leaves the idle worker's unread row in the Overview", async ({
+  page,
+}) => {
+  const setup = nothingWaits();
+  const source = setup.waiting.terminals.find(
+    ({ id }) => id === workerTerminal,
+  )!;
+  const linked = accounts.find(({ id }) => id === keyAccount)!;
+  const checked = {
+    ...linked,
+    key: {
+      state: "stored",
+      added_at: linked.created_at,
+      checked_at: linked.created_at,
+    },
+  } as const;
+  const idle = {
+    ...source,
+    unread_mail: true,
+    unread_mail_count: 1,
+    agent: { ...source.agent!, client: "codex", state: "waiting_input" },
+  } satisfies Common_Terminal;
+  const since = idle.agent.state_since;
+  setup.waiting.terminals = [
+    {
+      ...idle,
+      key_sign_in_refusal: { account_id: keyAccount },
+      waits: { id: "key_sign_in:1", reason: "key_sign_in", since },
+    },
+  ];
+  const linkedSetup = {
+    ...setup,
+    accounts: accounts.map((account) =>
+      account.id === keyAccount ? checked : account,
+    ),
+  };
+  await open(page, linkedSetup);
+  const refusal = kind(page, "permissions").locator(
+    `[data-waiting="${keyAccount}"]`,
+  );
+  const unread = kind(page, "unread").locator(
+    `[data-waiting="${workerTerminal}"]`,
+  );
+  await expect(refusal).toBeVisible();
+  await expect(unread).toHaveCount(0);
+
+  await publishTerminal(page, {
+    ...idle,
+    waits: { id: "unread:1", reason: "unread", since },
+  });
+  await expect(refusal).toHaveCount(0);
+  await expect(unread).toContainText("не прочитано писем: 1");
 });
 
 /**

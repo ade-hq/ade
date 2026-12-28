@@ -93,7 +93,10 @@ struct Scene {
     core: Core,
     owner: Client,
     account: Account,
+    project: String,
+    role: String,
     terminal: Value,
+    launch: Launch,
     rollout: PathBuf,
 }
 
@@ -101,7 +104,9 @@ impl Scene {
     async fn new() -> Self {
         let core = Core::start(FakeContainment::Cgroup);
         let launches = fake_codex(&core);
-        let mut owner = overview::window(&core).await;
+        drop(core.owner().await);
+        let features = [FEATURES, &["key_sign_in_wait", "unread_wait"]].concat();
+        let mut owner = core.hello(core.owner_pid, None, &features).await.0;
         let project = core.project("codex-key-check");
         let account = Account::create_codex(&mut owner, "Linked Codex").await;
         account.catalogue(&["gpt-6.2-sol"]);
@@ -148,7 +153,10 @@ impl Scene {
             core,
             owner,
             account,
+            project,
+            role: started["role"]["id"].as_str().unwrap().into(),
             terminal,
+            launch,
             rollout,
         }
     }
@@ -279,4 +287,111 @@ async fn a_late_codex_key_check_cannot_mark_the_replacement_as_rejected() {
     reply.send(Some(401)).unwrap();
     vendor.quiet().await;
     scene.no_refusal().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_a_rejected_codex_key_leaves_the_failed_turns_letter_unread_until_ack() {
+    for taken in [false, true] {
+        let mut scene = Scene::new().await;
+        let mut vendor = Vendor::start(&scene.core).await;
+        let sent = scene
+            .owner
+            .mutation(
+                "mail.send",
+                json!({"project_id":scene.project, "to":{"kind":"role", "role_id":scene.role},
+                    "text":"Review the change"}),
+                Uuid::now_v7(),
+            )
+            .await;
+        let id = ok(&sent)["message"]["id"].as_str().unwrap();
+        let (mut worker, _) = scene.core.capability(&scene.launch).await;
+        let delivery = || -> (String, Option<i64>) {
+            scene
+                .core
+                .db()
+                .query_row(
+                    "SELECT state, delivered_at FROM messages WHERE id = ?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap()
+        };
+        let delivered = if taken {
+            let inbox = worker.req("mail.inbox", json!({})).await;
+            assert_eq!(ok(&inbox)["messages"][0]["id"], id);
+            Some(wait("the Codex turn took the letter", || delivery().1).await)
+        } else {
+            None
+        };
+
+        scene
+            .closes("task_complete", Value::Null, Value::Null)
+            .await;
+        vendor.next().await.send(Some(401)).unwrap();
+        wait("the rejected key holds the Codex inbox", || {
+            adapter(&scene.core, &scene.terminal)?["key_sign_in_refusal"]["at"].as_i64()
+        })
+        .await;
+        if let Some(delivered) = delivered {
+            assert_eq!(delivery().0, "delivered");
+            let service = scene.core.service();
+            let handle = service.store_handle().unwrap();
+            crate::tasks::mail::tick(
+                &service,
+                &mut handle.lock().unwrap(),
+                delivered + service.mail.lease_ms,
+            );
+        }
+        assert_eq!(delivery().0, "queued");
+        assert_eq!(
+            ok(&worker.req("mail.inbox", json!({})).await)["messages"],
+            json!([]),
+            "the refusal holds both untouched and returned letters"
+        );
+        assert_eq!(scene.tab().await["waits"]["reason"], "key_sign_in");
+
+        let replace = scene.owner.mutation(
+            "account.key_replace",
+            json!({"account_id":scene.account.id, "key":format!("stand-in-{}", Uuid::now_v7())}),
+            Uuid::now_v7(),
+        );
+        let (result, ()) = tokio::join!(replace, async {
+            vendor.next().await.send(Some(200)).unwrap();
+        });
+        ok(&result);
+
+        let service = scene.core.service();
+        service.pty.test_look_for_wait(
+            &service,
+            scene.terminal["id"].as_str().unwrap(),
+            now() + 61_000,
+        );
+        let tab = scene.tab().await;
+        assert!(tab["key_sign_in_refusal"].is_null());
+        assert_eq!(tab["waits"]["reason"], "unread");
+        assert_eq!(tab["unread_mail_count"], 1);
+        let sender = scene
+            .owner
+            .req("mail.list", json!({"project_id":scene.project}))
+            .await;
+        let unread = ok(&sender)["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| message["id"] == id)
+            .unwrap();
+        assert_eq!(unread["delivery"]["state"], "queued");
+        assert_eq!(unread["delivery"]["reach"], "on_read");
+        assert!(unread["delivery"]["kept"].is_null());
+
+        let inbox = worker.req("mail.inbox", json!({})).await;
+        let messages = ok(&inbox)["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["id"], id);
+        ok(&worker.req("mail.ack", json!({"message_ids":[id]})).await);
+        assert_eq!(
+            ok(&worker.req("mail.inbox", json!({})).await)["messages"],
+            json!([])
+        );
+    }
 }
