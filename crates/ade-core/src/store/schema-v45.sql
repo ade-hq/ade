@@ -35,6 +35,8 @@ CREATE TABLE spending_holds (
   unfinished_tokens TEXT CHECK (json_valid(unfinished_tokens)),
   released_by TEXT,
   released_at INTEGER,
+  -- A measured under-reservation invalidates the bound for that provider model.
+  price_bound_failed INTEGER NOT NULL DEFAULT 0 CHECK (price_bound_failed IN (0, 1)),
   CHECK ((unfinished_id IS NULL) = (unfinished_tokens IS NULL)),
   CHECK ((released_by IS NULL) = (released_at IS NULL)),
   CHECK (released_at IS NULL OR unresolved_at IS NOT NULL),

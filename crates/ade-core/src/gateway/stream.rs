@@ -12,7 +12,8 @@ use crate::{
 // cannot be read within this bound, the attempt retains its reservation.
 const MAX_EVENT_BYTES: usize = 16 * 1024 * 1024;
 
-pub(super) enum Provider {
+#[derive(Clone, Copy)]
+pub enum Provider {
     Anthropic,
     OpenAi,
 }
@@ -23,13 +24,17 @@ pub(super) enum CacheLifetime {
     Long,
 }
 
-pub(super) enum RegionalPrice {
+#[derive(Clone, Copy)]
+pub enum RegionalPrice {
     None,
     Available,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum UsageIssue {
+pub enum UsageIssue {
+    Transport,
+    Encoding,
+    Price,
     MissingUsage,
     EventTooLarge,
     Model,
@@ -134,6 +139,7 @@ impl Usage {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn cache_writes(&self) -> Option<(u64, u64)> {
         match &self.state {
             State::Final {
@@ -170,6 +176,52 @@ impl Usage {
         match self.state {
             State::Unresolved(issue) => Some(issue),
             _ => None,
+        }
+    }
+
+    pub(super) fn finish_json(&mut self, body: &[u8]) {
+        self.state = serde_json::from_slice::<Value>(body)
+            .map_err(|_| UsageIssue::MissingUsage)
+            .and_then(|response| self.observe_json(&response))
+            .unwrap_or_else(State::Unresolved);
+    }
+
+    fn observe_json(&self, response: &Value) -> Result<State, UsageIssue> {
+        self.require_model(&response["model"])?;
+        match self.provider {
+            Provider::OpenAi
+                if response["object"] == "response"
+                    && matches!(
+                        response["status"].as_str(),
+                        Some("completed" | "incomplete" | "failed")
+                    ) =>
+            {
+                openai_usage(response, self.cache_lifetime)
+            }
+            Provider::Anthropic if response["type"] == "message" => {
+                let content = response["content"]
+                    .as_array()
+                    .ok_or(UsageIssue::MissingUsage)?;
+                for block in content {
+                    match block["type"].as_str() {
+                        Some("fallback") => return Err(UsageIssue::Model),
+                        Some("server_tool_use") => return Err(UsageIssue::ServerTool),
+                        _ => {}
+                    }
+                }
+                let usage = &response["usage"];
+                required_tokens(&usage["output_tokens"])?;
+                let State::AnthropicStarted { tokens, cache, .. } =
+                    self.anthropic_usage(usage, None)?
+                else {
+                    return Err(UsageIssue::MissingUsage);
+                };
+                Ok(State::Final {
+                    short_cache_writes: cache.short,
+                    tokens,
+                })
+            }
+            _ => Err(UsageIssue::MissingUsage),
         }
     }
 

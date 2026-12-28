@@ -5,42 +5,42 @@ use crate::{store::StoreError, usage::holds::RequestBounds, wire::usage::UsageMi
 const INPUT_MARGIN: u64 = 23_970;
 
 #[derive(Clone, Copy)]
-enum Client {
+pub(super) enum Client {
     ClaudeCode,
     Codex,
 }
 
-struct PriorUsage<'a> {
-    model: &'a str,
-    input: u64,
-    output: u64,
+pub struct PriorUsage<'a> {
+    pub model: &'a str,
+    pub input: u64,
+    pub output: u64,
     // Normalized effective input, including the exact replay of the answer.
-    replayed_prefix: &'a [u8],
+    pub replayed_prefix: &'a [u8],
 }
 
-struct RequestInput<'a> {
-    model: &'a str,
-    after_compaction: bool,
+pub(super) struct RequestInput<'a> {
+    pub(super) model: &'a str,
+    pub(super) after_compaction: bool,
     // Absent if a schema, media, or opaque reference prevents counting bytes.
-    countable: Option<&'a [u8]>,
-    prior: Option<PriorUsage<'a>>,
+    pub(super) countable: Option<&'a [u8]>,
+    pub(super) prior: Option<PriorUsage<'a>>,
 }
 
-enum VendorCount {
+pub(super) enum VendorCount {
     NotAsked,
     Available(u64),
     Unavailable,
 }
 
 #[derive(Debug, Eq, PartialEq)]
-enum Admission {
+pub(super) enum Admission {
     Reserve { input: u64, output: u64, cents: u64 },
     CountAtVendor,
     TooLarge,
 }
 
 impl Client {
-    fn input_ceiling(self) -> u64 {
+    pub(super) fn input_ceiling(self) -> u64 {
         match self {
             Self::ClaudeCode => 200_000 + INPUT_MARGIN,
             Self::Codex => 272_000,
@@ -56,7 +56,7 @@ impl Client {
 
     // The caller applies the returned output cap to the same request that was
     // counted. Rates must be for the admitted standard tariff and cache class.
-    fn admission(
+    pub(super) fn admission(
         self,
         request: &RequestInput<'_>,
         model_window: u64,

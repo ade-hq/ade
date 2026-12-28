@@ -12,6 +12,7 @@ use crate::wire::{
     usage::UsageMicros,
 };
 
+pub(crate) mod gateway;
 pub(super) mod reader;
 
 pub(super) fn install_v45(connection: &Connection) -> Result<(), StoreError> {
@@ -493,7 +494,6 @@ pub(crate) fn observe_response(
 
 /// Close one upstream attempt once final usage is available. The usage row,
 /// the charge and the release belong to the same caller-owned write.
-#[cfg(test)]
 fn settle_gateway_attempt(
     tx: &Transaction<'_>,
     line: Line<'_>,

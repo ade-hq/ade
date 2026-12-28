@@ -406,7 +406,10 @@ fn renew(
 
 type CurrentCaps = Result<(AccountSpendCap, Option<u64>), StopReason>;
 
-fn current_caps(tx: &Transaction<'_>, next: &Hold<'_>) -> Result<CurrentCaps, StoreError> {
+pub(super) fn current_caps(
+    tx: &Transaction<'_>,
+    next: &Hold<'_>,
+) -> Result<CurrentCaps, StoreError> {
     let row = tx
         .query_row(
             "SELECT a.removed_at IS NOT NULL, json_extract(a.key_binding, '$.slot'),
@@ -460,7 +463,7 @@ fn current_caps(tx: &Transaction<'_>, next: &Hold<'_>) -> Result<CurrentCaps, St
     Ok(Ok((cap, task.map(unsigned).transpose()?)))
 }
 
-fn project_cap(
+pub(super) fn project_cap(
     tx: &Transaction<'_>,
     project: &str,
     account: &str,
