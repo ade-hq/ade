@@ -388,6 +388,23 @@ for (const language of ["ru", "en"] as const) {
   }
 }
 
+test("a lost tab keeps its lost label beside the linked-key refusal", async ({
+  page,
+}) => {
+  const tab = {
+    ...stopped(1, "Разработчик"),
+    state: "lost",
+    key_sign_in_refusal: { account_id: mainAccount },
+  } satisfies Common_Terminal;
+  await open(page, [tab]);
+  await opener(page, tab).click();
+  const header = page.locator(".role-tab-header:visible");
+  await expect(header.locator("[data-key-sign-in-refusal]")).toBeVisible();
+  await expect(header.locator(".role-tab-state:visible").first()).toHaveText(
+    ru.terminal.role.lost,
+  );
+});
+
 test(
   "a stopped agent starts from its roster row and the page stays on Agents",
   {

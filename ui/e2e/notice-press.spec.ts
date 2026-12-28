@@ -4,9 +4,11 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { shot } from "./support/core-build";
 import {
+  accounts,
   addControlCore,
   agentTerminal,
   controlRequests,
+  keyAccount,
   publishTerminal,
   teamId,
   waitingCore,
@@ -145,6 +147,44 @@ const press = (page: Page, id: string, wait?: string) =>
   );
 /** The core's id of the agent's request (docs/contracts/waiting.md). */
 const request = (number: number) => `permission:1:request-${String(number)}`;
+
+for (const settingsOpen of [false, true]) {
+  test(`a rejected-key notice opens and focuses the account key with settings ${settingsOpen ? "open" : "closed"}`, async ({
+    page,
+  }) => {
+    const fixture = accounts.find(({ id }) => id === keyAccount)!;
+    const account = {
+      ...fixture,
+      key: {
+        state: "stored",
+        added_at: fixture.created_at,
+        checked_at: fixture.updated_at,
+      },
+    } as const;
+    const setup = { ...everythingWaits(), accounts: [account] };
+    await open(
+      page,
+      setup,
+      settingsOpen
+        ? "/?section=settings&settings=accounts"
+        : "/?section=overview",
+    );
+    const details = page.getByRole("button", {
+      name: `Подробнее: ${account.label}`,
+    });
+    const key = page.getByRole("region", { name: "Ключ", exact: true });
+    if (settingsOpen) await expect(details).toBeVisible();
+    await expect(key).toHaveCount(0);
+
+    await pressAddress(
+      page,
+      `?section=settings&settings=accounts&account_key=${keyAccount}`,
+    );
+
+    await expect(details).toHaveAttribute("aria-expanded", "true");
+    await expect(key).toBeFocused();
+  });
+}
 
 test("each press opens its own row, and answers nothing", async ({ page }) => {
   await open(page, everythingWaits(), `/?project=${teamId}`);

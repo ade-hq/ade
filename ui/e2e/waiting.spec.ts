@@ -17,6 +17,7 @@ import {
   publishTerminal,
   singleId,
   teamId,
+  teamProject,
   updateAccount,
   waitingCore,
   workerRole,
@@ -218,6 +219,121 @@ test("two agents with a refused key share one account row in the Overview", asyn
   await expect(page).toHaveURL(
     new RegExp(`[?&]settings=accounts.*#account-${mainAccount}$`),
   );
+});
+
+test("the tab lets the person answer a question while the linked key is refused", async ({
+  page,
+}) => {
+  const setup = everythingWaits();
+  const terminal = setup.waiting.terminals.find(
+    ({ id }) => id === agentTerminal,
+  )!;
+  const agent = terminal.agent!;
+  const input = JSON.stringify({
+    questions: [
+      { question: "Какой срок указать?", options: [{ label: "30 дней" }] },
+    ],
+  });
+  setup.waiting.permissions[agentTerminal] = {
+    request_id: "key-wait-question",
+    tool: "AskUserQuestion",
+    input,
+    input_bytes: new TextEncoder().encode(input).length,
+    can_allow: false,
+    allow_after: "answers",
+  };
+  terminal.agent = { ...agent, state: "waiting_approval" };
+  terminal.key_sign_in_refusal = { account_id: mainAccount };
+
+  const linkedSetup = {
+    ...setup,
+    accounts: accounts.map((account) =>
+      account.id === mainAccount
+        ? {
+            ...account,
+            kind: "api_key",
+            key: {
+              state: "stored",
+              added_at: account.created_at,
+              checked_at: account.updated_at,
+            },
+          }
+        : account,
+    ),
+  } satisfies ReturnType<typeof nothingWaits> &
+    Pick<Parameters<typeof addControlCore>[1], "accounts">;
+  await open(page, linkedSetup);
+  const asked = row(page, agentTerminal);
+  await asked.getByRole("button").first().click();
+  await asked
+    .getByRole("button", { name: "Открыть диалог", exact: true })
+    .click();
+  const header = page.locator(".role-tab-header:visible");
+  const badge = header.locator(".role-tab-state:visible").first();
+  const refusal = header.locator("[data-key-sign-in-refusal]");
+  const composer = page.locator(".managed-composer .managed-approval");
+
+  await expect(badge).toHaveText("Ждёт подтверждения");
+  await expect(badge).toHaveAttribute("data-state", "waiting_approval");
+  await expect(refusal).toContainText("не смог войти по ключу API");
+  await composer.getByRole("radio", { name: "30 дней" }).check();
+  await composer.getByRole("button", { name: "Ответить", exact: true }).click();
+  await expect(composer).toHaveCount(0);
+  expect(
+    (await controlRequests(page)).filter(({ op }) => op === "dialogue.turn"),
+  ).toMatchObject([
+    {
+      args: {
+        terminal_id: agentTerminal,
+        action: {
+          kind: "allow",
+          request_id: "key-wait-question",
+          answers: [{ choices: [0] }],
+        },
+      },
+    },
+  ]);
+  await expect(refusal).toContainText("не смог войти по ключу API");
+  await expect(badge).toHaveAttribute("data-state", "waiting_decision");
+});
+
+test("the Overview names a question ahead of an older rejected-key wait", async ({
+  page,
+}) => {
+  const setup = nothingWaits();
+  const worker = setup.waiting.terminals.find(
+    ({ id }) => id === workerTerminal,
+  )!;
+  const since = worker.agent!.state_since;
+  worker.key_sign_in_refusal = { account_id: mainAccount };
+  worker.waits = {
+    id: `key_sign_in:${worker.id}`,
+    reason: "key_sign_in",
+    since,
+  };
+  const pm = {
+    ...worker,
+    id: "01a254bc-f780-7041-8041-000000000103",
+    title: "ПМ",
+    key_sign_in_refusal: undefined,
+    agent: { ...worker.agent!, role_id: leadRole, state: "waiting_approval" },
+    waits: {
+      id: "permission:1:question",
+      reason: "question",
+      since: new Date().toISOString(),
+    },
+  } satisfies Common_Terminal;
+  setup.waiting.terminals.push(pm);
+
+  await open(page, setup);
+  const card = page.locator(
+    `.rail [data-project-id="${teamId}"] .project-item-state`,
+  );
+  const summary = page.locator(
+    `.project-now[data-project="${teamProject.key}"] .project-now-line[data-line="stands"]`,
+  );
+  await expect(card).toContainText("ждёт ответа");
+  await expect(summary).toContainText("ждёт ответа");
 });
 
 test("a replaced Codex key leaves the idle worker's unread row in the Overview", async ({
