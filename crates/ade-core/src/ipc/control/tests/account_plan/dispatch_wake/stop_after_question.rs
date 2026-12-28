@@ -358,7 +358,9 @@ async fn a_second_press_while_codex_is_asked_starts_nothing_and_asks_no_second_t
         (scene.program.questions() > asked).then_some(())
     })
     .await;
-    let second = scene.press(&press).await;
+    let second = tokio::time::timeout(Duration::from_secs(2), scene.press(&press))
+        .await
+        .expect("the second press is answered at once");
     assert!(
         !first.is_finished(),
         "the second press waited for the first one: {second}"
