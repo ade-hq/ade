@@ -250,6 +250,8 @@ impl Store {
         )
     }
 
+    /// The open tabs whose agent adehq stopped at the limit of the subscription or at a bound of the
+    /// person's: what they say of it can change without their agent.
     pub(crate) fn stopped_terminals(
         &self,
         project: Option<&str>,
@@ -260,7 +262,7 @@ impl Store {
              ON g.terminal_id = t.id AND g.n = t.generation
              WHERE t.closed_at IS NULL AND t.state IN ('exited', 'lost')
                AND (?1 IS NULL OR t.project_id = ?1)
-               AND json_extract(g.launch, '$.adapter.binding.gate_stop.gate') = 'vendor_limit'
+               AND json_extract(g.launch, '$.adapter.binding.gate_stop.gate') IS NOT NULL
              ORDER BY t.id",
             [project],
             terminal,
