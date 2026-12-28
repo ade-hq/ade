@@ -67,7 +67,7 @@ export function globalRosterModel(
   const variant =
     agent.client === "antigravity" &&
     id?.match(/^(claude-.+)-(low|medium|high)$/);
-  const base = variant?.[1];
+  const base = variant && variant[1];
   if (variant && base && modelName(base) !== base) {
     const label = rosterModel({ client: agent.client, model: base });
     const level = variant[2] as "low" | "medium" | "high";

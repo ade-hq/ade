@@ -2567,7 +2567,9 @@ function createRoleTab(props: RoleTabHeaderProps) {
       const choice = launchPreviews[session].preview()?.choice;
       if (choice?.applies && choice.reason) return undefined;
       const shown = shownNow(session, resolutions[session].shown());
-      const id = shown.account_id ?? shown.expect_account_id;
+      const id =
+        ("account_id" in shown ? shown.account_id : undefined) ??
+        shown.expect_account_id;
       return id ? { id, line } : undefined;
     },
     hasChargeDisclosure() {
