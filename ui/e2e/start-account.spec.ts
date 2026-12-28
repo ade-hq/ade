@@ -7660,6 +7660,15 @@ test(
     await page.keyboard.press("Control+K");
     await palette.getByRole("combobox").fill(label);
     await palette.getByRole("option", { name: label, exact: true }).click();
+    await expect(palette).toBeHidden();
+    const { start } = stoppedCardActions(page);
+    await expect(start).toBeFocused();
+    await settled(page);
+    expect(
+      await view.relaunches(),
+      "Showing the cost does not start work",
+    ).toEqual([]);
+    await start.press("Enter");
     await expect
       .poll(view.relaunches)
       .toMatchObject([{ session: "new", expect_account_id: account.id }]);
