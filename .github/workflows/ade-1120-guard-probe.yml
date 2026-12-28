@@ -1,8 +1,8 @@
-name: ADE-1120 guard pre-fix cases
+name: ADE-1120 guard recovery cases
 
 on:
   push:
-    branches: [DXVSI/probe-ade-1120-guard-red]
+    branches: [DXVSI/probe-ade-1120-guard-green]
 
 permissions:
   contents: read
@@ -69,17 +69,9 @@ jobs:
         run: bun run build
       - name: Install the selected browser
         run: node node_modules/@playwright/test/cli.js install --with-deps "$ADE_PROBE_ENGINE"
-      - name: Show the unguarded control stays blank
+      - name: Verify recovery and retain the rendered terminal at four widths
         env:
-          ADE_GUARD_EXPECT: control
-        shell: bash
-        run: |
-          mkdir -p artifacts
-          node node_modules/@playwright/test/cli.js test ui/e2e/terminal-guard.spec.ts \
-            --config=ui/playwright.config.ts --project="$ADE_PROBE_ENGINE" --retries=0 \
-            --reporter=list --output=artifacts/control 2>&1 | tee artifacts/control.log
-      - name: Run the guard expectations on the pre-fix head
-        if: always()
+          ADE_GUARD_EXPECT: guarded
         shell: bash
         run: |
           mkdir -p artifacts

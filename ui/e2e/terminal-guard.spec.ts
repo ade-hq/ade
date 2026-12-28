@@ -415,8 +415,13 @@ const pause = (page: Page, ms: number) =>
     ms,
   );
 
-async function setupPage(page: Page, screen: Screen, holdRecovery = false) {
-  await page.setViewportSize({ width: 1440, height: 950 });
+async function setupPage(
+  page: Page,
+  screen: Screen,
+  holdRecovery = false,
+  width = 1440,
+) {
+  await page.setViewportSize({ width, height: 950 });
   await addCoreBridge(page, bridge, {
     project: teamProject,
     terminal: { ...terminals[0]!, size: { cols: 104, rows: 22 } },
@@ -493,6 +498,24 @@ async function ink(page: Page, path: string) {
 }
 
 const stage = process.env.ADE_GUARD_EXPECT ?? "repair";
+if (stage === "guarded") {
+  for (const width of [390, 1024, 1200, 1440]) {
+    test(`capture the recovered terminal at ${width} px`, async ({
+      page,
+    }, info) => {
+      await setupPage(page, "text", false, width);
+      await terminal(page).scrollIntoViewIfNeeded();
+      await initial(page, "missed render");
+      await expect
+        .poll(async () => (await read(page)).log)
+        .toEqual([expect.objectContaining({ result: "repaired" })]);
+      expect(
+        await ink(page, info.outputPath(`recovered-${width}.png`)),
+      ).toBeGreaterThan(5);
+    });
+  }
+}
+
 for (const fault of ["empty buffer", "missed render"] as const) {
   for (const trigger of ["attach", "resize", "late resize"] as const) {
     test(`${fault} after ${trigger}`, async ({ page }, info) => {
