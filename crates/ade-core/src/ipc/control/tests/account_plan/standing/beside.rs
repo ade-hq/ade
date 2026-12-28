@@ -413,10 +413,15 @@ async fn an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_o
     if !has_a_probe() {
         return;
     }
-    use super::extra_usage::{extra_usage_for, with_extra_usage};
+    use super::extra_usage::extra_usage_for;
 
-    let (core, vendor, mut owner, pair) = with_extra_usage().await;
+    // The default reading interval: the gate's own look at the account asks nothing beside the start.
+    let (core, vendor, mut owner, pair) = with_pair(looks_often("")).await;
+    vendor.updated.store(true, Ordering::SeqCst);
+    let read = now() - 2 * MINUTE;
+    five_hour(&core, &pair.first, (20, now() + FIVE_HOURS), read);
     extra_usage_for(&vendor, &mut owner, &pair.first, false).await;
+    five_hour(&core, &pair.second, (20, now() + FIVE_HOURS), read);
     extra_usage_for(&vendor, &mut owner, &pair.second, false).await;
     let (lead, launch) = core
         .launch(&mut owner, &pair.project, &pair.second.id, "pm", "pm")
