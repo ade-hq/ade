@@ -238,6 +238,17 @@
   }
 }
 
+/* Keep the card centred across a refusal where the pane was a grid.
+   The full-height panes in core.css are already flex columns before the refusal. */
+@media (width < 44rem), (width < 64rem) and (height > 42rem) {
+  .role-views
+    ~ .role-view
+    > .role-view-terminal:has(> .stopped-answer):not(:has(> .transcript-drawer))
+    > .stopped-role {
+    align-self: center;
+  }
+}
+
 /* ADE-515: the card keeps the middle of the pane, and the refusal takes the room below it. */
 .role-view-terminal:has(> .stopped-answer):not(:has(> .transcript-drawer)) {
   display: flex;
