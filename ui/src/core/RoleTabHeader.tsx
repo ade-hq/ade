@@ -1409,8 +1409,9 @@ export function RoleTabHeader(props: {
         accountPlan.mode() === "none" &&
         (menuOpen() ||
           (stopped() &&
-            (session === "resume") ===
-              (Boolean(restoreLimit()) || !sessionReason()))) &&
+            ((session === "new" && !props.startOnly) ||
+              (session === "resume") ===
+                (Boolean(restoreLimit()) || !sessionReason())))) &&
         (session === "new" || (!sessionReason() && !limitHolds()))
           ? {
               project_id: props.controls.projectId(),
@@ -3029,7 +3030,12 @@ export function RoleTabHeader(props: {
           return asks;
         }
         case "role.restart":
-          relaunches(text.newSession, "new", undefined, shownForNew)();
+          relaunches(
+            text.newSession,
+            "new",
+            undefined,
+            asks ? shownForNew : () => Boolean(launchAccount("new")),
+          )();
           return asks;
         case "role.changeModel":
           if (!replacing()) toggleOptions("replace");
