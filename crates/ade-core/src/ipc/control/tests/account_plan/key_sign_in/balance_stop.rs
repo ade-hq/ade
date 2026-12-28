@@ -24,15 +24,22 @@ async fn a_balance_move_keeps_the_live_generation_if_the_spare_changes_before_st
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_balance_handover_keeps_the_live_generation_if_the_spare_changes_before_stop() {
-    for change in [ChangeAtStop::Charges, ChangeAtStop::Plan] {
+    for change in [
+        ChangeAtStop::Charges,
+        ChangeAtStop::Plan,
+        ChangeAtStop::Hold,
+        ChangeAtStop::Linked,
+    ] {
         invalidate_spare(true, change, false).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_balance_move_or_handover_never_starts_on_a_spare_that_became_paid_after_stop() {
+async fn a_balance_move_or_handover_never_starts_on_a_paid_or_held_spare_after_stop() {
     for handover in [false, true] {
-        invalidate_spare(handover, ChangeAtStop::Charges, true).await;
+        for change in [ChangeAtStop::Charges, ChangeAtStop::Hold] {
+            invalidate_spare(handover, change, true).await;
+        }
     }
 }
 

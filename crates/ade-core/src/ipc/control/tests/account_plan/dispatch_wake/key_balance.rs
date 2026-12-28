@@ -298,6 +298,8 @@ async fn balance_mail_needs_no_resume_binding_and_retires_the_pending_launch_car
     let mut team = team_seeing_balance(&core).await;
     let (mut lead, _) = core.capability(&team.lead_launch).await;
     let held = HeldDispatch::queue_at_balance(&core, &mut team, &launches, Some(&mut lead)).await;
+    let terminal = &held.worker["terminal"];
+    let role = held.worker["role"]["id"].as_str().unwrap();
     let card = {
         let service = core.service();
         let handle = service.store_handle().unwrap();
@@ -330,15 +332,46 @@ async fn balance_mail_needs_no_resume_binding_and_retires_the_pending_launch_car
         ) else {
             panic!("the launch needs a decision")
         };
-        assert_eq!(core.db().execute(
+        assert_eq!(entry.view.target_role_id, role);
+        let mut db = core.db();
+        let write = db.transaction().unwrap();
+        assert_eq!(write.execute(
             "UPDATE roles SET session = json_set(session, '$.verification', 'unverified') WHERE id = ?1",
-            [&entry.view.target_role_id],
+            [role],
         ).unwrap(), 1);
+        assert_eq!(
+            write
+                .execute(
+                    "UPDATE generations SET launch = json_set(launch,
+                    '$.adapter.binding.session.verification', 'unverified')
+                 WHERE terminal_id = ?1 AND n = ?2",
+                    params![terminal["id"].as_str(), terminal["generation"].as_i64()],
+                )
+                .unwrap(),
+            1
+        );
+        write.commit().unwrap();
         error.details["approval_id"].clone()
     };
     held.continue_with(&mut team.owner).await;
     let detail = held.settled(&mut team.owner).await;
     let queue = &detail["queued_dispatches"][0];
+    let verification: String = core
+        .db()
+        .query_row(
+            "SELECT json_extract(session, '$.verification') FROM roles WHERE id = ?1",
+            [role],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(verification, "unverified");
+    assert_eq!(
+        adapter(&core, terminal).unwrap()["binding"]["session"]["verification"],
+        "unverified"
+    );
+    assert!(
+        terminal_generation(&core, terminal, terminal["generation"].as_u64().unwrap()).is_some()
+    );
     assert_eq!(queue["state"], "admitted", "mail needs no resume: {queue}");
     let list = team
         .owner

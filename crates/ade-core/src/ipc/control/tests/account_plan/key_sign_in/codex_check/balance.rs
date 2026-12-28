@@ -540,6 +540,15 @@ async fn a_later_good_turn_on_the_same_key_by_another_agent_rearms_one_balance_n
     };
     let exhausted = || json!({"codex_error_info":"usage_limit_exceeded"});
     // This turn was already running when the other agent hit the balance refusal.
+    let reviewer_bound = adapter(&core, reviewer).unwrap()["binding"]["session"]["bound_at"]
+        .as_str()
+        .and_then(parse_limit_timestamp)
+        .unwrap();
+    wait(
+        "the early turn belongs to the reviewer's current binding",
+        || (now() > reviewer_bound).then_some(()),
+    )
+    .await;
     let early = Uuid::now_v7();
     let early_at = now();
     let mut file = fs::OpenOptions::new()
@@ -677,6 +686,72 @@ async fn a_good_turn_clears_the_balance_wait_without_continue() {
         "a good turn lifts its own hold"
     );
     assert_ne!(tab["waits"]["reason"], BALANCE_WAIT);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_successful_codex_turn_rearms_the_balance_notice() {
+    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    quota_failure(&scene).await;
+    wait("the first balance notice", || {
+        (balance_notices(&scene.core) == 1).then_some(())
+    })
+    .await;
+    let tab = scene.tab().await;
+    let args = json!({"terminal_id":scene.terminal["id"],"id":tab["waits"]["id"]});
+    ok(&scene.owner.req("agent.go_on", args).await);
+    let refused = adapter(&scene.core, &scene.terminal).unwrap()["key_balance_refusal"]["at"]
+        .as_i64()
+        .unwrap();
+    wait("the long turn starts after the refusal", || {
+        (now() > refused).then_some(())
+    })
+    .await;
+    let started = now();
+    let turn = Uuid::now_v7();
+    let mut rollout = fs::OpenOptions::new()
+        .append(true)
+        .open(&scene.rollout)
+        .unwrap();
+    writeln!(
+        rollout,
+        "{}",
+        json!({
+            "type":"event_msg","timestamp":timestamp(started),
+            "payload":{"type":"task_started","turn_id":turn}
+        })
+    )
+    .unwrap();
+    for _ in 0..3 {
+        writeln!(
+            rollout,
+            "{}",
+            json!({
+                "type":"response_item","timestamp":timestamp(started),
+                "payload":{"type":"function_call_output","output":"x".repeat(96 * 1024)}
+            })
+        )
+        .unwrap();
+    }
+    wait("the long turn ends after it starts", || {
+        (now() > started).then_some(())
+    })
+    .await;
+    let ended = now();
+    writeln!(rollout, "{}", json!({
+        "type":"event_msg","timestamp":timestamp(ended),
+        "payload":{"type":"task_complete","turn_id":turn,"last_agent_message":"Done","error":null}
+    })).unwrap();
+    wait("the successful completion is read", || {
+        (adapter(&scene.core, &scene.terminal)?["turn"]["end"]["at"] == ended).then_some(())
+    })
+    .await;
+    quota_failure(&scene).await;
+    wait(
+        "the next refusal posts a new notice after the long turn",
+        || (balance_notices(&scene.core) >= 2).then_some(()),
+    )
+    .await;
+    assert_eq!(balance_notices(&scene.core), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

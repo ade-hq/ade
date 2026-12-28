@@ -953,6 +953,24 @@ mod tests {
     }
 
     #[test]
+    fn a_balance_completion_must_match_the_visible_turn_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let started = json!({"type":"event_msg","timestamp":"2026-12-11T00:00:01.000Z",
+            "payload":{"type":"task_started","turn_id":"another-turn"}});
+        let completed = json!({"type":"event_msg","timestamp":"2026-12-11T00:00:02.000Z",
+            "payload":{"type":"task_complete","turn_id":"refused-turn",
+                "last_agent_message":null,"error":{"codex_error_info":"usage_limit_exceeded"}}});
+        std::fs::write(&path, format!("{started}\n{completed}\n")).unwrap();
+        let state = rollout_state(&path).unwrap();
+        assert!(state.usage_limit_completion);
+        assert!(
+            state.key_balance.is_none(),
+            "the refusal names another turn"
+        );
+    }
+
+    #[test]
     fn limit_completion_has_to_belong_to_this_generation_and_follow_its_last_input() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = generation();

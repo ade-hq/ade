@@ -490,6 +490,25 @@ async function openBalance(
   return { tab, accountId };
 }
 
+test("an open question keeps the approval badge beside a balance refusal", async ({
+  page,
+}) => {
+  const { tab, accountId } = await openBalance(page, "codex", "en");
+  await publishTerminal(page, {
+    ...tab,
+    key_balance_refusal: { account_id: accountId, kind: "balance" },
+    waits: {
+      id: "balance-question",
+      reason: "question",
+      since: tab.agent.state_since,
+    },
+  });
+  const header = page.locator(".role-tab-header:visible");
+  const badge = header.locator(".role-tab-state:visible").first();
+  await expect(header.locator("[data-key-balance-refusal]")).toBeVisible();
+  await expect(badge).toHaveAttribute("data-state", "waiting_approval");
+});
+
 for (const language of ["ru", "en"] as const) {
   for (const { name, client, refusal, ...words } of linkedBalanceCopy) {
     test(`${name} has its own billing words in ${language}`, async ({

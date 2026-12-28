@@ -98,6 +98,15 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
         owner = core.hello(core.owner_pid, None, &features).await.0;
     }
     let pair = Pair::claude(&core, &mut owner, false).await;
+    if billing {
+        plan(
+            &core,
+            &pair.project,
+            &[(&pair.first, None), (&pair.second, None)],
+            &[],
+            false,
+        );
+    }
     let started = owner
         .mutation(
             "agent.start",
@@ -241,6 +250,11 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
             assert_eq!(tab["waits"]["reason"], "key_balance");
             let args = json!({"terminal_id":session.terminal()["id"],"id":tab["waits"]["id"]});
             ok(&owner.req("agent.go_on", args).await);
+            wait(
+                "the next billing attempt starts in a later millisecond",
+                || (now() > refused).then_some(()),
+            )
+            .await;
         } else {
             // Model the committed replacement on this fake launch. The real probe performs key_replace.
             mark_linked(&core, &pair.first, session.terminal());

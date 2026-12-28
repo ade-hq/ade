@@ -2598,7 +2598,7 @@
       "type": "object"
     },
     "agent_go_on_args": {
-      "description": "id is that of the tab's letters_held which the person was shown.",
+      "description": "id is that of the tab's letters_held or key_balance wait which the person was shown.",
       "type": "object",
       "required": ["terminal_id", "id"],
       "properties": {
