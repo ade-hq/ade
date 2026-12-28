@@ -1362,6 +1362,10 @@ impl Manager {
         self.park(&format!("{conversation}/copied"))
     }
 
+    pub(crate) fn park_periodic_gate_read(&self) -> Arc<Gate> {
+        self.park("periodic account gate read")
+    }
+
     /// Holds the next read beside the store's lock between its rows and its answer.
     pub(crate) fn park_read(&self) -> Arc<Gate> {
         self.park("a read")

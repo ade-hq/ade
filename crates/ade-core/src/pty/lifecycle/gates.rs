@@ -505,6 +505,14 @@ impl Manager {
             gated
         };
         if gated {
+            #[cfg(test)]
+            {
+                eprintln!(
+                    "periodic source: Manager::check_account, account={account}, at={}",
+                    now()
+                );
+                self.pass_gate("periodic account gate read");
+            }
             let _ = service.read_account_limits(account);
             self.enforce_gates(service, GateScope::Account(account.to_owned()));
         }

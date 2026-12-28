@@ -1301,3 +1301,259 @@ async fn an_unidentified_codex_return_asks_again_about_top_up() {
         );
     }
 }
+
+struct OpenPeriodicGate(Arc<crate::pty::tests_hook::Gate>);
+
+impl Drop for OpenPeriodicGate {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+#[derive(Clone, Copy)]
+enum AgeCharge {
+    BeforeRead,
+    AfterRead,
+    KeepFresh,
+}
+
+async fn periodic_read_at_stop(
+    age: AgeCharge,
+    reply: ClaudeReply,
+    expected: crate::wire::accounts::AccountOverage,
+) -> (Core, Arc<ClaudeProbe>, Client, String, Account, Value) {
+    let core = core();
+    let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
+    plan(&core, &project, &[(&account, None)], &[], false);
+    read(&mut owner, &account).await;
+    let gate = OpenPeriodicGate(core.service().pty.park_periodic_gate_read());
+    let started = ok(&start(&mut owner, &project, "worker").await).clone();
+    wait("the first Claude process", || {
+        (vendor.launches.load(Ordering::SeqCst) == 1).then_some(())
+    })
+    .await;
+    wait(
+        "the periodic gate check to enter while the worker is running",
+        || gate.0.parks_within(Duration::ZERO).then_some(()),
+    )
+    .await;
+    ok(&owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await);
+    assert!(
+        !store(&core)
+            .lock()
+            .unwrap()
+            .has_live_claude_account(&account.id)
+            .unwrap()
+    );
+
+    let asked_before = store(&core)
+        .lock()
+        .unwrap()
+        .limits_asked_at(&account.id)
+        .unwrap()
+        .unwrap();
+    wait("the periodic read's minimum interval to pass", || {
+        (now() > asked_before + 1).then_some(())
+    })
+    .await;
+    let reads = vendor.reads.load(Ordering::SeqCst);
+    *vendor.reply.lock().unwrap() = reply;
+    if matches!(age, AgeCharge::BeforeRead) {
+        charges_are_old(&core, &account);
+        assert_charges_are_old(&core, &account, "age before releasing the periodic check");
+    }
+    drop(gate);
+    wait_for_account_gate(&core, &account).await;
+    assert_eq!(
+        vendor.reads.load(Ordering::SeqCst),
+        reads + 1,
+        "the periodic check sent one get_usage after the worker stopped"
+    );
+
+    let db = store(&core);
+    let db = db.lock().unwrap();
+    let row = db.account(&account.id).unwrap().unwrap();
+    let asked = db.limits_asked_at(&account.id).unwrap().unwrap();
+    drop(db);
+    let read_age = now() - asked;
+    assert!(
+        asked > asked_before,
+        "the periodic check did not store a newer quota question"
+    );
+    assert!((0..=core.service().accounts.limits.fresh_ms).contains(&read_age));
+    assert_eq!(row.account.overage, expected);
+    eprintln!(
+        "periodic check stored {:?}: quota question age={read_age} ms, charge evidence={:?}, reads={}",
+        row.account.overage,
+        row.charges.evidence.program,
+        vendor.reads.load(Ordering::SeqCst)
+    );
+    if matches!(age, AgeCharge::AfterRead) {
+        charges_are_old(&core, &account);
+    }
+    (core, vendor, owner, project, account, started)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ageing_after_the_periodic_check_makes_the_press_ask() {
+    assert!(claude_usage_is_supported());
+    let (core, vendor, mut owner, project, account, started) = periodic_read_at_stop(
+        AgeCharge::AfterRead,
+        ClaudeReply::Enabled(json!(false)),
+        crate::wire::accounts::AccountOverage::None,
+    )
+    .await;
+    let release = Arc::new(AtomicBool::new(false));
+    *vendor.reply.lock().unwrap() = ClaudeReply::Held {
+        release: release.clone(),
+        enabled: false,
+    };
+    let reads = vendor.reads.load(Ordering::SeqCst);
+    let launches = vendor.launches.load(Ordering::SeqCst);
+    let mut window = core.owner().await;
+    assert_charges_are_old(&core, &account, "age after the periodic check");
+    let mut press = tokio::spawn(async move { start(&mut window, &project, "worker").await });
+    wait_for_refusal_question(
+        &vendor,
+        reads,
+        launches,
+        &mut press,
+        "age after the periodic check",
+    )
+    .await;
+    ok(&owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await);
+    release.store(true, Ordering::SeqCst);
+    let answer = press.await.unwrap();
+    assert_eq!(answer["error"]["code"], "interrupted", "{answer}");
+    assert_eq!(vendor.reads.load(Ordering::SeqCst), reads + 1);
+    assert_eq!(vendor.launches.load(Ordering::SeqCst), launches);
+    eprintln!("age after the periodic check: asked once, interrupted, no launch");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ageing_before_the_periodic_check_fails_at_the_age_assertion() {
+    assert!(claude_usage_is_supported());
+    let (core, _vendor, _owner, _project, account, _started) = periodic_read_at_stop(
+        AgeCharge::BeforeRead,
+        ClaudeReply::Enabled(json!(false)),
+        crate::wire::accounts::AccountOverage::None,
+    )
+    .await;
+    assert_charges_are_old(&core, &account, "age before the periodic check");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_old_order_fails_the_wait_with_a_real_start_on_fresh_no_charges() {
+    assert!(claude_usage_is_supported());
+    let (core, vendor, mut owner, project, _account, started) = periodic_read_at_stop(
+        AgeCharge::BeforeRead,
+        ClaudeReply::Enabled(json!(false)),
+        crate::wire::accounts::AccountOverage::None,
+    )
+    .await;
+    let reads = vendor.reads.load(Ordering::SeqCst);
+    let launches = vendor.launches.load(Ordering::SeqCst);
+    let mut window = core.owner().await;
+    let mut press = tokio::spawn(async move { start(&mut window, &project, "worker").await });
+    wait("the press to answer", || press.is_finished().then_some(())).await;
+    wait("the successor to start on fresh no-charge evidence", || {
+        (vendor.launches.load(Ordering::SeqCst) == launches + 1).then_some(())
+    })
+    .await;
+    assert_eq!(vendor.reads.load(Ordering::SeqCst), reads);
+    // Stop the genuine successor before invoking the diagnostic that deliberately panics.
+    let role = started["role"]["id"].clone();
+    ok(&owner
+        .mutation(
+            "agent.stop",
+            json!({"role_id":role, "expect_generation":2, "grace_ms":0}),
+            Uuid::now_v7(),
+        )
+        .await);
+    wait_for_refusal_question(
+        &vendor,
+        reads,
+        launches,
+        &mut press,
+        "age before the periodic check",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_charges_on_answer_names_metered_without_starting_or_asking_again() {
+    assert!(claude_usage_is_supported());
+    let (_core, vendor, mut owner, project, account, _started) = periodic_read_at_stop(
+        AgeCharge::KeepFresh,
+        ClaudeReply::Enabled(json!(true)),
+        crate::wire::accounts::AccountOverage::Possible,
+    )
+    .await;
+    let reads = vendor.reads.load(Ordering::SeqCst);
+    let answer = start(&mut owner, &project, "worker").await;
+    let error = &answer["error"];
+    let candidate = &error["details"]["candidates"][0];
+    assert_eq!(error["code"], "no_account", "{answer}");
+    assert_eq!(candidate["account_id"], account.id, "{answer}");
+    assert_eq!(candidate["reasons"][0], "metered", "{answer}");
+    assert_eq!(vendor.reads.load(Ordering::SeqCst), reads, "{answer}");
+    assert_eq!(vendor.launches.load(Ordering::SeqCst), 1, "{answer}");
+    eprintln!("fresh charges on: {answer}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_unknown_charge_answer_asks_without_starting_before_the_answer() {
+    assert!(claude_usage_is_supported());
+    let (core, vendor, mut owner, project, account, started) = periodic_read_at_stop(
+        AgeCharge::KeepFresh,
+        ClaudeReply::Missing,
+        crate::wire::accounts::AccountOverage::Unknown,
+    )
+    .await;
+    let release = Arc::new(AtomicBool::new(false));
+    *vendor.reply.lock().unwrap() = ClaudeReply::Held {
+        release: release.clone(),
+        enabled: false,
+    };
+    let mut window = core.owner().await;
+    let reads = vendor.reads.load(Ordering::SeqCst);
+    let launches = vendor.launches.load(Ordering::SeqCst);
+    let service = core.service();
+    let row = store(&core)
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.account.overage,
+        crate::wire::accounts::AccountOverage::Unknown
+    );
+    assert_eq!(
+        service.start_verdict(&row),
+        crate::wire::accounts::LimitVerdict::Room
+    );
+    let mut press = tokio::spawn(async move { start(&mut window, &project, "worker").await });
+    wait_for_refusal_question(&vendor, reads, launches, &mut press, "fresh unknown").await;
+    assert!(
+        !press.is_finished(),
+        "fresh unknown: press did not wait for the answer"
+    );
+    assert_eq!(vendor.launches.load(Ordering::SeqCst), launches);
+    ok(&owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await);
+    release.store(true, Ordering::SeqCst);
+    let answer = press.await.unwrap();
+    assert_eq!(answer["error"]["code"], "interrupted", "{answer}");
+    assert_eq!(vendor.reads.load(Ordering::SeqCst), reads + 1);
+    assert_eq!(vendor.launches.load(Ordering::SeqCst), launches);
+    eprintln!("fresh unknown: one question, no launch before the answer or after Stop");
+}

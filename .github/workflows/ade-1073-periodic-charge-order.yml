@@ -1,0 +1,126 @@
+name: ADE-1073 periodic charge read order
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1073-periodic-charge-order]
+
+permissions:
+  contents: read
+
+env:
+  PRODUCT: e2da8f99aada7530e26215c2f29dc21d24036e1f
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  compile:
+    name: Clippy with tests (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: |
+          test "$(git rev-parse HEAD^)" = "$PRODUCT"
+          git diff --exit-code "$PRODUCT" -- . ':(exclude).github/workflows' \
+            ':(exclude)crates/ade-core/src/pty/lifecycle/gates.rs' \
+            ':(exclude)crates/ade-core/src/pty/standing.rs' \
+            ':(exclude)crates/ade-core/src/accounts/limits.rs' \
+            ':(exclude)crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - run: |
+          mkdir -p ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+      - run: cargo clippy --locked -p ade-core --features sandbox --tests -- -D warnings
+      - if: runner.os == 'Windows'
+        run: echo 'NOT RUN on Windows. Claude usage questions are unsupported there.'
+
+  cases:
+    name: Periodic read orders and both reverse answers (Linux)
+    if: github.repository == 'ade-hq/ade'
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: |
+          test "$(git rev-parse HEAD^)" = "$PRODUCT"
+          git diff --exit-code "$PRODUCT" -- . ':(exclude).github/workflows' \
+            ':(exclude)crates/ade-core/src/pty/lifecycle/gates.rs' \
+            ':(exclude)crates/ade-core/src/pty/standing.rs' \
+            ':(exclude)crates/ade-core/src/accounts/limits.rs' \
+            ':(exclude)crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - run: |
+          mkdir -p ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+      - run: bash scripts/ci/tests-in-memory.sh
+      - run: |
+          set -o pipefail
+          mkdir -p out
+          module=ipc::control::tests::account_plan::extra_usage::review
+          status=0
+          run_case() {
+            local name=$1 expected=$2 assertion=${3:-} result=0 log="out/$1.log"
+            cargo test --locked -p ade-core --features sandbox --lib -- \
+              "$module::$name" --exact --nocapture 2>&1 | tee "$log" || result=$?
+            if [[ $expected == pass ]]; then
+              [[ $result == 0 ]] && grep -Fq "test $module::$name ... ok" "$log" \
+                && grep -Fq '1 passed; 0 failed;' "$log" || status=1
+            else
+              [[ $result == 101 ]] && grep -Fq "test $module::$name ... FAILED" "$log" \
+                && grep -Fq '0 passed; 1 failed;' "$log" \
+                && grep -Fq "$assertion" "$log" || status=1
+            fi
+          }
+          run_case a_stop_during_a_question_wins_over_its_refusal pass
+          run_case ageing_after_the_periodic_check_makes_the_press_ask pass
+          run_case a_fresh_charges_on_answer_names_metered_without_starting_or_asking_again pass
+          run_case a_fresh_unknown_charge_answer_asks_without_starting_before_the_answer pass
+          run_case ageing_before_the_periodic_check_fails_at_the_age_assertion fail \
+            'age before the periodic check: fresh charge answer before the press: None'
+          run_case the_old_order_fails_the_wait_with_a_real_start_on_fresh_no_charges fail \
+            'age before the periodic check: started without a question to the client; press answer: Some('
+          exit "$status"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: periodic-charge-order
+          path: out
+          if-no-files-found: ignore

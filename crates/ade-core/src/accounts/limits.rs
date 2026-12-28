@@ -449,6 +449,11 @@ impl Service {
                 // A move reads its source at the limit. It gets the session's own reading, and
                 // does not wait behind a slow probe of a role that stands there.
                 if beside == Beside::Never && live && self.check_account_home(&row).is_ok() {
+                    #[cfg(test)]
+                    eprintln!(
+                        "ordinary read stayed beside a live Claude generation, account={id}, at={}",
+                        now()
+                    );
                     return Ok(self.limit_result(id, row.account.limits, now()));
                 }
                 drop(store);
