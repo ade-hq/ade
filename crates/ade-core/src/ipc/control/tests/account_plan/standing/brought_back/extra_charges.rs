@@ -25,7 +25,7 @@ async fn extra_charges(vendor: &Vendor, owner: &mut Client, pair: &Pair, overage
     assert_eq!(known, overage, "the scene: {saved}");
 }
 
-fn answers(vendor: &Vendor, method: Option<&'static str>) {
+pub(super) fn answers(vendor: &Vendor, method: Option<&'static str>) {
     *vendor.method.lock().unwrap() = method;
 }
 
@@ -42,7 +42,7 @@ async fn soon(is: impl Fn() -> bool) -> bool {
 }
 
 /// Why the tab says that something waits, once it does.
-async fn line_of(core: &Core, role: &Role) -> Value {
+pub(super) async fn line_of(core: &Core, role: &Role) -> Value {
     let mut line = Value::Null;
     for _ in 0..40 {
         line = held(core, role).await;
