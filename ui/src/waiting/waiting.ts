@@ -123,7 +123,7 @@ function takeNamedRow(): Notice | undefined {
 }
 
 /** Oldest first; ids settle the order of equal times. */
-function oldestFirst<T extends { id: string }>(
+export function oldestFirst<T extends { id: string }>(
   rows: readonly T[],
   at: (row: T) => string,
 ): T[] {

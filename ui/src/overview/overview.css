@@ -706,7 +706,12 @@
   padding-block: var(--space-1);
 }
 
-/* The single agent's own wait is a whole sentence: a phone shows all of it. */
+/* Long advice on the single-agent card wraps at every width. */
+.ov-agent-waiting .ov-waiting-row[data-wrap-wait-text] .ov-row-main {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 @media (max-width: 30rem) {
   .ov-agent-waiting .ov-waiting-row .ov-row-main {
     overflow-wrap: anywhere;

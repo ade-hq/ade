@@ -883,6 +883,7 @@ function AgentWaiting(props: {
               <button
                 type="button"
                 class="ov-row ov-waiting-row"
+                data-wrap-wait-text={undatedLimitWait(wait()) || undefined}
                 onClick={() => props.onOpen()}
               >
                 <ArrowRight />

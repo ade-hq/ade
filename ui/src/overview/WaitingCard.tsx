@@ -34,6 +34,7 @@ import { noAnswer, saysHowLong } from "../waiting/raised";
 import { RowText, keepFocus, unreadAction } from "../waiting/WaitingRows";
 import {
   groupUndatedLimitWaits,
+  oldestFirst,
   useWaiting,
   waitsSince,
 } from "../waiting/waiting";
@@ -173,11 +174,10 @@ export function WaitingCard(props: {
 }) {
   const waits = () =>
     groupUndatedLimitWaits(
-      (props.terminals ?? [])
-        .filter((terminal) => agentWait(terminal))
-        .sort((a, b) =>
-          waitsSince.permissions(a).localeCompare(waitsSince.permissions(b)),
-        ),
+      oldestFirst(
+        (props.terminals ?? []).filter((terminal) => agentWait(terminal)),
+        waitsSince.permissions,
+      ),
     );
   const questions = () => props.session?.team.questions ?? [];
   const waiting = useWaiting();
