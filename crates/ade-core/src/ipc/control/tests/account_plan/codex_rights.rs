@@ -449,6 +449,79 @@ async fn a_codex_config_write_during_the_resume_read_gets_one_more_question() {
     assert_eq!(asked.load(Ordering::Acquire), 2);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_version_without_a_readable_file_revision_can_start() {
+    codex_starts_with_a_missing_revision(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_file_that_appears_during_the_version_read_is_asked_again() {
+    codex_starts_with_a_missing_revision(true).await;
+}
+
+async fn codex_starts_with_a_missing_revision(file_appears: bool) {
+    let core = Core::start(FakeContainment::Cgroup);
+    let _initial = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    account.reading(&core, 20, now() + 3_600_000);
+    let program = core.root.path().join("bin/codex");
+    let reads = Arc::new(AtomicUsize::new(0));
+    let launches = fake_codex_with_reads(
+        &core,
+        {
+            let program = program.clone();
+            let reads = reads.clone();
+            move |ctx| {
+                let first = reads.fetch_add(1, Ordering::AcqRel) == 0;
+                if first && file_appears {
+                    assert!(!program.exists());
+                    fs::write(&program, "new Codex executable").unwrap();
+                    ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
+                } else {
+                    assert_eq!(program.is_file(), file_appears);
+                    ctx.write_out(b"codex-cli 0.180.0\n").unwrap();
+                }
+            }
+        },
+        |_, _| {},
+        |_, _| {},
+    );
+    // The process table can run the program even when its file cannot be inspected.
+    fs::remove_file(&program).unwrap();
+
+    let reply = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":project, "role":{"key":"worker","title":"Worker"}, "client":"codex",
+                "account_id":account.id, "model":"gpt-6.2-sol", "effort":"high",
+                "cwd":{"kind":"project"}, "control":{"set":"worker"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(
+        reply["ok"], true,
+        "the version read kept a valid start from going ahead: {reply}"
+    );
+    assert_eq!(
+        reads.load(Ordering::Acquire),
+        if file_appears { 2 } else { 1 },
+        "the version should be asked again only when the revision becomes readable"
+    );
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    assert!(core.machine.identity_of(launch.pid).is_some());
+    assert_eq!(
+        adapter(&core, &reply["result"]["terminal"]).unwrap()["codex_scoped_hooks"],
+        true,
+        "the launch did not use the current Codex version"
+    );
+    assert!(launches.try_recv().is_err(), "Codex launched more than once");
+}
+
 /// A version answer received during an upgrade describes the executable that answered it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_replaced_during_version_read_is_asked_again_before_launch() {
