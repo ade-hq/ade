@@ -669,12 +669,15 @@ fn fixture_liveness(home: &Path, name: &str) -> Option<(u32, u64, bool)> {
     Some((pid, start, ade_platform::process_runs(pid, start)))
 }
 
-/// Runs only after the original assertion has observed a blocked program lock.
-async fn blocked_program_lock(home: &Path, stopped: &ManagedView) -> String {
+/// Runs only when a stop assertion fails. On Windows, sample the fixture lock and identities.
+async fn stop_diagnostic(home: &Path, stopped: &ManagedView, file: &str, check: &str) -> String {
+    if host_os() != HostOs::Windows {
+        return String::new();
+    }
     let first_look = tokio::time::Instant::now();
     let identities =
         ["launcher", "program", "helper"].map(|name| (name, fixture_liveness(home, name)));
-    let life = home.join("program-life");
+    let life = home.join(file);
     let deadline = first_look + Duration::from_secs(2);
     let release = tokio::time::timeout_at(deadline, async {
         while tokio::time::Instant::now() < deadline {
@@ -698,7 +701,7 @@ async fn blocked_program_lock(home: &Path, stopped: &ManagedView) -> String {
         Ok(Ok(None)) | Err(_) => "no acquisition within 2 s".into(),
     };
     format!(
-        "program-life was blocked after the transition cleared: state={:?} failure={:?}; fixture identities (pid, start, live)={identities:?}; {release}",
+        "Stop check {check} failed after the transition cleared: state={:?} failure={:?}; fixture identities (pid, start, live)={identities:?}; {file}: {release}",
         stopped.process, stopped.failure,
     )
 }
@@ -709,20 +712,38 @@ async fn stop_hanging(registry: &Registry, platform: &Platform) -> ManagedView {
     command(registry, platform, Action::StopManaged);
     let stopped = wait_for(registry, |view| view.transition.is_none()).await;
     let home = registry.managed.as_ref().unwrap().home();
-    if host_os() == HostOs::Windows {
-        assert!(
-            !alive(&home.join("program-life")),
-            "{}",
-            blocked_program_lock(&home, &stopped).await,
-        );
-    } else {
-        assert!(!alive(&home.join("program-life")));
-    }
-    assert!(!alive(&home.join("helper-life")));
-    assert_eq!(stopped.process, ProcessState::Stopped);
-    assert_eq!(stopped.failure, None);
-    assert!(!stopped.can_stop);
-    assert!(!registry.view().using_managed);
+    assert!(
+        !alive(&home.join("program-life")),
+        "{}",
+        stop_diagnostic(&home, &stopped, "program-life", "program lock").await,
+    );
+    assert!(
+        !alive(&home.join("helper-life")),
+        "{}",
+        stop_diagnostic(&home, &stopped, "helper-life", "helper lock").await,
+    );
+    assert_eq!(
+        stopped.process,
+        ProcessState::Stopped,
+        "{}",
+        stop_diagnostic(&home, &stopped, "helper-life", "process state").await,
+    );
+    assert_eq!(
+        stopped.failure,
+        None,
+        "{}",
+        stop_diagnostic(&home, &stopped, "helper-life", "stop failure").await,
+    );
+    assert!(
+        !stopped.can_stop,
+        "{}",
+        stop_diagnostic(&home, &stopped, "helper-life", "can stop").await,
+    );
+    assert!(
+        !registry.view().using_managed,
+        "{}",
+        stop_diagnostic(&home, &stopped, "helper-life", "using managed").await,
+    );
     stopped
 }
 
