@@ -75,6 +75,22 @@ impl Store {
         Ok(None)
     }
 
+    pub(crate) fn release_gateway_before_send(
+        &mut self,
+        line: super::Line<'_>,
+    ) -> Result<(), StoreError> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM spending_holds
+             WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3",
+            params![line.terminal_id, line.generation, line.id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn finish_gateway(
         &mut self,
         hold: &Hold<'_>,

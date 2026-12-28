@@ -92,6 +92,7 @@ pub enum Failure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Settled,
+    NotSent,
     Unresolved(UsageIssue),
     ModelStopped,
 }
@@ -256,12 +257,25 @@ impl Upstream {
             .await
         {
             Ok(response) => relay(provider, response, &mut usage, writer).await,
-            Err(_) => {
+            Err(error) => {
+                // With redirects, proxies and retries disabled, this is the
+                // original connection attempt. No HTTP bytes can precede it.
+                let not_sent = error.is_connect() || error.is_builder();
+                if not_sent {
+                    store
+                        .lock()
+                        .map_err(|_| Failure::Storage)?
+                        .release_gateway_before_send(hold.line)
+                        .map_err(|_| Failure::Storage)?;
+                }
                 write(
                     writer,
                     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 )
                 .await;
+                if not_sent {
+                    return Ok(Outcome::NotSent);
+                }
                 Some(UsageIssue::Transport)
             }
         };
