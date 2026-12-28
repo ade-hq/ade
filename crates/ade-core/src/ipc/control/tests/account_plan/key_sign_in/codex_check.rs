@@ -2,7 +2,10 @@
 
 use super::*;
 
-use std::io::Write;
+use std::{
+    io::Write,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -12,6 +15,8 @@ use tokio::{
 mod balance;
 
 struct Vendor {
+    origin: reqwest::Url,
+    seen: Arc<AtomicUsize>,
     requests: async_mpsc::UnboundedReceiver<oneshot::Sender<Option<u16>>>,
     server: tokio::task::JoinHandle<()>,
 }
@@ -21,15 +26,12 @@ impl Vendor {
         let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin =
             reqwest::Url::parse(&format!("http://{}", socket.local_addr().unwrap())).unwrap();
-        core.service()
-            .accounts
-            .model_catalogs
-            .key_vendor
-            .set(origin)
-            .expect("one synthetic vendor");
+        let seen = Arc::new(AtomicUsize::new(0));
+        let seen_by_server = Arc::clone(&seen);
         let (sent, requests) = async_mpsc::unbounded_channel();
         let server = tokio::spawn(async move {
             while let Ok((mut peer, _)) = socket.accept().await {
+                seen_by_server.fetch_add(1, Ordering::Relaxed);
                 let mut request = Vec::new();
                 let mut buffer = [0; 1024];
                 while !request.ends_with(b"\r\n\r\n") {
@@ -66,7 +68,27 @@ impl Vendor {
                 }
             }
         });
-        Self { requests, server }
+        let vendor = Self {
+            origin,
+            seen,
+            requests,
+            server,
+        };
+        vendor.attach(core);
+        vendor
+    }
+
+    fn attach(&self, core: &Core) {
+        core.service()
+            .accounts
+            .model_catalogs
+            .key_vendor
+            .set(self.origin.clone())
+            .expect("one synthetic vendor");
+    }
+
+    fn count(&self) -> usize {
+        self.seen.load(Ordering::Relaxed)
     }
 
     async fn next(&mut self) -> oneshot::Sender<Option<u16>> {

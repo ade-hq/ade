@@ -45,21 +45,33 @@ async fn a_codex_subscription_quota_failure_stays_at_its_subscription_limit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_short_codex_rate_limit_on_a_linked_key_does_not_become_a_balance_wait() {
     let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
-    scene
-        .closes(
-            "task_complete",
-            Value::Null,
-            json!({"codex_error_info":"rate_limit_exceeded"}),
-        )
-        .await;
-
-    let state = adapter(&scene.core, &scene.terminal).unwrap();
-    assert_eq!(state["turn"]["end"]["outcome"], "failed");
-    assert_eq!(state["turn"]["end"]["code"], "rate_limit_exceeded");
-    assert_eq!(state["binding"]["state"], "waiting_input");
-    let tab = scene.tab().await;
-    assert_ne!(tab["waits"]["reason"], BALANCE_WAIT);
-    assert!(tab["key_balance_refusal"].is_null());
+    // In rust-v0.178.0 and rust-v0.180.0, codex-api/src/api_bridge.rs:158–165
+    // and :164–171 map 503 slow_down to RateLimitExceeded. Protocol/src/error.rs:640
+    // and :612 carry it through, with the wire's snake_case in codex_error_info.rs:13–27.
+    // Plain HTTP 429 takes RetryLimit in api_bridge.rs:300–310 and :306–316,
+    // mapped to ResponseTooManyFailedAttempts in protocol/src/error.rs:661 and :633.
+    for (info, code) in [
+        (json!("rate_limit_exceeded"), "rate_limit_exceeded"),
+        (
+            json!({"response_too_many_failed_attempts": {"http_status_code":429}}),
+            "response_too_many_failed_attempts",
+        ),
+    ] {
+        scene
+            .closes(
+                "task_complete",
+                Value::Null,
+                json!({"codex_error_info":info}),
+            )
+            .await;
+        let state = adapter(&scene.core, &scene.terminal).unwrap();
+        assert_eq!(state["turn"]["end"]["outcome"], "failed");
+        assert_eq!(state["turn"]["end"]["code"], code);
+        assert_eq!(state["binding"]["state"], "waiting_input");
+        let tab = scene.tab().await;
+        assert_ne!(tab["waits"]["reason"], BALANCE_WAIT);
+        assert!(tab["key_balance_refusal"].is_null());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -208,11 +220,12 @@ async fn two_codex_agents_on_one_exhausted_key_send_one_account_notice() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enabled() {
-    for (auto_move, target_key, target_reports_key, should_move) in [
-        (true, false, false, true),
-        (false, false, false, false),
-        (true, true, false, false),
-        (true, false, true, false),
+    for (auto_move, target_key, target_reports_key, extra_charges, should_move) in [
+        (true, false, false, false, true),
+        (false, false, false, false, false),
+        (true, true, false, false, false),
+        (true, false, true, false, false),
+        (true, false, false, true, false),
     ] {
         let core = Core::start_fixture(
             FakeContainment::Cgroup,
@@ -243,6 +256,16 @@ async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enable
         }
         if target_reports_key {
             fs::write(target.home.join(SIGNED_IN_WITH), "apiKey").unwrap();
+        }
+        if extra_charges {
+            ok(&owner
+                .req(
+                    "account.update",
+                    json!({
+                        "account_id":target.id, "overage":"possible",
+                    }),
+                )
+                .await);
         }
         plan(
             &core,
@@ -304,4 +327,129 @@ async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enable
             assert!(launches.try_recv().is_err());
         }
     }
+}
+
+async fn balance_letter(scene: &mut Scene, text: &str) -> Value {
+    let sent = scene
+        .owner
+        .mutation(
+            "mail.send",
+            json!({
+                "project_id":scene.project,
+                "to":{"kind":"role","role_id":scene.role},
+                "text":text
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    ok(&sent)["message"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_continuing_a_codex_balance_wait_releases_one_letter_until_a_new_refusal() {
+    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    let (mut worker, _) = scene.core.capability(&scene.launch).await;
+    quota_failure(&scene).await;
+    let first = scene.tab().await["waits"].clone();
+    assert_eq!(
+        first["reason"], BALANCE_WAIT,
+        "the exhausted key holds the letter for the person's continuation"
+    );
+    let letter = balance_letter(&mut scene, "Review this change").await;
+    assert_eq!(letter["delivery"]["kept"], BALANCE_WAIT);
+    let inbox = worker.req("mail.inbox", json!({})).await;
+    assert_eq!(ok(&inbox)["messages"], json!([]));
+
+    let args = json!({"terminal_id":scene.terminal["id"], "id":first["id"]});
+    ok(&scene.owner.req("agent.go_on", args.clone()).await);
+    assert_ne!(scene.tab().await["waits"]["reason"], BALANCE_WAIT);
+    let inbox = worker.req("mail.inbox", json!({})).await;
+    let messages = ok(&inbox)["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["id"], letter["id"]);
+    ok(&worker
+        .req("mail.ack", json!({"message_ids":[letter["id"]]}))
+        .await);
+    ok(&scene.owner.req("agent.go_on", args).await);
+    let inbox = worker.req("mail.inbox", json!({})).await;
+    assert_eq!(ok(&inbox)["messages"], json!([]));
+
+    quota_failure(&scene).await;
+    let second = scene.tab().await["waits"].clone();
+    assert_eq!(second["reason"], BALANCE_WAIT);
+    assert_ne!(first["id"], second["id"]);
+    let letter = balance_letter(&mut scene, "Review the follow-up").await;
+    assert_eq!(letter["delivery"]["kept"], BALANCE_WAIT);
+    let inbox = worker.req("mail.inbox", json!({})).await;
+    assert_eq!(ok(&inbox)["messages"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_a_codex_key_clears_the_wait_for_the_previous_keys_balance() {
+    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    let mut vendor = Vendor::start(&scene.core).await;
+    quota_failure(&scene).await;
+    assert_eq!(scene.tab().await["waits"]["reason"], BALANCE_WAIT);
+
+    let replace = scene.owner.mutation(
+        "account.key_replace",
+        json!({"account_id":scene.account.id, "key":format!("stand-in-{}", Uuid::now_v7())}),
+        Uuid::now_v7(),
+    );
+    let (result, ()) = tokio::join!(replace, async {
+        vendor.next().await.send(Some(200)).unwrap();
+    });
+    assert_eq!(ok(&result)["account"]["key"]["state"], "stored");
+    let tab = scene.tab().await;
+    assert_ne!(tab["waits"]["reason"], BALANCE_WAIT);
+    assert!(tab["key_balance_refusal"].is_null());
+    assert_eq!(tab["generation"], scene.terminal["generation"]);
+    vendor.quiet().await;
+    assert_eq!(
+        vendor.count(),
+        1,
+        "only the requested replacement checks the key"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_balance_wait_sends_no_vendor_request_across_looks_and_restart() {
+    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    let mut vendor = Vendor::start(&scene.core).await;
+    reboot_policy(&mut scene.owner, &json!({"role":{"id":scene.role}})).await;
+    quota_failure(&scene).await;
+    let before = scene.tab().await["waits"]["reason"].clone();
+    {
+        let service = scene.core.service();
+        let initial = service.pty.limit_looks();
+        wait("two standing-account looks completed", || {
+            (service.pty.limit_looks() >= initial + 2).then_some(())
+        })
+        .await;
+    }
+    vendor.quiet().await;
+    assert_eq!(vendor.count(), 0);
+
+    drop(scene.owner);
+    scene.core.restart();
+    vendor.attach(&scene.core);
+    drop(scene.core.owner().await);
+    {
+        let service = scene.core.service();
+        let initial = service.pty.limit_looks();
+        wait("two standing-account looks completed after restart", || {
+            (service.pty.limit_looks() >= initial + 2).then_some(())
+        })
+        .await;
+    }
+    vendor.quiet().await;
+    assert_eq!(
+        vendor.count(),
+        0,
+        "a balance wait never checks the vendor by itself"
+    );
+    assert_eq!(
+        before, BALANCE_WAIT,
+        "the zero requests were observed during a balance hold"
+    );
 }
