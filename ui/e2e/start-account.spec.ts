@@ -6998,6 +6998,7 @@ for (const width of [390, 1200]) {
           descriptions.push(
             ...(await Promise.allSettled([describeChecking(headerStart)])),
           );
+          await expect(checking).toHaveCount(1);
           await switcher
             .getByRole("button", { name: "Терминал", exact: true })
             .click();
@@ -7110,7 +7111,7 @@ for (const width of [390, 1200]) {
             )!;
             const account = element.querySelector("[data-launch-account]")!;
             const following = blocked
-              ? [element.querySelector(".stopped-plan-reason")!, cost]
+              ? [element.querySelector(".stopped-plan-reason")!, cost, account]
               : answer === "ready"
                 ? [cost, account]
                 : [
@@ -7337,49 +7338,60 @@ for (const [width, overage] of [
   );
 }
 
-test(
-  "ADE-1092 already open output stays under a finger while charges arrive",
-  { annotation: stoppedCardChargeCoverage },
-  async ({ page }) => {
-    const account: Common_Account = {
-      ...legacyIncluded,
-      label: "Подписка для длительной работы над проектом",
-      overage: "possible",
-    };
-    const view = await stoppedCardWithAccount(page, 390, account, false);
-    const { output, start, cost } = stoppedCardActions(page);
-    await output.click();
-    const drawer = page.locator(".project-terminals .transcript-drawer");
-    await expect(drawer).toBeVisible();
-    await page.evaluate(() => document.fonts.ready);
-    const box = await drawer.boundingBox();
-    const startBox = await start.boundingBox();
-    if (!box || !startBox)
-      throw new Error("The open transcript has no pointer target");
-    await page.mouse.move(
-      box.x + box.width / 2,
-      box.y + Math.min(12, box.height / 2),
-    );
-    await page.mouse.down();
-    try {
-      await answerWith(
-        page,
-        "account.resolve",
-        resolvedLaunch(account, "client_default"),
+for (const [width, overage] of [
+  [390, "possible"],
+  [1200, "none"],
+] as const) {
+  test(
+    width === 390
+      ? "ADE-1092 already open output stays under a finger while charges arrive"
+      : "ADE-1092 already open desktop output stays put without extra charges",
+    { annotation: stoppedCardChargeCoverage },
+    async ({ page }) => {
+      const account: Common_Account = {
+        ...legacyIncluded,
+        label: "Подписка для длительной работы над проектом",
+        overage,
+      };
+      const view = await stoppedCardWithAccount(page, width, account, false);
+      const { output, start, cost, accountLine } = stoppedCardActions(page);
+      await output.click();
+      const drawer = page.locator(".project-terminals .transcript-drawer");
+      await expect(drawer).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const box = await drawer.boundingBox();
+      const startBox = await start.boundingBox();
+      if (!box || !startBox)
+        throw new Error("The open transcript has no pointer target");
+      await page.mouse.move(
+        box.x + box.width / 2,
+        box.y + Math.min(12, box.height / 2),
       );
-      await releaseAnswers(page);
-      await expect(cost).toHaveText(view.words.narrowOveragePossible);
-      expect(
-        (await drawer.boundingBox())?.y,
-        "The open output stays under the finger",
-      ).toBe(box.y);
-      expect(await start.boundingBox()).toEqual(startBox);
-    } finally {
-      await page.mouse.up();
-    }
-    expect(await view.relaunches()).toEqual([]);
-  },
-);
+      await page.mouse.down();
+      try {
+        await answerWith(
+          page,
+          "account.resolve",
+          resolvedLaunch(account, "client_default"),
+        );
+        await releaseAnswers(page);
+        await expect(accountLine).toContainText(account.label);
+        if (overage === "possible")
+          await expect(cost).toHaveText(view.words.narrowOveragePossible);
+        else await expect(cost).toHaveCount(0);
+        await settled(page);
+        expect(
+          (await drawer.boundingBox())?.y,
+          "The open output stays under the finger",
+        ).toBe(box.y);
+        expect(await start.boundingBox()).toEqual(startBox);
+      } finally {
+        await page.mouse.up();
+      }
+      expect(await view.relaunches()).toEqual([]);
+    },
+  );
+}
 
 test(
   "ADE-1092 stopped Start waits for its account and keeps focus",
@@ -7394,6 +7406,10 @@ test(
       [],
     );
     await expect(start).toBeDisabled();
+    await expect(page.locator(".stopped-role")).toContainText(
+      ru.accounts.plan.checking,
+    );
+    await expect(start).toHaveAccessibleDescription(ru.accounts.plan.checking);
     await start.focus();
     await expect(start).toBeFocused();
     await answerWith(
@@ -8057,9 +8073,16 @@ test(
     await expect(accountLine).toContainText(account.label);
     await expect(start).toBeEnabled();
     await expect(cost).toHaveCount(0);
-    const box = await start.boundingBox();
-    if (!box) throw new Error("The stopped Start has no pointer target");
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await start.scrollIntoViewIfNeeded();
+    const point = await stoppedButtonBox(start);
+    await page.mouse.move(point.x, point.y);
+    expect(
+      await start.evaluate(
+        (button, { x, y }) => button.contains(document.elementFromPoint(x, y)),
+        point,
+      ),
+      "The pointer must land on Start",
+    ).toBe(true);
     await page.mouse.down();
     try {
       await publishEvent(page, "account.updated", 800, {
@@ -8330,6 +8353,14 @@ for (const scene of [
         await page.mouse.up();
       }
       expect(await view.relaunches(), "The release starts nobody").toEqual([]);
+      if (scene === "the selected header remounts") {
+        await start.dispatchEvent("click", { detail: 1 });
+        await settled(page);
+        expect(
+          await view.relaunches(),
+          "A pointer click without its own down starts nobody",
+        ).toEqual([]);
+      }
       await start.click();
       await expect
         .poll(view.relaunches)
@@ -8591,7 +8622,6 @@ for (const activation of ["button.click()", "Space", "Enter"] as const) {
       const detail = await page
         .locator("body")
         .getAttribute("data-start-click-detail");
-      console.info(`ADE-1092 ${activation}: click detail ${detail}`);
       expect(detail).toBe("0");
       await expect.poll(view.relaunches).toMatchObject([{ session: "new" }]);
       await settled(page);
@@ -8837,6 +8867,11 @@ test(
       await view.relaunches(),
       "Start before five seconds sends nothing",
     ).toEqual([]);
+    await expect(start).toBeDisabled();
+    await expect(page.locator(".stopped-role")).toContainText(
+      en.accounts.plan.checking,
+    );
+    await expect(start).toHaveAccessibleDescription(en.accounts.plan.checking);
     await page.clock.fastForward(5_000);
     await expect(page.locator(".stopped-role .role-launch-cost")).toHaveText(
       view.words.maybePaidStart,
