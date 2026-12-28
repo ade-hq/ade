@@ -10,6 +10,7 @@ import {
   addControlCore,
   agentTerminal,
   controlRequests,
+  leadRole,
   mainAccount,
   publishTerminal,
   singleId,
@@ -132,15 +133,22 @@ test("two agents with a refused key share one account row in the Overview", asyn
     title: "Ревьюер",
     agent: { ...first.agent, role_id: "01a254bc-f780-7041-8041-000000000102" },
   } satisfies Common_Terminal;
-  setup.waiting.terminals = [first, second];
+  const pm = {
+    ...first,
+    id: "01a254bc-f780-7041-8041-000000000103",
+    title: "PM",
+    title_user: "PM",
+    agent: { ...first.agent, role_id: leadRole },
+  } satisfies Common_Terminal;
+  setup.waiting.terminals = [pm, first, second];
   await open(page, setup, { width: 1440 });
   await settled(page);
   const waits = kind(page, "permissions").locator("[data-waiting]");
-  const card = page.locator(
-    `[data-project-id="${teamId}"] .project-item-state`,
-  );
+  const card = page.locator(`.rail [data-project-id="${teamId}"]`);
+  const cardState = card.locator(".project-item-state");
   const summary = page.locator('.project-now-line[data-line="stands"]');
   await expect(waits).toHaveCount(0);
+  await expect(cardState).toContainText("свободен");
   const refused = (terminal: Common_Terminal): Common_Terminal => ({
     ...terminal,
     key_sign_in_refusal: { account_id: mainAccount },
@@ -151,14 +159,15 @@ test("two agents with a refused key share one account row in the Overview", asyn
     },
   });
   await publishTerminal(page, refused(first));
+  await expect(cardState).toContainText("ключ API отклонён");
+  await expect(card.locator(".project-dot")).toHaveAttribute(
+    "data-tone",
+    "warn",
+  );
   await publishTerminal(page, refused(second));
   await expect(waits).toHaveCount(1);
   await expect(waits.first()).toContainText("Ключ API аккаунта");
-  await expect(card).toContainText(/ключ/i);
-  await expect(summary).toContainText(/ключ/i);
-  await expect(
-    page.locator('.project-now-line[data-line="rests"]'),
-  ).toHaveCount(0);
+  await expect(summary).toContainText("ключ API отклонён");
 
   await page.setViewportSize({ width: 390, height: 844 });
   await shot(page, {
