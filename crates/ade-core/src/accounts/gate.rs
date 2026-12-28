@@ -892,9 +892,7 @@ pub(crate) fn unanswered_stop(
     if !gates.offers_unknown_confirmation()
         || row.account.kind != AccountKind::Subscription
         || !(row.reads_undated_limits()
-            || row.keeps_undated_limit()
-                && duty::cannot_be_asked(row)
-                && full_limit_may_charge(service, row))
+            || row.keeps_undated_limit() && full_limit_may_charge(service, row))
         || full_limit_key(service, row)
         || full_window_for_press(service, row, at).is_some()
     {
@@ -1070,7 +1068,8 @@ fn fresh_for_press(service: &Service, row: &AccountRecord, at: i64) -> bool {
         .is_some_and(|age| age <= service.accounts.limits.fresh_ms)
 }
 
-fn can_ask_limits(row: &AccountRecord) -> bool {
+/// Whether adehq has a way to ask the client of the account for its limits.
+pub(crate) fn can_ask_limits(row: &AccountRecord) -> bool {
     !duty::cannot_be_asked(row)
         && row
             .account
@@ -1602,7 +1601,7 @@ impl Service {
                 {
                     first = false;
                     asked_after_stop = true;
-                    if !duty::cannot_be_asked(&row) {
+                    if can_ask_limits(&row) {
                         drop(store);
                         fresh_read_at =
                             self.read_limits_for_press_after(id, Some(stop.since()), prior.wait);
