@@ -103,7 +103,7 @@ jobs:
           cargo metadata --locked --no-deps --format-version 1 > out/targets.json
           args=(--locked -p ade-core --features sandbox --lib tasks::)
           cargo test "${args[@]}" -- --list 2>&1 | tee out/cases.log
-          expected=$(grep -Ec '^tasks::.*: test[[:space:]]*$' out/cases.log)
+          expected=$(grep -Ec '^.*: test[[:space:]]*$' out/cases.log)
           for case in the_trial_deadline_letters_pass both_deadline_rewrites_in_the_refusal_can_be_sent \
             a_taskless_worker_can_answer_the_pm_that_wrote_to_it naming_a_letter_preserves_the_workers_existing_mail_scope \
             a_reviewer_can_reply_to_a_letter_from_a_live_session; do
