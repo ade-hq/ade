@@ -99,7 +99,9 @@ export function RowStart(props: {
             }
           : undefined,
       label:
-        props.terminal.state === "exited" && !checkingCharges()
+        props.terminal.state === "exited" &&
+        !checkingCharges() &&
+        !line.primaryStartsFresh()
           ? strings.terminal.role.start
           : line.action.label,
       reason: busy() ? undefined : line.action.reason,

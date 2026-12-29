@@ -179,6 +179,7 @@
 }
 
 .global-roster-relaunch > .role-tab-action > button {
+  max-inline-size: 100%;
   padding-inline: var(--space-2);
   background: var(--surface);
   color: var(--text);
@@ -193,6 +194,10 @@
   > button:is(:disabled, [aria-disabled="true"]) {
   color: var(--text-muted);
   cursor: not-allowed;
+}
+
+.global-roster-relaunch > .role-tab-action > button.primary .role-action-label {
+  white-space: normal;
 }
 
 .global-roster-relaunch > .role-tab-action > button > .icon {
@@ -467,13 +472,6 @@
     margin-inline-end: calc(var(--space-4) + 1.25rem + var(--space-3) + 1px);
     max-inline-size: 7.75rem;
     z-index: 1;
-  }
-
-  .global-roster-relaunch
-    > .role-tab-action
-    > button.primary
-    .role-action-label {
-    white-space: normal;
   }
 }
 

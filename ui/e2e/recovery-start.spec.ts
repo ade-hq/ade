@@ -465,7 +465,10 @@ test(
     },
   },
   async ({ page }) => {
-    await openStoppedRole(page, true, "sign_in", { managed: true, width: 390 });
+    await openStoppedRole(page, false, "sign_in", {
+      managed: true,
+      width: 390,
+    });
     const start = page
       .locator(".terminal-head .role-tab-lead")
       .getByRole("button", { name: "Запустить", exact: true });
@@ -477,5 +480,140 @@ test(
       paddingStart: ordinaryStartPadding,
       paddingEnd: ordinaryStartPadding,
     });
+  },
+);
+
+for (const width of [390, 1200]) {
+  test(
+    `ADE-1090 Global Agents names and sends the new session at ${width}`,
+    {
+      tag: "@chromium",
+      annotation: {
+        type: "why-widths",
+        description:
+          "The action sits below the phone card and in a reserved desktop column.",
+      },
+    },
+    async ({ page }) => {
+      await openStoppedRole(page, true, unreadable, { width });
+      await page.evaluate(() => {
+        history.pushState(null, "", "/?section=agents");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+      const row = page.locator(".global-roster .roster-item").filter({
+        has: page.locator(`.agent-row[data-role="${workerRole}"]`),
+      });
+      const start = row.locator(".global-roster-relaunch button.primary");
+      await expect(start).toBeEnabled();
+      await expect(
+        row.locator(".global-roster-relaunch .role-action-reason"),
+      ).toContainText(`Начнётся на «${account.label}»`);
+      const label = start.locator(".role-action-label");
+      await expect(label).toBeVisible();
+      const visibleLabel = (await label.innerText()).trim();
+      await start.click();
+      await expectLaunch(page, "new");
+      expect(visibleLabel).toBe(newStart);
+    },
+  );
+}
+
+test(
+  "ADE-1090 offers the other mode on the stopped card and in the header menu",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await openStoppedRole(page, true, unreadable, { width: 390 });
+    const alternate = "Продолжить в диалоге";
+    const card = page.locator(".role-view-terminal .stopped-role");
+    await expect(
+      card.getByRole("button", { name: newStart, exact: true }),
+    ).toBeEnabled();
+    await expect(
+      card.getByRole("button", { name: alternate, exact: true }),
+    ).toBeEnabled();
+
+    const header = page.locator(".project-terminals .role-tab-header");
+    await header.locator(".role-tab-dialog").click();
+    const lead = header.locator(".role-tab-lead");
+    await expect(
+      lead.getByRole("button", { name: newStart, exact: true }),
+    ).toBeEnabled();
+    await expect(lead.locator(".dialogue-mode-buttons")).toHaveCount(0);
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    await header
+      .getByRole("group", { name: "Ещё действия" })
+      .getByRole("button", { name: alternate, exact: true })
+      .click();
+
+    await expect
+      .poll(() => relaunches(page))
+      .toMatchObject([
+        {
+          role_id: workerRole,
+          expect_generation: 1,
+          session: "resume",
+          managed: true,
+        },
+      ]);
+  },
+);
+
+test(
+  "ADE-1090 managed Start and Letters fit without an alternate at 390",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await openStoppedRole(page, false, unreadable, {
+      managed: true,
+      width: 390,
+    });
+    const header = page.locator(".project-terminals .role-tab-header");
+    const start = header.getByRole("button", { name: newStart, exact: true });
+    await expect(start).toBeEnabled();
+    await expect(header.locator(".dialogue-mode-buttons")).toHaveCount(0);
+    await expect(
+      header.getByRole("button", { name: "Письма", exact: true }),
+    ).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+
+    const geometry = await header.evaluate((element) => {
+      const card = element.getBoundingClientRect();
+      const controls = [...element.querySelectorAll("button")]
+        .filter(
+          (button) =>
+            button.getClientRects().length > 0 &&
+            getComputedStyle(button).visibility === "visible",
+        )
+        .map((button) => ({
+          label: button.getAttribute("aria-label") ?? button.innerText,
+          box: button.getBoundingClientRect(),
+        }));
+      return {
+        outside: controls
+          .filter(
+            ({ box }) =>
+              box.left < card.left ||
+              box.right > card.right ||
+              box.top < card.top ||
+              box.bottom > card.bottom,
+          )
+          .map(({ label }) => label),
+        overlaps: controls.flatMap(({ label, box }, index) =>
+          controls
+            .slice(index + 1)
+            .filter(
+              ({ box: other }) =>
+                box.left < other.right &&
+                other.left < box.right &&
+                box.top < other.bottom &&
+                other.top < box.bottom,
+            )
+            .map((other) => [label, other.label]),
+        ),
+      };
+    });
+    expect(geometry).toEqual({ outside: [], overlaps: [] });
+    const insets = await startInsets(start);
+    expect(insets.iconInset).toBeGreaterThanOrEqual(ordinaryStartPadding);
+    expect(insets.labelInset).toBeGreaterThanOrEqual(ordinaryStartPadding);
   },
 );

@@ -1613,13 +1613,6 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   .terminal-head .role-tab-lead button.primary .role-action-label {
     white-space: normal;
   }
-
-  .terminal-head
-    .role-tab-actions:has(
-      > .role-tab-lead [data-start-fresh] > .dialogue-mode-buttons
-    ) {
-    flex-wrap: wrap;
-  }
 }
 
 @container role-head (width < 30rem) {
@@ -1640,6 +1633,26 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
     .role-tab-actions {
       grid-area: 2 / 1;
       justify-self: end;
+    }
+
+    /* Letters goes below the common Start and launcher row when space is tight. */
+    .role-tab-actions:has(> .role-tab-letters) {
+      grid-row-end: span 2;
+      grid-template-columns:
+        var(--role-lead-width) var(--role-dialog-width)
+        var(--touch-target);
+      grid-template-rows: subgrid;
+      align-self: stretch;
+      row-gap: normal;
+
+      > .role-tab-letters {
+        grid-area: 2 / 1 / auto / -1;
+        justify-self: start;
+      }
+
+      > .role-tab-more {
+        grid-column: 3;
+      }
     }
 
     > .terminals-bar {

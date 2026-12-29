@@ -2804,6 +2804,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
   });
   const startLine = () => ({
     action: startActionProps(),
+    primaryStartsFresh,
     checkCharges: checkChargesAction,
     selectedAccount() {
       const line = startHint();
@@ -3289,13 +3290,15 @@ function createRoleTab(props: RoleTabHeaderProps) {
       </For>
     </div>
   );
-  const stoppedStart = () => (
+  const stoppedStart = (inHeader = false) => (
     <div
       class="role-tab-start-actions"
       data-start-fresh={primaryStartsFresh() ? "" : undefined}
     >
       {startAction()}
-      <Show when={stoppedModes()}>{modeButtons()}</Show>
+      <Show when={stoppedModes() && !(inHeader && primaryStartsFresh())}>
+        {modeButtons()}
+      </Show>
     </div>
   );
   const host: RoleHost = {
@@ -3682,7 +3685,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
           <div class="role-tab-lead">
             <Switch>
               <Match when={lead() === "stop"}>{stopAction()}</Match>
-              <Match when={!startMount()}>{stoppedStart()}</Match>
+              <Match when={!startMount()}>{stoppedStart(true)}</Match>
             </Switch>
           </div>
           <Show when={startMount()} keyed>
