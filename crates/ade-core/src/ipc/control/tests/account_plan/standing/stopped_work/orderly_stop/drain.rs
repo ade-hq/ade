@@ -405,3 +405,89 @@ async fn ade_859_a_refused_drain_keeps_the_limit_until_one_recovery() {
     assert_eq!(stopped["terminal"]["agent"]["state"], "ended");
     assert_eq!(stopped["role"]["state"], "ended");
 }
+
+async fn codex_drain_after_a_known_limit(good_end: bool) -> (bool, Value) {
+    use std::io::Write as _;
+
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "first").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    paid_sign_in::trust_hooks(&core, &account);
+    account.reading(&core, 20, now() + 60 * MINUTE);
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let terminal = &started["terminal"];
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&account, &launch);
+    prove_codex(&core, terminal, &launch, false).await;
+    let path = account.home.join("sessions/2026/12/18").join(format!(
+        "rollout-2026-12-18T00-00-00-{}.jsonl",
+        launch.session
+    ));
+    let append = |kind, turn, error| {
+        let event = json!({"type": "event_msg", "timestamp": timestamp(now()),
+            "payload": {"type": kind, "turn_id": turn, "error": error}});
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{event}").unwrap();
+    };
+    append("task_started", "cut", Value::Null);
+    append(
+        "task_complete",
+        "cut",
+        json!({"codex_error_info": "usage_limit_exceeded"}),
+    );
+    wait("the live poll saved the limit before the next turn", || {
+        let state = adapter(&core, terminal)?;
+        let binding = &state["binding"];
+        let since = crate::wire::accounts::parse_limit_timestamp(binding["state_since"].as_str()?)?;
+        (binding["state"] == "at_limit" && since < now()).then_some(())
+    })
+    .await;
+
+    let service = core.service();
+    let id = terminal["id"].as_str().unwrap();
+    service.pty.begin_stop();
+    // Cross the lifecycle fence before writing anything the last live poll must not see.
+    service.pty.pause_exit_monitor(id);
+    append("task_started", "next", Value::Null);
+    append(
+        if good_end {
+            "task_complete"
+        } else {
+            "turn_aborted"
+        },
+        "next",
+        Value::Null,
+    );
+    assert!(service.pty.stop_all(&service));
+    let (end, at_limit): (String, bool) = core
+        .db()
+        .query_row(
+            "SELECT g.end_reason, d.at_limit FROM generations g JOIN recovery_drains d
+           ON d.terminal_id = g.terminal_id AND d.generation = g.n
+         WHERE g.terminal_id = ?1 AND g.n = 1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(end, "core_stop");
+    (at_limit, adapter(&core, terminal).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_orderly_drain_keeps_a_polled_limit_after_an_abort() {
+    let (at_limit, state) = codex_drain_after_a_known_limit(false).await;
+    assert_eq!(state["turn"]["end"]["outcome"], "interrupted");
+    assert!(at_limit, "the final abort erased the live drain limit");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_orderly_drain_clears_a_polled_limit_after_a_good_end() {
+    let (at_limit, state) = codex_drain_after_a_known_limit(true).await;
+    assert_eq!(state["turn"]["end"]["outcome"], "done");
+    assert!(state["turn"]["done_at"].is_number());
+    assert!(!at_limit, "a good end left a drain limit");
+}

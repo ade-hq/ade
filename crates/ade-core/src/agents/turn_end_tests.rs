@@ -1369,3 +1369,83 @@ fn qwen_next_prompt_does_not_book_other_billing_evidence_as_subscription_quota()
         );
     }
 }
+
+#[test]
+fn undated_or_older_codex_rollout_evidence_leaves_a_known_stop() {
+    use std::io::Write as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let (mut state, path) = codex(root.path());
+    let stopped = AT + 20;
+    let limit = (
+        stopped,
+        json!({"type": "task_complete", "turn_id": "cut",
+        "error": {"codex_error_info": "usage_limit_exceeded"}}),
+    );
+    write_rollout(&path, std::slice::from_ref(&limit));
+    codex_binding::follow_rollout(&mut state, AT + 30);
+    assert_eq!(state.binding.state, AdapterState::AtLimit);
+    let observed = state.binding.state_since.clone();
+
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    let without_time = json!({"type": "event_msg", "payload": {"type": "task_started"}});
+    writeln!(file, "{without_time}").unwrap();
+    drop(file);
+    let mut exiting = state.clone();
+    codex_binding::follow_rollout(&mut state, AT + 40);
+    assert_eq!(
+        state.binding.state,
+        AdapterState::AtLimit,
+        "an undated start cleared a known stop"
+    );
+    assert_eq!(state.binding.state_since, observed);
+
+    for old in [AT - 1, AT + 10] {
+        write_rollout(&path, &[(old, json!({"type": "task_started"}))]);
+        codex_binding::follow_rollout(&mut state, AT + 50);
+        assert_eq!(
+            state.binding.state,
+            AdapterState::AtLimit,
+            "an older tail cleared a known stop"
+        );
+        assert_eq!(state.binding.state_since, observed);
+    }
+
+    // A final read of the predecessor has a valid stop followed by an undated row and a dated successor.
+    exiting.binding.state = AdapterState::Running;
+    let successor = (
+        AT + 50,
+        json!({"type": "task_started", "turn_id": "successor"}),
+    );
+    write_rollout(&path, &[limit.clone(), successor]);
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    writeln!(file, "{without_time}").unwrap();
+    drop(file);
+    exiting.read_turn_end_through(AT + 40);
+    assert_eq!(
+        exiting.binding.state,
+        AdapterState::AtLimit,
+        "an undated tail hid the dated stop"
+    );
+    assert_eq!(exiting.binding.state_since, observed);
+
+    // Appending an old event after an actual good end does not hide that end.
+    write_rollout(
+        &path,
+        &[
+            limit,
+            (AT + 60, json!({"type": "task_complete", "turn_id": "good"})),
+            (AT + 10, json!({"type": "task_started", "turn_id": "older"})),
+        ],
+    );
+    state.read_turn_end_through(AT + 70);
+    assert_eq!(state.binding.state, AdapterState::WaitingInput);
+    assert_eq!(state.ended_well_at(), Some(AT + 60));
+    assert!(state.left_limit().is_none());
+}

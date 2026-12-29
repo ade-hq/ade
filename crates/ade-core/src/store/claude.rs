@@ -2790,6 +2790,111 @@ mod tests {
         );
     }
 
+    #[test]
+    fn codex_recovered_token_limit_uses_the_stop_time_on_a_new_generation() {
+        use crate::{
+            accounts::limits::Policy,
+            wire::accounts::{AccountLimitWindow, LimitSource},
+        };
+        use serde_json::json;
+
+        for (settled, lookup, reading) in [
+            (6_000, 6_100, None),
+            (6_000, 6_100, Some((100_u32, 2_000, 5_000))),
+            (6_000, 6_100, Some((20, 5_500, 9_000))),
+            (8 * 24 * 60 * 60 * 1_000, 8 * 24 * 60 * 60 * 1_000 + 1, None),
+        ] {
+            let mut stops = Stops::new(AccountClient::Codex);
+            let paths = stops.fixture._platform.paths.clone();
+            let home = paths.home().join(AccountClient::Codex.plain_home());
+            stops.fixture.store.set_profile_paths(paths);
+            stops.saves(1, (1_000, None), |state| {
+                state.home = home.clone();
+                state.binding.state = AdapterState::Running;
+            });
+            write_codex_stop_rollout(
+                &home,
+                &[
+                    (1_010, json!({"type": "task_started", "turn_id": "cut"})),
+                    (
+                        1_120,
+                        json!({"type": "token_count",
+                    "rate_limits": {"rate_limit_reached_type": "primary"}}),
+                    ),
+                ],
+            );
+            let store = &mut stops.fixture.store;
+            store
+                .connection
+                .execute(
+                    "UPDATE generations SET state='ended', ended_at=?2, end_reason='core_crash'
+                 WHERE terminal_id=?1 AND n=1",
+                    params![Stops::AGENT, settled],
+                )
+                .unwrap();
+            if let Some((used, sample, reset)) = reading {
+                let mut account = store.account("one").unwrap().unwrap();
+                let answer = Policy::default().reading(
+                    LimitSource::CodexAppServer,
+                    vec![AccountLimitWindow {
+                        name: "codex.primary".into(),
+                        model: None,
+                        used_percent: Some(used.into()),
+                        resets_at: Some(timestamp(reset)),
+                        window_minutes: Some(300),
+                        reached: used == 100,
+                    }],
+                    true,
+                    sample,
+                );
+                store
+                    .save_limit_answer(&mut account, answer, None, sample, sample)
+                    .unwrap();
+            }
+            store.recover_claude().unwrap();
+            let state = store.claude_generation(Stops::AGENT, 1).unwrap().unwrap();
+            assert_eq!(state.ended_at_limit_since, Some(1_120));
+            assert!(!state.began_turn());
+            assert!(state.turn.end.is_none());
+            let room_at = reading
+                .filter(|(used, _, _)| *used < 100)
+                .map(|(_, sample, _)| sample);
+            let stop = store.newest_limit_stop("one", room_at, lookup).unwrap();
+            assert_eq!(
+                stop.map(|stop| (stop.is_of(Stops::AGENT), stop.since)),
+                (reading.is_none() && lookup == 6_100).then_some((true, 1_120)),
+                "a token-count-only stop must use its own date before evaluating reset, room or age"
+            );
+            assert!(
+                store
+                    .newest_limit_stop("two", None, lookup)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        // A later generation that merely stood at an inherited stop cannot become its owner.
+        let stops = Stops::new(AccountClient::Codex);
+        stops.saves(1, (1_000, Some(1_300)), |state| stops_at(state, 1_120));
+        stops.saves(2, (1_400, Some(2_000)), |state| {
+            state.binding.state = AdapterState::AtLimit;
+            state.binding.state_since = timestamp(1_120);
+            state.carried_limit = Some(CarriedLimit {
+                generation: 1,
+                since: 1_120,
+                resets_at: Some(5_000),
+                by_person: false,
+            });
+        });
+        let store = &stops.fixture.store;
+        let resumed = store.claude_generation(Stops::AGENT, 2).unwrap().unwrap();
+        let hold = store
+            .limit_before_press(Stops::AGENT, 3, &resumed.binding.session, Some("one"))
+            .unwrap()
+            .unwrap();
+        assert_eq!((hold.generation, hold.since), (1, 1_120));
+    }
+
     /// The turn of this generation ran into the limit at this time.
     fn stops_at(state: &mut Generation, at: Millis) {
         use crate::agents::turn_end::{Named, TurnOutcome};
