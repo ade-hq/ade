@@ -144,6 +144,36 @@ async fn a_recovery_takes_no_other_account_on_room_from_before_a_stop() {
             eprintln!("recovery store busy");
             return;
         };
+        let id = role.id.as_str().unwrap();
+        let terminal = role.terminal["id"].as_str().unwrap();
+        let generation = db.generation(terminal, 1).unwrap().unwrap();
+        let mark = db.recovery_mark(terminal, 1).unwrap();
+        let adapter = db.claude_generation(terminal, 1).unwrap();
+        let running = db.running_move(id).unwrap();
+        eprintln!(
+            "gen=1 end_reason={:?} ended_at={:?} stop={:?} at_limit={} gate_stop={:?} removed={:?} running_move={:?}",
+            generation.end_reason,
+            generation.ended_at,
+            mark.stop,
+            mark.at_limit,
+            adapter.as_ref().and_then(|a| a.binding.gate_stop.as_ref()),
+            adapter.as_ref().map(|a| a.removed_from_plan),
+            running.as_ref().map(|m| (&m.move_id, m.state)),
+        );
+        for m in db.moves_of(terminal).unwrap() {
+            eprintln!(
+                "move={} gen={} trigger={:?} state={:?} failure={:?} created={} finished={:?}",
+                m.move_id,
+                m.generation,
+                m.trigger,
+                m.state,
+                m.failure
+                    .as_ref()
+                    .map(|e| (&e.code, e.details.get("phase"))),
+                m.created_at,
+                m.finished_at,
+            );
+        }
         match db.episode_of(role.id.as_str().unwrap(), 1) {
             Ok(Some(row)) => eprintln!(
                 "recovery state={:?} wait={:?} reason={:?} attempts={} account={:?}",

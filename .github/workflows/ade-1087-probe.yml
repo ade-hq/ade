@@ -1,8 +1,8 @@
-name: ADE-1087 pressed resume probe
+name: ADE-1166 recovery after restart
 
 on:
   push:
-    branches: [DXVSI/probe-ade-1087-reads]
+    branches: [DXVSI/probe-ade-1166-end]
 
 permissions:
   contents: read
@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         mode: [native, loopback]
-        scope: [paired, standing]
+        scope: [paired]
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -58,12 +58,7 @@ jobs:
           if [[ '${{ matrix.mode }}' == loopback ]]; then features=test-loopback,sandbox; fi
           rounds=20
           filters=(--exact "$first" "$second")
-          if [[ '${{ matrix.scope }}' == standing ]]; then
-            rounds=2
-            filters=("$scene::")
-          else
-            cargo clippy --locked -p ade-core --lib --tests --features "$features" -- -D warnings
-          fi
+          cargo clippy --locked -p ade-core --lib --tests --features "$features" -- -D warnings
           result=0
           for ((round=1; round<=rounds; round++)); do
             echo "Round $round"
