@@ -247,6 +247,7 @@ pub(in crate::store) fn hold_for_role(
     )?;
     for (mut dispatch, project, key) in matching {
         dispatch.reason = Some(TaskDispatchQueueReason::StoppedByPerson);
+        dispatch.error = None;
         update(connection, &dispatch)?;
         connection.execute(
             "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",

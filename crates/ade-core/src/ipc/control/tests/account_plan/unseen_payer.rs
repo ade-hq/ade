@@ -711,7 +711,7 @@ async fn a_saved_antigravity_account_needs_current_proof_for_a_start_and_a_new_s
         assert!(terminal_generation(&core, &first["terminal"], 1).is_some());
         assert!(launches.try_recv().is_err());
 
-        let stopped = owner
+        let stopped = pm
             .mutation("agent.stop", stop(&first), Uuid::now_v7())
             .await;
         ok(&stopped);
@@ -734,7 +734,7 @@ async fn a_saved_antigravity_account_starts_unasked_with_credits_pinned_off() {
     let mut owner = core.owner().await;
     let (project, account, launches, mut pm) = a_team(&core, &mut owner, "none", false).await;
     let first = the_person_starts(&mut owner, &project, &launches, (&account, true)).await;
-    let stopped = owner
+    let stopped = pm
         .mutation("agent.stop", stop(&first), Uuid::now_v7())
         .await;
     ok(&stopped);
@@ -1053,7 +1053,7 @@ async fn approving_a_promotion_does_not_approve_new_antigravity_charges() {
     let (project, account, launches, mut pm) = a_team(&core, &mut owner, "none", false).await;
     let started = the_person_starts(&mut owner, &project, &launches, (&account, true)).await;
     has_a_session(&core, &account, &started["terminal"]).await;
-    ok(&owner
+    ok(&pm
         .mutation("agent.stop", stop(&started), Uuid::now_v7())
         .await);
 

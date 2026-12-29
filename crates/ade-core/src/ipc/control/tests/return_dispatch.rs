@@ -146,6 +146,15 @@ impl Planner {
     async fn start(core: &Core, owner: &mut Client) -> Self {
         let project = core.project("team");
         let account = core.account(owner).await;
+        Self::with_account(core, owner, project, account).await
+    }
+
+    async fn with_account(
+        core: &Core,
+        owner: &mut Client,
+        project: String,
+        account: String,
+    ) -> Self {
         let (pm, pm_launch) = core.launch(owner, &project, &account, "pm", "pm").await;
         let (lead, lead_launch) = core.launch(owner, &project, &account, "lead", "lead").await;
         let (pm_client, _) = core.capability(&pm_launch).await;

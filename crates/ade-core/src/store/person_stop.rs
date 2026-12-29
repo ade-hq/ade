@@ -88,6 +88,24 @@ pub(super) fn clear(
     Ok(())
 }
 
+pub(super) fn verified_handover(
+    connection: &Connection,
+    terminal: &str,
+    generation: i64,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "DELETE FROM role_person_stops
+         WHERE (role_id, operation_id) IN (
+           SELECT h.role_id, json_extract(h.request, '$.person_stop_release')
+           FROM terminals t JOIN role_handovers h ON h.role_id = t.role_id AND h.terminal_id = t.id
+           WHERE t.id = ?1 AND t.generation = ?2 AND t.state = 'running'
+             AND h.to_generation = ?2 AND h.phase = 'done'
+         )",
+        params![terminal, generation],
+    )?;
+    Ok(())
+}
+
 pub(super) fn generation_ended(
     connection: &Connection,
     terminal: &str,

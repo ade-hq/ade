@@ -451,7 +451,7 @@ async fn stopped_session(
     account.reading(core, 20, now() + FIVE_HOURS);
     plan(core, project, &[(account, None), (&seat, None)], &[], false);
     let (_, process) = core.launch(owner, project, &seat.id, "pm", "pm").await;
-    let (pm, _) = core.capability(&process).await;
+    let (mut pm, _) = core.capability(&process).await;
 
     core.service().pty.test_queue_turn_gates();
     let started = planned_start(owner, project).await;
@@ -466,7 +466,7 @@ async fn stopped_session(
     })
     .await;
     codex_notify(owner, terminal, &launch.session).await;
-    ok(&owner
+    ok(&pm
         .mutation("agent.stop", stop(started), Uuid::now_v7())
         .await);
     let mut args = stop(started);

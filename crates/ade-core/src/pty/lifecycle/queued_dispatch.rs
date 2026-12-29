@@ -148,9 +148,6 @@ impl Manager {
         for id in ids {
             let asked = unanswered.get(&id).copied();
             let early = asked.filter(|asked: &Unanswered| Instant::now() < asked.again_at);
-            if early.is_some_and(|asked| asked.at_limit == 0) {
-                continue;
-            }
             let retry = |times: i64| {
                 let pause = service.recovery.retry_ms.saturating_mul(times);
                 Duration::from_millis(pause.unsigned_abs())
@@ -166,6 +163,9 @@ impl Manager {
                 }
             };
             let held = entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson);
+            if !held && early.is_some_and(|asked| asked.at_limit == 0) {
+                continue;
+            }
             let has_stop = shared
                 .lock()
                 .expect("store poisoned")
@@ -305,32 +305,21 @@ impl Manager {
                 })
                 .transpose()?
         };
-        let release = if let Some(((operation, at), role)) = stop {
-            let Ok(Some(proof)) = service.approvals.queued_proof(service, &approval_request) else {
-                return Ok(());
-            };
-            if !service.approvals.approved_for_role_since(
+        let release = if let Some(((operation, at), role)) = stop
+            && let Ok(Some(proof)) = service.approvals.queued_proof(service, &approval_request)
+            && service.approvals.approved_for_role_since(
                 service,
                 &proof,
                 &role.project_id,
                 &role.key,
                 at,
             )? {
-                return Ok(());
-            }
             Some((operation, proof))
         } else {
             None
         };
         let source = |store: &Store, metered: Option<&str>| -> Result<_> {
             let role = roles::live_role(store, &entry.view.target_role_id)?;
-            if let Some((operation, _)) = store.person_stop(&role.id).map_err(store_failure)?
-                && !release
-                    .as_ref()
-                    .is_some_and(|(released, _)| *released == operation)
-            {
-                return Ok(None);
-            }
             if store
                 .running_move(&role.id)
                 .map_err(store_failure)?
@@ -359,6 +348,13 @@ impl Manager {
             let caller = dispatch_queue::caller(store, entry, project_id)?;
             let task = chain::find(store, &caller, "task.dispatch", &entry.view.task_id)?;
             record::require_open(&task)?;
+            if let Some((operation, _)) = store.person_stop(&role.id).map_err(store_failure)?
+                && !release
+                    .as_ref()
+                    .is_some_and(|(released, _)| *released == operation)
+            {
+                return Ok(None);
+            }
             super::managed_plan::check_pause(service, store, &entry.principal, project_id)?;
             super::handovers::refuse(store, &role.id)?;
             let binding = if stopping {
@@ -702,7 +698,7 @@ impl Manager {
         entry: &QueuedDispatch,
     ) -> Result<Follow> {
         let changed = || chain::conflict("changed");
-        let (role, row, caller, mut task, checkout) = {
+        let (role, row, caller, task, checkout) = {
             let mut store = shared.lock().expect("store poisoned");
             let role = roles::live_role(&store, &entry.view.target_role_id)?;
             let row = roles::role_terminal(&store, &role)?;
@@ -723,11 +719,13 @@ impl Manager {
             if row.generation == entry.target_generation {
                 return Ok(Follow::Same);
             }
+            let held_by_person =
+                entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson);
             let rolled_back = if let Some(held) = entry
                 .view
                 .error
                 .as_ref()
-                .filter(|error| held_by_limit(error))
+                .filter(|error| !held_by_person && held_by_limit(error))
             {
                 store
                     .latest_account_move(&row.id)
@@ -754,8 +752,11 @@ impl Manager {
                 return Err(changed());
             }
             let (caller, task) = authority(&store, entry, &role.project_id)?;
-            let idle = self
-                .dispatch_idle(
+            // The held role has already started. Deliver to that generation.
+            let idle = if held_by_person {
+                None
+            } else {
+                self.dispatch_idle(
                     service,
                     &store,
                     &entry.principal,
@@ -763,7 +764,8 @@ impl Manager {
                     &role,
                     &entry.view.task_id,
                 )?
-                .idle();
+                .idle()
+            };
             let ended = rolled_back
                 && store
                     .generation(&row.id, row.generation)
@@ -807,8 +809,9 @@ impl Manager {
             (caller, &task),
             checkout,
             (&role, &row),
-        )?;
+        );
         let mut store = shared.lock().expect("store poisoned");
+        let role = roles::live_role(&store, &role.id)?;
         let mut current = store
             .queued_dispatch(&entry.view.op_id)
             .map_err(store_failure)?
@@ -819,17 +822,24 @@ impl Manager {
             .map_err(store_failure)?
             .is_some()
             || roles::role_terminal(&store, &role)?.generation != row.generation
+            || store
+                .person_stop(&role.id)
+                .map_err(store_failure)?
+                .is_some()
         {
             return Ok(Follow::Deferred);
         }
+        let (caller, mut task) = authority(&store, &current, &role.project_id)?;
+        let start = start?;
+        returns::check_subject(&task, start.subject.as_ref())?;
         let mut plan = chain::dispatch(
             &store,
             &mut task,
             chain::Dispatch {
-                caller: &start.caller,
+                caller: &caller,
                 op: "task.dispatch",
                 args: &start.args,
-                to: entry.args.to.clone(),
+                to: current.args.to.clone(),
                 role: Some(&role),
                 launch: None,
                 subject: start.subject,
@@ -839,6 +849,9 @@ impl Manager {
             },
         )?;
         current.view.state = TaskDispatchQueueState::Admitted;
+        if current.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson) {
+            current.view.reason = None;
+        }
         current.view.error = None;
         current.view.assignment_id = Some(plan.id.clone());
         dispatch_queue::update(&mut task, &mut plan.mutation, current.view, now());
@@ -1058,7 +1071,11 @@ fn wait_for_room(
     let Some(mut current) = store
         .queued_dispatch(&entry.view.op_id)
         .map_err(store_failure)?
-        .filter(|current| current.approval_revision == entry.approval_revision)
+        .filter(|current| {
+            current.approval_revision == entry.approval_revision
+                && (current.view.reason != Some(TaskDispatchQueueReason::StoppedByPerson)
+                    || entry.view.reason == current.view.reason)
+        })
     else {
         return Ok(());
     };
@@ -1120,7 +1137,11 @@ fn settle(
     let Some(mut current) = store
         .queued_dispatch(&entry.view.op_id)
         .map_err(store_failure)?
-        .filter(|current| current.approval_revision == entry.approval_revision)
+        .filter(|current| {
+            current.approval_revision == entry.approval_revision
+                && (current.view.reason != Some(TaskDispatchQueueReason::StoppedByPerson)
+                    || entry.view.reason == current.view.reason)
+        })
     else {
         return Ok(());
     };

@@ -473,6 +473,7 @@ type RoleTabHeaderProps = {
   single?: true;
   /** Single-agent mode: «Диалог» brings the agent's terminal into view. */
   onDialog?: () => void;
+  heldTask?: string;
   stoppedStartMount?: HTMLDivElement;
   /** A refusal already answers beneath the action on this screen. */
   startRefused?: boolean;
@@ -3811,6 +3812,13 @@ function createRoleTab(props: RoleTabHeaderProps) {
         )}
       </Show>
       {checkChargesAction()}
+      <Show when={props.terminal.state === "exited" && props.heldTask}>
+        {(task) => (
+          <div class="role-tab-limit">
+            <p role="status">{strings.personStop.waiting(task())}</p>
+          </div>
+        )}
+      </Show>
       <Show when={limitNote()}>
         {(note) => (
           <div class="role-tab-limit">

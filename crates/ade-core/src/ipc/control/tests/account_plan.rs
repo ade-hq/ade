@@ -77,8 +77,8 @@ use super::*;
 
 const FIVE_HOURS: i64 = 5 * 60 * 60 * 1000;
 
-struct Account {
-    id: String,
+pub(super) struct Account {
+    pub(super) id: String,
     home: PathBuf,
     client: AccountClient,
 }
@@ -256,7 +256,7 @@ fn plan(
 }
 
 /// Seed the person's approval in these synthetic scenes before the event that can move the role.
-fn approve_claude_copy(core: &Core, project: &str, accounts: &[&Account]) {
+pub(super) fn approve_claude_copy(core: &Core, project: &str, accounts: &[&Account]) {
     let mut db = core.db();
     let transaction = db.transaction().unwrap();
     for account in accounts {
@@ -576,7 +576,12 @@ pub(super) fn add_claude_organization(status: &mut Value, home: Option<&Path>) {
     }
 }
 
-async fn verified_claude(core: &Core, terminal: &Value, launch: &Launch, resume: bool) -> Client {
+pub(super) async fn verified_claude(
+    core: &Core,
+    terminal: &Value,
+    launch: &Launch,
+    resume: bool,
+) -> Client {
     let (mut peer, _) = core.hello(launch.pid, None, FEATURES).await;
     let envelope = json!({"terminal": terminal});
     let mut proof = report(&envelope, &launch.session, &transcript(launch));
@@ -1244,10 +1249,10 @@ async fn exhausted_plan_refuses_without_starting_a_metered_process() {
     );
 }
 
-struct Pair {
-    project: String,
-    first: Account,
-    second: Account,
+pub(super) struct Pair {
+    pub(super) project: String,
+    pub(super) first: Account,
+    pub(super) second: Account,
 }
 
 pub(super) const SAFE_CLAUDE_MANAGED_SETTINGS: &str = r#"{"disableAllHooks":false}"#;
@@ -1588,7 +1593,7 @@ fn assert_first_account_reason<'a>(
 }
 
 impl Pair {
-    async fn claude(core: &Core, owner: &mut Client, prefer_second: bool) -> Self {
+    pub(super) async fn claude(core: &Core, owner: &mut Client, prefer_second: bool) -> Self {
         let project = core.project("team");
         let first = Account::register(core, owner, "first", AccountClient::ClaudeCode, false).await;
         let second =
@@ -1622,7 +1627,7 @@ fn kept_on_server(core: &Core, started: &Value, local: &Value) {
     assert_eq!(changed.unwrap(), 1);
 }
 
-fn assert_home(launch: &Launch, account: &Account) {
+pub(super) fn assert_home(launch: &Launch, account: &Account) {
     assert_eq!(
         launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")),
         Some(account.home.as_os_str())
@@ -2742,7 +2747,7 @@ async fn a_later_window_with_room_does_not_prove_the_departure_reset() {
     assert!(terminal_generation(&core, &terminal, 2).is_some());
 }
 
-fn pack_git(core: &Core, allow: bool) -> Arc<AtomicUsize> {
+pub(super) fn pack_git(core: &Core, allow: bool) -> Arc<AtomicUsize> {
     pack_git_on_check(core, allow, || {})
 }
 

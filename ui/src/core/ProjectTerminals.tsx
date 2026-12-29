@@ -2018,6 +2018,12 @@ export function ProjectTerminals(props: {
             codexNoticeShown={codexNoticeShown(id)}
             accountPlan={accountPlan}
             onDialog={props.sandbox || managed() ? undefined : showDialogue}
+            heldTask={
+              core
+                ?.heldWork?.()
+                .find((work) => work.role_id === terminal()?.agent?.role_id)
+                ?.task
+            }
             stoppedStartMount={
               stoppedRole() && terminalShown() ? stoppedStart() : undefined
             }
@@ -2276,34 +2282,6 @@ export function ProjectTerminals(props: {
       </h4>
       <Show when={!props.sandbox}>
         {props.agentEntry?.()}
-        <Show
-          when={core
-            ?.heldWork?.()
-            .find((work) => work.role_id === terminal()?.agent?.role_id)}
-        >
-          {(work) => (
-            <div class="terminals-bar">
-              <span>{strings.personStop.waiting(work().task)}</span>
-              <button
-                type="button"
-                class="ov-button"
-                disabled={busy() || !client() || !stoppedRole()}
-                onClick={() => {
-                  const tab = terminal();
-                  if (!tab?.agent || tab.agent.role_id !== work().role_id)
-                    return;
-                  props.controls.mutateRole("agent.relaunch", {
-                    role_id: tab.agent.role_id,
-                    expect_generation: tab.generation,
-                    session: tab.agent.session.resumable ? "resume" : "new",
-                  });
-                }}
-              >
-                {strings.personStop.start}
-              </button>
-            </div>
-          )}
-        </Show>
         <Show when={!terminal() && entryRefused()}>{barAnswers()}</Show>
         <Show when={choosing()} keyed>
           {(program) => (

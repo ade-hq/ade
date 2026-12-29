@@ -1912,6 +1912,9 @@ impl AdapterWrite {
             )?;
             if state.binding.session.verification == AdapterVerification::Verified {
                 super::pick::follow_session(connection, terminal, state.generation, now())?;
+                if state.binding.state != AdapterState::Ended {
+                    super::person_stop::verified_handover(connection, terminal, self.generation)?;
+                }
             }
         }
         if let Some(role) = self.role {

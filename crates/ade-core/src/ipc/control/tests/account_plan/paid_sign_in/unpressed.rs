@@ -1010,7 +1010,7 @@ impl Road {
 /// An agent whose account the person chose, unless the start names one, and what holds there since
 /// adehq last heard of it.
 async fn chosen(client: AccountClient, road: Road, now_stands: Now) -> (Case, Client, Working) {
-    let (mut case, lead, role) = Case::with_an_agent(client).await;
+    let (mut case, mut lead, role) = Case::with_an_agent(client).await;
     let both = [(&case.own, None), (&case.other, None)];
     plan(&case.core, &case.project, &both, &[], false);
     let account = road.account(&case);
@@ -1020,9 +1020,7 @@ async fn chosen(client: AccountClient, road: Road, now_stands: Now) -> (Case, Cl
         super::super::choice::choose(&case.core, &role.started["role"]["id"], account);
     }
     if road == Road::StartedAgain {
-        let stopped = case
-            .owner
-            .mutation("agent.stop", stop(&role.started), Uuid::now_v7());
+        let stopped = lead.mutation("agent.stop", stop(&role.started), Uuid::now_v7());
         ok(&stopped.await);
     }
     case.since_the_reading(road.account(&case), now_stands);

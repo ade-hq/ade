@@ -91,7 +91,7 @@ export function WaitingOverview(props: {
       />
       <For each={waiting().stoppedProjects()}>
         {(project) => (
-          <div class="ov-row waiting-row">
+          <div class="ov-row waiting-row waiting-stopped">
             <span>{strings.personStop.group(project.roles)}</span>
             <Show when={waiting().projectAgents}>
               {(run) => (

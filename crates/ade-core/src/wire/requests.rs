@@ -16,6 +16,7 @@ pub struct EmptyArgs {}
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrepareWindowCloseArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub restore: Option<bool>,
 }
 

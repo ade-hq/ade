@@ -69,7 +69,11 @@ const team = [
       ...tab.agent!,
       role_id: id,
       state: "waiting_input",
-      session: { ...tab.agent!.session, resumable: true },
+      session: {
+        ...tab.agent!.session,
+        verification: "verified",
+        resumable: true,
+      },
     },
   };
   return { role, terminal, task };
@@ -94,7 +98,19 @@ async function addPersonStopCore(page: Page) {
     let work: Common_person_stopped_work[] = [];
     function publish(member: (typeof team)[number], stopped: boolean) {
       const state = stopped ? "ended" : "waiting_input";
-      const role: Common_AdapterRole = { ...member.role, state };
+      const role: Common_AdapterRole = {
+        ...member.role,
+        state,
+        control: {
+          ...member.role.control!,
+          launch: {
+            generation: member.terminal.generation + (stopped ? 0 : 1),
+            state: stopped ? "exited" : "spawned",
+            spawned_at: member.terminal.created_at,
+            at: member.role.updated_at,
+          },
+        },
+      };
       const terminal: Common_Terminal = {
         ...member.terminal,
         state: stopped ? "exited" : "running",
@@ -237,6 +253,8 @@ async function addPersonStopCore(page: Page) {
 const copy = {
   en: {
     stopAll: "Stop all",
+    yes: "Yes, stop all",
+    unverified: "Launch not confirmed",
     overview: "Overview",
     waiting: "Stopped by you. Work is waiting: ADE-21",
     start: "Start",
@@ -246,6 +264,8 @@ const copy = {
   },
   ru: {
     stopAll: "Остановить всех",
+    yes: "Да, остановить всех",
+    unverified: "Запуск не подтверждён",
     overview: "Обзор",
     waiting: "Остановлен вами. Ждёт работа: ADE-21",
     start: "Запустить",
@@ -265,6 +285,22 @@ async function capture(
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     await subject.scrollIntoViewIfNeeded();
+    await expect(subject).toBeVisible();
+    if (width === 390) {
+      const outside = await subject.evaluate((row) =>
+        [row, ...row.querySelectorAll("button")]
+          .filter((part) => {
+            const box = part.getBoundingClientRect();
+            return (
+              box.left < 0 ||
+              box.right > document.documentElement.clientWidth ||
+              part.scrollWidth > part.clientWidth
+            );
+          })
+          .map((part) => part.textContent),
+      );
+      expect(outside).toEqual([]);
+    }
     const filename = `${name}-${width}.png`;
     const path = info.outputPath(filename);
     await shot(page, { path, animations: "disabled" });
@@ -302,6 +338,19 @@ for (const language of ["ru", "en"] as const) {
     await expect(stopAll).toBeEnabled();
     await capture(page, info, `${language}-stop-all`, stopAll);
     await stopAll.click();
+    const question = page.getByRole("group", {
+      name: words.stopAll,
+      exact: true,
+    });
+    await capture(page, info, language + "-stop-question", question);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as Fixture).ADE_PERSON_STOP.actions,
+      ),
+    ).toEqual([]);
+    await question
+      .getByRole("button", { name: words.yes, exact: true })
+      .click();
     await expect(stopAll).toHaveCount(0);
 
     await page.locator(`[data-opener="roster:${agentTerminal}"]`).click();
@@ -311,9 +360,9 @@ for (const language of ["ru", "en"] as const) {
     await expect(reviewer).toHaveAttribute("aria-selected", "true");
     await expect(reviewer).toHaveAttribute("data-state", "exited");
     const banner = page
-      .locator(".terminals-bar")
+      .locator(".role-tab-limit")
       .filter({ hasText: words.waiting });
-    const start = banner.getByRole("button", {
+    const start = page.locator(".stopped-role").getByRole("button", {
       name: words.start,
       exact: true,
     });
@@ -321,6 +370,11 @@ for (const language of ["ru", "en"] as const) {
     await page.evaluate(() =>
       (window as unknown as Fixture).ADE_PERSON_STOP.dispatch(),
     );
+    await expect(banner).toBeVisible();
+    await expect(page.getByText(words.unverified, { exact: true })).toHaveCount(
+      0,
+    );
+    await expect(button(words.start)).toHaveCount(1);
     await expect(start).toBeEnabled();
     await capture(page, info, `${language}-held-role`, banner);
 
@@ -333,6 +387,9 @@ for (const language of ["ru", "en"] as const) {
     await capture(page, info, `${language}-grouped-waiting`, grouped);
 
     await page.goBack();
+    // Back restores Terminals. Select Reviewer in the terminal strip.
+    await reviewer.click();
+    await expect(banner).toBeVisible();
     await expect(start).toBeEnabled();
     await start.click();
     await expect(reviewer).toHaveAttribute("data-state", "running");

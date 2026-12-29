@@ -9,7 +9,7 @@ use crate::{
         Manager, Result, Service, SharedStore, now, progress, publish_receipt, settle,
         store_failure,
     },
-    store::{Change, Completion, person_stop::PersonStop},
+    store::{Change, Completion, Millis, Store, person_stop::PersonStop},
     wire::{
         JsonObject,
         agents::{AdapterRole, AdapterSessionMode, RelaunchArgs, StopArgs},
@@ -31,6 +31,16 @@ pub(super) fn release_for_request(
         .expect("store poisoned")
         .person_stop(&role.id)
         .map_err(store_failure)?;
+    release_for_stop(service, role, receipt, approval_id, stop)
+}
+
+pub(super) fn release_for_stop(
+    service: &Service,
+    role: &AdapterRole,
+    receipt: &Receipt,
+    approval_id: Option<&str>,
+    stop: Option<(String, Millis)>,
+) -> Result<Option<String>> {
     let Some((operation, at)) = stop else {
         return Ok(None);
     };
@@ -49,6 +59,20 @@ pub(super) fn release_for_request(
         &role.key,
         at,
     )? {
+        return Err(super::person_stop_refusal(role));
+    }
+    Ok(Some(operation))
+}
+
+pub(in crate::pty::lifecycle) fn check_release(
+    store: &Store,
+    role: &AdapterRole,
+    release: Option<&str>,
+) -> Result<Option<String>> {
+    let Some((operation, _)) = store.person_stop(&role.id).map_err(store_failure)? else {
+        return Ok(None);
+    };
+    if release != Some(operation.as_str()) {
         return Err(super::person_stop_refusal(role));
     }
     Ok(Some(operation))

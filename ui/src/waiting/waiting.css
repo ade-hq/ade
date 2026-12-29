@@ -86,6 +86,29 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
 }
 
+.ov-row.waiting-stopped {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.waiting-stopped > span:first-child {
+  flex: 1 1 18rem;
+  min-inline-size: 0;
+}
+
+.waiting-stopped > button {
+  flex: none;
+  max-inline-size: 100%;
+}
+
+@media (max-width: 30rem) {
+  .waiting-stopped > span:first-child {
+    flex-basis: 100%;
+  }
+}
+
 .waiting-row > .icon {
   margin-block-start: 0.125rem;
 }

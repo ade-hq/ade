@@ -19,6 +19,7 @@ pub(in crate::pty::lifecycle) struct RelaunchSource {
     pub row: TerminalRecord,
     pub binding: AdapterSession,
     pub account: String,
+    pub person_stop_release: Option<String>,
 }
 
 /// The account a relaunch goes to, and what it leaves of the role's saved account.
@@ -33,6 +34,7 @@ pub(in crate::pty::lifecycle) struct RelaunchTarget<'a> {
 pub(super) struct Launch {
     pub receipt: Receipt,
     pub approval: Option<LaunchApproval>,
+    pub person_stop_release: Option<String>,
     pub prompt: Option<String>,
     pub grace_ms: Option<u32>,
     model: Option<Option<String>>,
@@ -142,6 +144,8 @@ impl Manager {
             if let Some(result) = receipt.check(&*db)? {
                 return Ok(result);
             }
+            let current = terminal(&db, &src.row.id)?;
+            expect_generation(current.generation, Some(src.row.generation))?;
             let generation = db
                 .conversation_generation(
                     &src.row.id,
@@ -198,6 +202,7 @@ impl Manager {
                     && managed_plan::is_person(&receipt.request.principal),
                 receipt,
                 approval: None,
+                person_stop_release: src.person_stop_release.clone(),
                 prompt: prompt.clone(),
                 grace_ms: args.grace_ms,
                 model: picked
@@ -256,6 +261,11 @@ impl Manager {
                 return Err(refusal);
             }
             let terms = approval.terms(service, &db, &role, &src.row)?;
+            let _ = super::super::roles::person_stop::check_release(
+                &db,
+                &role,
+                launch.person_stop_release.as_deref(),
+            )?;
             let checked =
                 service
                     .approvals
@@ -516,11 +526,16 @@ impl Pending<'_> {
             )?;
         }
         let mut db = self.store.lock().expect("store poisoned");
+        let mut role = live_role(&db, &src.role.id)?;
         if let Some(approval) = &launch.approval {
-            let mut role = live_role(&db, &src.role.id)?;
             launch.preferences(&mut role, false);
             approval.recheck(self.service, &db, &role, &src.row)?;
         }
+        let _ = super::super::roles::person_stop::check_release(
+            &db,
+            &role,
+            launch.person_stop_release.as_deref(),
+        )?;
         let at = now();
         let reading = db
             .account(&src.account)

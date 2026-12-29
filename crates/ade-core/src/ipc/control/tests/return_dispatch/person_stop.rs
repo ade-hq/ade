@@ -1,4 +1,7 @@
 //! A person's stop holds the role and preserves the queued dispatch.
+use super::super::account_plan::{
+    Pair, SAFE_CLAUDE_MANAGED_SETTINGS, approve_claude_copy, assert_home, pack_git, verified_claude,
+};
 use super::*;
 use crate::pty::lifecycle::roles::window_close::capture;
 
@@ -226,6 +229,13 @@ async fn the_person_can_approve_an_offer_to_start_this_held_role() {
     no_launch(&core);
 }
 
+fn replacement(role: &Value, account: &str) -> Value {
+    let mut args = resume(role, account);
+    args["session"] = json!("new");
+    args["handover"] = json!({"note":"skip","confirm":true});
+    args
+}
+
 async fn agent_cannot_override_hold(road: &str) {
     let core = Core::start(FakeContainment::Cgroup);
     let mut owner = core.owner().await;
@@ -261,17 +271,24 @@ async fn agent_cannot_override_hold(road: &str) {
             }),
         ),
         "handover" => {
-            let mut args = resume(&role, &account);
-            args["handover"] = json!({"note":"skip","confirm":true});
+            let args = replacement(&role, &account);
             ("agent.relaunch", args)
         }
         _ => ("agent.relaunch", resume(&role, &account)),
     };
     let result = pm.mutation(op, args, Uuid::now_v7()).await;
-    assert_eq!(
-        result["error"]["details"]["reason"], HELD,
-        "an agent's {road} request cannot clear a person's stop: {result}"
-    );
+    if road == "handover" {
+        assert_eq!(result["error"]["code"], "permission_denied", "{result}");
+        assert_eq!(
+            result["error"]["details"]["reason"], "owner_only",
+            "{result}"
+        );
+    } else {
+        assert_eq!(
+            result["error"]["details"]["reason"], HELD,
+            "an agent's {road} request cannot clear a person's stop: {result}"
+        );
+    }
     let after = owner
         .req("control.approval.list", approvals(&project))
         .await;
@@ -424,6 +441,194 @@ async fn a_letter_waits_for_a_held_role_until_the_person_resumes_it() {
     no_launch(&core);
 }
 
+fn saved_stop(core: &Core, work: &ReturnedWork) -> Option<String> {
+    use rusqlite::OptionalExtension as _;
+    core.db()
+        .query_row(
+            "SELECT operation_id FROM role_person_stops WHERE role_id = ?1",
+            [work.worker["role"]["id"].as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap()
+}
+
+async fn delivered_after_verification(
+    core: &Core,
+    owner: &mut Client,
+    work: &ReturnedWork,
+    id: Uuid,
+    launch: &Launch,
+    generation: u64,
+) {
+    assert!(saved_stop(core, work).is_none());
+    let task = settled(owner, &work.task, id, "admitted").await;
+    let assignment = queue_entry(&task, id)["assignment_id"].clone();
+    let assignments = work_assignments(&task);
+    assert_eq!(assignments.len(), 2);
+    let assigned = assignments
+        .into_iter()
+        .find(|entry| entry["id"] == assignment)
+        .unwrap();
+    let generations = assigned["generations"].as_array().unwrap();
+    assert_eq!(generations.len(), 1);
+    assert_eq!(generations[0]["generation"], generation);
+
+    let (mut receiver, _) = core.capability(launch).await;
+    let query = json!({"task_id":work.task});
+    let inbox = receiver.req("mail.inbox", query.clone()).await;
+    let messages: Vec<_> = ok(&inbox)["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| {
+            message["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(BRIEF))
+        })
+        .collect();
+    assert_eq!(messages.len(), 1, "{inbox}");
+    ok(&receiver
+        .req("mail.ack", json!({"message_ids":[messages[0]["id"]]}))
+        .await);
+    let inbox = receiver.req("mail.inbox", query).await;
+    assert!(
+        ok(&inbox)["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|message| !message["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(BRIEF))),
+        "{inbox}"
+    );
+    no_launch(core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_handover_releases_held_work_once_after_the_successor_verifies() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut planner = Planner::with_account(
+        &core,
+        &mut owner,
+        pair.project.clone(),
+        pair.first.id.clone(),
+    )
+    .await;
+    let (work, id) = queued_work(&core, &mut owner, &mut planner).await;
+    stop_now(&mut owner, &work.worker).await;
+    let stopped = saved_stop(&core, &work).expect("the person's stop");
+    held(&mut owner, &work.task, id).await;
+
+    let args = replacement(&work.worker, &pair.second.id);
+    let confirm_args = |preview: &Value| {
+        let handover = &preview["handover"];
+        assert_eq!(handover["phase"], "confirming", "{preview}");
+        json!({"role_id":work.worker["role"]["id"], "handover_id":handover["id"],
+            "action":"start", "pack_sha256":handover["pack_sha256"]})
+    };
+    let preview = mutate(&mut owner, "agent.relaunch", args.clone()).await;
+    let obsolete = confirm_args(&preview);
+    assert_eq!(saved_stop(&core, &work).as_deref(), Some(stopped.as_str()));
+    no_launch(&core);
+
+    stop_now(&mut owner, &work.worker).await;
+    let later_stop = saved_stop(&core, &work).expect("the later Stop");
+    assert_ne!(later_stop, stopped);
+    let refused = owner
+        .mutation("agent.handover_confirm", obsolete, Uuid::now_v7())
+        .await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "not_confirming",
+        "{refused}"
+    );
+    held(&mut owner, &work.task, id).await;
+    assert_eq!(
+        saved_stop(&core, &work).as_deref(),
+        Some(later_stop.as_str())
+    );
+    no_launch(&core);
+
+    let preview = mutate(&mut owner, "agent.relaunch", args).await;
+    let confirm = confirm_args(&preview);
+    let mut person = core.owner().await;
+    let confirming =
+        tokio::spawn(async move { mutate(&mut person, "agent.handover_confirm", confirm).await });
+    let launch = core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the handover successor");
+    assert_home(&launch, &pair.second);
+    held(&mut owner, &work.task, id).await;
+    assert_eq!(
+        saved_stop(&core, &work).as_deref(),
+        Some(later_stop.as_str())
+    );
+    let terminal = json!({"id":work.worker["terminal"]["id"], "generation":2});
+    let _peer = verified_claude(&core, &terminal, &launch, false).await;
+    confirming.await.unwrap();
+    delivered_after_verification(&core, &mut owner, &work, id, &launch, 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_start_releases_held_work_once_after_verified_rollback() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "move_confirm_ms = 5000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
+    let mut planner = Planner::with_account(
+        &core,
+        &mut owner,
+        pair.project.clone(),
+        pair.first.id.clone(),
+    )
+    .await;
+    let (work, id) = queued_work(&core, &mut owner, &mut planner).await;
+    stop_now(&mut owner, &work.worker).await;
+    let stopped = saved_stop(&core, &work).expect("the person's stop");
+    held(&mut owner, &work.task, id).await;
+
+    let mut person = core.owner().await;
+    let args = resume(&work.worker, &pair.second.id);
+    let pressed = tokio::spawn(async move {
+        person
+            .mutation("agent.relaunch", args, Uuid::now_v7())
+            .await
+    });
+    let target = core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the start on the requested account");
+    assert_home(&target, &pair.second);
+    assert_eq!(target.session, work.launch.session);
+    assert_eq!(saved_stop(&core, &work).as_deref(), Some(stopped.as_str()));
+    assert!(core.machine.crash(target.pid));
+    let rollback = core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the rollback to the original account");
+    assert_home(&rollback, &pair.first);
+    assert_eq!(rollback.session, work.launch.session);
+    held(&mut owner, &work.task, id).await;
+    assert_eq!(saved_stop(&core, &work).as_deref(), Some(stopped.as_str()));
+    let terminal = json!({"id":work.worker["terminal"]["id"], "generation":3});
+    let _peer = verified_claude(&core, &terminal, &rollback, true).await;
+    let result = pressed.await.unwrap();
+    assert_eq!(result["ok"], false, "{result}");
+    assert_eq!(
+        result["error"]["details"]["outcome"], "rolled_back",
+        "{result}"
+    );
+    delivered_after_verification(&core, &mut owner, &work, id, &rollback, 3).await;
+}
+
 async fn hold_letters(owner: &mut Client, planner: &Planner, id: Uuid) -> Vec<Value> {
     let inbox = owner.req("mail.list", json!({
         "project_id":planner.project,"holder":{"kind":"role","role_id":planner.lead["role"]["id"]}
@@ -460,7 +665,7 @@ async fn a_persons_stop_tells_the_dispatcher_once_even_after_restart() {
     })
     .await
     .expect("the queued dispatch never observed Stop");
-    let letters = hold_letters(&mut owner, &planner, id).await;
+    let mut letters = hold_letters(&mut owner, &planner, id).await;
     assert_eq!(
         letters.len(),
         1,
@@ -474,7 +679,14 @@ async fn a_persons_stop_tells_the_dispatcher_once_even_after_restart() {
     core.restart();
     let mut owner = core.owner().await;
     held(&mut owner, &work.task, id).await;
-    assert_eq!(hold_letters(&mut owner, &planner, id).await, letters);
+    assert_eq!(letters[0]["delivery"]["reach"], "on_read");
+    let mut after = hold_letters(&mut owner, &planner, id).await;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0]["delivery"]["reach"], "stopped");
+    for letter in letters.iter_mut().chain(&mut after) {
+        letter["delivery"].as_object_mut().unwrap().remove("reach");
+    }
+    assert_eq!(after, letters);
     no_launch(&core);
 }
 

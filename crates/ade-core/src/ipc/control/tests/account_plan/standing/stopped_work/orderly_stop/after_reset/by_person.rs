@@ -229,8 +229,7 @@ async fn a_boss_with_a_worker(team: &mut Team) -> (Client, Value, Launch, Work) 
     (boss, started, launch, work)
 }
 
-/// The lead's own order is no news to it, and neither is its start after the person's stop. That one
-/// only ends what stood on the work.
+/// The lead's own stop and start are no news to it. After a person's stop, the person must resume.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_and_a_start_by_a_lead_tell_nobody() {
     let mut team = Team::of("").await;
@@ -255,11 +254,20 @@ async fn a_stop_and_a_start_by_a_lead_tell_nobody() {
     stopped(&mut team.owner, &role).await;
     let (record, notice) = stopped_by_person(&team.core, &role, &work, false);
     work.told_once(&team.core, &record, &notice);
-    let _role = resumed(&team.core, &mut boss, &team.pair, role, json!({})).await;
+    let args = json!({"role_id":role.id, "expect_generation":role.terminal["generation"],
+        "session":"resume", "grace_ms":0});
+    let refused = boss.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "stopped_by_person",
+        "{refused}"
+    );
+    assert_no_launch(&team.core);
+    assert!(work.notices(&team.core, "worker_started").is_empty());
+    let _role = resumed(&team.core, &mut team.owner, &team.pair, role, json!({})).await;
     two_looks(&team.core).await;
     assert_eq!(work.ended(&team.core), Value::Null);
     assert_eq!(work.told(&team.core).len(), 1);
-    assert!(work.notices(&team.core, "worker_started").is_empty());
+    started_once(&team.core, &work);
 }
 
 /// A lead's stop is told to nobody, and a person who presses Stop after it stops nothing.

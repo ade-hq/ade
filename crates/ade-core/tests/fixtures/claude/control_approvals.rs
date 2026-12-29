@@ -1,4 +1,5 @@
 use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn connect_control(fixture: &Fixture, auth: Value) -> Box<dyn IpcStream> {
@@ -73,9 +74,48 @@ fn open_session(
     connect_control(fixture, json!({"scheme":"cli-approval","proof":proof}))
 }
 
+fn enable_natural_exit(fixture: &Fixture) {
+    fs::write(fixture._root.path().join("fixture-natural-exit"), b"").unwrap();
+}
+
+fn finish_generation(fixture: &mut Fixture, started: &Value) {
+    let terminal = &started["terminal"];
+    let mut connection = connect_control(fixture, json!({"scheme":"peer"}));
+    let attached = ok(fixture.core.request(
+        &mut *connection,
+        30,
+        "terminal.attach",
+        json!({"terminal_id":terminal["id"], "mode":"control"}),
+    ));
+    assert_eq!(
+        fixture.core.read(&mut *connection)["name"],
+        "stream.snapshot"
+    );
+    ok(fixture.core.request(
+        &mut *connection,
+        31,
+        "terminal.input",
+        json!({"stream":attached["stream"], "expect_generation":terminal["generation"],
+            "data":STANDARD.encode(b"exit fixture\n")}),
+    ));
+    let deadline = Instant::now() + BOUND;
+    while !fixture.listed().iter().any(|tab| {
+        tab["id"] == terminal["id"]
+            && tab["generation"] == terminal["generation"]
+            && tab["state"] == "exited"
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "fixture generation did not exit: {terminal}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn launch_gate_and_consent_precede_the_owner_card() {
     let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    enable_natural_exit(&fixture);
     let account = fixture.account();
     allowed(&mut fixture, &account);
     let project = fixture.project.clone();
@@ -145,11 +185,11 @@ fn launch_gate_and_consent_precede_the_owner_card() {
     );
     assert_eq!(fixture.listed().len(), 1);
 
-    ok(fixture.write("agent.stop", target(&started)));
+    finish_generation(&mut fixture, &started);
     let mut session = open_session(&fixture, &mut *owner, &mut *outside);
     let next = ok(send(&fixture, &mut *session, "agent.start", &args, None));
     assert_eq!(next["terminal"]["generation"], 2);
-    ok(fixture.write("agent.stop", target(&next)));
+    finish_generation(&mut fixture, &next);
     ok(fixture.read(
         "account.update",
         json!({"account_id":account,"overage":"possible"}),
@@ -209,6 +249,9 @@ fn a_pending_card_does_not_block_start_when_its_only_reason_goes_away() {
 fn every_account_resolution_input_is_bound_to_the_launch_approval() {
     for changed in ["saved", "project", "default", "overage"] {
         let mut fixture = Fixture::new(FakeContainment::Cgroup);
+        if changed == "saved" {
+            enable_natural_exit(&fixture);
+        }
         let initial = fixture.account();
         let alternative_home = fixture.account_home.with_file_name("alternative");
         fs::create_dir(&alternative_home).unwrap();
@@ -221,7 +264,7 @@ fn every_account_resolution_input_is_bound_to_the_launch_approval() {
             let mut explicit = fixture.start_args();
             explicit["account_id"] = initial.clone();
             let started = ok(fixture.write("agent.start", explicit));
-            ok(fixture.write("agent.stop", target(&started)));
+            finish_generation(&mut fixture, &started);
             Some(started["role"]["id"].clone())
         } else {
             None

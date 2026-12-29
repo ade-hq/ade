@@ -407,7 +407,9 @@ export const en = {
       roles.length === 1
         ? `You stopped: ${roles[0]}. Work is waiting for it.`
         : `You stopped: ${roles.join(", ")}. Work is waiting for them.`,
-    start: "Start",
+    question:
+      "Stop all agents of this project? Anyone working now will be interrupted.",
+    yes: "Yes, stop all",
     startAll: "Start all",
     stopAll: "Stop all",
     failed: "Some agents could not complete the request.",

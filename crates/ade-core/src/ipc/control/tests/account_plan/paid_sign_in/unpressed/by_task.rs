@@ -34,6 +34,58 @@ fn queue(case: &Case) -> (String, Option<String>, Value) {
     (state, reason, error)
 }
 
+async fn resume_held_once(case: &Case, person: &mut Client, role: &Working) {
+    let (state, reason, error) = queue(case);
+    assert_eq!(state, "queued");
+    assert_eq!(reason.as_deref(), Some("stopped_by_person"));
+    assert_eq!(error, Value::Null);
+    let db = case.core.db();
+    let (task, assignment): (String, Option<String>) = db
+        .query_row(
+            "SELECT task_id, assignment_id FROM task_dispatch_queue",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(assignment.is_none());
+    case.nobody_launched();
+
+    let started = role.relaunch(person, 1, json!({"session":"resume"})).await;
+    assert_eq!(ok(&started)["terminal"]["generation"], 2, "{started}");
+    let launched = case.launched();
+    assert_eq!(launched.session, role.launch.session);
+    let delivered = launched
+        .args
+        .iter()
+        .filter(|arg| arg.contains("Your task is") && arg.contains("Count the rows"))
+        .count();
+    assert_eq!(delivered, 1, "{:?}", launched.args);
+    wait("the person's start admits the queued task", || {
+        (queue(case).0 == "admitted").then_some(())
+    })
+    .await;
+    let assigned: i64 = db
+        .query_row(
+            "SELECT count(*) FROM task_assignments WHERE task_id = ?1 AND purpose = 'work'",
+            [&task],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(assigned, 1);
+    let generations: Vec<i64> = db
+        .prepare(
+            "SELECT g.generation FROM assignment_generations g
+         JOIN task_dispatch_queue q ON q.assignment_id = g.assignment_id WHERE q.task_id = ?1",
+        )
+        .unwrap()
+        .query_map([&task], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(generations, [2]);
+    case.nobody_launched();
+}
+
 /// An agent that gives a task, a role at rest on the plan's account, and what holds there by now.
 async fn at_rest(client: AccountClient, config: &str, now_stands: Now) -> (Case, Client, Working) {
     let mut case = Case::configured(client, config).await;
@@ -185,14 +237,7 @@ async fn a_stop_in_the_pause_after_a_silent_client_wins_over_the_task() {
             assert_eq!(case.launched().session, role.launch.session);
             continue;
         }
-        let (state, error) = wait("the end of the task's start", || {
-            let (state, _, error) = queue(&case);
-            (state != "queued").then_some((state, error))
-        })
-        .await;
-        assert_eq!(state, "refused", "the task starts the agent after the stop");
-        assert_eq!(error["details"]["reason"], "changed", "{error}");
-        case.nobody_launched();
+        resume_held_once(&case, &mut person, &role).await;
     }
 }
 
@@ -305,13 +350,6 @@ async fn a_stop_before_the_queue_looks_again_wins_over_the_task() {
             assert_eq!(case.launched().session, role.launch.session);
             continue;
         }
-        let (state, error) = wait("the end of the task's start", || {
-            let (state, _, error) = queue(&case);
-            (state != "queued").then_some((state, error))
-        })
-        .await;
-        assert_eq!(state, "refused", "the task starts the agent after the stop");
-        assert_eq!(error["details"]["reason"], "changed", "{error}");
-        case.nobody_launched();
+        resume_held_once(&case, &mut person, &role).await;
     }
 }
