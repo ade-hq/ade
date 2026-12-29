@@ -299,6 +299,7 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
             assert_eq!(tab["agent"]["session"]["id"], *original_id);
         }
     }
+    ok(fixture.read("account.set_default", json!({"account_id":separate})));
     let refusal = failed(
         fixture.relaunch(&limited, "resume", json!({})),
         "account_unusable",

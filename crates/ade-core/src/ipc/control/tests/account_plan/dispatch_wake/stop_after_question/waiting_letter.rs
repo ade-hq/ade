@@ -533,14 +533,11 @@ async fn a_limit_held_letter_waits_through_a_manual_rollback_and_goes_in_once() 
         )
         .await;
     let task = ok(&created)["task"]["id"].clone();
-    let delegated = owner
-        .mutation(
-            "task.dispatch",
-            json!({"task_id":task,"purpose":"lead","to":{"kind":"role","role_id":lead["role"]["id"]}}),
-            Uuid::now_v7(),
-        )
-        .await;
-    ok(&delegated);
+    // With no PM, the task belongs to the lead from creation.
+    assert_eq!(
+        created["result"]["task"]["holder"]["holder"]["role_id"], lead["role"]["id"],
+        "{created}"
+    );
     let args = json!({"task_id":task,"purpose":"work","note":BRIEF,
         "to":{"kind":"role","role_id":idle_role["role"]["id"]}});
     let (mut sender, _) = core.capability(&lead_launch).await;

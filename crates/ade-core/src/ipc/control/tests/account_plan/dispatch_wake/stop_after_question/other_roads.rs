@@ -526,6 +526,31 @@ async fn plan_resume(shown: bool) {
     args["session"] = json!("resume");
     let mut owner = scene.owner;
     if shown {
+        // A plain Continue respects the person's saved account even when the plan has room elsewhere.
+        let held = owner
+            .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+            .await;
+        assert_eq!(held["error"]["code"], "account_unusable", "{held}");
+        let details = &held["error"]["details"];
+        assert_eq!(details["reason"], "vendor_limit_reached", "{held}");
+        assert_eq!(details["account_id"], scene.source_account.id, "{held}");
+        assert_eq!(details["chosen_by"], "person", "{held}");
+        began_nothing(&scene.core, before, &held);
+        assert_no_launch(&scene.core);
+    }
+    // Continue now has no saved account and follows the plan.
+    assert_eq!(
+        scene
+            .core
+            .db()
+            .execute(
+                "DELETE FROM role_accounts WHERE role_id = ?1 AND chosen_by = 'person'",
+                [scene.guest["role"]["id"].as_str().unwrap()],
+            )
+            .unwrap(),
+        1
+    );
+    if shown {
         *scene.vendor.unanswered.lock().unwrap() = Some(scene.target.home.clone());
         args["expect_account_id"] = json!(scene.target.id);
         let refused = owner
