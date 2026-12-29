@@ -317,7 +317,7 @@ pub(crate) fn find<K: AsRef<str>>(editors: Vec<(K, Editor)>, id: &str) -> Option
         .find_map(|(key, editor)| (key.as_ref() == id).then_some(editor))
 }
 
-const INSTALLED_PREFIX: &str = "installed:";
+pub(crate) const INSTALLED_PREFIX: &str = "installed:";
 
 fn installed_editor(discovery: &Discovery, id: &str) -> Option<Editor> {
     if !id.starts_with(INSTALLED_PREFIX) {
@@ -332,8 +332,8 @@ fn installed_editors(discovery: &Discovery, known: &[(&str, Editor)]) -> Vec<(St
 }
 
 #[cfg(windows)]
-fn installed_editors(_discovery: &Discovery, _known: &[(&str, Editor)]) -> Vec<(String, Editor)> {
-    vec![]
+fn installed_editors(discovery: &Discovery, _known: &[(&str, Editor)]) -> Vec<(String, Editor)> {
+    discovery.installed_editors()
 }
 
 fn unavailable() -> io::Error {
