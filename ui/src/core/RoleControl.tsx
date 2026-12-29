@@ -592,13 +592,15 @@ export function RoleSetOptions(props: {
   );
 }
 
-/** The role in `set` may have its compaction settings changed here. */
+/** Claude Code can reread files for an eligible role after a summary. */
 export function compactionEditable(
   control: ControlActions | undefined,
   roleId: string,
   set: Common_ControlSet | undefined,
+  client: Common_AccountClient | undefined,
 ): boolean {
   return (
+    client === "claude_code" &&
     !!control?.localRoleSettings() &&
     set !== undefined &&
     ((set !== "worker" && set !== "reviewer") || control.standingRole(roleId))
@@ -608,13 +610,16 @@ export function compactionEditable(
 export function useRoleCompaction(
   roleId: () => string,
   set: () => Common_ControlSet | undefined,
+  client: () => Common_AccountClient,
 ) {
   const actions = useControlActions();
-  return () => compactionEditable(actions() ?? undefined, roleId(), set());
+  return () =>
+    compactionEditable(actions() ?? undefined, roleId(), set(), client());
 }
 
 export function RoleCompactionForm(props: {
   roleId: string;
+  client: Common_AccountClient;
   current: Common_ControlRole;
   onClose: () => void;
 }) {
@@ -623,6 +628,7 @@ export function RoleCompactionForm(props: {
   const eligible = useRoleCompaction(
     () => props.roleId,
     () => props.current.set,
+    () => props.client,
   );
   const [reread, setReread] = createSignal(
     props.current.idle_compaction ?? false,

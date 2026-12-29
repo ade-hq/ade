@@ -869,8 +869,8 @@
       "ru": "Укажите по одному пути на строку в том порядке, в котором агенту нужны файлы."
     },
     "effect": {
-      "en": "Applies at the next compaction hook.",
-      "ru": "Применяется при следующем вызове хука сжатия."
+      "en": "Applies after the next summary for Claude Code roles with memory on.",
+      "ru": "Действует после следующего пересказа разговора у ролей Claude Code с включённой памятью."
     },
     "restart_required": false,
     "guard": "owner_only"
@@ -891,8 +891,8 @@
       "ru": "Укажите файл .md. adehq берёт последние решения из конца файла."
     },
     "effect": {
-      "en": "Applies at the next compaction hook.",
-      "ru": "Применяется при следующем вызове хука сжатия."
+      "en": "Applies after the next summary for Claude Code roles with memory on.",
+      "ru": "Действует после следующего пересказа разговора у ролей Claude Code с включённой памятью."
     },
     "restart_required": false,
     "guard": "owner_only"
@@ -905,16 +905,16 @@
     "default": null,
     "allowed": null,
     "label": {
-      "en": "Compaction records directory",
-      "ru": "Папка записей для перечитывания"
+      "en": "Team records folder if it’s outside the project",
+      "ru": "Папка с записями команды, если она лежит вне проекта"
     },
     "description": {
       "en": "Approve an absolute records directory outside the checkout. Use absolute paths for files there.",
       "ru": "Разрешить абсолютный путь к папке записей вне рабочей копии. Указывайте абсолютные пути к файлам в ней."
     },
     "effect": {
-      "en": "Applies at the next compaction hook.",
-      "ru": "Применяется при следующем вызове хука сжатия."
+      "en": "Applies after the next summary for Claude Code roles with memory on.",
+      "ru": "Действует после следующего пересказа разговора у ролей Claude Code с включённой памятью."
     },
     "restart_required": false,
     "guard": "owner_only"

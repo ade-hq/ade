@@ -837,7 +837,9 @@ export const actionRegistry: readonly ActionEntry[] = [
     label: () => strings.control.role.compactionSettings,
     keywords: () => text.keywords.compaction,
     effect: "open",
-    keep: (role, ctx) => !role.sandbox && ctx.roleForms(role.roleId).compaction,
+    keep: (role, ctx) =>
+      !role.sandbox &&
+      ctx.roleForms(role.roleId, role.terminal?.agent?.client).compaction,
     own: () => ready(),
     ops: ["role.set_control"],
   }),

@@ -8631,7 +8631,6 @@ export const en = {
         "You can leave these fields blank. Claude Code reloads CLAUDE.md from the working folder’s root on its own.",
       optionalRole:
         "You can leave memory off. Claude Code reloads CLAUDE.md from the working folder’s root on its own.",
-      recordsFolder: "Team records folder if it’s outside the project",
       chooseFolder: "Choose…",
     },
     recovery: {

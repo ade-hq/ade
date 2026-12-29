@@ -13,12 +13,14 @@ import { expectColumns } from "./support/columns";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
+  agentTerminal,
   consents,
   controlOnline,
   controlRequests,
   eachReason,
   mainAccount,
   nightAccount,
+  roles,
   sessions,
   singleId,
   spareAccount,
@@ -285,6 +287,23 @@ for (const locale of ["ru", "en"] as const) {
     });
   }
 }
+
+test("@chromium settings search focuses the open team records folder field", async ({
+  page,
+}) => {
+  const { summary, records } = compactionCopy.ru;
+  await addCompactionSettingsReplies(page, "ru", false);
+  await open(page, 390, `/?project=${teamId}&tab=settings`);
+  await page.getByText(summary, { exact: true }).click();
+  const folder = page.getByRole("textbox", { name: records, exact: true });
+  await expect(folder).toBeVisible();
+
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: "Палитра команд" });
+  await palette.getByRole("combobox").fill("записями команды");
+  await palette.getByRole("option", { name: records, exact: true }).click();
+  await expect(folder).toBeFocused();
+});
 
 /** Extend the control bridge with project settings and the desktop picker. */
 async function addCompactionSettingsReplies(
@@ -1388,6 +1407,58 @@ test(
     ).toHaveCount(0);
   },
 );
+
+test("@chromium a standing Codex agent has no memory item in its menu or search", async ({
+  page,
+}) => {
+  const terminal = terminals.find(({ id }) => id === agentTerminal)!;
+  const agent = terminal.agent!;
+  const role = roles.find(({ id }) => id === agent.role_id)!;
+  await open(page, 390, `/?project=${singleId}`, {
+    terminals: [
+      {
+        ...terminal,
+        accounts: [],
+        agent: {
+          ...agent,
+          client: "codex",
+          model: null,
+          session: { ...agent.session, client: "codex" },
+        },
+      },
+    ],
+    roles: [{ ...role, client: "codex", model: null }],
+  });
+  const header = page.locator(".project-panel-overview .role-tab-header");
+  await expect(header.locator(".role-control")).toHaveAttribute(
+    "data-set",
+    "agent",
+  );
+  const more = header.getByRole("button", { name: "Ещё действия" });
+  await more.click();
+  const menu = header.getByRole("group", { name: "Ещё действия" });
+  const memory = "Память после длинного разговора";
+  const recovery = "Восстановление";
+  await expect(
+    menu.getByRole("button", { name: recovery, exact: true }),
+  ).toBeVisible();
+  await expect(
+    menu.getByRole("button", { name: memory, exact: true }),
+  ).toHaveCount(0);
+  await more.click();
+
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: "Палитра команд" });
+  const search = palette.getByRole("combobox");
+  await search.fill(recovery);
+  await expect(
+    palette.getByRole("option", { name: recovery, exact: true }),
+  ).toBeVisible();
+  await search.fill(memory);
+  await expect(
+    palette.getByRole("option", { name: memory, exact: true }),
+  ).toHaveCount(0);
+});
 
 type PermissionState = {
   frame: number | null;

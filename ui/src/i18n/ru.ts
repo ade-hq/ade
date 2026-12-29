@@ -8654,7 +8654,6 @@ export const ru: typeof en = {
         "Эти поля можно оставить пустыми. Claude Code сам перечитывает CLAUDE.md из корня рабочей папки.",
       optionalRole:
         "Память можно оставить выключенной. Claude Code сам перечитывает CLAUDE.md из корня рабочей папки.",
-      recordsFolder: "Папка с записями команды, если она лежит вне проекта",
       chooseFolder: "Выбрать…",
     },
     recovery: {

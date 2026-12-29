@@ -161,7 +161,7 @@ function CompactionForm(props: { projectId: string; core: CoreActions }) {
 
   function chooseFolder() {
     void action.run(async () => {
-      const path = await pickFolder(text.projectCompaction.recordsFolder);
+      const path = await pickFolder(settingText(recordsDirectory, "label"));
       if (path !== null) edit(recordsDirectory, path);
     });
   }
@@ -194,11 +194,7 @@ function CompactionForm(props: { projectId: string; core: CoreActions }) {
               const records = setting === recordsDirectory;
               return (
                 <div class="compaction-project-field">
-                  <label for={id}>
-                    {records
-                      ? text.projectCompaction.recordsFolder
-                      : settingText(setting, "label")}
-                  </label>
+                  <label for={id}>{settingText(setting, "label")}</label>
                   <Show when={!records}>
                     <span class="muted" id={hintId}>
                       {settingText(setting, "description")}

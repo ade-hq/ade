@@ -590,8 +590,9 @@ function createRoleTab(props: RoleTabHeaderProps) {
   const roleSets = useRoleSets(() => props.controls.projectId());
   const canChangeSet = () => roleSets().some((set) => set !== control()?.set);
   const canEditCompaction = useRoleCompaction(
-    () => props.terminal.agent!.role_id,
+    () => agent().role_id,
     () => control()?.set,
+    () => agent().client,
   );
   const launch = () => unverifiedLaunch(control(), props.terminal);
   const launchWarning = () =>
@@ -2031,6 +2032,12 @@ function createRoleTab(props: RoleTabHeaderProps) {
     if (restoreFocus)
       (optionsAnchor?.isConnected ? optionsAnchor : menuButton)?.focus();
   };
+  createEffect(
+    () => panel() === "compaction" && !canEditCompaction(),
+    (unavailable) => {
+      if (unavailable) closeOptions(props.visible !== false);
+    },
+  );
   /** Focuses the field with `id`, else the options' first field. */
   const focusOptions = (id?: string) => {
     onSettled(() =>
@@ -3896,10 +3903,15 @@ function createRoleTab(props: RoleTabHeaderProps) {
           }}
         >
           <Switch>
-            <Match when={panel() === "compaction" && control()}>
+            <Match
+              when={
+                panel() === "compaction" && canEditCompaction() && control()
+              }
+            >
               {(current) => (
                 <RoleCompactionForm
                   roleId={agent().role_id}
+                  client={agent().client}
                   current={current()}
                   onClose={() => closeOptions()}
                 />
