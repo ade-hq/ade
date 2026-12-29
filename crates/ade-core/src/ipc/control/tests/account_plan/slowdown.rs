@@ -117,6 +117,7 @@ async fn every_preview_without_an_account_says_that_slowing_down_is_why() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    set_project_threshold(&core, &pair.project, 100);
     let (first, second) = (&pair.first, &pair.second);
     let role = Working::start(&core, &mut owner, &pair.project, None, first).await;
     let (project, id) = (&pair.project, &role.started["role"]["id"]);
@@ -176,6 +177,21 @@ fn pace_file(core: &Core) -> PathBuf {
         .join("account-pace.json")
 }
 
+fn add_claude_week_reading(core: &Core, account: &Account, week: i64) {
+    core.db()
+        .execute(
+            "UPDATE account_readings SET reading = json_insert(reading, '$.windows[#]', json(?2))
+             WHERE account_id = ?1",
+            params![
+                account.id,
+                json!({"name":"seven_day", "used_percent":40, "reached":false,
+                       "window_minutes":10_080, "resets_at":timestamp(week)})
+                .to_string()
+            ],
+        )
+        .unwrap();
+}
+
 /// A stored full choice at a future weekly reset. The five-hour window is still current.
 fn mark_claude_full(core: &Core, account: &Account, until: i64) {
     let path = pace_file(core);
@@ -196,21 +212,11 @@ async fn full_pace_is_used_by_limits_and_the_next_pick_but_never_lifts_a_vendor_
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    set_project_threshold(&core, &pair.project, 100);
     let (first, second) = (&pair.first, &pair.second);
     let (short, week) = (now() + HOUR, now() + 72 * HOUR);
     nearly_used(&core, first, 99, short);
-    core.db()
-        .execute(
-            "UPDATE account_readings SET reading = json_insert(reading, '$.windows[#]', json(?2))
-             WHERE account_id = ?1",
-            params![
-                first.id,
-                json!({"name":"seven_day", "used_percent":40, "reached":false,
-                       "window_minutes":10_080, "resets_at":timestamp(week)})
-                .to_string()
-            ],
-        )
-        .unwrap();
+    add_claude_week_reading(&core, first, week);
 
     let mut picker = directory_test_picker(&core).await;
     let args = json!({"project_id":pair.project, "target":"new_agent"});
@@ -415,4 +421,48 @@ async fn the_first_qualified_week_shift_removes_the_mark_across_incomplete_reads
         .unwrap();
     assert_eq!(row["pace"]["mode"], "slowed");
     assert!(row["pace"].get("until").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn full_pace_does_not_lift_the_project_threshold() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    set_project_threshold(&core, &pair.project, 99);
+    let (first, second) = (&pair.first, &pair.second);
+    let (short, week) = (now() + HOUR, now() + 72 * HOUR);
+    nearly_used(&core, first, 99, short);
+    add_claude_week_reading(&core, first, week);
+    mark_claude_full(&core, first, week);
+
+    let limits = owner.req("usage.limits", json!({})).await;
+    let shown = ok(&limits)["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["account_id"] == first.id)
+        .unwrap();
+    assert_eq!(shown["pace"]["mode"], "full", "{shown}");
+    assert_eq!(shown["pace"]["until"], timestamp(week));
+
+    let mut picker = directory_test_picker(&core).await;
+    let reply = picker
+        .req(
+            "account.plan.preview",
+            json!({"project_id":pair.project, "target":"new_agent"}),
+        )
+        .await;
+    let answer = ok(&reply);
+    assert_eq!(answer["next"]["account_id"], second.id, "{answer}");
+    assert!(
+        answer["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| {
+                row["account_id"] == first.id && row["reason"] == "project_threshold_reached"
+            }),
+        "{answer}"
+    );
+    assert_no_launch(&core);
 }

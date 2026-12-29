@@ -218,6 +218,20 @@ fn under_lock<T>(core: &Core, write: impl FnOnce() -> T) -> T {
     write()
 }
 
+fn set_project_threshold(core: &Core, project_id: &str, used_percent: u8) {
+    let handle = core.service().store_handle().unwrap();
+    let mut store = handle.lock().unwrap();
+    let project = Some(project_id);
+    let saved = store.limit_policy(project).unwrap();
+    let policy = crate::store::limit_policy::LimitPolicy {
+        used_percent,
+        ..saved.effective
+    };
+    store
+        .set_limit_policy(project, saved.revision, Some(policy))
+        .unwrap();
+}
+
 fn plan(
     core: &Core,
     project: &str,
