@@ -314,6 +314,18 @@
   .section-page[data-section="limits"] {
     padding-inline: var(--space-3);
   }
+
+  .limits-mobile-row:has(
+      > [data-period="week"] time[data-reset-by="length"]
+    ):not(:has(> [data-period="five_hour"] [data-window])) {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+
+  .limits-mobile-row:has(
+      > [data-period="five_hour"] time[data-reset-by="length"]
+    ):not(:has(> [data-period="week"] [data-window])) {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
 }
 
 [data-usage="limits"] [data-open] .limits-identity .usage-name {

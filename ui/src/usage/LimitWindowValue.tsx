@@ -54,7 +54,11 @@ export function LimitWindowValue(props: {
       </Show>
       <Show when={!props.compact && props.window.state === "current" && end()}>
         {(value) => (
-          <time class="usage-window-text" datetime={value()}>
+          <time
+            class="usage-window-text"
+            datetime={value()}
+            data-reset-by={props.window.ends_by}
+          >
             {props.window.ends_by === "length"
               ? text.notLater(value())
               : strings.usage.moment(value())}

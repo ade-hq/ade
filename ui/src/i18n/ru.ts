@@ -6095,7 +6095,7 @@ export const ru: typeof en = {
         ready: "Готовы к работе",
         count: (ready: number, total: number) =>
           `${numbers.format(ready)} из ${numbers.format(total)}`,
-        next: (account: string) => `Освободится ${account}`,
+        next: (account: string) => `Освободится «${account}»`,
         canWork: "Можно работать",
         low: "Мало",
         lowFor: (duration: string) => `Мало: хватит примерно на ${duration}`,

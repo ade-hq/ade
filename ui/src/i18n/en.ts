@@ -6049,7 +6049,7 @@ export const en = {
         ready: "Ready to work",
         count: (ready: number, total: number) =>
           `${numbers.format(ready)} of ${numbers.format(total)}`,
-        next: (account: string) => `${account} will be available`,
+        next: (account: string) => `“${account}” will be available`,
         canWork: "Can work",
         low: "Low",
         lowFor: (duration: string) => `Low. About ${duration} left`,
