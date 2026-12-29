@@ -4606,6 +4606,60 @@ test.describe("a picked client", () => {
   test.use({ timezoneId: "UTC" });
   test.beforeEach(({ page }) => page.clock.setFixedTime(today.now));
 
+  test("ADE-1174 a phone sheet moves between pressing and releasing Automatic", async ({
+    page,
+  }) => {
+    const form = await openPlanForm(page, "project agent", "ru", {
+      previews: { ...byPlan, new: claudeByPlan },
+      byClient: { codex: { ...preview(null, "start"), retry_at: today.next } },
+    });
+    await form.pick(form.client, "Codex");
+    const note = form.note(
+      form.view.words.chosenClient.noRoom("Codex") + tryAgain.ru(today),
+    );
+    await form.start.click();
+    await expect(note).toBeInViewport();
+    await form.start.click();
+    await expect(note).toBeInViewport();
+    await form.client.click();
+    const automatic = page.getByRole("option", {
+      name: ru.terminal.single.clientByPlan,
+      exact: true,
+    });
+    await expect(automatic).toBeInViewport();
+    const box = (await automatic.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const pressed = { x, y };
+    const hit = () =>
+      automatic.evaluate((option, point) => {
+        const target = document.elementFromPoint(point.x, point.y);
+        return {
+          onOption: option.contains(target),
+          top: option.getBoundingClientRect().top,
+          row: target?.closest('[role="option"]')?.textContent,
+        };
+      }, pressed);
+    await page.mouse.move(x, y);
+    const down = await hit();
+    expect(down.onOption).toBe(true);
+    await page.mouse.down();
+    // A change in the phone's visible height moves the bottom sheet by one option.
+    const viewport = page.viewportSize()!;
+    await page.setViewportSize({
+      width: viewport.width,
+      height: viewport.height - Math.ceil(box.height),
+    });
+    const up = await hit();
+    await page.mouse.up();
+    console.log("ADE1174", { down, up });
+    expect(up.onOption).toBe(false);
+    expect(down.top - up.top).toBeGreaterThan(box.height / 2);
+    await expect(form.client).toHaveText(ru.terminal.single.clientByPlan);
+    await expect(form.line("Claude Code", "Opus 5.6")).toBeVisible();
+    expect(await form.view.changed()).toEqual([]);
+  });
+
   for (const kind of ["new role", "project agent"] as const) {
     const file = kind.replace(" ", "-");
     // The widths between a phone and a desktop differ in the page around the form alone.
