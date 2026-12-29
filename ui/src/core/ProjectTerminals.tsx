@@ -123,9 +123,14 @@ type ModeSwitch = {
   session: string;
   managed: boolean;
   running: boolean;
-  phase: "waiting" | "sent";
   after?: ManagedActivity["status"];
-};
+} & (
+  | { phase: "waiting" }
+  | {
+      phase: "sent";
+      resumed: (terminal: Common_Terminal, managed: boolean) => void;
+    }
+);
 
 function stoppedRoleLabel(terminal: Common_Terminal) {
   const exit = terminal.exit;
@@ -614,7 +619,9 @@ export function createProjectTerminals(
   const [startLate, setStartLate] = createSignal(false);
   createEffect(
     () =>
-      action.running() && !awaitingFullLimit() ? attemptedLaunch() : undefined,
+      action.running() && !awaitingFullLimit()
+        ? (attemptedLaunch() ?? managedLaunch())
+        : undefined,
     (launch) => {
       setStartLate(false);
       if (!launch) return;
@@ -1960,7 +1967,41 @@ export function ProjectTerminals(props: {
       if (!role) return;
       const from = startPlace();
       const view = selectedView();
-      const sent: ModeSwitch = { ...intent, phase: "sent" };
+      let opened = false;
+      const resumed = (result: Common_Terminal, managed: boolean) => {
+        if (
+          opened ||
+          !props.open ||
+          client() !== intent.client ||
+          props.controls.elsewhere() ||
+          terminal()?.id !== intent.terminalId ||
+          selectedView() !== view ||
+          result.id !== intent.terminalId ||
+          result.generation !== intent.generation + 1 ||
+          result.agent?.session.id !== intent.session ||
+          result.agent.notes.includes("managed_dialogue") !== managed
+        )
+          return;
+        opened = true;
+        setVerifyingMode({
+          terminalId: result.id,
+          generation: result.generation,
+          session: intent.session,
+        });
+        const moved = movedOn(from);
+        setView(managed ? "dialogue" : "terminal");
+        if (moved) return;
+        if (managed) {
+          showDialogue();
+        } else {
+          setTerminalToFocus({ id: result.id, from });
+          onSettled(() => {
+            if (props.open && terminal()?.id === result.id)
+              revealQuietly(screenRegion, { block: "nearest" });
+          });
+        }
+      };
+      const sent: ModeSwitch = { ...intent, phase: "sent", resumed };
       setModeSwitch(sent);
       props.controls.relaunchMode(
         {
@@ -1970,34 +2011,7 @@ export function ProjectTerminals(props: {
           managed: intent.managed,
           ...(intent.running ? { wait_ms: MODE_SWITCH_WAIT_MS } : {}),
         },
-        ({ terminal: result }, managed) => {
-          if (
-            !props.open ||
-            client() !== intent.client ||
-            terminal()?.id !== intent.terminalId ||
-            selectedView() !== view ||
-            result.id !== intent.terminalId ||
-            result.agent?.session.id !== intent.session
-          )
-            return;
-          setVerifyingMode({
-            terminalId: result.id,
-            generation: result.generation,
-            session: intent.session,
-          });
-          const moved = movedOn(from);
-          setView(managed ? "dialogue" : "terminal");
-          if (moved) return;
-          if (managed) {
-            showDialogue();
-          } else {
-            setTerminalToFocus({ id: result.id, from });
-            onSettled(() => {
-              if (props.open && terminal()?.id === result.id)
-                revealQuietly(screenRegion, { block: "nearest" });
-            });
-          }
-        },
+        ({ terminal: result }, managed) => resumed(result, managed),
         (idleRefused) => {
           if (modeSwitch() !== sent) return;
           setModeSwitch(
@@ -2007,6 +2021,22 @@ export function ProjectTerminals(props: {
           );
         },
       );
+    },
+  );
+  // A terminal update can publish the successor before the relaunch reply.
+  createEffect(
+    () => {
+      const intent = modeSwitch();
+      const tab = terminal();
+      return intent?.phase === "sent" &&
+        tab?.generation === intent.generation + 1 &&
+        (tab.state === "starting" || tab.state === "running")
+        ? tab
+        : undefined;
+    },
+    (tab) => {
+      const intent = modeSwitch();
+      if (tab && intent?.phase === "sent") intent.resumed(tab, intent.managed);
     },
   );
   let modeBack: HTMLButtonElement | undefined;

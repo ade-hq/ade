@@ -108,6 +108,7 @@ function bridge({
   let deferModeRelaunch = false;
   let pendingModeRelaunch:
     { id: number; args: Args<"agent.relaunch"> } | undefined;
+  let completedModeReply: number | undefined;
   let queue = [...waiting];
   const removed = (id: string) =>
     localStorage.getItem(`fixture-removed-${id}`) === "yes";
@@ -163,7 +164,7 @@ function bridge({
       deferModeRelaunch = true;
     },
     ADE_SWITCH_TERMINAL: () => terminal,
-    ADE_SWITCH_COMPLETE() {
+    ADE_SWITCH_COMPLETE(holdReply = false) {
       if (!pendingModeRelaunch || !terminal.agent)
         throw new Error("Missing pending mode relaunch");
       const { id, args } = pendingModeRelaunch;
@@ -189,6 +190,13 @@ function bridge({
           ],
         },
       });
+      if (holdReply) completedModeReply = id;
+      else reply(id, { terminal });
+    },
+    ADE_SWITCH_REPLY() {
+      const id = completedModeReply;
+      if (id === undefined) throw new Error("Missing completed mode relaunch");
+      completedModeReply = undefined;
       reply(id, { terminal });
     },
     ADE_SWITCH_VERIFY() {
@@ -390,7 +398,7 @@ function bridge({
             const args = frame.args as Args<"agent.relaunch">;
             relaunches.push(args);
             if (deferModeRelaunch) {
-              if (pendingModeRelaunch) {
+              if (pendingModeRelaunch || completedModeReply !== undefined) {
                 failure(frame.id, "conflict", {
                   reason: "duplicate_mode_relaunch",
                 });
@@ -745,7 +753,8 @@ type SwitchFixture = {
   ADE_SWITCH_STATUS(): Result<"dialogue.turn"> | undefined;
   ADE_SWITCH_DEFER_REPLY(): void;
   ADE_SWITCH_TERMINAL(): Common_Terminal;
-  ADE_SWITCH_COMPLETE(): void;
+  ADE_SWITCH_COMPLETE(holdReply?: boolean): void;
+  ADE_SWITCH_REPLY(): void;
   ADE_SWITCH_VERIFY(): void;
   ADE_MANAGED_EXIT(): void;
   ADE_MANAGED_RELAUNCHES: Args<"agent.relaunch">[];
@@ -782,9 +791,15 @@ function switchFixture(page: Page) {
       page.evaluate(() =>
         (window as unknown as SwitchFixture).ADE_SWITCH_TERMINAL(),
       ),
-    complete: () =>
+    complete: (holdReply = false) =>
+      page.evaluate(
+        (hold) =>
+          (window as unknown as SwitchFixture).ADE_SWITCH_COMPLETE(hold),
+        holdReply,
+      ),
+    reply: () =>
       page.evaluate(() =>
-        (window as unknown as SwitchFixture).ADE_SWITCH_COMPLETE(),
+        (window as unknown as SwitchFixture).ADE_SWITCH_REPLY(),
       ),
     verify: () =>
       page.evaluate(() =>
@@ -1044,7 +1059,8 @@ test("ADE-1171 two round trips send one resume for each mode press", async ({
       expect(request?.wait_ms).toBeLessThanOrEqual(5000);
     }
 
-    await fixture.complete();
+    const holdReply = index >= 2;
+    await fixture.complete(holdReply);
     if (managed)
       await expect(
         page.getByRole("textbox", { name: "Message to agent" }),
@@ -1058,6 +1074,10 @@ test("ADE-1171 two round trips send one resume for each mode press", async ({
       generation: generation + 1,
       agent: { session: { id: session, verification: "pending" } },
     });
+    if (holdReply) {
+      expect(await fixture.relaunches()).toEqual(requests);
+      await fixture.reply();
+    }
     await fixture.verify();
     await expect(
       page.getByText("Checking that the same session opened", { exact: true }),
@@ -1072,6 +1092,50 @@ test("ADE-1171 two round trips send one resume for each mode press", async ({
       const after = await fixture.reads();
       await expect.poll(fixture.reads).toBeGreaterThan(after);
     }
+    expect(await fixture.relaunches()).toEqual(requests);
+  }
+});
+
+test("ADE-1171 the palette resumes either mode from Overview", async ({
+  page,
+}) => {
+  await open(page, 1200, "en");
+  const fixture = switchFixture(page);
+  await fixture.defer();
+  const source = await fixture.terminal();
+  const requests: unknown[] = [];
+
+  for (const [index, managed] of [false, true].entries()) {
+    if (managed) await fixture.stop();
+    else await fixture.activity("waiting_input");
+    await page.getByRole("tab", { name: "Overview", exact: true }).click();
+    await page.getByRole("button", { name: "Command palette" }).click();
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    const label = managed ? "Continue in Dialogue" : "Back to terminal";
+    await palette.getByRole("combobox").fill(label);
+    const command = palette.getByRole("option", { name: label, exact: true });
+    await command.click();
+    await command.filter({ hasText: "Development" }).click();
+    await expect(palette).toBeHidden();
+    requests.push(
+      expect.objectContaining({
+        role_id: source.agent?.role_id,
+        expect_generation: source.generation + index,
+        session: "resume",
+        managed,
+      }),
+    );
+    await expect.poll(fixture.relaunches).toEqual(requests);
+    await fixture.complete();
+    if (managed)
+      await expect(
+        page.getByRole("textbox", { name: "Message to agent" }),
+      ).toBeVisible();
+    else await expect(page.locator(".role-view-terminal")).toBeVisible();
+    await fixture.verify();
+    await expect(
+      page.getByText("Checking that the same session opened", { exact: true }),
+    ).toBeHidden();
     expect(await fixture.relaunches()).toEqual(requests);
   }
 });
@@ -1137,8 +1201,8 @@ for (const locale of ["ru", "en"] as const) {
         ).ADE_MANAGED_EXIT(),
       );
       const role = page.locator(".role-tab-header");
-      const start = role.getByRole("button", {
-        name: locale === "ru" ? "Запустить" : "Start",
+      const start = page.locator(".dialogue-head").getByRole("button", {
+        name: locale === "ru" ? "Продолжить в диалоге" : "Continue in Dialogue",
         exact: true,
       });
       const refuse = (reason: "package_unavailable" | "client_version") =>
@@ -1187,16 +1251,14 @@ for (const locale of ["ru", "en"] as const) {
             ? "adehq не удалось загрузить или проверить свою копию Claude Code"
             : "adehq could not download or verify its copy of Claude Code",
       });
-      await expect(
-        fetchFailed.getByRole("button", {
-          name: locale === "ru" ? "Запустить в терминале" : "Run in terminal",
-        }),
-      ).toBeEnabled();
+      const fetchFallback = fetchFailed.getByRole("button", {
+        name: locale === "ru" ? "Запустить в терминале" : "Run in terminal",
+      });
+      await expect(fetchFallback).toBeEnabled();
       await fetchFailed.scrollIntoViewIfNeeded();
       await capture("fetch-failed");
-      // ADE-266 (PM 12:04 a): while the copy is not ready, the role's
-      // «Запустить» starts the agent in the terminal; the notice retries.
-      await expect(start).toHaveAccessibleDescription(
+      // The refusal explains the terminal fallback and also offers a retry.
+      await expect(fetchFallback).toHaveAccessibleDescription(
         locale === "ru"
           ? "Копия Claude Code для диалога не готова: агент запустится в терминале."
           : "The Claude Code copy for Dialogue is not ready, so the agent starts in the terminal.",
@@ -1226,7 +1288,7 @@ for (const locale of ["ru", "en"] as const) {
       expect(await relaunches()).toHaveLength(2);
       expect(first).toEqual(attempt);
       expect(attempt?.session).toBe("resume");
-      expect(attempt?.managed).toBeUndefined();
+      expect(attempt?.managed).toBe(true);
       await refusal.scrollIntoViewIfNeeded();
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
@@ -1382,7 +1444,7 @@ for (const locale of ["ru", "en"] as const) {
 /** The copy did not come, or it did and the terminal had started the agent. */
 for (const end of ["package_unavailable", "generation_mismatch"] as const)
   test(
-    `Start is off while the copy is downloaded, and Run in terminal sends one terminal launch, then ${end}`,
+    `Continue in Dialogue is off during download and Run in terminal sends one terminal launch, then ${end}`,
     { tag: "@nightly-webkit" },
     async ({ page }) => {
       await open(page, 1200, "en");
@@ -1395,7 +1457,10 @@ for (const end of ["package_unavailable", "generation_mismatch"] as const)
         ).ADE_MANAGED_EXIT(),
       );
       const role = page.locator(".role-tab-header");
-      const start = role.getByRole("button", { name: "Start", exact: true });
+      const start = page.locator(".dialogue-head").getByRole("button", {
+        name: "Continue in Dialogue",
+        exact: true,
+      });
       const relaunches = () =>
         page.evaluate(
           () =>
@@ -1418,8 +1483,8 @@ for (const end of ["package_unavailable", "generation_mismatch"] as const)
       );
       await expect.poll(relaunches).toHaveLength(1);
       const [managed] = await relaunches();
-      expect(managed?.managed).toBeUndefined();
-      await expect(start, "Start is off").toBeDisabled();
+      expect(managed?.managed).toBe(true);
+      await expect(start, "Continue in Dialogue is off").toBeDisabled();
       await start.dispatchEvent("click");
       await role
         .getByRole("button", { name: "Run in terminal", exact: true })
@@ -1473,7 +1538,10 @@ for (const label of ["Retry", "Run in terminal"]) {
         ).ADE_MANAGED_EXIT(),
       );
       const role = page.locator(".role-tab-header");
-      await role.getByRole("button", { name: "Start", exact: true }).click();
+      await page
+        .locator(".dialogue-head")
+        .getByRole("button", { name: "Continue in Dialogue", exact: true })
+        .click();
       const relaunches = () =>
         page.evaluate(
           () =>
@@ -1952,7 +2020,7 @@ const composerLines = {
     stopped: "Агент остановлен. Запустите его, чтобы отправить сообщение.",
     field: "Сообщение агенту",
     send: "Отправить",
-    start: "Запустить",
+    start: "Продолжить в диалоге",
     draft: "Сверь вывод последнего запуска.",
   },
   en: {
@@ -1960,7 +2028,7 @@ const composerLines = {
     stopped: "The agent is stopped. Start it to send a message.",
     field: "Message to agent",
     send: "Send",
-    start: "Start",
+    start: "Continue in Dialogue",
     draft: "Compare the output of the last run.",
   },
 } as const;
@@ -2035,7 +2103,7 @@ for (const theme of ["dark", "light"] as const)
         await capture("stopped-focus");
 
         await page
-          .locator(".role-tab-header")
+          .locator(".dialogue-head")
           .getByRole("button", { name: words.start, exact: true })
           .click();
         await expect(lines).toHaveText([words.waiting]);
@@ -2074,8 +2142,8 @@ for (const width of [390, 1200]) {
         ).ADE_MANAGED_EXIT(),
       );
       const role = page.locator(".role-tab-header");
-      const start = role.getByRole("button", {
-        name: ru.terminal.role.start,
+      const start = page.locator(".dialogue-head").getByRole("button", {
+        name: ru.terminal.dialogue.mode.continueDialogue,
         exact: true,
       });
       await expect(start).toBeEnabled();
@@ -2157,8 +2225,8 @@ for (const width of [390, 1200]) {
         ).ADE_MANAGED_EXIT(),
       );
       const role = page.locator(".role-tab-header");
-      const start = role.getByRole("button", {
-        name: ru.terminal.role.start,
+      const start = page.locator(".dialogue-head").getByRole("button", {
+        name: ru.terminal.dialogue.mode.continueDialogue,
         exact: true,
       });
       const terminal = role.getByRole("button", {

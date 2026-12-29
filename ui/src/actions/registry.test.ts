@@ -91,6 +91,7 @@ function roleTab(fields: {
 
 interface Fixture {
   core: boolean;
+  stoppedClaude?: boolean;
   connected: boolean;
   place?: Partial<Place>;
   surface?: Surface;
@@ -246,6 +247,18 @@ function fixture(options: Fixture): {
         }),
       ]
     : [];
+  if (options.core && options.stoppedClaude) {
+    terminals.push(
+      roleTab({
+        id: "tab-writer",
+        project: "lotos",
+        role: "writer",
+        title: "Автор",
+        client: "claude_code",
+        state: "exited",
+      }),
+    );
+  }
   const ctx: ActionContext = {
     surface: options.surface ?? "window",
     platform: options.platform ?? "other",
@@ -468,7 +481,12 @@ describe.each(["ru", "en"] as const)("the registry in %s", (lang) => {
       const missing: string[] = [];
       const covered = new Set<string>();
       for (const [where, place] of places) {
-        const { ctx } = fixture({ core, connected: true, place });
+        const { ctx } = fixture({
+          core,
+          connected: true,
+          place,
+          stoppedClaude: true,
+        });
         for (const entry of actionRegistry)
           for (const target of entry.targets(ctx)) {
             covered.add(entry.id);

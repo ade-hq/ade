@@ -522,6 +522,14 @@ export function createPaletteContext(deps: {
     const terminalId = core
       ?.terminals(projectId)
       .find((terminal) => terminal.agent?.role_id === roleId)?.id;
+    if (id === "role.modeTerminal" || id === "role.modeDialogue") {
+      if (!terminalId) return;
+      terminalsThen(projectId, (host) => {
+        host.showTerminal(terminalId);
+        host.switchDialogueMode(terminalId, id === "role.modeDialogue");
+      });
+      return;
+    }
     const alone = Boolean(project && single(project));
     openProject(projectId, alone ? "overview" : "terminals");
     // The agent's screen or dialogue takes the keyboard, a single-agent

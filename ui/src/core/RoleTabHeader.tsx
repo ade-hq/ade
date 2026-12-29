@@ -367,6 +367,7 @@ export function ManagedLaunchNotice(props: {
   answer?: AnswerView;
 }) {
   const composer = strings.terminal.dialogue.composer;
+  const terminalDescription = createUniqueId();
   return (
     <Show when={props.controls.managedLaunchFor(props.terminal, props.roster)}>
       {(launch) => {
@@ -413,9 +414,6 @@ export function ManagedLaunchNotice(props: {
                     ? fetchFailedText(failure().failure)
                     : composer.versionMismatch}
                 </p>
-                {/* ADE-266 (PM 12:04 a): the role's «Запустить» is the one
-                    primary action; the notice retries, and links to the same
-                    start in the terminal. */}
                 <div class="managed-notice-actions" ref={requireFreshEnter}>
                   <Show when={failure().retry}>
                     {(retry) => (
@@ -428,9 +426,17 @@ export function ManagedLaunchNotice(props: {
                       </button>
                     )}
                   </Show>
+                  <Show when={!failure().startsNew}>
+                    <span id={terminalDescription} class="visually-hidden">
+                      {composer.startsInTerminal}
+                    </span>
+                  </Show>
                   <button
                     class="link-button"
                     type="button"
+                    aria-describedby={
+                      failure().startsNew ? undefined : terminalDescription
+                    }
                     disabled={props.controls.busy()}
                     onClick={() => failure().run()}
                   >
