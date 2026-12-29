@@ -369,7 +369,9 @@
     > .role-tab-action
     > button {
     box-sizing: border-box;
-    inline-size: var(--roster-action-width);
+    justify-self: end;
+    inline-size: fit-content;
+    max-inline-size: var(--roster-action-width);
     block-size: 2rem;
     min-block-size: 2rem;
     padding-block: 0;
