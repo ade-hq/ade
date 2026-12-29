@@ -159,12 +159,6 @@
   text-decoration: none;
 }
 
-.model-default-value {
-  display: inline-flex;
-  flex-wrap: wrap;
-  max-inline-size: 100%;
-}
-
 /* Preserve the separator's trailing space when the name moves to the next
    line, including when the rendered label is read as text. */
 .model-label-prefix {
@@ -198,11 +192,40 @@
   border-radius: inherit;
 }
 
+.model-choice .dropdown-search-bar .dropdown-search {
+  font-family: var(--font-ui);
+}
+
 .model-choice .dropdown-group-label,
 .model-choice .dropdown-group-hint {
   display: inline-block;
   padding-block: 0;
   padding-inline: var(--space-2);
+}
+
+/* Leave more of a short desktop window to the grouped catalogue rows. */
+@media (min-width: 44rem) and (max-height: 42rem) and (pointer: fine) {
+  .model-choice[data-has-footer]:has(.dropdown-group) .dropdown-search {
+    min-block-size: 2rem;
+  }
+
+  .model-choice[data-has-footer] .dropdown-list:has(.dropdown-group) {
+    padding-block: calc(var(--space-1) / 2);
+  }
+
+  .model-choice[data-has-footer]
+    .dropdown-list:has(.dropdown-group)
+    .dropdown-option {
+    min-block-size: 1.75rem;
+    padding: calc(var(--space-1) / 2) var(--space-2);
+    gap: var(--space-1);
+    line-height: 1.25;
+  }
+
+  .model-choice[data-has-footer] .dropdown-group {
+    margin-block-start: 0;
+    padding-block-start: 0;
+  }
 }
 
 .model-earlier {
@@ -231,7 +254,7 @@
   display: none;
 }
 
-@container (min-width: 17rem) {
+@container (min-width: 20rem) {
   .model-earlier {
     display: flex;
     gap: var(--space-1);

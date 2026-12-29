@@ -677,9 +677,7 @@ export function ModelPicker(props: {
             const name = defaultModelName();
             const origin = place === "row" ? defaultOrigin() : undefined;
             return (
-              <span
-                class={place === "field" ? "model-default-value" : undefined}
-              >
+              <>
                 {name ? (
                   <>
                     <span class="model-label-prefix">
@@ -694,7 +692,7 @@ export function ModelPicker(props: {
                   text.default
                 )}
                 {origin && <> {originLabel(origin)}</>}
-              </span>
+              </>
             );
           }}
           options={[
@@ -788,8 +786,8 @@ export function ModelPicker(props: {
             }}
             disabled={
               disabled() ||
-              (!effortKept() &&
-                !savedEffort() &&
+              (!savedEffort() &&
+                (props.requiredChoice || !effortKept()) &&
                 (encoded() ? encodedOptions().length < 2 : !efforts().length))
             }
           />

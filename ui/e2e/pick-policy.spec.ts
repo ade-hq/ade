@@ -2102,6 +2102,13 @@ for (const width of [390, 1024, 1200, 1440]) {
     await expect(standing.getByText(text.ownList)).toBeVisible();
     // An edit of another list has nothing to do with the button of this one.
     const review = editor.locator('[data-pick-kind="review"]');
+    const reviewGroup = editor.locator("details.pick-rule-group").filter({
+      has: page.locator('[data-pick-kind="review"]'),
+    });
+    if (
+      !(await reviewGroup.evaluate((group: HTMLDetailsElement) => group.open))
+    )
+      await reviewGroup.locator(":scope > summary").click();
     if (!(await review.evaluate((kind: HTMLDetailsElement) => kind.open)))
       await review.locator(":scope > summary").click();
     await review

@@ -266,6 +266,8 @@ function RuleRow(props: {
       suggestions()?.options.models ?? [],
       client() as Common_AccountClient,
     );
+  const literalModel = () =>
+    model() && modelName(model()) === model() && !modelEntry(models(), model());
   const upgrade = () => {
     const list = suggestions()?.options.catalog;
     return list?.status === "ready" && list.source !== "documented"
@@ -397,7 +399,10 @@ function RuleRow(props: {
           }}
         />
       </div>
-      <div class="pick-rule-controls">
+      <div
+        class="pick-rule-controls"
+        data-literal-model={literalModel() ? "" : undefined}
+      >
         <Show when={catalog() ?? "no-client"} keyed>
           {(source) => (
             <ModelPicker
@@ -1054,7 +1059,6 @@ export function PickRuleForm(props: {
   return (
     <div class="pick-rule-form">
       <Show when={tables()}>
-        <p class="muted">{strings.modelPicker.effortHint}</p>
         <p class="muted">{text.ruleOrder}</p>
       </Show>
       <Show when={tables()} fallback={<p class="muted">{text.editJson}</p>}>
@@ -1114,6 +1118,7 @@ export function PickRuleForm(props: {
                 </details>
               )}
             </For>
+            <p class="muted">{strings.modelPicker.effortHint}</p>
           </>
         )}
       </Show>

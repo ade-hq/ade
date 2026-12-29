@@ -27,6 +27,11 @@
   .role-field-row.handover-model:has(> .model-effort-field) {
     grid-template-columns: minmax(0, 2fr) minmax(min(36%, 8.5rem), 1fr);
   }
+
+  .handover-model .model-effort-picker .dropdown-button {
+    gap: var(--space-1);
+    padding-inline: var(--space-2);
+  }
 }
 
 .handover-panel :is(.dropdown-value, .dropdown-option-label) {

@@ -432,6 +432,13 @@
   min-inline-size: 0;
 }
 
+@media (max-width: 43.99rem) {
+  .pick-rule-controls[data-literal-model] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto auto;
+  }
+}
+
 .pick-rule-controls .single-agent-field {
   grid-row: span 2;
   grid-template-rows: subgrid;
@@ -500,8 +507,8 @@
 
 @media (min-width: 75rem) {
   .pick-rule-row {
-    grid-template-columns: auto minmax(7.25rem, 1fr) minmax(0, 2.4fr) auto;
-    row-gap: var(--space-1);
+    grid-template-columns: auto minmax(6.5rem, 1fr) minmax(0, 2.65fr) auto;
+    gap: var(--space-1);
   }
 
   .pick-rule-row > :is(.pick-rule-field, .pick-rule-controls) {
@@ -515,11 +522,19 @@
 
   .pick-rule-row > .pick-rule-controls {
     grid-column: 3;
-    grid-template-columns: minmax(0, 1.3fr) minmax(min(42%, 7rem), 1fr);
+    grid-template-columns: minmax(0, 1.15fr) minmax(min(55%, 7.875rem), 1fr);
+    column-gap: var(--space-1);
   }
 
   .pick-rule-row :is(.pick-rule-field, .pick-rule-controls) .dropdown-button {
-    padding-inline: var(--space-1) var(--space-2);
+    padding-inline: var(--space-1);
+  }
+
+  .pick-rule-row
+    :is(.pick-rule-field, .pick-rule-controls)
+    .dropdown-button
+    > .icon {
+    inline-size: 0.75rem;
   }
 
   .pick-rule-row > :is(.pick-rule-number, .pick-rule-actions) {
@@ -540,6 +555,10 @@
 }
 
 @media (min-width: 75rem) and (pointer: fine) {
+  .pick-rule-actions {
+    gap: 0;
+  }
+
   .pick-rule-actions .icon-button {
     min-inline-size: calc(var(--touch-target) - var(--space-2));
   }

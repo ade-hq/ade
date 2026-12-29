@@ -117,6 +117,12 @@ export function Dropdown<T extends string>(props: {
   const [activeValue, setActiveValue] = createSignal<T>();
   const [place, setPlace] = createSignal<JSX.CSSProperties>({});
   const [closedHeight, setClosedHeight] = createSignal(0);
+  const [showsWholeRow, setShowsWholeRow] = createSignal(true);
+  const menuHidden = () =>
+    place()["--dropdown-shown"] === "hidden" ||
+    (place()["--dropdown-top"] === "auto" &&
+      props.footer !== undefined &&
+      !showsWholeRow());
   let root: HTMLDivElement | undefined;
   let button: HTMLButtonElement | undefined;
   let popup: HTMLDivElement | undefined;
@@ -295,7 +301,7 @@ export function Dropdown<T extends string>(props: {
       style.borderBottomWidth,
     ].reduce(
       (sum, side) => sum + parseFloat(side),
-      beforeList + (rowAt(active())?.offsetHeight ?? 0),
+      beforeList + (rowAt(active())?.getBoundingClientRect().height ?? 0),
     );
   };
 
@@ -393,18 +399,21 @@ export function Dropdown<T extends string>(props: {
   let seen = new Map<string, number>();
   // Read from the page alone: it is also taken before new rows are drawn.
   const look = () => {
-    if (!list || !props.cutRow) return;
+    if (!list || !props.cutRow) return false;
     const box = list.getBoundingClientRect();
+    let wholeRow = false;
     seen = new Map(
       [...list.querySelectorAll<HTMLElement>('[role="option"]')].flatMap(
         (option) => {
           const row = option.getBoundingClientRect();
+          if (row.top >= box.top && row.bottom <= box.bottom) wholeRow = true;
           return row.top >= box.top - 1 && row.bottom <= box.bottom + 1
             ? [[option.dataset.value ?? "", row.top - box.top] as const]
             : [];
         },
       ),
     );
+    return wholeRow;
   };
   /**
    * The rows or their room changed under an open list, and nobody asked for it:
@@ -428,13 +437,22 @@ export function Dropdown<T extends string>(props: {
     // The marked row is brought back only if the change took it out of sight.
     const marked = visibleOptions()[active()]?.value;
     const whole = marked !== undefined && seen.has(marked);
-    look();
+    let wholeRow = look();
     if (unavailable !== undefined && !seen.has(unavailable)) {
       reveal(selected);
-      look();
+      wholeRow = look();
     } else if (whole && !seen.has(marked)) {
       reveal(active());
-      look();
+      wholeRow = look();
+    }
+    if (footerUp && props.footer) {
+      // An old scroll position can leave only partial rows when the menu
+      // comes back under a heading. Bring back a row before showing it.
+      if (!wholeRow && visibleOptions().length) {
+        reveal(saved?.disabled ? selected : active());
+        wholeRow = look();
+      }
+      setShowsWholeRow(wholeRow || !visibleOptions().length);
     }
   };
   const moveTo = (index: number) => {
@@ -447,6 +465,7 @@ export function Dropdown<T extends string>(props: {
     focusSearch = fromKeyboard && !!props.search;
     setActive(usable(at) ? at : first());
     seen = new Map();
+    setShowsWholeRow(true);
     if (props.search) setPlace({});
     if (root) setClosedHeight(root.getBoundingClientRect().height);
     setOpen(true);
@@ -594,7 +613,7 @@ export function Dropdown<T extends string>(props: {
     // A row nobody sees is not marked or chosen: the keys bring the field and
     // its list back, and Tab leaves without a choice.
     if (
-      place()["--dropdown-shown"] === "hidden" &&
+      menuHidden() &&
       // A shortcut of the browser or the app is not the list's.
       !(key.length === 1 && (event.ctrlKey || event.metaKey || event.altKey)) &&
       /^(Arrow(Up|Down)|Page(Up|Down)|Home|End|Enter|Tab|.)$/.test(key)
@@ -785,7 +804,10 @@ export function Dropdown<T extends string>(props: {
         class="dropdown-popup"
         ref={(element) => (popup = element)}
         hidden={!open() && !props.footer}
-        style={place()}
+        style={{
+          ...place(),
+          "--dropdown-shown": menuHidden() ? "hidden" : "visible",
+        }}
       >
         <p class="dropdown-sheet-title" aria-hidden="true">
           {props.label}
