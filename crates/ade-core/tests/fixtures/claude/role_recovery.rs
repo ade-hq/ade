@@ -651,7 +651,12 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture
         .db()
         .execute_batch(
-            "DROP TRIGGER clear_person_stop_on_role_removal;
+            "DROP TRIGGER role_start_refusals_project_removed;
+             DROP TRIGGER role_start_refusals_role_removed;
+             DROP TRIGGER role_start_refusals_account_removed;
+             DROP TRIGGER role_start_refusals_generation_started;
+             DROP TABLE role_start_refusals;
+             DROP TRIGGER clear_person_stop_on_role_removal;
              DROP TABLE role_person_stops;
              DROP TABLE task_dispatch_queue;
              DROP TABLE task_return_stops;

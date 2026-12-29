@@ -2212,6 +2212,22 @@ mod tests {
         assert_stored_rows(&backups[0], 37, &old);
     }
 
+    fn assert_reopened_v38_backups(paths: &dyn Paths, store: &Store, original: &[PathBuf]) {
+        assert_eq!(kept_versions(paths), [38, 40, 41, 42, 43, 44]);
+        let kept = kept_backups(paths);
+        assert_eq!(
+            kept.iter().map(|(_, path)| path).collect::<Vec<_>>(),
+            original[..1]
+                .iter()
+                .chain(&original[2..])
+                .collect::<Vec<_>>()
+        );
+        for (version, path) in kept {
+            assert_eq!(verify_backup(&path, Some(version)).unwrap(), Verdict::Valid);
+        }
+        assert!(!store.status().unwrap().last_backup_missing);
+    }
+
     #[test]
     fn version_40_reserves_distinct_labels_and_keeps_saved_role_names() {
         let root = tempfile::tempdir().unwrap();
@@ -2257,21 +2273,7 @@ mod tests {
         drop(store);
         let store = Store::open(paths, &guard).unwrap();
         assert_table_rows(&store.connection, 45, &rows_after_upgrade);
-        assert_eq!(
-            assert_migration_backups(
-                &store,
-                &[
-                    (38, 39),
-                    (39, 40),
-                    (40, 41),
-                    (41, 42),
-                    (42, 43),
-                    (43, 44),
-                    (44, 45),
-                ]
-            ),
-            backups_after_upgrade
-        );
+        assert_reopened_v38_backups(paths, &store, &backups_after_upgrade);
         let titles = store
             .connection
             .prepare("SELECT id, key, title, legacy_title FROM roles WHERE id <> 'r' ORDER BY id")
@@ -2574,21 +2576,7 @@ mod tests {
             ),
             vec![vec![Value::Integer(42)]]
         );
-        assert_eq!(
-            assert_migration_backups(
-                &reopened,
-                &[
-                    (38, 39),
-                    (39, 40),
-                    (40, 41),
-                    (41, 42),
-                    (42, 43),
-                    (43, 44),
-                    (44, 45),
-                ]
-            ),
-            backups
-        );
+        assert_reopened_v38_backups(paths, &reopened, &backups);
     }
 
     const DISPATCH_QUEUE_ROWS: &str = "SELECT * FROM task_dispatch_queue ORDER BY op_id";
