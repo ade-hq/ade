@@ -56,10 +56,6 @@
   min-inline-size: 0;
 }
 
-.pick-rule-form {
-  container: pick-rules / inline-size;
-}
-
 .pick-rule-kind {
   min-inline-size: 0;
   border: 1px solid var(--glass-edge);
@@ -67,7 +63,7 @@
   padding-inline: var(--space-3);
 }
 
-.pick-rule-kind summary {
+.pick-rule-kind > summary {
   cursor: pointer;
   min-block-size: var(--touch-target);
   padding-block: var(--space-2);
@@ -75,7 +71,7 @@
   font-weight: 700;
 }
 
-.pick-rule-kind summary .muted {
+.pick-rule-kind > summary .muted {
   margin-inline-start: var(--space-2);
   font-size: var(--text-xs);
   font-weight: 500;
@@ -99,10 +95,6 @@
   background: var(--surface-raised);
 }
 
-.pick-rule-columns {
-  display: none;
-}
-
 .pick-rule-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -111,12 +103,6 @@
 
 .pick-rule-number {
   color: var(--text-muted);
-}
-
-.pick-rule-number,
-.pick-rule-columns::before {
-  font-variant-numeric: tabular-nums;
-  font-weight: 650;
 }
 
 .pick-rule-field {
@@ -129,8 +115,7 @@
   margin: 0;
 }
 
-.pick-rule-field .dropdown-button:disabled .dropdown-value,
-.pick-rule-placeholder .dropdown-value {
+.pick-rule-field .dropdown-value {
   white-space: normal;
 }
 
@@ -203,87 +188,6 @@
 
 .pick-rule-row > .pick-rule-issue {
   grid-column: 1 / -1;
-}
-
-/* Keep cards at tablet widths, where the sections drawer leaves a wider form
-   than the persistent rail does at 1200px. */
-@media (min-width: 66rem) {
-  @container pick-rules (min-width: 34rem) {
-    .pick-rule-columns,
-    .pick-rule-row {
-      --pick-action-size: 2rem;
-      display: grid;
-      grid-template-columns:
-        var(--pick-number-column, 3ch) var(--pick-client-column, minmax(0, 1fr))
-        minmax(0, 1.2fr)
-        var(--pick-effort-column, minmax(0, 1.1fr))
-        calc(3 * var(--pick-action-size) + 2 * var(--space-1));
-      align-items: center;
-      gap: var(--space-2);
-    }
-
-    .pick-rule-columns {
-      padding-inline: calc(var(--space-2) + 1px);
-      margin-block-end: var(--space-1);
-      color: var(--text-muted);
-    }
-
-    .pick-rule-columns > span {
-      font-size: var(--text-xs);
-      font-weight: 600;
-    }
-
-    .pick-rule-columns > :first-child {
-      grid-column-start: 2;
-    }
-
-    .pick-rule-number {
-      text-align: center;
-    }
-
-    .pick-rule-field label {
-      display: none;
-    }
-
-    .pick-rule-field .dropdown-button {
-      gap: var(--space-1);
-      padding-inline: var(--space-2);
-    }
-
-    .pick-rule-actions .icon-button {
-      min-inline-size: var(--pick-action-size);
-      min-block-size: var(--pick-action-size);
-    }
-  }
-
-  @container pick-rules (34rem <= width < 41rem) {
-    .pick-rule-columns,
-    .pick-rule-row {
-      /* Give the client and model room while keeping «Максимальное» legible. */
-      --pick-number-column: max-content;
-      --pick-client-column: minmax(6.5rem, 1fr);
-      --pick-effort-column: minmax(8.25rem, 0.95fr);
-      column-gap: var(--space-1);
-    }
-
-    .pick-rule-columns::before {
-      content: "";
-      grid-area: 1 / 1;
-    }
-
-    .pick-rule-columns::before,
-    .pick-rule-number {
-      min-inline-size: 2ch;
-    }
-
-    .pick-rule-field .dropdown-button {
-      padding-inline: var(--space-1);
-    }
-
-    .pick-rule-field .dropdown-value {
-      white-space: normal;
-    }
-  }
 }
 
 .pick-policy-documents,
@@ -376,4 +280,221 @@
 
 .pick-impact h4 {
   margin: 0;
+}
+
+.pick-settings {
+  max-inline-size: 58rem;
+  min-inline-size: 0;
+}
+
+.pick-settings :is(h4, h5) {
+  margin-block: var(--space-3) var(--space-2);
+}
+
+.pick-settings .pick-step {
+  margin-block: var(--space-3);
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+
+.pick-rules-overview,
+.pick-bulk,
+.pick-bulk-fields {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.pick-rules-overview > p,
+.pick-bulk-fields > p {
+  margin: 0;
+}
+
+.pick-rule-group {
+  min-inline-size: 0;
+  padding-inline: var(--space-3);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+:is(.pick-rule-group, .pick-overview-disclosure) > summary,
+.pick-rule-kind > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  min-block-size: var(--touch-target);
+  padding-block: var(--space-2);
+  cursor: pointer;
+}
+
+:is(.pick-rule-group, .pick-overview-disclosure) > summary small {
+  display: block;
+  font-size: var(--text-xs);
+}
+
+:is(.pick-rule-group, .pick-overview-disclosure, .pick-rule-kind)
+  > summary::-webkit-details-marker {
+  display: none;
+}
+
+:is(.pick-rule-group, .pick-overview-disclosure) > summary > .muted,
+.pick-rule-kind > summary > .muted {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  font-size: var(--text-xs);
+}
+
+:is(.pick-rule-group, .pick-overview-disclosure) > summary > .muted::after,
+.pick-rule-kind > summary > .muted::after {
+  content: "";
+  display: inline-block;
+  inline-size: 0.42em;
+  block-size: 0.42em;
+  margin-inline-start: 0.55em;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  vertical-align: 0.2em;
+  rotate: 45deg;
+}
+
+:is(.pick-rule-group, .pick-overview-disclosure, .pick-rule-kind)[open]
+  > summary
+  > .muted::after {
+  rotate: 225deg;
+}
+
+:is(.pick-rule-group, .pick-overview-disclosure)[open] {
+  padding-block-end: var(--space-3);
+}
+
+.pick-rule-group > .pick-rule-kind + .pick-rule-kind {
+  margin-block-start: var(--space-2);
+}
+
+.pick-overview-model,
+.pick-overview-order dd,
+.pick-rule-source bdi {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.pick-overview-kinds {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.pick-overview-missing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-2);
+}
+
+.pick-overview-missing button {
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+
+.pick-overview-disclosure[open] + .pick-overview-missing {
+  display: none;
+}
+
+.pick-overview-kinds section,
+.pick-bulk-fields {
+  padding: var(--space-3);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+}
+
+.pick-overview-kinds :is(h5, p, dl, dd),
+.pick-kind-description {
+  margin: 0;
+}
+
+.pick-overview-order {
+  display: grid;
+  gap: var(--space-1);
+  padding-block-start: var(--space-2);
+}
+
+.pick-overview-order dt {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.pick-kind-description {
+  padding-block-end: var(--space-2);
+}
+
+.pick-rule-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(min(45%, 8.25rem), 1fr);
+  align-items: start;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.pick-rule-controls .single-agent-field {
+  min-inline-size: 0;
+}
+
+.pick-rule-controls .dropdown-value {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.pick-rule-details {
+  grid-column: 1 / -1;
+}
+
+.pick-rule-details summary {
+  min-block-size: var(--touch-target);
+  padding-block: var(--space-2);
+  color: var(--accent-text);
+  cursor: pointer;
+}
+
+.pick-rule-upgrade {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.pick-bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+@media (min-width: 62rem) {
+  .pick-overview-disclosure > summary {
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) auto;
+  }
+
+  .pick-overview-disclosure > summary > .muted {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .pick-overview-order {
+    grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);
+  }
+
+  .pick-rule-row {
+    grid-template-columns: auto minmax(8rem, 1fr) minmax(0, 2.25fr) auto;
+    align-items: start;
+  }
+
+  .pick-rule-row > :is(.pick-rule-number, .pick-rule-actions) {
+    align-self: end;
+    min-block-size: var(--touch-target);
+    align-items: center;
+  }
+
+  .pick-rule-row > .pick-rule-number {
+    display: grid;
+  }
 }

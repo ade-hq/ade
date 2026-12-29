@@ -3903,9 +3903,13 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
     .first();
   await tabTo(page, model);
   await expect(model).toHaveText("По умолчанию · Claude Opus 5.5");
+  const source = box.locator(".model-catalog-details summary");
+  await source.click();
   await expect(
     box.getByText("Из настроек Claude Code", { exact: true }),
   ).toBeVisible();
+  await source.click();
+  await model.focus();
   await expect(box.getByText(/Список adehq от|Список на/)).toHaveCount(0);
   await page.keyboard.press("Enter");
   const opus = box.getByRole("option", {

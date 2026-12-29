@@ -645,6 +645,60 @@ export const en = {
       hide: "Hide",
     },
     pickPolicy: {
+      keepEffort: "Keep each rule’s effort",
+      automaticTitle: "adehq picks automatically",
+      automaticHelp:
+        "These are adehq’s rules for your connected programs. Each project’s accounts and limits determine what can run.",
+      automaticBack: "Back to automatic selection",
+      ownTitle: "Your rules",
+      ownHelp:
+        "You can change the model and effort for each kind of work. Connecting a program keeps your saved rules.",
+      firstInRules: "First in the rules",
+      nextInRules: "Next in the rules",
+      noConnectedRule: "No rule for a connected program",
+      setModel: "Set a model",
+      groups: {
+        people: {
+          label: "Team and conversations",
+          help: "Agents that stay on the team or talk to people.",
+        },
+        daily: {
+          label: "Everyday work",
+          help: "Small requests and repeatable work.",
+        },
+        build: {
+          label: "Research and implementation",
+          help: "Find answers, write code and design screens.",
+        },
+        review: {
+          label: "Review and risk",
+          help: "Check work and handle changes involving money, security or data.",
+        },
+      },
+      kindHelp: {
+        standing:
+          "Agents that work with the team over time, such as its PM and lead.",
+        client: "An agent talks with people on the team’s behalf.",
+        helper: "Small requests such as finding a file or summarizing a note.",
+        routine:
+          "Repeatable work such as building, running tests or following an example.",
+        research: "Read the code, logs or sources and explain what happened.",
+        implementation: "Write code for a requested change.",
+        review: "Check another agent’s work.",
+        critical: "Work involving money, security or moving data.",
+        design: "Design screens and how they work.",
+      },
+      oneProgram: "Use one program for everything",
+      oneProgramHelp:
+        "Keep rules for this program in each list. Use the chosen model for work that has no rule for it.",
+      replaceEverywhere: "Replace a model everywhere",
+      replaceEverywhereHelp: "Changes this model in every rule at once.",
+      modelToReplace: "Model to replace",
+      applyToDraft: "Apply to draft",
+      bulkUnavailable:
+        "Choose a supported model and effort that will leave each list free of duplicates.",
+      undoChanges: "Undo changes",
+      updateModel: (model: string) => `Update this rule to ${model}`,
       kinds: {
         standing: "Standing roles",
         client: "Client conversations",
@@ -1951,6 +2005,23 @@ export const en = {
   },
 
   modelPicker: {
+    savedListUnavailable:
+      "Choose another model if this one no longer works on the account.",
+    details: "Details",
+    search: "Name or version",
+    noMatches: "No matching models",
+    latestVersion: (family: string, model: string) =>
+      `${family}, always latest (now ${model})`,
+    earlierVersions: "Earlier versions",
+    hideEarlier: "Hide earlier versions",
+    opusHint: "Stronger, uses up the limit faster.",
+    effortHint: "Higher effort takes longer and uses more of your limit.",
+    ultracodeHint: "Claude Code’s extra-high effort mode.",
+    signIn: "Sign in to see this account’s models.",
+    accessDenied:
+      "This account can’t read the model list. Choose another account.",
+    refreshFailedFrom: (time: string) =>
+      `Could not refresh the list of models, showing the one from ${time}`,
     model: "Model",
     effort: "Effort",
     default: "Default",
@@ -1965,7 +2036,8 @@ export const en = {
     launchOrderDefault: "The default model may differ on another account.",
     defaultModelAndEffort: "Default model and effort",
     other: "Other model…",
-    notListed: "not in this account's list",
+    notListed:
+      "Missing from this account’s model list. Choose another model or account.",
     custom: "Model ID",
     /** The line under an identifier typed where no list exists (ADE-817). */
     identifierForm:

@@ -39,6 +39,8 @@ const defaultPolicy = JSON.parse(
 const labels = {
   en: {
     heading: "Model selection",
+    own: "Your rules",
+    details: "Details",
     advanced: "Rules as JSON, for advanced users",
     document: "Policy JSON",
     save: "Validate and save",
@@ -82,6 +84,8 @@ const labels = {
   },
   ru: {
     heading: "Выбор моделей",
+    own: "Свои правила",
+    details: "Подробнее",
     advanced: "Правила в JSON, для опытных",
     document: "Правила в JSON",
     save: "Проверить и сохранить",
@@ -129,6 +133,26 @@ const policyPath = "/config/ade/pick-policy.json";
 const policyCopy = "/config/ade/pick-policy.damaged-1f0c9a72.json";
 const primaryAccount = accounts[0]!;
 const pausedAccount = accounts[1]!;
+const longLabel =
+  "Учебный аккаунт Claude Code для проверки длинных названий моделей и еженедельного лимита";
+const weeklyOnly = {
+  ...primaryAccount,
+  label: longLabel,
+  limits: {
+    source: "claude_usage_control",
+    read_at: "2026-12-28T14:00:00.000Z",
+    verdict: "room",
+    windows: [
+      {
+        name: "week",
+        window_minutes: 10080,
+        reached: false,
+        used_percent: 22,
+        resets_at: null,
+      },
+    ],
+  },
+} satisfies typeof primaryAccount;
 
 type Setup = FixtureBuild & {
   language: keyof typeof labels;
@@ -380,6 +404,17 @@ function bridge(setup: Setup) {
                         ? []
                         : ["medium", "high", "xhigh"],
                   },
+                  ...(setup.catalogMode === "versioned"
+                    ? [
+                        "claude-opus-5-5",
+                        "claude-opus-4-8",
+                        "claude-opus-4-6",
+                      ].map((id) => ({
+                        id,
+                        output_micros_per_mtok: null,
+                        efforts: ["medium", "high"],
+                      }))
+                    : []),
                   setup.catalogMode === "versioned"
                     ? {
                         id: "opus",
@@ -651,18 +686,22 @@ async function open(
   page: Page,
   language: Setup["language"],
   policyState: Setup["policyState"] = "valid",
-  options?: Pick<
-    Setup,
-    | "policy"
-    | "collide"
-    | "inspectInvalidDraft"
-    | "catalogMode"
-    | "trackPolicyRequests"
-    | "releaseKinds"
-    | "damaged"
-    | "damagedCopy"
-    | "unreadable"
+  options?: Partial<
+    Pick<
+      Setup,
+      | "policy"
+      | "accounts"
+      | "collide"
+      | "inspectInvalidDraft"
+      | "catalogMode"
+      | "trackPolicyRequests"
+      | "releaseKinds"
+      | "damaged"
+      | "damagedCopy"
+      | "unreadable"
+    >
   >,
+  automatic = false,
 ) {
   await addCoreBridge<Setup>(page, bridge, {
     language,
@@ -678,7 +717,18 @@ async function open(
   await expect(
     editor.getByRole("heading", { name: labels[language].heading }),
   ).toBeVisible();
+  if (policyState === "valid" && !automatic)
+    await editor
+      .getByRole("button", { name: labels[language].own, exact: true })
+      .click();
   return editor;
+}
+
+async function openRuleDetails(row: Locator) {
+  const disclosure = row.locator(".pick-rule-details");
+  if ((await disclosure.getAttribute("open")) === null) {
+    await disclosure.locator("summary").click();
+  }
 }
 
 async function openAdvanced(
@@ -860,12 +910,14 @@ for (const language of ["en", "ru"] as const) {
         exact: true,
       });
       await expect(effort).toBeEnabled();
+      await openRuleDetails(middle);
       await expect(
         middle.getByText(defaultSource, { exact: true }),
       ).toBeVisible();
       await expect(
         rules.last().getByRole("combobox", { name: text.model }),
       ).toHaveText("Claude Sonnet 5.5");
+      await openRuleDetails(rules.last());
       const comparison = { name: text.strengthComparison, exact: true };
       await expect(rules.getByRole("combobox", comparison)).toHaveCount(1);
       await expect(
@@ -891,34 +943,22 @@ for (const language of ["en", "ru"] as const) {
         rules.last().getByRole("button", { name: text.moveDown, exact: true }),
       ).toBeDisabled();
 
-      const columns = standing.locator(".pick-rule-columns");
-      if (width === 390) {
-        await expect(columns).toBeHidden();
-        const fields = await middle
-          .getByRole("combobox")
-          .evaluateAll((items) =>
-            items.map((item) => item.getBoundingClientRect().top),
-          );
-        expect(fields[0]).toBeLessThan(fields[1]!);
-        expect(fields[1]).toBeLessThan(fields[2]!);
-      } else if (width === 1024) {
-        await expect(columns).toBeHidden();
-        await expect(middle.locator(".pick-rule-field label")).toHaveText([
-          text.client,
-          text.model,
-          text.effort,
-        ]);
+      await expect(
+        middle.locator(".pick-rule-field label, .pick-rule-controls label"),
+      ).toHaveText([text.client, text.model, text.effort]);
+      const center = (element: Element) => {
+        const { top, height } = element.getBoundingClientRect();
+        return top + height / 2;
+      };
+      if (width === 390 || width === 1024) {
+        expect(await client.evaluate(center)).toBeLessThan(
+          await model.evaluate(center),
+        );
+        expect(await model.evaluate(center)).toBeCloseTo(
+          await effort.evaluate(center),
+          0,
+        );
       } else {
-        await expect(columns).toBeVisible();
-        await expect(columns.locator("span")).toHaveText([
-          text.client,
-          text.model,
-          text.effort,
-        ]);
-        const center = (element: Element) => {
-          const { top, height } = element.getBoundingClientRect();
-          return top + height / 2;
-        };
         if (width === 1200) {
           for (const [control, label] of [
             [client, "Claude Code"],
@@ -960,6 +1000,7 @@ for (const language of ["en", "ru"] as const) {
             expect(await control.evaluate(center)).toBeCloseTo(baseline, 0);
         }
       }
+      await middle.locator(".pick-rule-details summary").click();
       const actionTop = await up.evaluate(
         (element) => element.getBoundingClientRect().top,
       );
@@ -1167,6 +1208,7 @@ for (const language of ["en", "ru"] as const) {
       .locator('[data-pick-kind="standing"]')
       .getByRole("group", { name: `${text.row} 1`, exact: true });
     const effort = row.getByRole("combobox", { name: text.effort });
+    await openRuleDetails(row);
     await expect(row.getByText(defaultSource, { exact: true })).toBeVisible();
     await expect(effort).toHaveText(maxEffort);
     await effort.click();
@@ -1213,6 +1255,7 @@ for (const language of ["en", "ru"] as const) {
         .locator('[data-pick-kind="standing"]')
         .getByRole("group", { name: `${text.row} 1`, exact: true });
       const model = row.getByRole("combobox", { name: text.model });
+      await openRuleDetails(row);
       const organization =
         language === "en"
           ? "The organization sets the models for this account"
@@ -1256,6 +1299,7 @@ test("an open rule follows a default-account change and ignores a late old reply
   const row = editor
     .locator('[data-pick-kind="standing"]')
     .getByRole("group", { name: "Rule 1", exact: true });
+  await openRuleDetails(row);
   await expect(
     row.getByText(
       `Suggestions from the default account for Claude Code (${primaryAccount.label}).`,
@@ -1355,6 +1399,7 @@ for (const language of ["en", "ru"] as const) {
     await expect(
       added.getByRole("combobox", { name: text.effort }),
     ).toBeEnabled();
+    await openRuleDetails(added);
     await choose(
       added.getByRole("combobox", { name: text.strengthComparison }),
       text.weaker,
@@ -1382,6 +1427,7 @@ for (const language of ["en", "ru"] as const) {
     await savedInput.fill("fixture/provider@3[1m]");
     await saved.getByRole("button", { name: useId }).click();
     await expect(model).toHaveText("fixture/provider@3[1m]");
+    await openRuleDetails(saved);
     await choose(
       saved.getByRole("combobox", { name: text.strengthComparison }),
       text.sameStrength,
@@ -1528,6 +1574,7 @@ test("requires resolving manual model IDs before saving a dirty policy", async (
     await capture(page, info, `manual-model-effort-reset-${width}`, second);
   }
   await page.setViewportSize(viewport);
+  await openRuleDetails(second);
   await choose(
     second.getByRole("combobox", { name: text.strengthComparison }),
     text.weaker,
@@ -1623,6 +1670,7 @@ test(
       .locator('[data-pick-kind="standing"]')
       .getByRole("group", { name: "Rule 1" });
     const model = row.getByRole("combobox", { name: "Model" });
+    await openRuleDetails(row);
     await expect(
       row.getByText(savedId, { exact: true }).filter({ visible: true }),
     ).toBeVisible();
@@ -1807,12 +1855,25 @@ test("model rules show the version, offer family efforts and save a word compari
   page,
 }, info) => {
   const text = labels.ru;
-  const editor = await open(page, "ru", "valid", {
-    policy: shortPolicy(),
-    catalogMode: "versioned",
-    collide: false,
-    trackPolicyRequests: true,
-  });
+  await page.setViewportSize({ width: 1200, height: 900 });
+  const editor = await open(
+    page,
+    "ru",
+    "valid",
+    {
+      policy: shortPolicy(),
+      accounts: [weeklyOnly, pausedAccount],
+      catalogMode: "versioned",
+      collide: false,
+      trackPolicyRequests: true,
+    },
+    true,
+  );
+  const overview = editor.locator(".pick-rules-overview");
+  await expect(overview.locator(".pick-rule-group")).toHaveCount(4);
+  await expect(overview.locator("details[open]")).toHaveCount(0);
+  await capture(page, info, "ade-1141-ru-1200-first-rules", overview);
+  await editor.getByRole("button", { name: text.own, exact: true }).click();
   const standing = editor.locator('[data-pick-kind="standing"]');
   const row = standing.getByRole("group", { name: `${text.row} 1` });
   const effort = row.getByRole("combobox", { name: text.effort });
@@ -1823,7 +1884,31 @@ test("model rules show the version, offer family efforts and save a word compari
 
   await expect(model).toHaveText("Claude Opus 5.5");
   await choose(effort, "Среднее", page);
-  await choose(model, "Claude Opus 5.6", page);
+  await openRuleDetails(row);
+  await expect(row.getByText(longLabel, { exact: false })).toBeVisible();
+  await capture(page, info, "ade-1141-ru-1200-own-rules", row);
+  await row.locator(".pick-rule-details summary").click();
+  await model.click();
+  const versions = row.getByRole("listbox", { name: text.model, exact: true });
+  await expect(
+    versions.getByRole("option", { name: "Claude Opus 5.6", exact: true }),
+  ).toBeEnabled();
+  await expect(
+    versions.getByRole("option", {
+      name: "Claude Opus, всегда новейшая (сейчас 5.6)",
+      exact: true,
+    }),
+  ).toBeEnabled();
+  await shot(page, {
+    path: info.outputPath("ade-1141-ru-1200-models.png"),
+    animations: "disabled",
+  });
+  await versions
+    .getByRole("option", {
+      name: "Claude Opus, всегда новейшая (сейчас 5.6)",
+      exact: true,
+    })
+    .click();
   await expect(comparison).toHaveCount(0);
   await expect(row.getByRole("spinbutton")).toHaveCount(0);
   await expect(effort).toHaveText("Среднее");
@@ -1839,6 +1924,7 @@ test("model rules show the version, offer family efforts and save a word compari
   await advanced.locator("summary").click();
 
   await choose(model, "Fixture Unrated", page);
+  await openRuleDetails(row);
   await choose(comparison, "Слабее", page);
   await expect(comparison).toHaveText("Слабее");
   for (const width of [390, 1024, 1200, 1440]) {
@@ -1884,7 +1970,9 @@ test("shows the full max effort label at 1200px in ru", async ({
   policy.kinds.standing = [{ ...policy.kinds.standing![0]!, effort: "max" }];
   const editor = await open(page, "ru", "valid", { policy });
   const standing = editor.locator('[data-pick-kind="standing"]');
-  await expect(standing.locator(".pick-rule-columns")).toBeVisible();
+  await expect(
+    standing.locator(".pick-rule-controls label").last(),
+  ).toBeVisible();
   const effort = standing.getByRole("combobox", { name: text.effort });
   const value = effort.locator(".dropdown-value");
   await expect(value).toBeVisible();
@@ -1933,6 +2021,7 @@ test(
       name: text.strengthComparison,
     });
     await expect(strength).toHaveText("Choose a comparison");
+    await openRuleDetails(rule);
     await choose(strength, text.weaker, page);
     await choose(
       rule.getByRole("combobox", { name: text.effort }),
@@ -2733,8 +2822,7 @@ for (const width of [390, 1440]) {
     test("a model list comes under «Save»", async ({ page }, info) => {
       const policy = shortPolicy();
       const [rule] = policy.kinds.client;
-      // A listed model loses the line with its ID, which shows on the wide
-      // screen; the source of an unlisted one takes a second line on the phone.
+      // Keep the last rule’s details open while the delayed account reply changes its source.
       policy.kinds.client = [rule!, { ...rule!, model: "fixture-unlisted" }];
       await addLateAnswers(page, "account.model_options");
       const editor = await open(page, "ru", "valid", {
@@ -2744,9 +2832,11 @@ for (const width of [390, 1440]) {
       const frame = frames(page, info, "rules");
       await raiseSecond(editor);
       await answerIsLate(page);
-      const source = editor
-        .locator('[data-pick-kind="client"] .pick-rule-source')
-        .last();
+      const lastRule = editor
+        .locator('[data-pick-kind="client"]')
+        .getByRole("group", { name: "Правило 2" });
+      await openRuleDetails(lastRule);
+      const source = lastRule.locator(".pick-rule-source").last();
       await expect(source).toHaveText(
         "Нет вариантов из аккаунта по умолчанию.",
       );
@@ -2820,6 +2910,7 @@ test(
     const strength = rules
       .first()
       .getByRole("combobox", { name: text.strengthComparison });
+    await openRuleDetails(rules.first());
     await choose(strength, text.weaker, page);
     await expect(strength).toBeFocused();
     await expect(rules).toHaveCount(2);
@@ -2830,5 +2921,154 @@ test(
     expect.soft(moved, "how far the button went").toBeLessThan(1);
     await expect(rules).toHaveCount(3);
     await expect(strength).toHaveText(text.weaker);
+  },
+);
+
+test(
+  "finds an earlier exact model and keeps a pinned rule until the person updates it",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    const text = labels.ru;
+    const policy = shortPolicy();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const editor = await open(
+      page,
+      "ru",
+      "valid",
+      {
+        policy,
+        catalogMode: "versioned",
+        collide: false,
+        accounts: [weeklyOnly, pausedAccount],
+      },
+      true,
+    );
+    const auto = editor.locator(".pick-rules-overview");
+    await expect(auto.locator(".pick-rule-group")).toHaveCount(4);
+    await expect(auto.locator("details[open]")).toHaveCount(0);
+    await capture(page, info, "ade-1141-ru-390-first-rules", auto);
+    await editor.getByRole("button", { name: text.own, exact: true }).click();
+    const row = editor
+      .locator('[data-pick-kind="standing"]')
+      .getByRole("group", { name: "Правило 1" });
+    const model = row.getByRole("combobox", { name: text.model, exact: true });
+    const list = row.getByRole("listbox", { name: text.model, exact: true });
+    await expect(model).toHaveText("Claude Opus 5.5");
+    await expect(
+      editor.getByRole("button", { name: text.save }),
+    ).toBeDisabled();
+    await openRuleDetails(row);
+    await expect(row.getByText(longLabel, { exact: false })).toBeVisible();
+    await capture(page, info, "ade-1141-ru-390-own-rules", row);
+    await row.locator(".pick-rule-details summary").click();
+    await model.press("Enter");
+    const search = row.getByRole("combobox", { name: "Название или версия" });
+    await expect(search).toBeFocused();
+    await expect(
+      list.getByRole("option", { name: "Claude Opus 4.6", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      list.getByRole("option", { name: "Прежние версии", exact: true }),
+    ).toBeVisible();
+    await search.fill("opus 4.6");
+    await expect(
+      list.getByRole("option", { name: "Claude Opus 4.6", exact: true }),
+    ).toBeVisible();
+    await shot(page, {
+      path: info.outputPath("ade-1141-ru-390-search.png"),
+      animations: "disabled",
+    });
+    await search.press("Enter");
+    await expect(model).toBeFocused();
+    await expect(model).toHaveText("Claude Opus 4.6");
+    const upgrade = row.getByRole("button", {
+      name: "Обновить строку до Claude Opus 5.6",
+    });
+    await expect(upgrade).toBeVisible();
+    await upgrade.click();
+    await expect(model).toHaveText("Claude Opus 5.6");
+    await expect(await sentPolicy(page)).toBeUndefined();
+    const advanced = await openAdvanced(editor, text);
+    const document = advanced.getByRole("textbox", { name: text.document });
+    expect(
+      JSON.parse(await document.inputValue()).kinds.standing[0].model,
+    ).toBe("claude-opus-5-6");
+  },
+);
+
+test(
+  "Set a model opens the matching kind for the only connected program",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const text = labels.ru;
+    await page.setViewportSize({ width: 390, height: 844 });
+    const editor = await open(
+      page,
+      "ru",
+      "valid",
+      {
+        accounts: [
+          {
+            ...weeklyOnly,
+            client: "antigravity",
+            label: "Учебный аккаунт Antigravity",
+            sign_in: { ...weeklyOnly.sign_in, method: null },
+            limits: null,
+          },
+          {
+            ...pausedAccount,
+            sign_in: { ...pausedAccount.sign_in, state: "signed_out" },
+          },
+        ],
+        catalogMode: "unavailable",
+        releaseKinds: defaultPolicy.kinds,
+      },
+      true,
+    );
+    const overview = editor.locator(".pick-rules-overview");
+    const missing = "Нет правила для подключённой программы";
+    const setModel = "Задать модель";
+    const group = (name: string) =>
+      overview.locator(".pick-rule-group").filter({
+        has: page.locator("summary").getByText(name, { exact: true }),
+      });
+    const save = editor.getByRole("button", { name: text.save, exact: true });
+    async function expectKind(kind: "standing" | "routine", heading: string) {
+      await expect(overview).toBeHidden();
+      await expect(
+        editor.getByRole("heading", { name: text.own }),
+      ).toBeVisible();
+      const target = editor.locator(`[data-pick-kind="${kind}"]`);
+      await expect(target).toHaveJSProperty("open", true);
+      const summary = target.locator(":scope > summary");
+      await expect(summary).toContainText(heading);
+      await expect(summary).toBeFocused();
+      await expect(
+        target.getByRole("button", { name: text.addRule }),
+      ).toBeEnabled();
+      await expect(save).toBeDisabled();
+    }
+
+    const collapsed = group("Команда и общение")
+      .locator(".pick-overview-missing")
+      .filter({ visible: true });
+    await expect(collapsed.getByText(missing, { exact: true })).toBeVisible();
+    await collapsed
+      .getByRole("button", { name: setModel, exact: true })
+      .click();
+    await expectKind("standing", "Постоянные роли");
+
+    await editor
+      .getByRole("button", { name: "К автоматическому выбору" })
+      .click();
+    const daily = group("Повседневная работа");
+    await daily.locator("summary").click();
+    const routine = daily.locator("section").filter({
+      has: page.getByRole("heading", { name: "Рутинные задачи", exact: true }),
+    });
+    await expect(routine.getByText(missing, { exact: true })).toBeVisible();
+    await routine.getByRole("button", { name: setModel, exact: true }).click();
+    await expectKind("routine", "Рутинные задачи");
   },
 );
