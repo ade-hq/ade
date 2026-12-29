@@ -287,7 +287,7 @@ pub(super) struct Question {
 pub(super) fn prepare(
     platform: &Platform,
     row: &AccountRecord,
-    timeout: Duration,
+    version: impl FnOnce(&Path, &Environment) -> Option<String>,
 ) -> Result<Question, UsageNoneWhy> {
     let unavailable = UsageNoneWhy::ClaudeProbeFailed;
     let base = platform
@@ -312,8 +312,7 @@ pub(super) fn prepare(
     apply_environment(&mut env, row);
 
     let cwd = platform.paths.empty_dir().map_err(|_| unavailable)?;
-    let version =
-        detection::version(platform, &env, program.as_path(), timeout).ok_or(unavailable)?;
+    let version = version(program.as_path(), &env).ok_or(unavailable)?;
     if !version_at_least(&version, CONTROL_MIN) {
         return Err(UsageNoneWhy::ClaudeVersionUnsupported);
     }

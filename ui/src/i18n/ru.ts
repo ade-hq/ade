@@ -96,6 +96,8 @@ const {
   clock,
   moment,
   datedMoment,
+  longDate,
+  longMoment,
   wholeDay,
   ago,
   when,
@@ -153,6 +155,11 @@ const roleQuotaUsage = (fiveHour: number, week: number) => {
 /** The same of a `moment` that is ready. */
 const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `в ${time}` : time;
+
+const accountLimitReset = (iso: string, now: number) => {
+  const time = moment(iso, new Date(now)).replace(/,? (\d{2}:\d{2})$/, " в $1");
+  return `сброс ${atReady(time).replace(/в (?=\d{2}:\d{2}$)/, "в\u00a0")}`;
+};
 
 /** Behind the reason of a blocked move, or alone where that stands above. */
 const noMoveTarget = "Нет подходящего аккаунта для автоматического переноса.";
@@ -656,8 +663,14 @@ export const ru: typeof en = {
       fixedEffort: "Задано моделью",
       chosenEffort: "Выбирает adehq",
       noEffortOptions: "Нет вариантов усилия",
-      strength: "Сила модели для повторов",
-      strengthHelp: "Чем выше число, тем сильнее модель.",
+      strengthComparison: (model: string) =>
+        `Сильнее или слабее, чем ${model}?`,
+      chooseStrength: "Выберите сравнение",
+      strengthWeaker: "Слабее",
+      strengthSame: "Примерно так же",
+      strengthStronger: "Сильнее",
+      invalidStrength: (model: string) =>
+        `Недопустимая сила модели. Выберите сравнение с ${model}.`,
       addRule: "Добавить правило",
       ownList: "Ваш список. Новые модели adehq сюда сам не добавит.",
       releaseList: "Вернуть список adehq",
@@ -1171,13 +1184,7 @@ export const ru: typeof en = {
       left: (windows: string) => `Осталось: ${windows}`,
       reached: "Лимит исчерпан",
       reachedWindow: (window: string) => `Лимит исчерпан (${window})`,
-      reset: (iso: string, now: number) => {
-        const time = moment(iso, new Date(now)).replace(
-          /,? (\d{2}:\d{2})$/,
-          " в $1",
-        );
-        return `сброс ${atReady(time).replace(/в (?=\d{2}:\d{2}$)/, "в\u00a0")}`;
-      },
+      reset: accountLimitReset,
       unknown: "Лимит неизвестен",
       awaitingReading: "Лимит сбросился, ждём новых данных",
       asOf: (line: string, iso: string, now: number) =>
@@ -1214,6 +1221,38 @@ export const ru: typeof en = {
       newPair: (pair: string) => `Программа и модель: ${pair}.`,
       paidStart: "Аккаунт платный: работа тратит деньги.",
       maybePaidStart: "Аккаунт может быть платным.",
+      overageStart: "Сверх подписки возможна доплата.",
+      noPlanLimits: (until?: string) =>
+        `Сейчас ни на одном подходящем аккаунте не хватает лимита для запуска.${startable(until)}`,
+      chooseFullAccount: "Выбрать аккаунт и запустить",
+      chooseFullAccountHint:
+        "Выберите аккаунт сами, чтобы всё равно запустить.",
+      fullLimit: {
+        unknown: (name: string) => `Лимиты аккаунта «${name}» неизвестны.`,
+        full: (name?: string) =>
+          name
+            ? `По последним данным лимит аккаунта «${name}» исчерпан.`
+            : "По последним данным лимит аккаунта исчерпан.",
+        fresh: (name?: string) =>
+          name
+            ? `Лимит аккаунта «${name}» исчерпан.`
+            : "Лимит аккаунта исчерпан.",
+        stale: (readAt: string) => {
+          const date = new Date(readAt);
+          const time = clock.format(date);
+          return isToday(readAt)
+            ? `В ${time} лимит был исчерпан, новее данных нет.`
+            : `${longDate(date)} в ${time} лимит был исчерпан, новее данных нет.`;
+        },
+        resetMoment: (time: string) => longMoment(time),
+        reset: (time: string) => `Ожидаемый сброс: ${time}.`,
+        noReset: "Время сброса неизвестно.",
+        startQuestion: "Всё равно запустить?",
+        resumeQuestion: "Всё равно продолжить?",
+        start: "Запустить",
+        resume: "Продолжить",
+        cancel: "Отмена",
+      },
       overageUnknown: (account: string) =>
         `Не проверено, берёт ли «${account}» деньги, когда лимит подписки кончится.`,
       overagePossible: (account: string) =>
@@ -1946,6 +1985,8 @@ export const ru: typeof en = {
   terminal: {
     changingRole: "Меняем сессию агента…",
     startingRole: "Запускаем агента…",
+    startLate:
+      "Запуск ещё готовится и продолжится сам, нажимать снова не нужно.",
     role: {
       title: "Агент",
       resume: "Продолжить",
@@ -2498,6 +2539,8 @@ export const ru: typeof en = {
         versionMismatch:
           "Эта версия Claude Code ещё не проверена для диалога. Пока пишите агенту в терминале.",
         preparing: "Готовим Claude Code для диалога…",
+        downloading:
+          "Скачиваем Claude Code для диалога. Можно не ждать и запустить в терминале.",
         fetchFailed:
           "adehq не удалось загрузить или проверить свою копию Claude Code.",
         runInTerminal: "Запустить в терминале",
@@ -2892,6 +2935,22 @@ export const ru: typeof en = {
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {
+    undatedLimit: {
+      lettersWaiting: "Письма ждут.",
+      many: (count: number) => `Агенты ждут: ${count}`,
+      advice: (program: string) =>
+        `Лимит ${program} исчерпан, время сброса неизвестно. Письма ждут, adehq проверяет сам. Можно продолжить и раньше, во вкладке агента.`,
+      adviceWithoutReader: (program: string) =>
+        `Лимит ${program} исчерпан, время сброса неизвестно. Письма ждут. Продолжите сами, во вкладке агента.`,
+      tab: (program: string) =>
+        `Когда сбросится лимит ${program}, неизвестно. Письма ждут, adehq проверяет сам.`,
+      tabWithoutReader: (program: string) =>
+        `Когда сбросится лимит ${program}, неизвестно. Письма ждут, продолжите сами.`,
+      sender: (program: string, reset?: string | null) =>
+        reset
+          ? `Письмо ждёт: агент на лимите ${program}, ${accountLimitReset(reset, Date.now())}.`
+          : `Письмо ждёт: агент на лимите ${program}, время сброса неизвестно.`,
+    },
     kinds: {
       proposals: "Предложения",
       questions: "Вопросы",
@@ -3793,7 +3852,7 @@ export const ru: typeof en = {
           few: "сообщения",
           many: "сообщений",
           other: "сообщения",
-        })} · последнее от ${from}`,
+        })} · последнее: ${from}`,
       answer: {
         label: (asker: string) => `Ваш ответ роли «${asker}»`,
         send: "Ответить",
@@ -6038,6 +6097,20 @@ export const ru: typeof en = {
       reading: "читаю…",
       read: "Обновить",
       readLabel: (account: string) => `Обновить лимиты: ${account}`,
+      renewalFailed: (time: string) =>
+        `Не удаётся узнать лимит с ${moment(time)}`,
+      renewalWorking: "Не спрашиваем, пока агент работает",
+      renewalWhy: {
+        claude_client_missing: "Установите Claude Code.",
+        claude_auth_unverified: "Войдите снова в этот аккаунт в Claude Code.",
+        claude_output_unrecognised:
+          "Claude Code вернул лимиты в неизвестном формате. Обновите adehq или Claude Code.",
+        claude_probe_failed: "Claude Code не ответил на запрос лимитов.",
+        codex_no_windows:
+          "Codex не вернул данные о лимитах. Проверьте вход в Codex.",
+        agy_no_windows: "Проверьте установку agy и вход.",
+        no_reading: "Программа не вернула данные о лимитах.",
+      } as Partial<Record<Common_UsageNoneWhy, string>>,
       agyOpenForRefresh:
         "Лимитов нет. Проверьте установку agy и вход. Откройте аккаунт и нажмите «Обновить».",
       readFailed: "Не удалось прочитать лимиты этого аккаунта.",
@@ -7450,6 +7523,9 @@ export const ru: typeof en = {
         reset
           ? `Лимит подписки исчерпан, сброс ${at(reset)}`
           : "Лимит подписки исчерпан",
+      /** ADE-1024: nothing starts the agent, and the limit is over: read, or only by its time. */
+      limitHasReset: "Лимит сброшен. Запустите агента сами.",
+      resetTimePassed: "Время сброса лимита прошло. Запустите агента сами.",
       startAfterReset: "adehq сам не продолжит: запустите агента после сброса.",
       startWhenLimitFree:
         "adehq сам не продолжит: запустите агента, когда лимит освободится.",
@@ -8567,6 +8643,8 @@ export const ru: typeof en = {
         starting: "adehq запускает агента снова",
         next: (at: string) =>
           `adehq запустит агента снова, следующая попытка: ${moment(at)}`,
+        nextOn: (account: string, reset: string) =>
+          `adehq запустит агента снова, следующая попытка на «${account}»: ${moment(reset)}`,
         /** The time of the next try has come. */
         later: "adehq запустит агента снова",
         /** The same beside the agent's mark in the list of projects. */

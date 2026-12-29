@@ -8,6 +8,8 @@ import type { Page } from "@playwright/test";
 import type { Args, Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
+  Common_ConfirmFullLimit,
+  Common_ConfirmUnknownLimit,
   Common_AccountClientInfo,
   Common_AccountMove,
   Common_AdapterHandoverFile,
@@ -16,6 +18,7 @@ import type {
   Common_ControlApprovalLetter,
   Common_ControlConsent,
   Common_ControlSession,
+  Common_PaidElsewhere,
   Common_Project,
   Common_RoleProfileInput,
   Common_RoleRecovery,
@@ -701,9 +704,32 @@ export type ControlSetup = {
     | "local_server"
     | "no_account"
     | { held: string; account: string }
+    | { chooseFullAccountAt: string; withoutPlan?: true }
   )[];
   /** Hold relaunch requests until the case lets the core answer. */
   holdRelaunch?: true;
+  /** A saved full Claude window requires the same reading to be confirmed. */
+  fullLimit?: {
+    account: string;
+    readAt: string;
+    resetsAt?: string;
+    mayChargeExtra?: boolean;
+    paidElsewhere?: Common_PaidElsewhere;
+    staleUndated?: true;
+    fresh?: true;
+    chargeAfterFirstYes?: true;
+    legacy?: true;
+    reason?: "restore_limit";
+    refusesResolve?: true;
+    noDefault?: true;
+  };
+  unknownLimit?: {
+    account: string;
+    name: string;
+    offerId: string;
+    mayChargeExtra: boolean;
+    paidElsewhere?: Common_PaidElsewhere;
+  };
   /** Hold the role snapshot until the case lets the core answer. */
   holdRoleList?: boolean;
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
@@ -1119,6 +1145,10 @@ function controlBridge(setup: BridgeSetup) {
   const features = [
     "agents",
     "accounts",
+    ...(setup.fullLimit && !setup.fullLimit.legacy
+      ? ["confirm_full_limit"]
+      : []),
+    ...(setup.unknownLimit ? ["confirm_unknown_limit"] : []),
     ...(setup.unreadWait ? ["unread_wait"] : []),
     ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
@@ -1716,6 +1746,21 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { terminals: setup.terminals });
       case "worktree.list":
         return reply(id, { worktrees: mainFolders(args.project_id) });
+      case "account.resolve":
+        if (!setup.fullLimit?.refusesResolve) break;
+        if (setup.fullLimit.noDefault)
+          return refuse(id, "no_account", {
+            client: args.client,
+            reason: "no_default",
+            account_id: setup.fullLimit.account,
+            confirm_full_limit: { read_at: setup.fullLimit.readAt },
+          });
+        return refuse(id, "account_unusable", {
+          account_id: setup.fullLimit.account,
+          reason: "vendor_limit_reached",
+          resets_at: setup.fullLimit.resetsAt,
+          confirm_full_limit: { read_at: setup.fullLimit.readAt },
+        });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
       case "account.move.preview":
@@ -1872,10 +1917,85 @@ function controlBridge(setup: BridgeSetup) {
       case "agent.relaunch": {
         if (!setup.launches) break;
         requests.push({ op, args });
+        if (setup.fullLimit) {
+          const { account, readAt, resetsAt, chargeAfterFirstYes } =
+            setup.fullLimit;
+          const confirmation = args.confirm_full_limit as
+            Common_ConfirmFullLimit | undefined;
+          if (
+            op === "agent.start" &&
+            setup.fullLimit.noDefault &&
+            !args.account_id
+          )
+            return refuse(id, "no_account", {
+              client: args.client,
+              reason: "no_default",
+              ...(confirmation
+                ? {}
+                : {
+                    account_id: account,
+                    confirm_full_limit: { read_at: readAt },
+                  }),
+            });
+          const mayChargeExtra =
+            setup.fullLimit.mayChargeExtra ||
+            (chargeAfterFirstYes && confirmation?.read_at === readAt);
+          if (
+            confirmation?.read_at !== readAt ||
+            (mayChargeExtra && !confirmation.confirm_extra_charge)
+          )
+            return refuse(id, "account_unusable", {
+              account_id: account,
+              reason: setup.fullLimit.reason ?? "vendor_limit_reached",
+              resets_at: resetsAt,
+              confirm_full_limit: {
+                read_at: readAt,
+                ...(args.session === "resume" &&
+                  setup.fullLimit.paidElsewhere && {
+                    paid_elsewhere: setup.fullLimit.paidElsewhere,
+                  }),
+                ...(setup.fullLimit.fresh ? { fresh: true } : {}),
+                ...(setup.fullLimit.staleUndated
+                  ? { stale_undated: true }
+                  : {}),
+                ...(mayChargeExtra ? { may_charge_extra: true } : {}),
+              },
+            });
+        }
+        if (setup.unknownLimit) {
+          const { account, name, offerId, mayChargeExtra } = setup.unknownLimit;
+          const confirm = args.confirm_unknown_limit as
+            Common_ConfirmUnknownLimit | undefined;
+          if (
+            confirm?.offer_id !== offerId ||
+            args.expect_account_id !== account ||
+            Boolean(confirm.confirm_extra_charge) !== mayChargeExtra
+          )
+            return refuse(id, "account_unusable", {
+              account_id: account,
+              client: setup.accounts?.find(({ id }) => id === account)?.client,
+              reason: "vendor_limit_unknown",
+              confirm_unknown_limit: {
+                offer_id: offerId,
+                ...(args.session === "resume" &&
+                  setup.unknownLimit.paidElsewhere && {
+                    paid_elsewhere: setup.unknownLimit.paidElsewhere,
+                  }),
+                account_name: name,
+                may_charge_extra: mayChargeExtra,
+              },
+            });
+        }
         const launch = setup.launches.shift();
         // accounts.md 3.1: no account of the client, refused before anything starts.
         if (launch === "no_account")
           return refuse(id, "no_account", { client: args.client });
+        if (typeof launch === "object" && "chooseFullAccountAt" in launch)
+          return refuse(id, "no_account", {
+            reason: launch.withoutPlan ? "no_default" : "vendor_limit_reached",
+            retry_at: launch.chooseFullAccountAt,
+            choose_full_account: true,
+          });
         if (typeof launch === "object")
           return refuse(id, "account_unusable", {
             account_id: launch.account,

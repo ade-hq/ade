@@ -115,6 +115,28 @@ pub(super) async fn agy_with_kind(
     owner: &mut Client,
     kind: crate::wire::accounts::AccountKind,
 ) -> (Account, Arc<AtomicUsize>, mpsc::Receiver<u32>) {
+    agy_fixture(core, owner, kind, true).await
+}
+
+pub(super) async fn agy_without_version_reply(
+    core: &Core,
+    owner: &mut Client,
+) -> (Account, Arc<AtomicUsize>, mpsc::Receiver<u32>) {
+    agy_fixture(
+        core,
+        owner,
+        crate::wire::accounts::AccountKind::Subscription,
+        false,
+    )
+    .await
+}
+
+async fn agy_fixture(
+    core: &Core,
+    owner: &mut Client,
+    kind: crate::wire::accounts::AccountKind,
+    answers_version: bool,
+) -> (Account, Arc<AtomicUsize>, mpsc::Receiver<u32>) {
     let program = core.root.path().join("bin/agy");
     fs::write(&program, "").unwrap();
     let failed = Arc::new(AtomicUsize::new(0));
@@ -124,7 +146,11 @@ pub(super) async fn agy_with_kind(
         program,
         Arc::new(move |ctx: ProcCtx, args| {
             if args == ["--version"] {
-                ctx.write_out(b"1.5.32\n").unwrap();
+                if answers_version {
+                    ctx.write_out(b"1.5.32\n").unwrap();
+                } else {
+                    ctx.exit(1);
+                }
             } else if args == ["usage", "--json"] {
                 if count.load(Ordering::Acquire) == 0 {
                     ctx.write_out(&agy_usage()).unwrap();

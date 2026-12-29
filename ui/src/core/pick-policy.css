@@ -170,8 +170,8 @@
   margin: 0;
 }
 
-.pick-rule-tier-input input {
-  inline-size: min(100%, 9rem);
+.pick-rule-tier-input .dropdown {
+  min-inline-size: min(100%, 12rem);
 }
 
 .pick-rule-model-input input {

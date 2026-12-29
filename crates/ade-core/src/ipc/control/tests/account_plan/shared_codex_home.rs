@@ -333,6 +333,111 @@ async fn the_path_catalogue_does_not_prove_a_different_codex_with_the_same_name(
     assert_eq!(chosen["models"], json!([]), "{chosen}");
 }
 
+fn codex_behind_a_path_wrapper(
+    core: &Core,
+) -> (PathBuf, mpsc::Receiver<Launch>, mpsc::Receiver<Launch>) {
+    use crate::homes::codex_process::{Shape, platform_package, shape};
+
+    let launches = fake_codex(core);
+    let wrapper = core.root.path().join("bin/codex");
+    let (platform, triple) = platform_package().expect("Codex's platform package");
+    let package = core.root.path().join("node_modules/@openai/codex");
+    let launcher = package.join("bin/codex.js");
+    core.machine.move_program(&wrapper, &launcher);
+    fs::write(&launcher, "#!/usr/bin/env node\n").unwrap();
+    fs::write(package.join("package.json"), r#"{"name":"@openai/codex"}"#).unwrap();
+    let native = package
+        .join("node_modules")
+        .join(platform)
+        .join("vendor")
+        .join(triple)
+        .join("bin")
+        .join(if cfg!(windows) { "codex.exe" } else { "codex" });
+    fs::create_dir_all(native.parent().unwrap()).unwrap();
+    fs::write(&native, "fixture native Codex executable").unwrap();
+    assert!(matches!(shape(&launcher), Shape::NpmLauncher(_)));
+
+    // The fake process table supplies the answers. The files give each launcher its real shape.
+    let wrapper_launches = fake_codex_at_version(core, "0.176.0", |_, _| {}, |_, _| {});
+    fs::write(&wrapper, "#!/bin/sh\n").unwrap();
+    ade_platform::fake::set_unix_mode(&wrapper, 0o755);
+    assert_eq!(shape(&wrapper), Shape::Unresolved);
+    (launcher, launches, wrapper_launches)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_plan_picks_codex_from_the_selected_npm_launchers_catalogue() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (launcher, launches, wrapper_launches) = codex_behind_a_path_wrapper(&core);
+    let mut owner = core.owner().await;
+    let account = vendor_catalogue(&core, &mut owner).await;
+    let project = core.project("team");
+    account.reading(&core, 20, now() + FIVE_HOURS);
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let service = core.service();
+    let env = service.platform.shells.base_environment(false).unwrap().env;
+    let on_path =
+        crate::clients::start::find(&service.platform, AccountClient::Codex, &env).unwrap();
+    assert_eq!(
+        fs::canonicalize(on_path).unwrap(),
+        fs::canonicalize(core.root.path().join("bin/codex")).unwrap()
+    );
+    service
+        .ui_preference("codex_launcher", None, Some(json!(launcher)))
+        .unwrap();
+    assert_eq!(
+        service
+            .preferred_codex_launcher()
+            .map(|path| fs::canonicalize(path).unwrap()),
+        Some(fs::canonicalize(launcher).unwrap())
+    );
+
+    let response = planned_start(&mut owner, &project).await;
+    assert_eq!(
+        response["ok"], true,
+        "the plan did not pick the account from the selected Codex launcher's catalogue: {response}"
+    );
+    assert_account(ok(&response), &account);
+    let launch = launches
+        .recv_timeout(BOUND)
+        .expect("the selected npm launcher did not start Codex");
+    assert_model(&launch, MODEL);
+    assert!(
+        wrapper_launches.try_recv().is_err(),
+        "the PATH wrapper started"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_selected_codex_does_not_accept_a_cache_of_the_path_wrappers_version() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (launcher, launches, wrapper_launches) = codex_behind_a_path_wrapper(&core);
+    let mut owner = core.owner().await;
+    let account = vendor_catalogue(&core, &mut owner).await;
+    let cache = account.home.join("models_cache.json");
+    let mut document: Value = serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+    document["client_version"] = json!("0.176.0");
+    fs::write(&cache, document.to_string()).unwrap();
+    core.service()
+        .ui_preference("codex_launcher", None, Some(json!(launcher)))
+        .unwrap();
+
+    let (mut picker, _) = core
+        .hello(core.owner_pid, None, &["accounts", "account_model_catalog"])
+        .await;
+    let answer = picker
+        .req(
+            "account.model_options",
+            json!({"client":"codex","account_id":account.id}),
+        )
+        .await;
+    let options = ok(&answer);
+    assert_eq!(options["catalog"]["error"], "unsupported", "{options}");
+    assert_eq!(options["models"], json!([]), "{options}");
+    assert!(launches.try_recv().is_err());
+    assert!(wrapper_launches.try_recv().is_err());
+}
+
 async fn stopped_session(
     core: &Core,
     owner: &mut Client,
@@ -631,6 +736,495 @@ async fn a_codex_resume_warns_about_its_own_payer_before_start() {
         assert_account(ok(&response), &account);
         assert_eq!(launches.recv_timeout(BOUND).unwrap().session, session);
     }
+}
+
+async fn codex_payer_at_a_limit(full: bool) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::register(&core, &mut owner, "plain", AccountClient::Codex, false).await;
+    let (_pm, mut args, session) =
+        stopped_session(&core, &mut owner, &launches, &account, &project).await;
+    let without_plan = || {
+        assert_eq!(
+            core.db()
+                .execute(
+                    "UPDATE project_account_settings SET plan_mode = 'legacy' WHERE project_id = ?1",
+                    [&project],
+                )
+                .unwrap(),
+            1
+        );
+    };
+    if full {
+        without_plan();
+    }
+    args.as_object_mut().unwrap().remove("by_plan");
+    args["account_id"] = json!(account.id);
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id,"overage":"none"}),
+        )
+        .await);
+
+    let database = account.home.join("state_5.sqlite");
+    put_thread(&database, &session, "local-ollama");
+    let mut picker = directory_test_picker(&core).await;
+    let shown = picker
+        .req(
+            "account.resolve",
+            json!({"project_id":project,"role_id":args["role_id"],
+                "client":"codex","account_id":account.id}),
+        )
+        .await;
+    let payer = &ok(&shown)["paid_elsewhere"];
+    assert_eq!(payer, &json!({"kind":"way"}), "{shown}");
+
+    if !full {
+        ok(&owner
+            .req(
+                "account.update",
+                json!({"account_id":account.id,"overage":"possible"}),
+            )
+            .await);
+    }
+    let at = now() - FIVE_HOURS;
+    account.reading_at(&core, 20, at + FIVE_HOURS, at);
+    let mut limits = json!({"rateLimits":{
+        "limitId":"codex", "credits":{"hasCredits":false,"balance":"0","unlimited":false},
+    }});
+    if full {
+        limits["rateLimits"]["rateLimitReachedType"] = json!("primary");
+        limits["rateLimits"]["primary"] = json!({
+            "usedPercent":100,"windowDurationMins":300,"resetsAt":now()/1000+3600,
+        });
+    }
+    fs::write(account.home.join(CODEX_LIMIT_ANSWER), limits.to_string()).unwrap();
+    let read = owner
+        .req("account.read_limits", json!({"account_id":account.id}))
+        .await;
+    let reading = &ok(&read)["reading"];
+    assert_eq!(reading["verdict"], if full { "full" } else { "unknown" });
+    assert_eq!(reading["codex_credits"]["balance"], 0, "{read}");
+    let offer = if full {
+        "confirm_full_limit"
+    } else {
+        "confirm_unknown_limit"
+    };
+
+    let mut answers = Vec::new();
+    for (mode, expected) in [("new", &Value::Null), ("resume", payer)] {
+        args["session"] = json!(mode);
+        let answer = owner
+            .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+            .await;
+        answers.push((answer, expected));
+    }
+    let db = rusqlite::Connection::open(&database).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE threads SET model_provider = 'openai' WHERE id = ?1",
+            [&session],
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+    let verified = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    answers.push((verified, &Value::Null));
+
+    assert!(
+        launches.try_recv().is_err(),
+        "a limit question must not start a process"
+    );
+    for (answer, expected) in answers {
+        let details = &answer["error"]["details"];
+        assert_eq!(answer["error"]["admitted"], false, "{answer}");
+        assert!(details[offer].is_object(), "expected {offer}: {answer}");
+        assert_eq!(details["account_id"], account.id, "{answer}");
+        assert_eq!(
+            details[offer]["may_charge_extra"]
+                .as_bool()
+                .unwrap_or(false),
+            !full,
+            "{answer}"
+        );
+        assert_eq!(
+            &details[offer]["paid_elsewhere"], expected,
+            "the limit offer must show the conversation payer: {answer}"
+        );
+    }
+    if !full {
+        without_plan();
+        ok(&owner
+            .req(
+                "account.update",
+                json!({"account_id":account.id,"overage":"none"}),
+            )
+            .await);
+        args["session"] = json!("new");
+        let free = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+        assert_account(ok(&free), &account);
+        assert_ne!(launches.recv_timeout(BOUND).unwrap().session, session);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_codex_limit_offer_names_the_conversation_payer() {
+    codex_payer_at_a_limit(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_codex_limit_offer_names_the_conversation_payer() {
+    codex_payer_at_a_limit(false).await;
+}
+
+fn fake_codex_with_default_limit_home(core: &Core) -> mpsc::Receiver<Launch> {
+    let program = core.root.path().join("bin/codex");
+    fs::write(&program, "fixture Codex executable").unwrap();
+    let test_home = core.service().platform.paths.home().to_owned();
+    let (send, receive) = mpsc::channel();
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
+            } else if args.last().is_some_and(|last| last == "app-server") {
+                let env = ctx.environment();
+                let home = Path::new(env.get(OsStr::new("HOME")).expect("the core's test HOME"));
+                assert_eq!(home, test_home);
+                let codex_home = env
+                    .get(OsStr::new("CODEX_HOME"))
+                    .map_or_else(|| home.join(".codex"), PathBuf::from);
+                let mut buffer = Vec::new();
+                while let Some(request) = protocol_line(&ctx, &mut buffer) {
+                    let result = match request["method"].as_str().unwrap_or_default() {
+                        "initialize" => json!({"userAgent":"fixture"}),
+                        "account/read" => codex_account(&ctx),
+                        "account/rateLimits/read" => {
+                            match fs::read(codex_home.join(CODEX_LIMIT_ANSWER)) {
+                                Ok(answer) => serde_json::from_slice(&answer).unwrap(),
+                                Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => {
+                                    json!({"rateLimits":{"limitId":"codex","primary":{
+                                        "usedPercent":20,"windowDurationMins":300,
+                                        "resetsAt":now()/1000+3600,
+                                    }}})
+                                }
+                                Err(cause) => {
+                                    panic!("could not read the fixture's limits: {cause}")
+                                }
+                            }
+                        }
+                        "config/read" => {
+                            let Some(settings) = codex_settings(&ctx) else {
+                                return;
+                            };
+                            settings
+                        }
+                        _ => continue,
+                    };
+                    let response = json!({"id":request["id"],"result":result});
+                    if ctx.write_out(format!("{response}\n").as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            } else {
+                let resume = args.windows(2).find(|pair| pair[0] == "resume");
+                let session =
+                    resume.map_or_else(|| Uuid::now_v7().to_string(), |pair| pair[1].clone());
+                send.send(Launch {
+                    pid: ctx.pid(),
+                    env: ctx.environment().clone(),
+                    args,
+                    session,
+                    input_bytes: Default::default(),
+                })
+                .unwrap();
+                while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                    ctx.next_event(true, BOUND)
+                {}
+            }
+        }),
+    );
+    receive
+}
+
+async fn codex_resume_offer_after_adopting_or_before_first_turn(
+    adopted: bool,
+    full: bool,
+    provider: &str,
+) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = if adopted {
+        fake_codex_with_default_limit_home(&core)
+    } else {
+        fake_codex(&core)
+    };
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (account, mut args, session) = if adopted {
+        let home = core.service().platform.paths.home().join(".codex");
+        let session = Uuid::now_v7().to_string();
+        let dir = home.join("sessions/2026/01/02");
+        fs::create_dir_all(&dir).unwrap();
+        let cwd = core.root.path().join("team").canonicalize().unwrap();
+        let meta = json!({"type":"session_meta","payload":{
+            "id":session,"cwd":cwd,"model_provider":"openai",
+        }});
+        fs::write(
+            dir.join(format!("rollout-{session}.jsonl")),
+            format!("{meta}\n"),
+        )
+        .unwrap();
+        let started = owner
+            .mutation(
+                "agent.start",
+                json!({
+                    "project_id":project,"role":{"key":"worker","title":"Worker"},
+                    "client":"codex","model":MODEL,"effort":"high",
+                    "resume_past":{"client":"codex","session_id":session,"account_id":null},
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        let started = ok(&started);
+        let terminal = &started["terminal"];
+        assert!(
+            core.service()
+                .store_handle()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .claude_account(
+                    terminal["id"].as_str().unwrap(),
+                    terminal["generation"].as_u64().unwrap(),
+                )
+                .unwrap()
+                .is_none(),
+            "{started}"
+        );
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        assert_eq!(launch.session, session);
+        prove_codex(&core, terminal, &launch, true).await;
+        codex_notify(&mut owner, terminal, &session).await;
+        ok(&owner
+            .mutation("agent.stop", stop(started), Uuid::now_v7())
+            .await);
+        let account = Account::in_the_default_folder(&core, &mut owner, AccountClient::Codex).await;
+        let mut args = stop(started);
+        args["account_id"] = json!(account.id);
+        (account, args, session)
+    } else {
+        let account =
+            Account::register(&core, &mut owner, "plain", AccountClient::Codex, false).await;
+        let (_pm, mut args, session) =
+            stopped_session(&core, &mut owner, &launches, &account, &project).await;
+        args.as_object_mut().unwrap().remove("by_plan");
+        args["account_id"] = json!(account.id);
+        let resumed = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+        let resumed = ok(&resumed);
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        assert_eq!(launch.session, session);
+        let terminal = &resumed["terminal"];
+        let generation = terminal["generation"].as_u64().unwrap();
+        wait("the pending Codex resume is running", || {
+            terminal_generation(&core, terminal, generation)?;
+            let state = adapter(&core, terminal)?;
+            (state["binding"]["session"]["verification"] == "pending").then_some(())
+        })
+        .await;
+        (account, stop(resumed), session)
+    };
+    account.catalogue(&[MODEL]);
+    plan(&core, &project, &[(&account, None)], &[], false);
+    if full {
+        core.db()
+            .execute(
+                "UPDATE project_account_settings SET plan_mode = 'legacy' WHERE project_id = ?1",
+                [&project],
+            )
+            .unwrap();
+    } else {
+        ok(&owner
+            .req(
+                "account.update",
+                json!({"account_id":account.id,"overage":"possible"}),
+            )
+            .await);
+    }
+    put_thread(&account.home.join("state_5.sqlite"), &session, provider);
+    let at = now() - FIVE_HOURS;
+    account.reading_at(&core, 20, at + FIVE_HOURS, at);
+    let mut limits = json!({"rateLimits":{
+        "limitId":"codex", "credits":{"hasCredits":false,"balance":"0","unlimited":false},
+    }});
+    if full {
+        limits["rateLimits"]["rateLimitReachedType"] = json!("primary");
+        limits["rateLimits"]["primary"] = json!({
+            "usedPercent":100,"windowDurationMins":300,"resetsAt":now()/1000+3600,
+        });
+    }
+    fs::write(account.home.join(CODEX_LIMIT_ANSWER), limits.to_string()).unwrap();
+    let read = owner
+        .req("account.read_limits", json!({"account_id":account.id}))
+        .await;
+    assert_eq!(
+        ok(&read)["reading"]["verdict"],
+        if full { "full" } else { "unknown" },
+        "{read}"
+    );
+    args["session"] = json!("resume");
+    let response = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let details = &response["error"]["details"];
+    assert_eq!(response["error"]["admitted"], false, "{response}");
+    assert_eq!(details["account_id"], account.id, "{response}");
+    let offer = if full {
+        "confirm_full_limit"
+    } else {
+        "confirm_unknown_limit"
+    };
+    assert!(details[offer].is_object(), "expected {offer}: {response}");
+    assert!(
+        launches.try_recv().is_err(),
+        "the offer must not launch Codex"
+    );
+    if provider == "openai" {
+        assert!(details[offer].get("paid_elsewhere").is_none(), "{response}");
+    } else {
+        assert_eq!(
+            details[offer]["paid_elsewhere"],
+            json!({"kind":"way"}),
+            "the resumed conversation's payer must be in the offer: {response}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pristine_codex_resume_names_the_payer_at_a_full_limit() {
+    codex_resume_offer_after_adopting_or_before_first_turn(false, true, "local-ollama").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pristine_codex_resume_names_the_payer_at_an_unknown_limit() {
+    codex_resume_offer_after_adopting_or_before_first_turn(false, false, "local-ollama").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pristine_codex_resume_omits_a_verified_subscription_payer() {
+    codex_resume_offer_after_adopting_or_before_first_turn(false, true, "openai").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_resume_after_adoption_names_the_payer_at_a_full_limit() {
+    codex_resume_offer_after_adopting_or_before_first_turn(true, true, "local-ollama").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_resume_after_adoption_names_the_payer_at_an_unknown_limit() {
+    codex_resume_offer_after_adopting_or_before_first_turn(true, false, "local-ollama").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_resume_after_adoption_omits_a_verified_subscription_payer() {
+    codex_resume_offer_after_adopting_or_before_first_turn(true, false, "openai").await;
+}
+
+async fn codex_history_at_a_limit(full: bool, single: bool) {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::register(&core, &mut owner, "plain", AccountClient::Codex, false).await;
+    let session = Uuid::now_v7().to_string();
+    let dir = account.home.join("sessions/2026/01/02");
+    fs::create_dir_all(&dir).unwrap();
+    let cwd = core.root.path().join("team").canonicalize().unwrap();
+    let meta = json!({"type":"session_meta","payload":{
+        "id":session,"cwd":cwd,"model_provider":"openai",
+    }});
+    fs::write(
+        dir.join(format!("rollout-{session}.jsonl")),
+        format!("{meta}\n"),
+    )
+    .unwrap();
+    put_thread(
+        &account.home.join("state_5.sqlite"),
+        &session,
+        "local-ollama",
+    );
+
+    if full {
+        account.reading(&core, 100, now() + FIVE_HOURS);
+    } else {
+        plan(&core, &project, &[(&account, None)], &[], false);
+        let at = now() - FIVE_HOURS;
+        account.reading_at(&core, 20, at + FIVE_HOURS, at);
+        fs::write(account.home.join(TELLS_NO_LIMITS), []).unwrap();
+    }
+    let history = json!({"client":"codex","session_id":session,"account_id":account.id});
+    let (operation, args) = if single {
+        core.service()
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .apply(&[Change::SetAgentMode {
+                project: &project,
+                mode: AdapterAgentMode::Single,
+            }])
+            .unwrap();
+        (
+            "terminal.create",
+            json!({"cwd":{"kind":"project","project_id":project},"resume_past":history}),
+        )
+    } else {
+        (
+            "agent.start",
+            json!({
+                "project_id":project,"role":{"key":"worker","title":"Worker"},
+                "client":"codex","model":MODEL,"effort":"high","resume_past":history,
+            }),
+        )
+    };
+    let answer = owner.mutation(operation, args, Uuid::now_v7()).await;
+    let details = &answer["error"]["details"];
+    assert_eq!(answer["error"]["admitted"], false, "{answer}");
+    assert_eq!(details["account_id"], account.id, "{answer}");
+    if full {
+        assert!(
+            details["confirm_full_limit"]["read_at"].is_string(),
+            "{answer}"
+        );
+        assert_eq!(
+            details["confirm_full_limit"]["paid_elsewhere"],
+            json!({"kind":"way"}),
+            "the limit offer must show the conversation payer: {answer}"
+        );
+    } else {
+        assert_eq!(details["reason"], "vendor_limit_unknown", "{answer}");
+        assert!(details.get("confirm_unknown_limit").is_none(), "{answer}");
+        assert!(details.get("paid_elsewhere").is_none(), "{answer}");
+    }
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_start_from_history_names_the_payer_at_a_full_limit() {
+    codex_history_at_a_limit(true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_start_from_history_offers_no_consent_at_an_unknown_limit() {
+    codex_history_at_a_limit(false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_codex_agent_from_history_names_the_payer_at_a_full_limit() {
+    codex_history_at_a_limit(true, true).await;
 }
 
 #[cfg(unix)]

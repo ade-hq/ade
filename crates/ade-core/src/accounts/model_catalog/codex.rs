@@ -25,7 +25,7 @@ use super::{
     CatalogueFiles, HomeLocation, LaunchDirectory, ResolveArgs, Result, Service, SignInState,
     Snapshot, Source, Why, label, model, model_id, now, parse_rows, watch_absence, watch_file,
 };
-use crate::accounts::{billing_route, detection, models::valid_effort, versions};
+use crate::accounts::{billing_route, models::valid_effort, versions};
 
 const CLIENT: AccountClient = AccountClient::Codex;
 const CACHE_FILE: &str = "models_cache.json";
@@ -404,15 +404,9 @@ struct Binary {
 
 impl Binary {
     fn resolve(service: &Service, env: &Environment) -> Local<Self> {
-        let path = detection::program(&service.platform, CLIENT, env).ok_or(Why::Unsupported)?;
+        let path = service.codex_check_program(env).ok_or(Why::Unsupported)?;
         let paths = &service.platform.paths;
         let file = paths.file_id(&path).map_err(|_| Why::Unsupported)?;
-        if service
-            .preferred_codex_launcher()
-            .is_some_and(|preferred| paths.file_id(&preferred).ok().as_ref() != Some(&file))
-        {
-            return Err(Why::Unsupported);
-        }
         let meta = fs::metadata(&path).map_err(|_| Why::Unsupported)?;
         Ok(Self {
             file,
@@ -581,7 +575,14 @@ fn read_sources(
                 return Err(Why::Unsupported);
             }
             service.catalogue_access(row)?;
-            versions::verified(service, CLIENT, &env, CODEX_VERSION_BUDGET).ok_or(Why::Unsupported)
+            versions::verified_program(
+                service,
+                CLIENT,
+                binary.path.clone(),
+                &env,
+                CODEX_VERSION_BUDGET,
+            )
+            .ok_or(Why::Unsupported)
         })?;
         service.catalogue_access(row)?;
         watch_file(Some(evidence), paths, &path, true)?;

@@ -148,10 +148,12 @@ pub(crate) struct Turn {
     /// prompt, a tool or a request comes after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) end: Option<TurnEnd>,
-    /// When the last turn of Codex that was done ended. Unlike `end` it outlives the next turn:
-    /// Codex has no `Stop`, and a limit that cuts that turn must not hide it.
+    /// When the last successful turn ended. Unlike `end` it outlives a later interrupted turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) done_at: Option<i64>,
+    /// A final Stop can name background work after the client already reported a cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cut: Option<TurnOutcome>,
     /// What the last report of an end named, and nothing of an earlier one.
     #[serde(default)]
     named: Named,
@@ -198,6 +200,7 @@ impl Turn {
     /// The agent is at work again.
     pub(crate) fn began(&mut self) {
         self.end = None;
+        self.cut = None;
         self.told_unread = None;
     }
 
@@ -206,6 +209,45 @@ impl Turn {
         self.named = Named::default();
         self.kept_wait = false;
         self.first_named.clear();
+    }
+
+    /// A hook or stream can close a turn after it already reported what cut it. Only an
+    /// uncut completion proves the model went on. Every end still supplies its own work.
+    pub(crate) fn ended_by_client(
+        &mut self,
+        at: i64,
+        outcome: TurnOutcome,
+        code: Option<&str>,
+        named: Named,
+        holds_limit: bool,
+    ) {
+        let is_cut = |outcome| {
+            matches!(
+                outcome,
+                TurnOutcome::Failed
+                    | TurnOutcome::SignedOut
+                    | TurnOutcome::Interrupted
+                    | TurnOutcome::Refused
+            )
+        };
+        // Older saved turns only have the last end, including a cut already reported.
+        self.cut = self.cut.or_else(|| {
+            self.end
+                .as_ref()
+                .map(|end| end.outcome)
+                .filter(|outcome| is_cut(*outcome))
+        });
+        match outcome {
+            _ if is_cut(outcome) => self.cut = Some(outcome),
+            TurnOutcome::Done if !holds_limit && self.cut.is_none() => self.remember_done(at),
+            _ => {}
+        }
+        self.ended(at, outcome, code, named);
+    }
+
+    /// The client-specific evidence has proved a completion.
+    pub(crate) fn remember_done(&mut self, at: i64) {
+        self.done_at = self.done_at.max(Some(at));
     }
 
     pub(crate) fn ended(

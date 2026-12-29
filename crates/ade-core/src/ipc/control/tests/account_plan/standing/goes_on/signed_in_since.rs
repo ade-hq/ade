@@ -20,12 +20,7 @@ async fn an_answer_serves_the_next_agent_only_while_the_same_sign_in_is_there() 
     if !has_a_probe() {
         return;
     }
-    let macos = ade_platform::host_os() == ade_platform::HostOs::Macos;
     for since in [Since::Nothing, Since::Key, Since::Renewed] {
-        if macos && since != Since::Nothing {
-            // The sign-in is in the keychain there, where adehq does not look.
-            continue;
-        }
         let (mut core, _vendor, mut owner, pair) = fixture().await;
         let reset = now() + 60 * MINUTE;
         let client = Stays::install(&mut core, (30, reset), Told::Ago(0));

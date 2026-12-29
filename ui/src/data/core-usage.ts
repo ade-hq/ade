@@ -36,6 +36,7 @@ import type {
   UsageSource,
   UsageWatch,
 } from "../usage/usage-source";
+import { createVisibleLimits } from "../usage/visible-limits";
 import type { CoreSource } from "./core-source";
 import { connectionProblem, type BuildCheck } from "./projects-source";
 
@@ -289,7 +290,9 @@ export function createCoreUsageSource(
     };
   }
 
-  // Account reads of every open view together, four at a time.
+  const keepVisible = createVisibleLimits(core.currentClient);
+
+  // Account reads for a core without visible refresh, four at a time.
   const [reads, setReads] = createSignal<
     ReadonlyMap<string, "running" | "failed">
   >(new Map());
@@ -348,6 +351,7 @@ export function createCoreUsageSource(
         open = false;
         waiting = waiting.filter((read) => read.active());
       });
+      const [supportedBy, setSupportedBy] = createSignal<CoreClient>();
       const limits = watch<LimitsScope, LimitsResult>({
         args: scope,
         minMs: LIMITS_MS,
@@ -370,6 +374,7 @@ export function createCoreUsageSource(
           return {
             seed: agents.seed,
             event(client, { projectId, reads }, event, result, active) {
+              if (!result || result.visible_refresh || reads === "none") return;
               const own = reads === "project" ? projectId : null;
               for (const id of agents.accounts(event, result, own))
                 queue(client, id, active);
@@ -377,9 +382,14 @@ export function createCoreUsageSource(
           };
         },
         opened(client, { reads: which }, result, active) {
-          if (result.accounts.some(({ client }) => client === "qwen_code")) {
+          if (
+            which !== "none" &&
+            result.accounts.some(({ client }) => client === "qwen_code")
+          ) {
             refreshQwen?.();
           }
+          setSupportedBy(result.visible_refresh ? client : undefined);
+          if (result.visible_refresh || which === "none") return;
           for (const account of result.accounts) {
             if (which === "project" && account.place === "other") continue;
             if (readsOnOpen(account)) queue(client, account.account_id, active);
@@ -388,11 +398,28 @@ export function createCoreUsageSource(
       });
       return {
         ...limits,
-        reading: (id) => reads().get(id) === "running",
-        readFailed: (id) => reads().get(id) === "failed",
+        showAccounts(ids) {
+          keepVisible(() =>
+            scope() !== null &&
+            supportedBy() === core.currentClient() &&
+            limits.result()?.visible_refresh
+              ? ids()
+              : [],
+          );
+        },
+        reading: (id) =>
+          limits.result()?.visible_refresh
+            ? limits
+                .result()
+                ?.accounts.find((account) => account.account_id === id)?.renewal
+                ?.state === "reading"
+            : reads().get(id) === "running",
+        readFailed: (id) =>
+          !limits.result()?.visible_refresh && reads().get(id) === "failed",
         read(id) {
           const client = untrack(core.currentClient);
-          if (client) queue(client, id, () => open);
+          if (client && !untrack(limits.result)?.visible_refresh)
+            queue(client, id, () => open);
         },
       };
     },

@@ -3,7 +3,7 @@
 //! Gates are computed from the stored reading and the usage ledger whenever
 //! they are needed. Nothing here is stored.
 
-use serde_json::{Number, json};
+use serde_json::{Number, Value, json};
 
 pub(crate) mod managed;
 
@@ -12,7 +12,7 @@ use crate::{
     ipc::error,
     pick::Hold,
     store::{
-        AccountRecord, Store, StoreError,
+        AccountRecord, NewestStop, ProjectRecord, Store, StoreError,
         account_plan::{AccountPlan, AccountPlanSource},
     },
     supervisor::{Service, duty, now, timestamp},
@@ -48,12 +48,39 @@ pub(crate) const VENDOR_UNKNOWN: &str = "vendor_limit_unknown";
 pub(crate) enum Gates {
     Skipped,
     Strict,
+    /// A handover without a named account keeps the strict gates and checks full windows.
+    StrictHandover,
     /// An agent asked for this start (`asked_checks`).
     Asked,
     /// The same without a name of an account, on the one that this agent works on itself.
     AskedOnOwn,
     /// A person did.
     Pressed,
+    /// A direct launch that can ask the person about an unknown subscription limit.
+    PressedWithUnknown,
+    /// The person chose the plan's route, where only an unknown limit can be confirmed.
+    PressedByPlan,
+    /// A person pressed, but this route cannot offer a full-limit confirmation.
+    PressedWithoutFull,
+    /// The person confirmed this account's vendor reading.
+    PressedAtFull(FullLimitPress),
+    PressedAtUnknown(super::unknown_limit::Press),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FullLimitPress {
+    pub(crate) read_at: i64,
+    pub(crate) confirm_extra_charge: bool,
+}
+
+/// The limit check already made for this press, or the time left to ask.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StartLimitCheck<'a> {
+    pub(crate) account: Option<&'a str>,
+    pub(crate) fresh: Option<&'a str>,
+    pub(crate) wait: Option<&'a super::extra_usage::PressedWait>,
+    // The named Antigravity preflight also checks the executable's version.
+    pub(crate) antigravity_version: Option<Option<&'a super::agy_usage::LaunchVersion>>,
 }
 
 impl Gates {
@@ -67,7 +94,80 @@ impl Gates {
     }
 
     pub(crate) fn asked(self) -> bool {
-        matches!(self, Self::Asked | Self::AskedOnOwn | Self::Pressed)
+        matches!(
+            self,
+            Self::Asked
+                | Self::AskedOnOwn
+                | Self::Pressed
+                | Self::PressedWithUnknown
+                | Self::PressedByPlan
+                | Self::PressedWithoutFull
+                | Self::PressedAtFull(_)
+                | Self::PressedAtUnknown(_)
+        )
+    }
+
+    pub(crate) fn without_full_confirmation(self) -> Self {
+        match self {
+            Self::Pressed
+            | Self::PressedWithUnknown
+            | Self::PressedByPlan
+            | Self::PressedAtFull(_)
+            | Self::PressedAtUnknown(_) => Self::PressedWithoutFull,
+            other => other,
+        }
+    }
+
+    pub(crate) fn offers_full_confirmation(self) -> bool {
+        matches!(
+            self,
+            Self::Pressed
+                | Self::PressedWithUnknown
+                | Self::PressedAtFull(_)
+                | Self::PressedAtUnknown(_)
+        )
+    }
+
+    fn checks_full_window(self) -> bool {
+        self.offers_full_confirmation()
+            || matches!(
+                self,
+                Self::PressedByPlan | Self::PressedWithoutFull | Self::StrictHandover
+            )
+    }
+
+    pub(crate) fn offers_unknown_confirmation(self) -> bool {
+        matches!(
+            self,
+            Self::PressedWithUnknown | Self::PressedByPlan | Self::PressedAtUnknown(_)
+        )
+    }
+
+    /// A person pressed, whichever question the press can lead to.
+    pub(crate) fn pressed(self) -> bool {
+        self.asked() && !matches!(self, Self::Asked | Self::AskedOnOwn)
+    }
+
+    pub(crate) fn direct_press(self) -> bool {
+        matches!(self, Self::Pressed | Self::PressedWithUnknown)
+    }
+
+    pub(crate) fn confirmation_pointer(self) -> Option<&'static str> {
+        match self {
+            Self::PressedAtFull(_) => Some("/args/confirm_full_limit"),
+            Self::PressedAtUnknown(_) => Some(super::unknown_limit::POINTER),
+            _ => None,
+        }
+    }
+
+    fn confirms_full_reading(self, service: &Service, row: &AccountRecord) -> bool {
+        let Self::PressedAtFull(confirmation) = self else {
+            return false;
+        };
+        (confirmation.confirm_extra_charge || !full_limit_may_charge(service, row))
+            && full_confirmation_reading(service, row)
+                .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+                == Some(confirmation.read_at)
     }
 }
 
@@ -523,21 +623,8 @@ fn checks_by(
     {
         return Ok(checks);
     }
-    let managed = match project.filter(|_| {
-        saved_project
-            .as_ref()
-            .is_some_and(|row| row.removed_at.is_none())
-    }) {
-        Some(project) => match draft {
-            Some(draft) => Some((project, draft.clone())),
-            None => {
-                let saved = store.effective_account_plan(project)?;
-                (saved.source == AccountPlanSource::Project).then_some((project, saved.plan))
-            }
-        },
-        _ => None,
-    };
-    if let Some((project, plan)) = &managed
+    let managed = project_plan(store, saved_project.as_ref(), draft)?;
+    if let (Some(project), Some(plan)) = (project, &managed)
         && let Some(entry) = managed::entry(plan, &row.account.id)
     {
         // On all accounts, one that nobody has checked for extra charges starts as in a project
@@ -570,6 +657,24 @@ fn checks_by(
         });
     }
     Ok(checks)
+}
+
+/// The live project's plan, including any unsaved choices used for a preview.
+fn project_plan(
+    store: &Store,
+    project: Option<&ProjectRecord>,
+    draft: Option<&AccountPlan>,
+) -> std::result::Result<Option<AccountPlan>, StoreError> {
+    let Some(project) =
+        project.filter(|row| row.removed_at.is_none() && row.origin != ProjectOrigin::Sandbox)
+    else {
+        return Ok(None);
+    };
+    if let Some(draft) = draft {
+        return Ok(Some(draft.clone()));
+    }
+    let saved = store.effective_account_plan(&project.id)?;
+    Ok((saved.source == AccountPlanSource::Project).then_some(saved.plan))
 }
 
 /// The gates of an account by its entry of a plan.
@@ -635,6 +740,16 @@ pub(crate) fn waived() -> AccountPlanGate {
     }
 }
 
+/// Stands in a pick's view for the vendor gate of an account with an unanswered stop.
+pub(crate) fn unanswered() -> AccountPlanGate {
+    AccountPlanGate {
+        kind: GateKind::VendorLimit,
+        limit_percent: Some(100),
+        gate: gate(LimitGateState::Unknown),
+        vendor_percent: None,
+    }
+}
+
 pub(crate) fn is_waived(item: &AccountPlanGate) -> bool {
     item.kind == GateKind::VendorLimit && item.limit_percent.is_none()
 }
@@ -646,27 +761,61 @@ pub(crate) fn is_waived(item: &AccountPlanGate) -> bool {
 /// can be an old one: only the vendor's own limit is not asked for there. Any other account is judged
 /// by `checks`, and `unread` says of it what `checks_by` says.
 fn asked_checks(
-    limits: &super::limits::Policy,
+    service: &Service,
     store: &Store,
     row: &AccountRecord,
     plan: (Option<&str>, Option<&AccountPlan>),
     at: i64,
     unread: bool,
+    gates: Gates,
 ) -> std::result::Result<Vec<Check>, StoreError> {
+    let limits = &service.accounts.limits;
     let times = (at, limits.fresh_ms);
     if row.account.payer() == Payer::Key {
         let mut found = checks_by(store, row, plan, times, false)?;
         found.retain(|check| check.kind != GateKind::VendorLimit);
         return Ok(found);
     }
+    if gates.checks_full_window() && full_confirmation_reading(service, row).is_some() {
+        let held = full_window_for_press(service, row, at);
+        if held.is_some() || stale_undated_full(service, row, at) {
+            let mut found = if gates == Gates::StrictHandover {
+                checks_by(store, row, plan, times, false)?
+            } else if duty::cannot_be_asked(row) {
+                checks_by(store, &judged(limits, row, at), plan, times, false)?
+            } else {
+                checks_by(store, row, plan, times, unread)?
+            };
+            found.retain(|check| check.kind != GateKind::VendorLimit);
+            // The person's share and ceiling take precedence over a vendor offer.
+            if let Some(held) = held
+                && !gates.confirms_full_reading(service, row)
+            {
+                found.push(Check {
+                    kind: GateKind::VendorLimit,
+                    limit: 100,
+                    gate: held,
+                });
+            }
+            return Ok(found);
+        }
+    }
+    if gates == Gates::StrictHandover {
+        return checks_by(store, row, plan, times, false);
+    }
     if !duty::cannot_be_asked(row) {
-        return checks_by(store, row, plan, times, unread);
+        let mut found = checks_by(store, row, plan, times, unread)?;
+        judge_by_stop(service, store, row, plan.0, at, gates, &mut found)?;
+        return Ok(found);
     }
     let judged = judged(limits, row, at);
     let held = used_up(&judged, at);
     let mut found = checks_by(store, &judged, plan, times, false)?;
     found.retain_mut(|check| {
-        if check.kind != GateKind::VendorLimit || check.gate.state != LimitGateState::Unknown {
+        if check.kind != GateKind::VendorLimit {
+            return true;
+        }
+        if check.gate.state != LimitGateState::Unknown {
             return true;
         }
         let Some(held) = &held else {
@@ -675,7 +824,223 @@ fn asked_checks(
         check.gate = held.clone();
         true
     });
+    judge_by_stop(service, store, row, plan.0, at, gates, &mut found)?;
     Ok(found)
+}
+
+/// A stop that no answer has followed leaves the vendor's limit unknown for a person's press, and
+/// the yes of the person takes that away again.
+fn judge_by_stop(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    at: i64,
+    gates: Gates,
+    found: &mut Vec<Check>,
+) -> std::result::Result<(), StoreError> {
+    if unanswered_stop(service, store, row, at, gates)?.is_some() && !in_sandbox(store, project)? {
+        found.retain(|check| check.kind != GateKind::VendorLimit);
+        found.push(Check {
+            kind: GateKind::VendorLimit,
+            limit: 100,
+            gate: gate(LimitGateState::Unknown),
+        });
+    }
+    if let Gates::PressedAtUnknown(press) = gates
+        && press.agrees(service, row)
+        && !full_limit_key(service, row)
+        && only_unknown_limit(found)
+    {
+        found.retain(|check| check.reason() != Some(VENDOR_UNKNOWN));
+    }
+    Ok(())
+}
+
+/// What a person is asked about after a stop: the stop and the last answer that has numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UnansweredStop {
+    stop: NewestStop,
+    numbers_at: Option<i64>,
+}
+
+impl UnansweredStop {
+    /// The question that ends it has to begin after this.
+    pub(crate) fn since(self) -> i64 {
+        self.stop.since
+    }
+
+    /// Whether a yes to `shown` still answers this. A later question that brought no numbers
+    /// changes nothing.
+    fn holds(self, shown: Self) -> bool {
+        self.stop.same_as(shown.stop)
+            && (self.numbers_at.is_none() || self.numbers_at == shown.numbers_at)
+    }
+}
+
+/// The stop at a limit on the account that no answer to a later question has followed yet. Numbers
+/// asked for before it say nothing of the room now, so a person's press asks once more and then,
+/// without an answer, the person decides. A window known as used up has its own question.
+/// Where nobody can ask, the person decides at once if work past the plan may cost money.
+pub(crate) fn unanswered_stop(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    at: i64,
+    gates: Gates,
+) -> std::result::Result<Option<UnansweredStop>, StoreError> {
+    if !gates.offers_unknown_confirmation()
+        || row.account.kind != AccountKind::Subscription
+        || !(row.reads_undated_limits()
+            || row.keeps_undated_limit() && full_limit_may_charge(service, row))
+        || full_limit_key(service, row)
+        || full_window_for_press(service, row, at).is_some()
+    {
+        return Ok(None);
+    }
+    let id = &row.account.id;
+    let reading = row.account.limits.as_ref();
+    let answered_at = reading
+        .map(|reading| store.limit_evidence_at(id, reading))
+        .transpose()?
+        .flatten();
+    let shows_room = |since| {
+        reading.is_some_and(|reading| {
+            crate::agents::standing::room_after_stop(reading, answered_at, since)
+        })
+    };
+    // Only an answer with room ends the stops before it.
+    let room_at = answered_at.filter(|_| shows_room(i64::MIN));
+    let stop = store.newest_limit_stop(id, room_at, at)?;
+    let numbers_at = answered_at.filter(|_| {
+        reading.is_some_and(|reading| {
+            !reading.windows.is_empty() && !crate::agents::standing::told_by_session(reading)
+        })
+    });
+    Ok(stop
+        .filter(|stop| !shows_room(stop.since))
+        .map(|stop| UnansweredStop { stop, numbers_at }))
+}
+
+fn in_sandbox(store: &Store, project: Option<&str>) -> std::result::Result<bool, StoreError> {
+    let project = project.map(|id| store.project(id)).transpose()?.flatten();
+    Ok(project.is_some_and(|row| row.origin == ProjectOrigin::Sandbox))
+}
+
+fn only_unknown_limit(checks: &[Check]) -> bool {
+    let mut refused = checks.iter().filter_map(Check::reason);
+    refused.next() == Some(VENDOR_UNKNOWN) && refused.next().is_none()
+}
+
+fn can_offer_unknown_limit(
+    service: &Service,
+    row: &AccountRecord,
+    checks: &[Check],
+    gates: Gates,
+) -> bool {
+    gates.offers_unknown_confirmation()
+        && only_unknown_limit(checks)
+        && row.account.kind == AccountKind::Subscription
+        && super::unusable_reason(&row.account).is_none()
+        && !full_limit_key(service, row)
+}
+
+fn note_unknown_limit(refusal: &mut Error<ErrorCode>) {
+    refusal
+        .details
+        .insert(super::unknown_limit::FIELD.into(), json!(true));
+}
+
+fn check_stale_unknown_press(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    gates: Gates,
+) -> Result<()> {
+    let Gates::PressedAtUnknown(press) = gates else {
+        return Ok(());
+    };
+    let saved = project
+        .map(|id| store.project(id))
+        .transpose()
+        .map_err(store_error)?
+        .flatten();
+    let plan = project_plan(store, saved.as_ref(), None).map_err(store_error)?;
+    let listed = plan
+        .as_ref()
+        .is_some_and(|plan| managed::entry(plan, &row.account.id).is_some());
+    let stop = unanswered_stop(service, store, row, now(), gates).map_err(store_error)?;
+    // Outside a plan only such a stop puts the question. A newer stop or a newer answer ends it.
+    let holds = match (stop, press.stop) {
+        (Some(stop), Some(shown)) => stop.holds(shown),
+        (None, None) => listed,
+        _ => false,
+    };
+    if !press.agrees(service, row) || !holds {
+        return Err(super::unknown_limit::retry());
+    }
+    Ok(())
+}
+
+/// The same before a relaunch ends its agent: a yes that no longer holds costs nobody the agent.
+pub(crate) fn check_unknown_press(
+    service: &Service,
+    store: &Store,
+    id: &str,
+    project: Option<&str>,
+    gates: Gates,
+) -> Result<()> {
+    if !matches!(gates, Gates::PressedAtUnknown(_)) {
+        return Ok(());
+    }
+    check_stale_unknown_press(service, store, &get(store, id)?, project, gates)
+}
+
+pub(crate) fn confirmed_unknown(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    at: i64,
+    gates: Gates,
+) -> std::result::Result<bool, StoreError> {
+    if !matches!(gates, Gates::PressedAtUnknown(press) if press.agrees(service, row))
+        || full_limit_key(service, row)
+    {
+        return Ok(false);
+    }
+    let checks = asked_checks(
+        service,
+        store,
+        row,
+        (project, None),
+        at,
+        false,
+        Gates::PressedWithUnknown,
+    )?;
+    Ok(only_unknown_limit(&checks))
+}
+
+pub(crate) fn has_limit_offer(refusal: &Error<ErrorCode>) -> bool {
+    refusal.details.contains_key("confirm_full_limit")
+        || refusal.details.contains_key(super::unknown_limit::FIELD)
+}
+
+pub(crate) fn can_offer_unknown(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    at: i64,
+    gates: Gates,
+) -> std::result::Result<bool, StoreError> {
+    if !gates.offers_unknown_confirmation() {
+        return Ok(false);
+    }
+    let checks = asked_checks(service, store, row, (project, None), at, false, gates)?;
+    Ok(can_offer_unknown_limit(service, row, &checks, gates)
+        && refuse_held(store, &row.account.id).is_ok())
 }
 
 /// The record as a start that somebody asked for judges an account that nobody can ask: what was
@@ -692,13 +1057,67 @@ pub(crate) fn judged(
 /// The vendor gate of a record with a window that is known as used up and has not reset. It names
 /// no end when a window of those names none.
 pub(crate) fn used_up(row: &AccountRecord, at: i64) -> Option<AccountLimitGate> {
+    full_window(row, at, true)
+}
+
+fn fresh_for_press(service: &Service, row: &AccountRecord, at: i64) -> bool {
+    row.account
+        .limits
+        .as_ref()
+        .and_then(|reading| reading.age_ms(at))
+        .is_some_and(|age| age <= service.accounts.limits.fresh_ms)
+}
+
+/// Whether adehq has a way to ask the client of the account for its limits.
+pub(crate) fn can_ask_limits(row: &AccountRecord) -> bool {
+    !duty::cannot_be_asked(row)
+        && row
+            .account
+            .client
+            .definition()
+            .capabilities
+            .limit_probe
+            .is_some()
+}
+
+/// The question about such a window gives the time of its reading.
+fn stale_undated_full(service: &Service, row: &AccountRecord, at: i64) -> bool {
+    !fresh_for_press(service, row, at)
+        && full_window(row, at, false).is_none()
+        && used_up(row, at).is_some()
+}
+
+/// A used-up window without a reset holds a press at any age while a question can bring a newer
+/// answer. Where nobody can ask, an old one holds only a press that may cost money.
+fn full_window_for_press(
+    service: &Service,
+    row: &AccountRecord,
+    at: i64,
+) -> Option<AccountLimitGate> {
+    let allow_undated = fresh_for_press(service, row, at)
+        || can_ask_limits(row)
+        || full_limit_may_charge(service, row);
+    full_window(row, at, allow_undated)
+}
+
+pub(crate) fn refresh_full_before_press(service: &Service, row: &AccountRecord, at: i64) -> bool {
+    can_ask_limits(row)
+        && full_confirmation_reading(service, row).is_some_and(|reading| {
+            reading
+                .age_ms(at)
+                .is_none_or(|age| age > service.accounts.limits.fresh_ms)
+        })
+        && full_window_for_press(service, row, at).is_some()
+}
+
+fn full_window(row: &AccountRecord, at: i64, allow_undated: bool) -> Option<AccountLimitGate> {
     let windows = row.account.limits.as_ref()?.windows.iter();
     let end =
         |window: &AccountLimitWindow| window.resets_at.as_deref().and_then(parse_limit_timestamp);
     let full = |window: &&AccountLimitWindow| {
         let used = window.used_percent.as_ref().and_then(Number::as_f64);
         (window.reached || used.is_some_and(|used| used >= 100.0))
-            && end(window).is_none_or(|end| end > at)
+            && end(window).map_or(allow_undated, |end| end > at)
     };
     let full: Vec<_> = windows.filter(full).collect();
     let last = full.iter().max_by_key(|window| end(window))?;
@@ -711,6 +1130,61 @@ pub(crate) fn used_up(row: &AccountRecord, at: i64) -> Option<AccountLimitGate> 
     })
 }
 
+/// A session's full window cannot settle whether the vendor released it early. An askable
+/// account gets one ordinary quota read before a start is picked or refused on that evidence.
+pub(crate) fn needs_full_answer(row: &AccountRecord, at: i64) -> bool {
+    row.account.client == AccountClient::ClaudeCode
+        && !duty::cannot_be_asked(row)
+        && row.account.limits.as_ref().is_some_and(|reading| {
+            reading.source == crate::wire::accounts::LimitSource::ClaudeStatusline
+        })
+        && used_up(row, at).is_some()
+}
+
+/// The exact full sample a person confirmed at the spawn, if it still holds the account.
+pub(crate) fn confirmed_full_at(
+    service: &Service,
+    row: &AccountRecord,
+    at: i64,
+    gates: Gates,
+) -> Option<i64> {
+    if !gates.confirms_full_reading(service, row)
+        || full_window_for_press(service, row, at).is_none()
+    {
+        return None;
+    }
+    full_confirmation_reading(service, row)
+        .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+}
+
+/// A restored wait can defer to a direct press only where the vendor gate will
+/// still give the person a meaningful account decision.
+pub(crate) fn can_offer_full_confirmation(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    at: i64,
+) -> std::result::Result<bool, StoreError> {
+    if full_confirmation_reading(service, row).is_none()
+        || full_window_for_press(service, row, at).is_none()
+    {
+        return Ok(false);
+    }
+    Ok(asked_checks(
+        service,
+        store,
+        row,
+        (project, None),
+        at,
+        false,
+        Gates::Pressed,
+    )?
+    .iter()
+    .find_map(Check::reason)
+        == Some("vendor_limit_reached"))
+}
+
 /// `start_refusal` for a start that somebody asked for on an account that they or the plan named.
 pub(crate) fn asked_refusal(
     service: &Service,
@@ -720,28 +1194,232 @@ pub(crate) fn asked_refusal(
     at: i64,
     gates: Gates,
 ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
+    if let Some(refusal) = full_press_refusal(service, row, at, gates) {
+        return Ok(Some(refusal));
+    }
     let unread = service.never_numbered(store, row, at, gates)?;
-    let limits = &service.accounts.limits;
-    Ok(
-        asked_checks(limits, store, row, (project, None), at, unread)?
-            .into_iter()
-            .find_map(|check| check.refusal(&row.account.id))
-            .map(|refusal| says_unaskable(row, refusal)),
+    let checks = asked_checks(service, store, row, (project, None), at, unread, gates)?;
+    let offer = can_offer_unknown_limit(service, row, &checks, gates)
+        && refuse_held(store, &row.account.id).is_ok();
+    Ok(checks
+        .iter()
+        .find_map(|check| check.refusal(&row.account.id))
+        .map(|mut refusal| {
+            if offer {
+                note_unknown_limit(&mut refusal);
+            }
+            says_unaskable(service, row, refusal, gates, None)
+        }))
+}
+
+/// The last account checks for a person's start, with the same reading and terms that the
+/// terminal will use. The terminal menu can use this before it commits its own spawn.
+pub(crate) fn check_person_start(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    gates: Gates,
+    non_metered: bool,
+) -> Result<Option<i64>> {
+    service.require_account_home(row)?;
+    refuse_held(store, &row.account.id)?;
+    if let Some(reason) = super::unusable_reason(&row.account) {
+        return Err(super::unusable(&row.account.id, reason));
+    }
+    let at = now();
+    let confirmation = confirmed_full_at(service, row, at, gates);
+    let confirmed_unknown =
+        confirmed_unknown(service, store, row, project, at, gates).map_err(store_error)?;
+    let metered = if non_metered && confirmation.is_none() && !confirmed_unknown {
+        super::moves::metered_refusal(row)
+    } else {
+        None
+    };
+    if gates.confirmation_pointer().is_none()
+        && !gates.offers_unknown_confirmation()
+        && let Some(refusal) = &metered
+    {
+        return Err(refusal.clone());
+    }
+    let refused = asked_refusal(service, store, row, project, at, gates).map_err(store_error)?;
+    if gates.confirmation_pointer().is_none()
+        && let Some(refusal) = &metered
+        && !refused
+            .as_ref()
+            .is_some_and(|refusal| refusal.details.contains_key(super::unknown_limit::FIELD))
+    {
+        return Err(refusal.clone());
+    }
+    if let Some(refusal) = refused {
+        return Err(refusal);
+    }
+    check_stale_unknown_press(service, store, row, project, gates)?;
+    if let Some(refusal) = metered {
+        return Err(refusal);
+    }
+    Ok(confirmation)
+}
+
+pub(crate) fn mark_full_offer_fresh(refusal: &mut Error<ErrorCode>, fresh: Option<&str>) {
+    if let Some(fresh) = fresh
+        && let Some(confirmation) = refusal.details.get_mut("confirm_full_limit")
+        && confirmation.get("read_at").and_then(Value::as_str) == Some(fresh)
+    {
+        confirmation["fresh"] = json!(true);
+    }
+}
+
+/// Keep the original no-account refusal and its candidates, and offer the named full account.
+pub(crate) fn copy_full_offer(
+    failure: &mut Error<ErrorCode>,
+    client: AccountClient,
+    offer: &Error<ErrorCode>,
+) {
+    failure.details.insert("client".into(), json!(client));
+    for key in [
+        "account_id",
+        "confirm_full_limit",
+        super::unknown_limit::FIELD,
+        "resets_at",
+    ] {
+        if let Some(value) = offer.details.get(key) {
+            failure.details.insert(key.into(), value.clone());
+        }
+    }
+}
+
+/// The refusal names the next known reset while leaving the account choice to the person.
+pub(crate) fn note_ambiguous_full(
+    refusal: &mut Error<ErrorCode>,
+    first: &Error<ErrorCode>,
+    second: &Error<ErrorCode>,
+) {
+    refusal
+        .details
+        .insert("choose_full_account".into(), json!(true));
+    if let Some(reset) = [first, second]
+        .into_iter()
+        .filter_map(|offer| offer.details.get("resets_at").and_then(Value::as_str))
+        .min()
+    {
+        refusal.details.insert("retry_at".into(), json!(reset));
+    }
+}
+
+pub(crate) fn full_limit_key(service: &Service, row: &AccountRecord) -> bool {
+    row.account.has_no_plan() || service.accounts.proofs.names_a_key(row)
+}
+
+pub(crate) fn full_limit_may_charge(service: &Service, row: &AccountRecord) -> bool {
+    full_limit_may_charge_with(row, || antigravity_charge_settings(service, row))
+}
+
+pub(super) fn antigravity_charge_settings(
+    service: &Service,
+    row: &AccountRecord,
+) -> (Option<bool>, Option<bool>) {
+    (
+        super::agy_usage::credits_at(row.canonical.as_path()).ok(),
+        crate::agents::antigravity::adc_enabled(service.platform.paths.home()).ok(),
     )
+}
+
+pub(super) fn full_limit_may_charge_with(
+    row: &AccountRecord,
+    antigravity: impl FnOnce() -> (Option<bool>, Option<bool>),
+) -> bool {
+    row.account.is_metered()
+        || row.account.client == AccountClient::Antigravity && {
+            let (credits, cloud) = antigravity();
+            credits.unwrap_or(true) || cloud.unwrap_or(true)
+        }
+        || row.account.client == AccountClient::Codex
+            && !row.account.limits.as_ref().is_some_and(|reading| {
+                reading.codex_credits.as_ref().is_some_and(|credits| {
+                    credits.unlimited == Some(false)
+                        && credits.balance.as_ref().and_then(Number::as_f64) == Some(0.0)
+                })
+            })
+}
+
+fn full_press_refusal(
+    service: &Service,
+    row: &AccountRecord,
+    at: i64,
+    gates: Gates,
+) -> Option<Error<ErrorCode>> {
+    gates.confirmation_pointer()?;
+    let reason = if full_limit_key(service, row) {
+        "billing_unverified"
+    } else if let Gates::PressedAtFull(press) = gates
+        && !press.confirm_extra_charge
+        && full_window_for_press(service, row, at).is_none()
+    {
+        return super::moves::metered_refusal(row).or_else(|| {
+            (row.account.client == AccountClient::Antigravity
+                && full_limit_may_charge(service, row))
+            .then(|| super::billing_route::AntigravityRefusal::ExtraCharges.error(&row.account.id))
+        });
+    } else {
+        return None;
+    };
+    Some(error(
+        ErrorCode::AccountUnusable,
+        "The confirmed account cannot start under the current terms",
+        false,
+        json!({"account_id": row.account.id, "reason": reason}),
+    ))
+}
+
+fn full_confirmation_reading<'a>(
+    service: &Service,
+    row: &'a AccountRecord,
+) -> Option<&'a AccountLimitReading> {
+    row.account.limits.as_ref().filter(|reading| {
+        !full_limit_key(service, row) && parse_limit_timestamp(&reading.read_at).is_some()
+    })
 }
 
 /// A refusal for a share or a ceiling that cannot be checked says so where the account can never
 /// be asked, and where a key pays, which has no such numbers: the window then says what the person
 /// can do (accounts.md 6.4).
-fn says_unaskable(row: &AccountRecord, mut refusal: Error<ErrorCode>) -> Error<ErrorCode> {
+fn says_unaskable(
+    service: &Service,
+    row: &AccountRecord,
+    mut refusal: Error<ErrorCode>,
+    gates: Gates,
+    fresh_read_at: Option<&str>,
+) -> Error<ErrorCode> {
     let reason = refusal
         .details
         .get("reason")
         .and_then(|reason| reason.as_str());
-    if matches!(reason, Some("share_unknown" | "ceiling_unknown"))
-        && (duty::cannot_be_asked(row) || row.account.payer() == Payer::Key)
-    {
-        refusal.details.insert("unaskable".into(), json!(true));
+    match reason {
+        Some("share_unknown" | "ceiling_unknown")
+            if duty::cannot_be_asked(row) || row.account.payer() == Payer::Key =>
+        {
+            refusal.details.insert("unaskable".into(), json!(true));
+        }
+        Some("vendor_limit_reached") if gates.offers_full_confirmation() => {
+            let at = now();
+            if let Some(reading) = full_confirmation_reading(service, row)
+                && full_window_for_press(service, row, at).is_some()
+            {
+                let mut confirmation = json!({"read_at": reading.read_at});
+                if full_limit_may_charge(service, row) {
+                    confirmation["may_charge_extra"] = json!(true);
+                }
+                if stale_undated_full(service, row, at) {
+                    confirmation["stale_undated"] = json!(true);
+                }
+                refusal
+                    .details
+                    .insert("confirm_full_limit".into(), confirmation);
+                mark_full_offer_fresh(&mut refusal, fresh_read_at);
+            }
+        }
+        _ => {}
     }
     refusal
 }
@@ -838,7 +1516,16 @@ impl Service {
     ) -> std::result::Result<bool, StoreError> {
         let pays = match row.account.payer() {
             Payer::Plan => gates.asked(),
-            Payer::Token => matches!(gates, Gates::Pressed | Gates::AskedOnOwn),
+            Payer::Token => matches!(
+                gates,
+                Gates::Pressed
+                    | Gates::PressedWithUnknown
+                    | Gates::PressedByPlan
+                    | Gates::PressedWithoutFull
+                    | Gates::PressedAtFull(_)
+                    | Gates::PressedAtUnknown(_)
+                    | Gates::AskedOnOwn
+            ),
             Payer::Key | Payer::Untold => false,
         };
         let full =
@@ -858,7 +1545,8 @@ impl Service {
         project: Option<&str>,
         gates: Gates,
     ) -> Result<()> {
-        self.check_start_gates_with_read(id, project, gates, false)
+        self.check_start_gates_with_read(id, project, gates, StartLimitCheck::default())
+            .map(|_| ())
     }
 
     pub(crate) fn check_start_gates_with_read(
@@ -866,35 +1554,88 @@ impl Service {
         id: &str,
         project: Option<&str>,
         gates: Gates,
-        already_asked: bool,
-    ) -> Result<()> {
+        prior: StartLimitCheck<'_>,
+    ) -> Result<bool> {
         let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
-        let mut first = !already_asked;
+        let asked = prior.account == Some(id);
+        if gates == Gates::Skipped {
+            return Ok(asked);
+        }
+        let mut first = !asked && !matches!(gates, Gates::PressedAtUnknown(_));
+        let mut fresh_read_at = prior.fresh.filter(|_| asked).map(str::to_owned);
+        // The yes of a person answers for what the client did not say.
+        let mut asked_after_stop = matches!(gates, Gates::PressedAtUnknown(_));
+        let ask = || match gates {
+            Gates::StrictHandover
+            | Gates::Pressed
+            | Gates::PressedWithUnknown
+            | Gates::PressedByPlan
+            | Gates::PressedWithoutFull
+            | Gates::PressedAtFull(_)
+            | Gates::PressedAtUnknown(_) => self.read_limits_for_press(id, prior.wait),
+            _ => self.read_limits_for_start(id).ok().flatten(),
+        };
         loop {
             let refusal = {
                 let store = handle.lock().expect("store poisoned");
                 let row = get(&store, id)?;
                 let (limits, at) = (&self.accounts.limits, now());
-                let checks = if gates.asked() {
+                if (first && gates.offers_full_confirmation())
+                    || gates.offers_unknown_confirmation()
+                {
+                    refuse_held(&store, id)?;
+                }
+                if let Some(refusal) = full_press_refusal(self, &row, at, gates) {
+                    return Err(refusal);
+                }
+                if first && gates.checks_full_window() && refresh_full_before_press(self, &row, at)
+                {
+                    drop(store);
+                    first = false;
+                    fresh_read_at = ask();
+                    continue;
+                }
+                if !asked_after_stop
+                    && let Some(stop) =
+                        unanswered_stop(self, &store, &row, at, gates).map_err(store_error)?
+                {
+                    first = false;
+                    asked_after_stop = true;
+                    if can_ask_limits(&row) {
+                        drop(store);
+                        fresh_read_at =
+                            self.read_limits_for_press_after(id, Some(stop.since()), prior.wait);
+                        continue;
+                    }
+                }
+                let checks = if gates.asked() || gates == Gates::StrictHandover {
                     // The client is asked once before its silence counts for nothing.
                     let unread = !first
                         && self
                             .never_numbered(&store, &row, at, gates)
                             .map_err(store_error)?;
-                    asked_checks(limits, &store, &row, (project, None), at, unread)
+                    asked_checks(self, &store, &row, (project, None), at, unread, gates)
                 } else {
                     checks(&store, &row, project, at, limits.fresh_ms)
                 }
                 .map_err(store_error)?;
-                let Some(check) = checks.into_iter().find(|check| check.reason().is_some()) else {
-                    return Ok(());
+                let offer = can_offer_unknown_limit(self, &row, &checks, gates);
+                let Some(check) = checks.iter().find(|check| check.reason().is_some()) else {
+                    check_stale_unknown_press(self, &store, &row, project, gates)?;
+                    return Ok(asked || (!first && !matches!(gates, Gates::PressedAtUnknown(_))));
                 };
-                if first && check.gate.state == LimitGateState::Unknown {
+                if first
+                    && (check.gate.state == LimitGateState::Unknown
+                        || check.kind == GateKind::VendorLimit && needs_full_answer(&row, at))
+                {
                     None
                 } else if gates.asked() {
-                    check
-                        .refusal(id)
-                        .map(|refusal| says_unaskable(&row, refusal))
+                    check.refusal(id).map(|mut refusal| {
+                        if offer {
+                            note_unknown_limit(&mut refusal);
+                        }
+                        says_unaskable(self, &row, refusal, gates, fresh_read_at.as_deref())
+                    })
                 } else {
                     check.refusal(id)
                 }
@@ -904,7 +1645,7 @@ impl Service {
             }
             first = false;
             // The read stores what it finds; its own errors leave the gate unknown.
-            let _ = self.read_limits_for_start(id);
+            fresh_read_at = ask();
         }
     }
 
@@ -935,13 +1676,15 @@ impl Service {
         let store = handle.lock().expect("store poisoned");
         let row = get(&store, id)?;
         let unaskable = duty::cannot_be_asked(&row);
-        let (limits, plan) = (&self.accounts.limits, (Some(project), Some(draft)));
-        let refusal = asked_checks(limits, &store, &row, plan, now(), false)
+        let plan = (Some(project), Some(draft));
+        let refusal = asked_checks(self, &store, &row, plan, now(), false, Gates::Pressed)
             .map_err(store_error)?
             .into_iter()
             .filter(|check| unaskable || check.gate.state != LimitGateState::Unknown)
             .find_map(|check| check.refusal(id));
-        refusal.map_or(Ok(()), |refusal| Err(says_unaskable(&row, refusal)))
+        refusal.map_or(Ok(()), |refusal| {
+            Err(says_unaskable(self, &row, refusal, Gates::Pressed, None))
+        })
     }
 
     /// The project's current share of every live subscription (accounts.md 4.4).

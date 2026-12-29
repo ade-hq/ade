@@ -119,6 +119,10 @@ async fn the_first_agent_starts_by_hand_on_the_only_unchecked_subscription() {
     let error = &refused["error"];
     assert_eq!(error["code"], "account_unusable", "{refused}");
     assert_eq!(error["details"]["reason"], "vendor_limit_reached");
+    assert!(
+        error["details"]["confirm_full_limit"]["read_at"].is_string(),
+        "{refused}"
+    );
 }
 
 /// The PM's start asks the person about extra charges, as in a project that chose no accounts, and

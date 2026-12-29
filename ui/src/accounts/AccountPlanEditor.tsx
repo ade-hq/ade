@@ -729,6 +729,9 @@ export function AccountPlanEditor(props: {
     conflict() || cutShort(action.error()) ? null : action.error();
 
   function Row(row: { id: string; hidden: boolean }) {
+    watch.showAccounts?.(() =>
+      row.hidden || !limitsOf(row.id) ? [] : [row.id],
+    );
     return (
       <Show when={accountById(row.id)}>
         {(account) => (
@@ -744,6 +747,7 @@ export function AccountPlanEditor(props: {
             }
             reading={watch.reading(row.id)}
             readFailed={watch.readFailed(row.id)}
+            visibleRefresh={watch.result()?.visible_refresh}
             working={working().get(row.id)}
             hidden={row.hidden}
             choosing={choosing()}

@@ -13,14 +13,12 @@ use std::{
     time::SystemTime,
 };
 
-use ade_platform::{FileIdentity, HostOs, file_identity, host_os};
+use ade_platform::{FileIdentity, file_identity};
 use serde::{Deserialize, de::IgnoredAny};
 
 /// How the sign-in looked at one moment. It lives in memory only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Mark {
-    /// The client keeps it in the keychain of macOS, where adehq does not look.
-    Elsewhere,
     Files {
         files: BTreeMap<PathBuf, Stamp>,
         key: bool,
@@ -48,15 +46,19 @@ impl Mark {
     /// `state` is the file with the client's own state, and `profiles` the folder with the profiles
     /// of the Console.
     pub(super) fn of(home: &Path, state: &Path, profiles: &Path) -> Self {
-        if host_os() == HostOs::Macos {
-            return Self::Elsewhere;
-        }
         look(home, state, profiles).unwrap_or(Self::Unreadable)
     }
 
     /// Whether `now` shows the same sign-in.
     pub(crate) fn is_still(&self, now: &Self) -> bool {
         *self != Self::Unreadable && self == now
+    }
+
+    /// The answer was asked for this start. On macOS an unavailable observation can stay
+    /// unavailable, but a different observation holds the start.
+    pub(crate) fn allows_start(&self, now: &Self) -> bool {
+        self.is_still(now)
+            || (super::recovery_payer::scoped() && *self == Self::Unreadable && self == now)
     }
 }
 

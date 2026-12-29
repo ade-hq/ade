@@ -38,6 +38,8 @@ mod slow;
 mod sprints;
 mod strictness;
 pub mod tasks;
+mod undated_limits;
+pub(crate) use undated_limits::{NewestStop, UNDATED_LIMIT_HANDOFF_MS};
 mod usage;
 pub(crate) mod window_close;
 

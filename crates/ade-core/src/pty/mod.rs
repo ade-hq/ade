@@ -70,7 +70,7 @@ use crate::{
             AccountClient, AdapterNote, AdapterReportSource, AdapterSession, AdapterSessionMode,
             AdapterState, AdapterVerification, ReportArgs,
         },
-        common::{Error, ErrorCode, Principal, Size},
+        common::{Error, ErrorCode, Principal, PrincipalKind, Size},
         envelope::Success,
         events::SubscriptionData,
         terminals::{
@@ -107,6 +107,8 @@ pub(crate) struct Manager {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     survivors: Mutex<Kept>,
     role_operations: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    /// The agents that a person's press starts just now, with the operation of that press.
+    presses: Arc<Mutex<HashMap<String, uuid::Uuid>>>,
     /// The threads of account moves that run (accounts.md 5.4).
     move_threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     gate_clock: Arc<lifecycle::GateClock>,
@@ -117,6 +119,8 @@ pub(crate) struct Manager {
     histories: Mutex<HashMap<String, usize>>,
     standing: crate::agents::standing::Standings,
     unanswered: Mutex<HashMap<String, lifecycle::Unanswered>>,
+    /// The agents of the queued tasks, as the first pass read each.
+    seen_dispatches: Mutex<HashMap<String, lifecycle::First>>,
     kept_off: Mutex<lifecycle::KeptOff>,
 }
 
@@ -136,6 +140,10 @@ struct Session {
     move_cancelled: AtomicBool,
     /// Stops of the role that wait until its turn ends.
     pending_stops: std::sync::atomic::AtomicUsize,
+    /// How often somebody stopped or removed the role. A start that asks a client meanwhile compares.
+    stops: std::sync::atomic::AtomicU64,
+    /// Restarts that wait for the download of the dialogue's Claude Code.
+    downloads: std::sync::atomic::AtomicUsize,
     /// The generation that ends to make room for the next one, while that one is not stored yet, and
     /// whether its agent was at rest.
     replaced: Mutex<Option<(u64, bool)>>,
@@ -298,6 +306,10 @@ impl Running {
 }
 
 impl Session {
+    fn stops(&self) -> u64 {
+        self.stops.load(Ordering::Acquire)
+    }
+
     /// The id of the move that owns the tab now.
     fn moving(&self) -> Option<String> {
         self.moving.lock().expect("PTY move poisoned").clone()
@@ -707,6 +719,10 @@ impl Manager {
         }
         open_wait::note_wait(service, store, &mut state, report)?;
         let verified = state.binding.session.verification == AdapterVerification::Verified;
+        let vendor_sample =
+            (accepted && verified && state.binding.client == AccountClient::ClaudeCode)
+                .then(|| state.observe_vendor_turn(report, &before, at))
+                .flatten();
         let effects = state.take_effects();
         // A long prompt cuts its report down to the name, and the line went out all the same.
         if accepted || report.truncated {
@@ -775,20 +791,37 @@ impl Manager {
                 )?;
             }
         }
-        if accepted
-            && verified
-            && state.profile.current()
-            && report.source == AdapterReportSource::ClaudeStatusline
-            && state.saw_new_api_response(&before)
-            && let Some(account) = service.record_claude_limits(
-                store,
-                &report.terminal_id,
-                report.generation,
-                &report.payload,
-                at,
-            )?
-        {
-            *gates = Some(GateScope::Account(account));
+        if accepted && verified && state.profile.current() {
+            let sample = vendor_sample
+                .as_ref()
+                .map(|(sample, began_at)| (&sample.rates, (sample.at, Some(*began_at))))
+                .or_else(|| {
+                    if report.source != AdapterReportSource::ClaudeStatusline
+                        || !state.saw_new_api_response(&before)
+                    {
+                        return None;
+                    }
+                    report
+                        .payload
+                        .get("rate_limits")?
+                        .as_object()
+                        .map(|rates| (rates, (at, None)))
+                });
+            if let Some((rates, time)) = sample {
+                let confirmed_at = state.vendor_quota_confirmed_at;
+                if let Some(account) = service.record_claude_reported_limits(
+                    store,
+                    (&report.terminal_id, report.generation),
+                    rates,
+                    time,
+                    &mut state.vendor_quota_confirmed_at,
+                )? {
+                    *gates = Some(GateScope::Account(account));
+                }
+                if confirmed_at != state.vendor_quota_confirmed_at {
+                    store.save_claude(&report.terminal_id, &state)?;
+                }
+            }
         }
         // A dialogue draws no status line, and its proof of a limit may be completed by a hook.
         // A terminal's limits come by its status line, above.
@@ -843,6 +876,7 @@ impl Manager {
             sessions: Mutex::default(),
             survivors: Mutex::default(),
             role_operations: Mutex::default(),
+            presses: Arc::default(),
             move_threads: Mutex::default(),
             gate_clock: Arc::default(),
             wait_changed: Arc::default(),
@@ -850,6 +884,7 @@ impl Manager {
             histories: Mutex::default(),
             standing: Default::default(),
             unanswered: Mutex::default(),
+            seen_dispatches: Mutex::default(),
             kept_off: Mutex::default(),
         }
     }
@@ -1034,6 +1069,8 @@ impl Manager {
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),
             pending_stops: Default::default(),
+            stops: Default::default(),
+            downloads: Default::default(),
             replaced: Mutex::default(),
             wait_changed: self.wait_changed.clone(),
         })
@@ -1125,6 +1162,7 @@ impl Manager {
             terminal.seq_head = 0;
         }
         if let Some(session) = self.get(&terminal.id) {
+            terminal.dialogue_downloading = session.downloads.load(Ordering::Acquire) > 0;
             if let Some(running) = session
                 .running()
                 .filter(|running| running.generation == terminal.generation)
@@ -1233,6 +1271,29 @@ impl Manager {
                         )
                 })
                 .map(|reading| reading.wait);
+            // The resumed tab can show its held letters before the account handoff is due.
+            if terminal.waits.as_ref().is_none_or(|wait| {
+                wait.reason == WaitReason::Limit
+                    && !wait
+                        .id
+                        .starts_with(crate::agents::waits::UNDATED_LIMIT_WAIT)
+            }) && unread > 0
+                && adapter.pressed_with_held_dispatch
+                && let Some(limit) = adapter.carried()
+                && (limit.resets_at.is_some_and(|reset| reset > at)
+                    || store
+                        .undated_limit(&terminal.id, terminal.generation)?
+                        .is_some())
+            {
+                terminal.waits = Some(crate::wire::terminals::Waits {
+                    id: format!("limit_dispatch:{}:{}", limit.generation, limit.since),
+                    reason: WaitReason::Limit,
+                    since: crate::supervisor::timestamp(limit.since),
+                    obstacle: None,
+                    paid_elsewhere: None,
+                    by_room: false,
+                });
+            }
             // Whatever waits for the person goes first. A letter does not: the tab's header keeps
             // the agent's state beside it (waiting.md 2).
             let waits = &terminal.waits;
@@ -1258,9 +1319,13 @@ impl Manager {
                 && (!lease.active
                     || lease.terminal != terminal.id
                     || lease.generation != terminal.generation
-                    || generations.last().is_some_and(|generation| {
-                        generation.ended_at.is_some() && generation.survivors == Survivors::Possible
-                    }))
+                    // A list brings the generations of every tab.
+                    || (generations.iter())
+                        .rfind(|generation| generation.terminal_id == terminal.id)
+                        .is_some_and(|generation| {
+                            generation.ended_at.is_some()
+                                && generation.survivors == Survivors::Possible
+                        }))
             {
                 binding.session.resumable = false;
                 binding.notes.push(AdapterNote::LeaseHeld);
@@ -1292,6 +1357,27 @@ impl Manager {
                     terminal.account_move_blocked.as_ref(),
                     account.map(|account| account.account_id.as_str()),
                 )?;
+                // Only a person who has to start the agent needs to know it.
+                if terminal.limit_goes_on == Some(false)
+                    && let (Some(stop), Some(project), Some(account)) =
+                        (&binding.gate_stop, &terminal.project_id, account)
+                {
+                    // A list brings the generations of every tab.
+                    let ended = generations
+                        .iter()
+                        .find(|generation| {
+                            generation.terminal_id == terminal.id
+                                && generation.n == terminal.generation
+                        })
+                        .and_then(|generation| generation.ended_at);
+                    terminal.limit_room = lifecycle::managed_plan::room_since_stop(
+                        store,
+                        project,
+                        ((&terminal.id, terminal.generation), ended),
+                        stop,
+                        &account.account_id,
+                    )?;
+                }
             }
             let model_change = adapter
                 .session_model
@@ -1663,7 +1749,15 @@ impl Manager {
                 service.trace("size_owner_resize_failed");
             }
         }
-        let _pass = enter(fence, principal)?;
+        let quota = (matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
+            && input::presses_enter(&data))
+        .then(|| {
+            let shared = service.store_handle()?;
+            let store = shared.lock().expect("store poisoned");
+            message_limit_question(service, &store, &session.id, process.generation)
+        })
+        .flatten();
+        let pass = enter(fence, principal)?;
         let stood = process.writer.line_stands();
         let completion = reserved.submit(data)?;
         if process.writer.line_stands() != stood {
@@ -1672,6 +1766,8 @@ impl Manager {
         if let Some(agent) = &process.agent {
             agent.input();
         }
+        drop(pass);
+        service.read_limits_after_message(quota);
         Ok(completion)
     }
 
@@ -1896,6 +1992,21 @@ impl Manager {
     }
 
     pub(crate) fn follow_limit_account(&self, service: &Service, store: &Store, account: &str) {
+        let publish_resolved = || -> std::result::Result<(), StoreError> {
+            if store.undated_limit_handed_off(account)? {
+                for (id, generation, _, _) in store.undated_limit_candidates(Some(account))? {
+                    if store.undated_limit(&id, generation)?.is_none()
+                        && let Some(row) = store.terminal(&id)?
+                    {
+                        let _ = self.publish_updated(service, store, row);
+                    }
+                }
+            }
+            Ok(())
+        };
+        if publish_resolved().is_err() {
+            service.trace("recovery.undated_limit_publish_failed");
+        }
         match self.limit_tabs_for_account(store, account) {
             Ok(tabs) => self.refresh_limit_tabs(service, store, &tabs),
             Err(_) => service.trace("account.limit_notice_follow_failed"),
@@ -2054,6 +2165,27 @@ impl Manager {
         }
         Ok(())
     }
+}
+
+fn message_limit_question(
+    service: &Service,
+    store: &Store,
+    terminal: &str,
+    generation: u64,
+) -> Option<(String, i64)> {
+    let question = || -> std::result::Result<_, StoreError> {
+        let Some((id, limit)) = store.undated_limit(terminal, generation)? else {
+            return Ok(None);
+        };
+        Ok(store
+            .account(&id)?
+            .filter(|row| row.reads_undated_limits())
+            .map(|_| (id, limit.since)))
+    };
+    question().unwrap_or_else(|_| {
+        service.trace("recovery.message_limit_read_failed");
+        None
+    })
 }
 
 fn terminal(store: &Store, id: &str) -> Result<TerminalRecord> {
