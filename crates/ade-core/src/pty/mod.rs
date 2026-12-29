@@ -852,8 +852,17 @@ impl Manager {
         {
             return Ok(ClaudeReport::DisplayOnly);
         }
+        let next_qwen_prompt = state.binding.client == AccountClient::QwenCode
+            && report.event.as_deref() == Some("UserPromptSubmit");
         let accepted = if copied && report.event.as_deref() == Some("SessionStart") {
             true
+        } else if next_qwen_prompt {
+            let good = service.qwen_success_before_report(
+                store,
+                &report.terminal_id,
+                report.generation,
+            )?;
+            state.report_with_qwen_success(report, at, good)
         } else {
             state.report(report, at)
         };
@@ -885,7 +894,7 @@ impl Manager {
             (accepted && verified && state.binding.client == AccountClient::ClaudeCode)
                 .then(|| state.observe_vendor_turn(report, &before, at))
                 .flatten();
-        let effects = state.take_effects();
+        let effects = state.take_timed_effects();
         // A long prompt cuts its report down to the name, and the line went out all the same.
         if accepted || report.truncated {
             let stood = process.writer.line_stands();
@@ -958,13 +967,13 @@ impl Manager {
         }
         // Qwen Code's account evidence (adapters.md 6.4), for the verified binding's own account.
         if accepted && verified && state.profile.current() {
-            for effect in effects {
-                service.record_qwen_effect(
+            for (effect, evidence_at) in effects {
+                service.record_timed_qwen_effect(
                     store,
                     &report.terminal_id,
                     report.generation,
                     effect,
-                    at,
+                    (evidence_at, at),
                 )?;
             }
         }

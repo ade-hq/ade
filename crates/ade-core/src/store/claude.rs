@@ -641,16 +641,18 @@ impl Store {
                     continue;
                 }
             }
-            // One that saw no turn leaves the session where it stood. A turn can be known by its
-            // end alone: Codex writes it in the rollout without a prompt hook, and Qwen Code and
-            // Antigravity report no start.
-            if !past.began_turn() && ended.is_none() {
+            let own_stop = codex
+                .then(|| crate::agents::codex_binding::own_limit_ended_at(&past))
+                .flatten();
+            // A generation without a turn or its own stop leaves the session where it stood.
+            // Codex may show only the end in the rollout. Qwen Code and Antigravity report no start.
+            if !past.began_turn() && ended.is_none() && own_stop.is_none() {
                 continue;
             }
             if !same || past.ended_in != Some(AdapterState::AtLimit) {
                 return Ok((None, false));
             }
-            let since = ended.or(row.ended_at);
+            let since = ended.max(own_stop).or(row.ended_at);
             return Ok(since.map_or((None, false), |since| {
                 let resets_at = resets_at.or_else(|| read_reset(since));
                 still_waits(CarriedLimit {
