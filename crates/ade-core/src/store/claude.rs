@@ -1373,6 +1373,28 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn read_recovered_turn_end(
+        &self,
+        terminal: &str,
+        state: &mut Generation,
+        ended_at: Millis,
+    ) -> Result<(), StoreError> {
+        let mut through = ended_at;
+        if state.binding.client == AccountClient::Codex {
+            // A successor can write to the same rollout. Its start closes this read's window.
+            let successor: Option<Millis> = self.connection.query_row(
+                "SELECT MIN(started_at) FROM generations WHERE terminal_id = ?1 AND n > ?2",
+                params![terminal, sqlite_integer(state.generation)?],
+                |row| row.get(0),
+            )?;
+            if let Some(started_at) = successor {
+                through = through.min(started_at.saturating_sub(1));
+            }
+        }
+        state.read_turn_end_through(through);
+        Ok(())
+    }
+
     pub(crate) fn recover_claude(&mut self) -> Result<(), StoreError> {
         let ended = {
             let mut query = self.connection.prepare(
@@ -1405,6 +1427,7 @@ impl Store {
                 let unreadable = state.binding.notes.contains(&AdapterNote::UsageUnreadable)
                     || state.transcript().is_err();
                 set_unreadable(&mut state, unreadable);
+                self.read_recovered_turn_end(&terminal, &mut state, at)?;
                 // recovery.md: a generation settled after a power loss or a core
                 // crash keeps the limit it held, as an orderly end records it,
                 // before the adapter's end clears it.
@@ -1419,7 +1442,6 @@ impl Store {
                         at,
                     )?;
                 }
-                state.read_turn_end();
                 state.end(at);
                 self.save_claude(&terminal, &state)?;
             }

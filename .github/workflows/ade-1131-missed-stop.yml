@@ -1,8 +1,8 @@
-name: ADE-1131 missed stop baseline
+name: ADE-1131 missed stop product
 
 on:
   push:
-    branches: [DXVSI/probe-ade-1131-missed-stop]
+    branches: [DXVSI/probe-ade-1131-product]
 
 permissions:
   contents: read
@@ -17,7 +17,7 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  baseline:
+  product:
     if: github.repository == 'ade-hq/ade'
     strategy:
       fail-fast: false
@@ -40,7 +40,7 @@ jobs:
           export GIT_INDEX_FILE="$RUNNER_TEMP/ade-1131-index"
           git read-tree "$GITHUB_SHA"
           git update-index --force-remove -- .github/workflows/ade-1131-missed-stop.yml
-          test "$(git write-tree)" = 4a858ea46598ba05205992bf802bdd1ada33db2a
+          test "$(git write-tree)" = 50f48e6b56ff6e2fd1798ed6780825e9f2eaf2bd
           unset GIT_INDEX_FILE
           if [[ "$RUNNER_OS" == Windows ]]; then
             bash scripts/ci/hosted-setup.sh bun
@@ -52,7 +52,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build
       - run: cargo clippy --locked -p ade-core --tests --features sandbox -- -D warnings
-      - name: Check the first assertion of each case and all three controls
+      - name: Require all seven cases to pass by name
         run: |
           set -euo pipefail
           mkdir -p out
@@ -64,21 +64,16 @@ jobs:
             if [[ "$marker" == PASS && $rc == 0 ]] &&
                grep -Fq "::$name ... ok" "$log" &&
                grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"; then
-              echo "CONTROL $name"
-            elif [[ "$marker" != PASS && $rc == 101 ]] &&
-                 grep -Fq "::$name ... FAILED" "$log" &&
-                 grep -Fq 'test result: FAILED. 0 passed; 1 failed; 0 ignored;' "$log" &&
-                 grep -Fq "$marker" "$log"; then
-              echo "EXPECTED $name"
+              echo "PASSED $name"
             else
               echo "MISMATCH $name"
               errors=$((errors+1))
             fi
           }
-          check_case a_codex_stop_before_the_next_turn_still_holds_its_account "the running turn hid the stop from the account's launch gate"
-          check_case codex_exit_keeps_a_limit_written_after_the_last_poll "the final rollout read lost the stop"
-          check_case codex_limit_written_during_a_core_crash_is_recovered_once "restart lost the surviving client's written stop"
-          check_case qwen_next_prompt_reads_the_previous_prompts_late_subscription_402 "the next prompt lost the preceding subscription quota stop"
+          check_case a_codex_stop_before_the_next_turn_still_holds_its_account PASS
+          check_case codex_exit_keeps_a_limit_written_after_the_last_poll PASS
+          check_case codex_limit_written_during_a_core_crash_is_recovered_once PASS
+          check_case qwen_next_prompt_reads_the_previous_prompts_late_subscription_402 PASS
           check_case one_codex_read_of_a_stop_and_a_later_good_end_leaves_no_hold PASS
           check_case a_codex_stop_in_an_ordinary_terminal_does_not_hold_the_account PASS
           check_case qwen_next_prompt_does_not_book_other_billing_evidence_as_subscription_quota PASS
