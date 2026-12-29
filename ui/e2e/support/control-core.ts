@@ -622,7 +622,10 @@ export type WholeInput = {
 type WaitingAction =
   "answer" | "ask" | "next" | "recover" | "release" | "settle";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
-type TerminalProbe = (terminal: Common_Terminal) => void;
+type TerminalProbe = (
+  terminal: Common_Terminal,
+  preview?: Result<"account.plan.preview">,
+) => void;
 type ProjectProbe = (project: Common_Project) => void;
 type ClientsProbe = (clients: Common_AccountClientInfo[]) => void;
 type AccountProbe = (account: Common_Account) => void;
@@ -729,6 +732,7 @@ export type ControlSetup = {
     offerId: string;
     mayChargeExtra: boolean;
     paidElsewhere?: Common_PaidElsewhere;
+    nextOfferId?: string;
   };
   /** Hold the role snapshot until the case lets the core answer. */
   holdRoleList?: boolean;
@@ -1464,8 +1468,13 @@ function controlBridge(setup: BridgeSetup) {
     }
   };
   Object.assign(window, { ADE_CONTROL_WAITING: probe });
-  const publishTab: TerminalProbe = (published) => {
+  const publishTab: TerminalProbe = (published, preview) => {
     const terminal = withWait(published);
+    if (preview && terminal.agent)
+      setup.planPreviews = {
+        ...setup.planPreviews,
+        [terminal.agent.role_id]: preview,
+      };
     const at = setup.terminals.findIndex((item) => item.id === terminal.id);
     setup.terminals[at] = terminal;
     publish("terminal.updated", { terminal });
@@ -1985,6 +1994,33 @@ function controlBridge(setup: BridgeSetup) {
                 may_charge_extra: mayChargeExtra,
               },
             });
+          const current = setup.terminals.find(
+            (tab) => tab.agent?.role_id === args.role_id,
+          );
+          const currentAccount = current?.accounts?.find(
+            (binding) => binding.client === current?.agent?.session.client,
+          )?.account_id;
+          if (
+            current &&
+            current.generation !== args.expect_generation &&
+            currentAccount &&
+            currentAccount !== account
+          ) {
+            setup.unknownLimit = undefined;
+            return refuse(id, "conflict", {
+              reason: "account_changed",
+              expected_account_id: account,
+              account_id: currentAccount,
+              current: current.generation,
+            });
+          }
+          if (setup.unknownLimit.nextOfferId) {
+            setup.unknownLimit.offerId = setup.unknownLimit.nextOfferId;
+            delete setup.unknownLimit.nextOfferId;
+            return refuse(id, "conflict", {
+              reason: "unknown_limit_offer_changed",
+            });
+          }
         }
         const launch = setup.launches.shift();
         // accounts.md 3.1: no account of the client, refused before anything starts.
@@ -2525,13 +2561,17 @@ export async function waitingCore(
 }
 
 /** The core publishes a tab as it is now: restarted, lost, another state. */
-export function publishTerminal(page: Page, terminal: Common_Terminal) {
+export function publishTerminal(
+  page: Page,
+  terminal: Common_Terminal,
+  preview?: Result<"account.plan.preview">,
+) {
   return page.evaluate(
-    (terminal) =>
+    ({ terminal, preview }) =>
       (
         window as unknown as { ADE_CONTROL_TERMINAL: TerminalProbe }
-      ).ADE_CONTROL_TERMINAL(terminal),
-    terminal,
+      ).ADE_CONTROL_TERMINAL(terminal, preview),
+    { terminal, preview },
   );
 }
 

@@ -10,9 +10,9 @@ mod stop_after_question;
 
 const BRIEF: &str = "Check the example and write the findings";
 
-struct Team {
-    owner: Client,
-    project: String,
+pub(super) struct Team {
+    pub(super) owner: Client,
+    pub(super) project: String,
     claude: String,
     pm_launch: Launch,
     lead: Value,
@@ -20,7 +20,7 @@ struct Team {
 }
 
 impl Team {
-    async fn start(core: &Core) -> Self {
+    pub(super) async fn start(core: &Core) -> Self {
         let mut owner = core.owner().await;
         let project = core.project("team");
         let claude = Account::register(
@@ -46,7 +46,7 @@ impl Team {
         }
     }
 
-    async fn assignment(&mut self, target: &Value, title: &str) -> Value {
+    pub(super) async fn assignment(&mut self, target: &Value, title: &str) -> Value {
         let created = self
             .owner
             .mutation(

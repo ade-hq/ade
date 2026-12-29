@@ -1,70 +1,98 @@
 import { expect, test } from "@playwright/test";
 import { en } from "../src/i18n/en";
+import { ru } from "../src/i18n/ru";
+import { shot } from "./support/core-build";
 import {
   accounts,
   addControlCore,
   controlRequests,
+  publishTerminal,
   roles,
   terminals,
 } from "./support/control-core";
 
-async function openQuestion(page: Parameters<typeof addControlCore>[0]) {
+async function openQuestion(
+  page: Parameters<typeof addControlCore>[0],
+  {
+    onB = false,
+    nextOfferId,
+    language = "en",
+  }: { onB?: boolean; nextOfferId?: string; language?: "ru" | "en" } = {},
+) {
   const offeredName = "Work subscription";
   const account = {
     ...accounts[0]!,
     label: offeredName,
     overage: "unknown",
   } as const;
-  const tab = terminals[0]!;
+  const source = terminals[0]!;
+  const tab = {
+    ...source,
+    state: "lost" as const,
+    title: "Worker",
+    title_user: "Worker",
+    agent: {
+      ...source.agent!,
+      session: {
+        ...source.agent!.session,
+        verification: "verified" as const,
+        resumable: true,
+      },
+    },
+  };
+  const chosen = {
+    ...accounts[1]!,
+    label: "Chosen subscription",
+    overage: "none",
+  } as const;
+  const role = roles[1]!;
+  const preview = {
+    active: null,
+    next: null,
+    outcome: null,
+    retry_at: null,
+    reason: null,
+    limits: [],
+    auto_move: false,
+    skipped: [],
+    choice: null,
+  };
   const offerId = "01a254bc-f780-7777-8000-5eed00000000";
-  await page.addInitScript(() => {
-    localStorage.setItem("ade.ui.language.v1", "en");
-  });
+  const text = (language === "ru" ? ru : en).core.launchAccount.fullLimit;
+  await page.addInitScript(
+    (value) => localStorage.setItem("ade.ui.language.v1", value),
+    language,
+  );
   await addControlCore(page, {
     available: true,
     approvals: [],
     sessions: [],
     consents: [],
-    accounts: [account],
-    roles: [roles[1]!],
-    terminals: [
-      {
-        ...tab,
-        state: "lost",
-        title: "Worker",
-        title_user: "Worker",
-        agent: {
-          ...tab.agent!,
-          session: {
-            ...tab.agent!.session,
-            verification: "verified",
-            resumable: true,
-          },
-        },
-      },
-    ],
+    accounts: onB ? [account, chosen] : [account],
+    roles: [role],
+    terminals: [tab],
+    ...(onB && { planPreviews: { [role.id]: preview } }),
     launches: ["started"],
     unknownLimit: {
       account: account.id,
       name: offeredName,
       offerId,
       mayChargeExtra: true,
+      ...(nextOfferId && { nextOfferId }),
     },
   });
   await page.goto("/?section=agents");
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
   await page
     .locator(".global-roster-relaunch")
-    .getByRole("button", { name: "Resume" })
+    .getByRole("button", { name: text.resume })
     .click();
-  const dialog = page.getByRole("dialog", {
-    name: "The limits of “Work subscription” are unknown.",
-  });
+  const dialog = page.getByRole("dialog", { name: text.unknown(offeredName) });
   await expect(dialog).toBeVisible();
   const requests = async () =>
     (await controlRequests(page)).filter(({ op }) => op === "agent.relaunch");
   await expect.poll(requests).toHaveLength(1);
-  return { dialog, requests, account, offerId };
+  return { dialog, requests, account, offerId, tab, chosen, preview };
 }
 
 test(
@@ -330,3 +358,142 @@ test("a saved waiting PM can ask about unknown limits without picking an account
     }
   });
 });
+
+test(
+  "a stale yes starts nobody when the current session already belongs to B",
+  {
+    tag: ["@chromium", "@nightly-webkit"],
+  },
+  async ({ page }) => {
+    const { account, chosen, dialog, offerId, preview, requests, tab } =
+      await openQuestion(page, { onB: true });
+    await publishTerminal(
+      page,
+      {
+        ...tab,
+        generation: tab.generation + 1,
+        accounts: [
+          { client: chosen.client, account_id: chosen.id, resolved_by: "role" },
+        ],
+      },
+      {
+        ...preview,
+        choice: {
+          account_id: chosen.id,
+          client: chosen.client,
+          applies: true,
+          reason: null,
+          retry_at: null,
+        },
+      },
+    );
+    await dialog.getByRole("button", { name: "Resume", exact: true }).click();
+
+    await expect(
+      page.getByText(
+        en.core.launchAccount.changed(account.label, chosen.label),
+        {
+          exact: true,
+        },
+      ),
+    ).toBeVisible();
+    expect(await requests()).toHaveLength(2);
+    expect((await requests())[1]?.args).toMatchObject({
+      expect_generation: tab.generation,
+      expect_account_id: account.id,
+      confirm_unknown_limit: { offer_id: offerId, confirm_extra_charge: true },
+    });
+
+    const row = page.locator(".global-roster-relaunch");
+    await row.getByRole("button", { name: "Resume", exact: true }).click();
+    await expect.poll(requests).toHaveLength(3);
+    const resumed = (await requests())[2]?.args;
+    expect(resumed).toMatchObject({
+      session: "resume",
+      expect_generation: tab.generation + 1,
+      expect_account_id: chosen.id,
+    });
+    expect(resumed).not.toHaveProperty("confirm_unknown_limit");
+    expect(resumed).not.toHaveProperty("account_id");
+    expect(resumed).not.toHaveProperty("by_plan");
+    await expect(row).toHaveCount(0);
+  },
+);
+
+test(
+  "ADE-1127 changed limit terms wait for another press",
+  { tag: "@webkit" },
+  async ({ browser, baseURL }, info) => {
+    const capture = process.env.ADE_1127_FRAMES === "1";
+    const widths = capture ? [390, 1440] : [390];
+    const languages = capture ? (["en", "ru"] as const) : (["en"] as const);
+    for (const width of widths) {
+      for (const language of languages) {
+        await test.step(`${language} at ${width}px`, async () => {
+          const page = await browser.newPage({
+            baseURL,
+            colorScheme: "dark",
+            locale: language === "ru" ? "ru-RU" : "en-US",
+            viewport: { width, height: width === 390 ? 844 : 900 },
+          });
+          try {
+            const text = (language === "ru" ? ru : en).core.launchAccount
+              .fullLimit;
+            const nextOfferId = "01a254bc-f780-7777-8000-5eed00000003";
+            const { dialog, requests } = await openQuestion(page, {
+              nextOfferId,
+              language,
+            });
+            const resume = dialog.getByRole("button", {
+              name: text.resume,
+              exact: true,
+            });
+            await expect(
+              dialog.getByRole("button", { name: text.cancel }),
+            ).toBeFocused();
+            await resume.click();
+            const line = page
+              .locator(".core-error.press-answer:visible > p")
+              .first();
+            await expect(line).toBeVisible();
+            if (capture)
+              await shot(page, {
+                path: info.outputPath(
+                  `ade-1127-changed-offer-${language}-${width}.png`,
+                ),
+                animations: "disabled",
+              });
+            const expected =
+              language === "ru"
+                ? "Ничего не запущено: за это время изменился аккаунт или его лимит. Нажмите ещё раз."
+                : "Nothing was started: the account or its limit changed in the meantime. Press again.";
+            expect.soft(await line.innerText()).toBe(expected);
+            await expect(dialog).toHaveCount(0);
+            expect(await requests()).toHaveLength(2);
+            await page
+              .locator(".global-roster-relaunch")
+              .getByRole("button", { name: text.resume, exact: true })
+              .click();
+            await expect(
+              dialog.getByRole("button", { name: text.cancel }),
+            ).toBeFocused();
+            expect(await requests()).toHaveLength(3);
+            expect((await requests())[2]?.args).not.toHaveProperty(
+              "confirm_unknown_limit",
+            );
+            await resume.click();
+            await expect.poll(requests).toHaveLength(4);
+            expect((await requests())[3]?.args).toMatchObject({
+              confirm_unknown_limit: {
+                offer_id: nextOfferId,
+                confirm_extra_charge: true,
+              },
+            });
+          } finally {
+            await page.close();
+          }
+        });
+      }
+    }
+  },
+);

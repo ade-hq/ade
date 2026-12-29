@@ -547,3 +547,126 @@ async fn a_restart_starts_nobody_in_a_linked_worktree_where_the_main_checkout_na
         case.nobody_launched();
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn qwen_names_held_mail_before_bringing_it_on_a_confirmed_resume() {
+    use std::io::Write as _;
+
+    let mut made = InDefaultFolder::new(AccountClient::QwenCode).await;
+    let core = &made.case.core;
+    let account = &made.case.own;
+    let tab = &made.role["terminal"];
+    core.service().pty.test_queue_turn_gates();
+    let record = account
+        .home
+        .join("projects/-fixture/chats")
+        .join(format!("{}.jsonl", made.session));
+    let telemetry = json!({"type":"system","subtype":"ui_telemetry","systemPayload":{"uiEvent":{
+        "event.name":"qwen-code.api_error","prompt_id":"fixture-limit","status_code":402,
+        "auth_type":"qwen-subscription","error_message":"You've used up your test subscription quota",
+    }}});
+    let mut transcript = fs::OpenOptions::new().append(true).open(record).unwrap();
+    writeln!(transcript, "{telemetry}").unwrap();
+    drop(transcript);
+    for (event, mut payload) in [
+        ("UserPromptSubmit", json!({"prompt":"First turn"})),
+        ("StopFailure", json!({"error":"billing_error"})),
+    ] {
+        payload["hook_event_name"] = json!(event);
+        payload["session_id"] = json!(made.session);
+        payload["prompt_id"] = json!("fixture-limit");
+        let report = serde_json::from_value(json!({
+            "terminal_id":tab["id"],"generation":tab["generation"],"source":"qwen_hook",
+            "event":event,"payload_bytes":payload.to_string().len(),"payload":payload,"truncated":false,
+        })).unwrap();
+        let service = core.service();
+        assert!(matches!(
+            service.pty.adapter_report(&service, &report, None),
+            crate::agents::ReportOutcome::Accepted
+        ));
+    }
+    wait("Qwen reports its subscription limit", || {
+        (adapter(core, tab)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    let owner = &mut made.case.owner;
+    let terms = json!({"account_id":account.id,"overage":"unknown"});
+    ok(&owner.req("account.update", terms).await);
+    {
+        let shared = store(core);
+        let _guard = shared.lock().unwrap();
+        core.db()
+            .execute(
+                "DELETE FROM account_readings WHERE account_id = ?1",
+                [&account.id],
+            )
+            .unwrap();
+    }
+    let created = made
+        .lead
+        .mutation(
+            "task.create",
+            json!({"project_id":made.case.project,"title":"Qwen at its limit","kind":"routine"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let task = &ok(&created)["task"]["id"];
+    let args = json!({"task_id":task,"to":{"kind":"role","role_id":made.role["role"]["id"]},"purpose":"work"});
+    let dispatched = made
+        .lead
+        .mutation("task.dispatch", args, Uuid::now_v7())
+        .await;
+    assert!(ok(&dispatched)["assignment_id"].is_string(), "{dispatched}");
+    let tabs = owner.req("terminal.list", json!({})).await;
+    let found = ok(&tabs)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == tab["id"])
+        .unwrap();
+    assert_eq!(found["unread_mail_count"], 1, "{found}");
+    assert!(
+        found["waits"]["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("limit_dispatch:")),
+        "the tab omitted its held letter before a personal yes: {found}"
+    );
+    let mut args = json!({"role_id":made.role["role"]["id"],"expect_generation":1,
+        "grace_ms":0,"session":"resume","expect_account_id":account.id});
+    let refused = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    let offer = &refused["error"]["details"]["confirm_unknown_limit"];
+    assert!(offer["offer_id"].is_string(), "{refused}");
+    assert_eq!(offer["may_charge_extra"], true, "{refused}");
+    assert!(made.qwen.try_recv().is_err());
+    args["confirm_unknown_limit"] =
+        json!({"offer_id":offer["offer_id"],"confirm_extra_charge":true});
+    let replied = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_account(ok(&replied), account);
+    let resumed = made.qwen.recv_timeout(BOUND).unwrap();
+    assert_eq!(resumed.session, made.session);
+    let expected = crate::agents::open_wait::read_mail(1);
+    assert_eq!(
+        resumed
+            .args
+            .iter()
+            .filter(|arg| *arg == &format!("--prompt-interactive={expected}"))
+            .count(),
+        1,
+        "{:?}",
+        resumed.args
+    );
+    let (mut receiver, _) = core.capability(&resumed).await;
+    let inbox = receiver.req("mail.inbox", json!({"task_id":task})).await;
+    let messages = ok(&inbox)["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{inbox}");
+    ok(&receiver
+        .req("mail.ack", json!({"message_ids":[messages[0]["id"]]}))
+        .await);
+    let same = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(same["ok"], false, "a yes started twice: {same}");
+    assert!(made.qwen.try_recv().is_err());
+}

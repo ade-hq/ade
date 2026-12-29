@@ -209,3 +209,106 @@ async fn recovery_cannot_carry_a_persons_antigravity_unknown_limit_offer() {
     );
     assert!(case.vendor.launches.try_recv().is_err());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_brings_held_mail_on_a_confirmed_resume() {
+    use crate::ipc::control::tests::account_plan::{dispatch_wake::Team, unseen_payer};
+
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    core.service().pty.test_queue_turn_gates();
+    let mut team = Team::start(&core).await;
+    let (account, _, _) = agy(&core, &mut team.owner).await;
+    let vendor = Vendor::install(&core);
+    let args = json!({"project_id":team.project,"client":"antigravity","model":MODEL,
+        "account_id":account.id,"role":{"key":"worker","title":"Worker"},
+        "cwd":{"kind":"project"},"control":{"set":"worker"}});
+    let started = team
+        .owner
+        .mutation("agent.start", args, Uuid::now_v7())
+        .await;
+    let worker = ok(&started);
+    vendor.launches.recv_timeout(BOUND).unwrap();
+    let tab = &worker["terminal"];
+    let session = unseen_payer::has_a_session(&core, &account, tab).await;
+    for (event, mut payload) in [
+        ("PreInvocation", json!({})),
+        (
+            "Stop",
+            json!({"terminationReason":"ERROR","error":"Error 429: RESOURCE_EXHAUSTED"}),
+        ),
+    ] {
+        payload["conversationId"] = json!(session);
+        payload["rootConversationId"] = json!(session);
+        let report = serde_json::from_value(json!({
+            "terminal_id":tab["id"],"generation":tab["generation"],"source":"antigravity_hook",
+            "event":event,"payload_bytes":payload.to_string().len(),"payload":payload,"truncated":false,
+        })).unwrap();
+        let service = core.service();
+        assert!(matches!(
+            service.pty.adapter_report(&service, &report, None),
+            crate::agents::ReportOutcome::Accepted
+        ));
+    }
+    assert_eq!(adapter(&core, tab).unwrap()["binding"]["state"], "at_limit");
+    credits_on(&account);
+    age_antigravity_reading(&core, &account);
+    vendor.silent.store(true, Ordering::Release);
+    plan(&core, &team.project, &[(&account, None)], &[], false);
+    let assignment = team.assignment(worker, "Antigravity at its limit").await;
+    let task = assignment["task_id"].clone();
+    let dispatch = team
+        .owner
+        .mutation("task.dispatch", assignment, Uuid::now_v7())
+        .await;
+    assert!(ok(&dispatch)["assignment_id"].is_string(), "{dispatch}");
+    let mut args = stop(worker);
+    args["session"] = json!("resume");
+    let mut case = Resume {
+        core,
+        owner: team.owner,
+        account,
+        vendor,
+        args,
+    };
+    let asked = case.press().await;
+    let offer = question(&case, &asked, true);
+    let yes = accept(&case, offer, true);
+    let replied = case
+        .owner
+        .mutation("agent.relaunch", yes.clone(), Uuid::now_v7())
+        .await;
+    assert_account(ok(&replied), &case.account);
+    let (_, launch) = case.vendor.launches.recv_timeout(BOUND).unwrap();
+    assert!(
+        launch
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "--conversation" && pair[1] == session)
+    );
+    let expected = crate::agents::open_wait::read_mail(1);
+    assert!(
+        launch
+            .args
+            .iter()
+            .any(|arg| arg == &format!("--prompt-interactive={expected}")),
+        "the confirmed Antigravity resume omitted its letter: {:?}",
+        launch.args
+    );
+    let (mut receiver, _) = case.core.capability(&launch).await;
+    let inbox = receiver.req("mail.inbox", json!({"task_id":task})).await;
+    let messages = ok(&inbox)["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{inbox}");
+    ok(&receiver
+        .req("mail.ack", json!({"message_ids":[messages[0]["id"]]}))
+        .await);
+    let same = case
+        .owner
+        .mutation("agent.relaunch", yes, Uuid::now_v7())
+        .await;
+    assert_eq!(same["ok"], false, "a yes started twice: {same}");
+    assert!(case.vendor.launches.try_recv().is_err());
+}

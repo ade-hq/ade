@@ -940,3 +940,76 @@ for (const width of [390, 1200] as const)
       ).toBeVisible();
       await expect(undatedNote).toHaveCount(0);
     });
+
+test(
+  "ADE-1127 the tab counts two letters held at an undated limit",
+  { tag: "@webkit" },
+  async ({ browser, baseURL }, info) => {
+    const capture = process.env.ADE_1127_FRAMES === "1";
+    const widths = capture ? [390, 1440] : [390];
+    const languages = capture ? (["en", "ru"] as const) : (["en"] as const);
+    for (const width of widths) {
+      for (const language of languages) {
+        for (const manual of [false, true]) {
+          const kind = manual ? "manual" : "reader";
+          await test.step(`${kind}, ${language} at ${width}px`, async () => {
+            const page = await browser.newPage({
+              baseURL,
+              colorScheme: "dark",
+            });
+            try {
+              const source = terminals.find(
+                (terminal) => terminal.id === workerTerminal,
+              )!;
+              const since = new Date().toISOString();
+              const held = {
+                ...source,
+                generation: source.generation + 1,
+                unread_mail: true,
+                unread_mail_count: 2,
+                agent: {
+                  ...source.agent!,
+                  session_mode: "resume" as const,
+                  state: "at_limit" as const,
+                  state_since: since,
+                },
+                waits: {
+                  id: manual
+                    ? "limit_dispatch:manual:1:1000"
+                    : "limit_dispatch:1:1000",
+                  reason: "limit" as const,
+                  since,
+                },
+              };
+              const setup = nothingWaits();
+              setup.waiting.terminals = [held];
+              const address = `/?project=${teamId}&tab=worktree&terminal=${workerTerminal}`;
+              await open(page, setup, address, undefined, { width, language });
+              const note = page
+                .getByRole("tabpanel", {
+                  name: language === "ru" ? "Терминалы" : "Terminals",
+                  exact: true,
+                })
+                .locator(".role-tab-limit > p");
+              await expect(note).toBeVisible();
+              if (capture)
+                await shot(page, {
+                  path: info.outputPath(
+                    `ade-1127-held-${kind}-${language}-${width}.png`,
+                  ),
+                  animations: "disabled",
+                });
+              const expected =
+                language === "ru"
+                  ? `2 письма ждут: лимит аккаунта кончился, когда сбросится, неизвестно. ${manual ? "Продолжите в этой вкладке сами." : "adehq проверяет сам."}`
+                  : `2 letters are waiting: the account has reached its limit and the reset time is unknown. ${manual ? "Continue in this tab yourself." : "adehq keeps checking."}`;
+              expect.soft(await note.innerText()).toBe(expected);
+            } finally {
+              await page.close();
+            }
+          });
+        }
+      }
+    }
+  },
+);
