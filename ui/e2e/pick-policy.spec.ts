@@ -2096,7 +2096,9 @@ for (const width of [390, 1024, 1200, 1440]) {
       releaseKinds: defaultPolicy.kinds,
     });
     const html = page.locator("html");
-    const own = editor.getByText(text.ownList, { exact: true });
+    const own = editor
+      .locator("[data-pick-kind]")
+      .getByText(text.ownList, { exact: true });
     const save = editor.getByRole("button", { name: text.save });
     const standing = editor.locator('[data-pick-kind="standing"]');
     const efforts = standing.getByRole("combobox", { name: text.effort });
