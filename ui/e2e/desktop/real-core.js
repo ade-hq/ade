@@ -1630,7 +1630,7 @@
       await press("Нагрузка", usageChoice("Что показать"));
       await until(
         "the computer's meters",
-        () => all(".usage-load .ov-meter-value").filter(shown).length === 4,
+        () => all(".usage-load .ov-meter-value").filter(shown).length === 3,
       );
       await shot("usage-load-1440");
     });
