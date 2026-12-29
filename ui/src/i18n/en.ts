@@ -6276,6 +6276,7 @@ export const en = {
         "Antigravity is missing or outdated, the account folder is unsuitable, the launch failed, or the report is incomplete. adehq cannot tell which occurred.",
       openCode: {
         waiting: "Limits appear after an agent starts",
+        awaitingLimits: "No limit data from OpenCode yet.",
         noWindowsDetail:
           "That happens when it is paid from a balance, the model is free, or the sign-in is with another provider.",
         unread: "Could not read OpenCode's limits",

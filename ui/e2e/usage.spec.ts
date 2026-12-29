@@ -3729,6 +3729,212 @@ for (const [width, locale] of [
     });
   });
 
+test("ADE-1146 finds room and reset dates across Antigravity model groups", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  const early = "2026-12-18T14:00:00.000Z";
+  const first = "2026-12-18T15:00:00.000Z";
+  const late = "2026-12-22T00:00:00.000Z";
+  const window = (
+    group: string,
+    kind: "week" | "five_hour",
+    used: number,
+    reset = late,
+  ): Common_UsageLimitWindow => ({
+    ...overviewWindow(kind, used),
+    name: `${group}.${kind === "week" ? "weekly" : "5h"}`,
+    resets_at: reset,
+    ends_at: reset,
+  });
+  const gemini = "Gemini Models";
+  const hosted = "Claude and GPT models";
+  const grouped = (
+    index: number,
+    label: string,
+    windows: Common_UsageLimitWindow[],
+    pace?: LimitsRow["pace"],
+  ): LimitsRow => ({
+    ...limits.accounts[0]!,
+    account_id: `01a254bc-f780-7004-8004-13300000111${index}`,
+    client: "antigravity",
+    label,
+    sign_in: "signed_in",
+    projects: [],
+    reading: {
+      state: "fresh",
+      source: "agy_usage",
+      read_at: parityShotTime,
+      completeness: "complete",
+      headline: windows[0]?.name ?? null,
+      windows,
+    },
+    ...(pace ? { pace } : {}),
+  });
+  const exhausted = grouped(1, "Оба лимита кончились", [
+    window(gemini, "week", 100),
+    window(gemini, "five_hour", 100, early),
+    window(hosted, "five_hour", 100, first),
+  ]);
+  const low = grouped(2, "Мало", [
+    window(gemini, "week", 95),
+    window(hosted, "week", 75),
+  ]);
+  const critical = grouped(3, "Почти кончился", [
+    window(gemini, "week", 95),
+    window(hosted, "week", 90),
+  ]);
+  const available = grouped(4, "Есть свободные модели", [
+    window(gemini, "week", 100),
+    window(hosted, "week", 20),
+  ]);
+  const pacedWindows = [window(gemini, "week", 98), window(hosted, "week", 98)];
+  const paced = grouped(5, "Новые запуски остановлены", pacedWindows, {
+    mode: "slowed",
+    reasons: pacedWindows.map<PaceReason>(({ name }) => ({
+      reason: "no_room",
+      window: name,
+      used_percent: 98,
+      until: late,
+      some_models: true,
+    })),
+  });
+  await page.clock.setFixedTime(new Date(parityShotTime));
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
+  await openCore(page, "section=limits", {
+    limits: {
+      ...limits,
+      as_of: parityShotTime,
+      visible_refresh: true,
+      accounts: [exhausted, low, critical, available, paced],
+    },
+  });
+
+  const row = ({ account_id }: LimitsRow) =>
+    page.locator(`[data-account="${account_id}"]`);
+  const summary = page.locator(".limits-overview");
+  await expect(summary).toContainText("3 из 5");
+  await expect(summary).toContainText(`«${exhausted.label}»`);
+  await expect(summary.locator("time")).toHaveAttribute("datetime", first);
+  for (const [account, text, tone] of [
+    [exhausted, /^Кончился до /, "danger"],
+    [low, "Мало", "warn"],
+    [critical, "Почти кончился", "danger"],
+    [available, "Можно работать", "ok"],
+    [paced, "Новые агенты не запускаются", "danger"],
+  ] as const) {
+    const status = row(account).locator("[data-account-status]");
+    await expect(status).toHaveText(text);
+    await expect(status).toHaveAttribute("data-tone", tone);
+  }
+  await expect(row(available).locator("[data-slowed]")).toHaveText(
+    "На некоторых моделях новые агенты не запускаются",
+  );
+  await expect(row(available).locator(".usage-percent")).toHaveText([
+    "0 %",
+    "80 %",
+  ]);
+});
+
+for (const locale of ["ru", "en"] as const)
+  test(`ADE-1146 explains deferred readings on the current core in ${locale}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await page.addInitScript((language) => {
+      localStorage.setItem("ade.ui.language.v1", language);
+    }, locale);
+    const cases = [
+      [
+        "qwen_code",
+        { state: "none", why: "quota_only" },
+        "Qwen Code сообщает лимит, только когда квота исчерпана",
+        "Qwen Code reports a limit only once the quota is used up",
+      ],
+      [
+        "claude_code",
+        { state: "none", why: "claude_platform_unsupported" },
+        "В Windows adehq пока не может прочитать лимиты Claude Code без сессии.",
+        "adehq cannot read Claude Code limits without a session on Windows yet.",
+      ],
+      [
+        "claude_code",
+        { state: "none", why: "probe_blocked" },
+        "Проверка приостановлена. Запустите сессию или обновите Claude Code.",
+        "Limits check paused. Start a session or update Claude Code.",
+      ],
+      [
+        "open_code2",
+        { state: "none", why: "no_reading" },
+        "Лимиты появятся после запуска агента",
+        "Limits appear after an agent starts",
+      ],
+      [
+        "open_code2",
+        { state: "empty", source: "open_code2_console", read_at: now },
+        "Пока нет данных о лимитах OpenCode.",
+        "No limit data from OpenCode yet.",
+      ],
+    ] satisfies [LimitsRow["client"], LimitsRow["reading"], string, string][];
+    const rows = cases.map(([client, reading, ru, en], index) => ({
+      fixture: {
+        ...limits.accounts[0]!,
+        account_id: `01a254bc-f780-7004-8004-13300000112${index}`,
+        label: `Account ${index + 1}`,
+        client,
+        sign_in: "signed_in",
+        projects: [],
+        reading,
+      } satisfies LimitsRow,
+      expected: locale === "ru" ? ru : en,
+    }));
+    const working = {
+      ...rows[1]!.fixture,
+      account_id: "01a254bc-f780-7004-8004-133000001128",
+      label: "Working",
+      reading: { state: "none", why: "no_reading" },
+      renewal: { state: "working" },
+    } satisfies LimitsRow;
+    const retrying = {
+      ...rows[1]!.fixture,
+      account_id: "01a254bc-f780-7004-8004-133000001129",
+      label: "Retrying",
+      reading: { state: "none", why: "claude_probe_failed" },
+    } satisfies LimitsRow;
+    await openCore(page, "section=limits", {
+      limits: {
+        ...limits,
+        visible_refresh: true,
+        accounts: [...rows.map(({ fixture }) => fixture), working, retrying],
+      },
+    });
+    const detail = page.locator(".usage-account-detail");
+    const row = ({ account_id }: LimitsRow) =>
+      page.locator(`[data-account="${account_id}"]`);
+    for (const { fixture, expected } of rows) {
+      const closed = row(fixture);
+      await expect(closed).not.toContainText(expected);
+      await expect(closed.locator(".limits-renewal, .ov-bar")).toHaveCount(0);
+      await opener(closed).click();
+      await expect(detail).toContainText(expected);
+      await expect(
+        detail.getByRole("button", { name: /Обновить|Refresh/u }),
+      ).toHaveCount(0);
+    }
+    for (const fixture of [working, retrying]) {
+      await opener(row(fixture)).click();
+      await expect(detail).toContainText(
+        locale === "ru"
+          ? "Дополнительных сведений нет"
+          : "No additional details",
+      );
+      await expect(row(fixture).locator(".limits-renewal")).toHaveCount(0);
+    }
+    expect(await asked(page, "account.read_limits")).toEqual([]);
+  });
+
 // The window on a Mac draws with WebKit; the switch is the same at every width.
 test.describe("«Расход» without spend at 1440", () => {
   test.use({ viewport: { width: 1440, height: 900 } });

@@ -144,7 +144,10 @@ export function AccountNow(props: {
   const adjustment = () => {
     if (props.availability.blocked) return undefined;
     const restriction = reason();
-    if (!restriction) return undefined;
+    if (!restriction)
+      return props.availability.someGroupsBlocked
+        ? text.screen.someModels
+        : undefined;
     switch (restriction.reason) {
       case "high_risk_margin":
         return text.screen.important;

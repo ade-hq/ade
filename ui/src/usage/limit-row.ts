@@ -49,12 +49,13 @@ export const limitReset = (window: LimitWindow): string | null =>
 export const limitReasons = (account: LimitsAccount) =>
   account.pace?.reasons ?? [];
 
-function stopsStarts(reason: ReturnType<typeof limitReasons>[number]) {
+type LimitReason = ReturnType<typeof limitReasons>[number];
+
+function stopsStarts({ reason }: LimitReason) {
   return (
-    !reason.some_models &&
-    (reason.reason === "no_room" ||
-      reason.reason === "reserve_reached" ||
-      reason.reason === "new_worker_room")
+    reason === "no_room" ||
+    reason === "reserve_reached" ||
+    reason === "new_worker_room"
   );
 }
 
@@ -67,43 +68,104 @@ function latestKnown(ends: readonly (string | null)[]): string | null {
   return latest;
 }
 
+function windowAvailability(
+  windows: readonly LimitWindow[],
+  stops: readonly LimitReason[],
+) {
+  const spent = windows.filter(isExhausted);
+  let remaining: number | null = null;
+  for (const window of windows) {
+    const left = remainingOf(window);
+    if (left !== null) remaining = Math.min(remaining ?? left, left);
+  }
+  return {
+    exhausted: spent.length > 0,
+    remaining,
+    stopped: [
+      ...spent.map(({ name }) => name),
+      ...stops.map(({ window }) => window),
+    ],
+    ends: [...spent.map(limitReset), ...stops.map(({ until }) => until)],
+  };
+}
+
 export function accountAvailability(account: LimitsAccount) {
   const windows = shownWindows(account);
-  const common = windows.filter(
-    (window) => !isModelLimit(window) && !windowGroup(window.name),
-  );
-  const spent = common.filter(isExhausted);
+  const commonWindows: LimitWindow[] = [];
+  const windowsByGroup = new Map<string, LimitWindow[]>();
+  for (const window of windows) {
+    if (isModelLimit(window)) continue;
+    const group = windowGroup(window.name);
+    if (!group) {
+      commonWindows.push(window);
+      continue;
+    }
+    const existing = windowsByGroup.get(group);
+    if (existing) existing.push(window);
+    else windowsByGroup.set(group, [window]);
+  }
   const stops = limitReasons(account).filter(stopsStarts);
+  const common = windowAvailability(
+    commonWindows,
+    stops.filter(({ some_models }) => !some_models),
+  );
+  const groups = Array.from(windowsByGroup, ([group, groupWindows]) =>
+    windowAvailability(
+      groupWindows,
+      stops.filter(
+        ({ some_models, window }) =>
+          some_models && windowGroup(window) === group,
+      ),
+    ),
+  );
+  const availableGroups = groups.filter(({ ends }) => !ends.length);
+  const groupsBlocked = groups.length > 0 && availableGroups.length === 0;
+  const knownGroupRemaining = availableGroups.flatMap(({ remaining }) =>
+    remaining === null ? [] : [remaining],
+  );
+  // Work can take whichever model group still has the most room.
+  const groupRemaining =
+    knownGroupRemaining.length > 0 &&
+    knownGroupRemaining.length === availableGroups.length
+      ? Math.max(...knownGroupRemaining)
+      : null;
+  const firstGroupEnd = groupsBlocked
+    ? (groups
+        .map(({ ends }) => latestKnown(ends))
+        .filter((end) => end !== null)
+        .sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null)
+    : null;
   const gate = account.ceiling?.gate;
   const ceiling = gate?.state === "at" ? gate : undefined;
   const windowsStopped = new Set([
-    ...spent.map(({ name }) => name),
-    ...stops.map(({ window }) => window),
+    ...common.stopped,
+    ...groups.flatMap(({ stopped }) => stopped),
     ...(ceiling?.window ? [ceiling.window] : []),
   ]);
   const ends = [
-    ...spent.map(limitReset),
-    ...stops.map(({ until }) => until),
+    ...common.ends,
+    ...(groupsBlocked ? [firstGroupEnd] : []),
     ...(ceiling ? [ceiling.resets_at] : []),
   ];
   const signIn = needsSignIn(account);
   const blocked = Boolean(account.home || signIn || ends.length);
-  let lowestRemaining: number | null = null;
-  for (const window of common) {
-    const left = remainingOf(window);
-    if (left !== null && (lowestRemaining === null || left < lowestRemaining))
-      lowestRemaining = left;
-  }
   return {
     blocked,
     signIn,
-    exhausted: spent.length > 0,
+    exhausted:
+      common.exhausted ||
+      (groupsBlocked && groups.every(({ exhausted }) => exhausted)),
+    someGroupsBlocked:
+      availableGroups.length > 0 && availableGroups.length < groups.length,
     windowsStopped,
     until: account.home || signIn ? null : latestKnown(ends),
     known: windows.some(
       (window) => remainingOf(window) !== null || isExhausted(window),
     ),
-    lowestRemaining,
+    lowestRemaining:
+      common.remaining === null
+        ? groupRemaining
+        : Math.min(common.remaining, groupRemaining ?? common.remaining),
   };
 }
 

@@ -308,13 +308,35 @@ function AccountDetail(props: {
   const reading = () => props.account.reading;
   const legacy = () => !props.watch.result()?.visible_refresh;
   const why = () => {
+    const account = props.account;
     const current = reading();
-    return props.account.home ||
-      (!props.availability.signIn &&
-        ((legacy() && !("windows" in current)) ||
-          (current.state === "none" && current.why === "opencode_no_windows")))
-      ? limitStatus(props.account, !legacy())
-      : null;
+    if (account.home) return limitStatus(account);
+    if (props.availability.signIn || "windows" in current) return null;
+    if (legacy()) return limitStatus(account);
+    if (account.renewal?.state === "failed") return null;
+    if (current.state === "empty")
+      return current.source === "open_code2_console"
+        ? { text: text.openCode.awaitingLimits, detail: null }
+        : null;
+    // Automatic read failures are announced by AccountNow after the core's delay.
+    switch (current.why) {
+      case "no_reading":
+        return account.client === "open_code2" || !account.renewal
+          ? limitStatus(account, true)
+          : null;
+      case "quota_only":
+      case "probe_blocked":
+      case "probe_not_eligible":
+      case "claude_platform_unsupported":
+      case "claude_version_unsupported":
+      case "claude_plan_unsupported":
+      case "claude_model_call":
+      case "claude_capture_incomplete":
+      case "opencode_no_windows":
+        return limitStatus(account, true);
+      default:
+        return null;
+    }
   };
   const source = () => {
     const current = reading();
