@@ -25,6 +25,9 @@ export interface DropdownOption<T extends string> {
   label: string;
   /** A heading the option is listed under; options of one group are adjacent. */
   group?: string;
+  groupHint?: string;
+  /** Keep this option visible in search even when its group is collapsed. */
+  searchOnly?: boolean;
   /** A second line, such as why the option is unavailable. */
   hint?: string;
   title?: string;
@@ -92,6 +95,9 @@ export function Dropdown<T extends string>(props: {
   anchored?: boolean;
   /** While rows lie below, the open list ends in the middle of one. */
   cutRow?: boolean;
+  search?: { label: string; empty: string; action?: () => JSX.Element };
+  /** Keep the label as the option name and read the hint separately. */
+  describeHints?: boolean;
   /** The room below which this popup may choose the upper side. */
   minRoomBelow?: number;
   /** Text for a field with no selection. No option is added. */
@@ -111,28 +117,57 @@ export function Dropdown<T extends string>(props: {
   const [activeValue, setActiveValue] = createSignal<T>();
   const [place, setPlace] = createSignal<JSX.CSSProperties>({});
   const [closedHeight, setClosedHeight] = createSignal(0);
+  const [showsWholeRow, setShowsWholeRow] = createSignal(true);
+  const menuHidden = () =>
+    place()["--dropdown-shown"] === "hidden" ||
+    (place()["--dropdown-top"] === "auto" &&
+      props.footer !== undefined &&
+      !showsWholeRow());
   let root: HTMLDivElement | undefined;
   let button: HTMLButtonElement | undefined;
   let popup: HTMLDivElement | undefined;
+  let menu: HTMLDivElement | undefined;
   let list: HTMLDivElement | undefined;
+  let searchInput: HTMLInputElement | undefined;
+  let focusSearch = false;
+  const [search, setSearch] = createSignal("");
+  const visibleOptions = createMemo(() => {
+    if (!props.search) return props.options;
+    const terms = search()
+      .trim()
+      .toLocaleLowerCase(strings.locale)
+      .split(/\s+/)
+      .filter(Boolean);
+    return props.options.filter((option) => {
+      if (!terms.length) return !option.searchOnly;
+      const text = [option.label, option.description, option.group]
+        .filter(Boolean)
+        .join(" ")
+        .toLocaleLowerCase(strings.locale);
+      return terms.every((term) => text.includes(term));
+    });
+  });
   let typed = "";
   let typedAt = 0;
 
   const selectedIndex = createMemo(() => {
-    const index = props.options.findIndex(
+    const index = visibleOptions().findIndex(
       (option) => option.value === props.value,
     );
-    return props.allowEmpty ? index : Math.max(0, index);
+    return props.allowEmpty || props.search ? index : Math.max(0, index);
   });
   const active = () => {
-    const index = props.options.findIndex(
+    const index = visibleOptions().findIndex(
       (option) => option.value === activeValue() && !option.disabled,
     );
     return index === -1 ? first() : index;
   };
   const setActive = (index: number) =>
-    setActiveValue(() => props.options[index]?.value);
-  const selected = () => props.options[selectedIndex()];
+    setActiveValue(() => visibleOptions()[index]?.value);
+  const selected = () =>
+    props.search
+      ? props.options.find((option) => option.value === props.value)
+      : visibleOptions()[selectedIndex()];
   const emptyLabel = () => (selected() ? undefined : props.allowEmpty);
   const description = () => selected()?.description;
   const controlDescription = () =>
@@ -153,7 +188,7 @@ export function Dropdown<T extends string>(props: {
       .join(" ") || undefined;
   const groups = createMemo(() => {
     const result: Group<T>[] = [];
-    props.options.forEach((option, index) => {
+    visibleOptions().forEach((option, index) => {
       const last = result.at(-1);
       if (last && last.label === option.group)
         last.options.push({ option, index });
@@ -163,20 +198,20 @@ export function Dropdown<T extends string>(props: {
   });
 
   const usable = (index: number) => {
-    const option = props.options[index];
+    const option = visibleOptions()[index];
     return option !== undefined && !option.disabled;
   };
   const step = (from: number, by: 1 | -1) => {
     for (
       let index = from + by;
-      index >= 0 && index < props.options.length;
+      index >= 0 && index < visibleOptions().length;
       index += by
     )
       if (usable(index)) return index;
     return from;
   };
   const first = () => step(-1, 1);
-  const last = () => step(props.options.length, -1);
+  const last = () => step(visibleOptions().length, -1);
 
   /**
    * Where the room above the field begins: the top of what it scrolls in, and
@@ -219,7 +254,9 @@ export function Dropdown<T extends string>(props: {
     // The rows wrap as they will in a menu as wide as its field.
     popup.style.setProperty("--dropdown-width", `${String(box.width)}px`);
     const rowsHeight = list.scrollHeight;
-    const short = rowsHeight <= roomBelow;
+    const short = props.search
+      ? visibleOptions().length <= 4
+      : rowsHeight <= roomBelow;
     const needed = Math.min(
       // All the rows, with what stands around them.
       rowsHeight + popup.offsetHeight - list.clientHeight,
@@ -253,6 +290,10 @@ export function Dropdown<T extends string>(props: {
   const leastHigh = () => {
     if (!list) return 0;
     const style = getComputedStyle(list);
+    const beforeList =
+      menu && props.search
+        ? list.getBoundingClientRect().top - menu.getBoundingClientRect().top
+        : 0;
     return [
       style.paddingTop,
       style.paddingBottom,
@@ -260,7 +301,7 @@ export function Dropdown<T extends string>(props: {
       style.borderBottomWidth,
     ].reduce(
       (sum, side) => sum + parseFloat(side),
-      rowAt(active())?.offsetHeight ?? 0,
+      beforeList + (rowAt(active())?.getBoundingClientRect().height ?? 0),
     );
   };
 
@@ -358,19 +399,31 @@ export function Dropdown<T extends string>(props: {
   let seen = new Map<string, number>();
   // Read from the page alone: it is also taken before new rows are drawn.
   const look = () => {
-    if (!list || !props.cutRow) return;
+    if (!list || !props.cutRow) return false;
     const box = list.getBoundingClientRect();
+    let wholeRow = false;
     seen = new Map(
       [...list.querySelectorAll<HTMLElement>('[role="option"]')].flatMap(
         (option) => {
           const row = option.getBoundingClientRect();
+          if (row.top >= box.top && row.bottom <= box.bottom) wholeRow = true;
           return row.top >= box.top - 1 && row.bottom <= box.bottom + 1
             ? [[option.dataset.value ?? "", row.top - box.top] as const]
             : [];
         },
       ),
     );
+    return wholeRow;
   };
+
+  // A searchable model list exposes the saved row even when it is unavailable.
+  const openingRow = () => {
+    const selected = selectedIndex();
+    return props.search && visibleOptions()[selected]?.disabled
+      ? selected
+      : active();
+  };
+
   /**
    * The rows or their room changed under an open list, and nobody asked for it:
    * what the person looks at stays where it was.
@@ -379,19 +432,43 @@ export function Dropdown<T extends string>(props: {
     if (!list || !props.cutRow) return;
     cut();
     for (const [value, top] of seen) {
-      const at = props.options.findIndex((option) => option.value === value);
+      const at = visibleOptions().findIndex((option) => option.value === value);
       const row = rowAt(at)?.getBoundingClientRect();
       if (!row) continue;
-      list.scrollTop += row.top - list.getBoundingClientRect().top - top;
+      // Some engines quantize scrollTop. Restore the same visible pixel
+      // even when the new row has a different fractional offset.
+      const currentTop = row.top - list.getBoundingClientRect().top;
+      list.scrollTop += props.search
+        ? Math.round(currentTop) - Math.round(top)
+        : currentTop - top;
       break;
     }
+    // Keep a previously visible selection in view when its model becomes unavailable.
+    const selected = selectedIndex();
+    const saved = visibleOptions()[selected];
+    const unavailable =
+      props.search && saved?.disabled && seen.has(saved.value)
+        ? saved.value
+        : undefined;
     // The marked row is brought back only if the change took it out of sight.
-    const marked = props.options[active()]?.value;
+    const marked = visibleOptions()[active()]?.value;
     const whole = marked !== undefined && seen.has(marked);
-    look();
-    if (whole && !seen.has(marked)) {
+    let wholeRow = look();
+    if (unavailable !== undefined && !seen.has(unavailable)) {
+      reveal(selected);
+      wholeRow = look();
+    } else if (whole && !seen.has(marked)) {
       reveal(active());
-      look();
+      wholeRow = look();
+    }
+    if (footerUp && props.footer) {
+      // An old scroll position can leave only partial rows when the menu
+      // comes back under a heading. Bring back a row before showing it.
+      if (!wholeRow && visibleOptions().length) {
+        reveal(openingRow());
+        wholeRow = look();
+      }
+      setShowsWholeRow(wholeRow || !visibleOptions().length);
     }
   };
   const moveTo = (index: number) => {
@@ -399,10 +476,13 @@ export function Dropdown<T extends string>(props: {
     reveal(index);
   };
 
-  const show = (at = selectedIndex()) => {
+  const show = (at = selectedIndex(), fromKeyboard = false) => {
     if (props.disabled || props.busy || open()) return;
+    focusSearch = fromKeyboard && !!props.search;
     setActive(usable(at) ? at : first());
     seen = new Map();
+    setShowsWholeRow(true);
+    if (props.search) setPlace({});
     if (root) setClosedHeight(root.getBoundingClientRect().height);
     setOpen(true);
     props.onOpen?.();
@@ -424,10 +504,11 @@ export function Dropdown<T extends string>(props: {
     const revealFrame = requestAnimationFrame(() => {
       // A short list that had to open above keeps its field under the pointer.
       // Longer lists still bring their footer into view.
+      if (focusSearch) searchInput?.focus({ preventScroll: true });
       if (up && !short)
         popup?.scrollIntoView({ block: "nearest", inline: "nearest" });
       cut();
-      reveal(active());
+      reveal(openingRow());
       look();
     });
     let positionFrame: number | undefined;
@@ -478,13 +559,14 @@ export function Dropdown<T extends string>(props: {
     if (!open()) return;
     setOpen(false);
     props.onClose?.();
+    setSearch("");
     if (focus) button?.focus();
   };
   onCleanup(() => {
     if (open()) props.onClose?.();
   });
   const choose = (index: number) => {
-    const option = props.options[index];
+    const option = visibleOptions()[index];
     if (!option || option.disabled || props.busy) return;
     close();
     if (option.value !== props.value) props.onChange(option.value);
@@ -496,11 +578,11 @@ export function Dropdown<T extends string>(props: {
     typed = now - typedAt > 700 ? key : typed + key;
     typedAt = now;
     const needle = typed.toLocaleLowerCase(strings.locale);
-    const count = props.options.length;
+    const count = visibleOptions().length;
     const start = open() ? active() : selectedIndex();
     for (let offset = typed.length > 1 ? 0 : 1; offset <= count; offset++) {
       const index = (start + offset) % count;
-      const option = props.options[index];
+      const option = visibleOptions()[index];
       if (
         option &&
         !option.disabled &&
@@ -522,23 +604,29 @@ export function Dropdown<T extends string>(props: {
         key === " "
       ) {
         event.preventDefault();
-        show();
+        show(selectedIndex(), true);
       } else if (key === "Home" || key === "End") {
         event.preventDefault();
-        show(key === "Home" ? first() : last());
+        show(key === "Home" ? first() : last(), true);
       } else if (
         key.length === 1 &&
         !event.ctrlKey &&
         !event.metaKey &&
         !event.altKey
       ) {
+        if (props.search && !props.disabled && !props.busy) {
+          event.preventDefault();
+          setSearch(key);
+          show(first(), true);
+          return;
+        }
         // The list opens on the match and nothing is chosen yet, so a screen
         // reader user hears the option first and Escape keeps the value
         // (the W3C select-only combobox pattern).
         const found = typeahead(key);
         if (found !== null) {
           event.preventDefault();
-          show(found);
+          show(found, true);
         }
       }
       return;
@@ -546,7 +634,7 @@ export function Dropdown<T extends string>(props: {
     // A row nobody sees is not marked or chosen: the keys bring the field and
     // its list back, and Tab leaves without a choice.
     if (
-      place()["--dropdown-shown"] === "hidden" &&
+      menuHidden() &&
       // A shortcut of the browser or the app is not the list's.
       !(key.length === 1 && (event.ctrlKey || event.metaKey || event.altKey)) &&
       /^(Arrow(Up|Down)|Page(Up|Down)|Home|End|Enter|Tab|.)$/.test(key)
@@ -602,7 +690,12 @@ export function Dropdown<T extends string>(props: {
         close();
         return;
       case "Tab":
-        choose(active());
+        if (props.search) {
+          if (!event.shiftKey && searchInput) {
+            event.preventDefault();
+            searchInput.focus({ preventScroll: true });
+          } else close(false);
+        } else choose(active());
         return;
       default:
         if (
@@ -628,6 +721,123 @@ export function Dropdown<T extends string>(props: {
     onCleanup(() => document.removeEventListener("pointerdown", outside, true));
   });
 
+  const OptionList = () => (
+    <div
+      id={listId}
+      ref={(element) => (list = element)}
+      class="dropdown-list"
+      hidden={!open()}
+      role="listbox"
+      aria-label={props.label}
+      tabindex="-1"
+      onScroll={look}
+    >
+      <For each={groups()}>
+        {(group) => {
+          const items = (
+            <For each={group.options}>
+              {({ option, index }) => (
+                <div
+                  id={optionId(index)}
+                  data-value={option.value}
+                  class="dropdown-option"
+                  role="option"
+                  title={option.title ?? option.description}
+                  aria-label={
+                    describesWithHint(option) ||
+                    (props.describeHints && option.hint)
+                      ? option.label
+                      : undefined
+                  }
+                  aria-describedby={
+                    describesWithHint(option) ||
+                    (props.describeHints && option.hint)
+                      ? hintId(index)
+                      : undefined
+                  }
+                  aria-description={
+                    describesWithHint(option) ? undefined : option.description
+                  }
+                  aria-selected={index === selectedIndex() ? "true" : "false"}
+                  aria-disabled={option.disabled ? "true" : undefined}
+                  data-active={open() && index === active() ? "" : undefined}
+                  lang={option.lang}
+                  onPointerMove={() => {
+                    if (pointerMoved() && !option.disabled) setActive(index);
+                  }}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => choose(index)}
+                >
+                  <Show when={option.icon}>
+                    {(icon) => <span class="dropdown-icon">{icon()()}</span>}
+                  </Show>
+                  <span class="dropdown-option-text">
+                    <span
+                      class="dropdown-option-label"
+                      title={option.description}
+                      style={{ "font-family": labelFont(option) }}
+                    >
+                      {props.renderLabel?.(option, "row") ?? option.label}
+                    </span>
+                    <Show when={option.hint}>
+                      {(hint) => (
+                        <span
+                          id={
+                            describesWithHint(option) || props.describeHints
+                              ? hintId(index)
+                              : undefined
+                          }
+                          class="dropdown-option-hint"
+                        >
+                          {hint()}
+                        </span>
+                      )}
+                    </Show>
+                  </span>
+                  <span class="dropdown-check" aria-hidden="true" />
+                </div>
+              )}
+            </For>
+          );
+          return (
+            <Show when={group.label} fallback={items}>
+              {(label) => {
+                const heading = createUniqueId();
+                return (
+                  <div
+                    class="dropdown-group"
+                    role="group"
+                    aria-labelledby={heading}
+                  >
+                    <p
+                      id={heading}
+                      class="dropdown-group-label"
+                      data-repeated={
+                        group.options.every(({ option }) =>
+                          option.label.startsWith(label()),
+                        )
+                          ? ""
+                          : undefined
+                      }
+                      role="presentation"
+                    >
+                      {label()}
+                    </p>
+                    <Show when={group.options[0]?.option.groupHint}>
+                      {(hint) => <p class="dropdown-group-hint">{hint()}</p>}
+                    </Show>
+                    {items}
+                  </div>
+                );
+              }}
+            </Show>
+          );
+        }}
+      </For>
+      {props.tail?.()}
+    </div>
+  );
+
   return (
     <div
       class={[
@@ -637,6 +847,7 @@ export function Dropdown<T extends string>(props: {
       ]}
       ref={(element) => (root = element)}
       data-open={open() ? "" : undefined}
+      data-searchable={props.search ? "" : undefined}
       data-has-footer={props.footer ? "" : undefined}
       data-up={open() && place()["--dropdown-top"] === "auto" ? "" : undefined}
       // The footer stands under the closed field and leaves it for the open
@@ -647,7 +858,11 @@ export function Dropdown<T extends string>(props: {
           open() && props.footer ? `${String(closedHeight())}px` : undefined,
       }}
       onKeyDown={(event) => {
-        if (!(props.footer || props.note) || !open() || event.key !== "Escape")
+        if (
+          !(props.footer || props.note || props.search) ||
+          !open() ||
+          event.key !== "Escape"
+        )
           return;
         event.preventDefault();
         event.stopPropagation();
@@ -673,7 +888,9 @@ export function Dropdown<T extends string>(props: {
         aria-describedby={describedBy()}
         aria-invalid={props.invalid ? "true" : undefined}
         title={controlDescription()}
-        aria-activedescendant={open() ? optionId(active()) : undefined}
+        aria-activedescendant={
+          open() && active() >= 0 ? optionId(active()) : undefined
+        }
         disabled={props.disabled}
         aria-disabled={props.busy ? "true" : undefined}
         onClick={() => (open() ? close() : show())}
@@ -725,118 +942,71 @@ export function Dropdown<T extends string>(props: {
         class="dropdown-popup"
         ref={(element) => (popup = element)}
         hidden={!open() && !props.footer}
-        style={place()}
+        style={{
+          ...place(),
+          "--dropdown-shown": menuHidden() ? "hidden" : "visible",
+        }}
       >
         <p class="dropdown-sheet-title" aria-hidden="true">
           {props.label}
         </p>
-        <div
-          id={listId}
-          ref={(element) => (list = element)}
-          class="dropdown-list"
-          hidden={!open()}
-          role="listbox"
-          aria-label={props.label}
-          tabindex="-1"
-          onScroll={look}
-        >
-          <For each={groups()}>
-            {(group) => {
-              const items = (
-                <For each={group.options}>
-                  {({ option, index }) => (
-                    <div
-                      id={optionId(index)}
-                      data-value={option.value}
-                      class="dropdown-option"
-                      role="option"
-                      title={option.title ?? option.description}
-                      aria-label={
-                        describesWithHint(option) ? option.label : undefined
-                      }
-                      aria-describedby={
-                        describesWithHint(option) ? hintId(index) : undefined
-                      }
-                      aria-description={
-                        describesWithHint(option)
-                          ? undefined
-                          : option.description
-                      }
-                      aria-selected={
-                        index === selectedIndex() ? "true" : "false"
-                      }
-                      aria-disabled={option.disabled ? "true" : undefined}
-                      data-active={
-                        open() && index === active() ? "" : undefined
-                      }
-                      lang={option.lang}
-                      onPointerMove={() => {
-                        if (pointerMoved() && !option.disabled)
-                          setActive(index);
-                      }}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => choose(index)}
-                    >
-                      <Show when={option.icon}>
-                        {(icon) => (
-                          <span class="dropdown-icon">{icon()()}</span>
-                        )}
-                      </Show>
-                      <span class="dropdown-option-text">
-                        <span
-                          class="dropdown-option-label"
-                          title={option.description}
-                          style={{ "font-family": labelFont(option) }}
-                        >
-                          {props.renderLabel?.(option, "row") ?? option.label}
-                        </span>
-                        <Show when={option.hint}>
-                          {(hint) => (
-                            <span
-                              id={
-                                describesWithHint(option)
-                                  ? hintId(index)
-                                  : undefined
-                              }
-                              class="dropdown-option-hint"
-                            >
-                              {hint()}
-                            </span>
-                          )}
-                        </Show>
-                      </span>
-                      <span class="dropdown-check" aria-hidden="true" />
-                    </div>
-                  )}
-                </For>
-              );
-              return (
-                <Show when={group.label} fallback={items}>
-                  {(label) => {
-                    const heading = createUniqueId();
-                    return (
-                      <div
-                        class="dropdown-group"
-                        role="group"
-                        aria-labelledby={heading}
-                      >
-                        <p
-                          id={heading}
-                          class="dropdown-group-label"
-                          role="presentation"
-                        >
-                          {label()}
-                        </p>
-                        {items}
-                      </div>
-                    );
+        <Show when={props.search} fallback={<OptionList />}>
+          {(labels) => (
+            <div
+              class="dropdown-menu"
+              ref={(element) => (menu = element)}
+              hidden={!open()}
+            >
+              <div class="dropdown-search-bar">
+                <input
+                  ref={(element) => (searchInput = element)}
+                  class="dropdown-search"
+                  type="text"
+                  role="combobox"
+                  aria-label={labels().label}
+                  aria-autocomplete="list"
+                  aria-controls={listId}
+                  aria-expanded={open() ? "true" : "false"}
+                  aria-activedescendant={
+                    open() && active() >= 0 ? optionId(active()) : undefined
+                  }
+                  placeholder={labels().label}
+                  autocomplete="off"
+                  spellcheck={false}
+                  value={search()}
+                  onInput={(event) => {
+                    setSearch(event.currentTarget.value);
+                    setActiveValue(undefined);
+                    if (list) list.scrollTop = 0;
                   }}
-                </Show>
-              );
-            }}
-          </For>
-          {props.tail?.()}
-        </div>
+                  onKeyDown={(event) => {
+                    if (event.key === "Tab") return;
+                    if (
+                      !search() &&
+                      (event.key === "Home" || event.key === "End")
+                    ) {
+                      onKeyDown(event);
+                      return;
+                    }
+                    if (
+                      /^(Arrow(Up|Down)|Enter|Escape|Page(Up|Down))$/.test(
+                        event.key,
+                      )
+                    )
+                      onKeyDown(event);
+                  }}
+                />
+                {labels().action?.()}
+              </div>
+              <Show when={visibleOptions().length === 0}>
+                <p class="dropdown-search-empty" role="status">
+                  {labels().empty}
+                </p>
+              </Show>
+              <OptionList />
+            </div>
+          )}
+        </Show>
         {props.footer?.()}
         <Show when={open()}>{props.note?.()}</Show>
       </div>

@@ -3,7 +3,13 @@
 // (`core.build`) come from this one value, so the «Ядро adehq осталось от
 // другой сборки» banner stays out of every screenshot. `core-build.spec.ts`
 // builds its own mismatched pair: testing the banner is its job.
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 
 /** The one build both sides of a fixture report. */
 export const FIXTURE_BUILD = "0.1.0";
@@ -28,7 +34,7 @@ export function fixtureBuild(): FixtureBuild {
 
 const heldPress =
   "89b a question opened during a press checks charges before confirming";
-test.afterEach(async ({ page }, info) => {
+export async function printHeldPress(page: Page, info: TestInfo) {
   if (info.title !== heldPress || info.status === "passed") return;
   const history = await page.evaluate(
     () => (window as Window & { ade1148?: unknown[] }).ade1148,
@@ -36,7 +42,7 @@ test.afterEach(async ({ page }, info) => {
   const body = JSON.stringify(history ?? []);
   console.log("ADE1148 " + body);
   await info.attach("press-history", { body, contentType: "application/json" });
-});
+}
 
 /**
  * Installs a fake desktop bridge in the page before the app loads. The
@@ -84,6 +90,7 @@ export async function addCoreBridge<Setup extends FixtureBuild>(
               button: mark(target?.closest("button") ?? null),
               yes: mark(yes),
               disabled: yes?.disabled,
+              question: document.querySelector(".core-confirm")?.textContent,
               x: e.clientX,
               y: e.clientY,
               box: box && [box.x, box.y, box.width, box.height],
