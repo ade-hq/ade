@@ -1,5 +1,9 @@
 // A role's client and model in one name, the same in every list and line that says them.
-import type { Common_AdapterRole } from "../ipc/wire.generated";
+import { modelName } from "../clients/model-name";
+import type {
+  Common_AdapterBinding,
+  Common_AdapterRole,
+} from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { clientModel } from "../team/session";
 
@@ -49,4 +53,25 @@ export function rosterModel(
     client: teamClient[roleInfo.client],
     model: roleInfo.model ?? role.default,
   });
+}
+
+/** The running tab can report a different model from the one saved for its next start. */
+export function globalRosterModel(
+  agent: Common_AdapterBinding,
+  running: boolean,
+) {
+  const id = plainModel(running ? agent.observed_model : agent.model) || null;
+  if (!id && running) return { label: strings.usage.models.unknown, id };
+
+  // Antigravity includes the Claude thinking level in the model ID.
+  const variant =
+    agent.client === "antigravity" &&
+    id?.match(/^(claude-.+)-(low|medium|high)$/);
+  const base = variant && variant[1];
+  if (variant && base && modelName(base) !== base) {
+    const label = rosterModel({ client: agent.client, model: base });
+    const level = variant[2] as "low" | "medium" | "high";
+    return { label: `${label} (${strings.modelPicker.levels[level]})`, id };
+  }
+  return { label: rosterModel({ client: agent.client, model: id }), id };
 }

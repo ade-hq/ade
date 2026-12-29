@@ -870,6 +870,405 @@ for (const [width, height] of [
   );
 }
 
+test("ADE-1145 the roster names the account the guarded Start selects", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const selected = { ...includedAccount, id: id(11451), label: "Выбранный" };
+  const plannedAccount = {
+    ...includedAccount,
+    id: id(11452),
+    label: "По плану",
+  };
+  const previous = {
+    client: includedAccount.client,
+    account_id: includedAccount.id,
+    resolved_by: "role",
+  } as const;
+  const changed = {
+    ...stopped(1, "Сменит аккаунт"),
+    accounts: [previous],
+  };
+  const same = {
+    ...stopped(2, "Сохранит аккаунт"),
+    accounts: [previous],
+  };
+  const plan = {
+    ...planned,
+    next: { ...planned.next!, account_id: plannedAccount.id },
+  };
+  await open(
+    page,
+    [changed, same],
+    {
+      accounts: [
+        includedAccount,
+        selected,
+        plannedAccount,
+        ...accounts.slice(1),
+      ],
+      planPreviews: {
+        [changed.agent.role_id]: chosenPreview(selected, plan),
+        [same.agent.role_id]: chosenPreview(includedAccount, plan),
+      },
+      launches: ["started"],
+    },
+    "common list",
+  );
+  const item = (title: string) =>
+    page.locator(".global-roster .roster-item").filter({
+      has: page.getByText(title, { exact: true }),
+    });
+  const start = (title: string) =>
+    item(title).getByRole("button", {
+      name: ru.terminal.role.start,
+      exact: true,
+    });
+  const next = (title: string) =>
+    item(title).locator(".agent-row-account .global-roster-next-account");
+  await expect(start(changed.title)).toBeEnabled();
+  await expect(start(same.title)).toBeEnabled();
+  await expect(next(changed.title)).toBeVisible();
+  await expect(next(changed.title)).toHaveText("Дальше: " + selected.label);
+  expect(await next(changed.title).getAttribute("title")).toContain(
+    ru.core.launchAccount.newChosen(selected.label),
+  );
+  await expect(next(changed.title)).not.toContainText(plannedAccount.label);
+  await expect(next(same.title)).toHaveCount(0);
+  expect(await starts(page)).toEqual([]);
+  await start(changed.title).click();
+  await expect
+    .poll(() => starts(page))
+    .toMatchObject([
+      {
+        role_id: changed.agent.role_id,
+        expect_generation: changed.generation,
+        session: "new",
+        expect_account_id: selected.id,
+      },
+    ]);
+});
+
+test("ADE-1145 a lasting Start refusal stays visible beside its button", async ({
+  page,
+}, info) => {
+  const stoppedRole = stopped(1, "Разработчик", true);
+  const tab = {
+    ...stoppedRole,
+    restore_limit: { resets_at: null },
+    agent: { ...stoppedRole.agent, notes: ["lease_held"] },
+  } satisfies Common_Terminal;
+  await open(
+    page,
+    [tab],
+    {
+      accounts: [includedAccount, ...accounts.slice(1)],
+      planPreviews: { [tab.agent.role_id]: planned },
+    },
+    "common list",
+  );
+  const action = page.locator(".global-roster .global-roster-relaunch");
+  const button = action.getByRole("button");
+  const reason = action
+    .locator(".role-action-reason")
+    .getByText(ru.terminal.role.leaseHeld, { exact: true });
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(button).toBeDisabled();
+    await expect(button).toHaveAccessibleDescription(
+      ru.terminal.role.leaseHeld,
+    );
+    await expectWholeRowWords(reason);
+    await shot(page, {
+      path: info.outputPath(
+        `ade-1145-${info.project.name}-ru-${width}-lasting.png`,
+      ),
+      animations: "disabled",
+    });
+  }
+});
+
+test("ADE-1145 a disabled sibling keeps its reason and height during Start", async ({
+  page,
+}) => {
+  const ready = stopped(1, "Исполнитель");
+  const blocked = stopped(2, "Ревьюер", true);
+  const held = {
+    ...blocked,
+    restore_limit: { resets_at: null },
+    agent: { ...blocked.agent, notes: ["lease_held"] },
+  } satisfies Common_Terminal;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(
+    page,
+    [ready, held],
+    {
+      accounts: [includedAccount, ...accounts.slice(1)],
+      planPreviews: {
+        [ready.agent.role_id]: planned,
+        [held.agent.role_id]: planned,
+      },
+      launches: ["started"],
+      holdRelaunch: true,
+    },
+    "common list",
+  );
+  const rows = page.locator(".global-roster .roster-item");
+  const item = rows.filter({
+    has: page.getByText(held.title, { exact: true }),
+  });
+  const reason = item
+    .locator(".role-action-reason")
+    .getByText(ru.terminal.role.leaseHeld, { exact: true });
+  const start = rows
+    .filter({ has: page.getByText(ready.title, { exact: true }) })
+    .locator(".global-roster-relaunch button");
+  await expect(start).toBeEnabled();
+  await expect(item.locator(".global-roster-relaunch button")).toBeDisabled();
+  await expectWholeRowWords(reason);
+  await page.evaluate(() => document.fonts.ready);
+  const height = () =>
+    item.evaluate((row) => row.getBoundingClientRect().height);
+  const before = await height();
+  await start.click();
+  await expect.poll(() => heldRelaunches(page)).toBe(1);
+  await expect(
+    item.locator(".global-roster-relaunch button"),
+  ).toHaveAccessibleDescription(ru.terminal.role.busy);
+  await expectWholeRowWords(reason);
+  expect(await height()).toBe(before);
+  expect(await heldRelaunches(page, true)).toBe(1);
+});
+
+test("ADE-1145 a shared charge notice leaves the next account visible on the other row", async ({
+  page,
+}) => {
+  const shared = {
+    ...paidAccount,
+    kind: "subscription" as const,
+    overage: "possible" as const,
+    label: "Claude, подписка",
+  };
+  const previous = {
+    client: includedAccount.client,
+    account_id: includedAccount.id,
+    resolved_by: "role",
+  } as const;
+  const first = { ...stopped(1, "Исполнитель"), accounts: [previous] };
+  const second = { ...stopped(2, "Ревьюер"), accounts: [previous] };
+  await open(
+    page,
+    [first, second],
+    {
+      accounts: [includedAccount, shared],
+      planPreviews: {
+        [first.agent.role_id]: chosenPreview(shared),
+        [second.agent.role_id]: chosenPreview(shared),
+      },
+    },
+    "common list",
+  );
+  const rows = page
+    .locator(".global-roster .roster-item")
+    .filter({ has: page.locator(".global-roster-relaunch") });
+  const warning = rows.locator(".role-launch-cost");
+  await expect(warning).toHaveCount(1);
+  await expect(warning).toHaveText(
+    ru.core.launchAccount.overagePossible(shared.label),
+  );
+  const other = rows.filter({ hasNot: page.locator(".role-launch-cost") });
+  const next = other.locator(".global-roster-next-account");
+  await expect(next).toHaveText("Дальше: " + shared.label);
+  await expectWholeRowWords(next);
+  const button = other.locator(".global-roster-relaunch button");
+  await expect(button).toBeEnabled();
+  const id = await warning.getAttribute("id");
+  expect(id).toBeTruthy();
+  expect(
+    (await button.getAttribute("aria-describedby"))?.split(/\s+/),
+  ).toContain(id);
+  expect(await starts(page)).toEqual([]);
+});
+
+test("ADE-1145 Start keeps the other rows and actions in place", async ({
+  context,
+}, info) => {
+  test.setTimeout(90_000);
+  const viewports = [
+    { width: 390, height: 960 },
+    { width: 1024, height: 900 },
+    { width: 1440, height: 900 },
+    { width: 2560, height: 1080 },
+  ];
+  const phone = viewports[0]!;
+  for (const language of ["ru", "en"] as const) {
+    const copy = language === "ru" ? ru : en;
+    const page = await context.newPage();
+    try {
+      const selected = {
+        ...includedAccount,
+        id: id(11453),
+        label: language === "ru" ? "Claude, резервный" : "Claude, backup",
+      };
+      const overage = {
+        ...paidAccount,
+        kind: "subscription" as const,
+        overage: "possible" as const,
+        label: language === "ru" ? "Claude, подписка" : "Claude, subscription",
+      };
+      const previous = {
+        client: includedAccount.client,
+        account_id: includedAccount.id,
+        resolved_by: "role",
+      } as const;
+      const changed = {
+        ...stopped(
+          1,
+          language === "ru" ? longName : "International payments developer",
+        ),
+        accounts: [previous],
+      };
+      const same = {
+        ...stopped(2, language === "ru" ? "Ревьюер" : "Reviewer"),
+        accounts: [previous],
+      };
+      const paid = stopped(3, language === "ru" ? "Проверяющий" : "Verifier");
+      await page.setViewportSize(phone);
+      await open(
+        page,
+        [changed, same, paid],
+        {
+          accounts: [includedAccount, selected, overage],
+          planPreviews: {
+            [changed.agent.role_id]: chosenPreview(selected),
+            [same.agent.role_id]: chosenPreview(includedAccount),
+            [paid.agent.role_id]: chosenPreview(overage),
+          },
+          launches: ["started", "no_account"],
+          holdRelaunch: true,
+        },
+        "common list",
+        language,
+      );
+      const item = (tab: Common_Terminal) =>
+        page.locator(".global-roster .roster-item").filter({
+          has: page.getByText(tab.title, { exact: true }),
+        });
+      const button = (tab: Common_Terminal) =>
+        item(tab).locator(".global-roster-relaunch").getByRole("button", {
+          name: copy.terminal.role.start,
+          exact: true,
+        });
+      const next = (tab: Common_Terminal) =>
+        item(tab).locator(".global-roster-next-account");
+      const positions = () =>
+        page.locator(".global-roster .roster-item").evaluateAll((rows) =>
+          rows.map((row) => {
+            const button = row
+              .querySelector(".global-roster-relaunch button")
+              ?.getBoundingClientRect();
+            return {
+              height: row.getBoundingClientRect().height,
+              x: button?.x,
+              y: button && button.y + window.scrollY,
+            };
+          }),
+        );
+      const before = new Map<number, Awaited<ReturnType<typeof positions>>>();
+      const capture = async (
+        phase: "ready" | "starting" | "started" | "refused",
+      ) => {
+        for (const viewport of viewports) {
+          await page.setViewportSize(viewport);
+          if (phase === "ready") await expectWholeRowWords(next(changed));
+          if (phase === "refused")
+            await expectWholeRowWords(item(same).locator(".agent-row-state"));
+          if (phase === "ready") before.set(viewport.width, await positions());
+          if (phase === "starting") {
+            await expect(next(changed)).toContainText(selected.label);
+            await expect(
+              item(paid).getByText(
+                copy.core.launchAccount.overagePossible(overage.label),
+                { exact: true },
+              ),
+            ).toBeVisible();
+            await expect
+              .poll(positions, {
+                message: `row height and button position at ${viewport.width}px`,
+              })
+              .toEqual(before.get(viewport.width));
+          }
+          await shot(page, {
+            path: info.outputPath(
+              `ade-1145-${info.project.name}-${language}-${viewport.width}-${phase}.png`,
+            ),
+            animations: "disabled",
+          });
+        }
+      };
+      await expect(button(changed)).toBeEnabled();
+      await expect(button(same)).toBeEnabled();
+      await expect(next(changed)).toContainText(selected.label);
+      await expect(button(paid)).toBeEnabled();
+      await expect(next(same)).toHaveCount(0);
+      await expect(
+        item(paid).getByText(
+          copy.core.launchAccount.overagePossible(overage.label),
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await capture("ready");
+
+      await page.setViewportSize(phone);
+      await button(changed).click();
+      await expect.poll(() => heldRelaunches(page)).toBe(1);
+      await page.mouse.move(0, 0);
+      await expect(button(same)).toBeDisabled();
+      for (const tab of [changed, same, paid]) {
+        await expect(button(tab)).toBeDisabled();
+        await expect(button(tab)).toHaveAttribute(
+          "title",
+          copy.terminal.role.busy,
+        );
+        await expect(button(tab)).toHaveAccessibleDescription(
+          copy.terminal.role.busy,
+        );
+        await expect(
+          item(tab)
+            .locator(".role-action-reason")
+            .getByText(copy.terminal.role.busy, { exact: true }),
+        ).toHaveCount(0);
+      }
+      await expect(button(same)).toHaveAccessibleDescription(
+        copy.terminal.role.busy,
+      );
+      await expect(
+        item(changed).locator(".agent-row-state .core-progress"),
+      ).toContainText(copy.terminal.startingRole.replace(/…$/, ""));
+      await capture("starting");
+      expect(await heldRelaunches(page, true)).toBe(1);
+      await expect(item(changed)).toBeVisible();
+      await expect(button(changed)).toHaveCount(0);
+      await expect(button(same)).toBeEnabled();
+      await capture("started");
+
+      await page.setViewportSize(phone);
+      await button(same).click();
+      await expect.poll(() => heldRelaunches(page)).toBe(1);
+      expect(await heldRelaunches(page, true)).toBe(1);
+      await expect(
+        item(same)
+          .locator(":scope > .global-roster-refusal")
+          .getByRole("alert"),
+      ).toBeVisible();
+      await capture("refused");
+    } finally {
+      await page.close();
+    }
+  }
+});
+
 test(
   "the all-agents list names the cost of starting the lost agent",
   { tag: "@webkit" },

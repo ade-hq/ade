@@ -92,7 +92,11 @@ export function keepShown(row: HTMLElement, selector: string): () => void {
     clearTimeout(wait);
     wait = window.setTimeout(() => {
       if (list.querySelector("[data-settling]")) settle();
-      else stop();
+      else {
+        // An equal-height replacement can leave the pane clamped without a resize.
+        show();
+        stop();
+      }
     }, settledMs);
   };
   const show = () => {

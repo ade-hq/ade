@@ -452,7 +452,9 @@ test("of two stopped roles the pressed one says why it did not start", async ({
   await resume.click();
   await refused(page, resume);
   await inView(pressed.getByRole("alert"), text.held);
-  await rightUnder(start, pressed.getByRole("alert"));
+  await expect(
+    pressed.locator(":scope > .global-roster-refusal").getByRole("alert"),
+  ).toHaveCount(1);
   await expect(page.getByRole("alert")).toHaveCount(1);
   await frame(page, info, "two-stopped-roles");
 });
