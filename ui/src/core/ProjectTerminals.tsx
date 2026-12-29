@@ -64,6 +64,7 @@ import {
   createAction,
   createAnswerView,
   Progress,
+  useCore,
   type AnswerView,
 } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
@@ -1419,6 +1420,7 @@ export function ProjectTerminals(props: {
   /** Where a role works, for its «⋯». */
   places?: RolePlaces;
 }) {
+  const core = useCore();
   const heading = createUniqueId();
   const panelId = createUniqueId();
   const checkout = createUniqueId();
@@ -2274,6 +2276,34 @@ export function ProjectTerminals(props: {
       </h4>
       <Show when={!props.sandbox}>
         {props.agentEntry?.()}
+        <Show
+          when={core
+            ?.heldWork?.()
+            .find((work) => work.role_id === terminal()?.agent?.role_id)}
+        >
+          {(work) => (
+            <div class="terminals-bar">
+              <span>{strings.personStop.waiting(work().task)}</span>
+              <button
+                type="button"
+                class="ov-button"
+                disabled={busy() || !client() || !stoppedRole()}
+                onClick={() => {
+                  const tab = terminal();
+                  if (!tab?.agent || tab.agent.role_id !== work().role_id)
+                    return;
+                  props.controls.mutateRole("agent.relaunch", {
+                    role_id: tab.agent.role_id,
+                    expect_generation: tab.generation,
+                    session: tab.agent.session.resumable ? "resume" : "new",
+                  });
+                }}
+              >
+                {strings.personStop.start}
+              </button>
+            </div>
+          )}
+        </Show>
         <Show when={!terminal() && entryRefused()}>{barAnswers()}</Show>
         <Show when={choosing()} keyed>
           {(program) => (

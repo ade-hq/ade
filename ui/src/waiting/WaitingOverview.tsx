@@ -13,6 +13,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ApprovalRows, KeptNotes } from "../core/ApprovalRows";
+import { PersonStopButton } from "../core/PersonStopButton";
 import { strings } from "../strings";
 import { agentWait } from "./agent-wait";
 import {
@@ -88,6 +89,22 @@ export function WaitingOverview(props: {
         projectName={nameOf}
         onTerminal={(projectId, id) => props.open.terminal(projectId, id)}
       />
+      <For each={waiting().stoppedProjects()}>
+        {(project) => (
+          <div class="ov-row waiting-row">
+            <span>{strings.personStop.group(project.roles)}</span>
+            <Show when={waiting().projectAgents}>
+              {(run) => (
+                <PersonStopButton
+                  run={run()}
+                  projectId={project.id}
+                  action="start_all"
+                />
+              )}
+            </Show>
+          </div>
+        )}
+      </For>
       <For each={shown()}>
         {(kind) => (
           <Kind
@@ -273,7 +290,13 @@ export function WaitingOverview(props: {
             {text.loading}
           </p>
         </Match>
-        <Match when={waiting().state() === "ready" && shown().length === 0}>
+        <Match
+          when={
+            waiting().state() === "ready" &&
+            shown().length === 0 &&
+            waiting().stoppedProjects().length === 0
+          }
+        >
           {props.empty}
         </Match>
       </Switch>

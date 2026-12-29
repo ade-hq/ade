@@ -21,15 +21,25 @@ pub(crate) fn returning(
     role: Option<&AdapterRole>,
     purpose: TaskDispatchPurpose,
 ) -> Result<Option<TerminalRecord>, TaskFault> {
-    if purpose == TaskDispatchPurpose::Lead {
+    let Some(role) = role else {
         return Ok(None);
-    }
-    let Some(id) = role.and_then(|role| role.terminal_id.as_deref()) else {
+    };
+    let Some(id) = role.terminal_id.as_deref() else {
         return Ok(None);
     };
     let Some(row) = store.terminal(id).map_err(|_| internal())? else {
         return Ok(None);
     };
+    if store
+        .person_stop(&role.id)
+        .map_err(|_| internal())?
+        .is_some()
+    {
+        return Ok(Some(row));
+    }
+    if purpose == TaskDispatchPurpose::Lead {
+        return Ok(None);
+    }
     Ok(store
         .return_stop(id, row.generation)
         .map_err(|_| internal())?
@@ -37,6 +47,7 @@ pub(crate) fn returning(
 }
 
 pub(crate) fn new_dispatch(
+    store: &Store,
     receipt: &Receipt,
     args: &TaskDispatchArgs,
     terminal: &TerminalRecord,
@@ -47,6 +58,13 @@ pub(crate) fn new_dispatch(
     let TaskHolder::Role { role_id } = &args.to else {
         return Err(internal());
     };
+    let stopped = !matches!(
+        terminal.state,
+        crate::wire::terminals::State::Starting | crate::wire::terminals::State::Running
+    ) && store
+        .person_stop(role_id)
+        .map_err(|_| internal())?
+        .is_some();
     Ok(QueuedDispatch {
         view: TaskQueuedDispatch {
             op_id: receipt.request.op_id.to_string(),
@@ -58,7 +76,11 @@ pub(crate) fn new_dispatch(
             created_at: timestamp(at),
             superseded_at: None,
             state: TaskDispatchQueueState::Queued,
-            reason: Some(TaskDispatchQueueReason::AuthorRunning),
+            reason: Some(if stopped {
+                TaskDispatchQueueReason::StoppedByPerson
+            } else {
+                TaskDispatchQueueReason::AuthorRunning
+            }),
             assignment_id: None,
             error: None,
         },
@@ -87,9 +109,41 @@ pub(crate) fn added(
             ..Default::default()
         },
     );
+    if dispatch.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson)
+        && let Some(notice) =
+            person_stop_notice(&dispatch.view, &task.summary.key, mutation.events.len() - 1)
+    {
+        mutation.notices.push(notice);
+    }
     mutation
         .writes
         .push(TaskWrite::QueueDispatch(Box::new(dispatch)));
+}
+
+pub(crate) fn person_stop_notice(
+    dispatch: &TaskQueuedDispatch,
+    key: &str,
+    event_index: usize,
+) -> Option<Notice> {
+    Some(Notice {
+        to: Some(dispatcher_holder(&dispatch.dispatcher)?),
+        text: format!(
+            "{key} is waiting: a person stopped the agent. You can give the work to another agent."
+        ),
+        event_index,
+        data: TaskNotice {
+            event: TaskNoticeEvent::WorkerStopped,
+            queued_dispatch_id: Some(dispatch.op_id.clone()),
+            error: None,
+            subject: None,
+            message_id: None,
+            n: None,
+            assignment_id: None,
+            receipt_id: None,
+            result: Some("stopped_by_person".into()),
+            run: None,
+        },
+    })
 }
 
 pub(crate) fn update(

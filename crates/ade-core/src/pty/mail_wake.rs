@@ -239,6 +239,7 @@ pub(super) fn letters(
     let queued = store.role_queued_mail(role)?;
     // First, since an agent can leave a letter unread for hours.
     if queued.iter().all(|letter| told.contains(&letter.id))
+        || store.person_stop(role)?.is_some()
         || service.pty.about_to_end(service, session, process)
         || process.keeps_stop()
         || process.writer.handover_held()

@@ -402,6 +402,15 @@ impl Manager {
         entry: &RestoreRole,
         by_another: &mut bool,
     ) -> Result<Option<RestoreOutcome>> {
+        if store
+            .lock()
+            .expect("store poisoned")
+            .person_stop(&entry.role_id)
+            .map_err(store_failure)?
+            .is_some()
+        {
+            return Ok(None);
+        }
         if entry.client == AccountClient::ClaudeCode {
             crate::pty::managed::prepare_inherited(
                 service,

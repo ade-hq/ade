@@ -1598,7 +1598,8 @@ wire_enum!(TaskDispatchQueueState {
 
 wire_enum!(TaskDispatchQueueReason {
     AuthorRunning,
-    ApprovalPending
+    ApprovalPending,
+    StoppedByPerson
 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

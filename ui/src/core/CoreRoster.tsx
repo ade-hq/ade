@@ -62,7 +62,14 @@ import { UnreadMail } from "./UnreadMail";
 import { useControlActions } from "./ApprovalRows";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { hookStatus } from "./hook-status";
-import { createAnswerView, ErrorMessage, PressNote, Progress } from "./parts";
+import {
+  createAnswerView,
+  ErrorMessage,
+  PressNote,
+  Progress,
+  useCore,
+} from "./parts";
+import { PersonStopButton } from "./PersonStopButton";
 import { moveErrorText } from "./moves";
 import { plainModel, roleModel, rosterModel } from "./roster-model";
 import {
@@ -978,6 +985,7 @@ export function CoreRoster(props: {
   const titleId = createUniqueId();
   const columns = text.roster.columns;
   const { terminals, waiting, failed, count } = props.roster;
+  const core = useCore();
   const control = useControlActions();
   // A line that comes under one row moves the rows below it, so it waits for a press to end.
   const press = createPress();
@@ -1332,6 +1340,26 @@ export function CoreRoster(props: {
         <span class="count">
           {strings.number(count() + standalone().length)}
         </span>
+        <Show
+          when={
+            core?.projectAgents &&
+            terminals().some(
+              (tab) =>
+                tab.agent &&
+                (tab.state === "running" || tab.state === "starting"),
+            )
+              ? core.projectAgents
+              : undefined
+          }
+        >
+          {(run) => (
+            <PersonStopButton
+              projectId={props.controls.projectId()}
+              run={run()}
+              action="stop_all"
+            />
+          )}
+        </Show>
         <Show
           when={
             props.controls.roleAvailable() &&

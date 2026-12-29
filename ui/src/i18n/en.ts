@@ -322,6 +322,7 @@ export const en = {
     projectFolder: "Project folder",
   },
   windowClose: {
+    stopWithoutReturn: "Stop without restoring agents",
     title: "When closing the window",
     choices: {
       keep: "Keep agents running",
@@ -399,6 +400,17 @@ export const en = {
     agentsRunning: "Could not stop the agents. They are still working.",
     closeLeavingAgents: "Close without stopping the agents",
     keepOpen: "Keep the window open",
+  },
+  personStop: {
+    waiting: (task: string) => `Stopped by you. Work is waiting: ${task}`,
+    group: (roles: readonly string[]) =>
+      roles.length === 1
+        ? `You stopped: ${roles[0]}. Work is waiting for it.`
+        : `You stopped: ${roles.join(", ")}. Work is waiting for them.`,
+    start: "Start",
+    startAll: "Start all",
+    stopAll: "Stop all",
+    failed: "Some agents could not complete the request.",
   },
 
   demo: {
@@ -3831,6 +3843,8 @@ export const en = {
       dispatchAuthorRunning:
         "Dispatch queued until the current generation stops",
       dispatchApprovalPending: "Dispatch waiting for owner approval",
+      dispatchStoppedByPerson:
+        "Dispatch waiting because a person stopped the agent",
       dispatchRefused: "Dispatch refused",
       historyNone: "No handoffs yet.",
       loading: "Loading the task…",

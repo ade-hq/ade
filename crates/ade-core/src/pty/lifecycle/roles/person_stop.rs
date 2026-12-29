@@ -1,0 +1,182 @@
+use super::{role_project_record, role_terminal};
+use crate::{
+    ipc::{
+        control::grants,
+        object,
+        receipts::{self, Receipt},
+    },
+    pty::lifecycle::{
+        Manager, Result, Service, SharedStore, now, progress, publish_receipt, settle,
+        store_failure,
+    },
+    store::{Change, Completion, person_stop::PersonStop},
+    wire::{
+        JsonObject,
+        agents::{AdapterRole, AdapterSessionMode, RelaunchArgs, StopArgs},
+    },
+};
+use serde_json::json;
+use std::sync::Arc;
+use uuid::Uuid;
+
+pub(super) fn release_for_request(
+    service: &Service,
+    store: &SharedStore,
+    role: &AdapterRole,
+    receipt: &Receipt,
+    approval_id: Option<&str>,
+) -> Result<Option<String>> {
+    let stop = store
+        .lock()
+        .expect("store poisoned")
+        .person_stop(&role.id)
+        .map_err(store_failure)?;
+    let Some((operation, at)) = stop else {
+        return Ok(None);
+    };
+    if super::is_person(&receipt.request.principal) {
+        return Ok(Some(operation));
+    }
+    let Some(proof) = approval_id else {
+        return Err(super::person_stop_refusal(role));
+    };
+    let request = crate::control::approvals::Request::for_receipt(&receipt.request, Some(proof));
+    service.approvals.validate_token(service, &request)?;
+    if !service.approvals.approved_for_role_since(
+        service,
+        proof,
+        &role.project_id,
+        &role.key,
+        at,
+    )? {
+        return Err(super::person_stop_refusal(role));
+    }
+    Ok(Some(operation))
+}
+
+impl Manager {
+    pub(crate) fn project_person_stop(
+        &self,
+        service: &Arc<Service>,
+        shared: &SharedStore,
+        receipt: &Receipt,
+        project: &str,
+        stop: bool,
+    ) -> Result<JsonObject> {
+        let principal = &receipt.request.principal;
+        if !super::is_person(principal) {
+            return Err(grants::denied(
+                principal.set,
+                &receipt.request.op,
+                "owner_only",
+            ));
+        }
+        let progress = progress(if stop { "stopping" } else { "spawning" });
+        let targets = {
+            let mut store = shared.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            role_project_record(&store, project)?;
+            let held = store.held_work(Some(project)).map_err(store_failure)?;
+            let targets = store
+                .roles(Some(project), false)
+                .map_err(store_failure)?
+                .into_iter()
+                .filter(|role| {
+                    role.terminal_id.is_some()
+                        && (stop || held.iter().any(|entry| entry.role_id == role.id))
+                })
+                .map(|role| Ok((role_terminal(&store, &role)?, role)))
+                .collect::<Result<Vec<_>>>()?;
+            let mark = stop
+                .then(|| PersonStop::new(principal, receipt.request.op_id.to_string(), now()))
+                .flatten();
+            let changes = mark.as_ref().map_or_else(Vec::new, |mark| {
+                targets
+                    .iter()
+                    .map(|(_, role)| Change::SetPersonStop(&role.id, mark))
+                    .collect()
+            });
+            let since = store.task_max_event().map_err(store_failure)?;
+            if let Some(result) = receipt.admit(&mut store, &progress, &changes)? {
+                return Ok(result);
+            }
+            crate::tasks::publish(service, &store, since);
+            publish_receipt(service, &store, receipt)?;
+            targets
+        };
+        let mut failures = Vec::new();
+        for (row, role) in targets {
+            let child_id = Uuid::now_v7().to_string();
+            let instance = receipt.request.core_instance.clone();
+            let result = if stop {
+                let args = StopArgs {
+                    role_id: role.id.clone(),
+                    expect_generation: row.generation,
+                    stop_now: true,
+                    grace_ms: None,
+                };
+                receipts::request(principal, instance, "agent.stop", &child_id, &object(&args))
+                    .and_then(|child| self.stop_role(service, shared, &child, &args, None))
+            } else {
+                let args = RelaunchArgs {
+                    local: None,
+                    sandbox: None,
+                    profile: None,
+                    managed: None,
+                    role_id: role.id.clone(),
+                    expect_generation: row.generation,
+                    session: AdapterSessionMode::Resume,
+                    client: None,
+                    account_id: None,
+                    by_plan: false,
+                    expect_account_id: None,
+                    confirm_full_limit: None,
+                    confirm_unknown_limit: None,
+                    model: None,
+                    effort: None,
+                    prompt: None,
+                    wait_ms: None,
+                    grace_ms: None,
+                    handover: None,
+                    recovery_revision: None,
+                    go_on: None,
+                };
+                receipts::request(
+                    principal,
+                    instance,
+                    "agent.relaunch",
+                    &child_id,
+                    &object(&args),
+                )
+                .and_then(|child| self.relaunch_role(service, shared, &child, &args, None))
+            };
+            if let Err(error) = result {
+                failures.push(json!({"role_id": role.id, "error": error}));
+            }
+        }
+        let mut store = shared.lock().expect("store poisoned");
+        let role_ids: Vec<_> = store
+            .held_work(Some(project))
+            .map_err(store_failure)?
+            .into_iter()
+            .map(|entry| entry.role_id)
+            .collect();
+        let held_projects = if role_ids.is_empty() {
+            Vec::new()
+        } else {
+            vec![json!({"project_id": project, "role_ids": role_ids})]
+        };
+        let result = object(json!({"held_projects": held_projects, "failures": failures}));
+        settle(
+            &mut store,
+            receipt,
+            &progress,
+            &Completion::Succeeded(result.clone()),
+            &[],
+        )?;
+        publish_receipt(service, &store, receipt)?;
+        Ok(result)
+    }
+}

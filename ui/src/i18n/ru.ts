@@ -330,6 +330,7 @@ export const ru: typeof en = {
     projectFolder: "Папка проекта",
   },
   windowClose: {
+    stopWithoutReturn: "Остановить без возврата агентов",
     title: "При закрытии окна",
     choices: {
       keep: "Оставить агентов работать",
@@ -406,6 +407,17 @@ export const ru: typeof en = {
     agentsRunning: "Не удалось остановить агентов. Они продолжают работать.",
     closeLeavingAgents: "Закрыть, не останавливая агентов",
     keepOpen: "Не закрывать окно",
+  },
+  personStop: {
+    waiting: (task: string) => `Остановлен вами. Ждёт работа: ${task}`,
+    group: (roles: readonly string[]) =>
+      roles.length === 1
+        ? `Вы остановили: ${roles[0]}. Агента ждёт работа.`
+        : `Вы остановили: ${roles.join(", ")}. Их ждёт работа.`,
+    start: "Запустить",
+    startAll: "Запустить всех",
+    stopAll: "Остановить всех",
+    failed: "Не удалось выполнить действие для всех агентов.",
   },
 
   demo: {
@@ -3861,6 +3873,7 @@ export const ru: typeof en = {
       tookOver: (to: string, from: string) => `${to} продолжил за ${from}`,
       dispatchAuthorRunning: "Назначение ждёт остановки текущей сессии",
       dispatchApprovalPending: "Назначение ждёт подтверждения владельца",
+      dispatchStoppedByPerson: "Назначение ждёт: человек остановил агента",
       dispatchRefused: "Назначение отклонено",
       historyNone: "Передач пока не было.",
       loading: "Загружаем задачу…",

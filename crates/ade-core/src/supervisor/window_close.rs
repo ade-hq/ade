@@ -150,6 +150,7 @@ impl Service {
         &self,
         connection: ConnectionId,
         receipt: &Receipt,
+        restore: bool,
     ) -> Result<JsonObject> {
         let store = self.store_handle().ok_or_else(internal)?;
         let progress = OperationProgress {
@@ -184,9 +185,34 @@ impl Service {
             let admitted = capture(&self.pty, &db)
                 .map_err(|_| internal())
                 .and_then(|list| {
-                    let serialized = serde_json::to_string(&list).map_err(|_| internal())?;
-                    let changes = [Change::PutWindowClose { list: &serialized }];
-                    Ok((receipt.admit(&mut db, &progress, &changes)?, list))
+                    let mut saved = list.clone();
+                    let roles = if restore {
+                        Vec::new()
+                    } else {
+                        saved.roles.clear();
+                        db.roles(None, false).map_err(|_| internal())?
+                    };
+                    let serialized = serde_json::to_string(&saved).map_err(|_| internal())?;
+                    let mut changes = vec![Change::PutWindowClose { list: &serialized }];
+                    let mark = crate::store::person_stop::PersonStop::new(
+                        &receipt.request.principal,
+                        receipt.request.op_id.to_string(),
+                        now(),
+                    );
+                    if let Some(mark) = &mark {
+                        changes.extend(
+                            roles
+                                .iter()
+                                .filter(|role| role.terminal_id.is_some())
+                                .map(|role| Change::SetPersonStop(&role.id, mark)),
+                        );
+                    }
+                    let since = db.task_max_event().map_err(|_| internal())?;
+                    let replay = receipt.admit(&mut db, &progress, &changes)?;
+                    if !restore && replay.is_none() {
+                        crate::tasks::publish(self, &db, since);
+                    }
+                    Ok((replay, list))
                 });
             let list = match admitted {
                 Ok((None, list)) => list,
@@ -245,6 +271,9 @@ impl Service {
         // A forced platform stop can prevent the ordered shutdown from updating
         // the list. Preparation still records the owner's explicit stop request.
         list.committed = true;
+        if !restore {
+            list.roles.clear();
+        }
         let serialized = serde_json::to_string(&list).map_err(|_| internal())?;
         let mut db = store.lock().expect("store poisoned");
         // Updating the list and completing the receipt share one commit. The

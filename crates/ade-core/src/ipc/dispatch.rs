@@ -248,6 +248,8 @@ impl Call {
                 | Request::RoleRemove(_)
                 | Request::ProjectRunStart(_)
                 | Request::ProjectRunStop(_)
+                | Request::ProjectAgentsStopAll(_)
+                | Request::ProjectAgentsStartAll(_)
                 | Request::TerminalCreate(_)
                 | Request::TerminalRespawn(_)
                 | Request::NotificationsConfigure(_)
@@ -1147,9 +1149,11 @@ impl Service {
                 self.set_close_behavior(principal, call.args.behavior)?;
                 object(json!({"behavior": call.args.behavior}))
             }
-            Request::CorePrepareWindowClose(_) => {
-                self.prepare_window_close(connection, receipt.as_ref().ok_or_else(internal)?)?
-            }
+            Request::CorePrepareWindowClose(call) => self.prepare_window_close(
+                connection,
+                receipt.as_ref().ok_or_else(internal)?,
+                call.args.restore.unwrap_or(true),
+            )?,
             Request::CoreCancelWindowClose(_) => {
                 self.cancel_window_close()?;
                 object(json!({}))
@@ -1526,7 +1530,15 @@ impl Service {
                 for role in &mut roles {
                     self.pty.live_role_view(&store, role);
                 }
-                object(RoleListResult { roles })
+                let held_work =
+                    if matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone) {
+                        store
+                            .held_work(call.args.project_id.as_deref())
+                            .map_err(|_| internal())?
+                    } else {
+                        Vec::new()
+                    };
+                object(RoleListResult { roles, held_work })
             }
             Request::AgentUsage(call) => {
                 let args = &call.args;
@@ -2431,6 +2443,15 @@ fn dispatch_module(
         }
         Request::ProjectRunStop(call) => {
             crate::project_run::stop(service, store, receipt.ok_or_else(internal)?, &call.args)
+        }
+        Request::ProjectAgentsStopAll(call) | Request::ProjectAgentsStartAll(call) => {
+            service.pty.project_person_stop(
+                service,
+                store,
+                receipt.ok_or_else(internal)?,
+                &call.args.project_id,
+                matches!(request, Request::ProjectAgentsStopAll(_)),
+            )
         }
         Request::TerminalCreate(request) => service.pty.create(
             service,

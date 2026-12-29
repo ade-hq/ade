@@ -1376,6 +1376,150 @@ async fn the_persons_word_starts_an_agent_where_the_client_never_says_who_pays()
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_yes_after_stop_can_start_once_outside_the_latest_decisions() {
+    use crate::{
+        control::approvals::Request,
+        store::tasks::millis,
+        wire::{common::ErrorCode, control::ControlApprovalSubject},
+    };
+
+    async fn submit(lead: &mut Client, args: &Value, op: Uuid, proof: &Value) -> Value {
+        lead.id += 1;
+        let frame = json!({"t":"req", "id":lead.id, "op":"agent.relaunch", "op_id":op,
+            "approval":{"approval_id":proof}, "args":args});
+        lead.send(&frame).await;
+        lead.read().await
+    }
+
+    let (mut case, mut lead, role) = chosen(
+        AccountClient::ClaudeCode,
+        Road::InNoPlanResumed,
+        Now::Silent,
+    )
+    .await;
+    let old_args = role.args(1, json!({"session":"resume"}));
+    let new_args = role.args(1, json!({"session":"resume", "grace_ms":1}));
+    let (old_op, new_op) = (Uuid::now_v7(), Uuid::now_v7());
+    let old = lead
+        .mutation("agent.relaunch", old_args.clone(), old_op)
+        .await;
+    let new = lead
+        .mutation("agent.relaunch", new_args.clone(), new_op)
+        .await;
+    assert_eq!(reasons(&old), json!(["payer_unknown"]));
+    assert_eq!(reasons(&new), json!(["payer_unknown"]));
+    let old_proof = &old["error"]["details"]["approval_id"];
+    let new_proof = &new["error"]["details"]["approval_id"];
+    assert_ne!(old_proof, new_proof);
+
+    let decision =
+        |proof: &Value, decision: &str| json!({"approval_id":proof, "decision":decision});
+    let old_yes = case
+        .owner
+        .req("control.approval.decide", decision(old_proof, "approve"))
+        .await;
+    let old_at = millis(ok(&old_yes)["approval"]["decided_at"].as_str().unwrap()).unwrap();
+    wait("a clock tick after the first yes", || {
+        (now() > old_at).then_some(())
+    })
+    .await;
+    let mut stop_args = stop(&role.started);
+    stop_args["stop_now"] = json!(true);
+    let stopped = case
+        .owner
+        .mutation("agent.stop", stop_args, Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&stopped)["terminal"]["state"], "exited", "{stopped}");
+    let held = submit(&mut lead, &old_args, old_op, old_proof).await;
+    assert_eq!(
+        held["error"]["details"]["reason"], "stopped_by_person",
+        "{held}"
+    );
+    case.nobody_launched();
+
+    let new_yes = case
+        .owner
+        .req("control.approval.decide", decision(new_proof, "approve"))
+        .await;
+    let new_card = &ok(&new_yes)["approval"];
+    assert_eq!(new_card["state"], "approved");
+    let new_at = millis(new_card["decided_at"].as_str().unwrap()).unwrap();
+    wait("a clock tick after the second yes", || {
+        (now() > new_at).then_some(())
+    })
+    .await;
+
+    // Give the approval list 51 newer decisions in the same project before submitting the proof.
+    // These unrelated requests need no agents or launches.
+    let outside = Principal {
+        kind: PrincipalKind::Cli,
+        via: AuthScheme::CliApproval,
+        role_id: None,
+        project_id: None,
+        generation: None,
+        device_id: None,
+        set: None,
+        session: None,
+    };
+    let service = case.core.service();
+    let store = service.store_handle().unwrap();
+    for serial in 0..51 {
+        let args = crate::ipc::object(json!({"serial":serial}));
+        let request = Request::by_value(&outside, "task.create", &args, None).unwrap();
+        let pending = {
+            let db = store.lock().unwrap();
+            service
+                .approvals
+                .check(
+                    &service,
+                    &db,
+                    &request,
+                    crate::control::approvals::Terms {
+                        project: case.project.clone(),
+                        subject: ControlApprovalSubject::default(),
+                        reasons: request.cli_write(),
+                    },
+                )
+                .err()
+                .expect("the unrelated request asks for approval")
+        };
+        assert_eq!(pending.code, ErrorCode::ApprovalRequired);
+        let denied = case
+            .owner
+            .req(
+                "control.approval.decide",
+                decision(&pending.details["approval_id"], "deny"),
+            )
+            .await;
+        let card = &ok(&denied)["approval"];
+        assert_eq!(card["state"], "denied");
+        assert!(millis(card["decided_at"].as_str().unwrap()).unwrap() > new_at);
+    }
+    let list = case
+        .owner
+        .req("control.approval.list", json!({"project_id":case.project}))
+        .await;
+    let cards = ok(&list)["approvals"].as_array().unwrap();
+    assert_eq!(cards.len(), 50);
+    assert!(cards.iter().all(|card| &card["id"] != new_proof));
+    assert!(now() < millis(new_card["expires_at"].as_str().unwrap()).unwrap());
+
+    let wrong = submit(&mut lead, &old_args, old_op, new_proof).await;
+    assert_eq!(wrong["error"]["code"], "approval_invalid", "{wrong}");
+    assert_eq!(wrong["error"]["details"]["reason"], "mismatch", "{wrong}");
+    case.nobody_launched();
+
+    let started = submit(&mut lead, &new_args, new_op, new_proof).await;
+    assert_eq!(
+        started["ok"], true,
+        "the exact live approval must start the held role: {started}"
+    );
+    assert_eq!(ok(&started)["terminal"]["generation"], 2);
+    assert_eq!(case.launched().session, role.launch.session);
+    case.nobody_launched();
+}
+
 /// Event: an agent names another account for a session that would go on there, and a key pays there
 /// by now, or its client does not say who is signed in. No session goes to an account that costs
 /// money, whoever is asked, and a silent client is named as the reason. Codex has no such move at all.

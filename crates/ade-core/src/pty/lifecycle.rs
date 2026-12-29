@@ -146,6 +146,7 @@ struct Spawn {
     unless_banned: Option<managed_plan::Launching>,
     /// Who wrote the launch prompt, when the person did not.
     prompt_from: Option<crate::wire::tasks::TaskActor>,
+    clears_person_stop: Option<(String, String)>,
 }
 
 impl Manager {
@@ -553,6 +554,7 @@ impl Manager {
                 unless_paused: None,
                 unless_banned: None,
                 prompt_from: None,
+                clears_person_stop: None,
             },
         )
     }
@@ -582,6 +584,7 @@ impl Manager {
             unless_paused,
             unless_banned,
             prompt_from,
+            clears_person_stop,
         }: Spawn,
     ) -> Result<JsonObject> {
         let signing_in = sign_in_account.is_some();
@@ -1181,6 +1184,9 @@ impl Manager {
                     Change::PutGeneration(&generation),
                     Change::PutTerminal(&row),
                 ];
+                if let Some((role, operation)) = &clears_person_stop {
+                    changes.push(Change::ClearPersonStop(role, operation));
+                }
                 let result = if signing_in {
                     object(SignInResult {
                         terminal_id: row.id.clone(),

@@ -8,6 +8,7 @@ mod launchers_in_use_tests;
 #[cfg(test)]
 mod lease_tests;
 mod order;
+pub(super) mod person_stop;
 mod promotion;
 pub(crate) mod recovery;
 pub(crate) mod window_close;
@@ -85,6 +86,7 @@ pub(super) struct RoleLaunch {
     pub(super) task_cause: crate::wire::tasks::TaskEventDataCause,
     pub(super) task_start: Option<TaskStart>,
     pub(super) approval: Option<LaunchApproval>,
+    pub(super) person_stop_release: Option<String>,
     pub(super) sandbox: SandboxMode,
     pub(super) sandbox_override: Option<SandboxMode>,
     /// The request's own profile, saved with the spawn. A move saves it in its `done`
@@ -745,6 +747,15 @@ fn direct_launch_gates(
         read_at,
         confirm_extra_charge: confirmation.confirm_extra_charge,
     }))
+}
+
+pub(super) fn person_stop_refusal(role: &AdapterRole) -> super::Failure {
+    error(
+        ErrorCode::Conflict,
+        "A person stopped this agent",
+        false,
+        json!({"reason": "stopped_by_person", "role_id": role.id}),
+    )
 }
 
 /// What a relaunch is refused for on any account, with the role, its terminal and the session a
@@ -1455,6 +1466,27 @@ impl Manager {
         args: &StartArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
+        if crate::ipc::control::grants::asks_lead_promotion(&receipt.request.principal, args) {
+            let store = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            let principal =
+                crate::ipc::control::grants::current_set(&store, &receipt.request.principal)?;
+            if principal.project_id.as_deref() == Some(&args.project_id)
+                && let Some(role) = store
+                    .roles(Some(&args.project_id), false)
+                    .map_err(store_failure)?
+                    .into_iter()
+                    .find(|role| role.key == args.role.key)
+                && store
+                    .person_stop(&role.id)
+                    .map_err(store_failure)?
+                    .is_some()
+            {
+                return Err(person_stop_refusal(&role));
+            }
+        }
         if !is_person(&receipt.request.principal) {
             if let Some(confirmation) = &args.confirm_unknown_limit {
                 service
@@ -2060,6 +2092,16 @@ impl Manager {
                     existing.as_ref(),
                 )?;
             }
+            if !is_person(principal)
+                && approval_id.is_none()
+                && let Some(role) = &existing
+                && store
+                    .person_stop(&role.id)
+                    .map_err(store_failure)?
+                    .is_some()
+            {
+                return Err(person_stop_refusal(role));
+            }
             check_pause(service, &store, principal, &args.project_id)?;
             if mode == AdapterAgentMode::Single
                 && existing.is_none()
@@ -2482,7 +2524,9 @@ impl Manager {
                 location.cwd.as_path(),
             )?;
         }
-        let task_start = args
+        let person_stop_release =
+            person_stop::release_for_request(service, store, &role, receipt, approval_id)?;
+        let mut task_start = args
             .task
             .as_ref()
             .map(|args| {
@@ -2572,12 +2616,20 @@ impl Manager {
                 })
             })
             .transpose()?;
-        let task_prompt = task_start.as_ref().map(|task| {
+        let mut task_prompt = task_start.as_ref().map(|task| {
             args.prompt.as_ref().map_or_else(
                 || task.prompt.clone(),
                 |prompt| format!("{}\n{prompt}", task.prompt),
             )
         });
+        if person_stop_release.is_some()
+            && task_start.is_none()
+            && let Some((start, brief)) =
+                self.waiting_letter(service, store, (&row, &role), true)?
+        {
+            task_start = Some(start);
+            task_prompt = Some(brief);
+        }
         if let Some((client, account)) = &chosen {
             let role = (project.id.as_str(), role.id.as_str());
             let (to, prior_read) = (
@@ -2705,6 +2757,7 @@ impl Manager {
             launch.account_pick = Some(Arc::new(pick));
         }
         launch.task_start = task_start;
+        launch.person_stop_release = person_stop_release;
         launch.save_profile = args.profile;
         launch.new_profile = new_profile;
         launch.sandbox_override = args.sandbox;
@@ -2768,6 +2821,25 @@ impl Manager {
         args: &RelaunchArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
+        {
+            let db = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*db)? {
+                return Ok(result);
+            }
+            crate::ipc::control::grants::check_role_mutation(
+                &db,
+                &receipt.request.principal,
+                "agent.relaunch",
+                &args.role_id,
+            )?;
+            let role = live_role(&db, &args.role_id)?;
+            let ordinary_start = args.handover.is_none() && args.recovery_revision.is_none();
+            if (!ordinary_start || !is_person(&receipt.request.principal) && approval_id.is_none())
+                && db.person_stop(&role.id).map_err(store_failure)?.is_some()
+            {
+                return Err(person_stop_refusal(&role));
+            }
+        }
         let mut first = First::default();
         let mut attempt = StartAttempt::default();
         loop {
@@ -3315,7 +3387,12 @@ impl Manager {
         role.patch_profile(args.profile);
         let session = self.session(&row)?;
         super::moves::refuse_moving(&session)?;
-        let (task_start, task_key) = if let Some(promotion) = &promotion {
+        let person_stop_release = if args.handover.is_none() && promotion.is_none() && !core {
+            person_stop::release_for_request(service, store, &role, receipt, approval_id)?
+        } else {
+            None
+        };
+        let (mut task_start, task_key) = if let Some(promotion) = &promotion {
             role.control.as_mut().ok_or_else(internal)?.set = ControlSet::Lead;
             promotion.prepare_task(service, store, &role, &row)?
         } else {
@@ -3344,18 +3421,17 @@ impl Manager {
         } else {
             args.prompt.clone().or(line)
         };
-        let letter = if promotion.is_none() && !core && prompt.is_none() && role.local.is_none() {
-            self.waiting_letter(service, store, (&row, &role))?
+        let letter = if person_stop_release.is_some() {
+            self.waiting_letter(service, store, (&row, &role), true)?
+        } else if promotion.is_none() && !core && prompt.is_none() && role.local.is_none() {
+            self.waiting_letter(service, store, (&row, &role), false)?
         } else {
             None
         };
-        let task_start = match letter {
-            Some((start, brief)) => {
-                prompt = Some(brief);
-                Some(start)
-            }
-            None => task_start,
-        };
+        if let Some((start, brief)) = letter {
+            task_start = Some(start);
+            prompt = Some(brief);
+        }
         let read_mail = promotion.is_none() && !core && resume.is_some() && prompt.is_none();
         if read_mail && role.local.is_some() {
             let store = store.lock().expect("store poisoned");
@@ -3539,6 +3615,7 @@ impl Manager {
         launch.save_profile = args.profile;
         launch.sandbox_override = args.sandbox;
         launch.task_start = task_start;
+        launch.person_stop_release = person_stop_release;
         let asked = route.as_ref().is_some_and(|route| route.asked);
         let payer = match antigravity {
             Some(preflight) => preflight.payer(
@@ -3901,6 +3978,19 @@ impl Manager {
                 .flatten()
                 .and_then(|worktree| worktree.task);
             let receipt = role_receipt(receipt, &row, &role, task);
+            let person_stop = stop.and_then(|_| {
+                crate::store::person_stop::PersonStop::new(
+                    &receipt.request.principal,
+                    receipt.request.op_id.to_string(),
+                    now(),
+                )
+            });
+            let person_stop_changes: Vec<_> = person_stop
+                .as_ref()
+                .map(|mark| Change::SetPersonStop(&role.id, mark))
+                .into_iter()
+                .collect();
+            let since = store.task_max_event().map_err(store_failure)?;
             if let Some(stop) = stop {
                 let owner = matches!(
                     receipt.request.principal.kind,
@@ -3922,21 +4012,25 @@ impl Manager {
                         .is_some()
                 {
                     let terminal = self.load_view(service, &store, row)?;
-                    let mut role = role;
-                    self.live_role_view(&store, &mut role);
+                    let mut view = role.clone();
+                    self.live_role_view(&store, &mut view);
                     let response = object(StopResult {
-                        role,
+                        role: view,
                         terminal,
                         outcome: StopOutcome::Pending,
                     });
-                    return Ok(receipt
-                        .admit_completed(
-                            &mut store,
-                            &progress,
-                            &[],
-                            &Completion::Succeeded(response.clone()),
-                        )?
-                        .unwrap_or(response));
+                    let result = receipt.admit_completed(
+                        &mut store,
+                        &progress,
+                        &person_stop_changes,
+                        &Completion::Succeeded(response.clone()),
+                    )?;
+                    if person_stop.is_some() {
+                        session.stops.fetch_add(1, Ordering::AcqRel);
+                        crate::tasks::publish(service, &store, since);
+                        publish_role(service, &store, Some(&role.project_id), &role.id);
+                    }
+                    return Ok(result.unwrap_or(response));
                 }
             }
             let checked = approval
@@ -3946,8 +4040,12 @@ impl Manager {
                         .check(service, &store, request, request.role_terms(&role))
                 })
                 .transpose()?;
-            if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
+            if let Some(result) = receipt.admit(&mut store, &progress, &person_stop_changes)? {
                 return Ok(result);
+            }
+            if person_stop.is_some() {
+                crate::tasks::publish(service, &store, since);
+                publish_role(service, &store, Some(&role.project_id), &role.id);
             }
             // A start that asks its client now does not go on after this.
             session.stops.fetch_add(1, Ordering::AcqRel);
@@ -4193,6 +4291,7 @@ impl Manager {
             task_cause,
             task_start,
             approval,
+            person_stop_release,
             sandbox,
             sandbox_override,
             save_profile,
@@ -4238,6 +4337,7 @@ impl Manager {
         let mut progress = progress("spawning");
         let prepared;
         let assignment_id;
+        let clears_person_stop;
         let unread_dispatch_after_reset;
         let save_sandbox;
         let mode;
@@ -4264,6 +4364,17 @@ impl Manager {
             {
                 return Ok(result);
             }
+            clears_person_stop = store
+                .person_stop(&role.id)
+                .map_err(store_failure)?
+                .map(|(operation, _)| {
+                    if person_stop_release.as_ref() == Some(&operation) {
+                        Ok((role.id.clone(), operation))
+                    } else {
+                        Err(person_stop_refusal(&role))
+                    }
+                })
+                .transpose()?;
             if let Some(project) = &unless_paused {
                 refuse_paused(service, &store, project)?;
             }
@@ -4775,6 +4886,7 @@ impl Manager {
                 save_sandbox,
                 save_profile,
                 prompt_from,
+                clears_person_stop,
             },
         );
         if result.is_ok() {
@@ -5593,6 +5705,7 @@ fn plan_launch(
         task_cause: crate::wire::tasks::TaskEventDataCause::Restart,
         task_start: None,
         approval: None,
+        person_stop_release: None,
         saves_account: true,
         choice: Choice::Keep,
         client_choice: Choice::Keep,

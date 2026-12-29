@@ -37,6 +37,7 @@ import type {
   Common_RolePermission,
   Common_ProjectCreation,
   Common_ProjectCreationRef,
+  Common_person_stopped_work,
   Common_TaskMail,
   Common_Terminal,
   Common_Waits,
@@ -457,7 +458,14 @@ export interface CoreActions {
   setCloseBehavior(behavior: Session_CloseBehavior): Promise<void>;
   readCloseStatus(background?: boolean, signal?: AbortSignal): Promise<void>;
   runningRoleCount(): number;
-  prepareWindowClose(): Promise<Result<"core.prepare_window_close">>;
+  prepareWindowClose(
+    restore?: boolean,
+  ): Promise<Result<"core.prepare_window_close">>;
+  heldWork?(): readonly Common_person_stopped_work[];
+  projectAgents?(
+    projectId: string,
+    action: "stop_all" | "start_all",
+  ): Promise<Result<"project.agents.stop_all">>;
   cancelWindowClose(): Promise<void>;
   restoreSummary(): readonly Session_RestoreEntry[];
   restoredRoles(): readonly Session_RestoreEntry[];

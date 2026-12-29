@@ -1,5 +1,6 @@
 use super::*;
 
+mod person_stop;
 mod same_maker;
 
 async fn mutate(client: &mut Client, op: &str, args: Value) -> Value {
@@ -694,7 +695,54 @@ async fn worker_attempt_two_and_review_round_two_resume_after_their_return_stops
     .await;
 
     end_turn(&mut worker_hook, &worker, &worker_launch).await;
-    approve_dispatch(&mut owner, &project, task, &next_lead["role"]["id"]).await;
+    let ended = owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch":[{"terminal_id":worker["terminal"]["id"],"generation":worker["terminal"]["generation"]}],
+                "until":["ended"], "wait_ms":5000,
+            }),
+        )
+        .await;
+    assert_eq!(ok(&ended)["met"][0]["condition"], "ended", "{ended}");
+    let held = detail(&mut owner, task).await;
+    let attempt = queue_entry(&held, work_op);
+    assert_eq!(attempt["state"], "queued");
+    assert_eq!(
+        attempt["reason"], "stopped_by_person",
+        "the work attempt must wait for the person's Resume: {attempt}"
+    );
+    assert!(attempt.get("assignment_id").is_none());
+    assert_eq!(attempt["dispatcher"]["role_id"], next_lead["role"]["id"]);
+    assert_eq!(held["holder"]["holder"]["role_id"], next_lead["role"]["id"]);
+    let approvals = owner
+        .req("control.approval.list", json!({"project_id":project}))
+        .await;
+    // The only dispatch that could have asked for approval so far is this work attempt.
+    assert!(
+        ok(&approvals)["approvals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|card| card["op"] != "task.dispatch"),
+        "the held work must not have an approval card: {approvals}"
+    );
+    assert!(
+        core.launches.try_recv().is_err(),
+        "the worker launched before the person's Resume"
+    );
+    mutate(
+        &mut owner,
+        "agent.relaunch",
+        json!({
+            "role_id":worker["role"]["id"],
+            "expect_generation":worker["terminal"]["generation"],
+            "session":"resume",
+            "account_id":account, "expect_account_id":account,
+            "wait_ms":1,
+        }),
+    )
+    .await;
     let resumed_worker = core.launches.recv_timeout(BOUND).unwrap();
     assert_resume(
         &worker_launch,

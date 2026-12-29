@@ -165,7 +165,13 @@ impl Manager {
                     _ => continue,
                 }
             };
-            if entry.view.error.is_some() {
+            let held = entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson);
+            let has_stop = shared
+                .lock()
+                .expect("store poisoned")
+                .person_stop(&entry.view.target_role_id)
+                .map_or(true, |stop| stop.is_some());
+            if !has_stop && (entry.view.error.is_some() || held) {
                 match self.follow(service, &shared, &entry) {
                     Ok(Follow::Same) => {}
                     Ok(Follow::Deferred) => continue,
@@ -187,7 +193,8 @@ impl Manager {
                     }
                 }
             }
-            if let Some(asked) = early
+            if !held
+                && let Some(asked) = early
                 && (asked.tried_at.elapsed() < retry(1)
                     || !limit_has_ended(service, &shared, &entry))
             {
@@ -197,6 +204,9 @@ impl Manager {
             // waits for the person's approval, which is the later word, or for this agent's own end,
             // which the stop brings: such a pass keeps no first reading.
             let first = seen.entry(id.clone()).or_default();
+            if held {
+                *first = roles::First::default();
+            }
             let limit_retry_due = early.is_none() && asked.is_some_and(|asked| asked.at_limit > 0);
             if let Err(error) =
                 self.resume_dispatch(service, &shared, &entry, first, limit_retry_due)
@@ -275,8 +285,52 @@ impl Manager {
         limit_retry_due: bool,
     ) -> Result<()> {
         let ended_since = |_| chain::conflict("changed");
+        let receipt = receipts::request(
+            &entry.principal,
+            service.status_data().core.instance_id,
+            "task.dispatch",
+            &Uuid::now_v7().to_string(),
+            &crate::ipc::object(
+                json!({"queue": entry.view.op_id, "revision": entry.approval_revision}),
+            ),
+        )?;
+        let approval_request = ApprovalRequest::for_receipt(&receipt.request, None);
+        let stop = {
+            let store = shared.lock().expect("store poisoned");
+            store
+                .person_stop(&entry.view.target_role_id)
+                .map_err(store_failure)?
+                .map(|stop| {
+                    roles::live_role(&store, &entry.view.target_role_id).map(|role| (stop, role))
+                })
+                .transpose()?
+        };
+        let release = if let Some(((operation, at), role)) = stop {
+            let Ok(Some(proof)) = service.approvals.queued_proof(service, &approval_request) else {
+                return Ok(());
+            };
+            if !service.approvals.approved_for_role_since(
+                service,
+                &proof,
+                &role.project_id,
+                &role.key,
+                at,
+            )? {
+                return Ok(());
+            }
+            Some((operation, proof))
+        } else {
+            None
+        };
         let source = |store: &Store, metered: Option<&str>| -> Result<_> {
             let role = roles::live_role(store, &entry.view.target_role_id)?;
+            if let Some((operation, _)) = store.person_stop(&role.id).map_err(store_failure)?
+                && !release
+                    .as_ref()
+                    .is_some_and(|(released, _)| *released == operation)
+            {
+                return Ok(None);
+            }
             if store
                 .running_move(&role.id)
                 .map_err(store_failure)?
@@ -365,19 +419,10 @@ impl Manager {
         if managed {
             crate::claude::managed_package::prepare(service)?;
         }
-        let receipt = receipts::request(
-            &entry.principal,
-            service.status_data().core.instance_id,
-            "task.dispatch",
-            &Uuid::now_v7().to_string(),
-            &crate::ipc::object(
-                json!({"queue": entry.view.op_id, "revision": entry.approval_revision}),
-            ),
-        )?;
-        let proof = service.approvals.queued_proof(
-            service,
-            &ApprovalRequest::for_receipt(&receipt.request, None),
-        )?;
+        let proof = match &release {
+            Some((_, proof)) => Some(proof.clone()),
+            None => service.approvals.queued_proof(service, &approval_request)?,
+        };
         let own_turn = self.role_turn(&project_id, &key);
         let _own_turn = own_turn.lock().expect("role turn poisoned");
         let antigravity = AntigravityPreflight::read(service, antigravity_account)?;
@@ -433,7 +478,7 @@ impl Manager {
             checkout,
             (&role, &row),
         )?;
-        let brief = if entry.idle_input.is_some() {
+        let brief = if entry.idle_input.is_some() || release.is_some() {
             with_mail(
                 &shared.lock().expect("store poisoned"),
                 &role.id,
@@ -499,6 +544,7 @@ impl Manager {
         let proof = proof.as_deref();
         let approval = launch.approval_check(&receipt, proof, account, true, Some(brief), payer);
         launch.approval = Some(approval);
+        launch.person_stop_release = release.map(|(operation, _)| operation);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = roles::repository_turn(service, shared, &project_id)?;
         {
@@ -517,6 +563,12 @@ impl Manager {
         if entry.idle_input.is_some() {
             {
                 let store = shared.lock().expect("store poisoned");
+                if let Some((operation, _)) =
+                    store.person_stop(&launch.role.id).map_err(store_failure)?
+                    && launch.person_stop_release.as_ref() != Some(&operation)
+                {
+                    return Ok(());
+                }
                 if !store
                     .queued_dispatch(&entry.view.op_id)
                     .map_err(store_failure)?
@@ -587,14 +639,29 @@ impl Manager {
         service: &Arc<Service>,
         shared: &SharedStore,
         (row, role): (&TerminalRecord, &AdapterRole),
+        release_stop: bool,
     ) -> Result<Option<(TaskStart, String)>> {
         let found = {
             let store = shared.lock().expect("store poisoned");
+            if store
+                .person_stop(&role.id)
+                .map_err(store_failure)?
+                .is_some()
+                != release_stop
+            {
+                return Ok(None);
+            }
             let mut found = None;
             for id in store.queued_dispatch_ids().map_err(store_failure)? {
                 let entry = store.queued_dispatch(&id).map_err(store_failure)?;
                 found = entry.filter(|entry| {
-                    entry.view.error.is_some()
+                    let selected = if release_stop {
+                        entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson)
+                    } else {
+                        entry.view.reason != Some(TaskDispatchQueueReason::StoppedByPerson)
+                            && entry.view.error.is_some()
+                    };
+                    selected
                         && entry.view.target_role_id == role.id
                         && entry.target_generation == row.generation
                 });
@@ -639,6 +706,13 @@ impl Manager {
             let mut store = shared.lock().expect("store poisoned");
             let role = roles::live_role(&store, &entry.view.target_role_id)?;
             let row = roles::role_terminal(&store, &role)?;
+            if store
+                .person_stop(&role.id)
+                .map_err(store_failure)?
+                .is_some()
+            {
+                return Ok(Follow::Deferred);
+            }
             if store
                 .running_move(&role.id)
                 .map_err(store_failure)?
@@ -988,6 +1062,13 @@ fn wait_for_room(
     else {
         return Ok(());
     };
+    if store
+        .person_stop(&current.view.target_role_id)
+        .map_err(store_failure)?
+        .is_some()
+    {
+        return Ok(());
+    }
     let account = (error.details.get("account_id").and_then(Value::as_str))
         .map(|id| store.account(id))
         .transpose()
@@ -1043,6 +1124,13 @@ fn settle(
     else {
         return Ok(());
     };
+    if store
+        .person_stop(&current.view.target_role_id)
+        .map_err(store_failure)?
+        .is_some()
+    {
+        return Ok(());
+    }
     let mut task = chain::find(
         store,
         &Caller::Owner,

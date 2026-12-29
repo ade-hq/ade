@@ -19,6 +19,8 @@ pub(crate) const OPS: &[&str] = &[
     "agent.start",
     "agent.relaunch",
     "agent.stop",
+    "project.agents.stop_all",
+    "project.agents.start_all",
     "agent.usage",
     "agent.client_prompts",
     "agent.local_models",
@@ -984,6 +986,15 @@ pub struct RoleListArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleListResult {
     pub roles: Vec<AdapterRole>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_work: Vec<PersonStoppedWork>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonStoppedWork {
+    pub project_id: Uuid7,
+    pub role_id: Uuid7,
+    pub task: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

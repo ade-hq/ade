@@ -28,7 +28,7 @@ export function DesktopWindowClose() {
     if (busy) return;
     busy = true;
     try {
-      if (remember) {
+      if (remember && choice !== "stopWithoutReturn") {
         try {
           await core?.setCloseBehavior(choice);
         } catch {
@@ -42,7 +42,9 @@ export function DesktopWindowClose() {
       }
       setPrompt({ state: "stopping", count: core?.runningRoleCount() ?? 0 });
       prepareAttempted = true;
-      const result = await core?.prepareWindowClose();
+      const result = await core?.prepareWindowClose(
+        choice !== "stopWithoutReturn",
+      );
       prepared = result !== undefined;
       if (result?.failures.length) {
         setPrompt({

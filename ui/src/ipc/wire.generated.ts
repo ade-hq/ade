@@ -12,7 +12,9 @@ export type Wire = {
       idempotent: false;
     };
     "core.prepare_window_close": {
-      args: Session_Empty;
+      args: {
+        restore?: boolean;
+      };
       result: Session_window_close_result;
       idempotent: true;
     };
@@ -189,6 +191,20 @@ export type Wire = {
         confirm?: Projects_run_terms;
       };
       result: Terminals_TerminalResult;
+      idempotent: true;
+    };
+    "project.agents.stop_all": {
+      args: {
+        project_id: Common_Uuid7;
+      };
+      result: Projects_agents_batch_result;
+      idempotent: true;
+    };
+    "project.agents.start_all": {
+      args: {
+        project_id: Common_Uuid7;
+      };
+      result: Projects_agents_batch_result;
       idempotent: true;
     };
     "project.run.stop": {
@@ -1711,8 +1727,6 @@ export type Wire = {
 
 export type Session_CloseBehavior = "keep" | "stop" | "ask";
 
-export type Session_Empty = Record<string, never>;
-
 export type Session_window_close_result = {
   stopped: {
     role_id: Common_Uuid7;
@@ -1728,6 +1742,8 @@ export type Session_window_close_result = {
     reason: string;
   }[];
 };
+
+export type Session_Empty = Record<string, never>;
 
 export type Session_status_result = {
   core: Common_CoreInfo;
@@ -1907,6 +1923,17 @@ export type Projects_run_terms = {
 
 export type Terminals_TerminalResult = {
   terminal: Common_Terminal;
+};
+
+export type Projects_agents_batch_result = {
+  held_projects: {
+    project_id: Common_Uuid7;
+    role_ids: Common_Uuid7[];
+  }[];
+  failures: {
+    role_id: Common_Uuid7;
+    error: Common_Error;
+  }[];
 };
 
 export type Common_Terminal = {
@@ -2587,6 +2614,7 @@ export type Common_adapter_role_list_args = {
 
 export type Common_adapter_role_list_result = {
   roles: Common_AdapterRole[];
+  held_work?: Common_person_stopped_work[];
 };
 
 export type Common_adapter_role_remove_args = {
@@ -5090,6 +5118,12 @@ export type Common_AgentQuestion = {
 
 export type Common_AgentChoiceId = string;
 
+export type Common_person_stopped_work = {
+  project_id: Common_Uuid7;
+  role_id: Common_Uuid7;
+  task: string;
+};
+
 export type Common_RecoveryAuthority = "none" | "ade" | "duty" | "outside";
 
 export type Common_RecoveryHistoryEntry = {
@@ -6356,7 +6390,7 @@ export type Common_TaskQueuedDispatch = {
   created_at: Common_Timestamp;
   superseded_at: Common_Timestamp | null;
   state: "queued" | "admitted" | "refused" | "withdrawn" | "superseded";
-  reason?: "author_running" | "approval_pending";
+  reason?: "author_running" | "approval_pending" | "stopped_by_person";
   assignment_id?: Common_Uuid7;
   error?: Common_ErrorV1;
 };

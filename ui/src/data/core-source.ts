@@ -1296,11 +1296,26 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
             terminal.agent &&
             (terminal.state === "running" || terminal.state === "starting"),
         ).length,
-    async prepareWindowClose() {
-      const operation = prepareOperation("core.prepare_window_close", {});
+    async prepareWindowClose(restore = true) {
+      const operation = prepareOperation(
+        "core.prepare_window_close",
+        restore ? {} : { restore },
+      );
       const result = await operation.attempt(live());
       clearRestoreSummary();
       setRestoredRoles([]);
+      return result;
+    },
+    heldWork: store.heldWork,
+    async projectAgents(projectId, action) {
+      const operation = prepareOperation(
+        action === "stop_all"
+          ? "project.agents.stop_all"
+          : "project.agents.start_all",
+        { project_id: projectId },
+      );
+      const result = await operation.attempt(live());
+      await store.readHeldWork(projectId);
       return result;
     },
     async cancelWindowClose() {

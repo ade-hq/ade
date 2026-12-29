@@ -28,6 +28,7 @@ mod handovers;
 mod moves;
 mod operations;
 pub(crate) mod owner_pages;
+pub(crate) mod person_stop;
 mod pick;
 mod project_run;
 mod reader;
@@ -431,6 +432,8 @@ pub enum Change<'a> {
     PutGeneration(&'a GenerationRecord),
     /// The same row as its process ends, with what recovery makes of that end.
     EndGeneration(&'a GenerationRecord, AfterExit),
+    SetPersonStop(&'a str, &'a person_stop::PersonStop),
+    ClearPersonStop(&'a str, &'a str),
     /// Recovery gave up on the role, so its open work stays stopped (tasks.md 2.4).
     StaysStopped {
         role: &'a str,

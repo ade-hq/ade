@@ -3552,10 +3552,23 @@
       "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "include_removed": { "type": "boolean" } },
       "additionalProperties": false
     },
+    "person_stopped_work": {
+      "type": "object",
+      "required": ["project_id", "role_id", "task"],
+      "properties": {
+        "project_id": { "$ref": "#/$defs/Uuid7" },
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "task": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
     "adapter_role_list_result": {
       "type": "object",
       "required": ["roles"],
-      "properties": { "roles": { "type": "array", "items": { "$ref": "#/$defs/AdapterRole" } } }
+      "properties": {
+        "roles": { "type": "array", "items": { "$ref": "#/$defs/AdapterRole" } },
+        "held_work": { "type": "array", "items": { "$ref": "#/$defs/person_stopped_work" } }
+      }
     },
     "adapter_role_remove_args": {
       "description": "role.remove (op_id, adapters.md 8): stop, close the tab, mark the role removed.",
@@ -6203,7 +6216,7 @@
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "superseded_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
         "state": { "enum": ["queued", "admitted", "refused", "withdrawn", "superseded"] },
-        "reason": { "enum": ["author_running", "approval_pending"] },
+        "reason": { "enum": ["author_running", "approval_pending", "stopped_by_person"] },
         "assignment_id": { "$ref": "#/$defs/Uuid7" },
         "error": { "$ref": "#/$defs/ErrorV1" }
       },

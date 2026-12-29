@@ -233,6 +233,53 @@ pub(super) fn reassign(
     Ok(())
 }
 
+pub(in crate::store) fn hold_for_role(
+    connection: &Connection,
+    role: &str,
+    at: Millis,
+) -> Result<(), StoreError> {
+    let matching = read_many(
+        connection,
+        "SELECT q.*, t.project_id, t.key FROM task_dispatch_queue q JOIN tasks t ON t.id = q.task_id
+         WHERE q.state = 'queued' AND q.target_role_id = ?1 AND q.reason IS NOT 'stopped_by_person'",
+        [role],
+        |row| Ok((view(row)?, row.get::<_, String>("project_id")?, row.get::<_, String>("key")?)),
+    )?;
+    for (mut dispatch, project, key) in matching {
+        dispatch.reason = Some(TaskDispatchQueueReason::StoppedByPerson);
+        update(connection, &dispatch)?;
+        connection.execute(
+            "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",
+            params![dispatch.task_id, at],
+        )?;
+        let sequence = append_event(
+            connection,
+            &dispatch.task_id,
+            &project,
+            &TaskJournalEntry {
+                kind: TaskEventKind::DispatchQueued,
+                by: TaskActor::Core,
+                at,
+                data: TaskEventData {
+                    queued_dispatch: Some(dispatch.clone()),
+                    ..Default::default()
+                },
+            },
+        )?;
+        if let Some(notice) = crate::tasks::dispatch_queue::person_stop_notice(&dispatch, &key, 0) {
+            super::journal::put_notice(
+                connection,
+                &project,
+                &dispatch.task_id,
+                at,
+                Some(sequence),
+                &notice,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn withdraw_removed(
     connection: &Connection,
     project: Option<&str>,
