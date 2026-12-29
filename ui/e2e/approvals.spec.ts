@@ -13,12 +13,14 @@ import { expectColumns } from "./support/columns";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
+  agentTerminal,
   consents,
   controlOnline,
   controlRequests,
   eachReason,
   mainAccount,
   nightAccount,
+  roles,
   sessions,
   singleId,
   spareAccount,
@@ -79,7 +81,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     }
     const header = page.locator(".project-terminals .role-tab-header");
     const more = header.getByRole("button", { name: "Ещё действия" });
-    const name = "Перечитывание после сжатия";
+    const name = "Память после длинного разговора";
     const compaction = header.getByRole("button", { name, exact: true });
     await more.click();
     await expect(compaction).toHaveCount(0);
@@ -99,19 +101,19 @@ for (const width of [390, 1024, 1200, 1440]) {
     const dialog = header.getByRole("dialog", { name });
     const form = dialog.getByRole("form", { name });
     const reread = form.getByRole("checkbox", {
-      name: "Перечитывать после сжатия",
+      name: "Возвращать файлы после пересказа",
     });
     await expect(reread).toBeFocused();
     await reread.check();
     await form
-      .getByRole("textbox", { name: "Файл инструкций для продолжения" })
+      .getByRole("textbox", { name: "Где остановился: текущие дела" })
       .fill("ops/lead/SESSION-STATE.md");
     await form
-      .getByRole("textbox", { name: "Файл поправок" })
+      .getByRole("textbox", { name: "Ваши замечания" })
       .fill("ops/lead/CORRECTIONS.md");
     const checkboxBox = await reread.boundingBox();
     const labelBox = await form
-      .getByText("Перечитывать после сжатия", { exact: true })
+      .getByText("Возвращать файлы после пересказа", { exact: true })
       .boundingBox();
     if (!checkboxBox || !labelBox)
       throw new Error("The checkbox or its label is missing");
@@ -139,28 +141,32 @@ for (const width of [390, 1024, 1200, 1440]) {
 
 const compactionCopy = {
   ru: {
-    summary: "Перечитывать после сжатия",
+    summary: "Память после длинного разговора",
     mode: "Режим проекта",
     intro:
-      "После сжатия контекста агент заново прочитает эти файлы, чтобы не забыть правила проекта.",
-    rules: "Файлы правил после сжатия",
-    decisions: "Файл решений после сжатия",
+      "Когда разговор с агентом становится слишком длинным, программа сжимает его в краткий пересказ, и часть договорённостей может потеряться. Если память включена, после пересказа adehq передаёт Claude Code выдержки из выбранных файлов, чтобы агент вспомнил правила и то, на чём остановился.",
+    optional:
+      "Эти поля можно оставить пустыми. Claude Code сам перечитывает CLAUDE.md из корня рабочей папки.",
+    rules: "Файлы дополнительных правил",
+    decisions: "Файл последних решений",
     records: "Папка с записями команды, если она лежит вне проекта",
     choose: "Выбрать…",
     save: "Сохранить",
-    saved: "Настройки перечитывания сохранены.",
+    saved: "Настройки памяти сохранены.",
   },
   en: {
-    summary: "Reread after compaction",
+    summary: "Memory after a long conversation",
     mode: "Project mode",
     intro:
-      "After context is compacted, the agent rereads these files to remember the project rules.",
-    rules: "Compaction rule files",
-    decisions: "Compaction decisions file",
+      "When a conversation gets too long, the program shortens it to a summary, and some of what was agreed can be lost. If memory is on, adehq gives Claude Code excerpts from the selected files after the summary to help the agent remember the rules and where it left off.",
+    optional:
+      "You can leave these fields blank. Claude Code reloads CLAUDE.md from the working folder’s root on its own.",
+    rules: "Additional rule files",
+    decisions: "Latest decisions file",
     records: "Team records folder if it’s outside the project",
     choose: "Choose…",
     save: "Save",
-    saved: "Compaction reread settings saved.",
+    saved: "Memory settings saved.",
   },
 };
 
@@ -216,6 +222,9 @@ for (const locale of ["ru", "en"] as const) {
       expect(await compactionTitle.evaluate(titleStyle)).toEqual(modeStyle);
       await expect(
         section.getByText(text.intro, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        section.getByText(text.optional, { exact: true }),
       ).toBeVisible();
       await expect(rules).toHaveValue("docs/ROLE-RULES.md");
       await expect(decisions).toHaveValue("docs/DECISIONS.md");
@@ -278,6 +287,23 @@ for (const locale of ["ru", "en"] as const) {
     });
   }
 }
+
+test("@chromium settings search focuses the open team records folder field", async ({
+  page,
+}) => {
+  const { summary, records } = compactionCopy.ru;
+  await addCompactionSettingsReplies(page, "ru", false);
+  await open(page, 390, `/?project=${teamId}&tab=settings`);
+  await page.getByText(summary, { exact: true }).click();
+  const folder = page.getByRole("textbox", { name: records, exact: true });
+  await expect(folder).toBeVisible();
+
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: "Палитра команд" });
+  await palette.getByRole("combobox").fill("записями команды");
+  await palette.getByRole("option", { name: records, exact: true }).click();
+  await expect(folder).toBeFocused();
+});
 
 /** Extend the control bridge with project settings and the desktop picker. */
 async function addCompactionSettingsReplies(
@@ -1374,13 +1400,65 @@ test(
       menu.getByRole("button", { name: "Восстановление" }),
     ).toBeVisible();
     await expect(
-      menu.getByRole("button", { name: "Перечитывание после сжатия" }),
+      menu.getByRole("button", { name: "Память после длинного разговора" }),
     ).toBeVisible();
     await expect(
       menu.getByRole("button", { name: "Права в adehq" }),
     ).toHaveCount(0);
   },
 );
+
+test("@chromium a standing Codex agent has no memory item in its menu or search", async ({
+  page,
+}) => {
+  const terminal = terminals.find(({ id }) => id === agentTerminal)!;
+  const agent = terminal.agent!;
+  const role = roles.find(({ id }) => id === agent.role_id)!;
+  await open(page, 390, `/?project=${singleId}`, {
+    terminals: [
+      {
+        ...terminal,
+        accounts: [],
+        agent: {
+          ...agent,
+          client: "codex",
+          model: null,
+          session: { ...agent.session, client: "codex" },
+        },
+      },
+    ],
+    roles: [{ ...role, client: "codex", model: null }],
+  });
+  const header = page.locator(".project-panel-overview .role-tab-header");
+  await expect(header.locator(".role-control")).toHaveAttribute(
+    "data-set",
+    "agent",
+  );
+  const more = header.getByRole("button", { name: "Ещё действия" });
+  await more.click();
+  const menu = header.getByRole("group", { name: "Ещё действия" });
+  const memory = "Память после длинного разговора";
+  const recovery = "Восстановление";
+  await expect(
+    menu.getByRole("button", { name: recovery, exact: true }),
+  ).toBeVisible();
+  await expect(
+    menu.getByRole("button", { name: memory, exact: true }),
+  ).toHaveCount(0);
+  await more.click();
+
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: "Палитра команд" });
+  const search = palette.getByRole("combobox");
+  await search.fill(recovery);
+  await expect(
+    palette.getByRole("option", { name: recovery, exact: true }),
+  ).toBeVisible();
+  await search.fill(memory);
+  await expect(
+    palette.getByRole("option", { name: memory, exact: true }),
+  ).toHaveCount(0);
+});
 
 type PermissionState = {
   frame: number | null;
