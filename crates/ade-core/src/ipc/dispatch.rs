@@ -4,6 +4,7 @@ pub(crate) mod owner_pages;
 mod pick_calls;
 #[cfg(test)]
 mod profile_visibility_tests;
+pub(crate) mod refused_starts;
 pub(crate) use pick_calls::recover_policy;
 
 mod codex_setup;
@@ -719,6 +720,9 @@ impl Service {
                 if !call.accounts {
                     crate::wire::accounts::strip_terminal_bindings(&mut result);
                 }
+                if !call.features.late_waits.refused_starts {
+                    refused_starts::strip_result(&mut result);
+                }
                 if !call.features.worktree_cleanup {
                     crate::wire::worktrees::strip_pins(&mut result);
                 }
@@ -914,6 +918,12 @@ impl Service {
         let late_waits = call.features.late_waits;
         let worktree_cleanup = call.features.worktree_cleanup;
         if crate::wire::project_run::OPS.contains(&op) && !call.features.project_run {
+            return Err(unsupported(op));
+        }
+        if !late_waits.refused_starts
+            && (crate::wire::agents::REFUSED_START_OPS.contains(&op)
+                || matches!(request, Request::AgentStart(call) if call.args.refusal_id.is_some()))
+        {
             return Err(unsupported(op));
         }
         let op_id = call.trace.op_id.as_deref();
@@ -1526,7 +1536,16 @@ impl Service {
                 for role in &mut roles {
                     self.pty.live_role_view(&store, role);
                 }
-                object(RoleListResult { roles })
+                if late_waits.refused_starts {
+                    let roles = roles
+                        .iter()
+                        .map(|role| self.pty.role_with_refusals(&store, role))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|_| internal())?;
+                    object(json!({"roles": roles}))
+                } else {
+                    object(RoleListResult { roles })
+                }
             }
             Request::AgentUsage(call) => {
                 let args = &call.args;
@@ -1627,16 +1646,81 @@ impl Service {
             }
             Request::AgentStart(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
-                self.pty.start_role_as(
+                let (start, attempt) = {
+                    let store = store.lock().expect("store poisoned");
+                    let start = refused_starts::prepared(&store, &call.args)?;
+                    let attempt = refused_starts::Attempt::start(&store, principal, caller, &start);
+                    (start, attempt)
+                };
+                let receipt = receipt.as_ref().ok_or_else(internal)?;
+                let approval = call
+                    .approval
+                    .as_ref()
+                    .map(|approval| approval.approval_id.as_str());
+                let mut result = self
+                    .pty
+                    .start_role_as(self, &store, receipt, caller, &start, approval);
+                if start.refusal_id.is_some()
+                    && start.task.is_some()
+                    && result.as_ref().is_err_and(|failure| !failure.admitted)
+                {
+                    let current = refused_starts::prepared(
+                        &store.lock().expect("store poisoned"),
+                        &call.args,
+                    );
+                    if let Ok(current) = current
+                        && current.task.is_none()
+                    {
+                        result = self
+                            .pty
+                            .start_role_as(self, &store, receipt, caller, &current, approval);
+                    }
+                }
+                if let Some(attempt) = attempt {
+                    attempt.finish(self, &store, &result);
+                }
+                result?
+            }
+            Request::AgentRelaunch(call) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                let attempt = refused_starts::Attempt::relaunch(
+                    &store.lock().expect("store poisoned"),
+                    caller,
+                    &call.args,
+                );
+                let result = self.pty.relaunch_role(
                     self,
                     &store,
                     receipt.as_ref().ok_or_else(internal)?,
-                    caller,
                     &call.args,
                     call.approval
                         .as_ref()
                         .map(|approval| approval.approval_id.as_str()),
-                )?
+                );
+                if let Some(attempt) = attempt {
+                    attempt.finish(self, &store, &result);
+                }
+                result?
+            }
+            Request::AgentRefusedStartGet(call) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                let store = store.lock().expect("store poisoned");
+                let _access = self
+                    .lan
+                    .fence
+                    .pass(principal)
+                    .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+                refused_starts::get(&store, &call.args.refusal_id)?
+            }
+            Request::AgentRefusedStartDismiss(call) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                let store = store.lock().expect("store poisoned");
+                let _access = self
+                    .lan
+                    .fence
+                    .pass(principal)
+                    .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+                refused_starts::dismiss(self, &store, &call.args.refusal_id)?
             }
             Request::RoleRemove(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
@@ -2379,15 +2463,6 @@ fn dispatch_module(
         Request::ControlOverageSet(call) => {
             consent::set(service, store, principal, &call.args).map(object)
         }
-        Request::AgentRelaunch(call) => service.pty.relaunch_role(
-            service,
-            store,
-            receipt.ok_or_else(internal)?,
-            &call.args,
-            call.approval
-                .as_ref()
-                .map(|approval| approval.approval_id.as_str()),
-        ),
         Request::AgentStop(call) => service.pty.stop_role(
             service,
             store,

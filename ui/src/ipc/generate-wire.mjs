@@ -48,6 +48,10 @@ const schemas = Object.fromEntries(
   ),
 );
 
+// The page handles refusal waits through refused_starts. The frame decoder removes
+// their duplicate waits entry before legacy terminal wait consumers receive it.
+schemas.common.Terminal.properties.waits = { $ref: "#/$defs/Waits" };
+
 const definitions = new Map();
 const pending = new Set();
 const keyword = ts.createKeywordTypeNode;

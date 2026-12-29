@@ -1,3 +1,4 @@
+import { RefusedStartRows } from "../core/RefusedStartRows";
 // ADE-182: «Агенты» in the rail, the roles of every project in one roster,
 // grouped by project (ADE-1b, «Команды»). Each group reads its project
 // through the pieces the project's own «Агенты» reads: the team session for
@@ -42,7 +43,7 @@ import { DeafMark } from "../core/DeafMark";
 import { RoleTabHeader, roleStateLabel } from "../core/RoleTabHeader";
 import { UnreadMail } from "../core/UnreadMail";
 import { plainModel, roleModel, rosterModel } from "../core/roster-model";
-import { createWaitingLaunch } from "../core/waiting-launch";
+import { createWaitingLaunch, startWaitingRole } from "../core/waiting-launch";
 import {
   ProjectsSourceContext,
   singleAgentMode,
@@ -383,6 +384,12 @@ function CoreTabRow(props: {
           />
         </div>
       </Show>
+      <RefusedStartRows
+        controls={props.controls}
+        lines={props.terminal.refused_starts}
+        running={props.terminal.state === "running"}
+        href={props.href(agent().role_id)}
+      />
       <RowRefusal controls={props.controls} terminal={props.terminal} />
     </>
   );
@@ -422,24 +429,31 @@ function CoreWaitingRow(props: {
     return alone ? { line: live.accountAtLaunch, alone } : undefined;
   };
   return (
-    <RosterRow
-      href={props.href(props.role.id)}
-      projectTitle={props.projectTitle}
-      roleId={props.role.id}
-      name={shownRoleTitle(props.role)}
-      tone="muted"
-      client={launch.pair()?.client}
-      model={launch.model()}
-      modelId={roleModel(launch.pair()) ?? null}
-      account={account()}
-      onCard={onCard()}
-      accountMissing={false}
-      state={live.waiting}
-      unreadMail={props.role.unread_mail}
-      unreadMailCount={props.role.unread_mail_count}
-      task={props.task}
-      activity=""
-    />
+    <>
+      <RosterRow
+        href={props.href(props.role.id)}
+        projectTitle={props.projectTitle}
+        roleId={props.role.id}
+        name={shownRoleTitle(props.role)}
+        tone="muted"
+        client={launch.pair()?.client}
+        model={launch.model()}
+        modelId={roleModel(launch.pair()) ?? null}
+        account={account()}
+        onCard={onCard()}
+        accountMissing={false}
+        state={live.waiting}
+        unreadMail={props.role.unread_mail}
+        unreadMailCount={props.role.unread_mail_count}
+        task={props.task}
+        activity=""
+      />
+      <RefusedStartRows
+        controls={props.controls}
+        lines={props.role.refused_starts}
+        start={() => startWaitingRole(props.controls, props.role)}
+      />
+    </>
   );
 }
 

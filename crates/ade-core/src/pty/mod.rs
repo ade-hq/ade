@@ -1409,6 +1409,28 @@ impl Manager {
                 model_change,
             });
         }
+        if terminal.state != State::Closed
+            && let Some(agent) = &terminal.agent
+        {
+            let automatic = terminal.limit_goes_on == Some(true);
+            terminal.refused_starts =
+                store.visible_refusals(&agent.binding.role_id, automatic, now())?;
+            if terminal.waits.is_none()
+                && let Some(line) = terminal
+                    .refused_starts
+                    .iter()
+                    .find(|line| line.needs_person)
+            {
+                terminal.waits = Some(crate::wire::terminals::Waits {
+                    id: line.refusal_id.clone(),
+                    reason: WaitReason::StartRefused,
+                    since: line.at.clone(),
+                    obstacle: None,
+                    paid_elsewhere: None,
+                    by_room: false,
+                });
+            }
+        }
         Ok(terminal)
     }
 
@@ -1927,7 +1949,12 @@ impl Manager {
         Ok((session, process))
     }
 
-    fn load_view(&self, service: &Service, store: &Store, row: TerminalRecord) -> Result<Terminal> {
+    pub(crate) fn load_view(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: TerminalRecord,
+    ) -> Result<Terminal> {
         let generations = store.generations(Some(&row.id)).map_err(store_failure)?;
         self.view(service, store, row, &generations)
             .map_err(store_failure)
@@ -2040,24 +2067,61 @@ impl Manager {
         }
     }
 
+    pub(crate) fn role_with_refusals(
+        &self,
+        store: &Store,
+        role: &crate::wire::agents::AdapterRole,
+    ) -> std::result::Result<serde_json::Value, StoreError> {
+        let mut output = serde_json::to_value(role)?;
+        let tab = role
+            .terminal_id
+            .as_deref()
+            .map(|terminal| store.terminal(terminal))
+            .transpose()?
+            .flatten();
+        if tab.is_none_or(|tab| tab.closed_at.is_some()) {
+            let lines = store.visible_refusals(&role.id, false, now())?;
+            if !lines.is_empty() {
+                output["refused_starts"] = serde_json::to_value(lines)?;
+            }
+        }
+        Ok(output)
+    }
+
     pub(crate) fn publish_role_mail(&self, service: &Service, store: &Store, role: &str) {
+        self.publish_role_change(service, store, role, false);
+    }
+
+    pub(crate) fn publish_refusal(&self, service: &Service, store: &Store, role: &str) {
+        self.publish_role_change(service, store, role, true);
+    }
+
+    fn publish_role_change(&self, service: &Service, store: &Store, role: &str, refusal: bool) {
         let Ok(Some(mut role)) = store.role(role) else {
             return;
         };
-        if let Some(terminal) = &role.terminal_id {
-            if let Ok(Some(row)) = store.terminal(terminal)
-                && row.closed_at.is_none()
-            {
-                let _ = self.publish_updated(service, store, row);
-            }
-        } else {
-            // A role that never started has no tab to carry the mark.
-            self.live_role_view(store, &mut role);
-            let project = Some(role.project_id.clone());
-            service
-                .hub
-                .publish(SubscriptionData::RoleUpdated { role }, project);
+        if let Some(terminal) = &role.terminal_id
+            && let Ok(Some(row)) = store.terminal(terminal)
+            && row.closed_at.is_none()
+        {
+            let _ = self.publish_updated(service, store, row);
+            return;
         }
+        let Ok(refusals) = store.visible_refusals(&role.id, false, now()) else {
+            return;
+        };
+        // Preserve the old behavior for mail on a role with a closed tab.
+        if role.terminal_id.is_some() && !refusal {
+            return;
+        }
+        self.live_role_view(store, &mut role);
+        let project = Some(role.project_id.clone());
+        let event = if refusal || !refusals.is_empty() {
+            SubscriptionData::RefusedRoleUpdated { role, refusals }
+        } else {
+            SubscriptionData::RoleUpdated { role }
+        };
+        service.hub.publish(event, project);
     }
 
     pub(crate) fn publish_updated(

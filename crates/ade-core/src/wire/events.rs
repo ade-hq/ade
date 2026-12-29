@@ -126,6 +126,11 @@ pub enum SubscriptionData {
     RoleAdded { role: AdapterRole },
     #[serde(rename = "role.updated")]
     RoleUpdated { role: AdapterRole },
+    #[serde(skip)]
+    RefusedRoleUpdated {
+        role: AdapterRole,
+        refusals: Vec<super::agents::RefusedStart>,
+    },
     #[serde(rename = "role.removed")]
     RoleRemoved { role_id: Uuid7, project_id: Uuid7 },
     #[serde(rename = "usage.changed")]

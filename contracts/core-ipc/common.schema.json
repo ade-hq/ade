@@ -2248,6 +2248,10 @@
         "account_move_blocked": {
           "$ref": "#/$defs/AccountMoveBlocked"
         },
+        "refused_starts": {
+          "description": "Owner projection for this display tab, with refused_starts. Omitted when empty.",
+          "$ref": "#/$defs/RefusedStarts"
+        },
         "limit_move": {
           "description": "The core moved this agent by itself from an account at its limit to the one it works on now (accounts.md 5.2). Present until that limit resets, while the agent runs there and is not at a limit again. Absent without the accounts feature and from a core older than the field.",
           "type": "object",
@@ -2288,7 +2292,7 @@
           },
           "additionalProperties": false
         },
-        "waits": { "$ref": "#/$defs/Waits" },
+        "waits": { "oneOf": [{ "$ref": "#/$defs/Waits" }, { "$ref": "#/$defs/RefusedStartWait" }] },
         "restore_limit": {
           "description": "This role generation stayed stopped at the account limit during window-close restore. Independent of the dismissible summary.",
           "type": "object",
@@ -2681,6 +2685,10 @@
             { "$ref": "#/$defs/Uuid7" },
             { "type": "null" }
           ]
+        },
+        "refused_starts": {
+          "description": "Owner roster projection for an existing target role without a tab, with refused_starts. Omitted when empty.",
+          "$ref": "#/$defs/RefusedStarts"
         },
         "terminal_id": {
           "description": "The role tab; null before the first start.",
@@ -3412,11 +3420,94 @@
       },
       "additionalProperties": false
     },
+    "RefusedStartRole": {
+      "type": "object",
+      "required": ["key", "title"],
+      "properties": {
+        "key": { "$ref": "#/$defs/Slug" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 }
+      },
+      "additionalProperties": false
+    },
+    "RefusedStarts": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/RefusedStart" }
+    },
+    "RefusedStart": {
+      "type": "object",
+      "required": ["refusal_id", "asker", "action", "reason", "account_id", "account_label",
+        "generation", "at", "resets_at", "can_start", "needs_person"],
+      "properties": {
+        "refusal_id": { "$ref": "#/$defs/Uuid7" },
+        "asker": {
+          "type": "object",
+          "required": ["role_id", "title"],
+          "properties": {
+            "role_id": { "$ref": "#/$defs/Uuid7" },
+            "title": { "type": "string", "minLength": 1, "maxLength": 80 }
+          },
+          "additionalProperties": false
+        },
+        "action": { "enum": ["start", "relaunch", "lead"] },
+        "reason": { "enum": ["vendor_limit_reached", "vendor_limit_unknown"] },
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "account_label": { "type": "string" },
+        "generation": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
+        "at": { "$ref": "#/$defs/Timestamp" },
+        "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+        "new_role": { "$ref": "#/$defs/RefusedStartRole" },
+        "can_start": { "type": "boolean" },
+        "needs_person": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "refused_start_args": {
+      "type": "object",
+      "required": ["refusal_id"],
+      "properties": { "refusal_id": { "$ref": "#/$defs/Uuid7" } },
+      "additionalProperties": false
+    },
+    "refused_start_task": {
+      "type": "object",
+      "required": ["task_id", "purpose"],
+      "properties": {
+        "task_id": { "$ref": "#/$defs/Uuid7" },
+        "purpose": { "enum": ["lead", "work", "review"] },
+        "note": { "$ref": "#/$defs/TaskText" },
+        "continues": { "$ref": "#/$defs/TaskContinues" }
+      },
+      "additionalProperties": false
+    },
+    "refused_start_intent": {
+      "description": "Prospective role start from a current refusal. The refusal ID identifies intent and grants no authority.",
+      "type": "object",
+      "required": ["refusal_id", "project_id", "role", "client", "account_id", "cwd"],
+      "properties": {
+        "refusal_id": { "$ref": "#/$defs/Uuid7" },
+        "project_id": { "$ref": "#/$defs/Uuid7" },
+        "role": { "$ref": "#/$defs/RefusedStartRole" },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "cwd": { "$ref": "#/$defs/AdapterCwd" },
+        "model": { "$ref": "#/$defs/AdapterModel" },
+        "effort": { "$ref": "#/$defs/AdapterEffort" },
+        "control": { "$ref": "#/$defs/ControlStart" },
+        "size": { "$ref": "#/$defs/SizeArgs" },
+        "prompt": { "$ref": "#/$defs/AdapterPrompt" },
+        "task": { "$ref": "#/$defs/refused_start_task" }
+      },
+      "additionalProperties": false
+    },
     "adapter_start_args": {
       "description": "agent.start (op_id, adapters.md 8 and 9): start a role with a new session or resume the session observed in a plain terminal.",
       "type": "object",
       "required": ["project_id", "role"],
       "properties": {
+        "refusal_id": {
+          "description": "With refused_starts, identifies the current prospective refusal for an ordinary person-initiated start.",
+          "$ref": "#/$defs/Uuid7"
+        },
         "local": { "$ref": "#/$defs/LocalDestination" },
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
         "profile": { "$ref": "#/$defs/RoleProfileInput" },
@@ -4570,7 +4661,7 @@
       }
     },
     "Waits": {
-      "description": "agents feature: what this role tab waits for the person with (docs/contracts/waiting.md). Absent when nothing waits. The reason try_failed comes only with the feature try_failed_wait, and the reason unread only with the feature unread_wait: without it such a tab has no waits.",
+      "description": "agents feature: what this role tab waits for the person with (docs/contracts/waiting.md). Absent when nothing waits. The reasons try_failed and unread require their respective features try_failed_wait and unread_wait.",
       "type": "object",
       "required": ["id", "reason", "since"],
       "properties": {
@@ -4580,6 +4671,17 @@
         "obstacle": { "$ref": "#/$defs/RestartObstacle" },
         "paid_elsewhere": { "$ref": "#/$defs/PaidElsewhere" },
         "by_room": { "description": "With the wait `limit_reset`: no announced reset is over, the account's own answer showed room (recovery.md, a role that stands at its limit). Absent otherwise.", "const": true }
+      },
+      "additionalProperties": false
+    },
+    "RefusedStartWait": {
+      "description": "Feature refused_starts: a stopped agent needs a person after a vendor refusal. Its ID is the refusal_id in the same terminal's refused_starts.",
+      "type": "object",
+      "required": ["id", "reason", "since"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid7" },
+        "reason": { "const": "start_refused" },
+        "since": { "$ref": "#/$defs/Timestamp" }
       },
       "additionalProperties": false
     },

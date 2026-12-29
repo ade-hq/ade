@@ -19,7 +19,7 @@ const SAMPLE_INTERVAL: i64 = 5 * MINUTE;
 const MIN_SPAN: i64 = 30 * MINUTE;
 pub(crate) const MAX_GAP: i64 = 2 * HOUR;
 // Claude's usage reply can shift the same reset by several hundred ms.
-const RESET_TOLERANCE_MS: u64 = 2_000;
+pub(crate) const RESET_TOLERANCE_MS: u64 = 2_000;
 pub(crate) const HISTORY_SPAN: i64 = 24 * HOUR;
 const MAX_SAMPLES: usize = 512;
 

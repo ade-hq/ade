@@ -416,6 +416,8 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v39(&transaction)?;
     install_v41(&transaction)?;
     install_v42(&transaction)?;
+    // Draft bootstrap for fresh fixtures. The integration join also wires the numbered upgrade.
+    transaction.execute_batch(include_str!("schema-refused-starts.sql"))?;
     check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;

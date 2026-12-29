@@ -595,6 +595,75 @@ async fn a_refusal_that_the_person_has_seen_comes_back_only_with_something_new()
     assert_eq!(line["resets_at"], timestamp(later), "{line}");
 }
 
+/// Room ends a dismissal, so a later undated refusal for the same role can be seen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dismissed_undated_refusal_returns_at_the_next_limit_after_room() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return;
+    }
+    let mut scene = Scene::new(Asked::Start).await;
+    // Start the next witness before either stop so it needs no charge confirmation.
+    let core = &scene.case.core;
+    let project = core.project("next-limit-witness");
+    let (witness, launch) = core
+        .launch(
+            &mut scene.case.owner,
+            &project,
+            &scene.case.own.id,
+            "witness",
+            "worker",
+        )
+        .await;
+    let terminal = witness["terminal"].clone();
+    let peer = verified_claude(core, &terminal, &launch, false).await;
+
+    scene.refused(Asked::Start, Limit::Unknown, 0).await;
+    let first = scene.one_line().await;
+    assert!(first["resets_at"].is_null(), "{first}");
+    scene.got_it(&first).await;
+    scene
+        .has_no_line("the person has seen the undated refusal")
+        .await;
+
+    let core = &scene.case.core;
+    let own = &scene.case.own;
+    *scene.case.answer.lock().unwrap() = Some(methods(AccountClient::ClaudeCode).0);
+    own.reading(core, 20, now() + HOUR);
+    let first_id = first["refusal_id"].as_str().unwrap();
+    wait("room to retire the dismissed undated refusal", || {
+        let handle = store(core);
+        let store = handle.lock().unwrap();
+        store
+            .refused_start(first_id)
+            .unwrap()
+            .is_none()
+            .then_some(())
+    })
+    .await;
+    scene
+        .has_no_line("room exposed the dismissed refusal")
+        .await;
+
+    scene.stands_at(Limit::Unknown, 0);
+    scene.record_undated_stop((terminal, launch, peer)).await;
+    let refused = scene.asks(Asked::Start).await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "vendor_limit_unknown",
+        "{refused}"
+    );
+    assert_eq!(
+        refused["error"]["details"]["account_id"], scene.case.own.id,
+        "{refused}"
+    );
+    scene.case.nobody_launched();
+
+    let next = scene.one_line().await;
+    assert_eq!(next["reason"], "vendor_limit_unknown", "{next}");
+    assert!(next["resets_at"].is_null(), "{next}");
+    assert_ne!(next["refusal_id"], first["refusal_id"], "{next}");
+    println!("ADE1138 dismissal: a new undated refusal is visible after account room");
+}
+
 /// Only where nothing goes on without the person is the refusal among what waits for them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refusal_waits_for_the_person_only_at_a_stopped_agent_without_a_known_reset() {

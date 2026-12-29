@@ -40,6 +40,55 @@ pub(crate) const OPS: &[&str] = &[
 /// An answer from the page to the question that a tab waits with (core-ipc 4.5.16).
 pub(crate) const ANSWER_FEATURE: &str = "agent_answer";
 pub(crate) const ANSWER_OPS: &[&str] = &["agent.question", "agent.answer"];
+pub(crate) const REFUSED_STARTS_FEATURE: &str = "refused_starts";
+pub(crate) const REFUSED_START_OPS: &[&str] =
+    &["agent.refused_start.get", "agent.refused_start.dismiss"];
+
+wire_enum!(RefusedAction {
+    Start,
+    Relaunch,
+    Lead
+});
+wire_enum!(RefusedReason {
+    VendorLimitReached,
+    VendorLimitUnknown
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedRole {
+    pub key: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedAsker {
+    pub role_id: Uuid7,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedStart {
+    pub refusal_id: Uuid7,
+    pub asker: RefusedAsker,
+    pub action: RefusedAction,
+    pub reason: RefusedReason,
+    pub account_id: Uuid7,
+    pub account_label: String,
+    pub generation: Option<u64>,
+    pub at: Timestamp,
+    pub resets_at: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_role: Option<RefusedRole>,
+    pub can_start: bool,
+    pub needs_person: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefusalIdArgs {
+    pub refusal_id: Uuid7,
+}
+
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
 
 /// Which session a hook asks for. `adapter.stop_context` has the same arguments.
@@ -823,6 +872,8 @@ pub struct ConfirmUnknownLimit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal_id: Option<Uuid7>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalDestination>,
     #[serde(skip_serializing_if = "Option::is_none")]

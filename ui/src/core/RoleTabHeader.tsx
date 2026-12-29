@@ -1,3 +1,4 @@
+import { RefusedStartRows } from "./RefusedStartRows";
 import {
   Match,
   Show,
@@ -2460,6 +2461,20 @@ export function RoleTabHeader(props: {
       </Show>
     </>
   );
+  const pressStart = closeThen(() => {
+    const fallback = managedFallback();
+    if (fallback) {
+      fallback();
+      return;
+    }
+    const session = startSession();
+    relaunches(
+      session === "resume" ? text.resume : text.newSession,
+      session,
+      undefined,
+      () => Boolean(startHint()),
+    )();
+  });
   const startAction = () => (
     <RoleAction
       label={
@@ -2498,20 +2513,7 @@ export function RoleTabHeader(props: {
       }
       showReason={props.startOnly}
       onPointerDown={press.begin}
-      run={closeThen(() => {
-        const fallback = managedFallback();
-        if (fallback) {
-          fallback();
-          return;
-        }
-        const session = startSession();
-        relaunches(
-          session === "resume" ? text.resume : text.newSession,
-          session,
-          undefined,
-          () => Boolean(startHint()),
-        )();
-      })}
+      run={pressStart}
       primary
       compact
     />
@@ -4068,6 +4070,12 @@ export function RoleTabHeader(props: {
           </button>
         </div>
       </Show>
+      <RefusedStartRows
+        controls={props.controls}
+        lines={props.terminal.refused_starts}
+        running={props.terminal.state === "running"}
+        start={stopped() && !startReason() ? pressStart : undefined}
+      />
       {props.launchers}
     </section>
   );

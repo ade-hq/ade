@@ -1,0 +1,17 @@
+.refused-start-row {
+  display: grid;
+  gap: 0.5rem;
+  min-inline-size: 0;
+  padding-block: 0.5rem;
+}
+
+.refused-start-row p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.refused-start-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}

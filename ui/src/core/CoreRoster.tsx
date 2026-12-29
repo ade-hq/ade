@@ -1,3 +1,4 @@
+import { RefusedStartRows } from "./RefusedStartRows";
 // «Агенты» on the real source: the project's live roles from the core, the
 // same terminals the role tabs in «Терминалы» read, and the roles that wait
 // for their first start (`role.list`, projects.md 5). Agents seen in plain
@@ -82,6 +83,7 @@ import { SavedRoleStart } from "./SavedRoleStart";
 import {
   askAtReset,
   createListLaunch,
+  startWaitingRole,
   type WaitingLaunch,
 } from "./waiting-launch";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -451,6 +453,12 @@ function RoleRow(props: {
   return (
     <>
       {opener()}
+      <RefusedStartRows
+        controls={controls}
+        lines={props.terminal.refused_starts}
+        running={props.terminal.state === "running"}
+        open={() => props.onOpen(props.terminal.id)}
+      />
       <Show when={showStart()}>
         <div class="roster-start" ref={(element) => (startBox = element)}>
           <RoleTabHeader
@@ -708,6 +716,11 @@ function WaitingRow(props: {
           )}
         </Show>
       </div>
+      <RefusedStartRows
+        controls={props.controls}
+        lines={props.role.refused_starts}
+        start={() => startWaitingRole(props.controls, props.role)}
+      />
       <Show when={asking()}>
         <div class="core-confirm">
           <p>
@@ -1015,7 +1028,11 @@ export function CoreRoster(props: {
     const { terminal, roleId, roleKey, control: own } = row;
     // It never started: only a start that was refused asks for anything.
     if (!terminal)
-      return Boolean(roleKey && props.controls.startRefusal(roleKey));
+      return Boolean(
+        (roleKey && props.controls.startRefusal(roleKey)) ||
+        props.roster.roles().find(({ id }) => id === roleId)?.refused_starts
+          ?.length,
+      );
     const recovery = control()?.recovery(roleId);
     const back = comesBack(terminal, recovery);
     const task = props.taskOf?.(roleId);
@@ -1027,7 +1044,7 @@ export function CoreRoster(props: {
       // Of one that comes back by itself nobody knows when.
       (back?.kind === "waiting" && !recovery?.next_check_at) ||
       // Also of a letter, exactly while its mark is there (`ownerTerminalMail`).
-      Boolean(terminal.waits) ||
+      Boolean(terminal.waits || terminal.refused_starts?.length) ||
       terminal.agent?.state === "waiting_approval" ||
       terminal.agent?.state === "at_limit" ||
       launchUnconfirmed(terminal, own) ||

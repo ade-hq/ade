@@ -596,7 +596,7 @@ impl Hub {
                 (Topic::Terminals, project)
             }
             OperationUpdated { .. } => (Topic::Operations, None),
-            RoleAdded { role } | RoleUpdated { role } => {
+            RoleAdded { role } | RoleUpdated { role } | RefusedRoleUpdated { role, .. } => {
                 (Topic::Roles, Some(role.project_id.clone()))
             }
             RoleRemoved { project_id, .. } => (Topic::Roles, Some(project_id.clone())),
@@ -918,7 +918,11 @@ impl Outbox {
                 Some(SubscriptionData::WorktreeUpdated { worktree })
             }
             SubscriptionData::OperationUpdated { operation }
-                if !accounts || !control || !self.local_owner || !worktree_cleanup =>
+                if !accounts
+                    || !control
+                    || !self.local_owner
+                    || !worktree_cleanup
+                    || !late_waits.refused_starts =>
             {
                 let mut operation = operation.clone();
                 if !worktree_cleanup {
@@ -927,17 +931,37 @@ impl Outbox {
                 if !accounts {
                     crate::wire::accounts::strip_receipt_bindings(&mut operation);
                 }
+                if !late_waits.refused_starts
+                    && let crate::wire::common::OperationOutcome::Succeeded { result } =
+                        &mut operation.outcome
+                {
+                    crate::ipc::dispatch::refused_starts::strip_result(result);
+                }
                 crate::wire::control::filter_operation(&mut operation, control, self.local_owner);
                 Some(SubscriptionData::OperationUpdated { operation })
             }
             _ => None,
         };
-        let text = encode(&Frame {
-            t: EventTag::Evt,
-            sub,
-            ev: entry.ev,
-            event: visible.as_ref().unwrap_or(&entry.data),
-        });
+        let text = if let SubscriptionData::RefusedRoleUpdated { role, refusals } = &entry.data {
+            let mut role = role.clone();
+            role.filter_control(control, self.local_owner);
+            let mut role = serde_json::to_value(role).expect("serializable role");
+            if late_waits.refused_starts && !refusals.is_empty() {
+                role["refused_starts"] =
+                    serde_json::to_value(refusals).expect("serializable refusals");
+            }
+            encode(&serde_json::json!({
+                "t": EventTag::Evt, "sub": sub, "ev": entry.ev, "name": "role.updated",
+                "data": { "role": role }
+            }))
+        } else {
+            encode(&Frame {
+                t: EventTag::Evt,
+                sub,
+                ev: entry.ev,
+                event: visible.as_ref().unwrap_or(&entry.data),
+            })
+        };
         if text.len() as u64 > limits.max_frame_bytes {
             self.lag(sub, epoch, limits);
             return;

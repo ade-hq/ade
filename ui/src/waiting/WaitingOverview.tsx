@@ -24,6 +24,7 @@ import {
   ProposalRow,
   QuestionRow,
   ReadFailed,
+  RefusedRow,
   Rows,
   StrictnessRow,
   UnreadRow,
@@ -131,6 +132,20 @@ export function WaitingOverview(props: {
                     <UnreadRow
                       row={row()}
                       waiting={waiting()}
+                      project={nameOf(row().projectId)}
+                      open={props.open}
+                    />
+                  )}
+                </Rows>
+              </Match>
+              <Match when={kind === "refused"}>
+                <Rows
+                  rows={waiting().refused().rows}
+                  label={text.kinds.refused}
+                >
+                  {(row) => (
+                    <RefusedRow
+                      row={row()}
                       project={nameOf(row().projectId)}
                       open={props.open}
                     />
@@ -292,7 +307,7 @@ function Kind(props: {
       </h3>
       <For each={list().failed}>
         {(projectId) =>
-          props.kind === "ci" ? null : (
+          props.kind === "ci" || props.kind === "refused" ? null : (
             <ReadFailed
               said={text.failed[props.kind](props.nameOf(projectId))}
               onRetry={() => props.waiting.retry(projectId)}
