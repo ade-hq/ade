@@ -2261,7 +2261,11 @@ test("@webkit ADE-1170 common limit settings at 1200 and 390", async ({
   const apply = policy.getByRole("button", { name: limitWords.save });
   await expect(policy).toHaveCount(1);
   await expect(percent).toHaveValue("99");
-  await expect(policy.getByLabel(limitWords.action)).toHaveValue("move");
+  await expect(
+    policy
+      .getByRole("radiogroup", { name: limitWords.action })
+      .getByRole("radio", { name: limitWords.move, exact: true }),
+  ).toBeChecked();
   await expect(policy).toContainText(limitWords.help);
   await expect(policy).toContainText(limitWords.unmeasured);
   await expect(

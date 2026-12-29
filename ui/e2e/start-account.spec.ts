@@ -7885,11 +7885,16 @@ test("@webkit ADE-1170 Continue names the threshold-stopped session account at 3
     false,
   );
 
-  const header = page.locator(".role-tab-header");
-  await header
+  const card = page
+    .getByRole("tabpanel", { name: /Saved worker/ })
+    .locator(".stopped-role");
+  const press = card
     .getByRole("button", { name: view.role.resume, exact: true })
-    .or(header.getByRole("button", { name: view.role.start, exact: true }))
-    .click();
+    .or(card.getByRole("button", { name: view.role.start, exact: true }));
+  await expect(press).toHaveCount(1);
+  await expect(press).toBeVisible();
+  await expect(press).toBeEnabled();
+  await press.click();
   await expect
     .poll(view.relaunches)
     .toMatchObject([

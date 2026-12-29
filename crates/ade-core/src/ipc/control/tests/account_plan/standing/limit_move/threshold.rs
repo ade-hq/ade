@@ -529,23 +529,24 @@ async fn a_person_can_start_at_the_threshold_after_restart_but_a_role_cannot() {
 }
 
 fn remember_threshold(
-    store: &crate::store::Store,
+    db: &Mutex<crate::store::Store>,
     row: &crate::store::AccountRecord,
     pair: &Pair,
     at: i64,
 ) -> crate::wire::accounts::AccountGateStop {
     use crate::accounts::gate::threshold;
-    let check = threshold::check(
-        store,
-        row,
-        &pair.project,
-        at,
-        store.account_reading_fresh_ms,
-    )
-    .unwrap()
-    .expect("usage at the project threshold");
-    threshold::remember(store, row, &pair.project, &check, at, None).unwrap();
-    check.stop_record()
+    let remembered = {
+        let store = db.lock().unwrap();
+        let fresh_ms = store.account_reading_fresh_ms;
+        threshold::check(&store, row, &pair.project, at, fresh_ms).and_then(|check| {
+            let Some(check) = check else {
+                return Ok(None);
+            };
+            threshold::remember(&store, row, &pair.project, &check, at, None)?;
+            Ok(Some(check.stop_record()))
+        })
+    };
+    remembered.unwrap().expect("usage at the project threshold")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -562,14 +563,14 @@ async fn fresh_room_deletes_the_threshold_hold_even_with_an_unrelated_nonnumeric
     let stopped = at - 10_000;
     pair.first.reading_at(&core, 99, stopped + 1_000, stopped);
     let db = store(&core);
-    let mut db = db.lock().unwrap();
-    let mut row = db.account(&pair.first.id).unwrap().unwrap();
+    let row = db.lock().unwrap().account(&pair.first.id);
+    let mut row = row.unwrap().unwrap();
     remember_threshold(&db, &row, &pair, stopped);
-    assert!(
-        db.threshold_stop(&pair.project, &pair.first.id)
-            .unwrap()
-            .is_some()
-    );
+    let hold = db
+        .lock()
+        .unwrap()
+        .threshold_stop(&pair.project, &pair.first.id);
+    assert!(hold.unwrap().is_some());
 
     let mut reading = row.account.limits.clone().unwrap();
     reading.read_at = timestamp(at);
@@ -584,20 +585,23 @@ async fn fresh_room_deletes_the_threshold_hold_even_with_an_unrelated_nonnumeric
         window_minutes: None,
         reached: false,
     });
-    assert!(
-        db.save_limit_answer(&mut row, reading, None, at, at)
-            .unwrap()
-    );
-    assert!(
-        db.threshold_stop(&pair.project, &pair.first.id)
-            .unwrap()
-            .is_none()
-    );
-    let fresh_ms = db.account_reading_fresh_ms;
-    assert!(
+    let saved = db
+        .lock()
+        .unwrap()
+        .save_limit_answer(&mut row, reading, None, at, at);
+    assert!(saved.unwrap());
+    let hold = db
+        .lock()
+        .unwrap()
+        .threshold_stop(&pair.project, &pair.first.id);
+    assert!(hold.unwrap().is_none());
+    let aged_check = {
+        let db = db.lock().unwrap();
+        let fresh_ms = db.account_reading_fresh_ms;
         threshold::check(&db, &row, &pair.project, at + fresh_ms + 1, fresh_ms)
-            .unwrap()
-            .is_none(),
+    };
+    assert!(
+        aged_check.unwrap().is_none(),
         "the proved reset must stay relieved after the reading ages"
     );
 }
@@ -612,11 +616,8 @@ async fn a_threshold_stopped_account_has_no_room_at_vendor_exhaustion() {
     let stopped = now() - 10_000;
     pair.first.reading_at(&core, 99, stopped + 1_000, stopped);
     let db = store(&core);
-    let stop = {
-        let db = db.lock().unwrap();
-        let row = db.account(&pair.first.id).unwrap().unwrap();
-        remember_threshold(&db, &row, &pair, stopped)
-    };
+    let row = db.lock().unwrap().account(&pair.first.id);
+    let stop = remember_threshold(&db, &row.unwrap().unwrap(), &pair, stopped);
 
     let at = now() - 1;
     let room = || {
@@ -627,13 +628,17 @@ async fn a_threshold_stopped_account_has_no_room_at_vendor_exhaustion() {
             &stop,
             &pair.first.id,
         )
-        .unwrap()
     };
     pair.first.reading_at(&core, 100, at + FIVE_HOURS, at);
-    assert!(!room(), "vendor exhaustion cannot be presented as room");
-    pair.first.reading_at(&core, 10, at + FIVE_HOURS, at);
+    let exhausted = room();
     assert!(
-        room(),
+        !exhausted.unwrap(),
+        "vendor exhaustion cannot be presented as room"
+    );
+    pair.first.reading_at(&core, 10, at + FIVE_HOURS, at);
+    let below_threshold = room();
+    assert!(
+        below_threshold.unwrap(),
         "a fresh reading below the threshold proves room after the reset"
     );
 }
@@ -649,21 +654,32 @@ async fn reset_jitter_preserves_named_permission_but_a_five_hour_shift_ends_it()
     let reset = at + FIVE_HOURS;
     pair.first.reading_at(&core, 99, reset, at);
     let db = store(&core);
-    let mut db = db.lock().unwrap();
-    let mut row = db.account(&pair.first.id).unwrap().unwrap();
-    let fresh_ms = db.account_reading_fresh_ms;
+    let (row, fresh_ms) = {
+        let db = db.lock().unwrap();
+        (db.account(&pair.first.id), db.account_reading_fresh_ms)
+    };
+    let mut row = row.unwrap().unwrap();
     remember_threshold(&db, &row, &pair, at);
-    let mut permission =
-        threshold::permission(&db, &row, Some(&pair.project), (at, fresh_ms), false)
-            .unwrap()
-            .expect("the person admitted this window");
+    let permission = threshold::permission(
+        &db.lock().unwrap(),
+        &row,
+        Some(&pair.project),
+        (at, fresh_ms),
+        false,
+    );
+    let mut permission = permission
+        .unwrap()
+        .expect("the person admitted this window");
 
     let next = at + 1_000;
     let mut reading = row.account.limits.clone().unwrap();
     reading.read_at = timestamp(next);
     reading.windows[0].resets_at = Some(timestamp(reset + 1_000));
-    db.save_limit_answer(&mut row, reading.clone(), None, next, next)
-        .unwrap();
+    let saved = db
+        .lock()
+        .unwrap()
+        .save_limit_answer(&mut row, reading.clone(), None, next, next);
+    saved.unwrap();
     permission.update(&row, next, fresh_ms);
     assert!(threshold::running(&row, 99, (next, fresh_ms), Some(&permission)).is_none());
     assert!(threshold::running(&row, 99, (next, fresh_ms), None).is_some());
@@ -671,12 +687,14 @@ async fn reset_jitter_preserves_named_permission_but_a_five_hour_shift_ends_it()
     let later = next + 1_000;
     reading.read_at = timestamp(later);
     reading.windows[0].used_percent = Some(10.into());
-    db.save_limit_answer(&mut row, reading.clone(), None, later, later)
-        .unwrap();
+    let saved = db
+        .lock()
+        .unwrap()
+        .save_limit_answer(&mut row, reading.clone(), None, later, later);
+    saved.unwrap();
+    let hold = threshold::check(&db.lock().unwrap(), &row, &pair.project, later, fresh_ms);
     assert!(
-        threshold::check(&db, &row, &pair.project, later, fresh_ms)
-            .unwrap()
-            .is_some(),
+        hold.unwrap().is_some(),
         "a one-second reset change cannot clear the recorded stop"
     );
 
@@ -684,8 +702,11 @@ async fn reset_jitter_preserves_named_permission_but_a_five_hour_shift_ends_it()
     reading.read_at = timestamp(rollover);
     reading.windows[0].resets_at = Some(timestamp(reset + FIVE_HOURS));
     reading.windows[0].used_percent = Some(99.into());
-    db.save_limit_answer(&mut row, reading, None, rollover, rollover)
-        .unwrap();
+    let saved = db
+        .lock()
+        .unwrap()
+        .save_limit_answer(&mut row, reading, None, rollover, rollover);
+    saved.unwrap();
     permission.update(&row, rollover, fresh_ms);
     assert!(threshold::running(&row, 99, (rollover, fresh_ms), Some(&permission)).is_some());
 }
@@ -705,63 +726,52 @@ async fn only_a_persons_named_account_passes_a_threshold_hold_without_a_fresh_cr
     let reset = in_an_hour();
     pair.first.reading_at(&core, 99, reset, stale);
     let db = store(&core);
-    {
-        let db = db.lock().unwrap();
-        let mut row = db.account(&pair.first.id).unwrap().unwrap();
-        row.limit_failure = Some((UsageNoneWhy::ClaudePlanUnsupported, stale));
-        remember_threshold(&db, &row, &pair, stale);
-        let read = |named| {
-            asked_refusal_with_proof(
-                &service,
-                &db,
-                &row,
-                Some(&pair.project),
-                now(),
-                Gates::Pressed,
-                (None, named),
-            )
-            .unwrap()
-        };
-        let refusal = read(false).expect("the automatic hold");
-        assert_eq!(refusal.details["reason"], "project_threshold_reached");
-        assert!(
-            read(true).is_none(),
-            "the named person passes the threshold"
-        );
-        let permission = threshold::permission(
-            &db,
-            &row,
-            Some(&pair.project),
-            (now(), service.accounts.limits.fresh_ms),
-            false,
-        )
-        .unwrap();
-        assert!(permission.is_some(), "the standing window is admitted");
-    }
-
-    pair.first.reading_at(&core, 100, reset, stale);
-    let db = db.lock().unwrap();
-    let row = db.account(&pair.first.id).unwrap().unwrap();
-    for named in [false, true] {
-        let refusal = asked_refusal_with_proof(
+    let row = db.lock().unwrap().account(&pair.first.id);
+    let mut row = row.unwrap().unwrap();
+    row.limit_failure = Some((UsageNoneWhy::ClaudePlanUnsupported, stale));
+    remember_threshold(&db, &row, &pair, stale);
+    let read = |row: &crate::store::AccountRecord, named| {
+        asked_refusal_with_proof(
             &service,
-            &db,
-            &row,
+            &db.lock().unwrap(),
+            row,
             Some(&pair.project),
             now(),
             Gates::Pressed,
             (None, named),
         )
-        .unwrap()
-        .expect("the vendor window still holds");
+    };
+    let refusal = read(&row, false);
+    let refusal = refusal.unwrap().expect("the automatic hold");
+    assert_eq!(refusal.details["reason"], "project_threshold_reached");
+    let named_refusal = read(&row, true);
+    assert!(
+        named_refusal.unwrap().is_none(),
+        "the named person passes the threshold"
+    );
+    let permission = threshold::permission(
+        &db.lock().unwrap(),
+        &row,
+        Some(&pair.project),
+        (now(), service.accounts.limits.fresh_ms),
+        false,
+    );
+    assert!(
+        permission.unwrap().is_some(),
+        "the standing window is admitted"
+    );
+
+    pair.first.reading_at(&core, 100, reset, stale);
+    let row = db.lock().unwrap().account(&pair.first.id);
+    let row = row.unwrap().unwrap();
+    for named in [false, true] {
+        let refusal = read(&row, named);
+        let refusal = refusal.unwrap().expect("the vendor window still holds");
         assert_eq!(refusal.details["reason"], "vendor_limit_reached");
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stricter_ceiling_wins_and_a_manual_move_can_roll_back_above_the_threshold() {
-    use crate::accounts::gate::{Gates, asked_refusal};
-
+async fn manual_rollback_fixture() -> (Core, Arc<Vendor>, Client, Pair, Role) {
     let (core, vendor, mut owner, pair) = with_pair(Core::start_fixture(
         FakeContainment::Cgroup,
         "recovery_tick_ms = 600000
@@ -777,25 +787,34 @@ move_confirm_ms = 1000
     let mut source = worker(&core, &mut owner, &pair, "manual-rollback").await;
     idle(&core, &mut source.peer, &source.terminal, &source.launch).await;
     pair.first.reading(&core, 99, reset);
-    let service = core.service();
-    {
-        let db = store(&core);
-        let db = db.lock().unwrap();
-        let mut row = db.account(&pair.first.id).unwrap().unwrap();
-        row.account.limit_ceiling_percent = Some(80);
-        let refusal = asked_refusal(
-            &service,
-            &db,
-            &row,
-            Some(&pair.project),
-            now(),
-            Gates::Pressed,
-        )
-        .unwrap()
-        .expect("the stricter ceiling still holds");
-        assert_eq!(refusal.details["reason"], "ceiling_reached");
-    }
+    (core, vendor, owner, pair, source)
+}
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stricter_ceiling_wins_over_the_project_threshold() {
+    use crate::accounts::gate::{Gates, asked_refusal};
+
+    let (core, _vendor, _owner, pair, _source) = manual_rollback_fixture().await;
+    let service = core.service();
+    let db = store(&core);
+    let row = db.lock().unwrap().account(&pair.first.id);
+    let mut row = row.unwrap().unwrap();
+    row.account.limit_ceiling_percent = Some(80);
+    let refusal = asked_refusal(
+        &service,
+        &db.lock().unwrap(),
+        &row,
+        Some(&pair.project),
+        now(),
+        Gates::Pressed,
+    );
+    let refusal = refusal.unwrap().expect("the stricter ceiling still holds");
+    assert_eq!(refusal.details["reason"], "ceiling_reached");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_move_can_roll_back_above_the_threshold() {
+    let (core, _vendor, _owner, pair, source) = manual_rollback_fixture().await;
     let mut press_owner = core.owner().await;
     let args = json!({
         "role_id": source.id, "expect_generation": 1, "session": "resume",
