@@ -73,6 +73,7 @@ async fn a_status_line_below_the_project_share_restarts_the_worker() {
         read_at,
         reset + 5 * 60 * MINUTE,
     );
+    crate::supervisor::duty::tick(&core.service());
     assert!(
         !proved_by_status_line(&core, &pair.first, &worker, reset),
         "the status line before the named reset must not prove room"
