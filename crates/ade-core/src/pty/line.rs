@@ -1,6 +1,8 @@
 //! Whether an unsent line stands in an agent's input (control.md 7.1), told from the bytes a
 //! person typed and from the client's reports. Where these leave a doubt, a line stands.
 
+use std::borrow::Cow;
+
 use crate::{
     agents::{antigravity, client_began, managed::QUESTION_TOOL},
     wire::agents::{AdapterReportSource, ReportArgs},
@@ -46,6 +48,15 @@ enum Key {
     Escape,
     /// Changes nothing in the line, or only takes from it.
     Silent,
+    Report,
+    Click,
+}
+
+pub(super) struct Input<'a> {
+    pub bytes: Cow<'a, [u8]>,
+    pub typed: bool,
+    pub activity: bool,
+    pub escape: bool,
 }
 
 impl Line {
@@ -62,15 +73,34 @@ impl Line {
         self.queued
     }
 
-    /// Whether the person typed. The mouse, the focus and what else a terminal reports by itself are
-    /// no typing, and neither are the arrows: a wheel sends them too.
-    pub fn typed(&mut self, mut data: &[u8]) -> bool {
-        let mut pressed = false;
-        while !data.is_empty() {
-            let (key, length) = self.key(data);
-            pressed |= !(matches!(key, Key::Silent) && data[0] == 0x1b);
-            self.backslash = data[0] == b'\\';
-            data = &data[length..];
+    #[cfg(test)]
+    fn typed(&mut self, data: &[u8]) -> bool {
+        self.input(data).typed
+    }
+
+    /// Shares the line's key and paste parsing with the writer's input accounting.
+    pub fn input<'a>(&mut self, data: &'a [u8]) -> Input<'a> {
+        let mut typed = false;
+        let mut clicked = false;
+        let mut escape = false;
+        let mut offset = 0;
+        let mut kept_from = 0;
+        let mut owner = None::<Vec<u8>>;
+        while offset < data.len() {
+            let (key, length) = self.key(&data[offset..]);
+            if matches!(key, Key::Report | Key::Click) {
+                clicked |= matches!(key, Key::Click);
+                owner
+                    .get_or_insert_default()
+                    .extend_from_slice(&data[kept_from..offset]);
+                offset += length;
+                kept_from = offset;
+                continue;
+            }
+            escape |= matches!(key, Key::Escape) && length == data.len();
+            typed |= !(matches!(key, Key::Silent) && data[offset] == 0x1b);
+            self.backslash = data[offset] == b'\\';
+            offset += length;
             let answers = self.requests > 0 && !self.text;
             match key {
                 // Escape closes the question. Claude Code before 2.1.335 reports nothing then,
@@ -81,9 +111,22 @@ impl Line {
                 Key::Text | Key::Digit => self.text = true,
                 Key::Enter => self.sent |= std::mem::take(&mut self.text),
                 Key::Escape | Key::Silent => {}
+                Key::Report | Key::Click => unreachable!(),
             }
         }
-        pressed
+        let bytes = match owner {
+            Some(mut owner) => {
+                owner.extend_from_slice(&data[kept_from..]);
+                Cow::Owned(owner)
+            }
+            None => Cow::Borrowed(data),
+        };
+        Input {
+            activity: clicked || !bytes.is_empty(),
+            bytes,
+            typed,
+            escape,
+        }
     }
 
     /// The next key and its length in bytes.
@@ -124,10 +167,18 @@ impl Line {
                 (Key::Silent, length)
             }
             // The old mouse report carries its place in three bytes after the letter.
-            (b"", b'M') => (Key::Silent, (length + 3).min(rest.len() + 2)),
+            (b"", b'M') => match &rest[1..] {
+                [first, x, y, ..] if [first, x, y].into_iter().all(|byte| *byte >= 32) => {
+                    (mouse(*first - 32), length + 3)
+                }
+                _ => (Key::Silent, length),
+            },
             (_, b'u') => (Key::Text, length),
             (code, b'~') if code.starts_with(b"27;") => (Key::Text, length),
-            _ => (Key::Silent, length),
+            (params, final_byte) => (
+                terminal_report(params, final_byte).unwrap_or(Key::Silent),
+                length,
+            ),
         }
     }
 
@@ -177,6 +228,51 @@ impl Line {
             _ => {}
         }
     }
+}
+
+fn terminal_report(params: &[u8], final_byte: u8) -> Option<Key> {
+    match (params, final_byte) {
+        (b"", b'I' | b'O') | (b"0", b'n') => Some(Key::Report),
+        ([b'<', fields @ ..], b'M' | b'm')
+            if fields.split(|byte| *byte == b';').count() == 3 && report_numbers(fields) =>
+        {
+            let button = fields.split(|byte| *byte == b';').next()?;
+            Some(mouse(std::str::from_utf8(button).ok()?.parse().ok()?))
+        }
+        ([b'?' | b'>', fields @ ..], b'c') if report_numbers(fields) => Some(Key::Report),
+        (_, b'R') => {
+            let private = params.strip_prefix(b"?");
+            let fields = private.unwrap_or(params);
+            if !report_numbers(fields) || fields.split(|byte| *byte == b';').count() != 2 {
+                return None;
+            }
+            // xterm encodes modified F3 as CSI 1;modifier R. Keep the ambiguous bytes as input.
+            (private.is_some()
+                || fields.strip_prefix(b"1;").is_none_or(|column| {
+                    !std::str::from_utf8(column)
+                        .ok()
+                        .and_then(|column| column.parse::<u8>().ok())
+                        .is_some_and(|column| (2..=16).contains(&column))
+                }))
+            .then_some(Key::Report)
+        }
+        _ => None,
+    }
+}
+
+fn mouse(button: u8) -> Key {
+    // The mouse protocol's motion and wheel bits. Press and release can answer a prompt.
+    if button & (32 | 64) == 0 {
+        Key::Click
+    } else {
+        Key::Report
+    }
+}
+
+fn report_numbers(fields: &[u8]) -> bool {
+    fields
+        .split(|byte| *byte == b';')
+        .all(|field| !field.is_empty() && field.iter().all(u8::is_ascii_digit))
 }
 
 #[cfg(test)]

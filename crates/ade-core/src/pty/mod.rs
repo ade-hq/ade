@@ -2021,7 +2021,7 @@ impl Manager {
         .flatten();
         let pass = enter(fence, principal)?;
         let stood = process.writer.line_stands();
-        let completion = if process.claude_resume {
+        let (completion, activity) = if process.claude_resume {
             let mut streams = session.lock_streams();
             self.render(service, &session, &mut streams);
             if streams.generation != process.generation {
@@ -2047,18 +2047,18 @@ impl Manager {
             if !answering {
                 ownership.input(&data);
             }
-            let completion = reserved.submit(data)?;
+            let submitted = reserved.submit_with_activity(data)?;
             if let Some(key) = key {
                 ownership.answered(&key);
             }
-            completion
+            submitted
         } else {
-            reserved.submit(data)?
+            reserved.submit_with_activity(data)?
         };
         if process.writer.line_stands() != stood {
             process.adapter_dirty.store(true, Ordering::Release);
         }
-        if let Some(agent) = &process.agent {
+        if activity && let Some(agent) = &process.agent {
             agent.input();
         }
         drop(pass);

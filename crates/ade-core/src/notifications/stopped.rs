@@ -36,6 +36,25 @@ pub(crate) enum NotMoved<'a> {
 }
 
 impl Notifications {
+    /// The notice opens the agent's tab, where the person can stop it now.
+    pub(crate) fn return_stop_wait(
+        &self,
+        service: &Arc<Service>,
+        task: &str,
+        role: &str,
+        (terminal, project): (&str, &str),
+    ) {
+        let language = Language::chosen(service);
+        let (_, label) = super::Asks::TurnEnded.words(language);
+        self.deliver_labelled(
+            service,
+            (role.to_owned(), return_stop_words(task, role, language)),
+            service.remote.terminal_link(terminal, project),
+            label,
+            Some(crate::remote::terminal_address(terminal, project)),
+        );
+    }
+
     /// Told once for each agent and account. Opens the agent's tab.
     pub(crate) fn not_moved(
         &self,
@@ -114,6 +133,17 @@ impl Notifications {
             (format!("{project} · {agent}"), text),
             service.remote.terminal_link(terminal, project_id),
         );
+    }
+}
+
+pub(crate) fn return_stop_words(task: &str, role: &str, language: Language) -> String {
+    match language {
+        Language::English => {
+            format!("Task {task} has been waiting for more than two minutes for “{role}” to stop.")
+        }
+        Language::Russian => {
+            format!("Задача {task} ждёт больше двух минут: агент «{role}» ещё не остановлен.")
+        }
     }
 }
 
