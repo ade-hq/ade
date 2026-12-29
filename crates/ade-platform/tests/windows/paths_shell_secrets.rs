@@ -53,6 +53,7 @@ mod windows_secrets {
         windows_secret_redaction_and_invalid_ids,
         windows_secret_two_instances_and_foreign,
         windows_secret_rejects_invalid_labels_and_long_targets,
+        windows_secret_concurrent_fixture_writes,
     );
 }
 
