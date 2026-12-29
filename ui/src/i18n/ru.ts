@@ -2074,7 +2074,6 @@ export const ru: typeof en = {
     },
     outputRate: (usd: number) =>
       `${usd.toLocaleString("ru-RU", { maximumFractionDigits: 6 })} $ за 1 млн токенов вывода`,
-    listAsOf: (time: string) => `Список на ${time}`,
     configured: (program: string | undefined) =>
       `Из настроек ${program ?? "программы"}`,
     cached: (program: string | undefined) =>

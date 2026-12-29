@@ -253,10 +253,6 @@
   }
 }
 
-.dropdown-menu:not([hidden]) {
-  display: contents;
-}
-
 .dropdown[data-searchable] .dropdown-menu:not([hidden]) {
   display: flex;
   flex-direction: column;

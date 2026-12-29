@@ -629,6 +629,7 @@ export function ModelPicker(props: {
             [
               props.describedBy,
               defaultHint() ? defaultHintId : undefined,
+              props.live && !props.planned && offline() ? offlineId : undefined,
               showLaunchOrder() ? launchOrderHintId : undefined,
             ]
               .filter(Boolean)

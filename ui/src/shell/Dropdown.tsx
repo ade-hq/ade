@@ -415,6 +415,15 @@ export function Dropdown<T extends string>(props: {
     );
     return wholeRow;
   };
+
+  // A searchable model list exposes the saved row even when it is unavailable.
+  const openingRow = () => {
+    const selected = selectedIndex();
+    return props.search && visibleOptions()[selected]?.disabled
+      ? selected
+      : active();
+  };
+
   /**
    * The rows or their room changed under an open list, and nobody asked for it:
    * what the person looks at stays where it was.
@@ -429,14 +438,18 @@ export function Dropdown<T extends string>(props: {
       // Some engines quantize scrollTop. Restore the same visible pixel
       // even when the new row has a different fractional offset.
       const currentTop = row.top - list.getBoundingClientRect().top;
-      list.scrollTop += Math.round(currentTop) - Math.round(top);
+      list.scrollTop += props.search
+        ? Math.round(currentTop) - Math.round(top)
+        : currentTop - top;
       break;
     }
     // Keep a previously visible selection in view when its model becomes unavailable.
     const selected = selectedIndex();
     const saved = visibleOptions()[selected];
     const unavailable =
-      saved?.disabled && seen.has(saved.value) ? saved.value : undefined;
+      props.search && saved?.disabled && seen.has(saved.value)
+        ? saved.value
+        : undefined;
     // The marked row is brought back only if the change took it out of sight.
     const marked = visibleOptions()[active()]?.value;
     const whole = marked !== undefined && seen.has(marked);
@@ -452,7 +465,7 @@ export function Dropdown<T extends string>(props: {
       // An old scroll position can leave only partial rows when the menu
       // comes back under a heading. Bring back a row before showing it.
       if (!wholeRow && visibleOptions().length) {
-        reveal(saved?.disabled ? selected : active());
+        reveal(openingRow());
         wholeRow = look();
       }
       setShowsWholeRow(wholeRow || !visibleOptions().length);
@@ -495,8 +508,7 @@ export function Dropdown<T extends string>(props: {
       if (up && !short)
         popup?.scrollIntoView({ block: "nearest", inline: "nearest" });
       cut();
-      const selected = selectedIndex();
-      reveal(visibleOptions()[selected]?.disabled ? selected : active());
+      reveal(openingRow());
       look();
     });
     let positionFrame: number | undefined;
@@ -709,6 +721,123 @@ export function Dropdown<T extends string>(props: {
     onCleanup(() => document.removeEventListener("pointerdown", outside, true));
   });
 
+  const OptionList = () => (
+    <div
+      id={listId}
+      ref={(element) => (list = element)}
+      class="dropdown-list"
+      hidden={!open()}
+      role="listbox"
+      aria-label={props.label}
+      tabindex="-1"
+      onScroll={look}
+    >
+      <For each={groups()}>
+        {(group) => {
+          const items = (
+            <For each={group.options}>
+              {({ option, index }) => (
+                <div
+                  id={optionId(index)}
+                  data-value={option.value}
+                  class="dropdown-option"
+                  role="option"
+                  title={option.title ?? option.description}
+                  aria-label={
+                    describesWithHint(option) ||
+                    (props.describeHints && option.hint)
+                      ? option.label
+                      : undefined
+                  }
+                  aria-describedby={
+                    describesWithHint(option) ||
+                    (props.describeHints && option.hint)
+                      ? hintId(index)
+                      : undefined
+                  }
+                  aria-description={
+                    describesWithHint(option) ? undefined : option.description
+                  }
+                  aria-selected={index === selectedIndex() ? "true" : "false"}
+                  aria-disabled={option.disabled ? "true" : undefined}
+                  data-active={open() && index === active() ? "" : undefined}
+                  lang={option.lang}
+                  onPointerMove={() => {
+                    if (pointerMoved() && !option.disabled) setActive(index);
+                  }}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => choose(index)}
+                >
+                  <Show when={option.icon}>
+                    {(icon) => <span class="dropdown-icon">{icon()()}</span>}
+                  </Show>
+                  <span class="dropdown-option-text">
+                    <span
+                      class="dropdown-option-label"
+                      title={option.description}
+                      style={{ "font-family": labelFont(option) }}
+                    >
+                      {props.renderLabel?.(option, "row") ?? option.label}
+                    </span>
+                    <Show when={option.hint}>
+                      {(hint) => (
+                        <span
+                          id={
+                            describesWithHint(option) || props.describeHints
+                              ? hintId(index)
+                              : undefined
+                          }
+                          class="dropdown-option-hint"
+                        >
+                          {hint()}
+                        </span>
+                      )}
+                    </Show>
+                  </span>
+                  <span class="dropdown-check" aria-hidden="true" />
+                </div>
+              )}
+            </For>
+          );
+          return (
+            <Show when={group.label} fallback={items}>
+              {(label) => {
+                const heading = createUniqueId();
+                return (
+                  <div
+                    class="dropdown-group"
+                    role="group"
+                    aria-labelledby={heading}
+                  >
+                    <p
+                      id={heading}
+                      class="dropdown-group-label"
+                      data-repeated={
+                        group.options.every(({ option }) =>
+                          option.label.startsWith(label()),
+                        )
+                          ? ""
+                          : undefined
+                      }
+                      role="presentation"
+                    >
+                      {label()}
+                    </p>
+                    <Show when={group.options[0]?.option.groupHint}>
+                      {(hint) => <p class="dropdown-group-hint">{hint()}</p>}
+                    </Show>
+                    {items}
+                  </div>
+                );
+              }}
+            </Show>
+          );
+        }}
+      </For>
+      {props.tail?.()}
+    </div>
+  );
+
   return (
     <div
       class={[
@@ -821,13 +950,13 @@ export function Dropdown<T extends string>(props: {
         <p class="dropdown-sheet-title" aria-hidden="true">
           {props.label}
         </p>
-        <div
-          class="dropdown-menu"
-          ref={(element) => (menu = element)}
-          hidden={!open()}
-        >
-          <Show when={props.search}>
-            {(labels) => (
+        <Show when={props.search} fallback={<OptionList />}>
+          {(labels) => (
+            <div
+              class="dropdown-menu"
+              ref={(element) => (menu = element)}
+              hidden={!open()}
+            >
               <div class="dropdown-search-bar">
                 <input
                   ref={(element) => (searchInput = element)}
@@ -869,140 +998,15 @@ export function Dropdown<T extends string>(props: {
                 />
                 {labels().action?.()}
               </div>
-            )}
-          </Show>
-          <Show when={props.search && visibleOptions().length === 0}>
-            <p class="dropdown-search-empty" role="status">
-              {props.search?.empty}
-            </p>
-          </Show>
-          <div
-            id={listId}
-            ref={(element) => (list = element)}
-            class="dropdown-list"
-            hidden={!open()}
-            role="listbox"
-            aria-label={props.label}
-            tabindex="-1"
-            onScroll={look}
-          >
-            <For each={groups()}>
-              {(group) => {
-                const items = (
-                  <For each={group.options}>
-                    {({ option, index }) => (
-                      <div
-                        id={optionId(index)}
-                        data-value={option.value}
-                        class="dropdown-option"
-                        role="option"
-                        title={option.title ?? option.description}
-                        aria-label={
-                          describesWithHint(option) ||
-                          (props.describeHints && option.hint)
-                            ? option.label
-                            : undefined
-                        }
-                        aria-describedby={
-                          describesWithHint(option) ||
-                          (props.describeHints && option.hint)
-                            ? hintId(index)
-                            : undefined
-                        }
-                        aria-description={
-                          describesWithHint(option)
-                            ? undefined
-                            : option.description
-                        }
-                        aria-selected={
-                          index === selectedIndex() ? "true" : "false"
-                        }
-                        aria-disabled={option.disabled ? "true" : undefined}
-                        data-active={
-                          open() && index === active() ? "" : undefined
-                        }
-                        lang={option.lang}
-                        onPointerMove={() => {
-                          if (pointerMoved() && !option.disabled)
-                            setActive(index);
-                        }}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => choose(index)}
-                      >
-                        <Show when={option.icon}>
-                          {(icon) => (
-                            <span class="dropdown-icon">{icon()()}</span>
-                          )}
-                        </Show>
-                        <span class="dropdown-option-text">
-                          <span
-                            class="dropdown-option-label"
-                            title={option.description}
-                            style={{ "font-family": labelFont(option) }}
-                          >
-                            {props.renderLabel?.(option, "row") ?? option.label}
-                          </span>
-                          <Show when={option.hint}>
-                            {(hint) => (
-                              <span
-                                id={
-                                  describesWithHint(option) ||
-                                  props.describeHints
-                                    ? hintId(index)
-                                    : undefined
-                                }
-                                class="dropdown-option-hint"
-                              >
-                                {hint()}
-                              </span>
-                            )}
-                          </Show>
-                        </span>
-                        <span class="dropdown-check" aria-hidden="true" />
-                      </div>
-                    )}
-                  </For>
-                );
-                return (
-                  <Show when={group.label} fallback={items}>
-                    {(label) => {
-                      const heading = createUniqueId();
-                      return (
-                        <div
-                          class="dropdown-group"
-                          role="group"
-                          aria-labelledby={heading}
-                        >
-                          <p
-                            id={heading}
-                            class="dropdown-group-label"
-                            data-repeated={
-                              group.options.every(({ option }) =>
-                                option.label.startsWith(label()),
-                              )
-                                ? ""
-                                : undefined
-                            }
-                            role="presentation"
-                          >
-                            {label()}
-                          </p>
-                          <Show when={group.options[0]?.option.groupHint}>
-                            {(hint) => (
-                              <p class="dropdown-group-hint">{hint()}</p>
-                            )}
-                          </Show>
-                          {items}
-                        </div>
-                      );
-                    }}
-                  </Show>
-                );
-              }}
-            </For>
-            {props.tail?.()}
-          </div>
-        </div>
+              <Show when={visibleOptions().length === 0}>
+                <p class="dropdown-search-empty" role="status">
+                  {labels().empty}
+                </p>
+              </Show>
+              <OptionList />
+            </div>
+          )}
+        </Show>
         {props.footer?.()}
         <Show when={open()}>{props.note?.()}</Show>
       </div>

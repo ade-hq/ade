@@ -1595,7 +1595,9 @@ test("an implicit default change discards a late review for the previous account
   });
   await expect(savedModel).toHaveAttribute("aria-selected", "true");
   await expect(savedModel).toHaveAttribute("aria-disabled", "true");
-  await expect(savedModel).toHaveAccessibleName(/not in this account's list$/);
+  await expect(savedModel).toHaveAccessibleName(
+    `${originalModel} Missing from this account’s model list. Choose another model or account.`,
+  );
   await expect(
     menu.getByRole("option", {
       name: `Default · ${alternateModel}`,
@@ -1745,6 +1747,36 @@ const qwenGuidance = {
   },
 };
 
+test("model Details opens the source while the model list stays open", async ({
+  page,
+}) => {
+  await fixture(page, { client: "qwen_code" });
+  const { form } = await open(page, "ru", 1200);
+  const name = labels.ru.model;
+  const model = form.getByRole("combobox", { name, exact: true });
+  const list = form.getByRole("listbox", { name, exact: true });
+  const search = form.getByRole("combobox", {
+    name: "Название или версия",
+    exact: true,
+  });
+  const details = form.locator(".model-catalog-details");
+  const summary = details.locator("summary").filter({ hasText: /^Подробнее$/ });
+  const source = details.getByText(qwenGuidance.ru.configured, { exact: true });
+
+  await expect(summary).toBeVisible();
+  await model.press("Enter");
+  await expect(search).toBeFocused();
+  await expect(list).toBeVisible();
+  await expect(
+    list.getByRole("option", { name: originalModel, exact: true }),
+  ).toBeEnabled();
+  await expect(source).toBeHidden();
+
+  await summary.click();
+  await expect(list).toBeVisible();
+  await expect(source).toBeVisible();
+});
+
 async function expectQwenGuidance(
   page: Page,
   backend: ReturnType<typeof fixtureCore>,
@@ -1772,8 +1804,18 @@ async function expectQwenGuidance(
     name: text.effort,
     exact: true,
   });
-  const configured = form.getByText(localized.configured, { exact: true });
-  await expect(configured).toBeVisible();
+  const details = form.locator(".model-catalog-details");
+  const summary = details.locator("summary");
+  const expectConfiguredSource = async () => {
+    await expect(details).toHaveJSProperty("open", false);
+    await summary.click();
+    await expect(
+      details.getByText(localized.configured, { exact: true }),
+    ).toBeVisible();
+    await summary.click();
+    await expect(details).toHaveJSProperty("open", false);
+  };
+  await expectConfiguredSource();
   await expect(modelField).toContainText(originalModel);
   await expect(effortField).toHaveText(localized.savedEffort);
   const session = form.getByRole("radio", { name: text.fresh });
@@ -1854,7 +1896,7 @@ async function expectQwenGuidance(
     await choose(form, text.account, "Other Qwen");
     await expect(accountField).toContainText("Other Qwen");
     await expect(fault).toHaveCount(0);
-    await expect(configured).toBeVisible();
+    await expectConfiguredSource();
     expect(backend.catalogueReads()).toBe(reads + 3);
     await expect(model).toHaveValue(unlistedModel);
     await effortField.click();

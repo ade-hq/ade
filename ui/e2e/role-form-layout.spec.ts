@@ -321,19 +321,17 @@ test("@webkit a closed model field keeps its project default during a catalogue 
     name: words.modelPicker.refresh,
     exact: true,
   });
-  const status = form.locator(".model-catalog-status > [role=status]").first();
-  const oldTime = (await status.textContent())!;
-  const check = async () => {
+  const status = form.locator(".model-catalog-status");
+  const check = async (name: string) => {
+    await expect(form.getByText(/^List as of /)).toHaveCount(0);
     await expect(modelField).toHaveAttribute("aria-expanded", "false");
-    await expect(modelField).toHaveText(
-      words.modelPicker.namedDefault(modelLabel),
-    );
-    const hint = origin(modelLabel);
+    await expect(modelField).toHaveText(words.modelPicker.namedDefault(name));
+    const hint = origin(name);
     await expect(hint).toBeVisible();
     expect((await box(hint)).y).toBeLessThan((await box(status)).y);
   };
 
-  await check();
+  await check(modelLabel);
   await refresh.scrollIntoViewIfNeeded();
   await shot(page, {
     path: info.outputPath("en-800-project-default-before-refresh.png"),
@@ -354,20 +352,16 @@ test("@webkit a closed model field keeps its project default during a catalogue 
   await refresh.click();
 
   await answerIsLate(page);
-  await expect(status).toHaveText(oldTime);
   await expect(
     form.getByRole("button", {
       name: words.modelPicker.refreshing,
       exact: true,
     }),
   ).toBeDisabled();
-  await check();
+  await check(modelLabel);
   await releaseAnswers(page);
-  await expect(status).not.toHaveText(oldTime);
-  await expect(modelField).toHaveText(
-    words.modelPicker.namedDefault("Claude Opus 5.6"),
-  );
-  await expect(origin("Claude Opus 5.6")).toBeVisible();
+  await expect(refresh).toBeEnabled();
+  await check("Claude Opus 5.6");
   await shot(page, {
     path: info.outputPath("en-800-project-default-after-refresh.png"),
   });

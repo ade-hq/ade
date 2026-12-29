@@ -2076,7 +2076,6 @@ export const en = {
         : `${Math.round(factor)} times ${higher ? "more expensive" : "cheaper"}`,
     outputRate: (usd: number) =>
       `${usd.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 6 })} per 1M output tokens`,
-    listAsOf: (time: string) => `List as of ${time}`,
     configured: (program: string | undefined) =>
       `From ${program ?? "the agent program’s"} settings`,
     cached: (program: string | undefined) =>
