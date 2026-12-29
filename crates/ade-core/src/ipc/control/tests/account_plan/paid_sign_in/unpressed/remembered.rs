@@ -79,6 +79,8 @@ async fn the_plan_counts_a_remembered_key_before_a_press_and_at_it() {
         let both = [(&case.own, None), (&case.other, None)];
         plan(&case.core, &case.project, &both, &[], false);
         fs::write(case.other.home.join(CLAUDE_SIGNED_IN_WITH), "claude.ai").unwrap();
+        let organization = Uuid::now_v7();
+        claude_copy_organizations(&role.launch, &case.other, organization, organization);
         case.hears(&case.own, now_stands).await;
         let shown = role.preview(&case.core, &case.project, "resume").await;
         println!("{now_stands:?}: {shown}");
