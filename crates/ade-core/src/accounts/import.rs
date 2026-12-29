@@ -380,13 +380,16 @@ impl Service {
                     .publish(SubscriptionData::RoleUpdated { role }, None);
             }
         }
-        for role in plan.roles {
-            let event = if role.new {
-                SubscriptionData::RoleAdded { role: role.row }
-            } else {
-                SubscriptionData::RoleUpdated { role: role.row }
-            };
-            self.hub.publish(event, None);
+        for planned in plan.roles {
+            if let Ok(Some(mut role)) = store.role(&planned.row.id) {
+                self.pty.live_role_view(&store, &mut role);
+                let event = if planned.new {
+                    SubscriptionData::RoleAdded { role }
+                } else {
+                    SubscriptionData::RoleUpdated { role }
+                };
+                self.hub.publish(event, None);
+            }
         }
         drop(store);
         for scope in gates {

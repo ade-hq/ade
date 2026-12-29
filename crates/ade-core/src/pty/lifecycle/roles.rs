@@ -2194,6 +2194,7 @@ impl Manager {
                 _ => None,
             };
             let role = existing.unwrap_or_else(|| AdapterRole {
+                refused_starts: Vec::new(),
                 local: None,
                 sandbox: None,
                 sandbox_by: None,
@@ -4453,6 +4454,7 @@ impl Manager {
                 Change::PutGeneration(&generation),
             ];
             let saved_role = move_preferences.map(|(model, effort)| AdapterRole {
+                refused_starts: Vec::new(),
                 model,
                 effort,
                 ..role.clone()
@@ -6459,6 +6461,7 @@ mod tests {
             bound_at: None,
         };
         let role = AdapterRole {
+            refused_starts: Vec::new(),
             local: None,
             session: Some(session.clone()),
             ..serde_json::from_value(json!({

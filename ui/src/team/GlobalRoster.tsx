@@ -43,7 +43,7 @@ import { DeafMark } from "../core/DeafMark";
 import { RoleTabHeader, roleStateLabel } from "../core/RoleTabHeader";
 import { UnreadMail } from "../core/UnreadMail";
 import { plainModel, roleModel, rosterModel } from "../core/roster-model";
-import { createWaitingLaunch, startWaitingRole } from "../core/waiting-launch";
+import { createWaitingLaunch } from "../core/waiting-launch";
 import {
   ProjectsSourceContext,
   singleAgentMode,
@@ -451,7 +451,6 @@ function CoreWaitingRow(props: {
       <RefusedStartRows
         controls={props.controls}
         lines={props.role.refused_starts}
-        start={() => startWaitingRole(props.controls, props.role)}
       />
     </>
   );

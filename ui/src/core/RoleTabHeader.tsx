@@ -414,16 +414,20 @@ export function ManagedLaunchNotice(props: {
                       </button>
                     )}
                   </Show>
-                  <button
-                    class="link-button"
-                    type="button"
-                    disabled={props.controls.busy()}
-                    onClick={() => failure().run()}
-                  >
-                    {failure().startsNew
-                      ? composer.newInTerminal
-                      : composer.runInTerminal}
-                  </button>
+                  <Show when={failure().run}>
+                    {(run) => (
+                      <button
+                        class="link-button"
+                        type="button"
+                        disabled={props.controls.busy()}
+                        onClick={() => run()()}
+                      >
+                        {failure().startsNew
+                          ? composer.newInTerminal
+                          : composer.runInTerminal}
+                      </button>
+                    )}
+                  </Show>
                 </div>
               </div>
             )}

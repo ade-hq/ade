@@ -74,7 +74,7 @@ use crate::{
         events::{StreamEndReason, SubscriptionData},
         terminals::{
             CloseArgs, CloseOutcome, CloseResult, CreateArgs, Cwd, EnvEntry, RespawnArgs, Shell,
-            ShellArgs, State, Survivors, TerminalResult, WaitReason,
+            ShellArgs, State, Survivors, TerminalResult,
         },
         worktrees,
     },
@@ -1177,14 +1177,7 @@ impl Manager {
                             .generation
                             .is_some_and(|generation| generation >= row.generation)
                 });
-                if view
-                    .waits
-                    .as_ref()
-                    .is_some_and(|wait| wait.reason == WaitReason::StartRefused)
-                    && view.refused_starts.iter().all(|line| !line.needs_person)
-                {
-                    view.waits = None;
-                }
+                view.sync_refused_start_wait();
                 let mut changes = vec![
                     Change::PutGeneration(&generation),
                     Change::PutTerminal(&row),

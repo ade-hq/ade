@@ -3487,6 +3487,8 @@
         "refusal_id": { "$ref": "#/$defs/Uuid7" },
         "project_id": { "$ref": "#/$defs/Uuid7" },
         "role": { "$ref": "#/$defs/RefusedStartRole" },
+        "sandbox": { "$ref": "#/$defs/SandboxMode" },
+        "managed": { "type": "boolean" },
         "client": { "$ref": "#/$defs/AccountClient" },
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "cwd": { "$ref": "#/$defs/AdapterCwd" },

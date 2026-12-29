@@ -453,6 +453,9 @@ export function createProjectTerminals(
       } as const;
     }
     if (!refusal) return;
+    // Terminal fallback changes the managed mode of the requested start.
+    const canUseTerminal =
+      launch.op === "agent.relaunch" || !launch.args.refusal_id;
     return {
       state: refusal.reason,
       failure: refusal.failure,
@@ -473,25 +476,27 @@ export function createProjectTerminals(
               }
             }
           : undefined,
-      run: () => {
-        if (launch.op === "agent.start") {
-          mutateRole(
-            launch.op,
-            { ...launch.args, managed: false },
-            launch.onSuccess,
-          );
-        } else {
-          relaunch(
-            {
-              ...launch.args,
-              session: refusal.resume ? launch.args.session : "new",
-              managed: false,
-            },
-            roster,
-            () => setRoleView("terminal"),
-          );
-        }
-      },
+      run: canUseTerminal
+        ? () => {
+            if (launch.op === "agent.start") {
+              mutateRole(
+                launch.op,
+                { ...launch.args, managed: false },
+                launch.onSuccess,
+              );
+            } else {
+              relaunch(
+                {
+                  ...launch.args,
+                  session: refusal.resume ? launch.args.session : "new",
+                  managed: false,
+                },
+                roster,
+                () => setRoleView("terminal"),
+              );
+            }
+          }
+        : undefined,
     } as const;
   }
 

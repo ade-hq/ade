@@ -72,6 +72,7 @@ impl Fixture {
 
 fn role(id: &str, key: &str) -> AdapterRole {
     AdapterRole {
+        refused_starts: Vec::new(),
         legacy_title: None,
         local: None,
         sandbox: None,

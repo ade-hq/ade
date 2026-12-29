@@ -552,6 +552,9 @@ pub struct SetSandboxArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdapterRole {
+    /// Core IPC 13.2: the refusal projection for a role without an open tab.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused_starts: Vec<RefusedStart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalDestination>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

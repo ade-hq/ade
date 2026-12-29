@@ -2395,6 +2395,8 @@ export type Common_refused_start_intent = {
   refusal_id: Common_Uuid7;
   project_id: Common_Uuid7;
   role: Common_RefusedStartRole;
+  sandbox?: Common_SandboxMode;
+  managed?: boolean;
   client: Common_AccountClient;
   account_id: Common_Uuid7;
   cwd: Common_AdapterCwd;

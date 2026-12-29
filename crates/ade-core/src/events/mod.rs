@@ -596,7 +596,7 @@ impl Hub {
                 (Topic::Terminals, project)
             }
             OperationUpdated { .. } => (Topic::Operations, None),
-            RoleAdded { role } | RoleUpdated { role } | RefusedRoleUpdated { role, .. } => {
+            RoleAdded { role } | RoleUpdated { role } => {
                 (Topic::Roles, Some(role.project_id.clone()))
             }
             RoleRemoved { project_id, .. } => (Topic::Roles, Some(project_id.clone())),
@@ -893,19 +893,22 @@ impl Outbox {
                 terminal.filter_features((agents, accounts, window_close, late_waits));
                 Some(SubscriptionData::TerminalUpdated { terminal })
             }
-            SubscriptionData::RoleAdded { role }
-                if (!control || !self.local_owner) && role.control.is_some() =>
+            SubscriptionData::RoleAdded { role } | SubscriptionData::RoleUpdated { role }
+                if (!control || !self.local_owner) && role.control.is_some()
+                    || !late_waits.refused_starts && !role.refused_starts.is_empty() =>
             {
                 let mut role = role.clone();
                 role.filter_control(control, self.local_owner);
-                Some(SubscriptionData::RoleAdded { role })
-            }
-            SubscriptionData::RoleUpdated { role }
-                if (!control || !self.local_owner) && role.control.is_some() =>
-            {
-                let mut role = role.clone();
-                role.filter_control(control, self.local_owner);
-                Some(SubscriptionData::RoleUpdated { role })
+                if !late_waits.refused_starts {
+                    role.refused_starts.clear();
+                }
+                Some(
+                    if matches!(&entry.data, SubscriptionData::RoleAdded { .. }) {
+                        SubscriptionData::RoleAdded { role }
+                    } else {
+                        SubscriptionData::RoleUpdated { role }
+                    },
+                )
             }
             SubscriptionData::WorktreeAdded { worktree } if !worktree_cleanup => {
                 let mut worktree = worktree.clone();
@@ -942,26 +945,12 @@ impl Outbox {
             }
             _ => None,
         };
-        let text = if let SubscriptionData::RefusedRoleUpdated { role, refusals } = &entry.data {
-            let mut role = role.clone();
-            role.filter_control(control, self.local_owner);
-            let mut role = serde_json::to_value(role).expect("serializable role");
-            if late_waits.refused_starts && !refusals.is_empty() {
-                role["refused_starts"] =
-                    serde_json::to_value(refusals).expect("serializable refusals");
-            }
-            encode(&serde_json::json!({
-                "t": EventTag::Evt, "sub": sub, "ev": entry.ev, "name": "role.updated",
-                "data": { "role": role }
-            }))
-        } else {
-            encode(&Frame {
-                t: EventTag::Evt,
-                sub,
-                ev: entry.ev,
-                event: visible.as_ref().unwrap_or(&entry.data),
-            })
-        };
+        let text = encode(&Frame {
+            t: EventTag::Evt,
+            sub,
+            ev: entry.ev,
+            event: visible.as_ref().unwrap_or(&entry.data),
+        });
         if text.len() as u64 > limits.max_frame_bytes {
             self.lag(sub, epoch, limits);
             return;

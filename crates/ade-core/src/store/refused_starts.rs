@@ -11,6 +11,7 @@ use crate::{
         accounts::{AccountClient, parse_limit_timestamp},
         agents::{
             AdapterCwd, RefusedAction, RefusedAsker, RefusedReason, RefusedRole, RefusedStart,
+            SandboxMode,
         },
         common::Size,
         control::ControlStart,
@@ -33,6 +34,10 @@ pub(crate) struct Intent {
     pub effort: Option<String>,
     pub size: Option<Size>,
     pub control: Option<ControlStart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,7 +229,8 @@ impl Refusal {
             "role":{"key":self.target.key,"title":title},
             "client":intent.client, "account_id":self.account, "cwd":intent.cwd,
             "model":intent.model, "effort":intent.effort, "size":intent.size,
-            "control":intent.control, "prompt":self.prompt, "task":self.launch_task(store)?
+            "control":intent.control, "sandbox":intent.sandbox, "managed":intent.managed,
+            "prompt":self.prompt, "task":self.launch_task(store)?
         });
         start
             .as_object_mut()
@@ -234,7 +240,9 @@ impl Refusal {
     }
 
     pub(crate) fn relieved(&self, store: &Store, at: Millis) -> Result<bool, StoreError> {
-        if self.relieved.is_some() || self.resets.is_some_and(|reset| reset <= at) {
+        if self.relieved.is_some_and(|relief| relief <= at)
+            || self.resets.is_some_and(|reset| reset <= at)
+        {
             return Ok(true);
         }
         let Some(row) = store.account(&self.account)? else {
@@ -243,7 +251,9 @@ impl Refusal {
         let Some(reading) = row.account.limits else {
             return Ok(false);
         };
-        let evidence = store.limit_evidence_at(&self.account, &reading)?;
+        let evidence = store
+            .limit_evidence_at(&self.account, &reading)?
+            .filter(|evidence| *evidence <= at);
         Ok(standing::room_after_stop(
             &reading,
             evidence,
@@ -260,28 +270,45 @@ impl Refusal {
         if self.dismissed.is_some() {
             return Ok(None);
         }
-        let Some(role) = self
-            .target
-            .role
-            .as_ref()
-            .map(|id| store.role(id))
-            .transpose()?
-            .flatten()
-        else {
-            return if self.target.role.is_some() {
-                Ok(None)
-            } else {
-                self.visible(store, at, false, automatic)
-            };
+        let tab = match self.target.role.as_deref() {
+            None => None,
+            Some(id) => {
+                let Some(role) = store.role_row(id, false)? else {
+                    return Ok(None);
+                };
+                role.terminal_id
+                    .map(|id| store.terminal(&id))
+                    .transpose()?
+                    .flatten()
+            }
         };
-        let running = role
-            .terminal_id
-            .as_ref()
-            .map(|id| store.terminal(id))
-            .transpose()?
-            .flatten()
-            .is_some_and(|tab| matches!(tab.state, State::Starting | State::Running));
+        if self.relieved_before_end(store, tab.as_ref())? {
+            return Ok(None);
+        }
+        let running = tab.is_some_and(|tab| matches!(tab.state, State::Starting | State::Running));
         self.visible(store, at, running, automatic)
+    }
+
+    /// An ended generation cannot bring back a refusal that was already relieved while it ran.
+    fn relieved_before_end(
+        &self,
+        store: &Store,
+        tab: Option<&super::TerminalRecord>,
+    ) -> Result<bool, StoreError> {
+        let Some((tab, generation)) = tab.zip(self.target.generation) else {
+            return Ok(false);
+        };
+        if matches!(tab.state, State::Starting | State::Running) {
+            return Ok(false);
+        }
+        let Some(ended) = store
+            .generation(&tab.id, generation)?
+            .and_then(|row| row.ended_at)
+            .filter(|ended| self.at < *ended)
+        else {
+            return Ok(false);
+        };
+        self.relieved(store, ended)
     }
 
     fn visible(
@@ -350,6 +377,22 @@ impl Store {
             role,
             generation: generation.map(unsigned).transpose()?,
         })
+    }
+
+    pub(crate) fn refusal_anchors_for_account(
+        &self,
+        account: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        if !self.has_refused_starts()? {
+            return Ok(Vec::new());
+        }
+        read_many(
+            &self.connection,
+            "SELECT DISTINCT anchor_role_id FROM role_start_refusals
+             WHERE account_id = ?1 AND dismissed_at IS NULL",
+            [account],
+            |row| row.get(0).map_err(StoreError::from),
+        )
     }
 
     pub(crate) fn refusals(&self, anchor: Option<&str>) -> Result<Vec<Refusal>, StoreError> {
@@ -421,16 +464,29 @@ impl Store {
         row: &Refusal,
         at: Millis,
     ) -> Result<bool, StoreError> {
-        let result = self.connection.execute(
-            "DELETE FROM role_start_refusals
-             WHERE refusal_id = ?1 AND (dismissed_at IS NOT NULL OR EXISTS (
-                 SELECT 1 FROM terminals WHERE role_id = role_start_refusals.role_id
-                   AND state = 'running' AND closed_at IS NULL
-             ))",
-            [&row.id],
-        )?;
-        if result == 1 {
-            return Ok(true);
+        let tab = row
+            .target
+            .role
+            .as_ref()
+            .map(|role| -> Result<_, StoreError> {
+                self.role_row(role, false)?
+                    .and_then(|role| role.terminal_id)
+                    .map(|id| self.terminal(&id))
+                    .transpose()
+                    .map(Option::flatten)
+            })
+            .transpose()?
+            .flatten();
+        if row.dismissed.is_some()
+            || tab
+                .as_ref()
+                .is_some_and(|tab| matches!(tab.state, State::Starting | State::Running))
+            || row.relieved_before_end(self, tab.as_ref())?
+        {
+            return Ok(self.connection.execute(
+                "DELETE FROM role_start_refusals WHERE refusal_id = ?1",
+                [&row.id],
+            )? == 1);
         }
         Ok(self.connection.execute(
             "UPDATE role_start_refusals SET relieved_at = ?2 WHERE refusal_id = ?1 AND relieved_at IS NULL",
@@ -492,13 +548,13 @@ impl Store {
                 && previous.reason == refusal.reason
                 && previous.account == refusal.account
                 && same_reset
-                && (previous.dismissed.is_none() || !previous.relieved(self, refusal.at)?)
+                && previous.relieved.is_none()
+                && !previous.relieved(self, refusal.at)?
             {
-                if previous.dismissed.is_some()
-                    || (previous.title == refusal.title
-                        && previous.intent == refusal.intent
-                        && previous.prompt == refusal.prompt
-                        && previous.task == refusal.task)
+                if previous.title == refusal.title
+                    && previous.intent == refusal.intent
+                    && previous.prompt == refusal.prompt
+                    && previous.task == refusal.task
                 {
                     refusal.id = previous.id;
                 }

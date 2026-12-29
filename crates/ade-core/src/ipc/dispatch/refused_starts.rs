@@ -66,6 +66,8 @@ impl Attempt {
                     effort: args.effort.clone(),
                     size: args.size,
                     control: args.control.clone(),
+                    sandbox: args.sandbox,
+                    managed: args.managed,
                 },
                 args.prompt.clone(),
                 task,

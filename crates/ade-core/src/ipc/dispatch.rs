@@ -1536,16 +1536,7 @@ impl Service {
                 for role in &mut roles {
                     self.pty.live_role_view(&store, role);
                 }
-                if late_waits.refused_starts {
-                    let roles = roles
-                        .iter()
-                        .map(|role| self.pty.role_with_refusals(&store, role))
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|_| internal())?;
-                    object(json!({"roles": roles}))
-                } else {
-                    object(RoleListResult { roles })
-                }
+                object(RoleListResult { roles })
             }
             Request::AgentUsage(call) => {
                 let args = &call.args;

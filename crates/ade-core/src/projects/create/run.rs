@@ -996,6 +996,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 .transpose()
                 .map_err(|failure| Self::failed(step, plain(failure)))?;
             let role = AdapterRole {
+                refused_starts: Vec::new(),
                 local,
                 sandbox: None,
                 sandbox_by: None,

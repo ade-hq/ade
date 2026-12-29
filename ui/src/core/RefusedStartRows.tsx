@@ -35,7 +35,6 @@ export function RefusedStartRows(props: {
   controls: ProjectTerminalActions;
   lines?: readonly Common_RefusedStart[];
   running?: boolean;
-  start?: () => void;
   open?: () => void;
   href?: string;
   stoppedStartSlot?: (refusalId: Accessor<string>) => JSX.Element;
@@ -83,20 +82,17 @@ export function RefusedStartRows(props: {
             </p>
             <div class="refused-start-actions">
               {props.stoppedStartSlot?.(() => line().refusal_id)}
-              <Show when={line().new_role || props.start || props.open}>
+              <Show when={line().new_role || props.open}>
                 <button
                   type="button"
                   disabled={busy()}
                   ref={requireFreshEnter}
                   onClick={() => {
                     if (line().new_role) void apply(false);
-                    else if (props.start) props.start();
                     else props.open?.();
                   }}
                 >
-                  {line().new_role || props.start
-                    ? strings.terminal.role.start
-                    : text.open}
+                  {line().new_role ? strings.terminal.role.start : text.open}
                 </button>
               </Show>
               <Show when={!line().new_role && props.href}>

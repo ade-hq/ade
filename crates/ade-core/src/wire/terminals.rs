@@ -245,6 +245,28 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    pub(crate) fn sync_refused_start_wait(&mut self) {
+        if self
+            .waits
+            .as_ref()
+            .is_some_and(|wait| wait.reason != WaitReason::StartRefused)
+        {
+            return;
+        }
+        self.waits = self
+            .refused_starts
+            .iter()
+            .find(|line| line.needs_person)
+            .map(|line| Waits {
+                id: line.refusal_id.clone(),
+                reason: WaitReason::StartRefused,
+                since: line.at.clone(),
+                obstacle: None,
+                paid_elsewhere: None,
+                by_room: false,
+            });
+    }
+
     pub(crate) fn stopped_at_vendor_limit(&self) -> bool {
         matches!(self.state, State::Exited | State::Lost)
             && self

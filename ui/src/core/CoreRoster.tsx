@@ -83,7 +83,6 @@ import { SavedRoleStart } from "./SavedRoleStart";
 import {
   askAtReset,
   createListLaunch,
-  startWaitingRole,
   type WaitingLaunch,
 } from "./waiting-launch";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -719,7 +718,6 @@ function WaitingRow(props: {
       <RefusedStartRows
         controls={props.controls}
         lines={props.role.refused_starts}
-        start={() => startWaitingRole(props.controls, props.role)}
       />
       <Show when={asking()}>
         <div class="core-confirm">
