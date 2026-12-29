@@ -4830,7 +4830,6 @@ impl Manager {
 
     /// Ends the running generation only if it is `generation`: a move cleans
     /// up what it started and nothing else (accounts.md 5.4).
-    #[track_caller]
     pub(super) fn stop_role_generation(
         &self,
         service: &Service,
@@ -4839,11 +4838,6 @@ impl Manager {
         generation: u64,
         grace_ms: Option<u32>,
     ) -> Result<Option<JsonObject>> {
-        eprintln!(
-            "ADE1133 {} stop_role_generation gen={generation} caller={}",
-            session.id,
-            std::panic::Location::caller()
-        );
         let Some(process) = session
             .running()
             .filter(|process| process.generation == generation)

@@ -320,18 +320,7 @@ impl Core {
                                 .fetch_add(bytes.len(), std::sync::atomic::Ordering::Relaxed);
                         }
                         Ok(Event::Tick | Event::Resize(_)) => {}
-                        Ok(Event::Eof) => {
-                            eprintln!("ADE1133 default pid={} Eof", ctx.pid());
-                            break;
-                        }
-                        Ok(Event::Signal(signal)) => {
-                            eprintln!("ADE1133 default pid={} Signal {signal:?}", ctx.pid());
-                            break;
-                        }
-                        Err(e) => {
-                            eprintln!("ADE1133 default pid={} Err {e:?}", ctx.pid());
-                            break;
-                        }
+                        Ok(Event::Eof | Event::Signal(_)) | Err(_) => break,
                     }
                 }
             }),

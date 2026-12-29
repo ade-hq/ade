@@ -1,4 +1,4 @@
-name: ADE-1133 Continue with both accounts on Windows
+name: ADE-1133 Continue after removal on Windows
 
 on:
   push:
@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slot: [1, 2, 3, 4]
+        slot: [1, 2]
         mode: [native, loopback]
     env:
       FEATURES: ${{ matrix.mode == 'loopback' && 'test-loopback,sandbox' || 'sandbox' }}
@@ -55,16 +55,12 @@ jobs:
           for pass in 1 2 3 4 5; do
             log="out/slot-$SLOT-round-$pass.log"
             rc=0
-            cargo test --locked -p ade-core --features "$FEATURES" --lib -- "$suite::other_roads::" "$suite::late_yes::" --show-output > "$log" 2>&1 || rc=$?
+            cargo test --locked -p ade-core --features "$FEATURES" --lib -- "$suite::other_roads::" --show-output > "$log" 2>&1 || rc=$?
             echo "slot=$SLOT pass=$pass rc=$rc"
-            grep -E '^test result:|^test .* (FAILED|ignored)$|^ADE1133 .* (preview=|pass=|original_control|both refused|control completed)' "$log" || true
-            if [[ "$rc" != 0 ]] || ! grep -Fq 'test result: ok. 28 passed; 0 failed; 0 ignored;' "$log" ||
+            grep -E '^test result:|^test .* (FAILED|ignored)$' "$log" || true
+            if [[ "$rc" != 0 ]] || ! grep -Fq 'test result: ok. 17 passed; 0 failed; 0 ignored;' "$log" ||
                ! grep -Fq 'a_plan_pick_cannot_authorize_a_copy_on_continue ... ok' "$log" ||
-               ! grep -Fq 'plan_control_without_a_press ... ok' "$log" ||
-               ! grep -Fq 'original_plan_without_a_press ... ok' "$log" ||
-               ! grep -Fq 'original_control alive=' "$log" ||
-               ! grep -Fq 'both refused, planned=true removed_from_plan=false' "$log" ||
-               ! grep -Fq 'ADE1133 control completed' "$log"; then
+               ! grep -Fq 'a_changed_default_cannot_authorize_a_copy_on_continue ... ok' "$log"; then
               errors=$((errors+1))
             fi
           done

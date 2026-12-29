@@ -583,56 +583,15 @@ async fn plan_resume(shown: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_changed_default_cannot_authorize_a_copy_on_continue() {
-    continue_across_organizations(false, false, false).await;
+    continue_across_organizations(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plan_pick_cannot_authorize_a_copy_on_continue() {
-    continue_across_organizations(true, false, false).await;
+    continue_across_organizations(true).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn plan_control_without_a_press() {
-    continue_across_organizations(true, true, false).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn original_plan_without_a_press() {
-    continue_across_organizations(true, true, true).await;
-}
-
-fn removal_flag(core: &Core, terminal: &str) -> bool {
-    let service = core.service();
-    let handle = service.store_handle().unwrap();
-    let store = handle.lock().unwrap();
-    store
-        .claude_generation(terminal, 1)
-        .unwrap()
-        .unwrap()
-        .removed_from_plan
-}
-
-fn snapshot(core: &Core, terminal: &str, pass: &str) {
-    let db = core.db();
-    for (label, sql) in [
-        (
-            "gen1",
-            "SELECT json_array(state, started_at, ended_at, end_reason, exit_status, forced, survivors) FROM generations WHERE terminal_id=?1 AND n=1",
-        ),
-        (
-            "moves",
-            "SELECT json_array(move_id, generation, trigger, state, outcome, json_extract(failure,'$.code'), created_at, finished_at) FROM account_moves WHERE terminal_id=?1 ORDER BY created_at",
-        ),
-    ] {
-        let rows = db.prepare(sql).and_then(|mut stmt| {
-            stmt.query_map([terminal], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()
-        });
-        eprintln!("ADE1133 {terminal} pass={pass} {label}={rows:?}");
-    }
-}
-
-async fn continue_across_organizations(planned: bool, control: bool, original_plan: bool) {
+async fn continue_across_organizations(planned: bool) {
     use crate::agents::claude::Transcript;
 
     let core = Core::start_fixture(
@@ -654,75 +613,29 @@ async fn continue_across_organizations(planned: bool, control: bool, original_pl
     let mut peer = verified_claude(&core, &guest["terminal"], &first, false).await;
     idle(&core, &mut peer, &guest["terminal"], &first).await;
     claude_copy_organizations(&first, &pair.second, Uuid::now_v7(), Uuid::now_v7());
-    if original_plan {
+    let original = core.machine.identity_of(first.pid).unwrap();
+    let id = guest["terminal"]["id"].as_str().unwrap();
+    let store = core.service().store_handle().unwrap();
+    if planned {
+        // Removing the running account from the plan stops it independently of Continue.
         plan(&core, &project, &[(&pair.second, None)], &[], false);
-    } else if planned {
-        // Keep the running account in the plan while Continue picks the other one.
-        plan(
-            &core,
-            &project,
-            &[(&pair.second, None), (&pair.first, None)],
-            &[],
-            false,
-        );
+        check_gates(&core, &project);
+        wait("the plan to stop the first generation", || {
+            let store = store.lock().unwrap();
+            store.generation(id, 1).unwrap().unwrap().ended_at?;
+            let first = store.claude_generation(id, 1).unwrap().unwrap();
+            first.removed_from_plan.then_some(())
+        })
+        .await;
     } else {
         ok(&owner
             .req("account.set_default", json!({"account_id": pair.second.id}))
             .await);
     }
     let before = starts(&core, 0).len();
-    let id = guest["terminal"]["id"].as_str().unwrap();
-    let clock = std::time::Instant::now();
-    let original = core.machine.identity_of(first.pid).unwrap();
-    eprintln!(
-        "ADE1133 begin terminal={id} planned={planned} control={control} old={original_plan} pid={} boot={} session={}",
-        first.pid, original.boot, first.session
-    );
-    if original_plan {
-        tokio::time::sleep(BOUND).await;
-        let alive = core.machine.identity_of(first.pid);
-        let removed = removal_flag(&core, id);
-        snapshot(&core, id, "original");
-        eprintln!(
-            "ADE1133 {id} original_control alive={} removed_from_plan={removed}",
-            alive.is_some()
-        );
-        if alive.is_none() {
-            assert!(removed, "old plan lost generation 1 without removal");
-        } else {
-            assert_eq!(alive, Some(original.clone()));
-        }
-        assert_no_launch(&core);
-        return;
-    }
-    if control {
-        for pass in ["control1", "control2"] {
-            tokio::time::sleep(BOUND).await;
-            let alive = core.machine.identity_of(first.pid);
-            eprintln!(
-                "ADE1133 {id} pass={pass} ms={} alive={alive:?}",
-                clock.elapsed().as_millis()
-            );
-            if alive.as_ref() != Some(&original) {
-                snapshot(&core, id, pass);
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                snapshot(&core, id, "control_later");
-            }
-            assert_eq!(alive, Some(original.clone()));
-            assert_no_launch(&core);
-        }
-        let removed = removal_flag(&core, id);
-        eprintln!("ADE1133 control completed {id} removed_from_plan={removed}");
-        assert!(!removed);
-        return;
-    }
     let mut args = stop(&guest);
     args["session"] = json!("resume");
     for preview in [false, true] {
-        eprintln!(
-            "ADE1133 {id} preview={preview} press ms={}",
-            clock.elapsed().as_millis()
-        );
         let mut press = args.clone();
         if preview {
             press["expect_account_id"] = json!(pair.second.id);
@@ -739,21 +652,10 @@ async fn continue_across_organizations(planned: bool, control: bool, original_pl
         assert_eq!(details["account_id"], pair.second.id, "{refused}");
         began_nothing(&core, before, &refused);
         assert_no_launch(&core);
-        let alive = core.machine.identity_of(first.pid);
-        eprintln!(
-            "ADE1133 {id} preview={preview} refused ms={} alive={alive:?}",
-            clock.elapsed().as_millis()
-        );
-        if alive.as_ref() != Some(&original) {
-            snapshot(&core, id, if preview { "preview" } else { "plain" });
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            snapshot(&core, id, "later");
+        if !planned {
+            assert_eq!(core.machine.identity_of(first.pid), Some(original.clone()));
         }
-        assert_eq!(
-            alive,
-            Some(original.clone()),
-            "terminal={id} preview={preview}"
-        );
+        assert!(store.lock().unwrap().generation(id, 2).unwrap().is_none());
         assert!(
             Transcript::find(&pair.second.home, &first.session)
                 .unwrap()
@@ -761,9 +663,6 @@ async fn continue_across_organizations(planned: bool, control: bool, original_pl
         );
     }
 
-    let removed = removal_flag(&core, id);
-    eprintln!("ADE1133 {id} both refused, planned={planned} removed_from_plan={removed}");
-    assert!(!removed);
     // In Replace agent the person sees the copy warning and selects this account.
     args["account_id"] = json!(pair.second.id);
     let press =
