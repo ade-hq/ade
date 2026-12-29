@@ -34,6 +34,9 @@ async fn the_notice_asks_for_a_press_only_where_adehq_does_not_start_the_agent_i
         core.service().pty.test_queue_turn_gates();
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
+        // Only the window close may stop either agent before the reset.
+        let accounts = [(&pair.first, None), (&pair.second, None)];
+        plan(&core, &pair.project, &accounts, &[], false);
         let mut by_adehq = works(&core, &mut owner, &pair.project, &pair.first, HAS_A_LINE).await;
         let mut by_person = works(&core, &mut owner, &pair.project, &pair.first, STOPPED).await;
         for worker in [&mut by_adehq, &mut by_person] {

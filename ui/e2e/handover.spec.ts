@@ -360,6 +360,7 @@ type Setup = FixtureBuild & {
   worktreeSandbox?: WorktreeSandbox;
   liveCatalog?: boolean;
   managedClaude?: boolean;
+  savedCopyTarget?: boolean;
   longClaudeName?: boolean;
   secondAccountId: string;
   passiveCodexCatalog?: boolean;
@@ -381,6 +382,7 @@ function handoverBridge({
   worktreeSandbox,
   liveCatalog,
   managedClaude,
+  savedCopyTarget,
   longClaudeName,
   secondAccountId,
   passiveCodexCatalog,
@@ -874,7 +876,15 @@ function handoverBridge({
                 const answer = {
                   outcome: null,
                   active: null,
-                  choice: null,
+                  choice: savedCopyTarget
+                    ? {
+                        account_id: secondAccountId,
+                        client: "claude_code",
+                        applies: true,
+                        reason: null,
+                        retry_at: null,
+                      }
+                    : null,
                   next: {
                     account_id: secondAccountId,
                     client: "claude_code",
@@ -1308,6 +1318,7 @@ async function start(
     accounts?: Common_Account[];
     liveCatalog?: boolean;
     managedClaude?: boolean;
+    savedCopyTarget?: boolean;
     longClaudeName?: boolean;
     passiveCodexCatalog?: boolean;
     legacyClaudeCatalog?: boolean;
@@ -1330,6 +1341,7 @@ async function start(
     worktreeSandbox: options.worktreeSandbox,
     liveCatalog: options.liveCatalog,
     managedClaude: options.managedClaude,
+    savedCopyTarget: options.savedCopyTarget,
     longClaudeName: options.longClaudeName,
     secondAccountId,
     passiveCodexCatalog: options.passiveCodexCatalog,
@@ -3934,4 +3946,28 @@ test("ADE-1133 a refused Continue opens Replace agent at the account field", asy
   await expect(form.getByText(/Claude скопирует этот разговор/)).toContainText(
     "в аккаунт «Вторая подписка»",
   );
+});
+
+test("ADE-1133 Replace confirms a saved account shown in the Claude copy warning without reselecting it", async ({
+  page,
+}) => {
+  await start(page, 1440, {
+    managedClaude: true,
+    savedCopyTarget: true,
+    terminals: [idle],
+  });
+  const form = await openPanel(await singleAgent(page));
+  await expect(form.getByRole("combobox", { name: "Аккаунт" })).toContainText(
+    "Вторая подписка",
+  );
+  await expect(form.getByText(/Claude скопирует этот разговор/)).toContainText(
+    "в аккаунт «Вторая подписка»",
+  );
+  await form.getByRole("button", { name: "Заменить", exact: true }).click();
+  await expect
+    .poll(async () => (await requests(page)).at(-1))
+    .toMatchObject({
+      op: "agent.relaunch",
+      args: { session: "resume", account_id: secondAccountId },
+    });
 });

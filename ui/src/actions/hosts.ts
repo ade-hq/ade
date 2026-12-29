@@ -89,7 +89,7 @@ export interface TerminalsHost {
   respawn(terminalId: string): void;
   close(terminalId: string): void;
   /** Chooses the terminal's tab. */
-  showTerminal(terminalId: string): void;
+  showTerminal(terminalId: string, chooseAccountFor?: string): void;
   /** One of the project's terminal operations waits for the core. */
   busy(): boolean;
   /** The tab chosen now. */

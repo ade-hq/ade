@@ -46,7 +46,8 @@ import { keepPlace } from "../shell/list-place";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { clientNames } from "../terminal/agents";
-import { rosterTargetHref } from "./roster-target";
+import { terminalsHosts } from "../actions/hosts";
+import { projectHref, rosterTargetHref } from "./roster-target";
 
 const text = strings.team.global;
 
@@ -147,6 +148,19 @@ export function RowRefusal(props: {
       "agent.relaunch",
       props.terminal.agent?.role_id ?? "",
     );
+  const chooseAccount = (roleId: string) => {
+    const project = props.controls.projectId();
+    const terminal = props.terminal.id;
+    const url = new URL(projectHref(project), location.href);
+    url.searchParams.set("tab", "terminals");
+    url.searchParams.set("terminal", terminal);
+    keepPlace();
+    history.pushState(null, "", url);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    terminalsHosts.whenShown(project, (host) =>
+      host.showTerminal(terminal, roleId),
+    );
+  };
   const answer = createAnswerView(refusal, () =>
     props.controls.action.running(),
   );
@@ -167,7 +181,13 @@ export function RowRefusal(props: {
       >
         <Show
           when={launch()}
-          fallback={<StartError controls={props.controls} error={refusal()} />}
+          fallback={
+            <StartError
+              controls={props.controls}
+              chooseAccount={chooseAccount}
+              error={refusal()}
+            />
+          }
         >
           <ManagedLaunchNotice
             controls={props.controls}

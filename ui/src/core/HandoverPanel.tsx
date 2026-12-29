@@ -696,6 +696,10 @@ export function HandoverPanel(props: {
   const shownAccountId = press.hold(account);
   const shownAccountMoves = press.hold(accountMoves);
   const modelChanged = () => sameClient() && model() !== chosenModel();
+  const copyTarget = () =>
+    !fresh() && shownAccountMoves() && client() === "claude_code"
+      ? accounts().find((entry) => entry.id === shownAccountId())
+      : undefined;
   const contextLines = (): string[] => {
     if (fresh()) return [];
     const lines: string[] = [];
@@ -705,8 +709,8 @@ export function HandoverPanel(props: {
         lines.push(text.lines.unchecked(strings.accounts.clients[client()]));
     }
     if (shownAccountMoves()) {
-      const target = accounts().find((entry) => entry.id === shownAccountId());
-      if (client() === "claude_code" && target)
+      const target = copyTarget();
+      if (target)
         lines.push(strings.terminal.role.moveClaudeCopy(target.label));
       lines.push(text.lines.move, text.lines.moveChecked);
     }
@@ -869,6 +873,13 @@ export function HandoverPanel(props: {
     const shown = shownLaunch();
     const next = shown?.next?.account_id;
     const unread = shownUnread();
+    // Replace confirms the saved account named in the copy warning.
+    if (
+      picked() === undefined &&
+      shown?.choice?.applies &&
+      copyTarget()?.id === shown.choice.account_id
+    )
+      return { account_id: shown.choice.account_id };
     return picked()
       ? { account_id: picked() }
       : picked() === "" && planned()

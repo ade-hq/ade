@@ -350,6 +350,7 @@ type Setup = FixtureBuild & {
   held: string[];
   holdMissingAccount?: true | "legacy";
   allowStoppedStart?: boolean;
+  copyTarget?: string;
   starts: { role: Common_AdapterRole; terminal: Common_Terminal }[];
 };
 
@@ -598,6 +599,11 @@ function coreBridge(setup: Setup) {
         if (found.state !== "lost" && !startsStopped)
           return refuse(id, "invalid", {});
         rosterRequests.push({ op, args });
+        if (setup.copyTarget)
+          return refuse(id, "not_ready", {
+            reason: "claude_copy_approval",
+            account_id: setup.copyTarget,
+          });
         found.state = "running";
         found.generation++;
         found.agent.state = "running";
@@ -699,6 +705,7 @@ async function addCore(
     starts?: RoleSpec[];
     holdMissingAccount?: true | "legacy";
     allowStoppedStart?: boolean;
+    copyTarget?: string;
   },
 ) {
   await addCoreBridge<Setup>(page, coreBridge, {
@@ -728,6 +735,7 @@ async function addCore(
     held: (options.held ?? []).map((item) => item.id),
     holdMissingAccount: options.holdMissingAccount,
     allowStoppedStart: options.allowStoppedStart,
+    copyTarget: options.copyTarget,
     starts: (options.starts ?? []).map((spec) => ({
       role: roleOf(spec),
       terminal: terminalOf(spec)!,
@@ -1859,3 +1867,30 @@ for (const { width, height } of [
     });
   });
 }
+
+test("ADE-1133 a refused resume from Global Agents opens the project's account picker", async ({
+  page,
+}) => {
+  await addCore(page, [interrupted], {
+    projects: [recoveryProject],
+    terminals: [lostTab],
+    copyTarget: longAccount.id,
+  });
+  await openAgents(page, "/?section=agents");
+  const role = row(page, interrupted.title, recoveryProject.name);
+  await role
+    .locator("..")
+    .getByRole("button", { name: "Продолжить", exact: true })
+    .click();
+  const refusal = page.locator(".global-roster-refusal");
+  await expect(refusal).toContainText(longAccount.label);
+  await refusal
+    .getByRole("button", { name: "Заменить агента", exact: true })
+    .click();
+  await expect(page).toHaveURL(new RegExp("project=" + recoveryProject.id));
+  const form = page.getByRole("form", { name: "Заменить агента" });
+  await expect(form.getByRole("combobox", { name: "Аккаунт" })).toBeFocused();
+  expect(
+    (await requests(page)).filter(({ op }) => op === "agent.relaunch"),
+  ).toHaveLength(1);
+});

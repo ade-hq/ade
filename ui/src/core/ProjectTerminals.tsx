@@ -2249,7 +2249,10 @@ export function ProjectTerminals(props: {
       props.controls.closeTerminal(found);
       focusHeading();
     },
-    showTerminal: (terminalId) => props.controls.setChosen(terminalId),
+    showTerminal(terminalId, chooseAccountFor) {
+      props.controls.setChosen(terminalId);
+      if (chooseAccountFor) props.controls.askAccount(chooseAccountFor);
+    },
     busy,
     current: terminal,
     roleTab: props.controls.roleTab,
