@@ -161,7 +161,7 @@ function Shell(props: {
         href={props.navigation.href}
         onOpen={(id) => {
           props.wizard?.dismiss();
-          props.navigation.open(id);
+          props.navigation.openFromRail(id);
         }}
         onNewProject={props.onNewProject}
         onOpenCreation={props.onOpenCreation}
@@ -733,7 +733,7 @@ export function App(props: {
                     href={navigation.href}
                     onOpen={(id) => {
                       if (!inProjects()) sections.open("projects");
-                      navigation.open(id);
+                      navigation.openFromRail(id);
                     }}
                   />
                 )}
