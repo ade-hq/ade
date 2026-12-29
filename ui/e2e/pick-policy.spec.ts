@@ -154,9 +154,16 @@ const weeklyOnly = {
   },
 } satisfies typeof primaryAccount;
 
+type FixturePolicy = Omit<Pick_policy_policy, "projects"> & {
+  projects?: Record<
+    string,
+    { kinds: Pick_policy_policy["kinds"]; paused?: boolean }
+  >;
+};
+
 type Setup = FixtureBuild & {
   language: keyof typeof labels;
-  policy: typeof defaultPolicy;
+  policy: FixturePolicy;
   projects: [typeof teamProject, typeof singleProject];
   accounts: [typeof primaryAccount, typeof pausedAccount];
   policyState: "valid" | "invalid" | "unavailable";
@@ -169,6 +176,7 @@ type Setup = FixtureBuild & {
   damagedCopy?: string;
   /** Why the system does not give the file. */
   unreadable?: { path: string; reason: string };
+  catalogModels?: Common_account_model_options_result["models"];
   catalogMode?:
     | "legacy"
     | "bundled"
@@ -432,6 +440,8 @@ function bridge(setup: Setup) {
                 ],
           efforts: unavailable ? [] : ["medium", "high", "xhigh"],
         };
+        if (account && !unavailable && setup.catalogModels)
+          result.models = setup.catalogModels;
         if (setup.catalogMode !== "legacy") {
           result.catalog = {
             account_id: account?.id ?? null,
@@ -694,6 +704,7 @@ async function open(
       | "collide"
       | "inspectInvalidDraft"
       | "catalogMode"
+      | "catalogModels"
       | "trackPolicyRequests"
       | "releaseKinds"
       | "damaged"
@@ -3091,3 +3102,456 @@ test(
     await expectKind("routine", "Рутинные задачи");
   },
 );
+
+test(
+  "a mouse click opens earlier models while the model search has focus",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const text = labels.en;
+    const editor = await open(page, "en", "valid", {
+      policy: shortPolicy(),
+      catalogMode: "versioned",
+    });
+    const row = editor
+      .locator('[data-pick-kind="standing"]')
+      .getByRole("group", { name: "Rule 1", exact: true });
+    const model = row.getByRole("combobox", { name: text.model, exact: true });
+    const search = row.getByRole("combobox", { name: "Name or version" });
+    const old = row.getByRole("option", {
+      name: "Claude Opus 4.6",
+      exact: true,
+    });
+
+    await expect(model).toHaveText("Claude Opus 5.5");
+    await model.press("Enter");
+    await expect(search).toBeFocused();
+    await expect(old).toHaveCount(0);
+    await row.getByRole("button", { name: "Earlier versions" }).click();
+    await expect(old).toBeVisible();
+    await expect(model).toHaveAttribute("aria-expanded", "true");
+    await search.click();
+    await row.getByRole("button", { name: "Hide earlier versions" }).click();
+    await expect(old).toHaveCount(0);
+    await expect(model).toHaveAttribute("aria-expanded", "true");
+
+    await editor.getByRole("heading", { name: text.own, exact: true }).click();
+    await expect(model).toHaveAttribute("aria-expanded", "false");
+    await expect(model).toHaveText("Claude Opus 5.5");
+  },
+);
+
+test("typing on a closed model picker searches from the first character", async ({
+  page,
+}) => {
+  const editor = await open(page, "en", "valid", { catalogMode: "versioned" });
+  const row = editor
+    .locator('[data-pick-kind="standing"]')
+    .getByRole("group", { name: "Rule 1", exact: true });
+  const model = row.getByRole("combobox", { name: "Model", exact: true });
+  const search = row.getByRole("combobox", { name: "Name or version" });
+  await expect(model).toHaveText("Claude Opus 5.5");
+  await model.press("4");
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("4");
+  await page.keyboard.type(".6");
+  await expect(
+    row.getByRole("option", { name: "Claude Opus 4.6" }),
+  ).toBeVisible();
+  await search.press("Escape");
+  await expect(model).toBeFocused();
+  await expect(model).toHaveText("Claude Opus 5.5");
+});
+
+const antigravityAccount = {
+  ...primaryAccount,
+  client: "antigravity",
+  label: "Fixture Antigravity",
+  sign_in: { ...primaryAccount.sign_in, method: null },
+  limits: null,
+} satisfies typeof primaryAccount;
+
+test("Antigravity shows one row per version with its listed efforts", async ({
+  page,
+}) => {
+  const text = labels.en;
+  const policy = shortPolicy();
+  policy.kinds.standing = [
+    {
+      client: "antigravity",
+      model: "gemini-4-neon-medium",
+      tier: 3,
+      effort: null,
+    },
+  ];
+  const editor = await open(page, "en", "valid", {
+    policy,
+    accounts: [antigravityAccount, pausedAccount],
+    catalogModels: [
+      "gemini-4-neon-xhigh",
+      "gemini-4-neon-high",
+      "gemini-4-neon-medium",
+      "gemini-4-neon-low",
+      "gemini-3-neon-low",
+      "gemini-2-neon-high",
+    ].map((id) => ({ id, output_micros_per_mtok: null, efforts: [] })),
+  });
+  const row = editor
+    .locator('[data-pick-kind="standing"]')
+    .getByRole("group", { name: "Rule 1", exact: true });
+  const model = row.getByRole("combobox", { name: text.model, exact: true });
+  const effort = row.getByRole("combobox", { name: text.effort, exact: true });
+  await expect(effort).toHaveText("Medium");
+  await model.click();
+  const options = row.getByRole("listbox", { name: text.model, exact: true });
+  const current = options.getByRole("option", {
+    name: "Gemini 4 Neon",
+    exact: true,
+  });
+  await expect(current).toHaveCount(1);
+  await expect(current).toHaveAttribute(
+    "data-value",
+    "model:gemini-4-neon-medium",
+  );
+  await expect(current).toHaveAttribute("aria-selected", "true");
+  const previous = options.getByRole("option", { name: "Gemini 3 Neon" });
+  const earlier = options.getByRole("option", { name: "Gemini 2 Neon" });
+  await expect(previous).toBeVisible();
+  await expect(earlier).toHaveCount(0);
+  await row.getByRole("button", { name: "Earlier versions" }).click();
+  await expect(earlier).toBeVisible();
+  await model.press("Escape");
+
+  await effort.click();
+  await expect(
+    row.getByRole("listbox", { name: text.effort }).getByRole("option"),
+  ).toHaveText(["Low", "Medium", "High", "Extra high"]);
+  await row.getByRole("option", { name: "High", exact: true }).click();
+  const advanced = await openAdvanced(editor, text);
+  const draft: Pick_policy_policy = JSON.parse(
+    await advanced.getByRole("textbox", { name: text.document }).inputValue(),
+  );
+  expect(draft.kinds.standing?.[0]).toMatchObject({
+    model: "gemini-4-neon-high",
+    effort: null,
+  });
+});
+
+test("the rules overview shows saved rules and leaves release versions to the account", async ({
+  page,
+}) => {
+  const policy = structuredClone(defaultPolicy);
+  policy.kinds.client = [
+    {
+      client: "claude_code",
+      model: "claude-opus-4-6",
+      tier: 4,
+      effort: "high",
+    },
+  ];
+  const editor = await open(
+    page,
+    "en",
+    "valid",
+    { policy, releaseKinds: defaultPolicy.kinds, catalogMode: "versioned" },
+    true,
+  );
+  const overview = editor.locator(".pick-rules-overview");
+  const group = overview.locator("details").filter({
+    has: page.getByText("Team and conversations", { exact: true }),
+  });
+  await expect(group.locator("summary")).toContainText("Claude Opus");
+  await expect(group.locator("summary")).not.toContainText("5.5");
+  await expect(group.locator("summary")).not.toContainText("5.6");
+  await group.locator("summary").click();
+  const client = group.locator("section").filter({
+    has: page.getByRole("heading", { name: "Client conversations" }),
+  });
+  await expect(
+    client.getByText(labels.en.ownList, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    client.getByText("Claude Opus 4.6", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    group.getByText("Version depends on the account", { exact: false }).first(),
+  ).toBeVisible();
+  await expect(await sentPolicy(page)).toBeUndefined();
+});
+
+test("Replace everywhere previews general and project matches and keeps encoded effort in the model ID", async ({
+  page,
+}) => {
+  const text = labels.en;
+  const old = {
+    client: "antigravity",
+    model: "fixture-neon",
+    effort: "high",
+    tier: 3,
+  } as const;
+  const initial = shortPolicy();
+  const policy = {
+    ...initial,
+    kinds: {
+      ...initial.kinds,
+      standing: [old, ...initial.kinds.standing],
+    },
+    projects: {
+      [teamProject.id]: { kinds: { review: [old] }, paused: true },
+      [singleProject.id]: {
+        kinds: { helper: [{ ...old, model: "fixture-other-neon" }] },
+      },
+    },
+  } satisfies FixturePolicy;
+  const editor = await open(page, "en", "valid", {
+    policy,
+    accounts: [antigravityAccount, pausedAccount],
+    catalogModels: [
+      {
+        id: "gemini-4-neon-medium",
+        efforts: [],
+        output_micros_per_mtok: null,
+      },
+    ],
+  });
+  const action = "Replace a model everywhere";
+  const button = editor.getByRole("button", { name: action });
+  await expect(button).toBeEnabled();
+  await button.click();
+  const fields = editor.getByRole("region", { name: action });
+  await choose(
+    fields.getByRole("combobox", { name: text.client }),
+    "Antigravity",
+    page,
+  );
+  await choose(
+    fields.getByRole("combobox", { name: "Model to replace" }),
+    old.model,
+    page,
+  );
+  const target = fields.getByRole("combobox", {
+    name: text.model,
+    exact: true,
+  });
+  const medium = fields.locator('[data-value="model:gemini-4-neon-medium"]');
+  await target.click();
+  await medium.click();
+  const preview = fields
+    .getByRole("status")
+    .filter({ hasText: "Rules to change" });
+  await expect(preview).toContainText("Rules to change (2)");
+  await expect(preview).toContainText("General rules · 1");
+  await expect(preview).toContainText(teamProject.name + " · 1");
+  await expect(preview).not.toContainText(singleProject.name);
+  await expect(await sentPolicy(page)).toBeUndefined();
+  const apply = fields.getByRole("button", { name: "Apply to draft" });
+  await expect(apply).toBeEnabled();
+  await apply.click();
+
+  const advanced = await openAdvanced(editor, text);
+  const document = advanced.getByRole("textbox", { name: text.document });
+  const replacement = { ...old, model: "gemini-4-neon-medium", effort: null };
+  expect(JSON.parse(await document.inputValue())).toEqual({
+    ...policy,
+    kinds: {
+      ...policy.kinds,
+      standing: [replacement, ...policy.kinds.standing.slice(1)],
+    },
+    projects: {
+      ...policy.projects,
+      [teamProject.id]: { kinds: { review: [replacement] }, paused: true },
+    },
+  });
+  await expect(await sentPolicy(page)).toBeUndefined();
+
+  await advanced.locator("summary").click();
+  await editor.getByRole("button", { name: "Undo changes" }).click();
+  await expect(editor.getByRole("button", { name: text.save })).toBeDisabled();
+  await openAdvanced(editor, text);
+  expect(JSON.parse(await document.inputValue())).toEqual(policy);
+
+  // A conflict confined to a project must block the entire replacement.
+  const collision = {
+    ...policy,
+    projects: {
+      ...policy.projects,
+      [teamProject.id]: {
+        kinds: { review: [old, replacement] },
+        paused: true,
+      },
+    },
+  };
+  await document.fill(JSON.stringify(collision));
+  await advanced.locator("summary").click();
+  await button.click();
+  await choose(
+    fields.getByRole("combobox", { name: text.client }),
+    "Antigravity",
+    page,
+  );
+  await choose(
+    fields.getByRole("combobox", { name: "Model to replace" }),
+    old.model,
+    page,
+  );
+  await target.click();
+  await medium.click();
+  await expect(apply).toBeDisabled();
+  await expect(preview).toHaveCount(0);
+  await openAdvanced(editor, text);
+  expect(JSON.parse(await document.inputValue())).toEqual(collision);
+});
+
+for (const client of ["qwen_code", "open_code2"] as const) {
+  test("bulk rules accept a comparison for " + client, async ({ page }) => {
+    const text = labels.en;
+    const old = {
+      client,
+      model: "fixture/previous",
+      effort: null,
+      tier: 3,
+    };
+    const policy = {
+      ...shortPolicy(),
+      projects: { [teamProject.id]: { kinds: { review: [old] } } },
+    } satisfies FixturePolicy;
+    const account = {
+      ...primaryAccount,
+      client,
+      label: "Fixture program",
+      sign_in: { ...primaryAccount.sign_in, method: null },
+      limits: null,
+    } satisfies typeof primaryAccount;
+    const modelId = "fixture/next";
+    const listed = client === "qwen_code";
+    const editor = await open(page, "en", "valid", {
+      policy,
+      accounts: [account, pausedAccount],
+      catalogMode: listed ? undefined : "unavailable",
+      catalogModels: [
+        { id: modelId, output_micros_per_mtok: null, efforts: [] },
+      ],
+    });
+    const action = "Replace a model everywhere";
+    await editor.getByRole("button", { name: action }).click();
+    const fields = editor.getByRole("region", { name: action });
+    await choose(
+      fields.getByRole("combobox", { name: text.client }),
+      listed ? "Qwen Code" : "OpenCode 2",
+      page,
+    );
+    await choose(
+      fields.getByRole("combobox", { name: "Model to replace" }),
+      old.model,
+      page,
+    );
+    if (listed) {
+      await choose(
+        fields.getByRole("combobox", { name: text.model, exact: true }),
+        modelId,
+        page,
+      );
+    } else {
+      await fields.getByRole("textbox", { name: "Model ID" }).fill(modelId);
+    }
+    const apply = fields.getByRole("button", { name: "Apply to draft" });
+    await expect(apply).toBeDisabled();
+    await choose(
+      fields.getByRole("combobox", { name: text.strengthComparison }),
+      text.weaker,
+      page,
+    );
+    await expect(fields.getByText(teamProject.name + " · 1")).toBeVisible();
+    await expect(apply).toBeEnabled();
+    await apply.click();
+    const advanced = await openAdvanced(editor, text);
+    const draft: FixturePolicy = JSON.parse(
+      await advanced.getByRole("textbox", { name: text.document }).inputValue(),
+    );
+    expect(draft.kinds).toEqual(policy.kinds);
+    expect(draft.projects?.[teamProject.id]?.kinds?.review).toEqual([
+      { ...old, model: modelId, tier: 2 },
+    ]);
+
+    if (listed) {
+      await advanced.locator("summary").click();
+      const oneProgram = "Use one program for everything";
+      await editor.getByRole("button", { name: oneProgram }).click();
+      const general = editor.getByRole("region", { name: oneProgram });
+      await expect(
+        general.getByText(
+          "Rules set for individual projects stay as they are.",
+        ),
+      ).toBeVisible();
+      await choose(
+        general.getByRole("combobox", { name: text.client }),
+        "Qwen Code",
+        page,
+      );
+      await choose(
+        general.getByRole("combobox", { name: text.model, exact: true }),
+        modelId,
+        page,
+      );
+      await choose(
+        general.getByRole("combobox", { name: text.strengthComparison }),
+        text.weaker,
+        page,
+      );
+      await general.getByRole("button", { name: "Apply to draft" }).click();
+      await openAdvanced(editor, text);
+      const oneProgramDraft: FixturePolicy = JSON.parse(
+        await advanced
+          .getByRole("textbox", { name: text.document })
+          .inputValue(),
+      );
+      expect(Object.values(oneProgramDraft.kinds)).toEqual(
+        Object.keys(policy.kinds).map(() => [
+          { client, model: modelId, effort: null, tier: 2 },
+        ]),
+      );
+      expect(oneProgramDraft.projects).toEqual(draft.projects);
+    }
+  });
+}
+
+test("an Opus snapshot of the saved version is not a rule upgrade", async ({
+  page,
+}) => {
+  const policy = shortPolicy();
+  policy.kinds.standing = [
+    {
+      client: "claude_code",
+      model: "claude-opus-5-6",
+      tier: 4,
+      effort: "high",
+    },
+  ];
+  const editor = await open(page, "en", "valid", {
+    policy,
+    catalogModels: ["claude-opus-5-6-20260101", "claude-opus-5-6"].map(
+      (id) => ({
+        id,
+        efforts: ["high"],
+        output_micros_per_mtok: null,
+      }),
+    ),
+  });
+  const row = editor
+    .locator('[data-pick-kind="standing"]')
+    .getByRole("group", { name: "Rule 1", exact: true });
+  const model = row.getByRole("combobox", { name: "Model", exact: true });
+  await model.click();
+  const versions = row.getByRole("option", {
+    name: "Claude Opus 5.6",
+    exact: true,
+  });
+  await expect(versions).toHaveCount(2);
+  await expect(versions.first()).toHaveAttribute(
+    "data-value",
+    "model:claude-opus-5-6",
+  );
+  await model.press("Escape");
+  await expect(
+    row.getByRole("button", { name: "Update this rule to Claude Opus 5.6" }),
+  ).toHaveCount(0);
+});
