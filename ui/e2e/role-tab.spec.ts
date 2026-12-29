@@ -4086,6 +4086,257 @@ test.describe("account move", () => {
     },
   );
 
+  // ADE-746: on a phone the window stands over the page, and the reason was read behind it.
+  test(
+    "a refused move says why inside its window, above the buttons",
+    {
+      annotation: [
+        {
+          type: "why-widths",
+          description: "the window is placed by the width, and frames of both",
+        },
+        {
+          type: "why-languages",
+          description: "the English reason wraps to other lines on a phone",
+        },
+        {
+          type: "why-engines",
+          description:
+            "The task requires the refusal inside the window in both engines.",
+        },
+      ],
+    },
+    async ({ context }, info) => {
+      // Four pages, and two of them go from window to window.
+      test.slow();
+      const reasons = {
+        ru: {
+          refused: /Перенести сейчас нельзя: adehq не видит/,
+          restarted:
+            "Пока вопрос был открыт, агента перезапустили. Ничего не отправлено.",
+          cancel: "Отмена",
+        },
+        en: {
+          refused: /It cannot be moved now: adehq does not see/,
+          restarted:
+            "The agent was restarted while the question was open. Nothing was sent.",
+          cancel: "Cancel",
+        },
+      } as const;
+      for (const [language, width, mode] of [
+        ["ru", 390, "team"],
+        ["ru", 1440, "team"],
+        ["en", 390, "team"],
+        ["ru", 1440, "single"],
+      ] as const) {
+        const words = billingWords[language];
+        const { refused, restarted, cancel } = reasons[language];
+        const page = await context.newPage();
+        await page.addInitScript((locale) => {
+          localStorage.setItem("ade.ui.language.v1", locale);
+        }, language);
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await addLateAnswers(page);
+        await addCoreBridge(page, coreBridge, {
+          // With one agent the palette leads to «Обзор», which has a header of its own.
+          project: { ...project, agent_mode: mode },
+          terminal: stopped,
+          epoch,
+          at,
+          accounts: [subscription, second],
+          moveRefusal: { reason: "continuation_pending" },
+          relaunchRefusal: {
+            reason: "account_changed",
+            expected_account_id: accountId,
+            account_id: secondAccountId,
+          },
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+        );
+        const head = page.locator(".terminal-head");
+        const choose = async (name: string) => {
+          await head.getByRole("button", { name: words.more }).click();
+          await head
+            .getByRole("group", { name: words.more })
+            .getByRole("button", { name })
+            .click();
+        };
+        await choose(words.menu);
+        const form = page.getByRole("form", { name: words.form });
+        const move = form.getByRole("button", {
+          name: words.move,
+          exact: true,
+        });
+        const confirm = page.getByRole("button", {
+          name: words.confirm,
+          exact: true,
+        });
+        const said = page.getByRole("alert");
+        const inWindow = form.getByRole("alert");
+
+        await move.click();
+        await confirm.click();
+        await expect(said).toContainText(refused);
+        await expect(inWindow).toContainText(refused);
+        await expect(said).toHaveCount(1);
+        await expect(inWindow).toBeInViewport({ ratio: 1 });
+        await expect(move).toBeInViewport({ ratio: 1 });
+        const [reason, button] = [
+          (await inWindow.boundingBox())!,
+          (await move.boundingBox())!,
+        ];
+        expect(reason.y + reason.height).toBeLessThanOrEqual(button.y);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await shot(page, {
+          path: info.outputPath(
+            `ade-746-refused-${language}-${width}${mode === "single" ? "-single" : ""}.png`,
+          ),
+          animations: "disabled",
+        });
+
+        const replacing = "Заменить агента, модель или аккаунт…";
+        const replacement = page.getByRole("form", {
+          name: "Заменить агента",
+        });
+        // The keys alone: a press of the mouse beside a window closes it.
+        const goByKeys = async (name: string) => {
+          await page.keyboard.press("Control+K");
+          const palette = page.getByRole("dialog", {
+            name: "Палитра команд",
+          });
+          await palette.getByRole("combobox").fill(name);
+          await expect(
+            palette.getByRole("option", {
+              name,
+              exact: true,
+              selected: true,
+            }),
+          ).toBeVisible();
+          await page.keyboard.press("Enter");
+          await expect(palette).toBeHidden();
+        };
+
+        if (mode === "single") {
+          // The window of the header on «Обзор» opens and closes, and this one keeps its refusal.
+          await goByKeys(replacing);
+          await replacement
+            .getByRole("button", { name: cancel, exact: true })
+            .click();
+          await expect(replacement).toHaveCount(0);
+          await page
+            .getByRole("tab", { name: "Терминалы", exact: true })
+            .click();
+          await expect(form).toBeVisible();
+          await shot(page, {
+            path: info.outputPath("ade-746-returned-ru-1440.png"),
+            animations: "disabled",
+          });
+          await expect(inWindow).toContainText(refused);
+          await expect(said).toHaveCount(1);
+          await page.close();
+          continue;
+        }
+
+        // adehq itself sends nothing when the agent was restarted under the question.
+        await move.click();
+        await expect(confirm).toBeVisible();
+        await page.evaluate(
+          (next) => {
+            const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+              terminal: Common_Terminal,
+            ) => void;
+            update(next);
+          },
+          { ...stopped, generation: 2 },
+        );
+        await confirm.click();
+        const restart = page.getByText(restarted);
+        await expect(form.getByText(restarted)).toBeVisible();
+        await expect(restart).toHaveCount(1);
+
+        // Once the window is closed the page says it.
+        await form.getByRole("button", { name: cancel, exact: true }).click();
+        await expect(form).toHaveCount(0);
+        await expect(said).toHaveCount(1);
+        await expect(said).toContainText(refused);
+        await expect(restart).toBeVisible();
+
+        if (width === 1440) {
+          const replaceNow = async () => {
+            await replacement
+              .getByRole("radio", { name: "Остановить и применить сейчас" })
+              .check();
+            await replacement
+              .getByRole("button", { name: "Заменить", exact: true })
+              .click();
+          };
+          const confirmReplacement = page.getByRole("button", {
+            name: "Да, заменить",
+            exact: true,
+          });
+          // A window takes its question with it: answered in the other one, it
+          // would send what no open window answers for.
+          await choose(words.menu);
+          await move.click();
+          await expect(confirm).toBeVisible();
+          await goByKeys(replacing);
+          await expect(replacement).toBeVisible();
+          await expect.soft(confirm).toHaveCount(0);
+          await replacement
+            .getByRole("button", { name: cancel, exact: true })
+            .click();
+
+          await choose(replacing);
+          await replaceNow();
+          await expect(confirmReplacement).toBeVisible();
+          await goByKeys(words.menu);
+          await expect(form).toBeVisible();
+          await expect.soft(confirmReplacement).toHaveCount(0);
+          await form.getByRole("button", { name: cancel, exact: true }).click();
+
+          // A refused replacement says its own reason, and the move's stays on the page.
+          await answerWith(page, "account.resolve", {
+            account: subscription,
+            binding: {
+              client: "claude_code",
+              account_id: accountId,
+              resolved_by: "client_default",
+            },
+          });
+          await choose(replacing);
+          await replacement
+            .getByRole("radio", { name: "Новая сессия с передачей контекста" })
+            .click();
+          await expect(
+            replacement.getByText(`Начнётся на «${subscription.label}»`),
+          ).toBeVisible();
+          await replaceNow();
+          await confirmReplacement.click();
+          const inReplacement = replacement.getByRole("alert");
+          await expect(
+            inReplacement.filter({ hasText: "аккаунт сменился" }),
+          ).toBeVisible();
+          await shot(page, {
+            path: info.outputPath("ade-746-replacement-ru-1440.png"),
+            animations: "disabled",
+          });
+          await expect
+            .soft(inReplacement.filter({ hasText: refused }))
+            .toHaveCount(0);
+          await expect(said.filter({ hasText: refused })).toHaveCount(1);
+        }
+        await page.close();
+      }
+    },
+  );
+
   test("two presses at once send one request, and the next counts once the warning has stood", async ({
     page,
   }) => {
@@ -5855,6 +6106,194 @@ test.describe("account move", () => {
           ).ADE_MOVE_READS(),
         ),
       ).toBe(2);
+    },
+  );
+
+  // ADE-1125: the windows that save a setting at once stand over the page as the move window does.
+  test(
+    "ADE-1125 a refused setting says why inside its window",
+    {
+      tag: "@webkit",
+      annotation: [
+        {
+          type: "why-widths",
+          description: "the window is placed by the width, and frames of both",
+        },
+      ],
+    },
+    async ({ context }, info) => {
+      const role: Common_AdapterRole = {
+        id: roleId,
+        project_id: projectId,
+        key: "agent",
+        title: stopped.title,
+        client: "claude_code",
+        model: null,
+        effort: null,
+        worktree_id: null,
+        terminal_id: terminalId,
+        session: null,
+        history: [],
+        state: "running",
+        created_at: at,
+        updated_at: at,
+        removed_at: null,
+        control: {
+          set: "agent",
+          started_by: { kind: "owner" },
+          keep: null,
+          launch: null,
+        },
+      };
+      const { more } = billingWords.ru;
+      for (const width of [390, 1440]) {
+        const page = await context.newPage();
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        // The fixture knows neither request, so the core refuses both by their names.
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: stopped,
+          roles: [role],
+          epoch,
+          at,
+          accounts: [subscription],
+          worktreeSandbox: true,
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+        );
+        const head = page.locator(".terminal-head");
+        for (const [kind, name, option, op] of [
+          [
+            "sandbox",
+            "Песочница рабочей копии",
+            "Включено",
+            "role.set_sandbox",
+          ],
+          ["language", "Язык общения с вами", "Английский", "role.set_profile"],
+          [
+            "permission",
+            "Доступ к компьютеру",
+            "Полный доступ",
+            "role.set_profile",
+          ],
+        ] as const) {
+          await head.getByRole("button", { name: more }).click();
+          await head
+            .getByRole("group", { name: more })
+            .getByRole("button", { name })
+            .click();
+          const panel = page.getByRole("dialog", { name, exact: true });
+          const field = panel.getByRole("combobox", { name, exact: true });
+          await field.click();
+          await page.getByRole("option", { name: option, exact: true }).click();
+          const said = page.getByRole("alert").filter({ hasText: op });
+          const inWindow = panel.getByRole("alert").filter({ hasText: op });
+          await expect(inWindow).toBeInViewport({ ratio: 1 });
+          await expect(said).toHaveCount(1);
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(width);
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          await shot(page, {
+            path: info.outputPath(`ade-1125-${kind}-ru-${width}.png`),
+            animations: "disabled",
+          });
+          // Once the window is closed the page says it.
+          await field.press("Escape");
+          await expect(panel).toHaveCount(0);
+          await expect(said).toHaveCount(1);
+          await expect(said).toBeVisible();
+        }
+        await page.close();
+      }
+    },
+  );
+
+  // ADE-1125: the replacement window takes its question, so it says that nothing was sent.
+  test(
+    "ADE-1125 an agent restarted under the replacement's question is said in the form",
+    {
+      tag: "@webkit",
+      annotation: [
+        {
+          type: "why-widths",
+          description:
+            "on a phone the form is a sheet over the page, and frames of both",
+        },
+      ],
+    },
+    async ({ context }, info) => {
+      const restarted =
+        "Пока вопрос был открыт, агента перезапустили. Ничего не отправлено.";
+      const { more } = billingWords.ru;
+      for (const width of [390, 1440]) {
+        const page = await context.newPage();
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: stopped,
+          epoch,
+          at,
+          accounts: [subscription, second],
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+        );
+        const head = page.locator(".terminal-head");
+        await head.getByRole("button", { name: more }).click();
+        await head
+          .getByRole("group", { name: more })
+          .getByRole("button", {
+            name: "Заменить агента, модель или аккаунт…",
+          })
+          .click();
+        const form = page.getByRole("form", { name: "Заменить агента" });
+        await form
+          .getByRole("radio", { name: "Остановить и применить сейчас" })
+          .check();
+        await form
+          .getByRole("button", { name: "Заменить", exact: true })
+          .click();
+        const confirm = page.getByRole("button", {
+          name: "Да, заменить",
+          exact: true,
+        });
+        await expect(confirm).toBeVisible();
+        await page.evaluate(
+          (next) => {
+            const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+              terminal: Common_Terminal,
+            ) => void;
+            update(next);
+          },
+          { ...stopped, generation: 2 },
+        );
+        await confirm.click();
+        await expect(form.getByText(restarted)).toBeInViewport({ ratio: 1 });
+        await expect(page.getByText(restarted)).toHaveCount(1);
+        expect(
+          await page.evaluate(
+            () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+          ),
+        ).toEqual([]);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await shot(page, {
+          path: info.outputPath(`ade-1125-restarted-ru-${width}.png`),
+          animations: "disabled",
+        });
+        // Once the form is closed the page says it.
+        await form.getByRole("button", { name: "Отмена", exact: true }).click();
+        await expect(form).toHaveCount(0);
+        await expect(page.getByText(restarted)).toBeVisible();
+        await page.close();
+      }
     },
   );
 });
