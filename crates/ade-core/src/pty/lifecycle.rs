@@ -896,6 +896,15 @@ impl Manager {
                 let mut spawn = |spec: &LaunchSpec| {
                     // The last step: the records above keep the program as it was found.
                     let spec = &*start::expand(&service.platform, spec).map_err(spawn_failure)?;
+                    #[cfg(test)]
+                    if std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some() {
+                        eprintln!(
+                            "ADE1170 wake spawn_begin terminal={} tag={} at={}",
+                            session.id,
+                            spec.tag,
+                            now(),
+                        );
+                    }
                     if let Some(plan) = role.as_ref().filter(|plan| {
                         plan.generation
                             .binding
@@ -2639,6 +2648,29 @@ fn update_adapter(
         store
             .save_claude(&session.id, &adapter)
             .map_err(store_failure)?;
+        #[cfg(test)]
+        if adapter.binding.client == AccountClient::Codex
+            && adapter.binding.state == crate::wire::agents::AdapterState::AtLimit
+            && (before.binding.state != adapter.binding.state
+                || before.binding.state_since != adapter.binding.state_since)
+            && std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some()
+            && let Ok(Some(account)) = store.claude_account(&session.id, process.generation)
+        {
+            let id = &account.account_id;
+            let at = now();
+            eprintln!(
+                "ADE1170 wake stop account={id} terminal={} generation={} was_in_turn={} \
+                 turn_at={:?} state_since={} observed_at={at} asked_at={:?} stored_at={:?} stop={:?}",
+                session.id,
+                process.generation,
+                before.binding.state == crate::wire::agents::AdapterState::Running,
+                crate::agents::codex_binding::own_turn_ended_at(&adapter),
+                adapter.binding.state_since,
+                store.limits_asked_at(id).ok().flatten(),
+                store.limits_stored_at(id).ok().flatten(),
+                store.newest_limit_stop(id, None, at).ok().flatten(),
+            );
+        }
     }
     let reread = (adapter.compaction_reread, adapter.compaction_observed_at);
     let reread_changed = reread != (before.compaction_reread, before.compaction_observed_at);

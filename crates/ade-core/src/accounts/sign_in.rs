@@ -338,6 +338,7 @@ impl Service {
             .map(|_| ())
     }
 
+    #[cfg_attr(test, track_caller)]
     pub(super) fn probe_sign_in(
         &self,
         snapshot: AccountRecord,
@@ -347,6 +348,7 @@ impl Service {
         self.probe_sign_in_keeping_agy(snapshot, principal, after, None, &mut None)
     }
 
+    #[cfg_attr(test, track_caller)]
     pub(super) fn probe_sign_in_keeping_agy(
         &self,
         snapshot: AccountRecord,
@@ -369,6 +371,7 @@ impl Service {
 
     /// `snapshot` is `registered`, or the same account with the folder it is about to get. `None`
     /// when `accept` turned the answer down; nothing is stored then.
+    #[cfg_attr(test, track_caller)]
     fn probe_registered(
         &self,
         registered: &AccountRecord,
@@ -389,6 +392,15 @@ impl Service {
         let client = snapshot.account.client;
         let mut inspection = agy_usage::LaunchInspection::default();
         let (answer, windows) = if client == AccountClient::Antigravity {
+            #[cfg(test)]
+            if std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some() {
+                eprintln!(
+                    "ADE1170 wake agy_ask account={} caller={} thread={:?} asked_at={started}",
+                    snapshot.account.id,
+                    std::panic::Location::caller(),
+                    std::thread::current().id(),
+                );
+            }
             agy_probe(
                 self,
                 &snapshot,
@@ -421,6 +433,21 @@ impl Service {
                 }
                 let store = self.store_handle().ok_or_else(internal)?;
                 let row = get(&store.lock().expect("store poisoned"), &snapshot.account.id)?;
+                #[cfg(test)]
+                if client == AccountClient::Antigravity
+                    && std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some()
+                {
+                    let store = store.lock().expect("store poisoned");
+                    let id = &snapshot.account.id;
+                    eprintln!(
+                        "ADE1170 wake agy_reply account={id} thread={:?} asked_at={started} \
+                         at={} result=silent stored_at={:?} stored_asked_at={:?}",
+                        std::thread::current().id(),
+                        now(),
+                        store.limits_stored_at(id).ok().flatten(),
+                        store.limits_asked_at(id).ok().flatten(),
+                    );
+                }
                 return Ok(Some(AccountResult {
                     account: self.account_view(row),
                 }));
@@ -459,6 +486,19 @@ impl Service {
                 }
             }
         {
+            #[cfg(test)]
+            if client == AccountClient::Antigravity
+                && std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some()
+            {
+                let id = &snapshot.account.id;
+                eprintln!(
+                    "ADE1170 wake agy_reply account={id} thread={:?} asked_at={started} \
+                     at={at} result=stale stored_at={:?} stored_asked_at={:?}",
+                    std::thread::current().id(),
+                    store.limits_stored_at(id).ok().flatten(),
+                    store.limits_asked_at(id).ok().flatten(),
+                );
+            }
             return Ok(Some(AccountResult {
                 account: self.account_view(row),
             }));
@@ -558,6 +598,20 @@ impl Service {
         store
             .change_accounts(&[Change::PutAccount(&row)])
             .map_err(store_error)?;
+        #[cfg(test)]
+        if client == AccountClient::Antigravity
+            && std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some()
+        {
+            let id = &row.account.id;
+            eprintln!(
+                "ADE1170 wake agy_reply account={id} thread={:?} asked_at={started} \
+                 at={at} result=committed fresh={} stored_at={:?} stored_asked_at={:?}",
+                std::thread::current().id(),
+                fresh_reading.is_some(),
+                store.limits_stored_at(id).ok().flatten(),
+                store.limits_asked_at(id).ok().flatten(),
+            );
+        }
         if pace_binding_changed || crate::pick::pace::signed_out(&row, at) {
             store.discard_account_pace(&row.account.id);
         }

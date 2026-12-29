@@ -537,15 +537,29 @@ impl Manager {
                 gated |= other_gates || threshold;
                 // Idle clients already get questions at dispatch and resume. Only a
                 // running turn needs a fresh reading for the project threshold alone.
-                read |= other_gates
-                    || threshold
-                        && store
-                            .claude_generation(&session.id, target.generation)
-                            .is_ok_and(|adapter| {
-                                adapter.is_some_and(|adapter| {
-                                    adapter.binding.state == AdapterState::Running
-                                })
-                            });
+                let in_turn = || {
+                    store
+                        .claude_generation(&session.id, target.generation)
+                        .ok()
+                        .flatten()
+                        .map(|adapter| adapter.binding.state == AdapterState::Running)
+                };
+                let selected = other_gates || threshold && in_turn() == Some(true);
+                #[cfg(test)]
+                if std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some() {
+                    eprintln!(
+                        "ADE1170 wake periodic account={account} terminal={} generation={} \
+                         client={:?} at={} thread={:?} in_turn={:?} managed={managed} \
+                         other_gates={other_gates} threshold={threshold} selected={selected}",
+                        session.id,
+                        target.generation,
+                        target.client,
+                        now(),
+                        std::thread::current().id(),
+                        in_turn(),
+                    );
+                }
+                read |= selected;
             }
             if !running {
                 return None;
@@ -741,6 +755,23 @@ impl Manager {
                 .is_empty()
             {
                 return Ok(None);
+            }
+            #[cfg(test)]
+            if std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some() {
+                let in_turn = store
+                    .claude_generation(&origin.terminal, origin.generation)
+                    .ok()
+                    .flatten()
+                    .map(|adapter| adapter.binding.state == AdapterState::Running);
+                eprintln!(
+                    "ADE1170 wake turn_boundary account={} terminal={} generation={} \
+                     at={} thread={:?} in_turn={in_turn:?}",
+                    target.account,
+                    origin.terminal,
+                    origin.generation,
+                    now(),
+                    std::thread::current().id(),
+                );
             }
             target.account
         };
@@ -1041,6 +1072,21 @@ impl Manager {
                                     .is_some_and(|check| check.kind == LimitGateKind::VendorLimit)
                         })
                         .and_then(|adapter| vendor_prompt_at_stop(adapter, &process, last_write));
+                    #[cfg(test)]
+                    if std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some() {
+                        let in_turn = adapter
+                            .as_ref()
+                            .map(|adapter| adapter.binding.state == AdapterState::Running);
+                        eprintln!(
+                            "ADE1170 wake gate_basis account={} terminal={} generation={} at={} \
+                             in_turn={in_turn:?} turn_ended={turn_ended} quiet_at={quiet_at:?} \
+                             hold_until={held:?}",
+                            target.account,
+                            session.id,
+                            target.generation,
+                            now(),
+                        );
+                    }
                     if !turn_ended {
                         Decision::Pending(reason)
                     } else if let Some(quiet_at) = quiet_at {
@@ -1118,6 +1164,17 @@ impl Manager {
         };
         process.show_command_wait(held);
         let trace = |reason: &str, stage: &'static str| {
+            #[cfg(test)]
+            if std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some() {
+                eprintln!(
+                    "ADE1170 wake gate account={} terminal={} generation={} \
+                     at={} stage={stage} reason={reason}",
+                    target.account,
+                    session.id,
+                    target.generation,
+                    now(),
+                );
+            }
             let tag = json!({
                 "account_id": target.account,
                 "terminal_id": session.id,
@@ -1156,6 +1213,16 @@ impl Manager {
                 // The move comes after the stop: until it is over, the agent is down on purpose.
                 let moving = switching.then(|| self.gate_move(&session.id));
                 self.stop_role_process(service, store, session, None, None)?;
+                #[cfg(test)]
+                if std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some() {
+                    eprintln!(
+                        "ADE1170 wake gate_stop_returned account={} terminal={} generation={} at={}",
+                        target.account,
+                        session.id,
+                        target.generation,
+                        now(),
+                    );
+                }
                 drop(_fence);
                 drop(_order);
                 let mut none_free = false;

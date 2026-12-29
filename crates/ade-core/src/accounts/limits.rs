@@ -584,6 +584,18 @@ impl Service {
         }
         self.require_account_home(&row)?;
         let asked_at = now();
+        #[cfg(test)]
+        if source == LimitSource::CodexAppServer
+            && std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some()
+        {
+            eprintln!(
+                "ADE1170 wake ask account={id} caller={} thread={:?} asked_at={asked_at} \
+                 after_stop={:?}",
+                std::panic::Location::caller(),
+                std::thread::current().id(),
+                read.after_stop,
+            );
+        }
         let answer = codex::read_report(
             &self.platform,
             &row,
@@ -662,6 +674,22 @@ impl Service {
         let saved = store
             .save_limit_answer_and_charges(&mut current, reading, failure, (asked_at, at), evidence)
             .map_err(store_error)?;
+        #[cfg(test)]
+        if source == LimitSource::CodexAppServer
+            && std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some()
+        {
+            let id = &current.account.id;
+            let full = sample
+                .as_ref()
+                .is_some_and(|reading| reading.used_up_at(at));
+            eprintln!(
+                "ADE1170 wake reply account={id} asked_at={asked_at} reply_at={at} saved={saved} \
+                 stored_at={:?} stored_asked_at={:?} observed={observed} complete={complete} full={full} \
+                 unanswered={unanswered} post_reset={post_reset}",
+                store.limits_stored_at(id).ok().flatten(),
+                store.limits_asked_at(id).ok().flatten(),
+            );
+        }
         if saved {
             self.notify_extra_charges(previous, &current.account);
             self.publish_account_after_limit_answer(store, current.clone());

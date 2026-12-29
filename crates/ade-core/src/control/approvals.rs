@@ -927,6 +927,13 @@ fn transition(service: &Service, entry: &mut Entry, state: State, at: Millis) {
     entry.card.state = state;
     entry.card.decided_at = Some(timestamp(at));
     entry.decided = Some(at);
+    #[cfg(test)]
+    if state == State::Denied && std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some() {
+        eprintln!(
+            "ADE1170 wake approval_denied approval={} at={at}",
+            entry.card.id
+        );
+    }
     publish(service, &entry.card);
 }
 

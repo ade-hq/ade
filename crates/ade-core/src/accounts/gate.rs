@@ -1199,6 +1199,18 @@ fn standing_stop(
     // Only an answer with room ends the stops before it.
     let room_at = answered_at.filter(|_| shows_room(i64::MIN));
     let stop = store.newest_limit_stop(id, room_at, at)?;
+    #[cfg(test)]
+    if row.account.client == AccountClient::Codex
+        && std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some()
+    {
+        eprintln!(
+            "ADE1170 wake judge account={id} at={at} asked_at={:?} stored_at={:?} \
+             evidence_at={answered_at:?} room_at={room_at:?} stop={stop:?} raw_stop={:?}",
+            store.limits_asked_at(id).ok().flatten(),
+            store.limits_stored_at(id).ok().flatten(),
+            store.newest_limit_stop(id, None, at).ok().flatten(),
+        );
+    }
     let numbers_at = answered_at.filter(|_| {
         reading.is_some_and(|reading| {
             !reading.windows.is_empty() && !crate::agents::standing::told_by_session(reading)
@@ -1887,12 +1899,23 @@ impl Service {
     /// stopped at the limit there since the last answer.
     pub(crate) fn question_before_restore(&self, store: &Store, id: &str) -> Result<Option<i64>> {
         let row = get(store, id)?;
-        Ok(
-            stop_to_ask_about(self, store, &row, now(), Gates::StrictRestore)
-                .map_err(store_error)?
-                .filter(|_| can_ask_limits(&row))
-                .map(UnansweredStop::since),
-        )
+        let at = now();
+        let question = stop_to_ask_about(self, store, &row, at, Gates::StrictRestore)
+            .map_err(store_error)?
+            .filter(|_| can_ask_limits(&row))
+            .map(UnansweredStop::since);
+        #[cfg(test)]
+        if row.account.client == AccountClient::Codex
+            && std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some()
+        {
+            eprintln!(
+                "ADE1170 wake restore account={id} at={at} question_after={question:?} \
+                 asked_at={:?} stored_at={:?}",
+                store.limits_asked_at(id).ok().flatten(),
+                store.limits_stored_at(id).ok().flatten(),
+            );
+        }
+        Ok(question)
     }
 
     /// Asks that question once, for at most the five seconds of a press. What comes of it is in the

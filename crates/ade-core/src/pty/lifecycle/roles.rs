@@ -248,6 +248,7 @@ pub(super) struct AntigravityPreflight {
 }
 
 impl AntigravityPreflight {
+    #[cfg_attr(test, track_caller)]
     pub(super) fn read(
         service: &Service,
         account: Option<crate::store::AccountRecord>,
@@ -258,6 +259,19 @@ impl AntigravityPreflight {
             return Ok(None);
         };
         let answer = billing_route::read_launch_antigravity(service, &mut account)?;
+        #[cfg(test)]
+        if std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some() {
+            let reason = answer.reading.as_ref().err().map(|cause| cause.reason());
+            eprintln!(
+                "ADE1170 wake agy_preflight_answer account={} caller={} thread={:?} at={} \
+                 unanswered={} reason={reason:?}",
+                account.account.id,
+                std::panic::Location::caller(),
+                std::thread::current().id(),
+                now(),
+                answer.unanswered,
+            );
+        }
         Ok(Some(Self { account, answer }))
     }
 

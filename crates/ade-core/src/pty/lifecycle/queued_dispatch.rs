@@ -160,6 +160,14 @@ impl Manager {
         seen.retain(|id, _| ids.contains(id));
         for id in ids {
             let asked = unanswered.get(&id).copied();
+            #[cfg(test)]
+            if wake_trace_enabled() {
+                eprintln!(
+                    "ADE1170 wake queue_visit op={id} at={} counted={}",
+                    now(),
+                    asked.map_or(0, |asked| asked.times),
+                );
+            }
             let early = asked.filter(|asked: &Unanswered| Instant::now() < asked.again_at);
             let retry = |times: i64| {
                 let pause = service.recovery.retry_ms.saturating_mul(times);
@@ -172,7 +180,11 @@ impl Manager {
                 };
                 match store.running_move(&entry.view.target_role_id) {
                     Ok(None) => entry,
-                    _ => continue,
+                    _ => {
+                        #[cfg(test)]
+                        wake_trace(&entry, "visit_skip_move", format_args!(""));
+                        continue;
+                    }
                 }
             };
             let held = entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson);
@@ -187,8 +199,14 @@ impl Manager {
             if !has_stop && (entry.view.error.is_some() || held) {
                 match self.follow(service, &shared, &entry) {
                     Ok(Follow::Same) => {}
-                    Ok(Follow::Deferred) => continue,
+                    Ok(Follow::Deferred) => {
+                        #[cfg(test)]
+                        wake_trace(&entry, "visit_skip_follow", format_args!(""));
+                        continue;
+                    }
                     Ok(Follow::Rebound) => {
+                        #[cfg(test)]
+                        wake_trace(&entry, "visit_rebound", format_args!(""));
                         seen.remove(&id);
                         continue;
                     }
@@ -226,6 +244,8 @@ impl Manager {
             if let Err(error) =
                 self.resume_dispatch(service, &shared, &entry, first, limit_retry_due)
             {
+                #[cfg(test)]
+                wake_trace_fault(&entry, "resume_error", &error);
                 if error.code == ErrorCode::ApprovalRequired {
                     // The approval is a later word than a stop until then.
                     *first = roles::First::default();
@@ -268,6 +288,12 @@ impl Manager {
                             crate::accounts::billing_route::AntigravityRefusal::SubscriptionUnverified
                                 .reason(),
                         );
+                #[cfg(test)]
+                wake_trace(
+                    &entry,
+                    "retry_decision",
+                    format_args!("silent={silent} tried={times} limit={ASKED_AT_MOST}"),
+                );
                 if silent && times < ASKED_AT_MOST {
                     let tried_at = Instant::now();
                     unanswered.insert(
@@ -335,13 +361,17 @@ impl Manager {
         } else {
             None
         };
-        let source = |store: &Store, metered: Option<&str>| -> Result<_> {
+        let source = |store: &Store, metered: Option<&str>, _phase: u8| -> Result<_> {
+            #[cfg(test)]
+            wake_trace(entry, "source_begin", format_args!("phase={_phase}"));
             let role = roles::live_role(store, &entry.view.target_role_id)?;
             if store
                 .running_move(&role.id)
                 .map_err(store_failure)?
                 .is_some()
             {
+                #[cfg(test)]
+                wake_trace(entry, "source_move", format_args!("phase={_phase}"));
                 return Ok(None);
             }
             let row = roles::role_terminal(store, &role)?;
@@ -358,7 +388,30 @@ impl Manager {
             let stopping = !ended
                 && entry.idle_input.is_some()
                 && matches!(row.state, State::Starting | State::Running);
+            #[cfg(test)]
+            if wake_trace_enabled() {
+                use crate::wire::agents::AdapterState;
+                let in_turn = store
+                    .claude_generation(&row.id, row.generation)
+                    .ok()
+                    .flatten()
+                    .map(|adapter| adapter.binding.state == AdapterState::Running);
+                wake_trace(
+                    entry,
+                    "source_state",
+                    format_args!(
+                        "phase={_phase} terminal={} generation={} state={:?} in_turn={in_turn:?} \
+                         ended={ended} stopping={stopping} meter={}",
+                        row.id,
+                        row.generation,
+                        row.state,
+                        metered.is_some(),
+                    ),
+                );
+            }
             if !(ended || stopping) {
+                #[cfg(test)]
+                wake_trace(entry, "source_not_ready", format_args!("phase={_phase}"));
                 return Ok(None);
             }
             let project_id = &role.project_id;
@@ -370,6 +423,8 @@ impl Manager {
                     .as_ref()
                     .is_some_and(|(released, _)| *released == operation)
             {
+                #[cfg(test)]
+                wake_trace(entry, "source_person_stop", format_args!("phase={_phase}"));
                 return Ok(None);
             }
             super::managed_plan::check_pause(service, store, &entry.principal, project_id)?;
@@ -381,9 +436,13 @@ impl Manager {
                 // The gate changes its pending flag under the lifecycle lock. The store is
                 // already held, so leave a busy lifecycle to the next pass.
                 let Ok(_fence) = session.lifecycle.try_lock() else {
+                    #[cfg(test)]
+                    wake_trace(entry, "source_busy", format_args!("phase={_phase}"));
                     return Ok(None);
                 };
                 if dispatch_gate_pending(&session, row.generation) {
+                    #[cfg(test)]
+                    wake_trace(entry, "source_gate_pending", format_args!("phase={_phase}"));
                     return Ok(None);
                 }
                 self.dispatch_idle_with_refusal(
@@ -417,11 +476,22 @@ impl Manager {
                 return Err(chain::conflict("changed"));
             }
             let account = resume_source(store, &row, &binding)?;
+            #[cfg(test)]
+            wake_trace(
+                entry,
+                "source_ok",
+                format_args!("phase={_phase} account={:?}", account.as_deref()),
+            );
             Ok(Some((task, caller, role, row, binding, account, stopping)))
         };
         let (project_id, key, managed, antigravity_account) = {
             let store = shared.lock().expect("store poisoned");
-            let Some((_, _, role, row, binding, account, _)) = source(&store, None)? else {
+            let checked = source(&store, None, 1);
+            #[cfg(test)]
+            if let Err(error) = &checked {
+                wake_trace_fault(entry, "source_1_error", error);
+            }
+            let Some((_, _, role, row, binding, account, _)) = checked? else {
                 return Ok(());
             };
             first
@@ -443,13 +513,33 @@ impl Manager {
         if managed {
             crate::claude::managed_package::prepare(service)?;
         }
+        #[cfg(test)]
+        wake_trace(entry, "approval_check", format_args!(""));
         let proof = match &release {
             Some((_, proof)) => Some(proof.clone()),
             None => service.approvals.queued_proof(service, &approval_request)?,
         };
+        #[cfg(test)]
+        wake_trace(entry, "approval_clear", format_args!("approval={proof:?}"));
         let own_turn = self.role_turn(&project_id, &key);
         let _own_turn = own_turn.lock().expect("role turn poisoned");
+        #[cfg(test)]
+        if let Some(row) = &antigravity_account {
+            wake_trace(
+                entry,
+                "agy_preflight",
+                format_args!(
+                    "account={} thread={:?}",
+                    row.account.id,
+                    std::thread::current().id(),
+                ),
+            );
+        }
         let antigravity = AntigravityPreflight::read(service, antigravity_account)?;
+        #[cfg(test)]
+        if antigravity.is_some() {
+            wake_trace(entry, "agy_preflight_returned", format_args!(""));
+        }
         let operations = self.project_role_operations(&project_id);
         let order = operations.lock().expect("role operations poisoned");
         let turn = roles::repository_turn(service, shared, &project_id)?;
@@ -460,9 +550,12 @@ impl Manager {
             let metered = antigravity
                 .as_ref()
                 .and_then(AntigravityPreflight::metered_account);
-            let Some((task, caller, role, row, binding, account, stopping)) =
-                source(&store, metered)?
-            else {
+            let checked = source(&store, metered, 2);
+            #[cfg(test)]
+            if let Err(error) = &checked {
+                wake_trace_fault(entry, "source_2_error", error);
+            }
+            let Some((task, caller, role, row, binding, account, stopping)) = checked? else {
                 return Ok(());
             };
             if role.project_id != project_id {
@@ -609,6 +702,12 @@ impl Manager {
                 roles::check_lease(&store, &launch.role, &current, &binding, stopping)?;
                 super::window_close::check_resume_limit(service, &store, &current)?;
                 if stopping && dispatch_gate_pending(&session, current.generation) {
+                    #[cfg(test)]
+                    wake_trace(
+                        entry,
+                        "commit_gate_pending",
+                        format_args!("terminal={}", source.id),
+                    );
                     return Ok(());
                 }
                 // Check the chosen account and approval while the source can still keep running.
@@ -632,6 +731,12 @@ impl Manager {
                 }
             }
             if stopping {
+                #[cfg(test)]
+                wake_trace(
+                    entry,
+                    "source_stop_begin",
+                    format_args!("terminal={}", source.id),
+                );
                 self.stop_role_process(service, shared, &session, None, None)?;
                 let store = shared.lock().expect("store poisoned");
                 let gone = store
@@ -641,6 +746,8 @@ impl Manager {
                         generation.state == GenerationState::Ended
                             && generation.survivors == Survivors::None
                     });
+                #[cfg(test)]
+                wake_trace(entry, "source_stop_returned", format_args!("gone={gone}"));
                 if !gone {
                     return Ok(());
                 }
@@ -648,6 +755,8 @@ impl Manager {
         }
         #[cfg(test)]
         self.pass_gate(&source.id);
+        #[cfg(test)]
+        wake_trace(entry, "launch_call", format_args!("terminal={}", source.id));
         self.launch_role(
             service,
             shared,
@@ -656,6 +765,12 @@ impl Manager {
             (launch, turn),
             false,
         )?;
+        #[cfg(test)]
+        wake_trace(
+            entry,
+            "launch_returned",
+            format_args!("terminal={}", source.id),
+        );
         Ok(())
     }
 
@@ -1157,12 +1272,59 @@ fn wait_for_room(
     Ok(())
 }
 
+#[cfg(test)]
+fn wake_trace_enabled() -> bool {
+    std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some()
+}
+
+#[cfg(test)]
+fn wake_trace(entry: &QueuedDispatch, stage: &str, data: std::fmt::Arguments<'_>) {
+    if wake_trace_enabled() {
+        eprintln!(
+            "ADE1170 wake queue op={} task={} role={} generation={} at={} stage={stage} {data}",
+            entry.view.op_id,
+            entry.view.task_id,
+            entry.view.target_role_id,
+            entry.target_generation,
+            now(),
+        );
+    }
+}
+
+#[cfg(test)]
+fn wake_trace_fault(entry: &QueuedDispatch, stage: &str, error: &tasks::TaskFault) {
+    let reason = match error.details.get("reason").and_then(Value::as_str) {
+        Some("denied") => "denied",
+        Some("antigravity_subscription_unverified") => "antigravity_subscription_unverified",
+        Some("antigravity_version") => "antigravity_version",
+        Some("metered") => "metered",
+        Some("vendor_limit_unknown") => "vendor_limit_unknown",
+        Some("vendor_limit_reached") => "vendor_limit_reached",
+        Some("project_threshold") => "project_threshold",
+        Some("changed") => "changed",
+        Some("terms_changed") => "terms_changed",
+        Some(_) => "other",
+        None => "none",
+    };
+    let approval = error.details.get("approval_id").and_then(Value::as_str);
+    wake_trace(
+        entry,
+        stage,
+        format_args!(
+            "code={:?} reason={reason} approval={approval:?}",
+            error.code
+        ),
+    );
+}
+
 fn settle(
     service: &Service,
     store: &mut Store,
     entry: &QueuedDispatch,
     error: tasks::TaskFault,
 ) -> Result<()> {
+    #[cfg(test)]
+    wake_trace_fault(entry, "settle_begin", &error);
     let reason = error.details.get("reason").and_then(Value::as_str);
     if matches!(
         error.code,
@@ -1234,11 +1396,22 @@ fn settle(
         }
     }
     let mut mutation = crate::store::tasks::TaskMutation::default();
-    dispatch_queue::update(&mut task, &mut mutation, current.view, now());
+    let at = now();
+    #[cfg(test)]
+    let state = wake_trace_enabled().then(|| format!("{:?}", current.view.state));
+    dispatch_queue::update(&mut task, &mut mutation, current.view, at);
     let since = store.task_max_event().map_err(store_failure)?;
     let mut changes = vec![Change::MutateTask(&task, &mutation)];
     changes.extend(letter.as_ref().map(Change::PutMail));
     store.apply(&changes).map_err(store_failure)?;
+    #[cfg(test)]
+    if let Some(state) = state {
+        wake_trace(
+            entry,
+            "settle_stored",
+            format_args!("state={state} stored_at={at}"),
+        );
+    }
     tasks::publish(service, store, since);
     if letter.is_some() {
         tasks::mail::flush(service, store);

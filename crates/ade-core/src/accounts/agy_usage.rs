@@ -153,6 +153,7 @@ pub(super) struct LaunchInspection {
     pub unanswered: bool,
 }
 
+#[cfg_attr(test, track_caller)]
 pub(super) fn read_for_check(
     platform: &Platform,
     row: &AccountRecord,
@@ -162,6 +163,7 @@ pub(super) fn read_for_check(
     inspect(platform, row, timeout, keep, None, true)
 }
 
+#[cfg_attr(test, track_caller)]
 pub(super) fn inspect(
     platform: &Platform,
     row: &AccountRecord,
@@ -282,6 +284,7 @@ pub(super) fn display_usage(
     read_usage(&service.platform, env, program, until)
 }
 
+#[cfg_attr(test, track_caller)]
 pub(super) fn read_usage(
     platform: &Platform,
     env: Environment,
@@ -289,12 +292,18 @@ pub(super) fn read_usage(
     until: Instant,
 ) -> Option<Answer> {
     let spec = launch_spec(platform, env, program, ["usage", "--json"], "agy_usage")?;
-    let (code, bytes) = vendor_output(
-        platform,
-        &spec,
-        until.checked_duration_since(Instant::now())?,
-        OUTPUT_BYTES,
-    )?;
+    let timeout = until.checked_duration_since(Instant::now())?;
+    #[cfg(test)]
+    if std::env::var_os("ADE_TEST_TRACE_WAKE_1170").is_some() {
+        eprintln!(
+            "ADE1170 wake agy_command probe={} caller={} thread={:?} asked_at={}",
+            spec.tag,
+            std::panic::Location::caller(),
+            std::thread::current().id(),
+            chrono::Utc::now().timestamp_millis(),
+        );
+    }
+    let (code, bytes) = vendor_output(platform, &spec, timeout, OUTPUT_BYTES)?;
     answer(code, &bytes)
 }
 

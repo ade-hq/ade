@@ -272,6 +272,7 @@ pub(crate) struct LaunchAnswer {
 }
 
 /// Read the version and quota once, and keep the answer under the same rules as a limits read.
+#[cfg_attr(test, track_caller)]
 pub(crate) fn read_launch_antigravity(
     service: &Service,
     row: &mut AccountRecord,
