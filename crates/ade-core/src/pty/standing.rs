@@ -19,6 +19,7 @@ use crate::{
     accounts::{
         gate::{self, Gates},
         moves::{metered_refusal, no_answer, unchecked},
+        recovery_payer,
         sign_in_mark::Mark,
     },
     agents::{
@@ -49,6 +50,8 @@ use crate::{
         terminals::RestartObstacle as Obstacle,
     },
 };
+
+mod without_reset;
 
 #[cfg(test)]
 use super::tests_hook::Gate;
@@ -83,7 +86,7 @@ impl SignedIn {
     /// Whether the account still has it. Only the files are looked at, so this may run under a lock.
     fn still_stands(&self, service: &Service, row: Option<&AccountRecord>) -> bool {
         row.is_some_and(|row| {
-            row.file_id == self.folder && self.mark.is_still(&service.sign_in_mark(row))
+            row.file_id == self.folder && self.mark.allows_start(&service.sign_in_mark(row))
         })
     }
 }
@@ -256,8 +259,15 @@ impl Manager {
                         && role.since == one.since
                 })
             });
+        let slow_accounts = without_reset::look(service, &store, now()).unwrap_or_else(|_| {
+            service.trace("recovery.undated_limit_look_failed");
+            Default::default()
+        });
         for role in &found {
-            if self.look_at_limit(service, &store, role).is_err() {
+            if self
+                .look_at_limit(service, &store, role, slow_accounts.contains(&role.account))
+                .is_err()
+            {
                 service.trace("recovery.limit_look_failed");
             }
         }
@@ -267,11 +277,18 @@ impl Manager {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_look_at_undated_limits(&self, service: &Arc<Service>, at: i64) {
+        let store = service.store_handle().unwrap();
+        without_reset::look(service, &store, at).unwrap();
+    }
+
     fn look_at_limit(
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
         role: &AtLimit,
+        slow_account: bool,
     ) -> Result<()> {
         // Retained only for the same generation and limit, so what is there is this role's.
         let new = !self
@@ -282,10 +299,18 @@ impl Manager {
             .contains_key(&role.terminal);
         let (reading, answer_at, held, spent) = {
             let store = store.lock().expect("store poisoned");
-            let reading = store
-                .account(&role.account)
-                .map_err(store_failure)?
-                .and_then(|account| account.account.limits);
+            let account = store.account(&role.account).map_err(store_failure)?;
+            if let Some(account) = account.as_ref()
+                && account.account.client == AccountClient::ClaudeCode
+                && let Some(reset) = account.account.limits.as_ref().and_then(|reading| {
+                    crate::agents::standing::claude_read_reset(reading, role.since)
+                })
+            {
+                store
+                    .remember_live_limit_reset(&role.terminal, role.generation, role.since, reset)
+                    .map_err(store_failure)?;
+            }
+            let reading = account.and_then(|account| account.account.limits);
             let answer_at = match &reading {
                 Some(reading) => store
                     .limit_evidence_at(&role.account, reading)
@@ -333,7 +358,7 @@ impl Manager {
                 self.wait_changed(&role.terminal, role.generation);
             }
         }
-        if read {
+        if read && (!slow_account || self.with_standing(role, |one| one.resets_at().is_some())) {
             // Without the lock: a vendor may take seconds, and the tab reads this state.
             let _ = service.read_limits_beside_session(&role.account);
             let interval = service.accounts.limits.min_interval_ms;
@@ -473,7 +498,7 @@ impl Manager {
             .map_err(store_failure)?
             .ok_or_else(|| not_found("account", &role.account))?;
         let before = service.sign_in_mark(&record);
-        // One answer serves every dialogue of the account.
+        // A reusable answer with a readable mark can serve another dialogue.
         let refused = if service.plan_just_named(&record) {
             None
         } else {
@@ -487,7 +512,11 @@ impl Manager {
             Some(_) => Pays::Another,
             // Where the settings name a token the client names no plan, so its answer has no mark.
             None => Pays::Plan(SignedIn {
-                mark: (service.accounts.proofs.plan_mark(&record)).unwrap_or(before),
+                mark: if recovery_payer::scoped() {
+                    before
+                } else {
+                    service.accounts.proofs.plan_mark(&record).unwrap_or(before)
+                },
                 folder: record.file_id,
             }),
         };
@@ -578,6 +607,8 @@ impl Manager {
             account_id: None,
             by_plan: false,
             expect_account_id: None,
+            confirm_full_limit: None,
+            confirm_unknown_limit: None,
             model: None,
             effort: None,
             prompt: None,
@@ -1213,11 +1244,25 @@ impl Manager {
                 .map_err(store_failure)?
                 .ok_or_else(|| not_found("account", account))?;
             service.require_account_home(&record)?;
-            if let Some(refusal) = metered_refusal(&record) {
-                return Err(refusal);
-            }
             let project = terminal_row(store, terminal)?.project_id;
             let (project, at) = (project.as_deref(), now());
+            let confirmed = gate::confirmed_full_at(service, &record, at, gates).is_some()
+                || gate::confirmed_unknown(service, store, &record, project, at, gates)
+                    .map_err(store_failure)?;
+            let metered = if confirmed {
+                None
+            } else {
+                metered_refusal(&record)
+            };
+            let limit_press = gates.confirmation_pointer().is_some()
+                || gate::can_offer_unknown(service, store, &record, project, at, gates)
+                    .map_err(store_failure)?
+                || (gates.direct_press()
+                    && gate::can_offer_full_confirmation(service, store, &record, project, at)
+                        .map_err(store_failure)?);
+            if !limit_press && let Some(refusal) = metered.as_ref() {
+                return Err(refusal.clone());
+            }
             let refused = if core {
                 gate::start_refusal(
                     store,
@@ -1230,6 +1275,9 @@ impl Manager {
                 gate::asked_refusal(service, store, &record, project, at, gates)
             };
             if let Some(refusal) = refused.map_err(store_failure)? {
+                return Err(refusal);
+            }
+            if let Some(refusal) = metered {
                 return Err(refusal);
             }
             let target = (terminal, generation);
@@ -1292,6 +1340,15 @@ impl Manager {
     /// Holds one more try to bring a stopped agent back before its first question.
     pub(crate) fn park_try_of(&self, terminal: &str) -> Arc<Gate> {
         self.park(&format!("{terminal}/tries"))
+    }
+
+    /// Holds the next request whose agent changed while its client was asked, before it chooses again.
+    pub(crate) fn park_choice(&self) -> Arc<Gate> {
+        self.park("a choice")
+    }
+
+    pub(super) fn pass_choice(&self) {
+        self.pass_gate("a choice");
     }
 
     /// Holds a move between its copy of the conversation and its start.

@@ -454,11 +454,14 @@ test("the split gate allows only a complete run with new names in report-only mo
     "     Running tests\\windows\\hook_command.rs (target\\debug\\windows_hook_command.exe)",
     "Windows hook scenarios passed",
   ];
-  const whole = cargo(
-    program("core --lib", [slash]),
-    program("core --test adapter", [second]),
-    custom,
-  );
+  const workspace = cargo(program("core --test adapter", [second]), custom);
+  const core = cargo(program("core --lib", [slash]));
+  const libraries = cargo(program("other --lib"));
+  const docs = cargo([
+    "   Doc-tests core",
+    "running 0 tests",
+    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+  ]);
   const standing = cargo(program("core --lib"));
   const fresh = cargo(program("core --lib", ["standing::fresh"]));
   for (const [change, status, verdict] of [
@@ -472,7 +475,13 @@ test("the split gate allows only a complete run with new names in report-only mo
     ],
     [undefined, 1, /did not run/],
   ]) {
-    const temp = folder({ "2-rust": whole, "5-loopback-standing": change });
+    const temp = folder({
+      "2-rust": workspace,
+      "5-loopback-standing": change,
+      "6-core-library": core,
+      "7-rust-libraries": libraries,
+      "8-rust-docs": docs,
+    });
     const logDir = join(temp, "windows-unit-tests");
     mkdirSync(logDir);
     for (const file of readdirSync(temp).filter(
@@ -507,6 +516,35 @@ test("the split gate allows only a complete run with new names in report-only mo
     assert.equal(output.status, status, output.stdout + output.stderr);
     assert.doesNotMatch(output.stderr, /Unknown Windows test part/);
     assert.match(output.stdout + readFileSync(summary, "utf8"), verdict);
+  }
+});
+
+test("every new Windows receipt must have its own log and exit code", () => {
+  const part = cargo(program("core --lib"));
+  const additional = {
+    "5-loopback-standing": part,
+    "6-core-library": part,
+    "7-rust-libraries": part,
+    "8-rust-docs": part,
+  };
+  for (const [id, name] of [
+    ["6-core-library", "core library"],
+    ["7-rust-libraries", "other libraries"],
+    ["8-rust-docs", "doctests"],
+  ]) {
+    for (const [change, reason] of [
+      [undefined, "it did not run"],
+      [{ log: part.log }, "it was cut off before its end"],
+    ]) {
+      const result = windowsTests(
+        folder({ ...additional, [id]: change }),
+        list,
+        { split: true },
+      );
+      assert.equal(result.code, 1);
+      assert.ok(result.text.includes(`test:rust (${name}): ${reason}`));
+      assert.match(result.text, /gone names not judged/);
+    }
   }
 });
 

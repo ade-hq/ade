@@ -1324,9 +1324,25 @@
       await working();
       await more();
       await press(action, header());
-      const asked = await until("the question", question);
+      let checking = false;
+      const asked = await until("the question and its final action", () => {
+        const group = question();
+        if (!group) {
+          if (checking) throw new Error("the question closed during the check");
+          return null;
+        }
+        const pending = button("Проверяем доплату…", group);
+        if (!pending) return group;
+        if (!pending.disabled)
+          throw new Error("confirmation enabled during the charge check");
+        if (!checking) void log(`waiting for the charge check before «${yes}»`);
+        checking = true;
+        return null;
+      });
       if (!button(yes, asked))
-        throw new Error(`the question offers no «${yes}»`);
+        throw new Error(
+          `the question offers no «${yes}»: ${all("button", asked).map(text).join(", ")}`,
+        );
       await press("Отмена", asked);
       await until("the question to close", () => !question());
       if (reported() !== "running")
@@ -1482,7 +1498,7 @@
    * ADE-133: «Лимиты» and «Ресурсы» on the real core, after the single agent's
    * turns left recorded usage in beta. A Codex and a Qwen Code account are
    * made in the settings with an empty folder each: no client signs in, and
-   * the Codex on PATH is the harness's stand-in that cannot start, so reading
+   * the single-agent stand-in records the app-server request and reading
    * its limits ends without windows. usage.spec.ts counts the requests. The
    * reload starts this file again; `usageMark` tells that second run apart.
    */
@@ -1546,16 +1562,27 @@
     await check(
       "«Лимиты» reads Codex on opening and not Qwen Code",
       async () => {
+        await call("e2e_note", { name: "limits-armed", text: "ready" });
+        const end = Date.now() + 30_000;
         await open("limits");
-        // The row went from no reading to what the read left, with no tap.
-        await until(
-          "the Codex read without windows",
-          () =>
-            text(usageRow("account", "Codex e2e")).includes(
-              "Codex не вернул данные о лимитах. Проверьте вход в Codex и нажмите «Обновить».",
-            ),
-          30_000,
+        await call("e2e_wait", {
+          name: "limits-read",
+          timeoutMs: Math.max(0, end - Date.now()),
+        });
+        const codex = await until(
+          "the Codex row after the automatic request",
+          () => usageRow("account", "Codex e2e"),
+          Math.max(0, end - Date.now()),
         );
+        if (
+          /Не удаётся узнать лимит|Codex не вернул|Обновить/i.test(
+            text(codex),
+          ) ||
+          button("Обновить лимиты: Codex e2e", codex)
+        )
+          throw new Error(
+            `early Codex failure or refresh prompt: ${text(codex)}`,
+          );
         const qwen = usageRow("account", "Qwen e2e");
         if (!text(qwen).includes("Окно Qwen закрыто"))
           throw new Error(`the Qwen Code row says «${text(qwen)}»`);

@@ -720,7 +720,7 @@ async fn overlapping_duty_requests_start_one_resume_and_cancel_nothing() {
     let plant = |core: &Core, verdict: &str, reached: bool| {
         let read_at = chrono::Utc::now();
         let reading = json!({
-            "source":"claude_statusline","read_at":read_at.to_rfc3339(),"verdict":verdict,
+            "source":"claude_statusline","read_at":crate::supervisor::timestamp(read_at.timestamp_millis()),"verdict":verdict,
             "windows":[{"name":"five_hour","used_percent":if reached {100} else {10},
                         "resets_at":(read_at + chrono::TimeDelta::hours(1)).to_rfc3339(),
                         "window_minutes":null,"reached":reached}],
@@ -745,14 +745,28 @@ async fn overlapping_duty_requests_start_one_resume_and_cancel_nothing() {
     drop(peer);
     core.restart();
     let mut owner = core.owner().await;
-    ok(&owner
-        .mutation(
-            "agent.relaunch",
-            json!({"role_id": duty["role"]["id"], "expect_generation": 1, "session": "new"}),
-            Uuid::now_v7(),
-        )
-        .await);
+    let mut args = json!({"role_id": duty["role"]["id"], "expect_generation": 1, "session": "new"});
+    let refused = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    let details = &refused["error"]["details"];
+    assert_eq!(refused["error"]["admitted"], false, "{refused}");
+    assert_eq!(details["reason"], "vendor_limit_reached", "{refused}");
+    assert_eq!(details["account_id"], account, "{refused}");
+    let offer = &details["confirm_full_limit"];
+    assert!(offer["read_at"].is_string(), "{refused}");
+    assert!(
+        core.launches.try_recv().is_err(),
+        "started before confirmation"
+    );
+    args["confirm_full_limit"] = json!({"read_at":offer["read_at"]});
+    args["expect_account_id"] = details["account_id"].clone();
+    ok(&owner.mutation("agent.relaunch", args, Uuid::now_v7()).await);
     let duty_launch = core.launches.recv_timeout(BOUND).unwrap();
+    assert!(
+        core.launches.try_recv().is_err(),
+        "confirmation started twice"
+    );
     let (mut desk, _) = core.capability(&duty_launch).await;
     let (mut second, _) = core.capability(&duty_launch).await;
 

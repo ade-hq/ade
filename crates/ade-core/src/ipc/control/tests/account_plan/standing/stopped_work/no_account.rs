@@ -3,6 +3,7 @@
 use super::{own_stops::Worker, *};
 use crate::ipc::control::tests::account_plan::choice::nearly_used;
 
+mod after_reset;
 mod charge_notice;
 
 const TRIES: &str = "No account is free. adehq will try again by itself.";
@@ -302,7 +303,11 @@ async fn tab_after_limit(client: &mut Client, pair: &Pair, worker: &Worker) -> V
     stopped_limit_tab(client, &pair.project, &worker.started["terminal"]).await
 }
 
-async fn stopped_limit_tab(client: &mut Client, project: &str, terminal: &Value) -> Value {
+pub(super) async fn stopped_limit_tab(
+    client: &mut Client,
+    project: &str,
+    terminal: &Value,
+) -> Value {
     let listed = client
         .req("terminal.list", json!({"project_id": project}))
         .await;
@@ -316,7 +321,7 @@ async fn stopped_limit_tab(client: &mut Client, project: &str, terminal: &Value)
     tab.clone()
 }
 
-async fn window_with_limit_answer(core: &Core) -> Client {
+pub(super) async fn window_with_limit_answer(core: &Core) -> Client {
     let features: Vec<_> = FEATURES.iter().copied().chain(["limit_goes_on"]).collect();
     let (client, welcome) = core.hello(core.owner_pid, None, &features).await;
     assert!(
@@ -380,6 +385,62 @@ async fn waiting_to_recover() -> (Core, Client, Pair, Worker) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_limit_tab_waits_for_proof_from_its_only_antigravity_successor() {
+    use crate::ipc::control::tests::account_plan::failed_answers::agy_without_version_reply;
+
+    let (core, mut owner, pair, worker) = waiting_to_recover().await;
+    let (successor, _, launches) = agy_without_version_reply(&core, &mut owner).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&successor, None)],
+        &[],
+        true,
+    );
+    let overage = json!({"account_id": pair.first.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    let role = worker.started["role"]["id"].as_str().unwrap();
+    let shared = store(&core);
+    let proof_wait = wait("the open proof wait on the Antigravity successor", || {
+        let episode = shared.lock().unwrap().open_episode(role).unwrap()?;
+        (episode.state == crate::store::EpisodeState::Waiting
+            && episode.wait_reason.as_deref() == Some(crate::pty::ANTIGRAVITY_PROOF)
+            && episode.account_id.as_deref() == Some(successor.id.as_str())
+            && episode.wait_due_at.is_none()
+            && episode.attempts == 0)
+            .then_some(episode.id)
+    })
+    .await;
+    let mut window = window_with_limit_answer(&core).await;
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    assert!(
+        tab["limit_goes_on"].is_null(),
+        "the successor still needs proof: {tab}"
+    );
+    assert!(launches.try_recv().is_err());
+
+    let overage = json!({"account_id": successor.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    wait(
+        "the proof wait ends when the successor can cost extra",
+        || {
+            let episode = shared.lock().unwrap().last_episode(role).unwrap()?;
+            (episode.id == proof_wait
+                && episode.state == crate::store::EpisodeState::Failed
+                && episode.reason.as_deref() == Some("metered")
+                && episode.attempts == 0)
+                .then_some(())
+        },
+    )
+    .await;
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    assert_eq!(
+        tab["limit_goes_on"], false,
+        "the last successor can cost extra: {tab}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_stays_stopped_without_a_model_on_its_only_antigravity_successor() {
     use crate::ipc::control::tests::account_plan::failed_answers::agy;
 
     let (core, mut owner, pair, worker) = waiting_to_recover().await;
@@ -393,21 +454,23 @@ async fn the_limit_tab_waits_for_proof_from_its_only_antigravity_successor() {
     );
     let overage = json!({"account_id": pair.first.id, "overage": "possible"});
     ok(&owner.req("account.update", overage).await);
+    let role = worker.started["role"]["id"].as_str().unwrap();
+    let shared = store(&core);
+    wait("recovery ends without a usable Antigravity model", || {
+        let episode = shared.lock().unwrap().last_episode(role).unwrap()?;
+        (episode.state == crate::store::EpisodeState::Failed
+            && episode.reason.as_deref() == Some("metered")
+            && episode.attempts == 0)
+            .then_some(())
+    })
+    .await;
     let mut window = window_with_limit_answer(&core).await;
-    let tab = tab_after_limit(&mut window, &pair, &worker).await;
-    assert!(
-        tab["limit_goes_on"].is_null(),
-        "the successor still needs proof: {tab}"
-    );
-    assert!(launches.try_recv().is_err());
-
-    let overage = json!({"account_id": successor.id, "overage": "possible"});
-    ok(&owner.req("account.update", overage).await);
     let tab = tab_after_limit(&mut window, &pair, &worker).await;
     assert_eq!(
         tab["limit_goes_on"], false,
-        "the last successor can cost extra: {tab}"
+        "the only successor has no usable model: {tab}"
     );
+    assert!(launches.try_recv().is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -586,18 +649,50 @@ async fn the_limit_tab_follows_changed_terms_and_ignores_the_same_reading() {
 async fn the_limit_tab_follows_the_last_successor_leaving_the_plan() {
     let (core, mut owner, pair, worker) = team().await;
     recovers(&core, &mut owner, &worker, true).await;
-    pair.second.reading(&core, 100, now() + 2 * HOUR);
+    let successor_reset = now() + 2 * HOUR;
+    pair.second.reading(&core, 100, successor_reset);
     pair.first.reading(&core, 100, now() + 3 * HOUR);
     check_gates(&core, &pair.project);
     waits_for(&core, "limit").await;
 
+    let mut during = limit_tab_events(&core).await;
+    during.keep_events();
     let overage = json!({"account_id": pair.first.id, "overage": "possible"});
     ok(&owner.req("account.update", overage).await);
+    wait(
+        "an open limit wait on the second account with no launch attempt",
+        || {
+            let waiting = "SELECT count(*) FROM recovery_episodes
+          WHERE role_id = ?1 AND closed_at IS NULL AND state = 'waiting'
+          AND wait_reason = 'limit' AND account_id = ?2 AND wait_due_at = ?3 AND attempts = 0";
+            let count: i64 = core
+                .db()
+                .query_row(
+                    waiting,
+                    params![
+                        worker.started["role"]["id"].as_str(),
+                        pair.second.id,
+                        successor_reset
+                    ],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            (count == 1).then_some(())
+        },
+    )
+    .await;
+    assert_no_launch(&core);
+    let updates = limit_tab_answers(&mut during, &worker).await;
+    assert!(
+        !updates.contains(&json!(false)),
+        "the tab stays automatic or undecided: {updates:?}"
+    );
     let mut window = limit_tab_events(&core).await;
     window.keep_events();
-    assert!(
-        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"].is_null(),
-        "the source cannot pay unattended, but the successor can still take the worker"
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        true,
+        "the agent will go on after the second account's reset"
     );
 
     let mut editor = directory_test_picker(&core).await;
@@ -661,6 +756,387 @@ async fn wait_at_all_accounts_limit(core: &Core, owner: &mut Client, pair: &Pair
     looks_until_it_waits_for(core, "limit").await;
     let overage = json!({"account_id": pair.first.id, "overage": "possible"});
     ok(&owner.req("account.update", overage).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paid_source_waits_for_a_planned_successor_at_its_limit() {
+    // Drive the same order as the forced limit-tab probe: wait, change the payer, then look again.
+    let config = RECOVERY.replace("recovery_tick_ms = 50\n", "recovery_tick_ms = 600000\n");
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        &config,
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let vendor = with_readings(&mut core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    recovers(&core, &mut owner, &worker, true).await;
+    let successor_reset = now() + 2 * HOUR;
+    pair.second.reading(&core, 100, successor_reset);
+    pair.first.reading(&core, 100, successor_reset + HOUR);
+    check_gates(&core, &pair.project);
+    looks_until_it_waits_for(&core, "limit").await;
+
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    let role = worker.started["role"]["id"].as_str().unwrap();
+    let generation = worker.started["terminal"]["generation"].as_u64().unwrap();
+    let episode = || store.lock().unwrap().episode_of(role, generation).unwrap();
+    let before = episode().expect("the limit stop opened a recovery");
+    assert_eq!(before.account_id.as_deref(), Some(pair.first.id.as_str()));
+    let departures = store.lock().unwrap().departures(role).unwrap();
+    assert!(!departures.contains(&pair.second.id));
+    let checked = before
+        .checked_at
+        .expect("the initial limit wait was checked");
+    wait("the payer edit can be newer than the first look", || {
+        (now() > checked).then_some(())
+    })
+    .await;
+
+    let overage = json!({"account_id": pair.first.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    crate::supervisor::duty::tick(&service);
+    let after = episode().expect("the recovery survives its payer changing");
+    assert_eq!(
+        after.state,
+        crate::store::EpisodeState::Waiting,
+        "the recovery waits for the free successor's known reset: {after:?}"
+    );
+    assert!(after.closed_at.is_none(), "{after:?}");
+    assert_eq!(after.wait_reason.as_deref(), Some("limit"), "{after:?}");
+    assert_eq!(after.account_id.as_deref(), Some(pair.second.id.as_str()));
+    assert_eq!(after.wait_due_at, Some(successor_reset));
+    assert_eq!(after.attempts, 0);
+    assert_no_launch(&core);
+
+    let mut window = window_with_limit_answer(&core).await;
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    assert_eq!(tab["limit_goes_on"], true, "{tab}");
+
+    if !has_a_probe() {
+        return;
+    }
+    let second_before = vendor.asked_of(&pair.second);
+    let all_before = vendor.asked();
+    let status_before = vendor.status_after.lock().unwrap().len();
+    vendor
+        .extra_usage
+        .lock()
+        .unwrap()
+        .insert(pair.second.home.clone(), false);
+    service.accounts.proofs.age(6 * MINUTE);
+    own_stops::reset_comes(&core, successor_reset);
+    // The account's fresh answer comes from the program when recovery next looks.
+    pair.second
+        .reading_at(&core, 100, now() - 1, now() - 6 * MINUTE);
+    crate::supervisor::duty::tick(&service);
+    let launched = last_launch(&core);
+    assert_eq!(
+        launched.env.get(OsStr::new("CLAUDE_CONFIG_DIR")),
+        Some(pair.second.home.as_os_str())
+    );
+    assert_no_launch(&core);
+    assert!(
+        vendor.asked_of(&pair.second) > second_before,
+        "the successor was asked about its charges and limits"
+    );
+    let after = vendor.status_after.lock().unwrap();
+    assert!(
+        after[status_before..]
+            .iter()
+            .any(|asked| *asked > all_before),
+        "the successor was asked who pays after its fresh reading: {after:?}"
+    );
+}
+
+async fn before_successor_choice() -> (Core, Client, Pair, Worker, i64) {
+    let config = RECOVERY.replace("recovery_tick_ms = 50\n", "recovery_tick_ms = 600000\n");
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        &config,
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    recovers(&core, &mut owner, &worker, true).await;
+    let reset = now() + 2 * HOUR;
+    pair.second.reading(&core, 100, reset);
+    pair.first.reading(&core, 100, reset + HOUR);
+    check_gates(&core, &pair.project);
+    looks_until_it_waits_for(&core, "limit").await;
+    let checked = episode_for(&core, &worker).checked_at.unwrap();
+    wait("an account edit can wake the recovery", || {
+        (now() > checked).then_some(())
+    })
+    .await;
+    (core, owner, pair, worker, reset)
+}
+
+fn episode_for(core: &Core, worker: &Worker) -> crate::store::Episode {
+    let role = worker.started["role"]["id"].as_str().unwrap();
+    let generation = worker.started["terminal"]["generation"].as_u64().unwrap();
+    store(core)
+        .lock()
+        .unwrap()
+        .episode_of(role, generation)
+        .unwrap()
+        .unwrap()
+}
+
+async fn the_source_becomes_paid(core: &Core, owner: &mut Client, pair: &Pair) {
+    let overage = json!({"account_id": pair.first.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    crate::supervisor::duty::tick(&core.service());
+}
+
+async fn limit_recovery_on_wire(owner: &mut Client, pair: &Pair, worker: &Worker) -> Value {
+    let response = owner
+        .req("role.list", json!({"project_id": pair.project}))
+        .await;
+    ok(&response)["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["id"] == worker.started["role"]["id"])
+        .expect("the stopped role is listed")["recovery"]
+        .clone()
+}
+
+fn lose_the_successor_reading(core: &Core, pair: &Pair, worker: &Worker) {
+    let episode = episode_for(core, worker);
+    let store = store(core);
+    {
+        let _held = store.lock().unwrap();
+        let db = core.db();
+        db.execute(
+            "DELETE FROM account_readings WHERE account_id = ?1",
+            [&pair.second.id],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE recovery_episodes SET due_at = ?1 WHERE id = ?2",
+            params![now() - 1, episode.id],
+        )
+        .unwrap();
+    }
+    crate::supervisor::duty::tick(&core.service());
+    let after = episode_for(core, worker);
+    assert_eq!(after.account_id.as_deref(), Some(pair.second.id.as_str()));
+    assert_eq!(after.wait_reason.as_deref(), Some("reading"), "{after:?}");
+    assert!(after.wait_due_at.is_none(), "{after:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_recovery_names_only_another_accounts_known_limit_reset() {
+    let (core, mut owner, pair, worker, reset) = before_successor_choice().await;
+    let own = limit_recovery_on_wire(&mut owner, &pair, &worker).await;
+    assert_eq!(own["waiting"], "limit", "{own}");
+    assert!(own.get("waiting_reset_account_id").is_none(), "{own}");
+    assert!(own.get("waiting_reset_at").is_none(), "{own}");
+
+    the_source_becomes_paid(&core, &mut owner, &pair).await;
+    let other = limit_recovery_on_wire(&mut owner, &pair, &worker).await;
+    assert_eq!(other["waiting_reset_account_id"], pair.second.id, "{other}");
+    assert_eq!(other["waiting_reset_at"], timestamp(reset), "{other}");
+    assert_ne!(other["next_check_at"], other["waiting_reset_at"], "{other}");
+    assert!(other.get("waiting_account_id").is_none(), "{other}");
+    let mut window = window_with_limit_answer(&core).await;
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    assert_eq!(
+        tab["agent"]["gate_stop"]["resets_at"],
+        timestamp(reset + HOUR),
+        "the vendor stop still describes the source account: {tab}"
+    );
+
+    lose_the_successor_reading(&core, &pair, &worker);
+    let reading = limit_recovery_on_wire(&mut owner, &pair, &worker).await;
+    assert_eq!(reading["waiting"], "reading", "{reading}");
+    assert!(
+        reading.get("waiting_reset_account_id").is_none(),
+        "{reading}"
+    );
+    assert!(reading.get("waiting_reset_at").is_none(), "{reading}");
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn losing_a_timed_reset_sends_one_undecided_tab_answer_on_the_same_account() {
+    let (core, mut owner, pair, worker, _) = before_successor_choice().await;
+    the_source_becomes_paid(&core, &mut owner, &pair).await;
+    let mut window = limit_tab_events(&core).await;
+    window.keep_events();
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        true
+    );
+
+    lose_the_successor_reading(&core, &pair, &worker);
+    assert_eq!(
+        limit_tab_answers(&mut window, &worker).await,
+        vec![Value::Null],
+        "the open tab loses the timed answer exactly once"
+    );
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paid_source_asks_for_sign_in_again_before_another_accounts_reset() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, mut owner, pair, worker, reset) = before_successor_choice().await;
+    let silent = Account::register(
+        &core,
+        &mut owner,
+        "silent",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    silent.reading(&core, 20, reset);
+    fs::write(silent.home.join("auth-method"), "silent").unwrap();
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&silent, None), (&pair.second, None)],
+        &[],
+        true,
+    );
+    core.service().accounts.proofs.age(6 * MINUTE);
+    let began = now();
+    the_source_becomes_paid(&core, &mut owner, &pair).await;
+    let after = episode_for(&core, &worker);
+    assert!(
+        silent.home.join("asked").is_file(),
+        "the account with room was asked who is signed in: {after:?}"
+    );
+    assert_eq!(
+        after.wait_reason.as_deref(),
+        Some("sign_in_check"),
+        "{after:?}"
+    );
+    assert!(after.wait_due_at.is_none(), "{after:?}");
+    let next = after
+        .due_at
+        .expect("the next sign-in question is scheduled");
+    assert!(
+        (began + MINUTE..=now() + MINUTE).contains(&next),
+        "{after:?}"
+    );
+    assert_eq!(after.attempts, 0);
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paid_source_waits_for_the_first_eligible_reset_including_a_hold() {
+    for held in [false, true] {
+        let (core, mut owner, pair, worker, second_reset) = before_successor_choice().await;
+        let third = Account::register(&core, &mut owner, "third", pair.second.client, false).await;
+        let third_reset = second_reset - HOUR;
+        third.reading(&core, 100, third_reset);
+        plan(
+            &core,
+            &pair.project,
+            &[(&pair.first, None), (&pair.second, None), (&third, None)],
+            &[],
+            true,
+        );
+        if held {
+            write_hold(&store(&core), &third.id, second_reset + HOUR);
+        }
+        the_source_becomes_paid(&core, &mut owner, &pair).await;
+        let expected = if held {
+            (&pair.second, second_reset)
+        } else {
+            (&third, third_reset)
+        };
+        let after = episode_for(&core, &worker);
+        assert_eq!(
+            after.state,
+            crate::store::EpisodeState::Waiting,
+            "{after:?}"
+        );
+        assert_eq!(
+            after.account_id.as_deref(),
+            Some(expected.0.id.as_str()),
+            "{after:?}"
+        );
+        assert_eq!(after.wait_due_at, Some(expected.1), "{after:?}");
+        assert_eq!(after.attempts, 0, "{after:?}");
+        assert_no_launch(&core);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paid_source_looks_again_for_a_free_successor_without_a_reset() {
+    let (core, mut owner, pair, worker, _) = before_successor_choice().await;
+    core.db()
+        .execute(
+            "DELETE FROM account_readings WHERE account_id = ?1",
+            [&pair.second.id],
+        )
+        .unwrap();
+    let start = now();
+    the_source_becomes_paid(&core, &mut owner, &pair).await;
+    let after = episode_for(&core, &worker);
+    assert_eq!(
+        after.state,
+        crate::store::EpisodeState::Waiting,
+        "{after:?}"
+    );
+    assert_eq!(after.wait_reason.as_deref(), Some("reading"), "{after:?}");
+    assert_eq!(after.account_id.as_deref(), Some(pair.second.id.as_str()));
+    assert_eq!(after.wait_due_at, None);
+    assert_eq!(after.probe, 1);
+    let next = after.due_at.expect("the next look is scheduled");
+    assert!(
+        (start + MINUTE..=now() + MINUTE).contains(&next),
+        "{after:?}"
+    );
+    assert_eq!(after.attempts, 0);
+    let mut window = window_with_limit_answer(&core).await;
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    assert!(
+        tab["limit_goes_on"].is_null(),
+        "a wait for a reading cannot say whether the agent goes on: {tab}"
+    );
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paid_source_does_not_wait_for_an_ineligible_successor() {
+    for why in ["metered", "signed_out", "removed_from_plan"] {
+        let (core, mut owner, pair, worker, _) = before_successor_choice().await;
+        match why {
+            "metered" => {
+                let overage = json!({"account_id": pair.second.id, "overage": "possible"});
+                ok(&owner.req("account.update", overage).await);
+            }
+            "signed_out" => {
+                core.db()
+                    .execute(
+                        "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out',
+                         '$.method', NULL) WHERE id = ?1",
+                        [&pair.second.id],
+                    )
+                    .unwrap();
+            }
+            _ => plan(&core, &pair.project, &[(&pair.first, None)], &[], true),
+        }
+        the_source_becomes_paid(&core, &mut owner, &pair).await;
+        let after = episode_for(&core, &worker);
+        assert_eq!(
+            after.state,
+            crate::store::EpisodeState::Failed,
+            "{why}: {after:?}"
+        );
+        assert!(after.closed_at.is_some(), "{why}: {after:?}");
+        assert_eq!(after.attempts, 0, "{why}: {after:?}");
+        assert_no_launch(&core);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

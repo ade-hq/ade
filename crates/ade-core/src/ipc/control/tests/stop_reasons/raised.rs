@@ -150,6 +150,10 @@ async fn a_dispatcher_whose_tab_waits_for_the_person_adds_a_row_and_no_second_no
         tick(&core, at + 10 * HOLD);
         assert_eq!(steps(&core, &notice), taken, "{key}");
         assert_eq!(told_person(&core), notified, "{key}");
+        if key == "limit" {
+            // The next lead and its worker start on this account.
+            has_room_again(&core, &team.account).await;
+        }
     }
 }
 

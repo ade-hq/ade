@@ -666,6 +666,27 @@ else
     writeFileSync(process.argv[3], account.id);
     console.log(account.home.canonical_path);
   ' "$repo/ui/e2e-phone/core.mjs" "$root/port.json" "$work/claude-account")
+  # Only this window uses a responding Codex. The installation test still
+  # exercises the missing interpreter. Record only a real app-server quota read.
+  mkdir -p "$out/lan"
+  rm -f "$out/lan/limits-armed" "$out/lan/limits-read"
+  mv "$home/bin/codex" "$work/codex-missing"
+  cat >"$home/bin/codex" <<EOF
+#!/bin/sh
+[ "\$1" = app-server ] || exit 1
+IFS= read -r init || exit 1
+printf '%s\n' '{"id":0,"result":{}}'
+IFS= read -r initialized || exit 1
+IFS= read -r request || exit 1
+case "\$request" in
+  *'"method":"account/rateLimits/read"'*)
+    [ -f "$out/lan/limits-armed" ] || exit 1
+    printf '%s\n' read >"$out/lan/limits-read"
+    printf '%s\n' '{"id":1,"result":{}}'
+    ;;
+esac
+EOF
+  chmod +x "$home/bin/codex"
   single="$work/single.js"
   {
     printf '%s\n' 'globalThis.ADE_E2E_SINGLE = true;'
@@ -684,6 +705,7 @@ else
     echo "Weston did not start for the single-agent run" >&2
     status=1
   fi
+  mv "$work/codex-missing" "$home/bin/codex"
 fi
 
 # ADE-459: real key presses in the terminal, through X, in the layouts "us,ru". A key event a script

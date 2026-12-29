@@ -425,6 +425,292 @@ async fn a_limit_is_told_once_when_a_turn_the_client_began_fails_at_it_again() {
     }
 }
 
+const UNDATED_NOTICE: &str = "notifications.recovery_waiting_for_reset";
+
+fn undated_limit_fixture() -> Core {
+    Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    )
+}
+
+fn confirm_undated_stop(core: &Core, agent: &Agent) {
+    agent.report(core, "UserPromptSubmit", json!({"prompt": "Go on"}));
+    agent.report(core, "StopFailure", json!({"error": "rate_limit"}));
+    agent.report(
+        core,
+        "Notification",
+        json!({"notification_type": "idle_prompt"}),
+    );
+}
+
+async fn terminal_wait(owner: &mut Client, project: &str, terminal: &str) -> Value {
+    let tabs = owner
+        .req("terminal.list", json!({"project_id": project}))
+        .await;
+    let tab = ok(&tabs)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == terminal)
+        .unwrap();
+    tab["waits"].clone()
+}
+
+fn handoff_undated_stops(core: &Core) {
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    let since = shared.lock().unwrap().undated_limit_waits().unwrap()[0].since;
+    service
+        .pty
+        .test_look_at_undated_limits(&service, since + 30 * 60_000);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pm_at_an_undated_limit_is_told_once_and_its_row_goes_when_it_goes_on() {
+    let core = undated_limit_fixture();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let pm = Agent::start(&core, &mut owner, &project, &account, "pm").await;
+
+    confirm_undated_stop(&core, &pm);
+    wait_until_told(&core, LIMIT, 1).await;
+    let wait = terminal_wait(&mut owner, &project, &pm.terminal).await;
+    assert_eq!(wait["reason"], "limit", "{wait}");
+    assert!(
+        wait["id"]
+            .as_str()
+            .unwrap()
+            .starts_with(waits::UNDATED_LIMIT_WAIT),
+        "{wait}"
+    );
+    handoff_undated_stops(&core);
+    assert_eq!(told(&core, UNDATED_NOTICE), 0);
+    assert_eq!(
+        terminal_wait(&mut owner, &project, &pm.terminal).await,
+        wait
+    );
+
+    pm.turn(&core, "The client went on");
+    assert!(
+        terminal_wait(&mut owner, &project, &pm.terminal)
+            .await
+            .is_null()
+    );
+    assert_eq!(told(&core, LIMIT), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_under_a_pm_shows_its_undated_limit_and_tells_the_person_at_once() {
+    let core = undated_limit_fixture();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let _pm = Agent::start(&core, &mut owner, &project, &account, "pm").await;
+    let lead = Agent::start(&core, &mut owner, &project, &account, "lead").await;
+
+    confirm_undated_stop(&core, &lead);
+    let row = terminal_wait(&mut owner, &project, &lead.terminal).await;
+    assert_eq!(
+        row["reason"], "limit",
+        "the lead has its row before handoff"
+    );
+    wait_until_told(&core, LIMIT, 1).await;
+    assert_eq!(told(&core, UNDATED_NOTICE), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pm_and_a_lead_at_an_undated_limit_share_one_notice_and_keep_two_waits() {
+    let core = undated_limit_fixture();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let pm = Agent::start(&core, &mut owner, &project, &account, "pm").await;
+    let lead = Agent::start(&core, &mut owner, &project, &account, "lead").await;
+
+    confirm_undated_stop(&core, &pm);
+    wait_until_told(&core, LIMIT, 1).await;
+    confirm_undated_stop(&core, &lead);
+    for agent in [&pm, &lead] {
+        let row = terminal_wait(&mut owner, &project, &agent.terminal).await;
+        assert_eq!(row["reason"], "limit", "both rows stand before handoff");
+    }
+    // A notification look happens at most a second apart. Wait for it to claim the lead's stop.
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    let claimed = || {
+        let db = shared.lock().unwrap();
+        let account = db.account(&account).unwrap().unwrap();
+        account
+            .charges
+            .evidence
+            .undated_limit_wait
+            .is_some_and(|wait| wait.told.contains_key(&lead.terminal))
+    };
+    tokio::time::timeout(BOUND, async {
+        while !claimed() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the lead's stop was counted in the immediate notice");
+    handoff_undated_stops(&core);
+    assert_eq!(
+        told(&core, LIMIT),
+        1,
+        "one immediate notice for the account"
+    );
+    assert_eq!(told(&core, UNDATED_NOTICE), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ordinary_developer_at_an_undated_limit_waits_for_the_account_handoff() {
+    let core = undated_limit_fixture();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let _pm = Agent::start(&core, &mut owner, &project, &account, "pm").await;
+    let (tab, launch) = core
+        .launch(&mut owner, &project, &account, "dev", "worker")
+        .await;
+    let developer = Agent {
+        terminal: tab["terminal"]["id"].as_str().unwrap().into(),
+        session: launch.session,
+    };
+    developer.report(&core, "SessionStart", json!({"source": "startup"}));
+
+    confirm_undated_stop(&core, &developer);
+    assert!(
+        terminal_wait(&mut owner, &project, &developer.terminal)
+            .await
+            .is_null()
+    );
+    assert_eq!(told(&core, LIMIT), 0);
+    handoff_undated_stops(&core);
+    wait_until_told(&core, UNDATED_NOTICE, 1).await;
+    let row = terminal_wait(&mut owner, &project, &developer.terminal).await;
+    assert_eq!(row["reason"], "limit");
+    assert_eq!(told(&core, LIMIT), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undated_account_notice_counts_only_the_two_developers_after_telling_the_pm() {
+    let core = undated_limit_fixture();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let service = core.service();
+    std::fs::write(
+        service.platform.paths.dirs().state.join("ui-settings.json"),
+        r#"{"language":"en"}"#,
+    )
+    .unwrap();
+    service.notifications.test_capture(&service);
+    let pm = Agent::start(&core, &mut owner, &project, &account, "pm").await;
+    let mut developers = Vec::new();
+    for key in ["developer-one", "developer-two"] {
+        let (tab, launch) = core
+            .launch(&mut owner, &project, &account, key, "worker")
+            .await;
+        let agent = Agent {
+            terminal: tab["terminal"]["id"].as_str().unwrap().into(),
+            session: launch.session,
+        };
+        agent.report(&core, "SessionStart", json!({"source": "startup"}));
+        developers.push(agent);
+    }
+
+    confirm_undated_stop(&core, &pm);
+    wait_until_told(&core, LIMIT, 1).await;
+    let pm_wait = terminal_wait(&mut owner, &project, &pm.terminal).await;
+    assert!(
+        pm_wait["id"]
+            .as_str()
+            .unwrap()
+            .starts_with(waits::UNDATED_LIMIT_WAIT)
+    );
+    for agent in &developers {
+        confirm_undated_stop(&core, agent);
+        assert!(
+            terminal_wait(&mut owner, &project, &agent.terminal)
+                .await
+                .is_null()
+        );
+    }
+    handoff_undated_stops(&core);
+    wait_until_told(&core, UNDATED_NOTICE, 1).await;
+    assert_eq!(told(&core, LIMIT), 1);
+    let notices = service.notifications.test_desktop_notices();
+    assert_eq!(notices.len(), 2, "{:?}", service.notifications.test_shown());
+    assert_eq!(notices[1].title, "Agents waiting: 2");
+    assert_eq!(
+        terminal_wait(&mut owner, &project, &pm.terminal).await,
+        pm_wait
+    );
+    for agent in &developers {
+        let wait = terminal_wait(&mut owner, &project, &agent.terminal).await;
+        assert!(
+            wait["id"]
+                .as_str()
+                .unwrap()
+                .starts_with(waits::UNDATED_LIMIT_WAIT),
+            "{wait}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_agent_already_told_of_its_undated_limit_needs_no_account_notice() {
+    let core = undated_limit_fixture();
+    let mut owner = core.owner().await;
+    let project = core.project("solo");
+    let service = core.service();
+    service
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .apply(&[Change::SetAgentMode {
+            project: &project,
+            mode: AdapterAgentMode::Single,
+        }])
+        .unwrap();
+    let account = core.account(&mut owner).await;
+    let agent = Agent::start(&core, &mut owner, &project, &account, "agent").await;
+
+    confirm_undated_stop(&core, &agent);
+    wait_until_told(&core, LIMIT, 1).await;
+    let wait = terminal_wait(&mut owner, &project, &agent.terminal).await;
+    assert!(
+        wait["id"]
+            .as_str()
+            .unwrap()
+            .starts_with(waits::UNDATED_LIMIT_WAIT)
+    );
+    handoff_undated_stops(&core);
+    assert!(
+        service
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .undated_limit_handed_off(&account)
+            .unwrap()
+    );
+    assert_eq!(
+        terminal_wait(&mut owner, &project, &agent.terminal).await,
+        wait
+    );
+    assert_eq!(
+        told(&core, UNDATED_NOTICE),
+        0,
+        "a single agent already told of this stop needs no half-hour notice"
+    );
+    assert_eq!(told(&core, LIMIT), 1);
+}
+
 /// Types and waits until the tab has it, at a time of its own.
 async fn typed_into(core: &Core, agent: &Agent, data: &str) {
     let service = core.service();

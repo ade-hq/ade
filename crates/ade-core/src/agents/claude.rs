@@ -15,12 +15,12 @@ pub use super::qwen::Effect as QwenEffect;
 
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
 pub mod compaction;
-pub(crate) use carried_limit::CarriedLimit;
+pub(crate) use carried_limit::{CarriedLimit, LeftLimit};
 #[cfg(test)]
 pub(in crate::agents) use launch::layers_in;
 pub(crate) use launch::{
-    LOCAL_SETTINGS, LaunchRead, Layer, forbids_bypass, forbids_full_access, launch_home,
-    local_settings_root, random_uuid, settings_layers, version_at_least,
+    LOCAL_SETTINGS, Layer, forbids_bypass, forbids_full_access, launch_home, local_settings_root,
+    random_uuid, settings_layers, version_at_least,
 };
 pub use usage::{Transcript, UsageRecord};
 
@@ -38,7 +38,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 pub(crate) use self::limit_stop::{LimitRefusal, used_up_until};
-use self::limit_stop::{LimitStop, TurnAfterLimit};
+use self::limit_stop::{LimitStop, TurnAfterLimit, VendorQuotaTurn};
 use super::{
     continuation::Cut,
     managed::Permission,
@@ -228,6 +228,15 @@ fn default_move_confirm_ms() -> u64 {
 pub struct Generation {
     pub binding: AdapterBinding,
     pub generation: u64,
+    /// The most recent vendor-limit stop, from the client or the core, even after this generation ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) vendor_gate_stopped_at: Option<i64>,
+    /// The full sample a person confirmed for this launch. Another session's status line cannot revoke it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) vendor_quota_confirmed_at: Option<i64>,
+    /// Only the latest own turn and any status line that arrived before its Stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vendor_quota_turn: Option<VendorQuotaTurn>,
     /// A managed limit stop's one pending failback under the departure plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failback_plan: Option<crate::store::account_plan::AccountPlanRevision>,
@@ -357,9 +366,22 @@ pub struct Generation {
     /// The limit that this launch still stands at, from the generation before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) carried_limit: Option<CarriedLimit>,
+    /// The last stop of this generation that it has left (`left_limit`). Absent in a state that an
+    /// older core stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    left_limit: Option<LeftLimit>,
+    /// A room answer or a person's start without a reader released the prior undated stop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) released_undated_resume: bool,
+    /// A manual resume started the process while its previously undated stop still held mail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) pressed_with_held_dispatch: bool,
     /// The state the generation ended in; `None` when an older core ended it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ended_in: Option<AdapterState>,
+    /// When adehq saw the limit that the generation ended at: its `state_since` until the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_at_limit_since: Option<i64>,
     /// What a recovery's launch chose about the line that tells the agent to go on
     /// (recovery.md, going on with the work); `None` for every other launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -402,6 +424,9 @@ impl Generation {
         Self {
             binding,
             generation,
+            vendor_gate_stopped_at: None,
+            vendor_quota_confirmed_at: None,
+            vendor_quota_turn: None,
             failback_plan: None,
             removed_from_plan: false,
             stopped_by_person: false,
@@ -449,7 +474,11 @@ impl Generation {
             over_before: None,
             cut: Cut::default(),
             carried_limit: None,
+            left_limit: None,
+            released_undated_resume: false,
+            pressed_with_held_dispatch: false,
             ended_in: None,
+            ended_at_limit_since: None,
             continuation: None,
             session_model: None,
             model_before: None,
@@ -539,13 +568,8 @@ impl Generation {
     }
 
     /// When the last turn that ended by itself did; a later one that was cut does not hide it.
-    /// For a client that adehq restarts: Claude Code reports `Stop`, and Codex's record says which
-    /// turn was done.
     pub(crate) fn ended_well_at(&self) -> Option<i64> {
-        match self.binding.client {
-            AccountClient::Codex => self.turn.done_at,
-            _ => self.last_stop,
-        }
+        self.turn.done_at
     }
 
     /// Whether the client reported a message or a turn of this generation. Codex reports its
@@ -633,8 +657,13 @@ impl Generation {
             if report.truncated
                 && self.binding.session.verification == AdapterVerification::Verified
             {
-                self.turn
-                    .ended(at, TurnOutcome::Done, None, Named::default());
+                self.turn.ended_by_client(
+                    at,
+                    TurnOutcome::Done,
+                    None,
+                    Named::default(),
+                    self.binding.limit.is_some() || self.binding.state == AdapterState::AtLimit,
+                );
             }
         }
         if self.binding.client == AccountClient::Antigravity {
@@ -703,7 +732,7 @@ impl Generation {
                             self.bind(id, AdapterBoundBy::Transition, at);
                             self.clear_transcript_path = transcript_path(report);
                             self.last_status = None;
-                            self.binding.limit = None;
+                            self.clears_limit();
                             self.binding.last_error = None;
                             self.turn.began();
                             self.state(AdapterState::WaitingInput, at);
@@ -803,7 +832,7 @@ impl Generation {
             Some("Notification") => match kind {
                 Some("elicitation_dialog" | "elicitation_url_dialog") => WaitingApproval,
                 Some("quota_auto_resume_fired") => {
-                    self.binding.limit = None;
+                    self.clears_limit();
                     self.notice_limit = None;
                     Running
                 }
@@ -914,12 +943,19 @@ impl Generation {
 
     fn at_usage_limit(&mut self, resets_at: i64, at: i64) {
         let resets_at = Some(timestamp(resets_at));
+        let stop_at =
+            self.limit_stop.as_ref().map(|stop| stop.at).or_else(|| {
+                crate::wire::accounts::parse_limit_timestamp(&self.binding.state_since)
+            });
         // Only now is it known whether a turn of the client's own failed at another limit.
         if let Some((_, reset)) = self.notice_limit.take()
             && reset != resets_at
         {
             self.binding.state_since = timestamp(at);
         }
+        // The binding's limit is cleared on finish, but questions already underway still
+        // need the time of this stop.
+        self.vendor_gate_stopped_at = stop_at.max(self.vendor_gate_stopped_at);
         self.binding.limit = Some(AdapterLimit {
             kind: AdapterLimitKind::UsageLimit,
             resets_at,
@@ -941,6 +977,9 @@ impl Generation {
             return;
         }
         self.ended_in = Some(self.binding.state);
+        self.ended_at_limit_since = (self.binding.state == AdapterState::AtLimit)
+            .then(|| crate::wire::accounts::parse_limit_timestamp(&self.binding.state_since))
+            .flatten();
         // A Codex resume that ended before the expected id was reported (homes.md 3.3).
         let codex_resume = self.binding.client == AccountClient::Codex
             && self.binding.session_mode == AdapterSessionMode::Resume
@@ -1013,7 +1052,7 @@ impl Generation {
         self.binding.session.verification = AdapterVerification::Unverified;
         self.binding.session.resumable = false;
         self.binding.idle_confirmed_at = None;
-        self.binding.limit = None;
+        self.clears_limit();
         self.turn = Turn::default();
         self.binding.notes.retain(|note| {
             !matches!(
@@ -1055,6 +1094,12 @@ impl Generation {
     pub(super) fn state(&mut self, state: AdapterState, at: i64) {
         if matches!(state, AdapterState::Running | AdapterState::WaitingApproval) {
             self.turn.began();
+        }
+        match state {
+            AdapterState::AtLimit => self.left_limit = None,
+            // `ended_in` keeps a stop at which the generation ends.
+            AdapterState::Ended => {}
+            _ => self.leaves_limit(),
         }
         if self.binding.state != state {
             self.binding.state = state;

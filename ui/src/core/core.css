@@ -150,6 +150,10 @@
   font-size: var(--text-sm);
 }
 
+.core-progress-late {
+  display: block;
+}
+
 .first-run {
   display: grid;
   gap: var(--space-2);
@@ -1023,6 +1027,11 @@
   overflow-wrap: anywhere;
 }
 
+/* The question keeps a press that begins while its confirmation is disabled. */
+.role-tab-header .core-confirm > .danger:disabled {
+  pointer-events: none;
+}
+
 /* ADE-685: above the list, the branch that stayed when its folder went. */
 .wt-branch-kept {
   display: grid;
@@ -1134,6 +1143,14 @@
   font-size: var(--text-xs);
   font-weight: 600;
   white-space: nowrap;
+}
+
+.role-tab-state[data-recovery-reset],
+.terminal-head[data-compact]
+  .role-summary
+  > .role-tab-state[data-recovery-reset] {
+  max-inline-size: 100%;
+  white-space: normal;
 }
 
 .role-tab-state::before {

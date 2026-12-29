@@ -25,6 +25,8 @@ pub(crate) fn strip_receipt_bindings(operation: &mut super::common::Operation) {
 
 pub use super::agents::AccountClient;
 pub const FEATURE: &str = "accounts";
+pub(crate) const CONFIRM_FULL_LIMIT_FEATURE: &str = "confirm_full_limit";
+pub(crate) const CONFIRM_UNKNOWN_LIMIT_FEATURE: &str = "confirm_unknown_limit";
 pub(crate) const PLAN_FEATURE: &str = "account_plan";
 /// `accounts: "all"` in a plan. A window offers it only where the core names it.
 pub(crate) const PLAN_ALL_FEATURE: &str = "account_plan_all";
@@ -567,6 +569,16 @@ impl AccountLimitReading {
         } else {
             self.verdict
         }
+    }
+
+    /// Whether a window is used up at `at`. One without a reset is, until a newer answer comes.
+    pub(crate) fn used_up_at(&self, at: i64) -> bool {
+        self.windows.iter().any(|window| {
+            let used = window.used_percent.as_ref().and_then(|used| used.as_f64());
+            let reset = window.resets_at.as_deref().and_then(parse_limit_timestamp);
+            (window.reached || used.is_some_and(|used| used >= 100.0))
+                && reset.is_none_or(|reset| reset > at)
+        })
     }
 
     pub(crate) fn age_ms(&self, at: i64) -> Option<i64> {

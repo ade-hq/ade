@@ -15,7 +15,8 @@ import {
   effortLabel,
   heldModelOptions,
 } from "../clients/ModelPicker";
-import { modelName } from "../clients/model-name";
+import { entryName, modelEfforts, modelEntry } from "../clients/model-entry";
+import { modelFamily, modelName } from "../clients/model-name";
 import type { AccountActions } from "../data/projects-source";
 import type { Common_AccountClient } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
@@ -27,13 +28,14 @@ const text = strings.core.pickPolicy;
 const kinds = schema.$defs.kind.enum as (keyof typeof text.kinds)[];
 const clients = schema.$defs.client.enum as Common_AccountClient[];
 const efforts = schema.$defs.effort.enum;
-const maxTier = schema.$defs.option.properties.tier.maximum;
+const minStrength = 1;
+const maxStrength = 4;
 const modelPattern = new RegExp(schema.$defs.model.pattern);
 const manualOption = "manual";
 const listedModel = (model: string) => `model:${model}`;
 const modelKey = (client: string, model: string) =>
   JSON.stringify([client, model]);
-const shippedTiers = modelTiers(defaultPolicy.kinds);
+const shippedTiers = modelTiers();
 
 export type Policy = Record<string, unknown>;
 
@@ -64,8 +66,6 @@ export type RuleIssue = {
   field?: string;
   message: string;
 };
-
-type TierLookup = (client: string, model: string) => number | null;
 
 type Catalogs = ReadonlyMap<
   Common_AccountClient,
@@ -130,30 +130,93 @@ function field(row: Policy, key: string) {
   return typeof value === "string" ? value : "";
 }
 
-function validTier(value: unknown): value is number {
+/** Antigravity has models with an effort built into the ID. */
+function fixedEffort(client: string, model: string) {
+  if (client === "antigravity") {
+    return efforts.find((level) => model.endsWith("-" + level));
+  }
+}
+
+function ruleFamily(client: string, model: string) {
+  const level = fixedEffort(client, model);
+  return modelFamily(level ? model.slice(0, -level.length - 1) : model);
+}
+
+function modelTiers() {
+  const exact = new Map<string, number>();
+  const family = new Map<string, number>();
+  for (const rows of Object.values(defaultPolicy.kinds)) {
+    for (const row of rows) {
+      exact.set(modelKey(row.client, row.model), row.tier);
+      const name = ruleFamily(row.client, row.model);
+      if (!name) continue;
+      const key = modelKey(row.client, name);
+      // Where strength depends on an encoded effort, use the lowest tier for the base family.
+      family.set(key, Math.min(family.get(key) ?? row.tier, row.tier));
+      const level = fixedEffort(row.client, row.model);
+      if (level) family.set(modelKey(row.client, name + "-" + level), row.tier);
+    }
+  }
+  return { exact, family };
+}
+
+function knownTier(client: string, model: string) {
+  const name = ruleFamily(client, model);
+  const level = fixedEffort(client, model);
   return (
-    typeof value === "number" &&
-    Number.isInteger(value) &&
-    value >= 0 &&
-    value <= maxTier
+    shippedTiers.exact.get(modelKey(client, model)) ??
+    (name && level
+      ? shippedTiers.family.get(modelKey(client, name + "-" + level))
+      : undefined) ??
+    (name ? shippedTiers.family.get(modelKey(client, name)) : undefined)
   );
 }
 
-function modelTiers(tables: Policy | undefined) {
-  const tiers = new Map<string, number | null>();
-  for (const kind of kinds) {
-    const rows = tables?.[kind];
+function strengthReference(client: string) {
+  return client === "codex"
+    ? { name: modelName("gpt-6.1-terra"), tier: 2 }
+    : { name: modelName("sonnet"), tier: 3 };
+}
+
+/** Fill known strengths and reject new tiers outside the guided scale. */
+export function prepareRuleStrengths(
+  draft: Policy,
+  previous: Policy | undefined,
+) {
+  const tables = draft.kinds;
+  const saved = previous?.kinds;
+  if (!isPolicyObject(tables)) return;
+  for (const [kind, rows] of Object.entries(tables)) {
     if (!Array.isArray(rows)) continue;
+    const oldRows = isPolicyObject(saved) ? saved[kind] : undefined;
     for (const row of rows as unknown[]) {
-      if (!isPolicyObject(row) || !validTier(row.tier)) continue;
-      const key = modelKey(field(row, "client"), field(row, "model"));
-      tiers.set(
-        key,
-        tiers.has(key) && tiers.get(key) !== row.tier ? null : row.tier,
-      );
+      if (!isPolicyObject(row)) continue;
+      const client = field(row, "client");
+      if (row.tier == null) {
+        const tier = knownTier(client, field(row, "model"));
+        if (tier !== undefined) row.tier = tier;
+      }
+      if (typeof row.tier !== "number") continue;
+      if (
+        Number.isInteger(row.tier) &&
+        row.tier >= minStrength &&
+        row.tier <= maxStrength
+      )
+        continue;
+      if (
+        Array.isArray(oldRows) &&
+        oldRows.some(
+          (old: unknown) =>
+            isPolicyObject(old) &&
+            old.client === row.client &&
+            old.model === row.model &&
+            old.tier === row.tier,
+        )
+      )
+        continue;
+      throw new Error(text.invalidStrength(strengthReference(client).name));
     }
   }
-  return tiers;
 }
 
 type ManualEditor = {
@@ -170,8 +233,6 @@ function RuleRow(props: {
   disabled: boolean;
   manualEditor: ManualEditor;
   issue?: RuleIssue;
-  tierFor: TierLookup;
-  hold: Hold;
   onChange: (row: Policy) => void;
   onMove: (step: number) => void;
   onRemove: () => void;
@@ -190,18 +251,18 @@ function RuleRow(props: {
   const catalog = () => props.catalogs.get(client() as Common_AccountClient);
   const suggestions = () => catalog()?.suggestions();
   const models = () => suggestions()?.options.models ?? [];
-  const modelEntry = (modelId: string) =>
-    models().find((entry) => entry.id === modelId);
-  const listed = () => modelEntry(model());
-  // The pick evaluator reads effort suffixes on Antigravity models.
-  const encodedEffort = (modelId: string) =>
-    client() === "antigravity" &&
-    efforts.some((level) => modelId.endsWith("-" + level));
+  const listed = () => models().find((entry) => entry.id === model());
+  const encodedEffort = (modelId: string) => fixedEffort(client(), modelId);
+  const tierFor = (modelId: string) =>
+    knownTier(client(), modelEntry(models(), modelId)?.resolved_id ?? modelId);
   const availableEfforts = (modelId: string) => {
-    if (encodedEffort(modelId)) return [];
-    const entry = modelEntry(modelId);
-    if (!entry) return [];
-    const levels = entry.efforts ?? suggestions()?.options.efforts ?? [];
+    if (!modelId || encodedEffort(modelId)) return [];
+    const levels = modelEfforts(
+      models(),
+      modelId,
+      suggestions()?.options.efforts,
+      client() as Common_AccountClient,
+    );
     return efforts.filter((level) => levels.includes(level));
   };
   const allowedEfforts = () => availableEfforts(model());
@@ -224,13 +285,16 @@ function RuleRow(props: {
     props.manualEditor.close(manualHintId);
     onSettled(() => document.getElementById(id + "-model")?.focus());
   };
-  const changeModel = (value: string) => {
+  const changeModel = (value: string, keepEffort = true) => {
     if (value === model()) return;
     props.onChange({
       ...props.row,
       model: value,
-      effort: availableEfforts(value).includes(effort()) ? effort() : null,
-      tier: props.tierFor(client(), value),
+      effort:
+        keepEffort && availableEfforts(value).includes(effort())
+          ? effort()
+          : null,
+      tier: tierFor(value) ?? null,
     });
   };
   const applyManualModel = () => {
@@ -242,12 +306,21 @@ function RuleRow(props: {
       return;
     }
     endManualEdit();
-    changeModel(value);
+    const knownModel =
+      modelEntry(models(), value) || ruleFamily(client(), value);
+    changeModel(value, Boolean(knownModel));
   };
-  const [editingTier, setEditingTier] = createSignal(false);
-  // A press elsewhere takes the focus: the strength goes after the press.
-  const tierKept = props.hold(editingTier);
-  const needsTier = () => model() && (tierKept() || !validTier(props.row.tier));
+  const needsTier = () => Boolean(model()) && tierFor(model()) === undefined;
+  const reference = () => strengthReference(client());
+  const comparison = () => text.strengthComparison(reference().name);
+  const strengthOptions = () => {
+    const { tier } = reference();
+    return [
+      { value: String(tier - 1), label: text.strengthWeaker },
+      { value: String(tier), label: text.strengthSame },
+      { value: String(tier + 1), label: text.strengthStronger },
+    ];
+  };
   const missingModel = () => props.issue?.field === "model" && !model();
   const sourceId = id + "-source";
   const describe = () => (props.issue ? id + "-issue" : undefined);
@@ -281,7 +354,7 @@ function RuleRow(props: {
     },
     ...models().map((entry) => ({
       value: listedModel(entry.id),
-      label: entry.display_name ?? modelName(entry.id),
+      label: entryName(entry),
       description: entry.id,
     })),
     ...(model() && !listed()
@@ -357,7 +430,9 @@ function RuleRow(props: {
             <Dropdown
               id={id + "-model"}
               label={strings.modelPicker.model}
-              class={model() ? undefined : "pick-rule-placeholder"}
+              class={
+                model() ? "model-choice" : "model-choice pick-rule-placeholder"
+              }
               value={model() ? listedModel(model()) : ""}
               options={modelOptions()}
               disabled={controlsLocked() || source === "no-client"}
@@ -502,31 +577,19 @@ function RuleRow(props: {
       </Show>
       <Show when={needsTier()}>
         <div class="pick-rule-tier-input">
-          <label for={id + "-tier"}>{text.strength}</label>
-          <input
+          <label for={id + "-tier"}>{comparison()}</label>
+          <Dropdown
             id={id + "-tier"}
-            type="number"
-            min={0}
-            max={maxTier}
-            step={1}
-            value={tier() ?? ""}
+            label={comparison()}
+            value={String(tier() ?? "")}
+            options={strengthOptions()}
+            allowEmpty={text.chooseStrength}
             disabled={controlsLocked()}
-            aria-describedby={[id + "-tier-help", describe()]
-              .filter(Boolean)
-              .join(" ")}
-            onFocus={() => setEditingTier(true)}
-            onBlur={() => setEditingTier(false)}
-            onInput={(event) => {
-              const value = event.currentTarget.valueAsNumber;
-              props.onChange({
-                ...props.row,
-                tier: Number.isFinite(value) ? value : null,
-              });
-            }}
+            describedBy={describe()}
+            onChange={(value) =>
+              props.onChange({ ...props.row, tier: Number(value) })
+            }
           />
-          <span class="muted" id={id + "-tier-help"}>
-            {text.strengthHelp}
-          </span>
         </div>
       </Show>
       <Show when={props.issue}>{issueNotice()}</Show>
@@ -543,8 +606,6 @@ function RuleKind(props: {
   disabled: boolean;
   manualEditor: ManualEditor;
   issue?: RuleIssue;
-  tierFor: TierLookup;
-  hold: Hold;
   onChange: (rows: unknown[]) => void;
 }) {
   const controlsLocked = () =>
@@ -658,8 +719,6 @@ function RuleKind(props: {
                   disabled={props.disabled}
                   manualEditor={props.manualEditor}
                   issue={rowIssue(index)}
-                  tierFor={props.tierFor}
-                  hold={props.hold}
                   onChange={(updated) =>
                     props.onChange(
                       rows().map((item, i) => (i === index ? updated : item)),
@@ -742,11 +801,6 @@ export function PickRuleForm(props: {
   );
   const tables = () =>
     isPolicyObject(props.policy.kinds) ? props.policy.kinds : undefined;
-  const tiers = createMemo(() => modelTiers(tables()));
-  const tierFor: TierLookup = (client, model) => {
-    const key = modelKey(client, model);
-    return shippedTiers.get(key) ?? tiers().get(key) ?? null;
-  };
 
   return (
     <div class="pick-rule-form">
@@ -765,8 +819,6 @@ export function PickRuleForm(props: {
                 disabled={props.disabled}
                 manualEditor={props.manualEditor}
                 issue={props.issue}
-                tierFor={tierFor}
-                hold={props.hold}
                 onChange={(rows) =>
                   props.onChange({
                     ...props.policy,

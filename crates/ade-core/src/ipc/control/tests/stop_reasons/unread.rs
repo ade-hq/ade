@@ -447,6 +447,7 @@ fn tells_person(core: &Core, agent: &Agent, wait: &crate::wire::terminals::Waits
         &waits::Reading {
             wait: wait.clone(),
             queued,
+            immediate_undated_notice: None,
         },
         recipient,
         at,

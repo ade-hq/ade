@@ -671,6 +671,451 @@ async fn two_stale_accounts_share_the_five_second_wait_of_one_press() {
     assert_eq!(vendor.launches.load(Ordering::SeqCst), 0);
 }
 
+/// The answer about extra charges is older than a start accepts.
+fn charges_are_old(core: &Core, account: &Account) {
+    let old = "UPDATE accounts SET extra_charge_evidence =
+        json_set(extra_charge_evidence, '$.program.at', ?2) WHERE id = ?1";
+    let changed = core
+        .db()
+        .execute(old, params![account.id, now() - HOUR_MS / 10]);
+    assert_eq!(changed.unwrap(), 1);
+}
+
+async fn wait_for_account_gate(core: &Core, account: &Account) {
+    wait(
+        "the stopped account's periodic gate check to finish",
+        || (!core.service().pty.test_account_gate_pending(&account.id)).then_some(()),
+    )
+    .await;
+}
+
+fn assert_charges_are_old(core: &Core, account: &Account, scene: &str) {
+    let service = core.service();
+    let row = store(core)
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap();
+    let observed = row
+        .charges
+        .evidence
+        .program
+        .expect("the recorded charge answer");
+    let age = now() - observed.at;
+    assert!(
+        age > service.accounts.limits.fresh_ms,
+        "{scene}: fresh charge answer before the press: {:?}, age {age} ms",
+        observed.answer
+    );
+}
+
+fn assert_numbers_are_old(core: &Core, account: &Account, old: i64, scene: &str) {
+    let row = store(core)
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap();
+    let reading = row.account.limits.expect("the recorded numbers");
+    assert_eq!(
+        reading.read_at,
+        timestamp(old),
+        "{scene}: newer numbers before the press"
+    );
+}
+
+/// The agent `worker` after a start by the plan. The person has stopped it.
+async fn worker_at_rest(owner: &mut Client, vendor: &ClaudeProbe, project: &str) -> Value {
+    let started = ok(&start(owner, project, "worker").await).clone();
+    wait("the first Claude process", || {
+        (vendor.launches.load(Ordering::SeqCst) == 1).then_some(())
+    })
+    .await;
+    ok(&owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await);
+    started
+}
+
+/// Event: the person starts an agent again, and its account is asked about extra charges. Meanwhile
+/// they stop the agent in another window, or remove it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_while_extra_charges_are_checked_wins_over_the_start() {
+    if !claude_usage_is_supported() {
+        return;
+    }
+    for (op, refusal) in [("agent.stop", "interrupted"), ("role.remove", "not_found")] {
+        let core = core();
+        let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let account = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
+        works_on_all(&core, &project);
+        read(&mut owner, &account).await;
+        let started = worker_at_rest(&mut owner, &vendor, &project).await;
+        wait_for_account_gate(&core, &account).await;
+        charges_are_old(&core, &account);
+        let release = Arc::new(AtomicBool::new(false));
+        *vendor.reply.lock().unwrap() = ClaudeReply::Held {
+            release: release.clone(),
+            enabled: false,
+        };
+        let before = vendor.reads.load(Ordering::SeqCst);
+        let mut window = core.owner().await;
+        assert_charges_are_old(&core, &account, op);
+        let press = tokio::spawn(async move { start(&mut window, &project, "worker").await });
+        wait("the charge question", || {
+            (vendor.reads.load(Ordering::SeqCst) > before).then_some(())
+        })
+        .await;
+
+        let args = if op == "agent.stop" {
+            stop(&started)
+        } else {
+            json!({"role_id": started["role"]["id"]})
+        };
+        ok(&owner.mutation(op, args, Uuid::now_v7()).await);
+        assert!(!press.is_finished(), "{op}: the press waits for the answer");
+        release.store(true, Ordering::SeqCst);
+
+        let answer = press.await.unwrap();
+        assert_eq!(
+            answer["error"]["code"], refusal,
+            "the start goes on after {op}: {answer}"
+        );
+        assert_eq!(vendor.launches.load(Ordering::SeqCst), 1, "{op}");
+    }
+}
+
+async fn wait_for_refusal_question(
+    vendor: &ClaudeProbe,
+    reads_before: usize,
+    launches_before: usize,
+    press: &mut tokio::task::JoinHandle<Value>,
+    scene: &str,
+) {
+    let vendor_event = async {
+        loop {
+            let launched = vendor.launches.load(Ordering::SeqCst) > launches_before;
+            if vendor.reads.load(Ordering::SeqCst) > reads_before {
+                return true;
+            }
+            if launched {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let question_bound = BOUND * 2;
+    tokio::select! {
+        biased;
+        asked = vendor_event => {
+            if !asked {
+                let answer = if press.is_finished() {
+                    Some((&mut *press).await.unwrap())
+                } else {
+                    None
+                };
+                panic!("{scene}: started without a question to the client; press answer: {answer:?}");
+            }
+        }
+        answer = &mut *press => {
+            let answer = answer.unwrap();
+            if vendor.reads.load(Ordering::SeqCst) > reads_before {
+                panic!("{scene}: the press answered before the interruption: {answer}");
+            }
+            let event = if answer["ok"] == true { "started" } else { "answered" };
+            panic!("{scene}: {event} without a question to the client; press answer: {answer}");
+        }
+        _ = tokio::time::sleep(question_bound) => {
+            panic!("{scene}: no question to the client after {} s; the press is still pending", question_bound.as_secs());
+        }
+    }
+}
+
+/// What happens to the agent while the client is asked and says nothing.
+#[derive(Clone, Copy, Debug)]
+enum Meanwhile {
+    Stopped,
+    Removed,
+    Renamed,
+    Nothing,
+}
+
+/// The answer to a person's press whose question ends as a refusal. `chosen`: on the account they
+/// chose, which is used up by old numbers; without it by the plan, whose account has an old answer
+/// about extra charges. Beside it, whether the press has chosen again.
+async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) -> (Value, bool) {
+    let core = core();
+    let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
+    plan(&core, &project, &[(&account, None)], &[], false);
+    read(&mut owner, &account).await;
+    let started = worker_at_rest(&mut owner, &vendor, &project).await;
+    let role = started["role"]["id"].clone();
+    wait_for_account_gate(&core, &account).await;
+    if chosen {
+        account.reading_at(&core, 100, now() + HOUR_MS, now() - HOUR_MS / 10);
+        super::super::choice::choose(&core, &role, &account);
+    } else {
+        charges_are_old(&core, &account);
+    }
+    let release = Arc::new(AtomicBool::new(false));
+    *vendor.reply.lock().unwrap() = ClaudeReply::Held {
+        release: release.clone(),
+        enabled: false,
+    };
+    let before = vendor.reads.load(Ordering::SeqCst);
+    let launches_before = vendor.launches.load(Ordering::SeqCst);
+    let gate = matches!(meanwhile, Meanwhile::Renamed).then(|| core.service().pty.park_choice());
+    let mut window = core.owner().await;
+    let restart = json!({"role_id": role, "expect_generation": 1, "grace_ms": 0,
+        "session": "new"});
+    let restarts = op == "agent.relaunch";
+    let scene = format!("{op}, chosen={chosen}, meanwhile={meanwhile:?}");
+    if !chosen {
+        assert_charges_are_old(&core, &account, &scene);
+    }
+    let mut press = tokio::spawn(async move {
+        if restarts {
+            let id = Uuid::now_v7();
+            window.mutation("agent.relaunch", restart, id).await
+        } else {
+            start(&mut window, &project, "worker").await
+        }
+    });
+    wait_for_refusal_question(&vendor, before, launches_before, &mut press, &scene).await;
+    match meanwhile {
+        Meanwhile::Stopped => {
+            let stop = stop(&started);
+            ok(&owner.mutation("agent.stop", stop, Uuid::now_v7()).await);
+        }
+        Meanwhile::Removed => {
+            let id = json!({"role_id": role});
+            ok(&owner.mutation("role.remove", id, Uuid::now_v7()).await);
+        }
+        Meanwhile::Renamed => {
+            let title = "UPDATE roles SET title = 'renamed' WHERE id = ?1";
+            assert_eq!(core.db().execute(title, [role.as_str()]).unwrap(), 1);
+        }
+        Meanwhile::Nothing => {}
+    }
+    assert!(!press.is_finished(), "{op}: the press waits for the answer");
+    let mut again = false;
+    if let Some(gate) = gate {
+        again = wait("the press to choose again or to end", || {
+            let parks = gate.parks_within(Duration::ZERO);
+            (parks || press.is_finished()).then_some(parks)
+        })
+        .await;
+        gate.open();
+    }
+    let answer = press.await.unwrap();
+    release.store(true, Ordering::SeqCst);
+    assert_eq!(vendor.launches.load(Ordering::SeqCst), 1, "{op}: {answer}");
+    (answer["error"].clone(), again)
+}
+
+/// Event: the client says nothing for the five seconds of a press, so the start is refused, by an
+/// offer to start anyway where the account is used up. Meanwhile the person has stopped the agent,
+/// has removed it, has renamed it, or has done nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_a_question_wins_over_its_refusal() {
+    if !claude_usage_is_supported() {
+        return;
+    }
+    for (op, chosen) in [
+        ("agent.start", true),
+        ("agent.relaunch", true),
+        ("agent.start", false),
+        ("agent.relaunch", false),
+    ] {
+        let ((stopped, _), (removed, _), (renamed, again), (nothing, _)) = tokio::join!(
+            refused_after_a_question(op, chosen, Meanwhile::Stopped),
+            refused_after_a_question(op, chosen, Meanwhile::Removed),
+            refused_after_a_question(op, chosen, Meanwhile::Renamed),
+            refused_after_a_question(op, chosen, Meanwhile::Nothing),
+        );
+        let refusal = if chosen {
+            "account_unusable"
+        } else {
+            "no_account"
+        };
+        assert_eq!(
+            [
+                &stopped["code"],
+                &removed["code"],
+                &renamed["code"],
+                &nothing["code"]
+            ],
+            ["interrupted", "not_found", refusal, refusal],
+            "{op}, an account of their choice {chosen}: the refusal goes out first: {stopped}"
+        );
+        assert!(again, "{op}: a renamed agent is not chosen for again");
+        for refused in [&renamed, &nothing] {
+            let offer = &refused["details"]["confirm_full_limit"]["read_at"];
+            assert_eq!(offer.is_string(), chosen, "{op}: the offer: {refused}");
+        }
+    }
+}
+
+/// Event: the agent gets another title while the first account is asked about extra charges, so the
+/// press chooses again. By then the first account is on hold, and the second one stays silent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_that_chooses_again_waits_five_seconds_for_charges_in_all() {
+    if !claude_usage_is_supported() {
+        return;
+    }
+    for op in ["agent.start", "agent.relaunch"] {
+        let core = core();
+        let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let client = AccountClient::ClaudeCode;
+        let first = register(&core, &mut owner, client, "unknown").await;
+        let second = register_with_home(&core, &mut owner, client, "unknown", "second").await;
+        let both = [(&first, None), (&second, None)];
+        plan(&core, &project, &both, &[], false);
+        for account in [&first, &second] {
+            read(&mut owner, account).await;
+        }
+        let started = worker_at_rest(&mut owner, &vendor, &project).await;
+        for account in [&first, &second] {
+            wait_for_account_gate(&core, account).await;
+            charges_are_old(&core, account);
+        }
+        let [release_first, release_second] = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
+        *vendor.reply.lock().unwrap() = ClaudeReply::Held {
+            release: release_first.clone(),
+            enabled: false,
+        };
+        let before = vendor.reads.load(Ordering::SeqCst);
+        let gate = core.service().pty.park_choice();
+        let role = started["role"]["id"].clone();
+        let args = json!({"role_id": role, "expect_generation": 1, "grace_ms": 0,
+            "session": "new", "by_plan": true});
+        for account in [&first, &second] {
+            assert_charges_are_old(&core, account, op);
+        }
+        let press = tokio::spawn(async move {
+            if op == "agent.start" {
+                start(&mut owner, &project, "worker").await
+            } else {
+                owner.mutation(op, args, Uuid::now_v7()).await
+            }
+        });
+        wait("the first charge question", || {
+            (vendor.reads.load(Ordering::SeqCst) > before).then_some(())
+        })
+        .await;
+        let title = "UPDATE roles SET title = 'renamed' WHERE id = ?1";
+        assert_eq!(core.db().execute(title, [role.as_str()]).unwrap(), 1);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        *vendor.reply.lock().unwrap() = ClaudeReply::Held {
+            release: release_second.clone(),
+            enabled: false,
+        };
+        release_first.store(true, Ordering::SeqCst);
+        assert!(gate.parks_within(BOUND), "{op}: it does not choose again");
+        super::super::holds::write_hold(&store(&core), &first.id, now() + HOUR_MS);
+        gate.open();
+
+        let answer = tokio::time::timeout(Duration::from_secs(4), press).await;
+        release_second.store(true, Ordering::SeqCst);
+        let answer = answer.unwrap_or_else(|_| panic!("{op}: five seconds more for the press"));
+        let answer = answer.unwrap();
+        assert_eq!(answer["error"]["code"], "no_account", "{op}: {answer}");
+        assert_eq!(vendor.reads.load(Ordering::SeqCst), before + 2, "{op}");
+        assert_eq!(vendor.launches.load(Ordering::SeqCst), 1, "{op}");
+    }
+}
+
+/// Event: a person starts an agent on the account they chose, which by its old numbers is used up.
+/// It is asked, and meanwhile the agent gets another title and another chosen account, used up by
+/// old numbers too. That one stays silent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chosen_account_is_asked_within_the_same_five_seconds() {
+    use super::super::choice::choose;
+
+    if !claude_usage_is_supported() {
+        return;
+    }
+    for op in ["agent.start", "agent.relaunch"] {
+        let core = core();
+        let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let client = AccountClient::ClaudeCode;
+        let first = register(&core, &mut owner, client, "unknown").await;
+        let second = register_with_home(&core, &mut owner, client, "unknown", "second").await;
+        let both = [(&first, None), (&second, None)];
+        plan(&core, &project, &both, &[], false);
+        for account in [&first, &second] {
+            read(&mut owner, account).await;
+        }
+        let started = worker_at_rest(&mut owner, &vendor, &project).await;
+        let role = started["role"]["id"].clone();
+        let old = now() - HOUR_MS / 10;
+        for account in [&first, &second] {
+            wait_for_account_gate(&core, account).await;
+            account.reading_at(&core, 100, now() + HOUR_MS, old);
+        }
+        choose(&core, &role, &first);
+        let [release_first, release_second] = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
+        *vendor.reply.lock().unwrap() = ClaudeReply::Held {
+            release: release_first.clone(),
+            enabled: false,
+        };
+        let before = vendor.reads.load(Ordering::SeqCst);
+        let gate = core.service().pty.park_choice();
+        let args = json!({"role_id": role, "expect_generation": 1, "grace_ms": 0,
+            "session": "new"});
+        for account in [&first, &second] {
+            assert_numbers_are_old(&core, account, old, op);
+        }
+        let press = tokio::spawn(async move {
+            if op == "agent.start" {
+                start(&mut owner, &project, "worker").await
+            } else {
+                owner.mutation(op, args, Uuid::now_v7()).await
+            }
+        });
+        wait("the question to the first chosen account", || {
+            (vendor.reads.load(Ordering::SeqCst) > before).then_some(())
+        })
+        .await;
+        let title = "UPDATE roles SET title = 'renamed' WHERE id = ?1";
+        assert_eq!(core.db().execute(title, [role.as_str()]).unwrap(), 1);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        *vendor.reply.lock().unwrap() = ClaudeReply::Held {
+            release: release_second.clone(),
+            enabled: false,
+        };
+        release_first.store(true, Ordering::SeqCst);
+        assert!(gate.parks_within(BOUND), "{op}: it does not choose again");
+        choose(&core, &role, &second);
+        gate.open();
+
+        let answer = tokio::time::timeout(Duration::from_secs(4), press).await;
+        release_second.store(true, Ordering::SeqCst);
+        let answer =
+            answer.unwrap_or_else(|_| panic!("{op}: five seconds more for the chosen account"));
+        let answer = answer.unwrap();
+        let details = &answer["error"]["details"];
+        assert_eq!(details["account_id"], second.id, "{op}: {answer}");
+        assert_eq!(
+            details["confirm_full_limit"]["read_at"],
+            timestamp(old),
+            "{op}: {answer}"
+        );
+        assert_eq!(vendor.reads.load(Ordering::SeqCst), before + 2, "{op}");
+        assert_eq!(vendor.launches.load(Ordering::SeqCst), 1, "{op}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_expiry_needs_a_new_top_up_answer_when_the_returning_identity_is_unclear() {
     use crate::wire::accounts::{AccountOverage, SignInState};

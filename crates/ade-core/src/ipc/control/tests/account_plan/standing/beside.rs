@@ -284,8 +284,7 @@ async fn questions_of_standing_agents_hold_a_start_back_for_one_interval() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;
-    let first = Role::limited(&core, &mut owner, &pair, "first").await;
-    let second = Role::limited(&core, &mut owner, &pair, "second").await;
+    let (first, second) = Role::two_limited(&core, &mut owner, &pair, ["first", "second"]).await;
     two_looks(&core).await;
     let reset = now() - 30 * MINUTE;
     two_hours_ago(&core, &pair, &[&first], reset);
@@ -414,10 +413,15 @@ async fn an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_o
     if !has_a_probe() {
         return;
     }
-    use super::extra_usage::{extra_usage_for, with_extra_usage};
+    use super::extra_usage::extra_usage_for;
 
-    let (core, vendor, mut owner, pair) = with_extra_usage().await;
+    // The default reading interval: the gate's own look at the account asks nothing beside the start.
+    let (core, vendor, mut owner, pair) = with_pair(looks_often("")).await;
+    vendor.updated.store(true, Ordering::SeqCst);
+    let read = now() - 2 * MINUTE;
+    five_hour(&core, &pair.first, (20, now() + FIVE_HOURS), read);
     extra_usage_for(&vendor, &mut owner, &pair.first, false).await;
+    five_hour(&core, &pair.second, (20, now() + FIVE_HOURS), read);
     extra_usage_for(&vendor, &mut owner, &pair.second, false).await;
     let (lead, launch) = core
         .launch(&mut owner, &pair.project, &pair.second.id, "pm", "pm")
@@ -510,5 +514,64 @@ async fn a_beside_charge_answer_with_old_numbers_cannot_confirm_no_extra_charges
 async fn a_fresh_charge_answer_beside_a_newer_live_reading_keeps_the_live_numbers() {
     if has_a_probe() {
         charge_read_beside_live_numbers(5_000, 1_000, "none").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_visible_read_asks_claude_only_beside_a_confirmed_idle_agent() {
+    if !has_a_probe() {
+        return;
+    }
+    for working in [false, true] {
+        let (core, vendor, mut owner, pair, mut role) = alone(looks_often("")).await;
+        if working {
+            role.reports("UserPromptSubmit", json!({"prompt":"Keep working"}))
+                .await;
+            wait("the agent left its proven rest", || {
+                (role.state(&core) != "waiting_input").then_some(())
+            })
+            .await;
+        }
+        let reset = now() + 240 * MINUTE;
+        let stale = now() - 6 * MINUTE;
+        five_hour(&core, &pair.first, (20, reset), stale);
+        vendor.says(35, reset);
+        let previous = stored(&core, &pair.first);
+        let before = vendor.asked();
+        let watch = owner
+            .req("usage.limits.watch", json!({"account_ids":[pair.first.id]}))
+            .await;
+        assert_eq!(
+            watch["ok"], true,
+            "the visible limits lease is accepted: {watch}"
+        );
+
+        tokio::time::timeout(BOUND, async {
+            loop {
+                let frame = owner.req("usage.limits", json!({})).await;
+                let row = ok(&frame)["accounts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["account_id"] == pair.first.id)
+                    .unwrap();
+                if if working {
+                    row["renewal"]["state"] == "working"
+                } else {
+                    row["reading"]["windows"][0]["used_percent"] == 35
+                } {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the display received a fresh number or a working state");
+        assert_eq!(vendor.asked() - before, usize::from(!working));
+        assert_eq!(
+            stored(&core, &pair.first),
+            previous,
+            "the status-line reading remains the admission reading"
+        );
     }
 }

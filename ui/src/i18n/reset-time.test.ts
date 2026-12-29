@@ -42,3 +42,24 @@ for (const language of languages)
       expect(say(later)).toMatch(new RegExp(word + date));
     }
   });
+
+test.each([
+  [
+    "en",
+    "The letter is waiting: the agent is at its Codex limit. It resets at\u00a013:00.",
+    "The letter is waiting: the agent is at its Codex limit. It resets Jan 2 at\u00a013:00.",
+  ],
+  [
+    "ru",
+    "Письмо ждёт: агент на лимите Codex, сброс в\u00a013:00.",
+    "Письмо ждёт: агент на лимите Codex, сброс 2 янв. в\u00a013:00.",
+  ],
+] as const)("dates the sender's reset in %s", (language, sameDay, nextYear) => {
+  const day = new Date(now);
+  day.setHours(13, 0, 0, 0);
+  const anotherDay = new Date(day.getFullYear() + 1, 0, 2, 13);
+  const { sender } = catalogs[language].waiting.undatedLimit;
+
+  expect(sender("Codex", day.toISOString())).toBe(sameDay);
+  expect(sender("Codex", anotherDay.toISOString())).toBe(nextYear);
+});

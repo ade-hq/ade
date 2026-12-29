@@ -11,6 +11,7 @@ mod extra_usage;
 mod failback_reset;
 mod failed_answers;
 mod forbidden;
+mod held_conversation;
 mod history;
 mod holds;
 mod introduction;
@@ -20,6 +21,7 @@ mod kept_reserve;
 mod late_or_never;
 mod mail_wake;
 mod model_rows;
+mod move_steps;
 mod named_model;
 mod never_numbered;
 mod new_project;
@@ -45,6 +47,7 @@ mod slowdown;
 mod standing;
 mod team_dialogue;
 mod unknown_cost;
+mod unknown_limit;
 mod unread_wait;
 mod unseen_payer;
 mod viewed_tab;
@@ -52,8 +55,13 @@ mod who_chose;
 mod window_close;
 
 use std::{
+    cell::Cell,
     collections::HashMap,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    panic::Location,
+    sync::{
+        TryLockError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::Instant,
 };
 
@@ -118,11 +126,18 @@ impl Account {
         }
     }
 
+    #[track_caller]
     fn reading(&self, core: &Core, percent: u8, reset: i64) {
         self.reading_at(core, percent, reset, now());
     }
 
+    #[track_caller]
     fn reading_at(&self, core: &Core, percent: u8, reset: i64, at: i64) {
+        under_lock(core, || self.write_reading(core, percent, reset, at));
+    }
+
+    /// For a caller that holds the store's lock itself.
+    fn write_reading(&self, core: &Core, percent: u8, reset: i64, at: i64) {
         let source = if self.client == AccountClient::Codex {
             "codex_app_server"
         } else {
@@ -162,6 +177,41 @@ impl Account {
         )
         .unwrap();
     }
+}
+
+const STORE_BOUND: Duration = Duration::from_secs(20);
+
+/// Changes the store under the core's own lock. The core reads a generation, an account or a
+/// recovery and saves it whole in one hold: a write beside the lock would be lost in that save.
+/// One inside another belongs to the outer hold. A caller that has locked the store in another way
+/// would wait for itself, so the wait is bounded and names it.
+#[track_caller]
+fn under_lock<T>(core: &Core, write: impl FnOnce() -> T) -> T {
+    thread_local!(static HELD: Cell<bool> = const { Cell::new(false) });
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            HELD.set(false);
+        }
+    }
+    if HELD.get() {
+        return write();
+    }
+    let store = core.service().store_handle().unwrap();
+    let (caller, bound) = (Location::caller(), Instant::now() + STORE_BOUND);
+    let _held = loop {
+        match store.try_lock() {
+            Ok(held) => break held,
+            Err(TryLockError::WouldBlock) => {
+                assert!(Instant::now() < bound, "the store stays locked at {caller}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(TryLockError::Poisoned(_)) => panic!("store poisoned at {caller}"),
+        }
+    };
+    HELD.set(true);
+    let _release = Release;
+    write()
 }
 
 fn plan(
@@ -292,6 +342,9 @@ const SAYS_NOTHING: &str = "codex-says-nothing";
 /// In the account's folder: this Codex ends before it says anything about its limits.
 const TELLS_NO_LIMITS: &str = "codex-tells-no-limits";
 
+/// An override for the stand-in's answer to account/rateLimits/read.
+const CODEX_LIMIT_ANSWER: &str = "codex-limit-answer.json";
+
 /// In the account's folder: who this Codex says is signed in, instead of ChatGPT.
 const SIGNED_IN_WITH: &str = "codex-signed-in-with";
 
@@ -342,51 +395,111 @@ fn fake_codex_at_version(
     on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
     on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
 ) -> mpsc::Receiver<Launch> {
+    fake_codex_with_version_and_limit(core, version, on_request, on_launch, || 20)
+}
+
+fn fake_codex_with_limit(
+    core: &Core,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+    used_percent: impl Fn() -> usize + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
+    fake_codex_with_version_and_limit(core, "0.177.0", on_request, on_launch, used_percent)
+}
+
+fn fake_codex_with_version_and_limit(
+    core: &Core,
+    version: &'static str,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+    used_percent: impl Fn() -> usize + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
+    fake_codex_with_limit_reply(core, version, on_request, on_launch, move || {
+        json!({"rateLimits":{"limitId":"codex","primary":{
+            "usedPercent":used_percent(),"windowDurationMins":300,"resetsAt":now()/1000+3600,
+        }}})
+    })
+}
+
+fn fake_codex_with_limit_reply(
+    core: &Core,
+    version: &'static str,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+    limits: impl Fn() -> Value + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
     let program = core.root.path().join("bin/codex");
     // The fake process table runs this program. Give the launcher a native shape
     // so the test can supply its observation of the spawned Codex process.
     fs::write(&program, "fixture Codex executable").unwrap();
     let (send, receive) = mpsc::channel();
-    core.machine.register_program(program, Arc::new(move |ctx: ProcCtx, args| {
-        if args == ["--version"] {
-            ctx.write_out(format!("codex-cli {version}\n").as_bytes()).unwrap();
-        } else if args.last().is_some_and(|last| last == "app-server") {
-            let mut buffer = Vec::new();
-            while let Some(request) = protocol_line(&ctx, &mut buffer) {
-                let method = request["method"].as_str().unwrap_or_default();
-                on_request(&ctx, method);
-                let result = match method {
-                    "initialize" => json!({"userAgent":"fixture"}),
-                    "account/read" => codex_account(&ctx),
-                    "account/rateLimits/read" if ctx.environment().get(OsStr::new("CODEX_HOME"))
-                        .is_some_and(|home| Path::new(home).join(TELLS_NO_LIMITS).exists()) => return,
-                    "account/rateLimits/read" => json!({"rateLimits":{"limitId":"codex","primary":{
-                        "usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600,
-                    }}}),
-                    "config/read" => match codex_settings(&ctx) {
-                        Some(settings) => settings,
-                        None => return,
-                    },
-                    _ => continue,
-                };
-                if ctx.write_out(format!("{}\n", json!({"id":request["id"],"result":result})).as_bytes()).is_err() {
-                    return;
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(format!("codex-cli {version}\n").as_bytes())
+                    .unwrap();
+            } else if args.last().is_some_and(|last| last == "app-server") {
+                let mut buffer = Vec::new();
+                while let Some(request) = protocol_line(&ctx, &mut buffer) {
+                    let method = request["method"].as_str().unwrap_or_default();
+                    on_request(&ctx, method);
+                    let result = match method {
+                        "initialize" => json!({"userAgent":"fixture"}),
+                        "account/read" => codex_account(&ctx),
+                        "account/rateLimits/read"
+                            if ctx.environment().get(OsStr::new("CODEX_HOME")).is_some_and(
+                                |home| Path::new(home).join(TELLS_NO_LIMITS).exists(),
+                            ) =>
+                        {
+                            return;
+                        }
+                        "account/rateLimits/read" => ctx
+                            .environment()
+                            .get(OsStr::new("CODEX_HOME"))
+                            .and_then(|home| {
+                                fs::read(Path::new(home).join(CODEX_LIMIT_ANSWER)).ok()
+                            })
+                            .map_or_else(&limits, |answer| {
+                                serde_json::from_slice(&answer).unwrap()
+                            }),
+                        "config/read" => match codex_settings(&ctx) {
+                            Some(settings) => settings,
+                            None => return,
+                        },
+                        _ => continue,
+                    };
+                    if ctx
+                        .write_out(
+                            format!("{}\n", json!({"id":request["id"],"result":result})).as_bytes(),
+                        )
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            } else {
+                let resume = args.windows(2).find(|pair| pair[0] == "resume");
+                let session =
+                    resume.map_or_else(|| Uuid::now_v7().to_string(), |pair| pair[1].clone());
+                on_launch(ctx.pid(), resume.is_some());
+                send.send(Launch {
+                    pid: ctx.pid(),
+                    env: ctx.environment().clone(),
+                    args,
+                    session,
+                    input_bytes: Default::default(),
+                })
+                .unwrap();
+                loop {
+                    match ctx.next_event(true, BOUND) {
+                        Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) => {}
+                        _ => return,
+                    }
                 }
             }
-        } else {
-            let resume = args.windows(2).find(|pair| pair[0] == "resume");
-            let session =
-                resume.map_or_else(|| Uuid::now_v7().to_string(), |pair| pair[1].clone());
-            on_launch(ctx.pid(), resume.is_some());
-            send.send(Launch {pid:ctx.pid(), env:ctx.environment().clone(), args, session, input_bytes:Default::default()}).unwrap();
-            loop {
-                match ctx.next_event(true, BOUND) {
-                    Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) => {}
-                    _ => return,
-                }
-            }
-        }
-    }));
+        }),
+    );
     receive
 }
 
@@ -1096,6 +1209,107 @@ struct Pair {
 }
 
 pub(super) const SAFE_CLAUDE_MANAGED_SETTINGS: &str = r#"{"disableAllHooks":false}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_continuation_without_a_saved_model_uses_the_destination_catalogue() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None)],
+        &[],
+        false,
+    );
+    let model = "claude-opus-5-6";
+    {
+        let service = core.service();
+        let handle = service.store_handle().unwrap();
+        let row = handle
+            .lock()
+            .unwrap()
+            .account(&pair.second.id)
+            .unwrap()
+            .unwrap();
+        let directory = service.platform.paths.dirs().cache.join("model-lists");
+        fs::create_dir_all(&directory).unwrap();
+        let list = json!({
+            "home": row.file_id,
+            "path": row.canonical.as_path(),
+            "read_at": now(),
+            "default": model,
+            "models": [{
+                "id": "opus",
+                "resolved_id": model,
+                "display_name": "Opus",
+                "efforts": ["low", "medium", "high", "xhigh"],
+                "output_micros_per_mtok": null
+            }]
+        });
+        fs::write(
+            directory.join(format!("{}.json", pair.second.id)),
+            list.to_string(),
+        )
+        .unwrap();
+    }
+    core.restart();
+    owner = core.owner().await;
+    core.service().pty.test_queue_turn_gates();
+    let (mut catalog, _) = core
+        .hello(core.owner_pid, None, &["accounts", "account_model_catalog"])
+        .await;
+    let response = catalog
+        .req(
+            "account.model_options",
+            json!({
+                "client": "claude_code", "account_id": pair.second.id, "project_id": pair.project
+            }),
+        )
+        .await;
+    let options = ok(&response);
+    assert_eq!(options["catalog"]["source"], "vendor_client");
+    assert_eq!(options["models"][0]["resolved_id"], model);
+
+    let started = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id": pair.project, "role": {"key": "pm", "title": "PM"},
+                "client": "claude_code", "account_id": pair.first.id,
+                "cwd": {"kind": "project"}, "control": {"set": "pm"}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let started = ok(&started);
+    let role = started["role"]["id"].as_str().unwrap();
+    assert!(started["role"]["model"].is_null());
+    let source = last_launch(&core);
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &source, false).await;
+    idle(&core, &mut peer, terminal, &source).await;
+    let handle = core.service().store_handle().unwrap();
+    handle
+        .lock()
+        .unwrap()
+        .apply(&[Change::ClearRoleAccounts(role)])
+        .unwrap();
+    pair.first.reading(&core, 100, now() + 3_600_000);
+
+    let args = json!({
+        "role_id": role, "expect_generation": 1, "session": "resume",
+        "expect_account_id": pair.second.id, "model": null, "grace_ms": 0
+    });
+    let pressed =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let resumed = last_launch(&core);
+    assert_resume(&resumed, &pair.second, &source);
+    let next = json!({"id": terminal["id"], "generation": 2});
+    let _peer = verified_claude(&core, &next, &resumed, true).await;
+    ok(&pressed.await.unwrap());
+    assert_model(&resumed, model);
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_claude_start_keeps_policy_models_and_checks_each_account() {

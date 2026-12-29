@@ -1,6 +1,8 @@
 use std::{
+    cell::Cell,
+    collections::BTreeMap,
     sync::{Weak, mpsc},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +18,76 @@ use crate::{
 };
 
 pub(crate) const DEFAULT_FRESH_MS: i64 = 300_000;
+pub(crate) const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
+
+/// The seconds that one press of a person may still spend on questions about limits and extra
+/// charges, however many accounts it asks and however often it chooses. Only the waiting counts.
+pub(crate) struct PressedWait {
+    left: Cell<Duration>,
+    gate_read: Cell<Option<(String, PressedLimitAnswer)>>,
+}
+
+#[derive(Default)]
+pub(crate) struct PressedLimitAnswer {
+    pub(crate) fresh: Option<String>,
+    pub(crate) proof: Option<super::agy_usage::Proof>,
+}
+
+impl Default for PressedWait {
+    fn default() -> Self {
+        Self {
+            left: Cell::new(PRESSED_CHARGE_WAIT),
+            gate_read: Cell::new(None),
+        }
+    }
+}
+
+impl PressedWait {
+    pub(crate) fn is_spent(&self) -> bool {
+        self.left.get().is_zero()
+    }
+
+    pub(crate) fn deadline(&self) -> Instant {
+        Instant::now() + self.left.get()
+    }
+
+    /// The time of the reading that this question brought, if one came in what is left.
+    /// An answer to a question from before `stop` cannot stand in for this one.
+    pub(crate) fn ask_after(
+        &self,
+        service: &Service,
+        account: String,
+        stop: Option<i64>,
+    ) -> Option<String> {
+        let answer = self.ask_with_proof(service, account.clone(), stop);
+        let fresh = answer.fresh.clone();
+        self.gate_read.set(Some((account, answer)));
+        fresh
+    }
+
+    /// The start gate returns only whether it asked. Keep its answer with the press for the launch.
+    pub(crate) fn take_gate_read(&self, account: &str) -> Option<PressedLimitAnswer> {
+        let (asked, answer) = self.gate_read.take()?;
+        (asked == account).then_some(answer)
+    }
+
+    pub(crate) fn ask_with_proof(
+        &self,
+        service: &Service,
+        account: String,
+        stop: Option<i64>,
+    ) -> PressedLimitAnswer {
+        self.with_time(|until| service.wait_for_pressed_charge_reading(account, stop, until))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn with_time<T>(&self, run: impl FnOnce(Instant) -> T) -> T {
+        let (left, began) = (self.left.get(), Instant::now());
+        let result = run(began + left);
+        self.left.set(left.saturating_sub(began.elapsed()));
+        result
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -109,6 +181,8 @@ pub(crate) struct Evidence {
     sign_in: Option<SignInScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recovery_wait: Option<RecoveryWait>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) undated_limit_wait: Option<UndatedLimitWait>,
 }
 
 /// One retry schedule for all recoveries on this account and sign-in.
@@ -123,6 +197,24 @@ pub(crate) struct RecoveryWait {
     pub(crate) floor_until: Option<i64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) notified: bool,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct UndatedLimitWait {
+    pub(crate) due_at: Option<i64>,
+    // An older record was only created by the handoff.
+    #[serde(default = "undated_handoff_started")]
+    pub(crate) handed_off: bool,
+    /// The notified stop of each terminal, by its original generation and time.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) told: BTreeMap<String, (u64, i64)>,
+    /// The terminal and time of the last immediate account notice that was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) immediate_notice: Option<(String, i64)>,
+}
+
+fn undated_handoff_started() -> bool {
+    true
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -292,22 +384,45 @@ impl Answers {
 }
 
 impl Service {
+    /// `wait`: what is left of the press. Without one, this question is the press's only one.
+    pub(super) fn read_limits_for_press(
+        &self,
+        id: &str,
+        wait: Option<&PressedWait>,
+    ) -> Option<String> {
+        self.read_limits_for_press_after(id, None, wait)
+    }
+
+    pub(super) fn read_limits_for_press_after(
+        &self,
+        id: &str,
+        stop: Option<i64>,
+        wait: Option<&PressedWait>,
+    ) -> Option<String> {
+        match wait {
+            Some(wait) => wait.ask_after(self, id.into(), stop),
+            None => PressedWait::default().ask_after(self, id.into(), stop),
+        }
+    }
+
     /// The pressed start can stop waiting without cancelling the account's ordinary quota probe.
     /// That probe owns the same per-account interval and locks as an explicit account check.
-    pub(crate) fn wait_for_pressed_charge_reading(
+    fn wait_for_pressed_charge_reading(
         &self,
         id: String,
+        after_stop: Option<i64>,
         until: Instant,
-    ) -> Option<super::agy_usage::Proof> {
+    ) -> Option<PressedLimitAnswer> {
         let service = self.self_weak.get().and_then(Weak::upgrade)?;
         let runtime = self.runtime_handle.get()?;
         let (done, replied) = mpsc::sync_channel(1);
         runtime.spawn_blocking(move || {
-            let mut proof = None;
-            if Instant::now() < until {
-                let _ = service.read_pressed_limits(&id, &mut proof);
-            }
-            let _ = done.send(proof);
+            let answer = if Instant::now() < until {
+                service.read_pressed_limits(&id, after_stop).ok()
+            } else {
+                None
+            };
+            let _ = done.send(answer);
         });
         replied
             .recv_timeout(until.saturating_duration_since(Instant::now()))

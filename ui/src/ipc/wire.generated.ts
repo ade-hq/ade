@@ -1040,6 +1040,13 @@ export type Wire = {
       result: Common_usage_limits_result;
       idempotent: false;
     };
+    "usage.limits.watch": {
+      args: {
+        account_ids: Common_Uuid7[];
+      };
+      result: Record<string, never>;
+      idempotent: false;
+    };
     "usage.spend": {
       args: Common_usage_spend_args;
       result: Common_usage_spend_result;
@@ -1918,12 +1925,14 @@ export type Common_Terminal = {
   position: number;
   created_at: Common_Timestamp;
   return_stop_pending?: boolean;
+  dialogue_downloading?: boolean;
   unsent_line?: boolean;
   unread_mail?: boolean;
   unread_mail_count?: number;
   deaf?: true;
   gate_waits_until?: Common_Timestamp;
   limit_goes_on?: boolean;
+  limit_room?: true;
   background?: Common_Background;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
@@ -2349,6 +2358,8 @@ export type Common_adapter_start_args = {
   account_id?: Common_Uuid7;
   by_plan?: boolean;
   expect_account_id?: Common_Uuid7;
+  confirm_full_limit?: Common_ConfirmFullLimit;
+  confirm_unknown_limit?: Common_ConfirmUnknownLimit;
   model?: Common_AdapterModel;
   effort?: Common_AdapterEffort;
   prompt?: Common_AdapterPrompt;
@@ -2373,6 +2384,8 @@ export type Common_adapter_relaunch_args = {
   account_id?: Common_Uuid7;
   by_plan?: boolean;
   expect_account_id?: Common_Uuid7;
+  confirm_full_limit?: Common_ConfirmFullLimit;
+  confirm_unknown_limit?: Common_ConfirmUnknownLimit;
   model?: Common_AdapterModel | null;
   effort?: Common_AdapterEffort | null;
   prompt?: Common_AdapterPrompt;
@@ -3128,6 +3141,7 @@ export type Common_usage_limits_args = {
 };
 
 export type Common_usage_limits_result = {
+  visible_refresh?: boolean;
   as_of: Common_Timestamp;
   fresh_ms: number;
   next_change_at: Common_Timestamp | null;
@@ -4266,6 +4280,7 @@ export type Events_subscription_event =
   | Events_control_approval_updated
   | Events_control_session_updated
   | Events_usage_changed
+  | Events_usage_limits_updated
   | Events_task_updated
   | Events_sprint_changed
   | Events_sprint_membership_changed
@@ -4848,6 +4863,16 @@ export type Common_AdapterCwd =
   | {
       kind: "project";
     };
+
+export type Common_ConfirmFullLimit = {
+  read_at: Common_Timestamp;
+  confirm_extra_charge?: boolean;
+};
+
+export type Common_ConfirmUnknownLimit = {
+  offer_id: Common_Uuid7;
+  confirm_extra_charge?: boolean;
+};
 
 export type Common_AdapterModel = string;
 
@@ -5639,6 +5664,7 @@ export type Common_UsageLimitsAccount = {
   sign_in: "signed_in" | "signed_out" | "expired" | "configured" | "unknown";
   home?: "missing" | "not_a_directory" | "changed";
   place?: "allowed" | "bound" | "saved" | "used" | "other";
+  renewal?: Common_LimitRenewal;
   reading: Common_UsageLimitsReading;
   qwen_console_why?: Common_UsageNoneWhy;
   ceiling?: Common_UsageLimitShare;
@@ -7067,6 +7093,13 @@ export type Events_usage_changed = Envelope_sub_event_base & {
   data?: Common_usage_changed_data;
 };
 
+export type Events_usage_limits_updated = Envelope_sub_event_base & {
+  name: "usage.limits.updated";
+  data: {
+    account_id: Common_Uuid7;
+  };
+};
+
 export type Events_task_updated = Envelope_sub_event_base & {
   name?: "task.updated";
   data?: Common_task_updated_data;
@@ -7499,6 +7532,8 @@ export type Common_RoleRecovery = {
   } | null;
   restarted_at?: Common_Timestamp;
   waiting_account_id?: Common_Uuid7;
+  waiting_reset_account_id?: Common_Uuid7;
+  waiting_reset_at?: Common_Timestamp;
 };
 
 export type Common_AdapterHandoverKind = "other_client" | "fresh_session";
@@ -7870,6 +7905,19 @@ export type Common_AccountProjectionPause = {
   pause_id: Common_Uuid7;
   targets: Common_AccountPausedTarget[];
 };
+
+export type Common_LimitRenewal =
+  | {
+      state: "reading";
+    }
+  | {
+      state: "working";
+    }
+  | {
+      state: "failed";
+      since: Common_Timestamp;
+      why: Common_UsageNoneWhy;
+    };
 
 export type Common_UsageLimitsReading =
   | {
@@ -9408,6 +9456,21 @@ export type Common_RelaunchMoveFailureDetails = {
   move_id?: Common_Uuid7;
   outcome?: "rolled_back" | "old_lost";
   lost?: Common_AccountMoveLosses;
+};
+
+export type Common_FullLimitOffer = {
+  read_at: Common_Timestamp;
+  may_charge_extra?: boolean;
+  stale_undated?: boolean;
+  fresh?: boolean;
+  paid_elsewhere?: Common_PaidElsewhere;
+};
+
+export type Common_UnknownLimitOffer = {
+  offer_id: Common_Uuid7;
+  account_name: string;
+  may_charge_extra: boolean;
+  paid_elsewhere?: Common_PaidElsewhere;
 };
 
 export type Common_ControlReceiptRequester =

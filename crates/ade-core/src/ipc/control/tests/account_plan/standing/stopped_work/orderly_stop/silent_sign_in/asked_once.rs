@@ -135,12 +135,15 @@ async fn a_client_that_answers_at_the_one_look_takes_the_agent() {
         let (mut team, role, work) = stopped_beside_a_silent_client(false).await;
         if restarts {
             team.restarts().await;
+            look_for_a_move(&team.core);
             assert_no_launch(&team.core);
             assert_eq!(asked(&team), 1, "the start of the core asks nobody");
         }
+        let after = watch_for_the_answer(&team);
         client_says(&team.pair.second, "claude.ai");
         let launch = last_launch(&team.core);
         assert_resume(&launch, &team.pair.second, &role.launch);
+        started_after_the_answer(&team.core, &role, after);
         let next = json!({"id": role.terminal["id"], "generation": 2});
         let _proof = verified_claude(&team.core, &next, &launch, true).await;
         tokio::time::sleep(PAST_THE_LOOK).await;

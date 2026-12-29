@@ -46,6 +46,7 @@ struct State {
 struct StoppedLimitView {
     generation: u64,
     answer: Option<bool>,
+    room: bool,
     block: Option<AccountMoveBlocked>,
 }
 
@@ -54,6 +55,7 @@ impl StoppedLimitView {
         terminal.stopped_at_vendor_limit().then(|| Self {
             generation: terminal.generation,
             answer: terminal.limit_goes_on,
+            room: terminal.limit_room,
             block: terminal.account_move_blocked.clone(),
         })
     }
@@ -601,6 +603,7 @@ impl Hub {
             ControlApprovalUpdated(data) => (Topic::Control, data.approval.project_id.clone()),
             ControlSessionUpdated(data) => (Topic::Control, Some(data.session.project_id.clone())),
             UsageChanged(data) => (Topic::Usage, Some(data.project_id.clone())),
+            UsageLimitsUpdated { .. } => (Topic::Usage, None),
             TaskUpdated(data) => (Topic::Tasks, Some(data.task.project_id.clone())),
             SprintChanged { project_id, .. }
             | SprintMembershipChanged { project_id }

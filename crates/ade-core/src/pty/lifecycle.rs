@@ -17,6 +17,7 @@ mod worktree_sandbox;
 pub(super) use managed_plan::kept_off::KeptOff;
 pub(super) use queued_dispatch::Unanswered;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
+pub(super) use roles::First;
 pub(crate) use roles::recovery::{
     ANTIGRAVITY_PROOF, Attempt as RecoveryAttempt, EXTRA_CHARGES_UNANSWERED, SESSION_OPEN,
     SIGN_IN_CHECK,
@@ -657,7 +658,7 @@ impl Manager {
                     .ok()
                     .flatten()
             })
-            .map(|limit| limit.resets_at);
+            .and_then(|limit| limit.resets_at);
         let agent = project_name.and_then(|project| {
             let legacy_title = row.title_user.as_deref().and_then(|title| {
                 crate::role_titles::alias(title)?;
@@ -1726,7 +1727,9 @@ impl Manager {
             }
             captured = handovers::capture(service, &store, &row, &adapter)?;
             if adapter.profile.current() {
-                limited = crate::store::held_limit(&adapter);
+                limited = store
+                    .limit_at_end(&row.id, &adapter)
+                    .map_err(store_failure)?;
                 adapter.read_turn_end();
             }
             confirm_notices(&mut store, &row.id, &adapter)?;

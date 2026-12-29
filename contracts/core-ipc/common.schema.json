@@ -1346,7 +1346,11 @@
                   "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
                   "creation_id": { "$ref": "#/$defs/Uuid7" },
                   "step": { "$ref": "#/$defs/ProjectCreationStepName" },
-                  "client": { "$ref": "#/$defs/AccountClient" }
+                  "client": { "$ref": "#/$defs/AccountClient" },
+                  "account_id": { "$ref": "#/$defs/Uuid7" },
+                  "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+                  "confirm_full_limit": { "$ref": "#/$defs/FullLimitOffer" },
+                  "confirm_unknown_limit": { "$ref": "#/$defs/UnknownLimitOffer" }
                 }
               }
             }
@@ -1367,6 +1371,9 @@
                   "creation_id": { "$ref": "#/$defs/Uuid7" },
                   "step": { "$ref": "#/$defs/ProjectCreationStepName" },
                   "account_id": { "$ref": "#/$defs/Uuid7" },
+                  "client": { "$ref": "#/$defs/AccountClient" },
+                  "confirm_full_limit": { "$ref": "#/$defs/FullLimitOffer" },
+                  "confirm_unknown_limit": { "$ref": "#/$defs/UnknownLimitOffer" },
                   "reason": {
                     "enum": [
                       "home_missing",
@@ -1384,13 +1391,14 @@
                       "overflow_maximum_unknown",
                       "vendor_limit_reached",
                       "vendor_limit_unknown",
+                      "restore_limit",
                       "account_held"
                     ]
                   },
                   "limit_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
                   "percent": { "type": "integer", "minimum": 0, "maximum": 100 },
                   "window": { "type": "string", "maxLength": 64 },
-                  "resets_at": { "$ref": "#/$defs/Timestamp" },
+                  "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
                   "until": { "description": "account_held: when the hold ends (pick.md).", "$ref": "#/$defs/Timestamp" }
                 }
               }
@@ -2183,6 +2191,10 @@
         "position": { "type": "integer", "minimum": 0 },
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "return_stop_pending": { "type": "boolean" },
+        "dialogue_downloading": {
+          "description": "true while a restart of the tab's agent downloads the Claude Code of the dialogue (adapters.md 13.6). Omitted otherwise and from a core older than the field.",
+          "type": "boolean"
+        },
         "unsent_line": {
           "description": "true while an unsent line may stand in the input of a running Claude Code generation (control.md 7.1). Omitted otherwise and from a core older than the field. The core does not see text deleted by hand.",
           "type": "boolean"
@@ -2204,6 +2216,10 @@
         "limit_goes_on": {
           "description": "For an agent stopped at its subscription limit, whether the core can try on its own. Absent until determined or without the limit_goes_on feature.",
           "type": "boolean"
+        },
+        "limit_room": {
+          "description": "For an agent stopped at its subscription limit: room on its account was asked for after the stop, so that limit is known to be over (accounts.md 5.3). Present only then and only where limit_goes_on is false, with that feature.",
+          "const": true
         },
         "background": { "$ref": "#/$defs/Background" },
         "accounts": {
@@ -2790,6 +2806,14 @@
         "waiting_account_id": {
           "description": "The account whose sign-in the waiting recovery needs, present only with waiting: sign_in.",
           "$ref": "#/$defs/Uuid7"
+        },
+        "waiting_reset_account_id": {
+          "description": "Another account whose known limit reset the recovery is waiting for.",
+          "$ref": "#/$defs/Uuid7"
+        },
+        "waiting_reset_at": {
+          "description": "That account's reset, which can be later than next_check_at.",
+          "$ref": "#/$defs/Timestamp"
         }
       },
       "additionalProperties": false
@@ -3345,6 +3369,49 @@
       },
       "additionalProperties": false
     },
+    "FullLimitOffer": {
+      "description": "A refusal offers a confirmed start on the named account at a known full limit.",
+      "type": "object",
+      "required": ["read_at"],
+      "properties": {
+        "read_at": { "$ref": "#/$defs/Timestamp" },
+        "may_charge_extra": { "type": "boolean" },
+        "stale_undated": { "type": "boolean" },
+        "fresh": { "type": "boolean" },
+        "paid_elsewhere": { "description": "Only on a Codex Resume when the exact conversation's payer differs or cannot be verified.", "$ref": "#/$defs/PaidElsewhere" }
+      }
+    },
+    "UnknownLimitOffer": {
+      "description": "A refusal offers a confirmed start on the named account at an unknown vendor limit.",
+      "type": "object",
+      "required": ["offer_id", "account_name", "may_charge_extra"],
+      "properties": {
+        "offer_id": { "$ref": "#/$defs/Uuid7" },
+        "account_name": { "type": "string" },
+        "may_charge_extra": { "type": "boolean" },
+        "paid_elsewhere": { "description": "Only on a Codex Resume when the exact conversation's payer differs or cannot be verified.", "$ref": "#/$defs/PaidElsewhere" }
+      }
+    },
+    "ConfirmUnknownLimit": {
+      "description": "The owner or paired phone confirmed one named account's unknown vendor limit for this start. See accounts.md 4.4.",
+      "type": "object",
+      "required": ["offer_id"],
+      "properties": {
+        "offer_id": { "$ref": "#/$defs/Uuid7" },
+        "confirm_extra_charge": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "ConfirmFullLimit": {
+      "description": "The owner or paired phone explicitly confirmed the shown vendor limit on a direct start. See accounts.md 4.4.",
+      "type": "object",
+      "required": ["read_at"],
+      "properties": {
+        "read_at": { "$ref": "#/$defs/Timestamp" },
+        "confirm_extra_charge": { "type": "boolean", "description": "The same question warned of possible extra charges. Required when the refusal's confirm_full_limit.may_charge_extra is true." }
+      },
+      "additionalProperties": false
+    },
     "adapter_start_args": {
       "description": "agent.start (op_id, adapters.md 8 and 9): start a role with a new session or resume the session observed in a plain terminal.",
       "type": "object",
@@ -3381,6 +3448,8 @@
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "by_plan": { "description": "Start by the project's account plan and clear the account the person chose for the role (accounts.md 3.4). Not with account_id; refused as no_account_plan in a project without a plan.", "type": "boolean" },
         "expect_account_id": { "description": "The account the form showed. When another one would start, nothing starts and the refusal is account_changed.", "$ref": "#/$defs/Uuid7" },
+        "confirm_full_limit": { "$ref": "#/$defs/ConfirmFullLimit" },
+        "confirm_unknown_limit": { "$ref": "#/$defs/ConfirmUnknownLimit" },
         "model": { "$ref": "#/$defs/AdapterModel" },
         "effort": { "$ref": "#/$defs/AdapterEffort" },
         "prompt": { "$ref": "#/$defs/AdapterPrompt" },
@@ -3410,6 +3479,8 @@
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "by_plan": { "description": "Start by the project's account plan and clear the account the person chose for the role (accounts.md 3.4). Not with account_id; refused as no_account_plan in a project without a plan.", "type": "boolean" },
         "expect_account_id": { "description": "The account the form showed. When another one would start, nothing starts and the refusal is account_changed.", "$ref": "#/$defs/Uuid7" },
+        "confirm_full_limit": { "$ref": "#/$defs/ConfirmFullLimit" },
+        "confirm_unknown_limit": { "$ref": "#/$defs/ConfirmUnknownLimit" },
         "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
         "effort": { "oneOf": [{ "$ref": "#/$defs/AdapterEffort" }, { "type": "null" }] },
         "prompt": { "$ref": "#/$defs/AdapterPrompt" },
@@ -5868,9 +5939,10 @@
     "UsageLimitsReading": {"description":"usage.md 2.2. none: no stored reading, why says what the store shows; empty: a stored reading with no window.","oneOf":[{"type":"object","required":["state","why"],"properties":{"state":{"const":"none"},"why":{"$ref":"#/$defs/UsageNoneWhy"},"checked_at":{"description":"With agy_no_windows only.","$ref":"#/$defs/Timestamp"}}},{"type":"object","required":["state","source","read_at"],"properties":{"state":{"const":"empty"},"source":{"$ref":"#/$defs/AccountLimitSource"},"read_at":{"$ref":"#/$defs/Timestamp"},"why":{"$ref":"#/$defs/UsageNoneWhy"}}},{"type":"object","required":["state","source","read_at","completeness","headline","windows"],"properties":{"state":{"enum":["fresh","stale"]},"source":{"$ref":"#/$defs/AccountLimitSource"},"read_at":{"$ref":"#/$defs/Timestamp"},"no_new_data":{"type":"boolean","description":"The client was asked again after read_at and gave nothing newer."},"completeness":{"enum":["complete","incomplete","unknown"]},"headline":{"type":["string","null"],"minLength":1,"maxLength":64},"windows":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/UsageLimitWindow"}}}}]},
     "UsageLimitShare": {"description":"An owner's limit with its gate (accounts.md 3.4, 4.4; usage.md 2.5). limit_percent is null only on a project's share without a configured limit; a ceiling always has one.","type":"object","required":["limit_percent","gate","basis","inferred_end"],"properties":{"limit_percent":{"type":["integer","null"],"minimum":0,"maximum":100},"gate":{"$ref":"#/$defs/AccountLimitGate"},"basis":{"enum":["zero_limit","reached","observed","no_current_window","unknown"]},"inferred_end":{"type":"boolean"},"attributed_percent":{"description":"The gate percent when its selected window has positive weighted usage in the ledger. Omitted for ceilings and the fallback to the whole account reading.","type":"integer","minimum":0,"maximum":100}}},
     "UsageLimitsProject": {"type":"object","required":["project_id","name","relations"],"properties":{"project_id":{"$ref":"#/$defs/Uuid7"},"name":{"type":"string","minLength":1,"maxLength":255},"relations":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"enum":["allowed","bound","saved","used"]}},"share":{"description":"Legacy share on a subscription, or the weekly share of a managed primary entry.","$ref":"#/$defs/UsageLimitShare"},"plan_limits":{"$ref":"#/$defs/AccountPlanLimits"},"spend_cap":{"$ref":"#/$defs/AccountSpendCap"}}},
-    "UsageLimitsAccount": {"type":"object","required":["account_id","client","label","kind","is_default","sign_in","reading","projects"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"client":{"$ref":"#/$defs/AccountClient"},"label":{"type":"string","minLength":1,"maxLength":80},"kind":{"$ref":"#/$defs/AccountKind"},"is_default":{"type":"boolean"},"sign_in":{"enum":["signed_in","signed_out","expired","configured","unknown"]},"home":{"description":"Why no start and no reading can use the account's folder now (accounts.md 1.3). Omitted when they can, and by an older core.","enum":["missing","not_a_directory","changed"]},"place":{"description":"Present exactly when the request named a project (usage.md 2.4).","enum":["allowed","bound","saved","used","other"]},"reading":{"$ref":"#/$defs/UsageLimitsReading"},"qwen_console_why":{"description":"Why the console has no monthly reading when the row shows the stored CLI quota error.","$ref":"#/$defs/UsageNoneWhy"},"ceiling":{"$ref":"#/$defs/UsageLimitShare"},"projects":{"description":"Every live related project; no cap (usage.md 5.9).","type":"array","items":{"$ref":"#/$defs/UsageLimitsProject"}},"metered":{"type":"boolean"},"codex_credits":{"$ref":"#/$defs/CodexCredits"},"codex_reset_grants":{"$ref":"#/$defs/CodexResetGrants"},"api_grant":{"$ref":"#/$defs/ApiGrantObservation"},"pace":{"description":"On subscriptions only.","$ref":"#/$defs/UsagePace"}}},
+    "LimitRenewal": {"oneOf":[{"type":"object","required":["state"],"properties":{"state":{"const":"reading"}},"additionalProperties":false},{"type":"object","required":["state"],"properties":{"state":{"const":"working"}},"additionalProperties":false},{"type":"object","required":["state","since","why"],"properties":{"state":{"const":"failed"},"since":{"$ref":"#/$defs/Timestamp"},"why":{"$ref":"#/$defs/UsageNoneWhy"}},"additionalProperties":false}]},
+    "UsageLimitsAccount": {"type":"object","required":["account_id","client","label","kind","is_default","sign_in","reading","projects"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"client":{"$ref":"#/$defs/AccountClient"},"label":{"type":"string","minLength":1,"maxLength":80},"kind":{"$ref":"#/$defs/AccountKind"},"is_default":{"type":"boolean"},"sign_in":{"enum":["signed_in","signed_out","expired","configured","unknown"]},"home":{"description":"Why no start and no reading can use the account's folder now (accounts.md 1.3). Omitted when they can, and by an older core.","enum":["missing","not_a_directory","changed"]},"place":{"description":"Present exactly when the request named a project (usage.md 2.4).","enum":["allowed","bound","saved","used","other"]},"renewal":{"$ref":"#/$defs/LimitRenewal"},"reading":{"$ref":"#/$defs/UsageLimitsReading"},"qwen_console_why":{"description":"Why the console has no monthly reading when the row shows the stored CLI quota error.","$ref":"#/$defs/UsageNoneWhy"},"ceiling":{"$ref":"#/$defs/UsageLimitShare"},"projects":{"description":"Every live related project; no cap (usage.md 5.9).","type":"array","items":{"$ref":"#/$defs/UsageLimitsProject"}},"metered":{"type":"boolean"},"codex_credits":{"$ref":"#/$defs/CodexCredits"},"codex_reset_grants":{"$ref":"#/$defs/CodexResetGrants"},"api_grant":{"$ref":"#/$defs/ApiGrantObservation"},"pace":{"description":"On subscriptions only.","$ref":"#/$defs/UsagePace"}}},
     "usage_limits_args": {"type":"object","properties":{"project_id":{"$ref":"#/$defs/Uuid7"}},"additionalProperties":false},
-    "usage_limits_result": {"type":"object","required":["as_of","fresh_ms","next_change_at","accounts"],"properties":{"as_of":{"$ref":"#/$defs/Timestamp"},"fresh_ms":{"type":"integer","minimum":1},"next_change_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"accounts":{"description":"Every live account; no cap (usage.md 5.9).","type":"array","items":{"$ref":"#/$defs/UsageLimitsAccount"}}}},
+    "usage_limits_result": {"type":"object","required":["as_of","fresh_ms","next_change_at","accounts"],"properties":{"visible_refresh":{"type":"boolean"},"as_of":{"$ref":"#/$defs/Timestamp"},"fresh_ms":{"type":"integer","minimum":1},"next_change_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"accounts":{"description":"Every live account; no cap (usage.md 5.9).","type":"array","items":{"$ref":"#/$defs/UsageLimitsAccount"}}}},
     "UsageSpendKey": {"description":"What a row counts (usage.md 3.2, 3.3). no_account and no_model are unallocated rows; rest sums the rows past limit, rows of them.","oneOf":[{"type":"object","required":["kind","id","label","removed"],"properties":{"kind":{"const":"project"},"id":{"$ref":"#/$defs/Uuid7"},"label":{"type":"string","minLength":1,"maxLength":255},"removed":{"type":"boolean"}}},{"type":"object","required":["kind","id","label","client","removed"],"properties":{"kind":{"const":"account"},"id":{"$ref":"#/$defs/Uuid7"},"label":{"type":"string","minLength":1,"maxLength":80},"client":{"$ref":"#/$defs/AccountClient"},"removed":{"type":"boolean"}}},{"type":"object","required":["kind","client","model"],"properties":{"kind":{"const":"model"},"client":{"$ref":"#/$defs/AccountClient"},"model":{"type":"string","minLength":1,"maxLength":200}}},{"type":"object","required":["kind","id","key","label","project_id","project_label","removed"],"properties":{"kind":{"const":"role"},"id":{"$ref":"#/$defs/Uuid7"},"key":{"$ref":"#/$defs/Slug"},"label":{"type":"string","minLength":1,"maxLength":80},"project_id":{"$ref":"#/$defs/Uuid7"},"project_label":{"type":"string","minLength":1,"maxLength":255},"removed":{"type":"boolean"}}},{"type":"object","required":["kind","client"],"properties":{"kind":{"enum":["no_account","no_model"]},"client":{"$ref":"#/$defs/AccountClient"}}},{"type":"object","required":["kind","rows"],"properties":{"kind":{"const":"rest"},"rows":{"type":"integer","minimum":1}}}]},
     "UsageEquivalent": {"description":"Tokens at a dated API list price (usage.md 3.4); never a charge. amount_micros is in millionths of the currency.","type":"object","required":["state","amount_micros","currency","unpriced_tokens","lower_bound"],"properties":{"state":{"enum":["priced","partial","none"]},"amount_micros":{"type":"integer","minimum":0,"maximum":9007199254740991},"currency":{"const":"USD"},"unpriced_tokens":{"type":"integer","minimum":0,"maximum":9007199254740991},"lower_bound":{"type":"boolean"}}},
     "UsageCharges": {"description":"Money a provider reports it took (usage.md 3.5). No supported read exists yet.","type":"object","required":["state","reason"],"properties":{"state":{"const":"unavailable"},"reason":{"enum":["no_supported_read"]}}},

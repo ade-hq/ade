@@ -310,7 +310,7 @@ fn add_forecasts(
     }
 }
 
-fn render_reading(
+pub(super) fn render_reading(
     reading: &AccountLimitReading,
     as_of: i64,
     fresh_ms: i64,
@@ -654,6 +654,7 @@ pub(super) fn compute(
             home: None,
             place: project.map(|_| place),
             reading: view,
+            renewal: None,
             codex_credits: reading.and_then(|reading| reading.codex_credits.clone()),
             codex_reset_grants: reading.and_then(|reading| reading.codex_reset_grants.clone()),
             api_grant: None,
@@ -685,6 +686,7 @@ pub(super) fn compute(
     }
     rows.sort_by_key(|(key, _)| *key);
     Ok(UsageLimitsResult {
+        visible_refresh: None,
         as_of: timestamp(as_of),
         fresh_ms,
         next_change_at: changes
