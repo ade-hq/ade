@@ -71,6 +71,8 @@ impl Manager {
                 expect_generation: row.generation,
                 session: AdapterSessionMode::Resume,
                 expect_account_id: account.clone(),
+                confirm_full_limit: None,
+                confirm_unknown_limit: None,
                 account_id: account,
                 wait_ms: Some(1),
                 local: None,
@@ -88,7 +90,8 @@ impl Manager {
                 go_on: None,
             }
         };
-        self.relaunch_role_with(
+        let (mut first, mut seen) = (First::default(), None);
+        let result = self.relaunch_role_with(
             service,
             store,
             receipt,
@@ -98,7 +101,21 @@ impl Manager {
                 caller,
                 task: args.task.as_ref(),
             }),
-        )
+            &mut first,
+            &mut seen,
+            &mut super::StartAttempt::default(),
+        );
+        let admitted = !matches!(
+            receipt.check(&*store.lock().expect("store poisoned")),
+            Ok(None)
+        );
+        result.map_err(|cause| {
+            if admitted {
+                cause
+            } else {
+                self.refused_after_question(store, &mut first, seen, cause)
+            }
+        })
     }
 }
 

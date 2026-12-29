@@ -625,6 +625,9 @@ fn response(example: &Example) -> Value {
         "usage.schema.json#/$defs/limits_response" => {
             round_trip::<usage::UsageLimitsResponse>(example)
         }
+        "usage.schema.json#/$defs/limits_watch_response" => {
+            round_trip::<Success<EmptyArgs>>(example)
+        }
         "usage.schema.json#/$defs/spend_response" => {
             round_trip::<usage::UsageSpendResponse>(example)
         }

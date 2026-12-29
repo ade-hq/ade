@@ -143,7 +143,7 @@ requests! {
     AccountProjectionApply(Call<accounts::AccountIdArgs>) => "account.projection.apply", "accounts", "projection_apply_request";
     AccountProjectionRollback(Call<accounts::ProjectionRollbackArgs>) => "account.projection.rollback", "accounts", "projection_rollback_request";
     AccountProjectionResolve(Call<accounts::ProjectionResolveArgs>) => "account.projection.resolve", "accounts", "projection_resolve_request";
-    AgentStart(IdempotentCall<agents::StartArgs>) => "agent.start", "agents", "start_request";
+    AgentStart(Box<IdempotentCall<agents::StartArgs>>) => "agent.start", "agents", "start_request";
     AgentRelaunch(IdempotentCall<agents::RelaunchArgs>) => "agent.relaunch", "agents", "relaunch_request";
     AgentStop(IdempotentCall<agents::StopArgs>) => "agent.stop", "agents", "stop_request";
     AgentUsage(Call<agents::UsageArgs>) => "agent.usage", "agents", "usage_request";
@@ -200,6 +200,7 @@ requests! {
     MergeApprove(IdempotentCall<tasks::MergeApproveArgs>) => "merge.approve", "tasks", "merge_approve_request";
     MergeRecord(IdempotentCall<tasks::MergeRecordArgs>) => "merge.record", "tasks", "merge_record_request";
     UsageLimits(Call<usage::UsageLimitsArgs>) => "usage.limits", "usage", "limits_request";
+    UsageLimitsWatch(Call<usage::UsageLimitsWatchArgs>) => "usage.limits.watch", "usage", "limits_watch_request";
     UsageSpend(Call<usage::UsageSpendArgs>) => "usage.spend", "usage", "spend_request";
     UsageModels(Call<usage::UsageModelsArgs>) => "usage.models", "usage", "models_request";
     LocalModelsGet(Call<EmptyArgs>) => "local_models.get", "local_models", "get_request";

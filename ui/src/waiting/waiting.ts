@@ -47,7 +47,7 @@ import {
   type ProjectReads,
 } from "./project-reads";
 import { isBranchGone } from "../overview/strictness";
-import { agentWait } from "./agent-wait";
+import { agentWait, undatedLimitWait } from "./agent-wait";
 import { createAnswerDrafts } from "./answer-drafts";
 import {
   noAnswer,
@@ -306,9 +306,35 @@ export function createWaiting(source: ProjectsSource) {
         );
       }, waitsSince.unread),
     ),
-    permissions: createMemo(() =>
-      tabs((tab) => Boolean(agentWait(tab)), waitsSince.permissions),
-    ),
+    permissions: createMemo(() => {
+      const list = tabs(
+        (tab) => Boolean(agentWait(tab)),
+        waitsSince.permissions,
+      );
+      const grouped = new Map<
+        string,
+        Common_Terminal & { undatedLimitCount?: number }
+      >();
+      for (const tab of list.rows) {
+        const account = undatedLimitWait(tab.waits)
+          ? tab.accounts?.find(({ client }) => client === tab.agent?.client)
+              ?.account_id
+          : undefined;
+        const key = account ? `account:${account}` : tab.id;
+        const earlier = grouped.get(key);
+        if (earlier?.undatedLimitCount !== undefined) {
+          earlier.undatedLimitCount += 1;
+        } else {
+          grouped.set(
+            key,
+            undatedLimitWait(tab.waits)
+              ? { ...tab, undatedLimitCount: 1 }
+              : tab,
+          );
+        }
+      }
+      return { ...list, rows: [...grouped.values()] };
+    }),
     approvals: createMemo((): WaitingRows<Common_ControlApproval> => {
       const actions = control();
       const read = actions?.approvalsRead?.();

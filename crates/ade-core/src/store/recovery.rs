@@ -414,7 +414,7 @@ impl Store {
     ) -> Result<RecoveryMark, StoreError> {
         Ok(read_one(
             &self.connection,
-            "SELECT stop_reason, at_limit, resets_at FROM recovery_marks
+            "SELECT stop_reason, at_limit, CASE WHEN at_limit THEN resets_at END FROM recovery_marks
              WHERE terminal_id = ?1 AND generation = ?2",
             params![terminal, sqlite_integer(generation)?],
             |row| {
@@ -426,6 +426,43 @@ impl Store {
             },
         )?
         .unwrap_or_default())
+    }
+
+    /// Keep the date of this live stop while its full reading can still be seen. `at_limit`
+    /// remains false until the generation ends, and a later stop has a different `since`.
+    pub(crate) fn remember_live_limit_reset(
+        &self,
+        terminal: &str,
+        generation: u64,
+        since: Millis,
+        reset: Millis,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO recovery_marks (terminal_id, generation, resets_at, recorded_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (terminal_id, generation) DO UPDATE
+             SET resets_at = excluded.resets_at, recorded_at = excluded.recorded_at
+             WHERE NOT recovery_marks.at_limit AND (recovery_marks.resets_at IS NOT excluded.resets_at
+                 OR recovery_marks.recorded_at <> excluded.recorded_at)",
+            params![terminal, sqlite_integer(generation)?, reset, since],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn live_limit_reset(
+        &self,
+        terminal: &str,
+        generation: u64,
+        since: Millis,
+    ) -> Result<Option<Millis>, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT resets_at FROM recovery_marks
+             WHERE terminal_id = ?1 AND generation = ?2 AND recorded_at = ?3 AND NOT at_limit",
+            params![terminal, sqlite_integer(generation)?, since],
+            |row| row.get(0).map_err(StoreError::from),
+        )?
+        .flatten())
     }
 
     /// Closed episodes whose owner notification was allocated and not yet delivered.
@@ -765,6 +802,17 @@ impl Store {
             .map(|episode| self.shown_wait(episode))
             .transpose()?
             .flatten();
+        let mut other_reset = None;
+        if waiting.as_deref() == Some("limit")
+            && let Some(episode) = open.as_ref()
+            && episode.state == EpisodeState::Waiting
+            && let (Some(account), Some(reset)) = (&episode.account_id, episode.wait_due_at)
+            && let Some(own) =
+                self.claude_account(&episode.terminal_id, episode.current_generation)?
+            && own.account_id != *account
+        {
+            other_reset = Some((account, reset));
+        }
         // The look that follows a failed try brings no start by itself, so no time is shown for it.
         let timeless = waiting.as_deref() == Some("try_failed");
         Ok(Some(RoleRecovery {
@@ -803,6 +851,8 @@ impl Store {
                 .as_ref()
                 .filter(|episode| for_sign_in(episode))
                 .and_then(|episode| episode.account_id.clone()),
+            waiting_reset_account_id: other_reset.map(|(account, _)| account.clone()),
+            waiting_reset_at: other_reset.map(|(_, reset)| timestamp(reset)),
         }))
     }
 }

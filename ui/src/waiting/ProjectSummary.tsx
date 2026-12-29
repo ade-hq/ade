@@ -30,6 +30,7 @@ import { opensInPlace } from "../shell/Sections";
 import { strings } from "../strings";
 import { projectHref } from "../team/roster-target";
 import { usageHref } from "../usage/address";
+import { limitRenewalLine } from "../usage/renewal-copy";
 import { readsOnOpen } from "../usage/refresh";
 import { windowName, windowView } from "../usage/texts";
 import {
@@ -279,7 +280,11 @@ function LimitCell(props: {
   };
   /** Beside the value: a phone shows no more than that of the reading. */
   const stale = () =>
-    account() && known()?.stale ? strings.usage.limits.stale : null;
+    props.watch.result()?.visible_refresh
+      ? limitRenewalLine(account() ?? undefined)
+      : account() && known()?.stale
+        ? strings.usage.limits.stale
+        : null;
   const isSpent = (window: { reached: boolean; used_percent: number | null }) =>
     window.reached || (window.used_percent ?? 0) >= 100;
   /** «5 ч», and of a spent window when it resets. */
@@ -491,6 +496,17 @@ function createLimits(
   const watch = source.watchLimits(() => {
     const projectId = through();
     return projectId ? { projectId, reads: "project" } : null;
+  });
+  watch.showAccounts?.(() => {
+    const all = watch.result()?.accounts ?? [];
+    return shown().flatMap((projectId) => {
+      const tabs = terminals(projectId);
+      const limit = limitNow(accountsOf(all, projectId, tabs), {
+        projectId,
+        terminals: tabs,
+      });
+      return limit.state === "none" ? [] : [limit.account.account_id];
+    });
   });
   let reader: CoreClient | undefined;
   const seen = new Set<string>();

@@ -591,6 +591,23 @@ impl Agent {
     }
 }
 
+/// The vendor has just said that the account has room. Without that a person's press after a stop
+/// at the limit gets a question (docs/contracts/accounts.md 4.4).
+async fn has_room_again(core: &Core, account: &str) {
+    passed(now()).await;
+    let at = now();
+    let reading = json!({"source": "claude_usage_control", "read_at": timestamp(at),
+        "asked_at": at, "verdict": "room", "windows": [{"name": "five_hour", "used_percent": 20,
+        "resets_at": timestamp(at + 60 * MINUTE), "window_minutes": 300, "reached": false}]});
+    let sql = "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
+               ON CONFLICT(account_id) DO UPDATE SET reading=excluded.reading,
+                   read_at=excluded.read_at";
+    assert_eq!(
+        edits(core, sql, params![account, reading.to_string(), at]).unwrap(),
+        1
+    );
+}
+
 /// A case's own edit of a launch record. The core reads a record and saves it under one hold of its
 /// store, so with the store held it cannot write an earlier copy over the edit.
 fn edits(core: &Core, sql: &str, values: impl rusqlite::Params) -> rusqlite::Result<usize> {
@@ -902,11 +919,13 @@ async fn of_two_reasons_that_hold_at_once_only_the_higher_one_is_told() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut team = Team::of(&core).await;
     let mut lead = team.lead(&core).await;
-    for (key, error) in [
-        ("no-account", "rate_limit"),
-        ("signed-out", "authentication_failed"),
+    // Both start before the first stop: after it a start on the account gets a question.
+    let no_account = team.worker(&core, "no-account").await;
+    let signed_out = team.worker(&core, "signed-out").await;
+    for (key, error, worker) in [
+        ("no-account", "rate_limit", no_account),
+        ("signed-out", "authentication_failed", signed_out),
     ] {
-        let worker = team.worker(&core, key).await;
         let work = lead.gives(&worker.started).await;
         worker.begins(&core, "Count the rows");
         worker.reports(&core, "StopFailure", json!({"error": error}));
@@ -1259,6 +1278,7 @@ async fn a_notice_that_a_wait_took_comes_again_unless_a_whole_turn_followed() {
         } else {
             agent.reports(&core, "StopFailure", json!({"error": "rate_limit"}));
             assert_eq!(state(), "delivered");
+            has_room_again(&core, &team.account).await;
         }
         let agent = agent.comes_back(&core, &mut team, "resume").await;
         let mut lead = agent.leads(&core, &team).await;

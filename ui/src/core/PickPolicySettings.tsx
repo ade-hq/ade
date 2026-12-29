@@ -20,6 +20,7 @@ import { documentPlace, type DocumentPlace } from "./document-place";
 import { ErrorMessage, createAction, createAnswerView } from "./parts";
 import {
   PickRuleForm,
+  prepareRuleStrengths,
   isPolicyObject,
   sameValue,
   type Policy,
@@ -541,7 +542,11 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
   function save(event: SubmitEvent) {
     event.preventDefault();
     if (blocked() || !editable()) return;
-    replace(() => parsePolicy(draft()));
+    replace(() => {
+      const policy = parsePolicy(draft());
+      prepareRuleStrengths(policy, base()?.policy);
+      return policy;
+    });
   }
 
   /** adehq's rules are a file without a change. */

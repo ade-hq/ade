@@ -16,6 +16,7 @@ const UNVERIFIED: &str = "billing_unverified";
 pub(super) struct NamedPlan {
     account: String,
     mark: Mark,
+    folder: ade_platform::FileId,
 }
 
 impl NamedPlan {
@@ -25,11 +26,11 @@ impl NamedPlan {
 
     /// Whether the sign-in in the folder is still the one that the client was asked about.
     pub(super) fn still_stands(&self, service: &Service, store: &Store) -> Result<()> {
-        let row = store.account(&self.account).map_err(store_failure)?;
-        if self
-            .mark
-            .is_still(&service.sign_in_mark(&row.ok_or_else(changed)?))
-        {
+        let row = store
+            .account(&self.account)
+            .map_err(store_failure)?
+            .ok_or_else(changed)?;
+        if self.folder == row.file_id && self.mark.allows_start(&service.sign_in_mark(&row)) {
             Ok(())
         } else {
             Err(billing_unverified(&self.account))
@@ -86,11 +87,13 @@ impl TokenQuestion {
             env: &env,
             codex_openai_thread: false,
         };
+        let before = crate::accounts::recovery_payer::scoped().then(|| service.sign_in_mark(&row));
         if service.check_payer(&row, cwd, billing).is_ok() {
-            let mark = service.accounts.proofs.plan_mark(&row);
+            let mark = before.or_else(|| service.accounts.proofs.plan_mark(&row));
             self.named = mark.map(|mark| NamedPlan {
                 account: row.account.id,
                 mark,
+                folder: row.file_id,
             });
         }
         Ok(())

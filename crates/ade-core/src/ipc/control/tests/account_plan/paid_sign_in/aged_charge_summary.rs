@@ -67,11 +67,7 @@ async fn the_plan_counts_an_old_no_until_a_check_fails_but_still_asks_before_sta
         "the summary is read only"
     );
 
-    {
-        let handle = store(core);
-        let _held = handle.lock().unwrap();
-        account.reading_at(core, 100, now() + HOUR, now() - 60_000);
-    }
+    account.reading_at(core, 100, now() + HOUR, now() - 60_000);
     let response = window.req("account.plan.preview", preview.clone()).await;
     let row = &ok(&response)["automatic_accounts"][0];
     assert!(
