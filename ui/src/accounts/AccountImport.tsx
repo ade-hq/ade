@@ -752,7 +752,11 @@ function ImportReread(props: {
     );
   const file = (key: "corrections" | "restart") => (
     <ImportChoice
-      label={words[key]}
+      label={
+        key === "corrections"
+          ? strings.control.role.correctionsPath
+          : strings.control.role.restartPath
+      }
       value={chosen()[key]}
       open={words.notChosen}
       options={props.reread.files
@@ -766,7 +770,15 @@ function ImportReread(props: {
   );
   return (
     <>
-      <h5>{words.title}</h5>
+      <h5>{strings.control.role.compactionSettings}</h5>
+      <Show
+        when={
+          props.reread.status !== "client_unavailable" &&
+          props.reread.status !== "seat_unavailable"
+        }
+      >
+        <p class="muted">{strings.control.projectCompaction.intro}</p>
+      </Show>
       <Switch>
         <Match when={props.reread.status === "client_unavailable"}>
           <p class="muted">
@@ -799,7 +811,7 @@ function ImportReread(props: {
             {props.reread.limit != null
               ? words.tooLong(props.reread.limit)
               : chosen().corrections && chosen().restart
-                ? words.enabled(strings.control.role.rereadAfterCompaction)
+                ? words.enabled(strings.control.role.compactionSettings)
                 : words.incomplete}
           </p>
           <Show when={left().length > 0}>
@@ -868,7 +880,7 @@ function ImportProjectFiles(props: {
       <Show when={rereadAsked(props.row)}>
         <p class="muted">{words.whole}</p>
         <p class="muted">
-          {words.projectHelp(strings.control.role.rereadAfterCompaction)}
+          {words.projectHelp(strings.control.role.compactionSettings)}
         </p>
         <ImportAnswer
           legend={words.project(props.row.name)}
@@ -2246,7 +2258,10 @@ export function AccountImport(props: {
                         }}
                       </For>
                       <Show when={result().rereads?.length}>
-                        <h3>{text.reread.title}</h3>
+                        <h3>{strings.control.role.compactionSettings}</h3>
+                        <p class="muted">
+                          {strings.control.projectCompaction.intro}
+                        </p>
                       </Show>
                       <For each={result().rereads}>
                         {(row) => (

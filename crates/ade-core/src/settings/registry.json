@@ -861,12 +861,12 @@
     "default": [],
     "allowed": null,
     "label": {
-      "en": "Compaction rule files",
-      "ru": "Файлы правил после сжатия"
+      "en": "Additional rule files",
+      "ru": "Файлы дополнительных правил"
     },
     "description": {
-      "en": "One supplemental rule file per line, in the order to reread them.",
-      "ru": "По одному файлу дополнительных правил на строку, в порядке перечитывания."
+      "en": "Enter one path per line, in the order the agent should receive the files.",
+      "ru": "Укажите по одному пути на строку в том порядке, в котором агенту нужны файлы."
     },
     "effect": {
       "en": "Applies at the next compaction hook.",
@@ -883,12 +883,12 @@
     "default": null,
     "allowed": null,
     "label": {
-      "en": "Compaction decisions file",
-      "ru": "Файл решений после сжатия"
+      "en": "Latest decisions file",
+      "ru": "Файл последних решений"
     },
     "description": {
-      "en": "File with the latest decisions. adehq reads it from the end.",
-      "ru": "Файл с последними решениями. adehq читает его с конца."
+      "en": "Enter a .md file. adehq takes the latest decisions from the end of the file.",
+      "ru": "Укажите файл .md. adehq берёт последние решения из конца файла."
     },
     "effect": {
       "en": "Applies at the next compaction hook.",

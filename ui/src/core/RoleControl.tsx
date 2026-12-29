@@ -634,6 +634,9 @@ export function RoleCompactionForm(props: {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   const answer = createAnswerView(error, busy);
+  const hintId = createUniqueId();
+  const restartHint = hintId + "-restart";
+  const correctionsHint = hintId + "-corrections";
   let checkbox: HTMLInputElement | undefined;
   onSettled(() => focusQuietly(checkbox));
 
@@ -692,6 +695,10 @@ export function RoleCompactionForm(props: {
           <span aria-hidden="true">×</span>
         </button>
       </div>
+      <p class="role-reread-hint">{strings.control.projectCompaction.intro}</p>
+      <p class="role-reread-hint">
+        {strings.control.projectCompaction.optionalRole}
+      </p>
       <label class="role-reread-toggle">
         <input
           ref={(element) => (checkbox = element)}
@@ -703,26 +710,36 @@ export function RoleCompactionForm(props: {
         <span>{text.rereadAfterCompaction}</span>
       </label>
       <Show when={eligible() && reread()}>
-        <label class="single-agent-field">
-          <span>{text.restartPath}</span>
+        <div class="single-agent-field">
+          <label for={restartHint + "-input"}>{text.restartPath}</label>
           <input
             type="text"
+            id={restartHint + "-input"}
+            aria-describedby={restartHint}
             value={restart()}
             required
             disabled={busy()}
             onInput={(event) => setRestart(event.currentTarget.value)}
           />
-        </label>
-        <label class="single-agent-field">
-          <span>{text.correctionsPath}</span>
+          <span class="muted" id={restartHint}>
+            {text.restartPathHelp}
+          </span>
+        </div>
+        <div class="single-agent-field">
+          <label for={correctionsHint + "-input"}>{text.correctionsPath}</label>
           <input
             type="text"
+            id={correctionsHint + "-input"}
+            aria-describedby={correctionsHint}
             value={corrections()}
             required
             disabled={busy()}
             onInput={(event) => setCorrections(event.currentTarget.value)}
           />
-        </label>
+          <span class="muted" id={correctionsHint}>
+            {text.correctionsPathHelp}
+          </span>
+        </div>
         <p class="role-reread-hint">{text.rereadHint}</p>
       </Show>
       <div class="approval-actions">
