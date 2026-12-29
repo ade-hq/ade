@@ -1,8 +1,8 @@
-use std::{fs, path::Path};
+use std::{collections::HashSet, fs, path::Path};
 
 use regex::Regex;
 
-use super::{ENGLISH, RUSSIAN};
+use super::{ENGLISH, PREVIOUS_ENGLISH, RUSSIAN, Texts};
 use crate::{
     agents::{continuation, role_profile::Audience},
     homes::hashing::sha256_hex,
@@ -167,6 +167,43 @@ fn the_legacy_inventory_maps_only_exact_stored_defaults() {
         assert_eq!(resolve(&russian), ENGLISH[kind].join("\n"));
         let edited = format!("{russian}\n");
         assert_eq!(resolve(&edited), edited);
+    }
+}
+
+#[test]
+fn the_previous_english_inventory_only_maps_former_team_defaults() {
+    let kinds: Vec<_> = PREVIOUS_ENGLISH.keys().map(String::as_str).collect();
+    assert_eq!(kinds, ["lead", "pm"]);
+
+    let current: HashSet<_> = ENGLISH
+        .values()
+        .map(|lines| sha256_hex(lines.join("\n").as_bytes()))
+        .collect();
+    let stored: Texts = serde_json::from_str(include_str!(
+        "../ipc/control/tests/account_plan/previous_team_introductions.json"
+    ))
+    .unwrap();
+
+    let mut seen = HashSet::new();
+    for (kind, hashes) in PREVIOUS_ENGLISH.iter() {
+        assert!(!hashes.is_empty(), "{kind} has no previous English default");
+        for hash in hashes {
+            assert_eq!(hash.len(), 64, "{kind} has an invalid hash");
+            assert!(
+                hash.bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+                "{kind} has an invalid hash"
+            );
+            assert!(seen.insert(hash), "{kind} repeats a previous default");
+            assert!(!current.contains(hash), "{kind} matches a current default");
+        }
+
+        let previous = stored[kind].join("\n");
+        assert!(hashes.contains(&sha256_hex(previous.as_bytes())));
+        assert_eq!(super::team(&previous), ENGLISH[kind].join("\n"));
+        assert_eq!(super::single(&previous), previous);
+        let edited = format!("{previous}\n");
+        assert_eq!(super::team(&edited), edited);
     }
 }
 
