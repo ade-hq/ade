@@ -205,8 +205,13 @@
 
 /* Leave more of a short desktop window to the grouped catalogue rows. */
 @media (min-width: 44rem) and (max-height: 42rem) and (pointer: fine) {
+  .model-choice[data-has-footer]:has(.dropdown-group) .dropdown-search-bar {
+    padding-block: calc(var(--space-1) / 2);
+  }
+
   .model-choice[data-has-footer]:has(.dropdown-group) .dropdown-search {
     min-block-size: 2rem;
+    padding-block: var(--space-1);
   }
 
   .model-choice[data-has-footer] .dropdown-list:has(.dropdown-group) {
@@ -225,6 +230,18 @@
   .model-choice[data-has-footer] .dropdown-group {
     margin-block-start: 0;
     padding-block-start: 0;
+    line-height: 1.25;
+  }
+
+  .model-choice[data-has-footer] .dropdown-group-label[data-repeated] {
+    display: none;
+  }
+
+  .model-choice[data-has-footer]
+    .dropdown-list:has(.dropdown-group)
+    .dropdown-option:not([aria-selected="true"])
+    > .dropdown-check {
+    display: none;
   }
 }
 

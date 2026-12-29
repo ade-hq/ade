@@ -426,7 +426,10 @@ export function Dropdown<T extends string>(props: {
       const at = visibleOptions().findIndex((option) => option.value === value);
       const row = rowAt(at)?.getBoundingClientRect();
       if (!row) continue;
-      list.scrollTop += row.top - list.getBoundingClientRect().top - top;
+      // Some engines quantize scrollTop. Restore the same visible pixel
+      // even when the new row has a different fractional offset.
+      const currentTop = row.top - list.getBoundingClientRect().top;
+      list.scrollTop += Math.round(currentTop) - Math.round(top);
       break;
     }
     // Keep a previously visible selection in view when its model becomes unavailable.
@@ -967,6 +970,13 @@ export function Dropdown<T extends string>(props: {
                           <p
                             id={heading}
                             class="dropdown-group-label"
+                            data-repeated={
+                              group.options.every(({ option }) =>
+                                option.label.startsWith(label()),
+                              )
+                                ? ""
+                                : undefined
+                            }
                             role="presentation"
                           >
                             {label()}

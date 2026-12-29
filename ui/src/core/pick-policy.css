@@ -507,7 +507,7 @@
 
 @media (min-width: 75rem) {
   .pick-rule-row {
-    grid-template-columns: auto minmax(6.5rem, 1fr) minmax(0, 2.65fr) auto;
+    grid-template-columns: auto minmax(7.25rem, 1fr) minmax(0, 2.65fr) auto;
     gap: var(--space-1);
   }
 
