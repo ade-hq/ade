@@ -645,4 +645,169 @@ pub mod windows {
             env.name
         );
     }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ProbeReadback {
+        Matched,
+        Missing,
+        Mismatched,
+        WriteFailed,
+        ReadFailed,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ProbeCleanup {
+        Deleted,
+        Missing,
+        Failed,
+    }
+
+    fn probe_mutation<T>(locked: bool, operation: impl FnOnce() -> T) -> T {
+        static MUTATIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = locked.then(|| MUTATIONS.lock().expect("probe mutation lock"));
+        operation()
+    }
+
+    fn probe_secret_arm(
+        store: &dyn ade_platform::SecretStore,
+        run_id: &str,
+        label: &str,
+        arm: &str,
+        locked: bool,
+    ) -> bool {
+        const THREADS: usize = 8;
+        const ROUNDS: usize = 256;
+        const MODE: Interaction = Interaction::NotAllowed;
+
+        let fixtures: Vec<_> = (0..THREADS * ROUNDS)
+            .map(|index| {
+                let account = format!("test:ade-1163:{run_id}:{}:{index}", u8::from(locked));
+                let target = wide(&format!("ADE/{account}"));
+                let payload = format!("fixture:{}:{index:04}", u8::from(locked));
+                (SecretKey { account }, target, value(payload.as_bytes()))
+            })
+            .collect();
+
+        println!(
+            "ADE-1163 arm={arm} start threads={THREADS} rounds={ROUNDS} planned={}",
+            fixtures.len()
+        );
+        let mut preflight_occupied = 0;
+        let mut preflight_failed = 0;
+        for (_, target, _) in &fixtures {
+            match native_read(target) {
+                Ok(None) => {}
+                Ok(Some(_)) => preflight_occupied += 1,
+                Err(_) => preflight_failed += 1,
+            }
+        }
+
+        let mut results = Vec::new();
+        let mut cleanup_retried = 0;
+        let mut cleanup_remaining = 0;
+        let mut cleanup_unverified = 0;
+        if preflight_occupied == 0 && preflight_failed == 0 {
+            let start_round = std::sync::Barrier::new(THREADS);
+            results = std::thread::scope(|scope| {
+                let start_round = &start_round;
+                let threads: Vec<_> = fixtures
+                    .chunks_exact(ROUNDS)
+                    .map(|batch| {
+                        scope.spawn(move || {
+                            batch
+                                .iter()
+                                .map(|(key, _, expected)| {
+                                    start_round.wait();
+                                    let write = probe_mutation(locked, || {
+                                        store.set(key, label, expected, MODE)
+                                    });
+                                    let readback = match write {
+                                        Ok(()) => match store.get(key, MODE) {
+                                            Ok(Some(got)) if got.expose() == expected.expose() => {
+                                                ProbeReadback::Matched
+                                            }
+                                            Ok(Some(_)) => ProbeReadback::Mismatched,
+                                            Ok(None) => ProbeReadback::Missing,
+                                            Err(_) => ProbeReadback::ReadFailed,
+                                        },
+                                        Err(_) => ProbeReadback::WriteFailed,
+                                    };
+                                    let cleanup =
+                                        match probe_mutation(locked, || store.delete(key, MODE)) {
+                                            Ok(true) => ProbeCleanup::Deleted,
+                                            Ok(false) => ProbeCleanup::Missing,
+                                            Err(_) => ProbeCleanup::Failed,
+                                        };
+                                    (readback, cleanup)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                threads
+                    .into_iter()
+                    .flat_map(|thread| thread.join().expect("probe thread"))
+                    .collect()
+            });
+
+            // Verify absence after all measured mutations. Any recovery stays visible.
+            for (key, target, _) in &fixtures {
+                if !matches!(native_read(target), Ok(None)) {
+                    cleanup_retried += 1;
+                    let _ = probe_mutation(locked, || store.delete(key, MODE));
+                    match native_read(target) {
+                        Ok(None) => {}
+                        Ok(Some(_)) => cleanup_remaining += 1,
+                        Err(_) => cleanup_unverified += 1,
+                    }
+                }
+            }
+        }
+
+        let readbacks = |outcome| results.iter().filter(|row| row.0 == outcome).count();
+        let cleanups = |outcome| results.iter().filter(|row| row.1 == outcome).count();
+        let attempted = results.len();
+        let succeeded = readbacks(ProbeReadback::Matched);
+        let missing = readbacks(ProbeReadback::Missing);
+        let mismatched = readbacks(ProbeReadback::Mismatched);
+        let write_failed = readbacks(ProbeReadback::WriteFailed);
+        let read_failed = readbacks(ProbeReadback::ReadFailed);
+        let failed = write_failed + read_failed;
+        let cleanup_deleted = cleanups(ProbeCleanup::Deleted);
+        let cleanup_missing = cleanups(ProbeCleanup::Missing);
+        let cleanup_failed = cleanups(ProbeCleanup::Failed);
+        println!(
+            "ADE-1163 arm={arm} totals attempted={attempted} succeeded={succeeded} missing={missing} \
+             mismatched={mismatched} failed={failed} write_failed={write_failed} read_failed={read_failed} \
+             cleanup_attempted={attempted} cleanup_deleted={cleanup_deleted} cleanup_missing={cleanup_missing} \
+             cleanup_failed={cleanup_failed} cleanup_retried={cleanup_retried} \
+             cleanup_remaining={cleanup_remaining} cleanup_unverified={cleanup_unverified} \
+             preflight_occupied={preflight_occupied} preflight_failed={preflight_failed}"
+        );
+
+        succeeded == fixtures.len() && cleanup_deleted == fixtures.len() && cleanup_retried == 0
+    }
+
+    pub fn windows_secret_mutations_probe(env: &Env, locked: bool) {
+        use windows_sys::Win32::System::Com::CoCreateGuid;
+        use windows_sys::core::GUID;
+
+        let mut guid = GUID::default();
+        // SAFETY: guid is writable storage for the Windows-generated run ID.
+        assert_eq!(unsafe { CoCreateGuid(&mut guid) }, 0, "probe run ID");
+        let run_id = format!(
+            "{:08x}{:04x}{:04x}{:016x}",
+            guid.data1,
+            guid.data2,
+            guid.data3,
+            u64::from_be_bytes(guid.data4)
+        );
+        let label = format!("{}x", "\u{10000}".repeat(127));
+        let store = env.platform.secrets.as_ref();
+        let arm = if locked { "locked" } else { "concurrent" };
+        assert!(
+            probe_secret_arm(store, &run_id, &label, arm, locked),
+            "ADE-1163 arm={arm} failed; see arm totals"
+        );
+    }
 }

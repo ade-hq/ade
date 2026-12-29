@@ -54,6 +54,24 @@ mod windows_secrets {
         windows_secret_two_instances_and_foreign,
         windows_secret_rejects_invalid_labels_and_long_targets,
     );
+
+    #[test]
+    #[ignore = "isolated Windows Credential Manager probe"]
+    fn windows_secret_concurrent_mutations_probe() {
+        const NAME: &str = "windows_secret_concurrent_mutations_probe";
+        bounded(NAME, || {
+            windows::windows_secret_mutations_probe(&native(NAME), false);
+        });
+    }
+
+    #[test]
+    #[ignore = "isolated Windows Credential Manager probe"]
+    fn windows_secret_locked_mutations_probe() {
+        const NAME: &str = "windows_secret_locked_mutations_probe";
+        bounded(NAME, || {
+            windows::windows_secret_mutations_probe(&native(NAME), true);
+        });
+    }
 }
 
 fn user(env: &Env) -> String {
