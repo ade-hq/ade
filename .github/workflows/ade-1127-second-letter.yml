@@ -1,0 +1,58 @@
+name: ADE-1127 held mail baseline
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1127-second-letter]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Check the second letter (${{ matrix.mode }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Require a confirmed resume without its two-letter prompt
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          test_name=ipc::control::tests::account_plan::dispatch_wake::stop_after_question::codex_brings_two_held_letters_in_one_confirmed_resume
+          rc=0
+          cargo test --locked -p ade-core --lib --features "$FEATURES" "$test_name" -- --exact --nocapture > receipt.log 2>&1 || rc=$?
+          cat receipt.log
+          test "$rc" -eq 101
+          grep -Fq 'test result: FAILED. 0 passed; 1 failed;' receipt.log
+          grep -Fq 'one resume must bring both held letters:' receipt.log
