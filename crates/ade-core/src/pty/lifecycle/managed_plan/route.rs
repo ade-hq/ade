@@ -988,10 +988,15 @@ impl Press {
         };
         let mut asked_by_agent = false;
         if self.threshold_stop.is_some() {
-            if row.account.client == AccountClient::ClaudeCode {
-                let env = billing_environment(service, AccountClient::ClaudeCode)?;
+            let client = row.account.client;
+            if matches!(client, AccountClient::ClaudeCode | AccountClient::Codex) {
+                let env = billing_environment(service, client)?;
                 let payer = pressed.wait.with_time(|until| {
-                    service.check_pressed_own_claude_payer(&row, &self.cwd, &env, until)
+                    if client == AccountClient::ClaudeCode {
+                        service.check_pressed_own_claude_payer(&row, &self.cwd, &env, until)
+                    } else {
+                        service.check_pressed_own_codex_payer(&row, &self.cwd, &env, until)
+                    }
                 });
                 match payer {
                     Ok(()) => {}

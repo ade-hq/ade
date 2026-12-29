@@ -685,7 +685,7 @@ impl Service {
         }
         if asks != Asks::Nothing && request.client == AccountClient::Codex {
             let refusal = may_spend(id, request.confirm_spend);
-            match self.live_codex_sign_in(&row, request.cwd) {
+            match self.live_codex_sign_in(&row, request.cwd, None) {
                 Some(live) if live.state == SignInState::SignedIn => match live.method.as_deref() {
                     Some("chatgpt") => {}
                     Some(_) => return Err(by_key(refusal)),
@@ -927,6 +927,34 @@ impl Service {
             .map_err(|()| unverified())?
             .ok_or(RouteFailure::Wait("sign_in_check"))?;
         self.payer_from_sign_in(row, cwd, env, whose, (&live, CLAUDE_PLAN_METHOD))
+            .map(drop)
+    }
+
+    /// Prove the Codex payer on the stopped session's account before the gate checks charges.
+    pub(crate) fn check_pressed_own_codex_payer(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+        until: Instant,
+    ) -> std::result::Result<(), RouteFailure> {
+        // Check the static route without pre-judging the charge question on this press.
+        let mut route = row.clone();
+        route.account.overage = AccountOverage::None;
+        let billing = BillingCheck {
+            env,
+            codex_openai_thread: true,
+        };
+        if !self.move_billing_verified(&route, cwd, billing) {
+            return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
+        }
+        let live = self
+            .live_codex_sign_in(row, cwd, Some(until))
+            .ok_or(RouteFailure::Wait("sign_in_check"))?;
+        if live.state == SignInState::Unknown {
+            return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
+        }
+        self.payer_from_sign_in(row, cwd, env, Whose::AgentsOwn, (&live, "chatgpt"))
             .map(drop)
     }
 
@@ -1227,9 +1255,21 @@ impl Service {
     }
 
     /// What Codex names now. A key is remembered as one of Claude Code is.
-    fn live_codex_sign_in(&self, row: &AccountRecord, cwd: &Path) -> Option<AccountSignIn> {
+    fn live_codex_sign_in(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        press_deadline: Option<Instant>,
+    ) -> Option<AccountSignIn> {
         let timeout = self.accounts.vendor_timeout;
-        let live = super::codex::sign_in_at(&self.platform, row, cwd, timeout, now())?;
+        let at = now();
+        let live = match press_deadline {
+            Some(until) => {
+                let until = until.min(Instant::now() + timeout);
+                super::codex::sign_in_until(&self.platform, row, cwd, until, at)
+            }
+            None => super::codex::sign_in_at(&self.platform, row, cwd, timeout, at),
+        }?;
         if live.state != SignInState::Unknown {
             self.client_told(row, &live, None);
         }
@@ -1265,7 +1305,7 @@ impl Service {
                 }
             },
             AccountClient::Codex => Some((
-                self.live_codex_sign_in(row, cwd)
+                self.live_codex_sign_in(row, cwd, None)
                     .unwrap_or_else(|| AccountSignIn {
                         state: SignInState::Unknown,
                         ..row.account.sign_in.clone()
