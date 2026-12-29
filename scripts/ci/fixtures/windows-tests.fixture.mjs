@@ -574,7 +574,7 @@ test("the nightly comparison requires and judges the standing part", () => {
   const red = compareNightly(
     cargo(program("core --lib", ["standing::new_failure"])),
   );
-  assert.equal(red.code, 1);
+  assert.equal(red.code, NEW_FAILURES);
   assert.ok(red.failures.includes("core --lib: standing::new_failure"));
 });
 
