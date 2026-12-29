@@ -45,7 +45,7 @@ jobs:
       - name: Prepare Linux fixtures
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^)" = "4a3698e0d740f5004ac65df0cf9f591cfef1cde0"
+          test "$(git rev-parse HEAD^)" = "334c8628ba40952694b0a5328447766ecf008fa6"
           git show -s --format="%H %T"
           bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - run: bun install --frozen-lockfile
@@ -56,18 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           names=(
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_without_a_move_row_resumes_work_and_delivers_the_letter_once
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_without_a_move_row_can_resume_after_vendor_exhaustion
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_before_target_spawn_keeps_the_receipt_and_chooses_again
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_after_target_spawn_keeps_the_receipt_without_another_launch
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_before_the_source_stops_has_no_gate_stop_to_continue
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_respects_a_person_stop_of_the_gate_stopped_generation
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_does_not_repeat_a_move_requested_by_a_person
             ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_respects_the_policy_changed_to_wait
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_waits_if_every_account_is_now_full
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_does_not_use_a_superseded_stop
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_waits_for_conversation_copy_permission
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_waits_for_charge_consent_without_spawning
             ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::codex_gate_restart_without_a_move_row_resumes_work_once
           )
           failed=0

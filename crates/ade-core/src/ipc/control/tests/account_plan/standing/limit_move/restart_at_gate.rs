@@ -624,7 +624,11 @@ async fn gate_restart_waits_for_charge_consent_without_spawning() {
 
 async fn assert_waiting_at_the_gate(scene: &mut Scene, gate: &str) {
     scene.stays(&[1]).await;
-    let features: Vec<_> = FEATURES.iter().copied().chain(["limit_goes_on"]).collect();
+    let features: Vec<_> = FEATURES
+        .iter()
+        .copied()
+        .chain(["limit_goes_on", "account_limit_policy"])
+        .collect();
     let (mut window, _) = scene
         .core
         .hello(scene.core.owner_pid, None, &features)
@@ -795,7 +799,7 @@ async fn codex_gate_restart_without_a_move_row_resumes_work_once() {
         }
     });
     let mut owner = core.owner().await;
-    let project = core.project("codex-restart-at-gate");
+    let project = core.project("team");
     pack_git(&core, true);
     let source = Account::create_codex(&mut owner, "codex-source").await;
     let spare = Account::create_codex(&mut owner, "codex-spare").await;
