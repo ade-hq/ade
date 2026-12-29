@@ -203,6 +203,7 @@ pub(crate) fn tick(service: &Arc<Service>) {
     if !service.recovery.ready.load(Ordering::Acquire)
         || service.status_data().core.state != crate::wire::common::CoreState::Ready
         || service.pty.check_stopping().is_err()
+        || service.window_close_pending()
     {
         return;
     }
@@ -540,7 +541,7 @@ fn scan(
             continue;
         };
         // A role on a person's own server is never brought back by itself: nothing is opened for it.
-        if role.local.is_some() {
+        if role.local.is_some() || store.person_stop(&role.id)?.is_some() {
             continue;
         }
         let Some(terminal) = role.terminal_id.as_deref() else {
@@ -1022,6 +1023,9 @@ fn advance(
     episode: Episode,
     by: &By<'_>,
 ) -> Result<Attempt> {
+    if service.window_close_pending() {
+        return Ok(Attempt::Later);
+    }
     let began = now();
     let exhausted = if deadline_reached(&episode, began) {
         Some(RecoveryEndReason::Deadline)
@@ -1049,6 +1053,9 @@ fn advance(
         return Ok(result);
     }
     let mut guard = store.lock().expect("store poisoned");
+    if service.window_close_pending() && !matches!(result, Attempt::Started { .. }) {
+        return Ok(Attempt::Later);
+    }
     // The outcome belongs to the state this attempt read: its own admission
     // for a start or an admitted failure, the unchanged wait otherwise. Any
     // other transition meanwhile (a stop, a supersede, another attempt) wins.
@@ -2554,6 +2561,9 @@ fn fail(
     reason: &RecoveryEndReason,
 ) -> Result<()> {
     let mut guard = store.lock().expect("store poisoned");
+    if service.window_close_pending() {
+        return Ok(());
+    }
     let Some(mut episode) = guard
         .open_episodes()?
         .into_iter()
@@ -2561,7 +2571,18 @@ fn fail(
     else {
         return Ok(());
     };
-    finish_failed(service, &mut guard, &mut episode, reason, Vec::new(), now())?;
+    let at = now();
+    if guard.person_stop(&episode.role_id)?.is_some() {
+        finish_cancelled(
+            service,
+            &mut guard,
+            &mut episode,
+            &RecoveryEndReason::Stopped,
+            at,
+        )?;
+    } else {
+        finish_failed(service, &mut guard, &mut episode, reason, Vec::new(), at)?;
+    }
     drop(guard);
     publish_role(service, store, &episode);
     Ok(())
@@ -2761,12 +2782,7 @@ fn write_cancelled(
     reason: &str,
     at: i64,
 ) -> Result<()> {
-    episode.state = EpisodeState::Cancelled;
-    episode.reason = Some(reason.into());
-    episode.closed_at = Some(at);
-    episode.due_at = None;
-    let mut row = HistoryRow::of(episode, RecoveryHistoryKind::Cancelled, at);
-    row.reason = Some(reason.into());
+    let row = cancel_episode(episode, reason, at);
     service.trace("recovery.cancelled");
     store.apply(&[
         Change::PutRecovery(RecoveryWrite {
@@ -2778,6 +2794,52 @@ fn write_cancelled(
         Change::WaitsNoMore(&episode.role_id),
     ])?;
     called_off(service, store, episode);
+    Ok(())
+}
+
+fn cancel_episode(episode: &mut Episode, reason: &str, at: i64) -> HistoryRow {
+    episode.state = EpisodeState::Cancelled;
+    episode.reason = Some(reason.into());
+    episode.closed_at = Some(at);
+    episode.due_at = None;
+    let mut row = HistoryRow::of(episode, RecoveryHistoryKind::Cancelled, at);
+    row.reason = Some(reason.into());
+    row
+}
+
+/// Finalize a close without restore and the recoveries it cancelled in one transaction.
+pub(super) fn commit_quit(
+    service: &Service,
+    store: &mut Store,
+    operation: &str,
+    list: &str,
+) -> Result<()> {
+    let at = now();
+    let mut cancelled = Vec::new();
+    for mut episode in store.open_episodes()? {
+        if store
+            .person_stop(&episode.role_id)?
+            .is_some_and(|(id, _)| id == operation)
+        {
+            let row = cancel_episode(&mut episode, RecoveryEndReason::Stopped.code(), at);
+            cancelled.push((episode, row));
+        }
+    }
+    let mut changes = vec![Change::PutWindowClose { list }];
+    for (episode, row) in &cancelled {
+        changes.push(Change::PutRecovery(RecoveryWrite {
+            policy: None,
+            episode: Some(episode),
+            history: std::slice::from_ref(row),
+            mail: None,
+        }));
+        changes.push(Change::WaitsNoMore(&episode.role_id));
+    }
+    store.apply(&changes)?;
+    for (episode, _) in &cancelled {
+        service.trace("recovery.cancelled");
+        called_off(service, store, episode);
+    }
     Ok(())
 }
 

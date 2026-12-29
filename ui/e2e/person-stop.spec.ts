@@ -17,6 +17,7 @@ import {
   agentTerminal,
   roles,
   teamId,
+  teamProject,
   terminals,
   workerRole,
 } from "./support/control-core";
@@ -394,6 +395,9 @@ for (const language of ["ru", "en"] as const) {
       .filter({ has: button(words.startAll) });
     await openOverview();
     await expect(grouped).toHaveCount(1);
+    await expect(
+      grouped.getByText(teamProject.name, { exact: true }),
+    ).toBeVisible();
     await expect(grouped.getByText(words.group, { exact: true })).toBeVisible();
     await capture(page, info, `${language}-grouped-waiting`, grouped);
 

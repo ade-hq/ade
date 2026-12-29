@@ -415,8 +415,18 @@ impl Pending<'_> {
                         .recovery_mark(&row.id, row.generation)
                         .map_err(store_failure)?;
                     let stopped = mark.stop.is_some();
+                    let release = super::super::roles::person_stop::check_release(
+                        &db,
+                        &role,
+                        launch.person_stop_release.as_deref(),
+                    );
+                    let person_stopped = release
+                        .as_ref()
+                        .is_err_and(|cause| cause.code == ErrorCode::Conflict);
                     // A stop wins over a relaunch that was asking (accounts.md 5.4).
-                    if stopped && asked.is_some_and(|(_, before)| !before) {
+                    if stopped && asked.is_some_and(|(_, before)| !before)
+                        || person_stopped && asked.is_some()
+                    {
                         return Err(error(
                             ErrorCode::Interrupted,
                             "The relaunch was interrupted",
@@ -424,6 +434,7 @@ impl Pending<'_> {
                             json!({"phase": "waiting_idle"}),
                         ));
                     }
+                    let _ = release?;
                     let adapter = db
                         .claude_generation(&row.id, row.generation)
                         .map_err(store_failure)?

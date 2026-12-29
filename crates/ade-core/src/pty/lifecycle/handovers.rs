@@ -362,6 +362,7 @@ fn outgoing(
     refuse(store, &role.id)?;
     let terminal = role_terminal(store, &role)?;
     expect_generation(terminal.generation, Some(args.generation))?;
+    let _ = super::roles::person_stop::check_release(store, &role, None)?;
     let location = role_location(service, store, project, &role_cwd(&terminal))?;
     let selected = &args.pick.selected;
     let effort: Option<String> = selected.launch_effort.map(|effort| effort.name().into());
@@ -481,6 +482,8 @@ impl Manager {
             refuse(&db, args.role_id)?;
             let current = super::terminal(&db, &terminal.id)?;
             expect_generation(current.generation, Some(args.generation))?;
+            let role = live_role(&db, args.role_id)?;
+            let _ = super::roles::person_stop::check_release(&db, &role, None)?;
             let mark = db
                 .recovery_mark(&terminal.id, args.generation)
                 .map_err(store_failure)?;
@@ -637,6 +640,8 @@ impl Manager {
         let pick = &args.pick;
         let account = || {
             let db = store.lock().expect("store poisoned");
+            let role = live_role(&db, args.role_id)?;
+            let _ = super::roles::person_stop::check_release(&db, &role, None)?;
             pick.recheck(service, &db, None).map_err(|cause| {
                 // The tab shows why the account was left out, and its reading tells that best.
                 let row = db.account(&pick.selected.account_id).ok().flatten();

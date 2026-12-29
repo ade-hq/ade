@@ -392,6 +392,17 @@ fn not_admitted(cause: &Failure) -> bool {
     cause.details.contains_key("recovery")
 }
 
+fn stop_before_recovery(service: &Service, store: &Store, role: &str) -> Result<Option<Attempt>> {
+    // Preparation is reversible, including the holds it puts on roles.
+    if service.window_close_pending() {
+        return Ok(Some(Attempt::Later));
+    }
+    Ok(store
+        .person_stop(role)
+        .map_err(store_failure)?
+        .map(|_| Attempt::Cancel(RecoveryEndReason::Stopped)))
+}
+
 /// What a start that was refused with no try made does to the recovery. One table for both roads:
 /// the recovery ends only on what is final, each with its own word. `None`: nothing in the refusal
 /// says that it can pass.
@@ -410,6 +421,7 @@ fn refused_start(failure: &Failure, account: Option<&str>) -> Option<Attempt> {
         _ if policy == Some(PolicyError::CODE) => wait(PolicyError::CODE),
         Some("changed") => Attempt::Cancel(RecoveryEndReason::Superseded),
         Some("stopped") => Attempt::Cancel(RecoveryEndReason::Stopped),
+        _ if policy == Some("stopped_by_person") => Attempt::Cancel(RecoveryEndReason::Stopped),
         Some("policy") => Attempt::Cancel(RecoveryEndReason::AuthorityChanged),
         Some("reading" | "account") => wait("reading"),
         Some("sign_in_changed") => wait(SIGN_IN_CHECK),
@@ -1282,6 +1294,12 @@ impl Manager {
                     attempt => attempt,
                 });
             };
+            {
+                let db = store.lock().expect("store poisoned");
+                if let Some(attempt) = stop_before_recovery(service, &db, &episode.role_id)? {
+                    return Ok(attempt);
+                }
+            }
             heard.answer(service, store, episode, duty.is_none(), question);
             // The stop of the core cut the question off: the next core puts it again.
             if self.check_stopping().is_err() {
@@ -2133,6 +2151,13 @@ impl Manager {
         let source_is_paid = episode.cause == RecoveryCause::Reset
             && matches!(refusal, Some(RecoveryEndReason::Metered));
         loop {
+            let stopped = || {
+                let db = store.lock().expect("store poisoned");
+                stop_before_recovery(service, &db, &exact.role.id)
+            };
+            if let Some(attempt) = stopped()? {
+                return Ok(Some(attempt));
+            }
             let mut billing = managed_plan::MoveBilling::new();
             let mut recovery_wait = None;
             let pick = match managed_plan::choose_after_reset(
@@ -2268,6 +2293,9 @@ impl Manager {
                     excluded.insert(account.account.id);
                 }
                 continue;
+            }
+            if let Some(attempt) = stopped()? {
+                return Ok(Some(attempt));
             }
             // Asked under no lock, right before the start. The choice itself has just asked Codex.
             // A reading that shows room says nothing of who pays by now.
@@ -2547,6 +2575,7 @@ impl Manager {
             let current = terminal(&db, &exact.row.id)?;
             check_respawn(&current, exact.row.generation)?;
             let role = live_role(&db, &exact.role.id)?;
+            let _ = super::person_stop::check_release(&db, &role, None)?;
             sandbox_preflight(
                 service,
                 role.sandbox.unwrap_or_default(),
@@ -2764,6 +2793,9 @@ impl Manager {
         else {
             return stop(Attempt::Cancel(RecoveryEndReason::RoleRemoved));
         };
+        if let Some(attempt) = stop_before_recovery(service, store, &role.id)? {
+            return stop(attempt);
+        }
         if role.local.is_some() {
             return give_up(RecoveryEndReason::NotResumable);
         }
@@ -3344,6 +3376,20 @@ mod tests {
         assert!(matches!(result, Attempt::Wait {
             reason: "limit", until: Some(250), evidence: true, account: Some(account),
         } if account == "other"));
+    }
+
+    #[test]
+    fn a_late_person_stop_cancels_recovery() {
+        let failure = error(
+            ErrorCode::Conflict,
+            "A person stopped this agent",
+            false,
+            json!({"reason": "stopped_by_person"}),
+        );
+        assert!(matches!(
+            refused_start(&failure, Some("account")),
+            Some(Attempt::Cancel(RecoveryEndReason::Stopped))
+        ));
     }
 
     /// Event: the start of a recovery is refused before any try is made. Each final refusal ends the

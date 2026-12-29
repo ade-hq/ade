@@ -749,6 +749,14 @@ fn direct_launch_gates(
     }))
 }
 
+fn with_start_message(mut brief: String, prompt: Option<&str>) -> String {
+    if let Some(message) = prompt {
+        brief.push('\n');
+        brief.push_str(message);
+    }
+    brief
+}
+
 pub(super) fn person_stop_refusal(role: &AdapterRole) -> super::Failure {
     error(
         ErrorCode::Conflict,
@@ -2608,7 +2616,7 @@ impl Manager {
                 self.waiting_letter(service, store, (&row, &role), true)?
         {
             task_start = Some(start);
-            task_prompt = Some(brief);
+            task_prompt = Some(with_start_message(brief, args.prompt.as_deref()));
         }
         if let Some((client, account)) = &chosen {
             let role = (project.id.as_str(), role.id.as_str());
@@ -3445,7 +3453,7 @@ impl Manager {
         };
         if let Some((start, brief)) = letter {
             task_start = Some(start);
-            prompt = Some(brief);
+            prompt = Some(with_start_message(brief, args.prompt.as_deref()));
         }
         let read_mail = promotion.is_none() && !core && resume.is_some() && prompt.is_none();
         if read_mail && role.local.is_some() {

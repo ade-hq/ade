@@ -95,6 +95,7 @@ pub(crate) fn capture(
         tabs: Vec::new(),
         roles: Vec::new(),
         committed: false,
+        person_stop_operation: None,
     };
     for row in store.terminals(None, false)? {
         list.tabs.push(row.id.clone());

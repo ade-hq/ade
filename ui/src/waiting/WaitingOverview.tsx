@@ -26,6 +26,7 @@ import {
   ProposalRow,
   QuestionRow,
   ReadFailed,
+  RowText,
   Rows,
   StrictnessRow,
   UnreadRow,
@@ -92,7 +93,11 @@ export function WaitingOverview(props: {
       <For each={waiting().stoppedProjects()}>
         {(project) => (
           <div class="ov-row waiting-row waiting-stopped">
-            <span>{strings.personStop.group(project.roles)}</span>
+            <RowText
+              title={strings.personStop.group(project.roles)}
+              where={[nameOf(project.id)]}
+              whole
+            />
             <Show when={waiting().projectAgents}>
               {(run) => (
                 <PersonStopButton

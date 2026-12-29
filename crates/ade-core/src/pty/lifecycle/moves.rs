@@ -3950,6 +3950,8 @@ impl Run {
             let adapter = self.adapter(generation)?;
             if self.target_is_live(generation, &adapter).is_ok() {
                 self.save(&[Change::ClearPersonStop(&role, &operation)])?;
+                let store = self.store.lock().expect("store poisoned");
+                publish_role(&self.service, &store, Some(&self.project), &role);
             } else {
                 self.save(&[])?;
             }

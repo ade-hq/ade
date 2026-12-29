@@ -104,6 +104,31 @@ async fn a_person_stop_before_the_next_look_keeps_the_same_dispatch() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn starting_held_work_delivers_the_brief_then_the_persons_message_once() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let (work, id) = queued_work(&core, &mut owner, &mut planner).await;
+    stop_now(&mut owner, &work.worker).await;
+    held(&mut owner, &work.task, id).await;
+    let mut args = resume(&work.worker, &planner.account);
+    let words = "Include the dates in the appendix";
+    args["prompt"] = json!(words);
+    mutate(&mut owner, "agent.relaunch", args).await;
+    let launch = core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the person's start");
+    assert_resume(&work.launch, &launch, BRIEF);
+    let prompt = launch.args.last().unwrap();
+    assert_eq!(prompt.matches(BRIEF).count(), 1);
+    assert_eq!(prompt.matches(words).count(), 1);
+    assert!(prompt.find(BRIEF).unwrap() < prompt.find(words).unwrap());
+    settled(&mut owner, &work.task, id, "admitted").await;
+    no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_dispatcher_can_give_held_work_to_another_agent() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut owner = core.owner().await;
@@ -607,11 +632,9 @@ async fn a_persons_start_releases_held_work_once_after_verified_rollback() {
     let verification = VerificationPause(core.service().pty.park_check_of(terminal_id));
     let mut person = core.owner().await;
     let args = resume(&work.worker, &pair.second.id);
-    let pressed = tokio::spawn(async move {
-        person
-            .mutation("agent.relaunch", args, Uuid::now_v7())
-            .await
-    });
+    let press_id = Uuid::now_v7();
+    let pressed =
+        tokio::spawn(async move { person.mutation("agent.relaunch", args, press_id).await });
     let target = core
         .launches
         .recv_timeout(BOUND)
@@ -629,6 +652,7 @@ async fn a_persons_start_releases_held_work_once_after_verified_rollback() {
     tree.signal(ade_platform::Signal::Kill)
         .expect("kill the target generation");
     assert!(core.machine.identity_of(target.pid).is_none());
+    let rollback_check = VerificationPause(core.service().pty.park_check_of(terminal_id));
     drop(verification);
     let rollback = core
         .launches
@@ -638,14 +662,60 @@ async fn a_persons_start_releases_held_work_once_after_verified_rollback() {
     assert_eq!(rollback.session, work.launch.session);
     held(&mut owner, &work.task, id).await;
     assert_eq!(saved_stop(&core, &work).as_deref(), Some(stopped.as_str()));
+    let mut page = core.owner().await;
+    let subscribed = page
+        .req("events.subscribe", json!({"topics":["roles","operations"]}))
+        .await;
+    let sub = &ok(&subscribed)["sub"];
+    let role_id = &work.worker["role"]["id"];
     let terminal = json!({"id":work.worker["terminal"]["id"], "generation":3});
     let _peer = verified_claude(&core, &terminal, &rollback, true).await;
+    // Consume the verification event while the rollback still cannot clear the hold.
+    tokio::time::timeout(BOUND, async {
+        loop {
+            let event = page.read().await;
+            if event["sub"] == *sub
+                && event["name"] == "role.updated"
+                && event["data"]["role"]["id"] == *role_id
+                && event["data"]["role"]["session"]["verification"] == "verified"
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the page sees the verified old-home role");
+    assert_eq!(saved_stop(&core, &work).as_deref(), Some(stopped.as_str()));
+    page.keep_events();
+    drop(rollback_check);
     let result = pressed.await.unwrap();
     assert_eq!(result["ok"], false, "{result}");
     assert_eq!(
         result["error"]["details"]["outcome"], "rolled_back",
         "{result}"
     );
+    let roles = page
+        .req("role.list", json!({"project_id":planner.project}))
+        .await;
+    let events = page.pending_events.as_ref().unwrap();
+    let settled = events
+        .iter()
+        .position(|event| {
+            event["sub"] == *sub
+                && event["name"] == "operation.updated"
+                && event["data"]["operation"]["op_id"] == press_id.to_string()
+                && event["data"]["operation"]["state"] == "failed"
+        })
+        .expect("the page sees the rolled-back receipt");
+    assert!(
+        events.iter().skip(settled + 1).any(|event| {
+            event["sub"] == *sub
+                && event["name"] == "role.updated"
+                && event["data"]["role"]["id"] == *role_id
+        }),
+        "the completed rollback must publish the released role: {events:?}"
+    );
+    assert!(ok(&roles).get("held_work").is_none(), "{roles}");
     delivered_after_verification(&core, &mut owner, &work, id, &rollback, 3).await;
 }
 
@@ -895,6 +965,92 @@ async fn stop_all_lists_its_held_roles_once_and_start_all_admits_their_work() {
         let task = detail(&mut owner, &role.task).await;
         assert_eq!(work_assignments(&task).len(), 2);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_later_start_of_another_agent_wins_while_stop_all_waits_on_the_first() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let work = planner.returned_worker(&core, &mut owner, "later").await;
+    stop_now(&mut owner, &work.worker).await;
+    let mut other = core.owner().await;
+    let batch = Uuid::now_v7();
+    let project = planner.project.clone();
+    struct Pause(Arc<crate::pty::tests_hook::Gate>);
+    impl Drop for Pause {
+        fn drop(&mut self) {
+            self.0.open();
+        }
+    }
+    let first = Pause(
+        core.service()
+            .pty
+            .park_attempt_of(planner.pm["role"]["id"].as_str().unwrap()),
+    );
+    let stop = tokio::spawn(async move {
+        other
+            .mutation(
+                "project.agents.stop_all",
+                json!({"project_id":project}),
+                batch,
+            )
+            .await
+    });
+    assert!(first.0.parks_within(BOUND));
+    assert_eq!(saved_stop(&core, &work), Some(batch.to_string()));
+    mutate(
+        &mut owner,
+        "agent.relaunch",
+        resume(&work.worker, &planner.account),
+    )
+    .await;
+    let launch = core.launches.recv_timeout(BOUND).expect("the later Start");
+    assert_eq!(saved_stop(&core, &work), None);
+    drop(first);
+    let reply = stop.await.unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["result"]["failures"], json!([]), "{reply}");
+    let (_, welcome) = core.capability(&launch).await;
+    assert_eq!(welcome["principal"]["generation"], 2);
+    assert_eq!(saved_stop(&core, &work), None);
+    no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_all_reports_a_still_running_agent_and_removes_only_its_own_hold() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let live = planner.returned_worker(&core, &mut owner, "live").await;
+    let down = planner.returned_worker(&core, &mut owner, "down").await;
+    stop_now(&mut owner, &down.worker).await;
+    let id = live.worker["role"]["id"].as_str().unwrap();
+    let batch = Uuid::now_v7();
+    // Keep the batch admission, fail just this child's stop before it touches the process.
+    core.db()
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse_live_stop BEFORE INSERT ON role_person_stops
+         WHEN NEW.role_id = '{id}' AND NEW.operation_id <> '{batch}'
+         BEGIN SELECT RAISE(ABORT, 'child stop failed'); END;"
+        ))
+        .unwrap();
+    let reply = owner
+        .mutation(
+            "project.agents.stop_all",
+            json!({"project_id":planner.project}),
+            batch,
+        )
+        .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let failures = reply["result"]["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 1, "{reply}");
+    assert_eq!(failures[0]["role_id"], id);
+    let (_, welcome) = core.capability(&live.launch).await;
+    assert_eq!(welcome["principal"]["generation"], 1);
+    assert!(saved_stop(&core, &down).is_some());
+    assert_eq!(saved_stop(&core, &live), None);
+    no_launch(&core);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1,4 +1,4 @@
-use super::{role_project_record, role_terminal};
+use super::{live_role, role_project_record, role_terminal};
 use crate::{
     ipc::{
         control::grants,
@@ -130,14 +130,39 @@ impl Manager {
             publish_receipt(service, &store, receipt)?;
             targets
         };
+        let batch = receipt.request.op_id.to_string();
         let mut failures = Vec::new();
         for (row, role) in targets {
             let child_id = Uuid::now_v7().to_string();
             let instance = receipt.request.core_instance.clone();
-            let result = if stop {
+            let mut result = if stop {
+                #[cfg(test)]
+                self.pass_gate(&role.id);
+                let current = {
+                    let store = shared.lock().expect("store poisoned");
+                    // A later Start or Stop supersedes this request while another role is stopping.
+                    if !store
+                        .person_stop(&role.id)
+                        .map_err(store_failure)?
+                        .is_some_and(|(mark, _)| mark == batch)
+                    {
+                        continue;
+                    }
+                    live_role(&store, &role.id).and_then(|live| role_terminal(&store, &live))
+                };
+                let current = match current {
+                    Ok(row) => row,
+                    Err(error) => {
+                        failures.push(AgentFailure {
+                            role_id: role.id,
+                            error,
+                        });
+                        continue;
+                    }
+                };
                 let args = StopArgs {
                     role_id: role.id.clone(),
-                    expect_generation: row.generation,
+                    expect_generation: current.generation,
                     stop_now: true,
                     grace_ms: None,
                 };
@@ -176,6 +201,25 @@ impl Manager {
                 )
                 .and_then(|child| self.relaunch_role(service, shared, &child, &args, None))
             };
+            if stop {
+                let mut store = shared.lock().expect("store poisoned");
+                if self
+                    .get(&row.id)
+                    .and_then(|session| session.running())
+                    .is_some()
+                    && let Some((operation, _)) =
+                        store.person_stop(&role.id).map_err(store_failure)?
+                    && (operation == child_id || operation == batch)
+                {
+                    store
+                        .apply(&[Change::ClearPersonStop(&role.id, &operation)])
+                        .map_err(store_failure)?;
+                    super::super::publish_role(service, &store, Some(project), &role.id);
+                    if result.is_ok() {
+                        result = Err(crate::tasks::chain::conflict("changed"));
+                    }
+                }
+            }
             if let Err(error) = result {
                 failures.push(AgentFailure {
                     role_id: role.id,
