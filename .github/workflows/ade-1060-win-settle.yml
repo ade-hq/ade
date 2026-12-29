@@ -1,0 +1,57 @@
+name: ADE-1060 Windows stop evidence
+on:
+  push:
+    branches: [DXVSI/probe-ade-1060-win-settle]
+permissions:
+  contents: read
+jobs:
+  member:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compile the platform test binary once
+        run: |
+          set -euo pipefail
+          node scripts/check-public.mjs
+          cargo clippy --locked -p ade-platform --tests -- -D warnings
+          cargo test --locked -p ade-platform --lib --no-run --message-format=json-render-diagnostics > build.jsonl
+          node -e '
+            const rows = require("fs").readFileSync("build.jsonl", "utf8").trim().split("\n").map(line => JSON.parse(line));
+            const bins = rows.filter(row => row.reason === "compiler-artifact" && row.target.name === "ade_platform" && row.profile.test && row.executable);
+            if (bins.length !== 1) throw Error("expected one ade-platform test binary");
+            console.log(bins[0].executable);
+          ' > binary.txt
+      - name: Check up to 30 stops and retain the first failure
+        run: |
+          set -euo pipefail
+          bin=$(cygpath -u "$(tr -d '\r\n' < binary.txt)")
+          test -x "$bin"
+          name=windows::process::tests::piped_stop_waits_for_a_live_job_member
+          for round in {1..30}; do
+            echo "Round $round"
+            rc=0
+            "$bin" --exact "$name" --nocapture --test-threads=1 > round.log 2>&1 || rc=$?
+            cat round.log
+            if (( rc != 0 )); then
+              if grep -Eq 'Windows settle member .*forced: true, unit: Empty .*wait=0x102,' round.log &&
+                 grep -Fq 'original handle signaled' round.log; then
+                echo "::error::Round $round proved an unsignaled member after forced Empty"
+              else
+                echo "::error::Round $round stopped without the required proof"
+              fi
+              exit 1
+            fi
+            grep -Fq 'Windows settle member ' round.log
+            grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' round.log
+          done
