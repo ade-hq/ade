@@ -560,6 +560,8 @@ Who may write to whom, beyond the sets (`permission_denied`, `details.reason: "o
 | set `pm` | every live role and session of the project, and the owner |
 | the owner | every live role and session of the project |
 
+Besides the rows above, a worker or reviewer can send a reply note or answer without a task by supplying `reply_to` and addressing the stored sender of that letter. The letter must be in the same project and addressed to the caller. The sender must be a live role or session. A role key resolves to the original sender's role ID, so a replacement under the same key cannot receive the reply. The core checks the address again under the store lock before it admits the reply.
+
 A session has the row of its set. Only the PM writes to the owner, because the PM is who the owner talks to. A question that nobody answered reaches the owner through the core (3.6). Event: five workers each put a question on the overview that their lead could have answered.
 
 A core that does not know the event of a stored notice, because a newer one wrote it, gives the letter with its kind and its text and with `notice` null, and the letters beside it as ever. Event: a new build turned out bad, and somebody installed the one before it.
@@ -706,7 +708,7 @@ When an unpinned assignment has no stored subject for the current head, the core
 
 ### 3.5 No future times
 
-A role may not report something as past with a clock time that has not come yet. Agents write times from memory, the time is sometimes wrong, and the next role plans with it. The core compares with its own clock when the message arrives and refuses with `future_time` (`details`: `time`, `stamp`, `pointer`), not admitted, so the agent corrects the text and sends again.
+A role may not report something as past with a clock time that has not come yet. Agents write times from memory, the time is sometimes wrong, and the next role plans with it. The core compares with its own clock when the message arrives and refuses with `future_time` and `admitted: false`. The error carries `time`, `stamp`, `pointer` and the one-based `line` and character `column` of the first refused time. The message gives that position and shows how to write the time as a deadline.
 
 The check covers `text` of `mail.send`, `body` of `task.comment`, `summary` of `task.return`, and `note` and `why` fields from a role. A session follows the rule as a role of its set does (7.3). The owner's text, task titles and descriptions, `words`, findings and reports are exempt.
 
@@ -717,10 +719,14 @@ The check covers `text` of `mail.send`, `body` of `task.comment`, `summary` of `
 5. A time up to the stamp's own minute passes.
 6. A later time passes when a word in the same clause announces it. There are two sorts:
    - A schedule word names a time that is set: ETA, due, deadline, expected, estimated, resets, ends, timer; срок, сброс, ожидается, таймер. It passes whatever stands before it, also directly after the time (`13:00 reset`), unless a past-event word follows it there (`timer fired`).
+   - `дедлайн` also announces a deadline when the clause contains no unnegated past-event word.
    - A relative word only places the time: until, by, before, after, at about, around, next, will, plan; до, к, после, около, примерно, будет, план, не раньше, не позже. It passes only when no past-event word stands before it in the clause, because `finished after 10:40` still claims that something is finished.
    - Past-event words: started, sent, finished, done, merged, closed, stopped, passed, failed, ran, written; начал, отправил, закончил, готово, влил, закрыл, остановил, прошли, упал, запустил, with their inflected forms. A negated one (`not finished`, `не закончил`) is none.
    - The end of a range passes when its start did.
-7. Any other later time is refused.
+7. A later time also passes in either of these forms when the sentence contains no unnegated past-event word.
+   - A counting or limit word (`counted`, `bound`, `limit`, `считая`, `предел`, `граница`) precedes a time that has already come. The connector (`that is`, `so`, `то есть`, `значит`, `итого`) comes right after that clock, with an optional comma, and directly before the later time.
+   - A question asks permission to continue past the time. It starts with `may`, `can`, `could` or `можно`, and puts the time directly after the continuation phrase, as in `May we go on past 15:24?` or `Можно ли продолжить позже 15:24?`.
+8. Any other later time is refused.
 
 | Stamp 10:20, local zone UTC+2 | Result |
 | --- | --- |
@@ -735,7 +741,7 @@ The check covers `text` of `mail.send`, `body` of `task.comment`, `summary` of `
 | `отправил в 10:55`, `буду к 10:55` | refused; passes |
 | `23:58` at stamp 00:02 | passes: two minutes to midnight yesterday |
 
-The word lists live in one file with the tests of this table, so a false refusal is fixed by adding a word and a row.
+The word lists and the tests of this table live in `crates/ade-core/src/tasks/clock_claims.rs`.
 
 ### 3.6 When nobody answers or reads
 
@@ -1457,7 +1463,7 @@ Queue creation and blocking reason changes record `dispatch_queued` in the task 
 
 | Code | `details` | When |
 | --- | --- | --- |
-| `future_time` | `time`, `stamp`, `pointer` | 3.5 |
+| `future_time` | `time`, `stamp`, `pointer`, `line`, `column` | 3.5 |
 | `not_holder` | `holder` (`TaskHolder` or null) | the caller does not hold the task, or not for this purpose |
 | `task_closed` | `outcome` | a change of a closed task |
 | `task_busy` | `assignment_ids` or `task_ids` | open assignments or child tasks stand in the way (2.6) |

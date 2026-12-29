@@ -1,7 +1,6 @@
 //! No future times (tasks.md 3.5): text an agent types may not report a clock
 //! time that has not come yet as something that happened. The word lists and
-//! the rows of the contract's table live here, so a false refusal is fixed by
-//! adding a word and a row.
+//! the rows of the contract's table live here.
 
 use std::sync::LazyLock;
 
@@ -42,6 +41,8 @@ const SCHEDULE: &[&str] = &[
     "таймера",
     "таймеру",
 ];
+
+const COUNT_OR_LIMIT: &[&str] = &["counted", "bound", "limit", "считая", "предел", "граница"];
 
 /// Words that only place a time. They count only when no past-event word
 /// stands before them in the clause.
@@ -210,15 +211,35 @@ pub(crate) fn refuse_future(caller: &Caller, request: &Request) -> Result<(), Ta
     }
     let now = Local::now().fixed_offset();
     for (pointer, text) in typed_fields(request) {
-        if let Some(time) = future_claim(text, now) {
+        if let Some(time) = first_future_claim(text, now) {
+            let before = &text[..time.start];
+            let line = before.bytes().filter(|&byte| byte == b'\n').count() + 1;
+            let column = before
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .count()
+                + 1;
+            let clock = &text[time.start..time.end];
+            let deadline = if time.whole == (time.start, time.end) {
+                clock.to_owned()
+            } else {
+                time.at.format("%Y-%m-%d %H:%M:%S %:z").to_string()
+            };
             return Err(error(
                 ErrorCode::FutureTime,
-                "A time that has not come is reported as past",
+                &format!(
+                    "Future time {clock} at {pointer}, line {line}, column {column}. \
+                     For a deadline, write \"Deadline {deadline}\"."
+                ),
                 false,
                 json!({
-                    "time": timestamp(time.timestamp_millis()),
+                    "time": timestamp(time.at.timestamp_millis()),
                     "stamp": timestamp(now.timestamp_millis()),
                     "pointer": pointer,
+                    "line": line,
+                    "column": column,
                 }),
             ));
         }
@@ -268,6 +289,7 @@ fn typed_fields(request: &Request) -> Vec<(&'static str, &str)> {
     fields
 }
 
+#[derive(Clone, Copy)]
 struct Time {
     start: usize,
     /// Past the zone, when one follows.
@@ -284,11 +306,8 @@ struct Word {
 
 /// The first time the text claims as past although it has not come. `now`
 /// carries the computer's local zone.
-pub(crate) fn future_claim(
-    text: &str,
-    now: DateTime<FixedOffset>,
-) -> Option<DateTime<FixedOffset>> {
-    let text = without_quotes(text);
+fn first_future_claim(original: &str, now: DateTime<FixedOffset>) -> Option<Time> {
+    let text = without_quotes(original);
     let times = times(&text, now);
     if times.is_empty() {
         return None;
@@ -311,15 +330,16 @@ pub(crate) fn future_claim(
         })
         .collect();
     let stamp_minute = now.timestamp().div_euclid(60);
-    let mut previous_passed = false;
     for (index, time) in times.iter().enumerate() {
+        let previous = index.checked_sub(1).map(|index| &times[index]);
+        let anchor = previous.filter(|start| start.at.timestamp().div_euclid(60) <= stamp_minute);
         let passes = time.at.timestamp().div_euclid(60) <= stamp_minute
-            || (previous_passed && range(&text, &words, &times[index - 1], time))
-            || announced(&words, &ends, &times, time);
+            || previous.is_some_and(|start| range(&text, &words, start, time))
+            || announced(&words, &ends, &times, time)
+            || sentence_schedule(original, &words, &ends, anchor, time);
         if !passes {
-            return Some(time.at);
+            return Some(*time);
         }
-        previous_passed = true;
     }
     None
 }
@@ -511,6 +531,10 @@ fn past(words: &[&Word], index: usize) -> bool {
     !negated
 }
 
+fn has_past(words: &[&Word]) -> bool {
+    (0..words.len()).any(|index| past(words, index))
+}
+
 /// A schedule or relative word in the time's own clause.
 fn announced(words: &[Word], ends: &[usize], times: &[Time], time: &Time) -> bool {
     let clause = |at: usize| ends.partition_point(|end| *end < at);
@@ -533,6 +557,7 @@ fn announced(words: &[Word], ends: &[usize], times: &[Time], time: &Time) -> boo
                 .is_some_and(|next| past(&words, next))
     });
     scheduled
+        || (words.iter().any(|word| word.text == "дедлайн") && !has_past(&words))
         || RELATIVE.iter().any(|phrase| {
             words
                 .windows(phrase.len())
@@ -546,11 +571,89 @@ fn announced(words: &[Word], ends: &[usize], times: &[Time], time: &Time) -> boo
         })
 }
 
+/// A calculated deadline or a request for permission can cross a comma, so
+/// check for past-event words in the sentence that contains the time.
+fn sentence_schedule(
+    text: &str,
+    words: &[Word],
+    ends: &[usize],
+    anchor: Option<&Time>,
+    time: &Time,
+) -> bool {
+    let sentence_end = |end: &usize| !matches!(text.as_bytes()[*end], b',' | b';');
+    let at = ends.partition_point(|end| *end < time.start);
+    let start = ends[..at]
+        .iter()
+        .rev()
+        .copied()
+        .find(sentence_end)
+        .map_or(0, |end| end + 1);
+    let end = ends[at..]
+        .iter()
+        .copied()
+        .find(sentence_end)
+        .unwrap_or(text.len());
+    let first_word = words.partition_point(|word| word.start < start);
+    let last_word = words.partition_point(|word| word.start < end);
+    let words: Vec<&Word> = words[first_word..last_word].iter().collect();
+    if has_past(&words) {
+        return false;
+    }
+
+    anchor.is_some_and(|anchor| {
+        anchor.start >= start
+            && words
+                .iter()
+                .take_while(|word| word.start < anchor.whole.0)
+                .any(|word| COUNT_OR_LIMIT.contains(&word.text.as_str()))
+            && text
+                .get(anchor.whole.1..time.whole.0)
+                .is_some_and(deadline_connector)
+    }) || (text.as_bytes().get(end) == Some(&b'?') && asks_to_continue(text, &words, time))
+}
+
+fn deadline_connector(between: &str) -> bool {
+    let between = between.trim();
+    let connector = between.strip_prefix(',').unwrap_or(between).to_lowercase();
+    let words: Vec<&str> = connector.split_whitespace().collect();
+    matches!(
+        words.as_slice(),
+        ["that", "is"] | ["so"] | ["то", "есть"] | ["значит"] | ["итого"]
+    )
+}
+
+fn asks_to_continue(text: &str, words: &[&Word], time: &Time) -> bool {
+    let before = words.partition_point(|word| word.start < time.whole.0);
+    let [permission, continuation @ .., relation] = &words[..before] else {
+        return false;
+    };
+    if text[relation.start..time.whole.0].trim().to_lowercase() != relation.text {
+        return false;
+    }
+
+    match permission.text.as_str() {
+        "may" | "can" | "could" => {
+            matches!(relation.text.as_str(), "past" | "after")
+                && (matches!(continuation, [.., verb] if verb.text == "continue")
+                    || matches!(continuation, [.., go, on] if go.text == "go" && on.text == "on"))
+        }
+        "можно" => {
+            matches!(relation.text.as_str(), "после" | "позже")
+                && matches!(continuation, [.., verb] if matches!(verb.text.as_str(), "продолжить" | "продолжать"))
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;
 
     use super::*;
+
+    fn future_claim(text: &str, now: DateTime<FixedOffset>) -> Option<DateTime<FixedOffset>> {
+        first_future_claim(text, now).map(|time| time.at)
+    }
 
     fn stamp(hour: u32, minute: u32) -> DateTime<FixedOffset> {
         FixedOffset::east_opt(2 * 3600)
@@ -706,6 +809,92 @@ mod tests {
             ("done at 24:10", true),
             ("done at 11:00: see below", false),
         ]);
+    }
+
+    #[test]
+    fn the_trial_deadline_letters_pass() {
+        let counted = "Counted from your card at 13:24 that is 15:24.";
+        let permission = "May part A go on past 15:24 to the recorded merge?";
+        let bound = "The bound is now three hours from the card at 13:24, so 16:24, for all of it.";
+        for (text, received) in [
+            (counted, stamp(15, 4)),
+            (permission, stamp(15, 4)),
+            (bound, stamp(15, 7)),
+        ] {
+            assert!(future_claim(text, received).is_none(), "{text}");
+        }
+        let letter = format!("{counted}\n{permission}");
+        assert!(future_claim(&letter, stamp(15, 4)).is_none());
+    }
+
+    #[test]
+    fn a_derived_deadline_uses_the_passed_clock_and_its_sentence() {
+        let received = stamp(15, 7);
+        for text in [
+            "Limit from 13:24, so 16:24.",
+            "Считая от 13:24, то есть 16:24.",
+            "Предел от 13:24, значит 16:24.",
+            "Граница от 13:24, итого 16:24.",
+            "It passed. Limit from 13:24, so 16:24.",
+            "Дедлайн 16:24.",
+        ] {
+            assert!(future_claim(text, received).is_none(), "{text}");
+        }
+        for text in [
+            "16:24",
+            "Finished at 16:24",
+            "Merged at 13:24, so 16:24",
+            "13:24, so 16:24",
+            "13:24, итого 16:24",
+            "Влил в 13:24, значит 16:24",
+            "Bound from 13:24, so 16:24, it passed.",
+            "Bound from 13:24. So 16:24.",
+            "Bound from 13:24, therefore 16:24.",
+            "Bound from 13:24, and so 16:24.",
+            "Bound from 13:24 \"log\", so 16:24.",
+            "Дедлайн 16:24 прошёл",
+            "Влил в 16:24 дедлайн",
+            "Влил в 16:24, дедлайн 16:24.",
+        ] {
+            assert!(future_claim(text, received).is_some(), "{text}");
+        }
+        assert_eq!(
+            future_claim("Bound from 13:24, so 16:24, 16:29.", received),
+            Some(stamp(16, 29) - Duration::seconds(30))
+        );
+        assert_eq!(
+            future_claim("Bound from 15:20, so 16:24.", received),
+            Some(stamp(15, 20) - Duration::seconds(30))
+        );
+        assert_eq!(
+            future_claim("The deadline bound is 15:20, so 16:24.", received),
+            Some(stamp(16, 24) - Duration::seconds(30))
+        );
+        assert_eq!(
+            future_claim("Limit from 13:24, so 16:24. Finished at 16:29.", received),
+            Some(stamp(16, 29) - Duration::seconds(30))
+        );
+    }
+
+    #[test]
+    fn permission_to_continue_past_a_time_is_a_question() {
+        let received = stamp(15, 4);
+        for text in [
+            "May we continue past 15:24?",
+            "Можно ли продолжить позже 15:24?",
+            "Можно продолжать после 15:24?",
+        ] {
+            assert!(future_claim(text, received).is_none(), "{text}");
+        }
+        for text in [
+            "May part A have finished past 15:24?",
+            "May we continue past 15:24, it finished?",
+            "May we continue past 15:24.",
+            "Можно ли продолжить позже 15:24, он закончил?",
+            "Продолжать позже 15:24.",
+        ] {
+            assert!(future_claim(text, received).is_some(), "{text}");
+        }
     }
 
     #[test]

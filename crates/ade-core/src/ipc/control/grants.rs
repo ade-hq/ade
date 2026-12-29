@@ -1050,7 +1050,11 @@ fn mail_scope(
     principal: &Principal,
     args: &crate::wire::tasks::MailSendArgs,
 ) -> Result<bool, Error<ErrorCode>> {
-    use crate::wire::tasks::{TaskHolder, TaskMailTo};
+    use crate::{
+        tasks::mail,
+        wire::tasks::{TaskHolder, TaskMailTo},
+    };
+    let direct_reply = mail::is_direct_reply(caller, args);
     let standing = matches!(
         caller.seat(),
         Some(ControlSet::Pm | ControlSet::Lead | ControlSet::Duty)
@@ -1066,7 +1070,13 @@ fn mail_scope(
             if principal.session.as_ref() == Some(session) {
                 return Err(denied(caller.seat(), "mail.send", "self"));
             }
-            return Ok(standing
+            let allowed = standing
+                || (direct_reply
+                    && mail::reply_sender(store, caller, args)?
+                        == Some(TaskHolder::Cli {
+                            session: session.clone(),
+                        }));
+            return Ok(allowed
                 && store
                     .has_control_mailbox(&args.project_id, session, crate::supervisor::now())
                     .map_err(|_| internal())?);
@@ -1104,7 +1114,8 @@ fn mail_scope(
             return Ok(true);
         }
     }
-    Ok(false)
+    Ok(direct_reply
+        && mail::reply_sender(store, caller, args)? == Some(TaskHolder::Role { role_id: role.id }))
 }
 
 fn feature_enabled(features: Features, op: &str) -> bool {

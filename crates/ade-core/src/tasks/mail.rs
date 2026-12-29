@@ -1019,6 +1019,36 @@ fn replied_to(
     }
 }
 
+/// A direct note or answer can go back to the sender without a task grant.
+pub(crate) fn is_direct_reply(caller: &Caller, args: &MailSendArgs) -> bool {
+    matches!(
+        caller.seat(),
+        Some(ControlSet::Worker | ControlSet::Reviewer)
+    ) && args.reply_to.is_some()
+        && args.task_id.is_none()
+        && args.expected_task.is_none()
+        && args.kind != Some(MailSendArgsKind::Question)
+        && matches!(
+            args.to,
+            TaskMailTo::Role { .. } | TaskMailTo::RoleKey { .. } | TaskMailTo::Cli { .. }
+        )
+}
+
+pub(crate) fn reply_sender(
+    store: &Store,
+    caller: &Caller,
+    args: &MailSendArgs,
+) -> Result<Option<TaskHolder>, TaskFault> {
+    let Some(id) = &args.reply_to else {
+        return Ok(None);
+    };
+    Ok(store
+        .mail(id)
+        .map_err(|_| internal())?
+        .filter(|message| message.project_id == args.project_id && own_mail(message, caller))
+        .and_then(|message| chain::actor_holder(&message.from)))
+}
+
 /// A message of this project that is the caller's: to confirm, or to reply to.
 fn addressed_to(
     store: &Store,
@@ -1032,18 +1062,21 @@ fn addressed_to(
         .map_err(|_| internal())?
         .filter(|message| message.project_id == project)
         .ok_or_else(|| missing(caller, op, "message", id))?;
-    let own = match (&message.to, caller) {
+    if !own_mail(&message, caller) {
+        return Err(super::denied(caller, op, "outside_scope"));
+    }
+    Ok(message)
+}
+
+fn own_mail(message: &TaskMail, caller: &Caller) -> bool {
+    match (&message.to, caller) {
         (TaskMailbox::Owner, Caller::Owner) => true,
         (TaskMailbox::Role { role_id }, Caller::Role { role_id: own, .. }) => role_id == own,
         (TaskMailbox::Cli { session }, Caller::Cli { session: own, .. }) => {
             Some(session) == own.as_ref()
         }
         _ => false,
-    };
-    if !own {
-        return Err(super::denied(caller, op, "outside_scope"));
     }
-    Ok(message)
 }
 
 /// What follows a stored message: the owner hears of a question, and the
