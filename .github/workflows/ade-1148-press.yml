@@ -1,0 +1,63 @@
+name: ADE-1148 WebKit press trace
+on:
+  push:
+    branches: [DXVSI/probe-ade-1148-press]
+permissions:
+  contents: read
+jobs:
+  trace:
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        revision:
+          - 6487879e78e421ce3b4d23c374c5086e086c5e07
+          - c4da8f344b5129e7212ebee6d40b99aa8793af82
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Save only the trace
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = 6487879e78e421ce3b4d23c374c5086e086c5e07
+          git diff HEAD^ HEAD -- ui/src/core/RoleTabHeader.tsx ui/src/ipc/client.ts ui/e2e/support/core-build.ts > "$RUNNER_TEMP/press.diff"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - name: Check the pinned revision and instrument its header, IPC and bridge
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+          git apply "$RUNNER_TEMP/press.diff"
+          git diff --exit-code -- ui/e2e/start-account.spec.ts
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run exactly the held press in WebKit
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/browser-e2e.sh --project=webkit --workers="$(nproc)" --retries=0 --repeat-each=60 --reporter=list ui/e2e/start-account.spec.ts:10364 2>&1 | tee press.log
+          grep -q '60 passed' press.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: press-${{ matrix.revision }}
+          path: press.log
+          if-no-files-found: error
+          retention-days: 3

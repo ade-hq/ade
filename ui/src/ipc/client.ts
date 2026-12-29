@@ -611,6 +611,14 @@ export class CoreClient {
       },
       reject,
     };
+    if (
+      op === "role.list" ||
+      op === "account.resolve" ||
+      op === "agent.relaunch"
+    )
+      console.log(
+        "ADE1148 " + JSON.stringify({ at: performance.now(), send: op, id }),
+      );
     this.pending.set(id, request);
     if (options?.read || options?.background)
       options.signal?.addEventListener("abort", abortRead, { once: true });
@@ -766,6 +774,24 @@ export class CoreClient {
         const request = this.pending.get(frame.id);
         if (!request) throw new Error("Core response for unknown request id");
         const pending = this.pending.size;
+        if (
+          request.op === "role.list" ||
+          request.op === "account.resolve" ||
+          request.op === "agent.relaunch"
+        )
+          console.log(
+            "ADE1148 " +
+              JSON.stringify({
+                at: performance.now(),
+                reply: request.op,
+                id: frame.id,
+                ok: frame.ok,
+                count:
+                  frame.ok && request.op === "role.list"
+                    ? (frame.result as Result<"role.list">).roles.length
+                    : undefined,
+              }),
+          );
         this.pending.delete(frame.id);
         // A response fences subscriptions active before that response. A
         // subscription created by this same response starts at its own cursor.
