@@ -146,6 +146,13 @@ impl Attempt {
             .and_then(Value::as_str)
             .and_then(parse_limit_timestamp);
         let store = store.lock().expect("store poisoned");
+        if let Some(role) = self.target.role.as_deref()
+            && store
+                .person_stop(role)?
+                .is_some_and(|(_, stopped_at)| stopped_at >= self.began)
+        {
+            return Ok(());
+        }
         let (mut title, mut intent, mut prompt, mut task) = (None, None, None, None);
         if let Some((name, mut spec, first_prompt, held)) = self.intent {
             let Some(row) = store.account(account)? else {
