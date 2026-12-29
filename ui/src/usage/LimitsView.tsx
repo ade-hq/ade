@@ -44,6 +44,7 @@ import {
 } from "./SpendMatrix";
 import { SpendPeriods } from "./SpendPeriods";
 import { MonthCoverage } from "./SpendView";
+import { limitRenewalLine, visibleLimitReason } from "./renewal-copy";
 import { ReadTime } from "./ReadTime";
 import { needsSignIn, readBar } from "./refresh";
 import {
@@ -129,10 +130,30 @@ function QwenConsoleAction(props: { account: LimitsAccount; hint?: boolean }) {
 }
 
 /** A refused folder is named in place of its numbers, so nothing there is old. */
-function AccountStale(props: { account: LimitsAccount }) {
+function AccountStale(props: { account: LimitsAccount; watch: LimitsWatch }) {
+  const href = () =>
+    `${settingsHref("accounts")}#${accountSettingsId(props.account.account_id)}`;
   return (
     <Show when={!props.account.home}>
-      <StaleChip reading={props.account.reading} />
+      <Show
+        when={props.watch.result()?.visible_refresh}
+        fallback={<StaleChip reading={props.account.reading} />}
+      >
+        <Show when={limitRenewalLine(props.account)}>
+          {(line) => <span role="status">{line()}</span>}
+        </Show>
+        <Show
+          when={
+            props.account.renewal?.state === "failed" &&
+            (props.account.renewal.why === "signed_out" ||
+              props.account.renewal.why === "claude_auth_unverified")
+          }
+        >
+          <a href={href()} onClick={(event) => followInApp(event, href())}>
+            {strings.accounts.signInButton}
+          </a>
+        </Show>
+      </Show>
     </Show>
   );
 }
@@ -158,7 +179,7 @@ function showApiBudget(account: LimitsAccount): boolean {
   );
 }
 
-function limitStatus(account: LimitsAccount) {
+function limitStatus(account: LimitsAccount, visibleRefresh?: boolean) {
   const { reading } = account;
   if (account.home) return { text: text.home[account.home], detail: null };
   if (
@@ -170,7 +191,19 @@ function limitStatus(account: LimitsAccount) {
       reading.why === "claude_platform_unsupported")
   )
     return null;
-  return readingText(reading, account.client);
+  const result = readingText(reading, account.client);
+  if (
+    visibleRefresh &&
+    "why" in reading &&
+    reading.why &&
+    reading.why !== "no_reading"
+  ) {
+    return {
+      text: visibleLimitReason(reading.why),
+      detail: result?.detail ?? null,
+    };
+  }
+  return result;
 }
 
 function AccountObservations(props: { account: LimitsAccount }) {
@@ -318,7 +351,9 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
       : null;
   };
   const why = () =>
-    needsSignIn(props.account) ? null : limitStatus(props.account);
+    needsSignIn(props.account)
+      ? null
+      : limitStatus(props.account, props.watch.result()?.visible_refresh);
   const shown = () =>
     allProjects()
       ? props.account.projects
@@ -387,7 +422,10 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
                     <div>
                       <WindowValue
                         window={window()}
-                        muted={current().state === "stale"}
+                        muted={
+                          !props.watch.result()?.visible_refresh &&
+                          current().state === "stale"
+                        }
                         detail
                         paced={slowdowns(props.account).some(
                           ({ reason, window: name }) =>
@@ -413,12 +451,16 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
             </Show>
             <p class="usage-facts">
               <span>{text.source(text.sources[current().source])}</span>{" "}
-              <span>
-                {current().no_new_data
-                  ? text.noNewData(current().read_at)
-                  : text.readAt(current().read_at)}
-              </span>{" "}
-              <AccountStale account={props.account} />
+              <Show when={!props.watch.result()?.visible_refresh}>
+                <span>
+                  {current().no_new_data
+                    ? text.noNewData(current().read_at)
+                    : text.readAt(current().read_at)}
+                </span>{" "}
+              </Show>
+              <Show when={!props.watch.result()?.visible_refresh}>
+                <AccountStale account={props.account} watch={props.watch} />
+              </Show>
             </p>
             <Show when={current().completeness === "incomplete"}>
               <p class="muted">{text.incomplete}</p>
@@ -523,6 +565,7 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
       </Show>
       <Show
         when={
+          !props.watch.result()?.visible_refresh &&
           !qwen() &&
           !needsQwenConsole(props.account) &&
           !(showApiBudget(props.account) && bar())
@@ -644,8 +687,13 @@ function AccountLimits(
       canExpand(props.account) &&
       readBar(props.account) === null
     )
-      return { text: text.agyOpenForRefresh, detail: null };
-    return limitStatus(props.account);
+      return {
+        text: props.watch.result()?.visible_refresh
+          ? visibleLimitReason("agy_no_windows")
+          : text.agyOpenForRefresh,
+        detail: null,
+      };
+    return limitStatus(props.account, props.watch.result()?.visible_refresh);
   };
   const statusDetail = () => {
     const current = reading();
@@ -693,7 +741,10 @@ function AccountLimits(
                       </span>
                       <WindowValue
                         window={window()}
-                        muted={reading().state === "stale"}
+                        muted={
+                          !props.watch.result()?.visible_refresh &&
+                          reading().state === "stale"
+                        }
                         summary
                       />
                     </li>
@@ -705,14 +756,20 @@ function AccountLimits(
               <QwenConsoleAction account={props.account} hint />
             </Show>
             <div class="usage-account-notes muted">
-              <AccountStale account={props.account} />
+              <AccountStale account={props.account} watch={props.watch} />
               <Show when={props.watch.readFailed(props.account.account_id)}>
                 <span>{text.readFailed}</span>
               </Show>
               <Show when={incomplete()}>
                 <span>{text.incomplete}</span>
               </Show>
-              <Show when={!props.open && windows().length > 0}>
+              <Show
+                when={
+                  !props.watch.result()?.visible_refresh &&
+                  !props.open &&
+                  windows().length > 0
+                }
+              >
                 <span class="usage-summary-read">
                   <ReadTime account={props.account} format={text.readAt} />
                 </span>
@@ -756,6 +813,7 @@ function AccountIdentity(props: Omit<RowProps, "ledger" | "watch">) {
 }
 
 function AccountLine(props: RowProps) {
+  props.watch.showAccounts?.(() => [props.account.account_id]);
   return (
     <li
       class="usage-item usage-account-summary"
@@ -900,6 +958,7 @@ function AccountList(props: {
 }
 
 function AccountCells(props: RowProps) {
+  props.watch.showAccounts?.(() => [props.account.account_id]);
   const expandable = () => canExpand(props.account);
   return (
     <>

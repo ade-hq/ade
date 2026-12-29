@@ -742,20 +742,28 @@ impl Manager {
         boundary: ManagedBoundary,
     ) -> Result<bool> {
         let at_limit = matches!(boundary, ManagedBoundary::Gate(_));
+        let updated = matches!(&boundary, ManagedBoundary::Gate(apart) if apart.updated);
+        // A try for another version of the client that ends without a move says where it ended.
+        let nobody = |why: &'static str| {
+            if updated {
+                service.trace(why);
+            }
+            Ok(false)
+        };
         let (row, role, adapter, source, plan, session) = {
             let db = store.lock().expect("store poisoned");
             let row = terminal(&db, terminal_id)?;
             if row.generation != generation || row.closed_at.is_some() {
-                return Ok(false);
+                return nobody("account.updated_try_tab_changed");
             }
             let Some(id) = db.role_id(terminal_id).map_err(store_failure)? else {
-                return Ok(false);
+                return nobody("account.updated_try_no_role");
             };
             let role = live_role(&db, &id)?;
             let Some(plan) =
                 managed_plan::read(&db, &role.project_id)?.filter(|plan| plan.plan.auto_move)
             else {
-                return Ok(false);
+                return nobody("account.updated_try_plan_does_not_move");
             };
             if let ManagedBoundary::Failback { checked_return, .. } = &boundary
                 && plan.revision() != checked_return.revision
@@ -766,13 +774,13 @@ impl Manager {
                 .claude_generation(terminal_id, generation)
                 .map_err(store_failure)?
             else {
-                return Ok(false);
+                return nobody("account.updated_try_no_session");
             };
             let Some(source) = db
                 .claude_account(terminal_id, generation)
                 .map_err(store_failure)?
             else {
-                return Ok(false);
+                return nobody("account.updated_try_no_account");
             };
             let session = self.session(&row)?;
             (row, role, adapter, source, plan, session)
@@ -783,7 +791,7 @@ impl Manager {
             .as_deref()
             .filter(|_| binding.verification == AdapterVerification::Verified)
         else {
-            return Ok(false);
+            return nobody("account.updated_try_session_unverified");
         };
         let Apart {
             mut excluded,
@@ -1087,7 +1095,7 @@ impl Manager {
                 if terminal(&store.lock().expect("store poisoned"), terminal_id)?.generation
                     != generation
                 {
-                    return Ok(false);
+                    return nobody("account.updated_try_started_elsewhere");
                 }
                 // The agent still stands: the new one could not start there, or a person or a turn
                 // came first.
@@ -1137,15 +1145,21 @@ impl Manager {
                         &db,
                         (&role.project_id, &role.id),
                         &source.account_id,
-                    )? || session.running().is_some()
-                        || !db
-                            .generation(terminal_id, generation)
-                            .map_err(store_failure)?
-                            .is_some_and(|record| {
-                                record.ended_at.is_some() && record.survivors == Survivors::None
-                            })
+                        (terminal_id, generation),
+                    )? {
+                        return nobody("account.updated_try_not_at_limit");
+                    }
+                    if session.running().is_some() {
+                        return nobody("account.updated_try_still_runs");
+                    }
+                    if !db
+                        .generation(terminal_id, generation)
+                        .map_err(store_failure)?
+                        .is_some_and(|record| {
+                            record.ended_at.is_some() && record.survivors == Survivors::None
+                        })
                     {
-                        return Ok(false);
+                        return nobody("account.updated_try_end_unproved");
                     }
                     let until =
                         adapter.binding.gate_stop.as_ref().and_then(|stop| {
@@ -1182,7 +1196,7 @@ impl Manager {
                     .stop
                     .is_some()
             {
-                return Ok(false);
+                return nobody("account.updated_try_stopped_by_hand");
             }
             check_lease(&db, &role, &current, binding, !at_limit)?;
             let at = now();
@@ -1199,7 +1213,12 @@ impl Manager {
                 trigger: MoveTrigger::Relaunch,
                 evidence: None,
                 vendor_session_id: id.into(),
-                state: MoveState::Stopping,
+                // An agent that its gate has stopped has nothing left to stop.
+                state: if at_limit {
+                    MoveState::Preparing
+                } else {
+                    MoveState::Stopping
+                },
                 outcome: None,
                 lost: Vec::new(),
                 carried: None,
@@ -1242,7 +1261,7 @@ impl Manager {
                 || terminal(&store.lock().expect("store poisoned"), terminal_id)?.generation
                     != generation
             {
-                return Ok(false);
+                return nobody("account.updated_try_start_not_finished");
             }
             excluded.insert(tried);
         }
@@ -1394,10 +1413,17 @@ impl Manager {
                         .map(drop)
                 }
                 None => {
+                    let updated = apart.updated;
                     let boundary = ManagedBoundary::Gate(apart);
                     (service.pty)
                         .move_at_boundary(&service, &store, &id, generation, boundary)
-                        .map(drop)
+                        .and_then(|moved| {
+                            if updated && !moved {
+                                let tab = (id.as_str(), generation);
+                                managed_plan::kept_off::without_a_word(&service, &store, tab)?;
+                            }
+                            Ok(())
+                        })
                 }
             };
             if tried.is_err() {
@@ -1486,6 +1512,7 @@ impl Manager {
             unanswered,
             chose_again,
             end_told,
+            updated,
         } = apart.unwrap_or_default();
         let left_out = excluded.clone();
         let (row, role, adapter, source, project, session, resume, restored, managed) = {
@@ -1857,6 +1884,7 @@ impl Manager {
                                         unanswered,
                                         chose_again,
                                         end_told,
+                                        updated,
                                     }),
                                 )?;
                                 return Ok(JsonObject::new());
@@ -1995,6 +2023,7 @@ impl Manager {
                             unanswered,
                             chose_again,
                             end_told,
+                            updated,
                         };
                         (key, apart)
                     }),
@@ -2119,6 +2148,7 @@ impl Manager {
                         unanswered,
                         chose_again: true,
                         end_told,
+                        updated,
                     };
                     let again = automatic.map(|key| (key, apart));
                     return self.move_from_prompt(
@@ -2923,7 +2953,9 @@ impl Run {
     /// `preparing`: check shared history or carry it into the target home.
     fn prepare(&mut self) -> Step<Verify> {
         self.begin_step()?;
-        self.enter(MoveState::Preparing)?;
+        if self.record.state != MoveState::Preparing {
+            self.enter(MoveState::Preparing)?;
+        }
         if self.record.client == AccountClient::Codex {
             codex_shared_session(&self.service, &self.record.vendor_session_id)
                 .map_err(Exit::Failed)?;
@@ -2952,15 +2984,12 @@ impl Run {
         let carried = carry::carry(&route)
             .map_err(carry_failure)
             .map_err(Exit::Failed)?;
+        // Stored with the next state: every write waits for the disk under the store's lock.
         self.record.carried = Some(vec![CarriedFile {
             path: carried.path.to_string_lossy().into_owned(),
             bytes: carried.bytes,
             sha256: carried.sha256.clone(),
         }]);
-        self.save(&[])?;
-        #[cfg(test)]
-        self.manager()
-            .pass_gate(&format!("{}/carried", self.record.terminal_id));
         Ok(Verify::File(Expected {
             path: carried.path,
             bytes: carried.bytes,
@@ -2972,6 +3001,9 @@ impl Run {
     fn start(&mut self) -> Step<u64> {
         self.begin_step()?;
         self.enter(MoveState::Starting)?;
+        #[cfg(test)]
+        self.manager()
+            .pass_gate(&format!("{}/carried", self.record.terminal_id));
         let account = self.record.to_account_id.clone();
         self.launch(&account, false)
     }
@@ -3075,7 +3107,7 @@ impl Run {
                 // agent has been stopped, so only the look right before the spawn is left.
                 gated: false,
                 gates_judged: false,
-                asked_account: None,
+                limit_check: None,
                 gates: Gates::Strict,
                 codex_rights: if rollback {
                     self.codex_rights.source.as_ref()

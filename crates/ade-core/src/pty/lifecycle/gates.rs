@@ -23,7 +23,7 @@ use crate::{
     tasks::ended::{AfterStop, after_stop},
     wire::{
         accounts::{
-            AccountLimitReading, LimitGateState, LimitVerdict, MoveSkipReason,
+            AccountLimitReading, LimitGateKind, LimitGateState, LimitVerdict, MoveSkipReason,
             parse_limit_timestamp,
         },
         agents::{AccountClient, AdapterSession, AdapterState},
@@ -547,6 +547,17 @@ impl Manager {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_account_gate_pending(&self, account: &str) -> bool {
+        // The clock keeps its entry while a check is running, including during the limit read.
+        self.gate_clock
+            .state
+            .lock()
+            .expect("gate clock poisoned")
+            .due
+            .contains_key(account)
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_queue_turn_gates(&self) {
         *self.gate_clock.queued_turns.lock().unwrap() = Some(Vec::new());
     }
@@ -762,7 +773,7 @@ impl Manager {
                 process.show_command_wait(None);
                 return Ok(());
             }
-            let checks = if let Some(row) = &account {
+            let mut checks = if let Some(row) = &account {
                 gate::checks(
                     &store,
                     row,
@@ -774,6 +785,23 @@ impl Manager {
             } else {
                 Vec::new()
             };
+            if let Some(reading) = account.as_ref().and_then(|row| row.account.limits.as_ref())
+                && checks
+                    .iter()
+                    .any(|check| check.kind == LimitGateKind::VendorLimit)
+                && store
+                    .claude_generation(&session.id, target.generation)
+                    .map_err(store_failure)?
+                    .is_some_and(|own| {
+                        own.vendor_quota_confirmed_at.is_some_and(|confirmed| {
+                            reading.source == crate::wire::accounts::LimitSource::ClaudeStatusline
+                                || crate::wire::accounts::parse_limit_timestamp(&reading.read_at)
+                                    == Some(confirmed)
+                        })
+                    })
+            {
+                checks.retain(|check| check.kind != LimitGateKind::VendorLimit);
+            }
             if checks.is_empty() && plan.is_none() {
                 process.end_command_wait();
                 return Ok(());
@@ -853,7 +881,13 @@ impl Manager {
                                 command: command.is_some(),
                             };
                             if let Some(check) = &check {
-                                adapter.binding.gate_stop = Some(check.stop_record());
+                                let stop = check.stop_record();
+                                if target.client == AccountClient::ClaudeCode
+                                    && stop.gate == LimitGateKind::VendorLimit
+                                {
+                                    adapter.vendor_gate_stopped_at = Some(now());
+                                }
+                                adapter.binding.gate_stop = Some(stop);
                                 adapter.failback_plan = plan
                                     .as_ref()
                                     .filter(|plan| plan.plan.auto_move)

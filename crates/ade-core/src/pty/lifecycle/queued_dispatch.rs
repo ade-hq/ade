@@ -129,6 +129,8 @@ impl Manager {
         };
         let mut unanswered = self.unanswered.lock().expect("unanswered poisoned");
         unanswered.retain(|id, _| ids.contains(id));
+        let mut seen = self.seen_dispatches.lock().expect("dispatches poisoned");
+        seen.retain(|id, _| ids.contains(id));
         for id in ids {
             let asked = unanswered.get(&id).copied();
             if asked.is_some_and(|asked: Unanswered| Instant::now() < asked.again_at) {
@@ -136,7 +138,21 @@ impl Manager {
             }
             let entry = shared.lock().expect("store poisoned").queued_dispatch(&id);
             let Ok(Some(entry)) = entry else { continue };
-            if let Err(error) = self.resume_dispatch(service, &shared, &entry) {
+            // A stop or a removal since the first pass wins over the next one. Not so while the task
+            // waits for the person's approval, which is the later word, or for this agent's own end,
+            // which the stop brings: such a pass keeps no first reading.
+            let first = seen.entry(id.clone()).or_default();
+            if let Err(error) = self.resume_dispatch(service, &shared, &entry, first) {
+                if error.code == ErrorCode::ApprovalRequired {
+                    // The approval is a later word than a stop until then.
+                    *first = roles::First::default();
+                }
+                if roles::changed_while_asked(&error) {
+                    // The next pass takes the agent as it is then.
+                    #[cfg(test)]
+                    self.pass_choice();
+                    continue;
+                }
                 let times = asked.map_or(1, |asked| asked.times + 1);
                 let silent = codex_rights::unanswered(&error)
                     || super::managed_plan::is_payer_unanswered(&error)
@@ -150,6 +166,8 @@ impl Manager {
                     let pause = Duration::from_millis(pause.unsigned_abs());
                     let again_at = Instant::now() + pause;
                     unanswered.insert(id, Unanswered { times, again_at });
+                    #[cfg(test)]
+                    self.pass_choice();
                     continue;
                 }
                 let mut store = shared.lock().expect("store poisoned");
@@ -165,7 +183,9 @@ impl Manager {
         service: &Arc<Service>,
         shared: &SharedStore,
         entry: &QueuedDispatch,
+        first: &mut roles::First,
     ) -> Result<()> {
+        let ended_since = |_| chain::conflict("changed");
         let source = |store: &Store, metered: Option<&str>| -> Result<_> {
             let role = roles::live_role(store, &entry.view.target_role_id)?;
             let row = roles::role_terminal(store, &role)?;
@@ -225,11 +245,14 @@ impl Manager {
             let account = resume_source(store, &row, &binding)?;
             Ok(Some((task, caller, role, row, binding, account, stopping)))
         };
-        let (project_id, managed, antigravity_account) = {
+        let (project_id, key, managed, antigravity_account) = {
             let store = shared.lock().expect("store poisoned");
             let Some((_, _, role, row, binding, account, _)) = source(&store, None)? else {
                 return Ok(());
             };
+            first
+                .sees(self, &store, &role, Some(&row))
+                .map_err(ended_since)?;
             let managed = role.client == crate::wire::agents::AccountClient::ClaudeCode
                 && crate::pty::managed::inherited_mode(&store, &row.id, row.generation)?;
             let account = if binding.client == crate::wire::agents::AccountClient::Antigravity {
@@ -241,7 +264,7 @@ impl Manager {
             } else {
                 None
             };
-            (role.project_id, managed, account)
+            (role.project_id, role.key, managed, account)
         };
         if managed {
             crate::claude::managed_package::prepare(service)?;
@@ -259,9 +282,11 @@ impl Manager {
             service,
             &ApprovalRequest::for_receipt(&receipt.request, None),
         )?;
+        let own_turn = self.role_turn(&project_id, &key);
+        let _own_turn = own_turn.lock().expect("role turn poisoned");
         let antigravity = AntigravityPreflight::read(service, antigravity_account)?;
         let operations = self.project_role_operations(&project_id);
-        let _order = operations.lock().expect("role operations poisoned");
+        let order = operations.lock().expect("role operations poisoned");
         let turn = roles::repository_turn(service, shared, &project_id)?;
         let (task, checkout, caller, role, row, binding, location, project, account, stopping) = {
             let store = shared.lock().expect("store poisoned");
@@ -296,6 +321,12 @@ impl Manager {
         };
         let session = self.session(&row)?;
         super::moves::refuse_moving(&session)?;
+        let before = {
+            let store = shared.lock().expect("store poisoned");
+            roles::Basis::read(self, &store, &role, &row, &location, true)?
+        };
+        drop(turn);
+        drop(order);
         let args = TaskAssignArgs {
             task_id: entry.args.task_id.clone(),
             purpose: entry.args.purpose,
@@ -303,6 +334,8 @@ impl Manager {
             continues: entry.args.continues.clone(),
             same_maker: entry.args.same_maker.clone(),
         };
+        // After the approval's state: a stop does not refuse a task that still waits for it.
+        first.holds(&before).map_err(ended_since)?;
         let (subject, review_pool) = if args.purpose == TaskDispatchPurpose::Review {
             let subject = if let Some(head) = &task.summary.head {
                 let checkout = checkout.as_ref().ok_or_else(returns::git_unavailable)?;
@@ -377,9 +410,9 @@ impl Manager {
                 resume: Some(&binding),
                 gated: true,
                 gates_judged: false,
-                asked_account: antigravity.as_ref().map(AntigravityPreflight::launch_read),
+                limit_check: antigravity.as_ref().map(AntigravityPreflight::launch_read),
                 gates: if entry.idle_input.is_some() {
-                    Gates::of(&entry.principal)
+                    Gates::of(&entry.principal).without_full_confirmation()
                 } else {
                     Gates::Strict
                 },
@@ -412,6 +445,20 @@ impl Manager {
         let proof = proof.as_deref();
         let approval = launch.approval_check(&receipt, proof, account, true, Some(brief), payer);
         launch.approval = Some(approval);
+        let _order = operations.lock().expect("role operations poisoned");
+        let turn = roles::repository_turn(service, shared, &project_id)?;
+        {
+            let store = shared.lock().expect("store poisoned");
+            let role = roles::live_role(&store, &entry.view.target_role_id)?;
+            let row = roles::role_terminal(&store, &role)?;
+            let location =
+                roles::role_location(service, &store, &project_id, &roles::role_cwd(&row))?;
+            let registered = role.removed_at.is_none();
+            let now = roles::Basis::read(self, &store, &role, &row, &location, registered)?;
+            first.holds(&now).map_err(ended_since)?;
+            before.stands(&now)?;
+        }
+        super::moves::refuse_moving(&session)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         if entry.idle_input.is_some() {
             {
@@ -466,6 +513,8 @@ impl Manager {
                 }
             }
         }
+        #[cfg(test)]
+        self.pass_gate(&source.id);
         self.launch_role(
             service,
             shared,

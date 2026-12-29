@@ -44,11 +44,13 @@ export interface UsageWatch<T> {
 export interface LimitsScope {
   projectId: string | null;
   /** Which accounts opening the view reads: all it lists, or the project's. */
-  reads: "all" | "project";
+  reads: "all" | "project" | "none";
 }
 
 export interface LimitsWatch extends UsageWatch<LimitsResult> {
-  /** An `account.read_limits` call for the account runs now. */
+  /** Keep only these drawn accounts current while the screen is visible. */
+  showAccounts?: (ids: Accessor<readonly string[]>) => void;
+  /** The account is being read and has no last number to show. */
   reading: (accountId: string) => boolean;
   /** The last such call ended in an error. */
   readFailed: (accountId: string) => boolean;

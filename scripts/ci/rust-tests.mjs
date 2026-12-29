@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Runs `test:rust` and `test:rust:loopback` in parts, so that CI can run them side by side: the
 // unit tests of the ade-core library and everything else.
-//   node scripts/ci/rust-tests.mjs library|library-control|library-standing|rest
-//   node scripts/ci/rust-tests.mjs loopback-library|loopback-tasks|loopback-standing|loopback-rest
+//   node scripts/ci/rust-tests.mjs library|library-control|library-control-account-plan|library-standing|rest
+//   node scripts/ci/rust-tests.mjs loopback-library|loopback-tasks|loopback-account-plan|loopback-standing|loopback-rest
+// The Windows comparison collects a separate log and exit code for each workspace command.
+//   node scripts/ci/rust-tests.mjs windows-core-library|windows-workspace-targets|windows-workspace-libraries|windows-workspace-docs
 // The two macOS jobs run them whole but for the libraries' tests, which they share; each writes
 // its list of these to a file, and `gate` compares the two lists:
 //   node scripts/ci/rust-tests.mjs macos-workspace|macos-loopback <list file>
@@ -18,9 +20,17 @@ const features = ["--features", "ade-core/sandbox"];
 const loopbackFeatures = ["--features", "test-loopback,sandbox"];
 const coreWithLoopback = ["-p", "ade-core", ...loopbackFeatures];
 const otherKinds = new Set(["bin", "test", "example", "bench", "custom-build"]);
-const standingPaths = ["ipc::control::tests::account_plan::standing::"];
-// `paths` selects the tests in `chosen` and `standing`; the rest run in `others`.
-// The standing share takes the same module from each build.
+const accountPlan = "ipc::control::tests::account_plan::";
+const standingPaths = [`${accountPlan}standing::`];
+const controlAccountPlanPaths = [
+  "dispatch_wake",
+  "extra_usage",
+  "failed_answers",
+  "mail_wake",
+  "paid_sign_in",
+].map((module) => `${accountPlan}${module}::`);
+// `paths` selects the tests in `chosen`, its second share if present, and `standing`.
+// The rest run in `others`.
 // `beside` names integration tests of ade-core that run after the part `others` and not in the rest,
 // which took the longest. A target that is renamed is in the rest again.
 const libraryParts = [
@@ -28,14 +38,28 @@ const libraryParts = [
     others: "library",
     chosen: "library-control",
     paths: ["ipc::control"],
+    second: {
+      name: "library-control-account-plan",
+      paths: controlAccountPlanPaths,
+    },
     standing: "library-standing",
+    standingPaths,
     beside: ["claude_adapter"],
   },
   {
     others: "loopback-library",
     chosen: "loopback-tasks",
     paths: ["tasks::", "ipc::control"],
+    second: {
+      name: "loopback-account-plan",
+      paths: [
+        ...controlAccountPlanPaths,
+        `${accountPlan}standing::limit_move::`,
+        `${accountPlan}standing::restart::`,
+      ],
+    },
     standing: "loopback-standing",
+    standingPaths,
     beside: ["claude_adapter", "ade_cli"],
   },
 ];
@@ -53,22 +77,33 @@ const skipped = (paths) => paths.flatMap((path) => ["--skip", path]);
 const isBeside = ({ beside }, { name, kind }) =>
   kind.includes("test") && beside.includes(name);
 const splitLibrary = (parts, args, core) => {
-  const { others, chosen, standing, paths } = parts;
+  const { others, chosen, second, standing, standingPaths, paths } = parts;
   const library = [...args, "--lib", "--"];
   const own = named(core.targets.filter((target) => isBeside(parts, target)));
+  const standingInSecond = (second?.paths ?? []).filter((path) =>
+    standingPaths.some((standingPath) => path.startsWith(standingPath)),
+  );
   return {
     [others]: [
       [...library, ...skipped(paths)],
       ...(own.length ? [[...args, ...own]] : []),
     ],
-    [chosen]: [[...library, ...paths, ...skipped(standingPaths)]],
-    [standing]: [[...library, ...standingPaths]],
+    [chosen]: [
+      [
+        ...library,
+        ...paths,
+        ...skipped([...standingPaths, ...(second?.paths ?? [])]),
+      ],
+    ],
+    ...(second ? { [second.name]: [[...library, ...second.paths]] } : {}),
+    [standing]: [[...library, ...standingPaths, ...skipped(standingInSecond)]],
   };
 };
 
-const libraryPartNames = ({ others, chosen, standing }) => [
+const libraryPartNames = ({ others, chosen, second, standing }) => [
   others,
   chosen,
+  ...(second ? [second.name] : []),
   standing,
 ];
 const isLibrary = ({ kind }) => !kind.some((name) => otherKinds.has(name));
@@ -119,23 +154,29 @@ export function rustTestCommands({ packages }) {
   const libraries = others.filter(({ targets }) => targets.some(isLibrary));
   const withoutLibrary = others.filter((one) => !libraries.includes(one));
   const [plainParts, loopbackParts] = libraryParts;
+  const [targets, docs] = workspaceRest(packages);
+  const coreBuild = [...select([core, ...withoutLibrary]), ...features];
+  const otherLibraries = [...select(libraries), "--lib"];
   return {
     // The packages without a library add no tests: they give the dependencies the features they
     // have in the whole workspace.
-    ...splitLibrary(
-      plainParts,
-      [...select([core, ...withoutLibrary]), ...features],
-      core,
-    ),
+    ...splitLibrary(plainParts, coreBuild, core),
     rest: [
       ...workspaceRest(
         packages.map((one) => (one === core ? without(core, plainParts) : one)),
       ),
       // `--workspace --lib` would run the ade-core library here too.
-      [...select(libraries), "--lib"],
+      otherLibraries,
     ],
     ...splitLibrary(loopbackParts, coreWithLoopback, core),
     "loopback-rest": loopbackRest(without(core, loopbackParts)),
+    "windows-core-library": [[...coreBuild, "--lib", "--no-fail-fast"]],
+    "windows-workspace-targets": [[...targets, "--no-fail-fast"]],
+    // Keep the desktop package selected so it still enables the platform's window feature.
+    "windows-workspace-libraries": [
+      [...select(others), "--lib", "--no-fail-fast"],
+    ],
+    "windows-workspace-docs": [[...docs, "--no-fail-fast"]],
   };
 }
 

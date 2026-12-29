@@ -22,7 +22,9 @@ use super::{
     recovery_reason::{FreshAfterBilling, RecoveryEndReason, RecoveryLaunch},
 };
 use crate::{
-    accounts::{claude_usage, departure, extra_usage::RecoveryWait, gate, limits},
+    accounts::{
+        claude_usage, departure, extra_usage::RecoveryWait, gate, limits, recovery_payer::Waiting,
+    },
     ipc::{control::grants::check_role_mutation, receipts::Receipt},
     notifications::{Language, recovery_words, successor_charge_words, unreadable_conversation},
     pick::CAPACITY_BLOCK_MS,
@@ -452,6 +454,20 @@ pub(crate) fn can_look_for_limit_successor(store: &Store, project: &str, own: &s
     other_accounts(store, project, own)
         .iter()
         .any(limit_successor_eligible)
+}
+
+/// A wait's account must still be among those the project can move to.
+pub(crate) fn waiting_limit_successor(
+    store: &Store,
+    project: &str,
+    account: &str,
+) -> Result<Option<AccountRecord>> {
+    if !store.moves_by_itself(project)?
+        || !plan_accounts(store, project).iter().any(|id| id == account)
+    {
+        return Ok(None);
+    }
+    store.account(account)
 }
 
 pub(crate) fn limit_successor_eligible(row: &AccountRecord) -> bool {
@@ -1273,10 +1289,26 @@ fn schedule_wait(
     at: i64,
     charge_look: Option<&ChargeLook>,
 ) -> Result<()> {
+    let undated_due = if reason == "limit"
+        && evidence
+        && let Some(account) = account.as_deref()
+        && store
+            .undated_limit(&episode.terminal_id, episode.current_generation)?
+            .is_some_and(|(bound, _)| bound == account)
+    {
+        store
+            .undated_limit_due(account)?
+            .filter(|due| Some(*due) == until)
+    } else {
+        None
+    };
     // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
     // until then the day is not counted, and the next look comes by it.
     let shown = |until: Option<i64>| {
-        until.filter(|_| !matches!(reason, "sign_in" | SIGN_IN_CHECK | EXTRA_CHARGES_UNANSWERED))
+        until.filter(|_| {
+            undated_due.is_none()
+                && !matches!(reason, "sign_in" | SIGN_IN_CHECK | EXTRA_CHARGES_UNANSWERED)
+        })
     };
     // The next step of the looks for which no time is known: 1, 5, then 15 minutes.
     let next_step = |episode: &mut Episode| {
@@ -1289,8 +1321,12 @@ fn schedule_wait(
     };
     // The end of a hold has no time of its own, and the tab has other words after it.
     let was_held = episode.wait_reason.as_deref() == Some("account_held");
-    let changed =
-        episode.wait_reason.as_deref() != Some(reason) || episode.wait_due_at != shown(until);
+    let was_timed_limit =
+        episode.wait_reason.as_deref() == Some("limit") && episode.wait_due_at.is_some();
+    let account_changed = account.is_some() && episode.account_id != account;
+    let changed = episode.wait_reason.as_deref() != Some(reason)
+        || episode.wait_due_at != shown(until)
+        || account_changed;
     if reason != EXTRA_CHARGES_UNANSWERED {
         episode.finish_charge_wait(at);
     }
@@ -1341,6 +1377,12 @@ fn schedule_wait(
             .filter(|reset| *reset > at)
             .map_or(next, |reset| next.min(reset));
         next.max(shared.and_then(|wait| wait.floor_until).unwrap_or(at))
+    } else if let Some(next) = undated_due {
+        // The account keeps asking after the handoff. Its room may come after the usual
+        // episode deadline, and the ordinary recovery checks still decide then.
+        episode.wait_started_at = None;
+        episode.deadline_at = episode.deadline_at.max(next.saturating_add(DAY_MS));
+        next
     } else if evidence && let Some(until) = until {
         // A known future reset: wait for it, looking again now and then.
         episode.wait_started_at = None;
@@ -1410,7 +1452,10 @@ fn schedule_wait(
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
     leave_the_start_for_later(service, store, &episode)?;
-    if timed || was_held && changed {
+    if timed
+        || (was_held || was_timed_limit) && changed
+        || account_changed && matches!(reason, "limit" | "reading")
+    {
         publish_tab(service, store, &episode.terminal_id);
     }
     // A wait for a reading with no time to come, once the one try by time is spent: nothing would
@@ -1444,10 +1489,14 @@ pub(crate) struct ChargeLook {
 }
 
 impl ChargeLook {
-    pub(crate) fn ask(&mut self) {
+    pub(crate) fn account_id(&self) -> &str {
+        &self.account.account.id
+    }
+
+    pub(crate) fn ask(&mut self, waiting: Option<Waiting>) {
         let (sent, floor) = self
             .service
-            .read_recovery_charge_limits(&self.account.account.id);
+            .read_recovery_charge_limits(self.account_id(), waiting);
         self.finished = Some((now(), sent, floor));
     }
 
@@ -3060,6 +3109,11 @@ pub(crate) fn cancel_on_stop(
         && store.generation(terminal, row.generation)?.is_some()
     {
         store.mark_stop(terminal, row.generation, reason.code(), at)?;
+        if matches!(reason, RecoveryEndReason::Stopped)
+            && let Some(account) = store.claude_account(terminal, row.generation)?
+        {
+            store.clear_undated_handoff_if_idle(&account.account_id)?;
+        }
     }
     let mut episode = store.open_episode(role)?;
     if let Some(episode) = episode.as_mut() {

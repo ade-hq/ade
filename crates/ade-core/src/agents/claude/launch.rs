@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{Generation, status_line::first_choice};
 use crate::{
-    accounts::{agy_usage::LaunchVersion, gate::Gates},
+    accounts::gate::{Gates, StartLimitCheck},
     agents::{checkout::main_checkout, refused::Refused},
     ipc::{error, internal},
     supervisor::{Service, timestamp},
@@ -31,23 +31,6 @@ use crate::{
 };
 
 pub const MIN_VERSION: (u32, u32, u32) = (2, 1, 234);
-
-#[derive(Clone, Copy)]
-pub(crate) enum LaunchRead<'a> {
-    Limits(&'a str),
-    NamedAntigravity {
-        account: &'a str,
-        version: Option<&'a LaunchVersion>,
-    },
-}
-
-impl LaunchRead<'_> {
-    fn account(&self) -> &str {
-        match self {
-            Self::Limits(account) | Self::NamedAntigravity { account, .. } => account,
-        }
-    }
-}
 
 const SETTINGS_FILE: &str = "claude-settings.json";
 const EVENTS: &[&str] = &[
@@ -96,16 +79,11 @@ impl LaunchAccount {
         env: &Environment,
         gates: Gates,
         managed: bool,
-        read: Option<LaunchRead<'_>>,
+        prior_read: Option<StartLimitCheck<'_>>,
     ) -> Result<Self, Error<ErrorCode>> {
         let client = args.client.definition();
         let resolution = service
-            .resolve_account_after_read(
-                args,
-                gates,
-                managed,
-                read.as_ref().map(LaunchRead::account),
-            )
+            .resolve_account_after_read(args, gates, managed, prior_read)
             .map_err(|failure| {
                 if failure.code == ErrorCode::AccountUnusable
                     && failure.details.get("reason").and_then(Value::as_str)
@@ -128,8 +106,9 @@ impl LaunchAccount {
             let scoped = crate::agents::opencode::isolated_environment(env.clone(), home);
             let (program, version) = Self::qualified_opencode(platform, cwd, &scoped)?;
             (program, Some(version))
-        } else if let Some(LaunchRead::NamedAntigravity { version, .. }) =
-            read.filter(|read| read.account() == account.id.as_str())
+        } else if let Some(version) = prior_read
+            .filter(|read| read.account == Some(account.id.as_str()))
+            .and_then(|read| read.antigravity_version)
         {
             let program = crate::clients::start::find(platform, args.client, env)
                 .map_err(|_| client_not_installed(args.client))?;
@@ -568,6 +547,9 @@ impl LaunchPlan {
                     profile: None,
                 },
                 generation,
+                vendor_gate_stopped_at: None,
+                vendor_quota_confirmed_at: None,
+                vendor_quota_turn: None,
                 failback_plan: None,
                 removed_from_plan: false,
                 stopped_by_person: false,
@@ -615,7 +597,11 @@ impl LaunchPlan {
                 over_before: None,
                 cut: Default::default(),
                 carried_limit: None,
+                left_limit: None,
+                released_undated_resume: false,
+                pressed_with_held_dispatch: false,
                 ended_in: None,
+                ended_at_limit_since: None,
                 continuation: None,
                 session_model: None,
                 model_before: None,

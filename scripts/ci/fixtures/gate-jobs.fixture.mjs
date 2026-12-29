@@ -151,6 +151,7 @@ for (const job of [
   "native",
   "native-macos",
   "native-macos-loopback",
+  "native-windows-core-library",
   "native-windows-loopback",
   "native-windows-loopback-standing",
   "windows-unit-tests",

@@ -174,6 +174,20 @@ impl Folders {
         })
     }
 
+    /// Reserve an empty slot for a display read without joining the foreground queue.
+    pub(super) fn try_enter_idle(self: &Arc<Self>, folder: &Path) -> Option<Turn> {
+        let mut state = self.state.lock().expect("folders poisoned");
+        if state.stopping || state.taken.contains_key(folder) || state.wanted.contains(folder) {
+            return None;
+        }
+        state.taken.insert(folder.to_owned(), false);
+        Some(Turn {
+            folders: self.clone(),
+            folder: folder.to_owned(),
+            beside: false,
+        })
+    }
+
     /// Whether the client in `folder` has given its answer and waits to be asked one more thing.
     pub(super) fn lingers(&self, folder: &Path) -> bool {
         let state = self.state.lock().expect("folders poisoned");

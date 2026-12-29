@@ -1,5 +1,6 @@
 //! The same bounds for Antigravity: its own `Stop` ends the turn (docs/contracts/accounts.md 4.4).
 use super::*;
+mod ended_stop;
 mod reading_time;
 
 const USAGE: &[u8] = include_bytes!(concat!(

@@ -8,6 +8,7 @@ use super::{
 mod beside;
 mod brought_back;
 mod charge_recovery;
+mod display_block;
 mod extra_usage;
 mod failback;
 mod goes_on;
@@ -17,6 +18,7 @@ mod model_list;
 mod restart;
 mod resumed;
 mod stopped_work;
+mod undated_stop;
 mod went_on;
 
 const PROVED: &str = "recovery.limit_reset_proved";
@@ -35,6 +37,8 @@ struct Vendor {
     asked: Mutex<Vec<PathBuf>>,
     /// It is asked and says nothing until this ends.
     silent: AtomicBool,
+    /// The quota command attempts a model call instead of answering.
+    model_call: AtomicBool,
     /// The weekly window, without which it gives the other one alone.
     seven_day: Mutex<Option<(u64, i64)>>,
     /// The client keeps no time of its numbers.
@@ -43,6 +47,8 @@ struct Vendor {
     stays: AtomicBool,
     /// How often a client that stayed was given a second line.
     listed: AtomicUsize,
+    /// A fixture can crash its client by writing the exit command.
+    crash_on_exit: AtomicBool,
     /// The client has been updated since the accounts were added.
     updated: AtomicBool,
     /// Who the client says is signed in. Without it, the plan.
@@ -117,6 +123,11 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                             return;
                         }
                     }
+                    if double.model_call.load(Ordering::SeqCst) {
+                        ctx.write_out(b"{\"type\":\"system\",\"subtype\":\"api_retry\"}\n")
+                            .unwrap();
+                        return;
+                    }
                     let charges = double.extra_usage.lock().unwrap().get(&folder).copied();
                     if let Some(enabled) = charges {
                         let age = double.charge_reading_age.load(Ordering::SeqCst);
@@ -173,6 +184,12 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                     while let Ok(event) = ctx.next_event(true, BOUND) {
                         match event {
                             Event::Input(bytes) => {
+                                if double.crash_on_exit.load(Ordering::SeqCst)
+                                    && bytes.trim_ascii() == b"exit"
+                                {
+                                    ctx.exit(1);
+                                    return;
+                                }
                                 input_bytes.fetch_add(bytes.len(), Ordering::Relaxed);
                             }
                             Event::Tick | Event::Resize(_) => {}
@@ -200,6 +217,27 @@ impl Role {
             .launch(owner, &pair.project, &pair.first.id, key, "worker")
             .await;
         Self::reaches_its_limit(core, &started, launch).await
+    }
+
+    /// Two of them. Both start before the first one comes to its limit: after that the core asks the
+    /// person at a start on the account.
+    async fn two_limited(
+        core: &Core,
+        owner: &mut Client,
+        pair: &Pair,
+        keys: [&str; 2],
+    ) -> (Self, Self) {
+        let (project, account) = (&pair.project, &pair.first.id);
+        let (first, first_launch) = core
+            .launch(owner, project, account, keys[0], "worker")
+            .await;
+        let (second, second_launch) = core
+            .launch(owner, project, account, keys[1], "worker")
+            .await;
+        (
+            Self::reaches_its_limit(core, &first, first_launch).await,
+            Self::reaches_its_limit(core, &second, second_launch).await,
+        )
     }
 
     async fn reaches_its_limit(core: &Core, started: &Value, launch: Launch) -> Self {
@@ -231,14 +269,6 @@ impl Role {
     fn state(&self, core: &Core) -> Value {
         adapter(core, &self.terminal).unwrap()["binding"]["state"].clone()
     }
-}
-
-/// Changes the store under the core's own lock. The core reads a generation, an account or a
-/// recovery and saves it whole in one hold: a write beside the lock would be lost in that save.
-fn under_lock<T>(core: &Core, write: impl FnOnce() -> T) -> T {
-    let store = store(core);
-    let _held = store.lock().unwrap();
-    write()
 }
 
 /// Moves the stored times instead of waiting: the roles came to the limit two hours ago, and it
@@ -347,10 +377,86 @@ fn has_a_probe() -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sending_a_dialogue_message_at_an_undated_limit_asks_for_room() {
+    if !has_a_probe() {
+        println!("Claude Code quota probing is unavailable on this platform");
+        return;
+    }
+    let (core, vendor, mut owner, pair) = with_pair(Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 30000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    ))
+    .await;
+    let dialogue = Dialogue::install(&core)
+        .await
+        .expect("managed Claude fixture");
+    let started = ok(&owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id": pair.project, "client": "claude_code", "managed": true,
+                "account_id": pair.first.id,
+                "role": {"key": "worker", "title": "Worker"}, "cwd": {"kind": "project"},
+                "control": {"set": "worker"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await)
+    .clone();
+    let launch = dialogue.launch();
+    assert_home(&launch, &pair.first);
+    let role = Role::reaches_its_limit(&core, &started, launch).await;
+    dialogue.deaf.store(true, Ordering::SeqCst);
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let shared = core.service().store_handle().unwrap();
+    let since = shared
+        .lock()
+        .unwrap()
+        .undated_limit(terminal, 1)
+        .unwrap()
+        .unwrap()
+        .1
+        .since;
+    let reset = now() + 300 * MINUTE;
+    vendor.says(2, reset);
+    *vendor.seven_day.lock().unwrap() = Some((5, reset + 6 * 24 * 60 * MINUTE));
+    let before = vendor.asked_of(&pair.first);
+    let call = |action| json!({"terminal_id": terminal, "expect_generation": 1, "action": action});
+    ok(&owner
+        .req("dialogue.turn", call(json!({"kind":"status"})))
+        .await);
+    assert_eq!(
+        vendor.asked_of(&pair.first),
+        before,
+        "reading the dialogue asks nothing"
+    );
+    let action = call(
+        json!({"kind":"submit", "id":"8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e5f",
+                            "text":"Continue the work"}),
+    );
+    ok(&owner.req("dialogue.turn", action.clone()).await);
+    wait(
+        "the dialogue message asks and saves quota for live Claude",
+        || {
+            let store = shared.lock().unwrap();
+            let asked_at = store.limits_asked_at(&pair.first.id).unwrap()?;
+            (vendor.asked_of(&pair.first) == before + 1
+                && asked_at > since
+                && store.undated_limit(terminal, 1).unwrap().is_none())
+            .then_some(())
+        },
+    )
+    .await;
+    ok(&owner.req("dialogue.turn", action).await);
+    assert_eq!(vendor.asked_of(&pair.first), before + 1);
+    assert!(dialogue.launches.lock().unwrap().try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_without_it() {
     let (core, vendor, mut owner, pair) = fixture().await;
-    let watched = Role::limited(&core, &mut owner, &pair, "watched").await;
-    let plain = Role::limited(&core, &mut owner, &pair, "plain").await;
+    let (watched, plain) = Role::two_limited(&core, &mut owner, &pair, ["watched", "plain"]).await;
     ok(&owner
         .req(
             "role.recovery.set",
@@ -430,8 +536,8 @@ async fn a_role_that_goes_on_within_the_minute_does_not_stand() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;
-    let mut goes_on = Role::limited(&core, &mut owner, &pair, "goes-on").await;
-    let stays = Role::limited(&core, &mut owner, &pair, "stays").await;
+    let (mut goes_on, stays) =
+        Role::two_limited(&core, &mut owner, &pair, ["goes-on", "stays"]).await;
     let reset = now() - 30 * MINUTE;
     two_hours_ago(&core, &pair, &[&goes_on, &stays], reset);
     wait("both roles to be asked for", || {
@@ -1171,9 +1277,16 @@ async fn meets_its_limit(core: &Core, role: &mut Role) {
 
 /// A turn of the role's ends by itself.
 async fn ends_a_turn_well(core: &Core, role: &mut Role) {
-    role.reports("UserPromptSubmit", json!({"prompt": "Try once more"}))
-        .await;
-    role.reports("Stop", json!({"background_tasks": []})).await;
+    role.reports(
+        "UserPromptSubmit",
+        json!({"prompt": "Try once more", "prompt_id": "successful-after-room"}),
+    )
+    .await;
+    role.reports(
+        "Stop",
+        json!({"background_tasks": [], "prompt_id": "successful-after-room"}),
+    )
+    .await;
     wait("the end of the turn", || {
         (role.state(core) == "waiting_input").then_some(())
     })
