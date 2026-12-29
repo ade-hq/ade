@@ -1058,7 +1058,7 @@ export function CoreRoleForm(props: {
             <SettingsSwitch
               class="single-agent-managed"
               label={strings.terminal.dialogue.composer.enable}
-              hint={strings.terminal.dialogue.composer.enableHint}
+              hint={strings.terminal.dialogue.composer.enableRoleHint}
               checked={managed()}
               onChange={setManaged}
               disabled={busy()}
