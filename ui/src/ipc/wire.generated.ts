@@ -9658,6 +9658,7 @@ export type Common_UnknownLimitOffer = {
   offer_id: Common_Uuid7;
   account_name: string;
   may_charge_extra: boolean;
+  used_percent?: number;
   paid_elsewhere?: Common_PaidElsewhere;
 };
 

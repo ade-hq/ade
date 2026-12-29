@@ -98,6 +98,8 @@ pub(crate) struct StartLimitCheck<'a> {
     pub(crate) codex_stop: Option<&'a CodexStopRead>,
     /// The account named in the person's Start or Continue request.
     pub(crate) person_named_account: Option<&'a str>,
+    /// The exact stop this owner or phone is continuing from.
+    pub(crate) threshold_stop: Option<&'a AccountGateStop>,
 }
 
 impl Gates {
@@ -1023,6 +1025,7 @@ fn judge_by_stop(
         });
     }
     if let Gates::PressedAtUnknown(press) = gates
+        && !press.threshold_continue
         && press.agrees(service, row)
         && !full_limit_key(service, row)
         && only_unknown_limit(found)
@@ -1244,10 +1247,14 @@ fn check_stale_unknown_press(
     row: &AccountRecord,
     project: Option<&str>,
     gates: Gates,
+    threshold_continue: bool,
 ) -> Result<()> {
     let Gates::PressedAtUnknown(press) = gates else {
         return Ok(());
     };
+    if press.threshold_continue != threshold_continue {
+        return Err(super::unknown_limit::retry());
+    }
     let saved = project
         .map(|id| store.project(id))
         .transpose()
@@ -1261,7 +1268,7 @@ fn check_stale_unknown_press(
     // Outside a plan only such a stop puts the question. A newer stop or a newer answer ends it.
     let holds = match (stop, press.stop) {
         (Some(stop), Some(shown)) => stop.holds(shown),
-        (None, None) => listed,
+        (None, None) => listed || threshold_continue,
         _ => false,
     };
     if !press.agrees(service, row) || !holds {
@@ -1277,11 +1284,19 @@ pub(crate) fn check_unknown_press(
     id: &str,
     project: Option<&str>,
     gates: Gates,
+    threshold_continue: bool,
 ) -> Result<()> {
     if !matches!(gates, Gates::PressedAtUnknown(_)) {
         return Ok(());
     }
-    check_stale_unknown_press(service, store, &get(store, id)?, project, gates)
+    check_stale_unknown_press(
+        service,
+        store,
+        &get(store, id)?,
+        project,
+        gates,
+        threshold_continue,
+    )
 }
 
 pub(crate) fn confirmed_unknown(
@@ -1304,7 +1319,8 @@ fn confirmed_unknown_for(
     gates: Gates,
     owner_named: bool,
 ) -> std::result::Result<bool, StoreError> {
-    if !matches!(gates, Gates::PressedAtUnknown(press) if press.agrees(service, row))
+    if !matches!(gates, Gates::PressedAtUnknown(press)
+        if !press.threshold_continue && press.agrees(service, row))
         || full_limit_key(service, row)
     {
         return Ok(false);
@@ -1563,11 +1579,7 @@ pub(crate) fn check_person_start_with_account(
     gates: Gates,
     (non_metered, owner_named): (bool, bool),
 ) -> Result<Option<i64>> {
-    service.require_account_home(row)?;
-    refuse_held(store, &row.account.id)?;
-    if let Some(reason) = super::unusable_reason(&row.account) {
-        return Err(super::unusable(&row.account.id, reason));
-    }
+    check_person_account(service, store, row)?;
     let at = now();
     let confirmation = confirmed_full_at(service, row, at, gates);
     let confirmed_unknown =
@@ -1598,9 +1610,111 @@ pub(crate) fn check_person_start_with_account(
     if let Some(refusal) = refused {
         return Err(refusal);
     }
-    check_stale_unknown_press(service, store, row, project, gates)?;
+    check_stale_unknown_press(service, store, row, project, gates, false)?;
     if let Some(refusal) = metered {
         return Err(refusal);
+    }
+    Ok(confirmation)
+}
+
+fn check_person_account(service: &Service, store: &Store, row: &AccountRecord) -> Result<()> {
+    service.require_account_home(row)?;
+    refuse_held(store, &row.account.id)?;
+    if let Some(reason) = super::unusable_reason(&row.account) {
+        return Err(super::unusable(&row.account.id, reason));
+    }
+    Ok(())
+}
+
+/// The same plan checks for the account of a threshold-stopped generation, before and after yes.
+pub(crate) fn check_threshold_continue(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    gates: Gates,
+    stop: &AccountGateStop,
+    unread: bool,
+) -> Result<Option<i64>> {
+    check_person_account(service, store, row)?;
+    let id = &row.account.id;
+    if row.account.payer() == Payer::Key || full_limit_key(service, row) {
+        return Err(super::unusable(id, "billing_unverified"));
+    }
+    let saved = project
+        .map(|id| store.project(id))
+        .transpose()
+        .map_err(store_error)?
+        .flatten();
+    let plan = project_plan(store, saved.as_ref(), None).map_err(store_error)?;
+    if plan
+        .as_ref()
+        .is_some_and(|plan| managed::entry(plan, id).is_none())
+    {
+        return Err(super::unusable(id, "outside_plan"));
+    }
+    let at = now();
+    if let Some(refusal) = full_press_refusal(service, row, at, gates) {
+        return Err(refusal);
+    }
+    let confirmation = confirmed_full_at(service, row, at, gates);
+    let mut checks = asked_checks_for(
+        service,
+        store,
+        row,
+        (project, plan.as_ref()),
+        at,
+        false,
+        (gates, None, false),
+    )
+    .map_err(store_error)?;
+    checks.retain(|check| check.kind != GateKind::ProjectThreshold);
+    if let Some(project) = project
+        && let Some(check) = threshold::check_except_stop(
+            store,
+            row,
+            project,
+            at,
+            service.accounts.limits.fresh_ms,
+            Some(stop),
+        )
+        .map_err(store_error)?
+    {
+        checks.push(check);
+        threshold::order(&mut checks);
+    }
+    if confirmation.is_none()
+        && checks.iter().all(|check| check.reason().is_none())
+        && (unread
+            || service.start_verdict_at(row, at) == LimitVerdict::Unknown
+            || super::moves::metered_refusal(row).is_some())
+    {
+        checks.push(Check {
+            kind: GateKind::VendorLimit,
+            limit: 100,
+            gate: gate(LimitGateState::Unknown),
+        });
+    }
+    if matches!(gates, Gates::PressedAtUnknown(_)) {
+        check_stale_unknown_press(service, store, row, project, gates, true)?;
+        if only_unknown_limit(&checks) {
+            return Ok(None);
+        }
+    }
+    let offer = can_offer_unknown_limit(service, row, &checks, gates);
+    if let Some(check) = checks.iter().find(|check| check.reason().is_some())
+        && let Some(mut refusal) = check
+            .start_refusal(store, id, project)
+            .map_err(store_error)?
+    {
+        if offer {
+            let used = threshold::counting_percent(row, at, service.accounts.limits.fresh_ms);
+            refusal.details.insert(
+                super::unknown_limit::FIELD.into(),
+                json!({"threshold_continue": true, "used_percent": used}),
+            );
+        }
+        return Err(says_unaskable(service, row, refusal, gates, None));
     }
     Ok(confirmation)
 }
@@ -1953,6 +2067,27 @@ impl Service {
         if gates == Gates::Skipped {
             return Ok(asked);
         }
+        if let Some(stop) = prior
+            .threshold_stop
+            .filter(|_| prior.person_named_account == Some(id))
+        {
+            let store = handle.lock().expect("store poisoned");
+            let row = get(&store, id)?;
+            return check_threshold_continue(
+                self,
+                &store,
+                &row,
+                project,
+                gates,
+                stop,
+                prior.fresh.is_none(),
+            )
+            .map(|_| asked)
+            .map_err(|mut refusal| {
+                mark_full_offer_fresh(&mut refusal, prior.fresh);
+                refusal
+            });
+        }
         let local_proof = CodexStopRead::default();
         let codex_stop = prior.codex_stop.unwrap_or(&local_proof);
         let mut refresh = prior.refresh_for == Some(id) && !asked;
@@ -2067,7 +2202,7 @@ impl Service {
                 .map_err(store_error)?;
                 let offer = can_offer_unknown_limit(self, &row, &checks, gates);
                 let Some(check) = checks.iter().find(|check| check.reason().is_some()) else {
-                    check_stale_unknown_press(self, &store, &row, project, gates)?;
+                    check_stale_unknown_press(self, &store, &row, project, gates, false)?;
                     return Ok(asked || (!first && !matches!(gates, Gates::PressedAtUnknown(_))));
                 };
                 if first

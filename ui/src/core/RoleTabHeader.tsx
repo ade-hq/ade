@@ -1865,7 +1865,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
         session,
         ...(thresholdAccount
           ? {
-              account_id: thresholdAccount,
               expect_account_id: thresholdAccount,
             }
           : shownNow(session, resolution)),

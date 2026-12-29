@@ -30,7 +30,12 @@ type Refusal = {
       fresh: boolean;
       staleUndated: boolean;
     }
-  | { kind: "unknown"; offerId: string; accountName: string }
+  | {
+      kind: "unknown";
+      offerId: string;
+      accountName: string;
+      usedPercent?: number;
+    }
 );
 
 type Offer = Refusal & {
@@ -157,6 +162,14 @@ export function fullLimitRefusal(
       client: chosenClient,
       offerId: unknown.offer_id,
       accountName: unknown.account_name,
+      usedPercent:
+        "used_percent" in unknown &&
+        typeof unknown.used_percent === "number" &&
+        Number.isInteger(unknown.used_percent) &&
+        unknown.used_percent >= 0 &&
+        unknown.used_percent < 100
+          ? unknown.used_percent
+          : undefined,
       paidElsewhere:
         "paid_elsewhere" in unknown
           ? paidElsewhere(unknown.paid_elsewhere)
@@ -248,7 +261,10 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
   onCleanup(() => pending()?.answer(undefined));
   const text = strings.core.launchAccount.fullLimit;
   const title = (question: Offer) => {
-    if (question.kind === "unknown") return text.unknown(question.accountName);
+    if (question.kind === "unknown")
+      return question.usedPercent === undefined
+        ? text.unknown(question.accountName)
+        : text.used(question.accountName, question.usedPercent);
     if (question.staleUndated) return question.accountName ?? text.full();
     return question.fresh
       ? text.fresh(question.accountName)

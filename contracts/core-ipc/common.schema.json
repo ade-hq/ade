@@ -3395,13 +3395,14 @@
       }
     },
     "UnknownLimitOffer": {
-      "description": "A refusal offers a confirmed start on the named account at an unknown vendor limit.",
+      "description": "A refusal offers a confirmed start on the named account with unread limits or possible extra charges.",
       "type": "object",
       "required": ["offer_id", "account_name", "may_charge_extra"],
       "properties": {
         "offer_id": { "$ref": "#/$defs/Uuid7" },
         "account_name": { "type": "string" },
         "may_charge_extra": { "type": "boolean" },
+        "used_percent": { "description": "A counting reading below vendor exhaustion when a threshold Continue asks about extra charges.", "type": "integer", "minimum": 0, "maximum": 99 },
         "paid_elsewhere": { "description": "Only on a Codex Resume when the exact conversation's payer differs or cannot be verified.", "$ref": "#/$defs/PaidElsewhere" }
       }
     },

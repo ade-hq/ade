@@ -1,8 +1,9 @@
 //! The project threshold compares observed subscription use to its effective setting.
 
 use super::{
-    AccountLimitGate, AccountPlanGate, AccountRecord, Check, GateKind, LimitGateState, Store,
-    StoreError, floor_percent, parse_limit_timestamp, timestamp, unmeasured, used_up,
+    AccountGateStop, AccountLimitGate, AccountPlanGate, AccountRecord, Check, GateKind,
+    LimitGateState, Store, StoreError, floor_percent, parse_limit_timestamp, timestamp, unmeasured,
+    used_up,
 };
 use crate::{
     store::limit_policy::{ThresholdStop, ThresholdWindow},
@@ -72,7 +73,17 @@ pub(crate) fn check(
     at: i64,
     fresh_ms: i64,
 ) -> Result<Option<Check>, StoreError> {
-    let account = &row.account;
+    check_except_stop(store, row, project, at, fresh_ms, None)
+}
+
+pub(super) fn check_except_stop(
+    store: &Store,
+    row: &AccountRecord,
+    project: &str,
+    at: i64,
+    fresh_ms: i64,
+    except: Option<&AccountGateStop>,
+) -> Result<Option<Check>, StoreError> {
     if !applies(store, row, project)? {
         return Ok(None);
     }
@@ -83,15 +94,19 @@ pub(crate) fn check(
         limit,
         gate,
     };
-    let reading = account
+    let reading = row
+        .account
         .limits
         .as_ref()
         .filter(|reading| reading.age_ms(at).is_some_and(|age| age >= 0));
     if used_up(row, at).is_some() {
         return Ok(None);
     }
+    let covered =
+        |name: Option<&str>, reset| except.is_some_and(|stop| stop_window(stop, name, reset, at));
     if let Some(reading) = reading {
         let blocking = blocked_windows(reading, limit, at)
+            .filter(|(window, _, reset)| !covered(Some(&window.name), *reset))
             // An undated sample cannot establish a new stop after it goes stale.
             .filter(|(_, _, reset)| reset.is_some() || fresh(reading, at, fresh_ms))
             .max_by_key(|(_, _, reset)| (reset.is_none(), *reset));
@@ -110,10 +125,22 @@ pub(crate) fn check(
             .resets_at
             .as_deref()
             .and_then(parse_limit_timestamp);
+        let (window, reset) = if covered(hold.stop.window.as_deref(), reset) {
+            let Some(other) = hold
+                .windows
+                .iter()
+                .find(|window| !covered(Some(&window.name), window.resets_at))
+            else {
+                return Ok(None);
+            };
+            (Some(other.name.clone()), other.resets_at)
+        } else {
+            (hold.stop.window, reset)
+        };
         return Ok(Some(check(AccountLimitGate {
             state: LimitGateState::At,
             percent: hold.stop.percent,
-            window: hold.stop.window,
+            window,
             resets_at: reset.filter(|reset| *reset > at).map(timestamp),
         })));
     }
@@ -231,6 +258,34 @@ fn same_window(saved: Option<i64>, observed: Option<i64>) -> bool {
         .is_none_or(|(saved, observed)| saved.abs_diff(observed) <= RESET_TOLERANCE_MS)
 }
 
+/// A Continue can pass only the window that stopped its generation.
+pub(super) fn stop_window(
+    stop: &AccountGateStop,
+    name: Option<&str>,
+    reset: Option<i64>,
+    at: i64,
+) -> bool {
+    let stopped_reset = stop.resets_at.as_deref().and_then(parse_limit_timestamp);
+    stop.window.is_some()
+        && stop.window.as_deref() == name
+        && stopped_reset.is_none_or(|end| end > at)
+        && same_window(stopped_reset, reset)
+}
+
+pub(super) fn counting_percent(row: &AccountRecord, at: i64, fresh_ms: i64) -> Option<u8> {
+    let reading = row.account.limits.as_ref()?;
+    if !fresh(reading, at, fresh_ms) || reading.verdict == LimitVerdict::Unknown {
+        return None;
+    }
+    reading
+        .windows
+        .iter()
+        .filter_map(|window| numeric_window(window, at))
+        .max_by(f64::total_cmp)
+        .map(floor_percent)
+        .filter(|percent| *percent < 100)
+}
+
 /// Permission for a single generation. Only the windows present at a named owner start qualify.
 pub(crate) struct Permission {
     account: String,
@@ -239,6 +294,11 @@ pub(crate) struct Permission {
 }
 
 impl Permission {
+    pub(crate) fn retain_stop_window(&mut self, stop: &AccountGateStop, at: i64) {
+        self.windows
+            .retain(|window| stop_window(stop, Some(&window.name), window.resets_at, at));
+    }
+
     pub(crate) fn update(&mut self, row: &AccountRecord, at: i64, fresh_ms: i64) {
         self.windows
             .retain(|old| old.resets_at.is_none_or(|end| end > at));
