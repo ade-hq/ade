@@ -117,7 +117,7 @@ async function open(
     // At the icon: the list's button can stand over the middle of the row.
     toggle: () =>
       row
-        .getByRole("button", { name: "Строгость" })
+        .getByRole("button", { name: "Строгость", exact: true })
         .click({ position: { x: 24, y: 24 } }),
   };
 }
@@ -506,7 +506,9 @@ test(
 
     await setUsual.click();
     await expect(setUsual).toHaveCount(0);
-    await expect(row.getByRole("button", { name: "Строгость" })).toBeFocused();
+    await expect(
+      row.getByRole("button", { name: "Строгость", exact: true }),
+    ).toBeFocused();
 
     await toggle();
     const listed = row.getByRole("combobox", { name: "old-try" });

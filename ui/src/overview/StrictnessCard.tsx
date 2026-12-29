@@ -162,6 +162,12 @@ export function StrictnessCard(props: {
     onSettled(focusAdd);
   };
 
+  const CancelAdd = () => (
+    <button type="button" class="ov-button quiet" onClick={closeAdd}>
+      {strings.team.confirm.cancel}
+    </button>
+  );
+
   const shown = () => props.strictness.shown();
   const facts = (): StepFacts => ({
     makers: shown()?.makers ?? [],
@@ -519,13 +525,16 @@ export function StrictnessCard(props: {
                         spellcheck={false}
                         aria-describedby={hintId}
                       />
-                      <button
-                        type="submit"
-                        class="ov-button"
-                        disabled={busy() || away()}
-                      >
-                        {text.add}
-                      </button>
+                      <span class="ov-strictness-actions">
+                        <button
+                          type="submit"
+                          class="ov-button"
+                          disabled={busy() || away()}
+                        >
+                          {text.add}
+                        </button>
+                        <CancelAdd />
+                      </span>
                     </span>
                   </form>
                 }
@@ -547,12 +556,10 @@ export function StrictnessCard(props: {
                       disabled={busy() || away()}
                       onPick={(branch) => addBranch(branch.name)}
                     />
+                    <CancelAdd />
                   </span>
                 </div>
               </Show>
-              <button type="button" class="ov-button quiet" onClick={closeAdd}>
-                {strings.team.confirm.cancel}
-              </button>
             </div>
           </Show>
         </section>
