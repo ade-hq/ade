@@ -93,7 +93,7 @@ impl Letter {
     }
 }
 
-/// The two cases that count queue questions drive the same idle scene without periodic reads.
+/// A periodic answer showing room after the stop would rightly let the letter through.
 async fn count_letter_questions() -> (Scene, Value) {
     let core = Core::start_fixture(
         FakeContainment::Cgroup,
@@ -172,7 +172,7 @@ async fn a_waiting_letter_asks_again_after_one_five_and_fifteen_minutes() {
 /// Its own later question brings the room, and no reading by somebody else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_letter_goes_in_once_its_own_question_shows_room() {
-    let (mut scene, idle, _) = Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK).await;
+    let (mut scene, idle) = count_letter_questions().await;
     scene.says(100);
     let letter = Letter::given(&scene.core, &mut scene.team, idle).await;
     let owner = &mut scene.team.owner;
@@ -266,7 +266,7 @@ async fn a_waiting_letter_names_the_reset_of_the_stop() {
 /// An agent has given the letter. It is not lost to the target either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_letter_of_an_agent_waits_as_a_persons_does() {
-    let (mut scene, idle, _) = Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK).await;
+    let (mut scene, idle) = count_letter_questions().await;
     scene.program.fail(&scene.account);
     let args = scene.team.assignment(&idle, "From the lead").await;
     let (mut lead, _) = scene.core.capability(&scene.team.lead_launch).await;
@@ -456,7 +456,17 @@ async fn beside_a_hand_in(consent: bool) -> (Scene, Letter) {
     } else {
         QUICK
     };
-    let (core, program, launches, mut team) = Scene::ready_with(Failure::NoNetwork, settings).await;
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        &format!("recovery_tick_ms = 600000\nvendor_command_timeout_ms = 12000\n{settings}"),
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    if !consent {
+        core.service().pty.test_park_periodic_gate_checks();
+    }
+    core.service().pty.test_queue_turn_gates();
+    let (program, launches) = Program::start(&core, Failure::NoNetwork);
+    let mut team = Team::start(&core).await;
     let (account, worker, first) = team.codex(&core, &launches).await;
     let project = team.project.clone();
     let role = start_codex(&mut team.owner, &project, &account, "second").await;
