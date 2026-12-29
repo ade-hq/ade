@@ -8,9 +8,11 @@ import {
 import type { ClientId } from "../team/team-source";
 import type {
   Common_AccountClient,
+  Common_AccountModelOption,
   Common_account_model_options_result,
 } from "../ipc/wire.generated";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
+import { ListIcon } from "../shell/icons";
 import { strings } from "../strings";
 import {
   clientEfforts,
@@ -128,9 +130,11 @@ export function ModelPicker(props: {
   const chosenEffort = () => (props.planned ? "" : props.effort);
   const disabled = () => props.disabled || props.planned;
   const [refreshFocused, setRefreshFocused] = createSignal(false);
+  const [effortFocused, setEffortFocused] = createSignal(false);
   // A press elsewhere takes the focus: what stands for it goes after the press.
   const hold: Hold = props.live?.hold ?? ((read) => read);
   const refreshKept = hold(refreshFocused);
+  const effortKept = hold(effortFocused);
   let input: HTMLInputElement | undefined;
   const options = () => (props.live ? props.live.options() : props.options);
   const catalog = () => options()?.catalog;
@@ -146,7 +150,7 @@ export function ModelPicker(props: {
   const models = createMemo(() =>
     catalogueVersions(sourcedOptions()?.models ?? [], client()),
   );
-  const [earlier, setEarlier] = createSignal<ReadonlySet<string>>(new Set());
+  const [earlier, setEarlier] = createSignal(false);
   const defaultModel = () =>
     options()?.default_model_source
       ? options()?.default_model
@@ -188,36 +192,62 @@ export function ModelPicker(props: {
         {(hint) => <div id={defaultHintId}>{hint()}</div>}
       </Show>
       <div class="model-catalog-status">
-        <span role="status">
-          <Show when={!source() || catalog()?.set_by_organization}>
+        <Show when={!source() || catalog()?.set_by_organization}>
+          <span role="status" class="model-catalog-source">
             <span>{unavailableReason()}</span>
-          </Show>
-          <Show
-            when={
-              !source() && catalogLabel() && !catalog()?.set_by_organization
-            }
-          >{`. ${text.fallback}`}</Show>
-        </span>
-        <Show when={canRefresh() || refreshKept()}>
-          <button
-            type="button"
-            class="model-catalog-refresh"
-            aria-disabled={
-              !canRefresh() || props.live?.refreshing() || props.disabled
-                ? "true"
-                : undefined
-            }
-            onFocus={() => setRefreshFocused(true)}
-            onBlur={() => setRefreshFocused(false)}
-            onClick={() => {
-              if (canRefresh() && !props.disabled) props.live?.refresh();
-            }}
-          >
-            {props.live?.refreshing() ? text.refreshing : text.refresh}
-          </button>
+            <Show
+              when={
+                !source() && catalogLabel() && !catalog()?.set_by_organization
+              }
+            >{`. ${text.fallback}`}</Show>
+          </span>
         </Show>
-        {/* Beside the button, which is tall enough for its two lines, so a
-            low window loses no row of the list to it. */}
+        <Show
+          when={
+            canRefresh() ||
+            refreshKept() ||
+            (source() && !catalog()?.set_by_organization)
+          }
+        >
+          <div class="model-catalog-actions">
+            <Show when={canRefresh() || refreshKept()}>
+              <button
+                type="button"
+                class="model-catalog-refresh"
+                aria-disabled={
+                  !canRefresh() || props.live?.refreshing() || props.disabled
+                    ? "true"
+                    : undefined
+                }
+                onFocus={() => setRefreshFocused(true)}
+                onBlur={() => setRefreshFocused(false)}
+                onClick={() => {
+                  if (canRefresh() && !props.disabled) props.live?.refresh();
+                }}
+              >
+                {props.live?.refreshing() ? text.refreshing : text.refresh}
+              </button>
+            </Show>
+            <Show when={source() && !catalog()?.set_by_organization}>
+              <details
+                class={
+                  source() === "documented"
+                    ? "model-catalog-details model-catalog-documented"
+                    : "model-catalog-details"
+                }
+              >
+                <summary>{text.details}</summary>
+                <p>{catalogLabel()}</p>
+                <Show when={chosen() && !editing()}>
+                  <p>
+                    {strings.core.pickPolicy.savedModelId} <bdi>{chosen()}</bdi>
+                  </p>
+                </Show>
+              </details>
+            </Show>
+          </div>
+        </Show>
+        {/* Leave the refresh and its notice on the same line in a small window. */}
         <span
           id={refreshFailedId}
           role="status"
@@ -227,17 +257,6 @@ export function ModelPicker(props: {
           {refreshFailed() ? failedRefreshLine() : ""}
         </span>
       </div>
-      <Show when={source() && !catalog()?.set_by_organization}>
-        <details class="model-catalog-details">
-          <summary>{text.details}</summary>
-          <p>{catalogLabel()}</p>
-          <Show when={chosen() && !editing()}>
-            <p>
-              {strings.core.pickPolicy.savedModelId} <bdi>{chosen()}</bdi>
-            </p>
-          </Show>
-        </details>
-      </Show>
       <div role="status">
         <Show when={offline()}>
           <div id={offlineId}>{text.offline}</div>
@@ -292,28 +311,58 @@ export function ModelPicker(props: {
     modelVersionFamily(client(), id) ===
       modelVersionFamily(client(), resolved) &&
     !/\d/.test(id.replace("[1m]", ""));
-  const modelOptions = createMemo(() => {
-    const result: DropdownOption<string>[] = [];
-    const entries = models();
-    const groups = new Map<string | undefined, typeof entries>();
-    for (const entry of entries) {
+  const modelGroups = createMemo(() => {
+    const groups = new Map<string | undefined, Common_AccountModelOption[]>();
+    for (const entry of models()) {
       const family = modelVersionFamily(
         client(),
         entry.resolved_id ?? entry.id,
       );
-      const rows = groups.get(family) ?? [];
-      groups.set(family, [...rows, entry]);
+      const rows = groups.get(family);
+      if (rows) rows.push(entry);
+      else groups.set(family, [entry]);
     }
-    for (const [family, rows] of groups) {
+    return Array.from(groups, ([family, rows]) => {
       const aliases = rows.filter((entry) =>
         isFamilyAlias(entry.id, entry.resolved_id),
       );
       const versions = rows.filter((entry) => !aliases.includes(entry));
       if (family) versions.sort((a, b) => compareVersions(b.id, a.id));
+      return { family, aliases, versions };
+    });
+  });
+  const modelOptions = createMemo(() => {
+    const result: DropdownOption<string>[] = [];
+    if (
+      chosen() &&
+      !editing() &&
+      !models().some((entry) => entry.id === chosen())
+    ) {
+      result.push({
+        value: listed(chosen()),
+        label: modelName(chosen()),
+        hint:
+          source() && source() !== "documented"
+            ? text.notListed
+            : props.requiredChoice
+              ? text.savedListUnavailable
+              : undefined,
+        description: chosen(),
+        disabled: true,
+      });
+    }
+    for (const { family, aliases, versions } of modelGroups()) {
       const familyLabel = family && modelName(family);
+      const groupHint =
+        family === "claude-opus" && source() !== "documented"
+          ? text.opusHint
+          : undefined;
       const group =
-        familyLabel && familyLabel !== family ? familyLabel : undefined;
-      const groupHint = family === "claude-opus" ? text.opusHint : undefined;
+        familyLabel &&
+        familyLabel !== family &&
+        (aliases.length || versions.length > 1 || groupHint)
+          ? familyLabel
+          : undefined;
       for (const alias of aliases) {
         const name = modelName(alias.id);
         const resolved = entryName(alias);
@@ -329,26 +378,7 @@ export function ModelPicker(props: {
           hint: priceHint(alias.id, alias.output_micros_per_mtok),
         });
       }
-      const versionsShown = new Set(
-        versions.slice(0, 2).map((entry) => entry.id),
-      );
-      for (const entry of versions) {
-        const older = !!family && !versionsShown.has(entry.id);
-        if (older && entry === versions[2]) {
-          result.push({
-            value: `earlier:${family}`,
-            label: earlier().has(family)
-              ? text.hideEarlier
-              : text.earlierVersions,
-            group,
-            groupHint,
-            action: () => {
-              const next = new Set(earlier());
-              if (!next.delete(family)) next.add(family);
-              setEarlier(next);
-            },
-          });
-        }
+      for (const [index, entry] of versions.entries()) {
         result.push({
           value: listed(entry.id),
           label: entryName(entry),
@@ -356,28 +386,15 @@ export function ModelPicker(props: {
           groupHint,
           hint: priceHint(entry.id, entry.output_micros_per_mtok),
           description: entry.id,
-          searchOnly: older && !earlier().has(family) && entry.id !== chosen(),
+          searchOnly:
+            !!family && index >= 2 && !earlier() && entry.id !== chosen(),
         });
       }
     }
-    if (
-      chosen() &&
-      !editing() &&
-      !entries.some((entry) => entry.id === chosen())
-    ) {
-      result.push({
-        value: listed(chosen()),
-        label: modelName(chosen()),
-        hint:
-          source() && source() !== "documented"
-            ? text.notListed
-            : text.savedListUnavailable,
-        description: chosen(),
-        disabled: true,
-      });
-    }
     return result;
   });
+  const hasEarlier = () =>
+    modelGroups().some(({ family, versions }) => family && versions.length > 2);
   const encoded = () =>
     client() === "antigravity" && !editing() && !props.planned
       ? encodedModelEffort(chosen())
@@ -416,6 +433,13 @@ export function ModelPicker(props: {
     const value = chosenEffort();
     return value && !efforts().includes(value) ? value : undefined;
   };
+  const showEffort = () =>
+    props.onEffort &&
+    (props.requiredChoice ||
+      encoded() ||
+      efforts().length ||
+      savedEffort() ||
+      effortKept());
   const effortOptions = () => {
     const saved = savedEffort();
     return [
@@ -581,10 +605,34 @@ export function ModelPicker(props: {
           search={
             props.planned
               ? undefined
-              : { label: text.search, empty: text.noMatches }
+              : {
+                  label: text.search,
+                  empty: text.noMatches,
+                  action: () => (
+                    <Show when={hasEarlier()}>
+                      <button
+                        class="model-earlier"
+                        type="button"
+                        aria-label={
+                          earlier() ? text.hideEarlier : text.earlierVersions
+                        }
+                        title={
+                          earlier() ? text.hideEarlier : text.earlierVersions
+                        }
+                        aria-expanded={earlier() ? "true" : "false"}
+                        onClick={() => setEarlier(!earlier())}
+                      >
+                        <ListIcon />
+                        <span class="model-earlier-label" aria-hidden="true">
+                          {earlier() ? text.hideEarlier : text.earlierVersions}
+                        </span>
+                      </button>
+                    </Show>
+                  ),
+                }
           }
           onOpen={() => {
-            setEarlier(new Set<string>());
+            setEarlier(false);
             props.live?.setOpen("model", true);
             props.requiredChoice?.onOpen?.();
           }}
@@ -629,7 +677,9 @@ export function ModelPicker(props: {
             const name = defaultModelName();
             const origin = place === "row" ? defaultOrigin() : undefined;
             return (
-              <>
+              <span
+                class={place === "field" ? "model-default-value" : undefined}
+              >
                 {name ? (
                   <>
                     <span class="model-label-prefix">
@@ -644,7 +694,7 @@ export function ModelPicker(props: {
                   text.default
                 )}
                 {origin && <> {originLabel(origin)}</>}
-              </>
+              </span>
             );
           }}
           options={[
@@ -701,8 +751,16 @@ export function ModelPicker(props: {
           <input type="hidden" name={props.modelName} value={chosen()} />
         </Show>
       </div>
-      <Show when={props.onEffort}>
-        <div class="single-agent-field">
+      <Show when={showEffort()}>
+        <div
+          class="single-agent-field model-effort-field"
+          onFocusIn={() => setEffortFocused(true)}
+          onFocusOut={(event) => {
+            const next = event.relatedTarget;
+            if (!(next instanceof Node) || !event.currentTarget.contains(next))
+              setEffortFocused(false);
+          }}
+        >
           <label for={effortId}>{text.effort}</label>
           <Dropdown
             id={effortId}
@@ -730,16 +788,15 @@ export function ModelPicker(props: {
             }}
             disabled={
               disabled() ||
-              (!savedEffort() &&
+              (!effortKept() &&
+                !savedEffort() &&
                 (encoded() ? encodedOptions().length < 2 : !efforts().length))
             }
           />
         </div>
       </Show>
       <Show
-        when={
-          props.onEffort && !props.planned && (props.showEffortHint ?? true)
-        }
+        when={showEffort() && !props.planned && (props.showEffortHint ?? true)}
       >
         <small class="muted model-effort-hint">{text.effortHint}</small>
       </Show>

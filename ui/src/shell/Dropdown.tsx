@@ -28,8 +28,6 @@ export interface DropdownOption<T extends string> {
   groupHint?: string;
   /** Keep this option visible in search even when its group is collapsed. */
   searchOnly?: boolean;
-  /** Open part of the menu without changing the form value. */
-  action?: () => void;
   /** A second line, such as why the option is unavailable. */
   hint?: string;
   title?: string;
@@ -97,7 +95,7 @@ export function Dropdown<T extends string>(props: {
   anchored?: boolean;
   /** While rows lie below, the open list ends in the middle of one. */
   cutRow?: boolean;
-  search?: { label: string; empty: string };
+  search?: { label: string; empty: string; action?: () => JSX.Element };
   /** Keep the label as the option name and read the hint separately. */
   describeHints?: boolean;
   /** The room below which this popup may choose the upper side. */
@@ -122,6 +120,7 @@ export function Dropdown<T extends string>(props: {
   let root: HTMLDivElement | undefined;
   let button: HTMLButtonElement | undefined;
   let popup: HTMLDivElement | undefined;
+  let menu: HTMLDivElement | undefined;
   let list: HTMLDivElement | undefined;
   let searchInput: HTMLInputElement | undefined;
   let focusSearch = false;
@@ -135,7 +134,6 @@ export function Dropdown<T extends string>(props: {
       .filter(Boolean);
     return props.options.filter((option) => {
       if (!terms.length) return !option.searchOnly;
-      if (option.action) return false;
       const text = [option.label, option.description, option.group]
         .filter(Boolean)
         .join(" ")
@@ -250,7 +248,9 @@ export function Dropdown<T extends string>(props: {
     // The rows wrap as they will in a menu as wide as its field.
     popup.style.setProperty("--dropdown-width", `${String(box.width)}px`);
     const rowsHeight = list.scrollHeight;
-    const short = rowsHeight <= roomBelow;
+    const short = props.search
+      ? visibleOptions().length <= 4
+      : rowsHeight <= roomBelow;
     const needed = Math.min(
       // All the rows, with what stands around them.
       rowsHeight + popup.offsetHeight - list.clientHeight,
@@ -284,6 +284,10 @@ export function Dropdown<T extends string>(props: {
   const leastHigh = () => {
     if (!list) return 0;
     const style = getComputedStyle(list);
+    const beforeList =
+      menu && props.search
+        ? list.getBoundingClientRect().top - menu.getBoundingClientRect().top
+        : 0;
     return [
       style.paddingTop,
       style.paddingBottom,
@@ -291,7 +295,7 @@ export function Dropdown<T extends string>(props: {
       style.borderBottomWidth,
     ].reduce(
       (sum, side) => sum + parseFloat(side),
-      rowAt(active())?.offsetHeight ?? 0,
+      beforeList + (rowAt(active())?.offsetHeight ?? 0),
     );
   };
 
@@ -416,11 +420,19 @@ export function Dropdown<T extends string>(props: {
       list.scrollTop += row.top - list.getBoundingClientRect().top - top;
       break;
     }
+    // Keep a previously visible selection in view when its model becomes unavailable.
+    const selected = selectedIndex();
+    const saved = visibleOptions()[selected];
+    const unavailable =
+      saved?.disabled && seen.has(saved.value) ? saved.value : undefined;
     // The marked row is brought back only if the change took it out of sight.
     const marked = visibleOptions()[active()]?.value;
     const whole = marked !== undefined && seen.has(marked);
     look();
-    if (whole && !seen.has(marked)) {
+    if (unavailable !== undefined && !seen.has(unavailable)) {
+      reveal(selected);
+      look();
+    } else if (whole && !seen.has(marked)) {
       reveal(active());
       look();
     }
@@ -435,6 +447,7 @@ export function Dropdown<T extends string>(props: {
     focusSearch = fromKeyboard && !!props.search;
     setActive(usable(at) ? at : first());
     seen = new Map();
+    if (props.search) setPlace({});
     if (root) setClosedHeight(root.getBoundingClientRect().height);
     setOpen(true);
     props.onOpen?.();
@@ -460,7 +473,8 @@ export function Dropdown<T extends string>(props: {
       if (up && !short)
         popup?.scrollIntoView({ block: "nearest", inline: "nearest" });
       cut();
-      reveal(active());
+      const selected = selectedIndex();
+      reveal(visibleOptions()[selected]?.disabled ? selected : active());
       look();
     });
     let positionFrame: number | undefined;
@@ -520,10 +534,6 @@ export function Dropdown<T extends string>(props: {
   const choose = (index: number) => {
     const option = visibleOptions()[index];
     if (!option || option.disabled || props.busy) return;
-    if (option.action) {
-      option.action();
-      return;
-    }
     close();
     if (option.value !== props.value) props.onChange(option.value);
   };
@@ -691,7 +701,11 @@ export function Dropdown<T extends string>(props: {
           open() && props.footer ? `${String(closedHeight())}px` : undefined,
       }}
       onKeyDown={(event) => {
-        if (!(props.footer || props.note) || !open() || event.key !== "Escape")
+        if (
+          !(props.footer || props.note || props.search) ||
+          !open() ||
+          event.key !== "Escape"
+        )
           return;
         event.preventDefault();
         event.stopPropagation();
@@ -718,9 +732,7 @@ export function Dropdown<T extends string>(props: {
         aria-invalid={props.invalid ? "true" : undefined}
         title={controlDescription()}
         aria-activedescendant={
-          open() && !props.search && active() >= 0
-            ? optionId(active())
-            : undefined
+          open() && active() >= 0 ? optionId(active()) : undefined
         }
         disabled={props.disabled}
         aria-disabled={props.busy ? "true" : undefined}
@@ -778,47 +790,54 @@ export function Dropdown<T extends string>(props: {
         <p class="dropdown-sheet-title" aria-hidden="true">
           {props.label}
         </p>
-        <div class="dropdown-menu" hidden={!open()}>
+        <div
+          class="dropdown-menu"
+          ref={(element) => (menu = element)}
+          hidden={!open()}
+        >
           <Show when={props.search}>
             {(labels) => (
-              <input
-                ref={(element) => (searchInput = element)}
-                class="dropdown-search"
-                type="text"
-                role="combobox"
-                aria-label={labels().label}
-                aria-autocomplete="list"
-                aria-controls={listId}
-                aria-expanded={open() ? "true" : "false"}
-                aria-activedescendant={
-                  open() && active() >= 0 ? optionId(active()) : undefined
-                }
-                placeholder={labels().label}
-                autocomplete="off"
-                spellcheck={false}
-                value={search()}
-                onInput={(event) => {
-                  setSearch(event.currentTarget.value);
-                  setActiveValue(undefined);
-                  if (list) list.scrollTop = 0;
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Tab") return;
-                  if (
-                    !search() &&
-                    (event.key === "Home" || event.key === "End")
-                  ) {
-                    onKeyDown(event);
-                    return;
+              <div class="dropdown-search-bar">
+                <input
+                  ref={(element) => (searchInput = element)}
+                  class="dropdown-search"
+                  type="text"
+                  role="combobox"
+                  aria-label={labels().label}
+                  aria-autocomplete="list"
+                  aria-controls={listId}
+                  aria-expanded={open() ? "true" : "false"}
+                  aria-activedescendant={
+                    open() && active() >= 0 ? optionId(active()) : undefined
                   }
-                  if (
-                    /^(Arrow(Up|Down)|Enter|Escape|Page(Up|Down))$/.test(
-                      event.key,
+                  placeholder={labels().label}
+                  autocomplete="off"
+                  spellcheck={false}
+                  value={search()}
+                  onInput={(event) => {
+                    setSearch(event.currentTarget.value);
+                    setActiveValue(undefined);
+                    if (list) list.scrollTop = 0;
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Tab") return;
+                    if (
+                      !search() &&
+                      (event.key === "Home" || event.key === "End")
+                    ) {
+                      onKeyDown(event);
+                      return;
+                    }
+                    if (
+                      /^(Arrow(Up|Down)|Enter|Escape|Page(Up|Down))$/.test(
+                        event.key,
+                      )
                     )
-                  )
-                    onKeyDown(event);
-                }}
-              />
+                      onKeyDown(event);
+                  }}
+                />
+                {labels().action?.()}
+              </div>
             )}
           </Show>
           <Show when={props.search && visibleOptions().length === 0}>
@@ -844,7 +863,6 @@ export function Dropdown<T extends string>(props: {
                       <div
                         id={optionId(index)}
                         data-value={option.value}
-                        data-action={option.action ? "" : undefined}
                         class="dropdown-option"
                         role="option"
                         title={option.title ?? option.description}

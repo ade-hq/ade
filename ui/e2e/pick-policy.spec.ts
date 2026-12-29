@@ -1518,7 +1518,7 @@ test("requires resolving manual model IDs before saving a dirty policy", async (
   );
   await advanced.locator("summary").press("Enter");
   await expect(advanced).toHaveJSProperty("open", false);
-  await standing.locator("summary").press("Enter");
+  await standing.locator(":scope > summary").press("Enter");
   await expect(standing).toHaveJSProperty("open", true);
   await form.evaluate((element) =>
     (element as HTMLFormElement).requestSubmit(),
@@ -2103,7 +2103,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     // An edit of another list has nothing to do with the button of this one.
     const review = editor.locator('[data-pick-kind="review"]');
     if (!(await review.evaluate((kind: HTMLDetailsElement) => kind.open)))
-      await review.locator("summary").click();
+      await review.locator(":scope > summary").click();
     await review
       .getByRole("group", { name: `${text.row} 1`, exact: true })
       .getByRole("button", { name: text.moveDown, exact: true })
@@ -2968,9 +2968,21 @@ test(
     await expect(
       list.getByRole("option", { name: "Claude Opus 4.6", exact: true }),
     ).toHaveCount(0);
-    await expect(
-      list.getByRole("option", { name: "Прежние версии", exact: true }),
-    ).toBeVisible();
+    const earlier = row.getByRole("button", {
+      name: "Прежние версии",
+      exact: true,
+    });
+    const oldVersion = list.getByRole("option", {
+      name: "Claude Opus 4.6",
+      exact: true,
+    });
+    await expect(earlier).toBeVisible();
+    await earlier.press("Enter");
+    await expect(oldVersion).toBeVisible();
+    await row
+      .getByRole("button", { name: "Свернуть прежние версии", exact: true })
+      .press("Enter");
+    await expect(oldVersion).toHaveCount(0);
     await search.fill("opus 4.6");
     await expect(
       list.getByRole("option", { name: "Claude Opus 4.6", exact: true }),

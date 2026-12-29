@@ -19,8 +19,7 @@
   border-radius: var(--radius);
 }
 
-.dropdown[data-has-footer][data-open]:not([data-searchable]) .dropdown-list,
-.dropdown[data-has-footer][data-open][data-searchable] .dropdown-menu {
+.dropdown[data-has-footer][data-open] .dropdown-list {
   padding: var(--space-1);
   border: 1px solid var(--border);
   border-radius: inherit;
@@ -71,16 +70,10 @@
     position: relative;
     z-index: 40;
     inset: auto;
-    /* As wide as the list and no lower than its own lines. */
-    padding-inline: var(--space-2);
+    inline-size: var(--dropdown-width);
+    max-inline-size: 100%;
     border-radius: var(--radius);
     background: var(--surface-raised);
-  }
-
-  /* As under the closed field, so that opening moves nothing on the page: one
-     line until there is a sentence to say. */
-  .dropdown[data-has-footer][data-up] .model-catalog-status > :first-child {
-    flex-basis: auto;
   }
 }
 
@@ -103,17 +96,21 @@
   border: 0;
 }
 
-/* The « · » sits in the gap before the button, so where the button starts a line
-   it falls outside and is clipped, as on the project card. The padding leaves
-   the button's focus ring whole. */
+.dropdown[data-open] .model-catalog-documented {
+  display: none;
+}
+
+.dropdown[data-open]
+  .model-catalog-footer:has(.model-catalog-documented):not(:has(button)) {
+  padding: 0;
+  border: 0;
+}
+
 .model-catalog-status {
   display: flex;
-  align-items: baseline;
+  align-items: start;
   flex-wrap: wrap;
-  gap: 0 1em;
-  overflow-x: clip;
-  margin-inline: calc(-1 * var(--space-1));
-  padding-inline: var(--space-1);
+  gap: 0 var(--space-2);
 }
 
 .model-catalog-status > [role="status"] {
@@ -123,21 +120,32 @@
 
 .model-catalog-status > .model-catalog-unrefreshed {
   flex: 1 1 8em;
-  align-self: center;
 }
 
 .model-catalog-status > .model-catalog-unrefreshed:not([data-said]) {
   position: absolute;
 }
 
-/* In the open menu the button has its own line under the time, so the sentence
-   beside it moves nothing and takes no row from the list. */
-.dropdown[data-open] .model-catalog-status > :first-child {
+.model-catalog-actions {
+  display: grid;
+  justify-items: start;
+  min-inline-size: 0;
+}
+
+.model-catalog-actions:has(details[open]) {
   flex-basis: 100%;
 }
 
+.model-catalog-source {
+  flex-basis: 100%;
+}
+
+/* Reserve room for the refusal on the side that keeps the footer in the form. */
+.dropdown[data-up] .model-catalog-status:has(.model-catalog-refresh) {
+  min-block-size: 2lh;
+}
+
 .model-catalog-refresh {
-  position: relative;
   border: none;
   padding: 0;
   background: none;
@@ -146,37 +154,21 @@
   text-decoration: underline;
 }
 
-/* The documented names have a sentence, and no dot stands after one. */
-.model-catalog-status
-  > [role="status"]:not(.model-catalog-documented)
-  + .model-catalog-refresh::before {
-  content: "·" / "";
-  position: absolute;
-  inset-block: 0;
-  inset-inline-end: 100%;
-  display: grid;
-  place-items: center;
-  inline-size: 1em;
-  color: var(--text-muted);
-}
-
 .model-catalog-refresh[aria-disabled="true"] {
   color: inherit;
   text-decoration: none;
 }
 
-.dropdown[data-has-footer] .dropdown-option-label,
-.dropdown[data-has-footer] .dropdown-option-hint,
-.model-effort-picker .dropdown-option-label {
-  overflow: hidden;
-  overflow-wrap: normal;
-  text-overflow: ellipsis;
+.model-default-value {
+  display: inline-flex;
+  flex-wrap: wrap;
+  max-inline-size: 100%;
 }
 
 /* Preserve the separator's trailing space when the name moves to the next
    line, including when the rendered label is read as text. */
 .model-label-prefix {
-  white-space: pre-wrap;
+  white-space: break-spaces;
 }
 
 /* Let the name move to the next line as a unit. A name wider than the
@@ -185,20 +177,72 @@
   display: inline-block;
   max-inline-size: 100%;
   white-space: normal;
-  overflow-wrap: anywhere;
 }
 
-.dropdown.model-choice :is(.dropdown-value, .dropdown-option-label) {
-  overflow: visible;
-  overflow-wrap: anywhere;
+.dropdown:is(.model-choice, .model-effort-picker)
+  :is(.dropdown-value, .dropdown-option-label, .dropdown-option-hint) {
+  overflow-x: auto;
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: none;
   text-overflow: clip;
   white-space: normal;
 }
 
-.dropdown[data-has-footer][data-open][data-searchable][data-up]
-  .dropdown-menu:not([hidden]) {
-  display: flex;
-  flex-direction: column;
+.model-choice .dropdown-menu {
+  border-radius: inherit;
+}
+
+.model-choice .dropdown-search-bar {
+  container-type: inline-size;
+  border-radius: inherit;
+}
+
+.model-choice .dropdown-group-label,
+.model-choice .dropdown-group-hint {
+  display: inline-block;
+  padding-block: 0;
+  padding-inline: var(--space-2);
+}
+
+.model-earlier {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 2.25rem;
+  block-size: 2.25rem;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--accent-text);
+}
+
+.model-earlier[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--accent-primary) 24%, var(--surface));
+}
+
+.model-earlier .icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+.model-earlier-label {
+  display: none;
+}
+
+@container (min-width: 17rem) {
+  .model-earlier {
+    display: flex;
+    gap: var(--space-1);
+    inline-size: auto;
+    padding-inline: var(--space-2);
+    font-size: var(--text-xs);
+  }
+
+  .model-earlier-label {
+    display: inline;
+  }
 }
 
 .model-catalog-details p {

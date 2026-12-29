@@ -115,10 +115,6 @@
   margin: 0;
 }
 
-.pick-rule-field .dropdown-value {
-  white-space: normal;
-}
-
 .pick-rule-actions {
   display: flex;
   justify-self: end;
@@ -431,18 +427,36 @@
 .pick-rule-controls {
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(min(45%, 8.25rem), 1fr);
-  align-items: start;
-  gap: var(--space-2);
+  grid-template-rows: auto auto;
+  gap: var(--space-1) var(--space-2);
   min-inline-size: 0;
 }
 
 .pick-rule-controls .single-agent-field {
-  min-inline-size: 0;
+  grid-row: span 2;
+  grid-template-rows: subgrid;
+  align-content: stretch;
 }
 
-.pick-rule-controls .dropdown-value {
-  overflow: visible;
-  overflow-wrap: anywhere;
+.pick-rule-row :is(.pick-rule-field, .pick-rule-controls) .dropdown-button {
+  gap: var(--space-1);
+  min-block-size: var(--touch-target);
+  padding: 0 var(--space-2);
+}
+
+.pick-rule-row
+  :is(.pick-rule-field, .pick-rule-controls)
+  .dropdown-button
+  > .icon {
+  flex: none;
+  inline-size: 1rem;
+}
+
+.pick-rule-row :is(.dropdown-value, .dropdown-option-label) {
+  overflow-x: auto;
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: none;
   text-overflow: clip;
   white-space: normal;
 }
@@ -482,19 +496,51 @@
   .pick-overview-order {
     grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);
   }
+}
 
+@media (min-width: 75rem) {
   .pick-rule-row {
-    grid-template-columns: auto minmax(8rem, 1fr) minmax(0, 2.25fr) auto;
-    align-items: start;
+    grid-template-columns: auto minmax(7.25rem, 1fr) minmax(0, 2.4fr) auto;
+    row-gap: var(--space-1);
+  }
+
+  .pick-rule-row > :is(.pick-rule-field, .pick-rule-controls) {
+    grid-row: 1 / span 2;
+    grid-template-rows: subgrid;
+  }
+
+  .pick-rule-row > .pick-rule-field {
+    grid-column: 2;
+  }
+
+  .pick-rule-row > .pick-rule-controls {
+    grid-column: 3;
+    grid-template-columns: minmax(0, 1.3fr) minmax(min(42%, 7rem), 1fr);
+  }
+
+  .pick-rule-row :is(.pick-rule-field, .pick-rule-controls) .dropdown-button {
+    padding-inline: var(--space-1) var(--space-2);
   }
 
   .pick-rule-row > :is(.pick-rule-number, .pick-rule-actions) {
-    align-self: end;
+    grid-row: 2;
+    align-self: center;
     min-block-size: var(--touch-target);
     align-items: center;
   }
 
   .pick-rule-row > .pick-rule-number {
     display: grid;
+    grid-column: 1;
+  }
+
+  .pick-rule-row > .pick-rule-actions {
+    grid-column: 4;
+  }
+}
+
+@media (min-width: 75rem) and (pointer: fine) {
+  .pick-rule-actions .icon-button {
+    min-inline-size: calc(var(--touch-target) - var(--space-2));
   }
 }

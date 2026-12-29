@@ -288,6 +288,7 @@ function RuleRow(props: {
   const [manualModel, setManualModel] = createSignal("");
   const [invalidModel, setInvalidModel] = createSignal(false);
   let modelInput: HTMLInputElement | undefined;
+  let details: HTMLDetailsElement | undefined;
   let releaseModelMenu: (() => void) | undefined;
   const closeModelMenu = () => {
     releaseModelMenu?.();
@@ -303,6 +304,7 @@ function RuleRow(props: {
   };
   const changeModel = (value: string, keepEffort = true) => {
     if (value === model()) return;
+    const newTier = tierFor(value);
     props.onChange({
       ...props.row,
       model: value,
@@ -310,8 +312,12 @@ function RuleRow(props: {
         keepEffort && availableEfforts(value).includes(effort())
           ? effort()
           : null,
-      tier: tierFor(value) ?? null,
+      tier: newTier ?? null,
     });
+    if (value && newTier === undefined)
+      onSettled(() => {
+        if (details && model() === value) details.open = true;
+      });
   };
   const applyManualModel = () => {
     const value = manualModel();
@@ -526,6 +532,7 @@ function RuleRow(props: {
       <Show when={model() || catalog()}>
         <details
           class="pick-rule-details"
+          ref={(element) => (details = element)}
           open={props.issue?.field === "tier" || undefined}
         >
           <summary>{strings.modelPicker.details}</summary>

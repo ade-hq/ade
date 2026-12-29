@@ -263,10 +263,18 @@
   min-block-size: 0;
 }
 
+.dropdown-search-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+}
+
 .dropdown-search {
+  flex: 1 1 0;
   min-inline-size: 0;
-  min-block-size: var(--touch-target);
-  margin: var(--space-1);
+  min-block-size: 2.25rem;
   padding-inline: var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -281,8 +289,4 @@
   padding: var(--space-1) var(--space-2);
   color: var(--text-muted);
   font-size: var(--text-xs);
-}
-
-.dropdown-option[data-action] .dropdown-option-label {
-  color: var(--accent-text);
 }

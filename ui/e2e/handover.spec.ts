@@ -3635,7 +3635,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     await expect(added).toBeVisible();
     await expect(model).toHaveAttribute("aria-expanded", "true");
     await expect(saved).toHaveAttribute("aria-disabled", "true");
-    await expect(saved).toHaveAccessibleName(/нет в списке этого аккаунта$/);
+    await expect(saved).toHaveAccessibleName(`GPT-5.5-Codex ${notListed.ru}`);
     await expect(note).toHaveValue("Keep the Codex draft");
     await fitsWidth(page, width);
     await shot(page, {
@@ -3750,7 +3750,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     await expect(saved).toHaveAttribute("title", "gpt-5.5-codex");
     await expect(saved).toHaveAttribute("aria-selected", "true");
     await expect(saved).toHaveAttribute("aria-disabled", "true");
-    await expect(saved).toHaveAccessibleName(/not in this account's list$/);
+    await expect(saved).toHaveAccessibleName(`GPT-5.5-Codex ${notListed.en}`);
     await expect(note).toHaveValue("Keep the Codex draft");
     await fitsWidth(page, width);
     await expect(menu).toBeInViewport();

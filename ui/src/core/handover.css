@@ -23,12 +23,19 @@
   min-inline-size: 0;
 }
 
-/* A choice longer than its field wraps inside the field, never ends in «…». */
-.handover-panel .dropdown-value {
-  overflow: visible;
+@container (min-width: 24rem) {
+  .role-field-row.handover-model:has(> .model-effort-field) {
+    grid-template-columns: minmax(0, 2fr) minmax(min(36%, 8.5rem), 1fr);
+  }
+}
+
+.handover-panel :is(.dropdown-value, .dropdown-option-label) {
+  overflow-x: auto;
   text-overflow: clip;
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: none;
 }
 
 .handover-panel > .legacy-account-hint {

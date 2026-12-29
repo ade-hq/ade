@@ -6386,7 +6386,7 @@ for (const width of [800, 1440] as const)
       await expect(list).toBeInViewport({ ratio: 1 });
       await list.evaluate((box) => (box.scrollTop = box.scrollHeight));
       expect(
-        await list.evaluate(standsWhole, '[role="option"]:last-of-type'),
+        await list.evaluate(standsWhole, '[role="option"][data-value="other"]'),
       ).toBe(true);
     },
   );
@@ -6398,13 +6398,16 @@ test(
     const rows = long();
     const one = { ...rows, models: rows.models.slice(0, 1) };
     const list = await openSmallList(page, "ru", one);
-    // The default, the one model and «Другая модель…», with no limit of its own.
-    await expect(list.getByRole("option")).toHaveCount(3);
+    // Default, the family, its exact version and «Другая модель…» all fit.
+    await expect(list.getByRole("option")).toHaveCount(4);
+    await expect(
+      list.getByRole("option", { name: "Claude Opus 5.6", exact: true }),
+    ).toHaveAttribute("title", "claude-opus-5-6");
     expect(await list.evaluate((box) => box.style.maxBlockSize)).toBe("");
     // The page's next look at the list, and the press below, bring them all.
     await answerWith(page, "account.model_options", rows);
     await answerWith(page, "account.model_options_refresh", rows);
-    await expect(list.getByRole("option")).toHaveCount(9);
+    await expect(list.getByRole("option")).toHaveCount(12);
     await endsMidRow(list);
     // A refresh that brings nothing adds a sentence under the list.
     await refused(page, "ru", rows);
@@ -6480,14 +6483,17 @@ test(
     await framesPassed(page);
     const place = await list.evaluate(firstWhole);
     // New rows above the place, and a default row of one line.
-    const model = { ...rows.models[0]!, id: "claude-opus-4-8" };
+    const model = { ...rows.models[0]!, id: "fixture-provider-model" };
     const more = {
       ...rows,
       default_model: null,
       models: [{ ...model, resolved_id: model.id }, ...rows.models],
     };
     await answerWith(page, "account.model_options", more);
-    await expect(list.getByRole("option")).toHaveCount(10);
+    await expect(list.getByRole("option")).toHaveCount(13);
+    await expect(
+      list.getByRole("option", { name: model.id, exact: true }),
+    ).toHaveAttribute("title", model.id);
     await framesPassed(page);
     expect(await list.evaluate(firstWhole)).toEqual(place);
     // A refresh that is refused adds its sentence, which takes the list's room.
