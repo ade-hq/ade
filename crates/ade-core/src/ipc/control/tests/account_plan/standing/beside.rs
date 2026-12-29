@@ -335,8 +335,8 @@ async fn a_pressed_resume_renews_expired_charge_evidence_on_its_own_account() {
     if !has_a_probe() {
         return;
     }
-    let (core, vendor, mut owner, pair, one) =
-        alone(looks_often("reading_min_interval_ms = 1\n")).await;
+    // Keep the periodic gate check from asking again beside the pressed resume.
+    let (core, vendor, mut owner, pair, one) = alone(looks_often("")).await;
     ok(&owner
         .req(
             "account.update",

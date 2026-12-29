@@ -171,6 +171,10 @@ impl Manager {
                 .expect("store poisoned")
                 .person_stop(&entry.view.target_role_id)
                 .map_or(true, |stop| stop.is_some());
+            #[cfg(test)]
+            if held && has_stop {
+                self.pass_gate(&format!("{id}/held-dispatch"));
+            }
             if !has_stop && (entry.view.error.is_some() || held) {
                 match self.follow(service, &shared, &entry) {
                     Ok(Follow::Same) => {}
@@ -329,6 +333,12 @@ impl Manager {
             }
             let row = roles::role_terminal(store, &role)?;
             if row.generation != entry.target_generation {
+                // A held dispatch follows the successor once the hold is released.
+                if row.generation > entry.target_generation
+                    && entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson)
+                {
+                    return Ok(None);
+                }
                 return Err(chain::conflict("changed"));
             }
             let generation = store

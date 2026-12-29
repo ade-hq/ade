@@ -19,7 +19,7 @@ use crate::{
             Lagged, NoticeName, StreamData, StreamEvent, SubscriptionData, SubscriptionNotice,
         },
         session::{Limits, SubscribeArgs, SubscribeResult, SubscriptionSnapshot},
-        terminals::{LateWaits, Terminal},
+        terminals::{LateWaits, Terminal, Waits},
     },
 };
 
@@ -48,6 +48,7 @@ struct StoppedLimitView {
     answer: Option<bool>,
     room: bool,
     block: Option<AccountMoveBlocked>,
+    waits: Option<Waits>,
 }
 
 impl StoppedLimitView {
@@ -57,6 +58,7 @@ impl StoppedLimitView {
             answer: terminal.limit_goes_on,
             room: terminal.limit_room,
             block: terminal.account_move_blocked.clone(),
+            waits: terminal.waits.clone(),
         })
     }
 }

@@ -1481,7 +1481,9 @@ fn schedule_wait(
         || (was_held || was_timed_limit) && changed
         || account_changed && matches!(reason, "limit" | "reading")
     {
-        publish_tab(service, store, &episode.terminal_id);
+        if let Ok(Some(row)) = store.terminal(&episode.terminal_id) {
+            let _ = service.pty.publish_recovery_wait(service, store, row);
+        }
     }
     // A wait for a reading with no time to come, once the one try by time is spent: nothing would
     // be said for a day.
