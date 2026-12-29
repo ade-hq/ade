@@ -7908,7 +7908,7 @@ test("@webkit ADE-1170 Continue names the threshold-stopped session account at 3
 
 test("ADE-1170 Continue checks charges on the threshold-stopped account at 390 @webkit", async ({
   page,
-}) => {
+}, info) => {
   await addLateAnswers(page, "account.read_limits");
   const account: Common_Account = {
     ...own,
@@ -7977,17 +7977,24 @@ test("ADE-1170 Continue checks charges on the threshold-stopped account at 390 @
     .or(card.getByRole("button", { name: view.role.start, exact: true }));
   await expect(press).toBeEnabled();
   const warning = view.words.overageUnknown(account.label);
-  await expect(panel.getByText(warning, { exact: true })).toBeVisible();
+  const worker = page.getByRole("region", {
+    name: "Saved worker",
+    exact: true,
+  });
+  await expect(worker.getByText(warning, { exact: true })).toBeVisible();
   await expect(press).toHaveAccessibleDescription(
     /Not checked: whether “Codex 1” charges extra/,
   );
   await expect(
-    panel.getByRole("button", {
+    worker.getByRole("button", {
       name: en.accounts.extraCharges.check,
       exact: true,
     }),
   ).toBeEnabled();
 
+  await shot(page, {
+    path: info.outputPath("ade-1170-continue-charges-390.png"),
+  });
   await press.click();
   await answerIsLate(page);
   await expect(

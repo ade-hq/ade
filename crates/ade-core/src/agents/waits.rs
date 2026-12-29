@@ -93,18 +93,15 @@ struct Moves {
     automatic: bool,
 }
 
-/// Delay a limit notice only when the plan can try another account for this generation.
+/// Delay a limit notice when the saved plan's prompt handler will classify the stop.
 pub(crate) fn can_try_move(
     store: &Store,
     project: &str,
     terminal: &str,
     generation: u64,
 ) -> Result<bool, StoreError> {
-    Ok(store
-        .claude_account(terminal, generation)?
-        .is_some_and(|own| {
-            crate::supervisor::duty::can_look_for_limit_successor(store, project, &own.account_id)
-        }))
+    let bound = store.claude_account(terminal, generation)?.is_some();
+    Ok(bound && store.moves_from_limit_prompt(project)?)
 }
 
 /// Whether the role's recovery waits for a person or a hold, or gave up on a person at this

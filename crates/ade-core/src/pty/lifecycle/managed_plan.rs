@@ -65,6 +65,7 @@ pub(super) use successor::{
 
 /// The evaluator's reason for an account a choice leaves out.
 const EXCLUDED: &str = "source_account";
+const PROJECT_THRESHOLD: &str = "project_threshold_reached";
 /// The evaluator's reason for an account on hold.
 const HELD: &str = "account_held";
 /// The evaluator's reason for a project on pause.
@@ -79,9 +80,9 @@ fn held_until(blockers: &[pick::Blocker]) -> Option<String> {
     })
 }
 
-/// Whether a blocker is over by itself: the account slows down, or the model has no capacity.
+/// Whether overload, a reserve or a project threshold can lift with time.
 fn passes(reason: &str) -> bool {
-    reason == OVERLOADED || pick::SlowReason::blocks(reason)
+    matches!(reason, OVERLOADED | PROJECT_THRESHOLD) || pick::SlowReason::blocks(reason)
 }
 
 /// The same, or the core has no reading to tell by.
@@ -2401,7 +2402,6 @@ fn recovery_limit_wait(store: &Store, decision: &Decision) -> Result<Option<Reco
                         | "share_reached"
                         | "ceiling_reached"
                         | "overflow_maximum_exceeded"
-                        | "project_threshold_reached"
                 ))
     };
     let mut waits = Vec::new();
@@ -3457,12 +3457,27 @@ pub(super) fn held_since_choice(cause: &super::Failure) -> bool {
 }
 
 fn candidate_details(item: &Candidate, own: Option<&OwnAccount>) -> serde_json::Value {
+    let reasons: Vec<_> = item
+        .blockers
+        .iter()
+        .filter(|blocker| {
+            // In a same-session refusal, a reserve already explains this window's closure.
+            own.is_none()
+                || blocker.reason != PROJECT_THRESHOLD
+                || !item.blockers.iter().any(|room| {
+                    room.reason == route::NO_ROOM
+                        && room.lifts == blocker.lifts
+                        && room.lifts != pick::Lifts::Never
+                })
+        })
+        .map(|blocker| blocker.reason)
+        .collect();
     let mut row = json!({
         "account_id": item.account_id,
         "client": item.tuple.client,
         "model": item.tuple.model,
         "effort": item.effort,
-        "reasons": item.blockers.iter().map(|blocker| blocker.reason).collect::<Vec<_>>(),
+        "reasons": reasons,
     });
     if let Some(until) = held_until(&item.blockers).or_else(|| passing_end(&item.blockers)) {
         row["until"] = json!(until);

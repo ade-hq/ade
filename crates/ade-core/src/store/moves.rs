@@ -341,6 +341,17 @@ impl Store {
         Ok(self.project_accounts(project)?.auto_move)
     }
 
+    /// An automatic prompt move needs a saved pool. An enabled pool with no usable
+    /// spare still classifies the stop and tells the dispatcher why nobody can take it.
+    pub(crate) fn moves_from_limit_prompt(&self, project: &str) -> Result<bool, StoreError> {
+        let saved = self.effective_account_plan(project)?;
+        let plan = saved.plan;
+        let managed = saved.source == super::account_plan::AccountPlanSource::Project;
+        Ok(plan.auto_move
+            && (!plan.allowed.is_empty()
+                || managed && (plan.accounts.is_some() || !plan.overflow.is_empty())))
+    }
+
     /// The move of a role that has not finished, if any: one per role.
     pub fn running_move(&self, role_key: &str) -> Result<Option<MoveRecord>, StoreError> {
         read_one(

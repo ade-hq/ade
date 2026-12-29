@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// The evaluator's reason for an account without room.
-const NO_ROOM: &str = "no_room";
+pub(super) const NO_ROOM: &str = "no_room";
 
 /// What a launch does to a choice of the person: the role's account (accounts.md 3.4) or its client
 /// (pick.md, "The client a person chose").
@@ -1233,6 +1233,15 @@ impl Press {
                     }
                     own_charge_check = cause.details.get(CHARGE_CHECK).cloned();
                     own = no_room_there(&source.account_id, &cause);
+                    if let Some(own) = &mut own
+                        && own.reason == PROJECT_THRESHOLD
+                        && let Err(reserve) = self.own_room(service, db, source, true)
+                    {
+                        let reserve = no_room_there(&source.account_id, &reserve).ok_or(reserve)?;
+                        if reserve.until == own.until {
+                            own.reason = reserve.reason;
+                        }
+                    }
                     if !preview && gate::has_limit_offer(&cause) {
                         own_confirmation = Some((source.client, cause));
                     }
@@ -1429,7 +1438,7 @@ impl Press {
 /// The session's own account, when it is the lack of room that keeps the session from it.
 fn no_room_there(account: &str, cause: &super::super::Failure) -> Option<OwnAccount> {
     let reason = cause.details.get("reason")?.as_str()?;
-    matches!(reason, NO_ROOM | "vendor_limit_reached").then(|| OwnAccount {
+    matches!(reason, NO_ROOM | "vendor_limit_reached" | PROJECT_THRESHOLD).then(|| OwnAccount {
         id: account.into(),
         reason: reason.into(),
         until: until_of(&cause.details).and_then(|until| parse_limit_timestamp(&until)),

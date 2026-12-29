@@ -1401,8 +1401,9 @@ impl Manager {
             let Ok(Some(adapter)) = store.claude_generation(&session.id, process.generation) else {
                 return;
             };
-            let switching = store.moves_by_itself(&project).unwrap_or(false);
-            if adapter.binding.state != AdapterState::AtLimit || !switching {
+            if adapter.binding.state != AdapterState::AtLimit
+                || !matches!(store.moves_from_limit_prompt(&project), Ok(true))
+            {
                 return;
             }
             let approved =
@@ -1449,8 +1450,10 @@ impl Manager {
             let apart = Apart::default();
             let unanswered = apart.unanswered.clone();
             let automatic = Some((prompt, apart));
+            let deciding = service.pty.gate_move(&id);
             let result =
                 (service.pty).move_from_prompt(&service, &store, &id, generation, None, automatic);
+            drop(deciding);
             {
                 let mut tries = shared.lock().expect("limit tries poisoned");
                 tries.trying = false;
@@ -1511,6 +1514,7 @@ impl Manager {
             service.pty.pass_gate(&format!("{id}/tries"));
             let tried = match prompt {
                 Some(prompt) => {
+                    let _deciding = service.pty.gate_move(&id);
                     let automatic = Some((prompt, apart));
                     (service.pty)
                         .move_from_prompt(&service, &store, &id, generation, None, automatic)
@@ -1653,6 +1657,12 @@ impl Manager {
             super::handovers::refuse(&store, &role.id)?;
             let project = role_project_record(&store, &role.project_id)?;
             let managed = if automatic.is_some() {
+                if !store
+                    .moves_from_limit_prompt(&project.id)
+                    .map_err(store_failure)?
+                {
+                    return Err(unsupported("not_at_limit"));
+                }
                 managed_plan::read(&store, &project.id)?
             } else {
                 None
@@ -2194,6 +2204,9 @@ impl Manager {
                         .and_then(|process| prompt_key(&adapter, process, at))
                         != Some(expected)
                     || adapter.binding.session.id.as_deref() != Some(&id)
+                    || !store
+                        .moves_from_limit_prompt(&project.id)
+                        .map_err(store_failure)?
                     || settings_at_admission.as_ref()
                         != Some(&store.project_accounts(&project.id).map_err(store_failure)?)
                     || managed_transition != managed_plan::read(&store, &project.id)?.is_some())

@@ -173,19 +173,13 @@ async fn usage_threshold_waits_for_the_turn_and_moves_once() {
 
     role.reports("Stop", json!({"prompt_id": "threshold"}))
         .await;
-    threshold_idle(
-        &core,
-        &mut role.peer,
-        &role.terminal,
-        &role.launch,
-        "source after Stop",
-    )
-    .await;
+    // The gate can consume the idle report and finish the generation before the next read.
+    report_idle(&mut role.peer, &role.terminal, &role.launch).await;
     check_gates(&core, &pair.project);
     wait(
         "the source account gate to stop generation 1 after the turn",
         || {
-            (!gate_stop(&core, &role).is_null()
+            (gate_stop(&core, &role)["gate"] == "project_threshold"
                 && terminal_generation(&core, &role.terminal, 1).is_none())
             .then_some(())
         },

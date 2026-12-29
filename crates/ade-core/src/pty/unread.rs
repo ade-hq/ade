@@ -170,7 +170,7 @@ pub(super) fn verified_resume_source(adapter: &Generation) -> Option<&AdapterSes
     })
 }
 
-fn pristine(process: &Running, adapter: &Generation) -> Option<DispatchIdle> {
+pub(super) fn pristine(process: &Running, adapter: &Generation) -> Option<DispatchIdle> {
     if adapter.binding.session.verification != AdapterVerification::Pending
         || (idle_since(process, adapter).is_none() && adapter.carried().is_none())
         || !before_first_turn(process, adapter)

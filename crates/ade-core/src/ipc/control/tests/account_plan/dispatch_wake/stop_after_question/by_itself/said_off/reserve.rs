@@ -27,7 +27,14 @@ async fn both_silences_bring_an_agent_back_at_ninety_nine_percent_where_nothing_
         return;
     }
     for reply in SILENT {
-        at_ninety_nine(reply, Change::Nothing).await.is_back();
+        opens_at(
+            reply,
+            Change::Nothing,
+            "unknown",
+            Numbers::NinetyNineWithHundredPercentThreshold,
+        )
+        .await
+        .is_back();
     }
 }
 

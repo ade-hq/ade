@@ -17,7 +17,21 @@
   min-inline-size: 0;
 }
 
+.limit-policy .check {
+  flex-wrap: nowrap;
+}
+
+.limit-policy .check input {
+  flex: none;
+}
+
+.limit-policy .settings-group > [role="radiogroup"] > span {
+  display: block;
+  padding-block: var(--space-3);
+}
+
 .limit-policy-field {
+  padding-block: var(--space-3);
   display: grid;
   justify-items: start;
   gap: var(--space-1);

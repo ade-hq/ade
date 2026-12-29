@@ -1658,7 +1658,13 @@ fn the_template_changes_gates_only_for_a_project_that_copies_it_at_creation() {
         .with(|store| store.effective_account_plan(NEW_PROJECT))
         .unwrap();
     assert_eq!(saved.source, AccountPlanSource::Project);
-    assert_eq!(saved.plan, template);
+    assert_eq!(
+        saved.plan,
+        AccountPlan {
+            auto_move: true,
+            ..template
+        }
+    );
     assert!(gates(NEW_PROJECT).iter().any(|check| {
         check.kind == LimitGateKind::ProjectShare && check.gate.state == LimitGateState::At
     }));

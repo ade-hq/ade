@@ -99,6 +99,7 @@ async fn a_plan_starts_beyond_its_reserve_when_claude_proves_extra_usage_off() {
     let project = core.project("team");
     let (account, launches) =
         read_at_bound(&core, &mut owner, &project, 99, Some(false), "unknown").await;
+    project_threshold_at_vendor_limit(&core, &project);
 
     let response = start(&mut owner, &project, "worker").await;
     assert_eq!(
@@ -115,6 +116,32 @@ async fn a_plan_starts_beyond_its_reserve_when_claude_proves_extra_usage_off() {
         .expect("one Claude generation started");
     assert!(launches.try_recv().is_err(), "{response}");
     assert_eq!(generations(&core), 1, "{response}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_at_ninety_nine_percent_is_refused_by_the_default_project_threshold() {
+    if !claude_usage_is_supported() {
+        return;
+    }
+    let core = core();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (account, launches) =
+        read_at_bound(&core, &mut owner, &project, 99, Some(false), "unknown").await;
+
+    let response = start(&mut owner, &project, "worker").await;
+    let error = &response["error"];
+    assert_eq!(error["code"], "no_account", "{response}");
+    let candidates = error["details"]["candidates"].as_array().unwrap();
+    assert!(
+        candidates.iter().any(|row| {
+            row["account_id"] == account.id
+                && row["reasons"] == json!(["project_threshold_reached"])
+        }),
+        "{response}"
+    );
+    assert!(launches.try_recv().is_err(), "{response}");
+    assert_eq!(generations(&core), 0, "{response}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
