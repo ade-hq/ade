@@ -378,6 +378,16 @@ async fn a_pressed_resume_renews_expired_charge_evidence_on_its_own_account() {
     core.service().trace(PRESS);
     let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     core.service().trace(REPLY);
+    {
+        let prefix = format!("{} ", pair.first.id);
+        for event in core.trace.0.lock().unwrap().iter() {
+            if event.stage == Stage::Core("test.usage_origin")
+                && let Some(origin) = event.tag.strip_prefix(&prefix)
+            {
+                eprintln!("{} ms get_usage {origin}", event.at.as_millis());
+            }
+        }
+    }
     if let Err(failure) = std::panic::catch_unwind(|| {
         assert_eq!(vendor.asked_of(&pair.first), before + 1, "{answer}");
     }) {

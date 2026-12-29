@@ -31,15 +31,23 @@ crate::paths_tests!(crate::suite::harness::native_own_paths);
 crate::shell_tests!(crate::suite::harness::native_own_paths);
 
 mod windows_secrets {
+    use std::sync::Mutex;
+
     use crate::suite::harness::{bounded, native};
     use crate::suite::secrets::windows;
+
+    // Covers each whole fixture case, including direct Windows cleanup on drop.
+    static SECRET_CASE_LOCK: Mutex<()> = Mutex::new(());
 
     macro_rules! rows {
         ($($name:ident),+ $(,)?) => {
             $(
                 #[test]
                 fn $name() {
-                    bounded(stringify!($name), || windows::$name(&native(stringify!($name))));
+                    bounded(stringify!($name), || {
+                        let _guard = SECRET_CASE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                        windows::$name(&native(stringify!($name)));
+                    });
                 }
             )+
         };

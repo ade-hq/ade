@@ -340,6 +340,7 @@ async fn limit_tab_events(core: &Core) -> Client {
         .req("events.subscribe", json!({"topics": ["terminals"]}))
         .await;
     ok(&subscribed);
+    window.keep_events();
     window
 }
 

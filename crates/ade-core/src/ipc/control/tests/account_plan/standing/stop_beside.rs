@@ -124,12 +124,31 @@ async fn a_recovery_takes_no_other_account_on_room_from_before_a_stop() {
     let (mut core, vendor, mut owner, pair, role, other) = before_a_restart(true).await;
     approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let _other = stops_after_room(&core, &pair.second, other).await;
-    five_hour(&core, &pair.first, (100, now() + FIVE_HOURS), now());
     let first = vendor.asked_of(&pair.first);
     let asked = vendor.asked_of(&pair.second);
     drop(owner);
-    core.restart();
+    let account = pair.first.clone();
+    let db = core.db();
+    assert!(terminal_generation(&core, &role.terminal, 1).is_some());
+    core.restart_with(move |_| {
+        // The old core has joined. Commit the reading before the new core opens
+        // its store for recovery, so no pre-restart gate can act on it.
+        let at = now();
+        account.write_reading_to(&db, 100, at + FIVE_HOURS, at);
+    });
     owner = core.owner().await;
+    {
+        let terminal = role.terminal["id"].as_str().unwrap();
+        let db = store(&core);
+        let db = db.lock().unwrap();
+        let generation = db.generation(terminal, 1).unwrap().unwrap();
+        assert_eq!(
+            generation.end_reason,
+            Some(crate::store::EndReason::CoreStop)
+        );
+        let adapter = db.claude_generation(terminal, 1).unwrap().unwrap();
+        assert!(adapter.binding.gate_stop.is_none());
+    }
     let until = Instant::now() + BOUND;
     let diagnose = || {
         if Instant::now() < until {
