@@ -681,3 +681,79 @@ async fn cancelling_quit_without_restore_clears_only_its_holds_on_roles_left_ope
     );
     assert_no_launch(&core);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_gate_ends_the_generation_before_or_after_the_policy_is_armed() {
+    use crate::wire::agents::RecoveryCause;
+    for arm_first in [false, true] {
+        let mut fixture = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let core = &mut fixture;
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(core, &mut owner, false).await;
+        plan(
+            core,
+            &pair.project,
+            &[(&pair.first, None), (&pair.second, None)],
+            &[],
+            false,
+        );
+        let mut worker = works(core, &mut owner, &pair.project, &pair.first, "limited").await;
+
+        let terminal = worker.terminal["id"].as_str().unwrap().to_owned();
+        let role = worker.id.as_str().unwrap().to_owned();
+        if arm_first {
+            ok(&owner
+                .req(
+                    "role.recovery.set",
+                    json!({"role_id":worker.id,"on_reboot":false,"on_reset":true,
+                "on_crash":false,"authority":"ade","expect_revision":0}),
+                )
+                .await);
+        }
+        reaches_its_limit(core, &mut worker, &pair.first).await;
+        check_gates(core, &pair.project);
+        let ended = wait("the vendor gate to finish generation one", || {
+            let shared = core.service().store_handle().unwrap();
+            let db = shared.lock().unwrap();
+            let generation = db.generation(&terminal, 1).unwrap()?;
+            let end = generation.ended_at?;
+            let gate = db
+                .claude_generation(&terminal, 1)
+                .unwrap()?
+                .binding
+                .gate_stop?;
+            assert_eq!(generation.end_reason, Some(crate::store::EndReason::Closed));
+            assert_eq!(gate.gate, crate::wire::accounts::LimitGateKind::VendorLimit);
+            (now() > end).then_some(end)
+        })
+        .await;
+        if !arm_first {
+            ok(&owner
+                .req(
+                    "role.recovery.set",
+                    json!({"role_id":worker.id,"on_reboot":false,"on_reset":true,
+                "on_crash":false,"authority":"ade","expect_revision":0}),
+                )
+                .await);
+        }
+        let db = core.db();
+        let armed: i64 = db
+            .query_row(
+                "SELECT armed_at FROM role_recovery WHERE role_id=?1",
+                [&role],
+                |row| row.get(0),
+            )
+            .unwrap();
+        drop(db);
+        assert_eq!(ended < armed, !arm_first);
+        core.restart();
+        let _new_owner = core.owner().await;
+        let shared = core.service().store_handle().unwrap();
+        let episode = shared.lock().unwrap().open_episode(&role).unwrap();
+        let cause = episode.as_ref().map(|row| row.cause);
+        println!(
+            "ADE1148 arm_first={arm_first} gate=VendorLimit ended_at={ended} armed_at={armed} episode={cause:?}"
+        );
+        assert_eq!(cause, arm_first.then_some(RecoveryCause::Reset));
+    }
+}
