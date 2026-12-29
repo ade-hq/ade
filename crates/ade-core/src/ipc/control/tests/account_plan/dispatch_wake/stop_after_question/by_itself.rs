@@ -112,11 +112,16 @@ async fn lines(page: &mut Client) -> Vec<Value> {
 async fn whole_summary(page: &mut Client, agents: usize) -> Vec<Value> {
     let until = Instant::now() + BOUND;
     loop {
-        let summary = lines(page).await;
-        if summary.len() == agents {
+        let status = page.req("core.status", json!({})).await;
+        let result = ok(&status);
+        let summary = result["restore_summary"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if summary.len() == agents && result["core"]["state"] == "ready" {
             return summary;
         }
-        assert!(Instant::now() < until, "the lines so far: {summary:?}");
+        assert!(Instant::now() < until, "{status}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
