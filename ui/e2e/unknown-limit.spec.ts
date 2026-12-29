@@ -424,9 +424,8 @@ test(
   "ADE-1127 changed limit terms wait for another press",
   { tag: "@webkit" },
   async ({ browser, baseURL }, info) => {
-    const capture = process.env.ADE_1127_FRAMES === "1";
-    const widths = capture ? [390, 1440] : [390];
-    const languages = capture ? (["en", "ru"] as const) : (["en"] as const);
+    const widths = [390, 1440];
+    const languages = ["en", "ru"] as const;
     for (const width of widths) {
       for (const language of languages) {
         await test.step(`${language} at ${width}px`, async () => {
@@ -456,13 +455,12 @@ test(
               .locator(".core-error.press-answer:visible > p")
               .first();
             await expect(line).toBeVisible();
-            if (capture)
-              await shot(page, {
-                path: info.outputPath(
-                  `ade-1127-changed-offer-${language}-${width}.png`,
-                ),
-                animations: "disabled",
-              });
+            await shot(page, {
+              path: info.outputPath(
+                `ade-1127-changed-offer-${language}-${width}.png`,
+              ),
+              animations: "disabled",
+            });
             const expected =
               language === "ru"
                 ? "Ничего не запущено: за это время изменился аккаунт или его лимит. Нажмите ещё раз."

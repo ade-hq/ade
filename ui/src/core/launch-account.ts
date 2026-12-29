@@ -768,6 +768,8 @@ export function resumeAfterChange(
     attempted.args.by_plan
   )
     return;
+  // The role is already on its current generation. Use that tab's ordinary action.
+  if (typeof details(error).current === "number") return;
   const account = changedAccount(error);
   if (!account) return;
   return {

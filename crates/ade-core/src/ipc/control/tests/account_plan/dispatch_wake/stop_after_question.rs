@@ -520,10 +520,14 @@ async fn asks_the_person(failure: Failure) {
         let answer = scene.press(&yes).await;
         let launch = scene.started_once(&answer);
         if road == Road::Resume {
-            assert_eq!(
-                launch.args.last(),
-                Some(&scene.first.session),
-                "Codex must receive no first prompt at its limit: {:?}",
+            assert_eq!(launch.session, scene.first.session);
+            assert!(
+                launch
+                    .args
+                    .last()
+                    .unwrap()
+                    .contains(&crate::agents::open_wait::read_mail(1)),
+                "the confirmed Codex resume must bring its pending letter: {:?}",
                 launch.args
             );
         }

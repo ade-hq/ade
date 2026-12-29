@@ -746,6 +746,36 @@ fn direct_launch_gates(
     }))
 }
 
+/// A stale confirmation cannot start a newer generation. Name its account when the same
+/// role has already resumed on another account.
+fn relaunch_generation(
+    store: &Store,
+    role: &AdapterRole,
+    row: &TerminalRecord,
+    args: &RelaunchArgs,
+) -> Result<()> {
+    let Err(cause) = expect_generation(row.generation, Some(args.expect_generation)) else {
+        return Ok(());
+    };
+    if row.generation > args.expect_generation
+        && args.session == AdapterSessionMode::Resume
+        && args.confirm_unknown_limit.is_some()
+        && let Some(expected) = args.expect_account_id.as_deref()
+        && let Ok(binding) = verified_binding(role)
+        && let Ok(Some(previous)) = store.claude_account(&row.id, args.expect_generation)
+        && previous.client == binding.client
+        && previous.account_id == expected
+        && let Ok(Some(actual)) = resume_source(store, row, binding)
+        && let Err(mut changed) = route::shown(Some(expected), Some(&actual))
+    {
+        changed
+            .details
+            .insert("current".into(), json!(row.generation));
+        return Err(changed);
+    }
+    Err(cause)
+}
+
 /// What a relaunch is refused for on any account, with the role, its terminal and the session a
 /// resume goes on with.
 fn relaunchable(
@@ -779,7 +809,7 @@ fn relaunchable(
     check_pause(service, store, principal, &role.project_id)?;
     super::handovers::refuse(store, &role.id)?;
     let row = role_terminal(store, &role)?;
-    expect_generation(row.generation, Some(args.expect_generation))?;
+    relaunch_generation(store, &role, &row, args)?;
     let preference = crate::ipc::control::grants::sandbox_preference(
         store,
         principal,
@@ -2962,7 +2992,7 @@ impl Manager {
                     &args.role_id,
                 )?;
                 let row = role_terminal(&store, &role)?;
-                expect_generation(row.generation, Some(args.expect_generation))?;
+                relaunch_generation(&store, &role, &row, args)?;
                 first.sees(self, &store, &role, Some(&row))?;
                 Some(row)
             } else {
@@ -3611,7 +3641,7 @@ impl Manager {
             }
             let role = live_role(&store, &args.role_id)?;
             let row = role_terminal(&store, &role)?;
-            expect_generation(row.generation, Some(args.expect_generation))?;
+            relaunch_generation(&store, &role, &row, args)?;
             super::handovers::refuse(&store, &role.id)?;
             if let Some(before) = before {
                 before.stands(&basis(&store, &role, &row)?)?;
@@ -5231,7 +5261,13 @@ fn plan_launch(
             }
         }
         let mail = read_dispatch_mail(&store, &role.id)?;
-        if mail.is_some() {
+        // This launch may bring the letters already queued. The account keeps the stop until
+        // the usual evidence ends it, so the next dispatch still goes through its own gates.
+        let confirmed_stop =
+            matches!(options.gates, Gates::PressedAtUnknown(press) if press.stop.is_some());
+        if confirmed_stop {
+            *output = mail;
+        } else if mail.is_some() {
             if let Some(limit) =
                 limit.filter(|limit| limit.resets_at.is_some() || !released_undated_resume)
             {

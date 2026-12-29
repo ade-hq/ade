@@ -1338,6 +1338,8 @@ export const en = {
           `The model rules have no model for ${client}. Choose an account.`,
       },
       chooseAnother: "Choose another account",
+      limitOfferChanged:
+        "Nothing was started: the account or its limit changed in the meantime. Press again.",
       changed: (from: string, to: string) =>
         `The agent did not start: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
       changedRunning: (from: string, to: string, replacing?: boolean) =>
@@ -2978,6 +2980,8 @@ export const en = {
         `The letter is waiting: the account “${account}” is at its limit, and the reset time is unknown. adehq keeps checking.`,
     },
     undatedLimit: {
+      heldLetters: (count: number, manual: boolean) =>
+        `${count} ${count === 1 ? "letter is" : "letters are"} waiting: the account has reached its limit and the reset time is unknown. ${manual ? "Continue in this tab yourself." : "adehq keeps checking."}`,
       lettersWaiting: "Letters are waiting.",
       many: (count: number) => `Agents waiting: ${count}`,
       advice: (program: string) =>

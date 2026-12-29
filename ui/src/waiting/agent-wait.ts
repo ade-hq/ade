@@ -37,13 +37,16 @@ export function letterLine(terminal: Common_Terminal) {
 }
 
 const noLimitReader = (wait: Common_Waits) =>
-  wait.id.startsWith("limit_undated:manual:");
+  wait.id.startsWith("limit_undated:manual:") ||
+  wait.id.startsWith("limit_dispatch:manual:");
 
 export function undatedTabLine(
   wait: Common_Waits,
   client: Common_AccountClient,
+  letters = 0,
 ) {
   const text = strings.waiting.undatedLimit;
+  if (letters > 0) return text.heldLetters(letters, noLimitReader(wait));
   const program = strings.accounts.clients[client];
   return noLimitReader(wait)
     ? text.tabWithoutReader(program)

@@ -1558,7 +1558,7 @@ async fn codex_resume_at_its_limit_with_a_late_account_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn codex_keeps_mail_unread_at_an_undated_stop_until_a_new_answer_shows_room() {
+async fn codex_brings_held_mail_on_a_yes_and_later_mail_needs_room() {
     let core = Core::start_fixture(
         FakeContainment::Cgroup,
         "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
@@ -1582,25 +1582,68 @@ async fn codex_keeps_mail_unread_at_an_undated_stop_until_a_new_answer_shows_roo
             )
             .unwrap();
     }
+    // Set up the worker as standing so the hand-in keeps its generation running.
+    // Otherwise the lifecycle stop queues the next dispatch before it can deliver a letter.
+    {
+        let _store = shared.lock().unwrap();
+        let updated = core
+            .db()
+            .execute(
+                r#"UPDATE roles SET standing = '{"area":"design","reason":"router"}' WHERE id = ?1"#,
+                [worker["role"]["id"].as_str().unwrap()],
+            )
+            .unwrap();
+        assert_eq!(updated, 1);
+    }
+
     let args = team.assignment(&worker, "Deliver after the limit").await;
+    let first_task = args["task_id"].clone();
     assert!(ok(&dispatch(&mut team.owner, args).await)["assignment_id"].is_string());
 
     let (waiting, launch) = team
         .resume_with_unknown_limit_confirmation(&worker, &account, &launches)
         .await;
-    assert_eq!(
-        launch.args.last(),
-        Some(&first.session),
-        "the undated stop keeps the first mail prompt queued"
-    );
-    assert!(waiting["unread_dispatch_after_reset"].is_object());
-    assert_eq!(waiting["unread_dispatch_after_reset"]["at"], Value::Null);
+    assert_eq!(launch.session, first.session);
     assert!(
-        waiting["terminal"]["waits"]["id"]
-            .as_str()
-            .is_some_and(|id| id.starts_with("limit_dispatch:"))
+        launch
+            .args
+            .last()
+            .unwrap()
+            .contains(&crate::agents::open_wait::read_mail(1)),
+        "the confirmed resume must bring the held letter: {:?}",
+        launch.args
+    );
+    assert!(
+        waiting["unread_dispatch_after_reset"].is_null(),
+        "{waiting}"
     );
     assert_one_letter(&core, &waiting);
+    let (mut receiver, _) = core.capability(&launch).await;
+    let inbox = receiver.req("mail.inbox", json!({})).await;
+    let messages = ok(&inbox)["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{inbox}");
+    ok(&receiver
+        .req("mail.ack", json!({"message_ids":[messages[0]["id"]]}))
+        .await);
+    assert_no_letter(&core, &waiting);
+
+    let hand_in = json!({
+        "task_id":first_task, "result":"ready", "summary":"First assignment complete",
+        "report":"The first dispatch was read and its assignment is complete.", "not_done":[],
+    });
+    ok(&receiver
+        .mutation("task.return", hand_in, Uuid::now_v7())
+        .await);
+
+    prove_codex(&core, &waiting["terminal"], &launch, true).await;
+    codex_reaches_limit(&core, &account, &waiting, &launch).await;
+    let later = team.assignment(&waiting, "Deliver the next letter").await;
+    assert!(ok(&dispatch(&mut team.owner, later).await)["assignment_id"].is_string());
+    assert_one_letter(&core, &waiting);
+    assert!(
+        launches.try_recv().is_err(),
+        "the old yes started the next letter"
+    );
 
     fs::remove_file(account.home.join(TELLS_NO_LIMITS)).unwrap();
     let at = now().max(since);
@@ -2076,13 +2119,20 @@ async fn a_manual_codex_resume_keeps_mail_held_on_a_stale_reached_reply() {
         .resume_with_unknown_limit_confirmation(&worker, &account, &launches)
         .await;
     assert_eq!(questions.load(Ordering::SeqCst), before + 1);
-    assert_eq!(
-        launched.args.last(),
-        Some(&first.session),
-        "a reached reply with a past reset must keep the letter out of the first prompt"
+    assert_eq!(launched.session, first.session);
+    assert!(
+        launched
+            .args
+            .last()
+            .unwrap()
+            .contains(&crate::agents::open_wait::read_mail(1)),
+        "the reached reply with a past reset still needs a yes before mail can go in: {:?}",
+        launched.args
     );
-    assert!(waiting["unread_dispatch_after_reset"].is_object());
-    assert!(waiting["unread_dispatch_after_reset"]["at"].is_null());
+    assert!(
+        waiting["unread_dispatch_after_reset"].is_null(),
+        "{waiting}"
+    );
     assert_one_letter(&core, &waiting);
 }
 

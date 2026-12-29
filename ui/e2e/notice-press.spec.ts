@@ -819,12 +819,12 @@ for (const width of [390, 1200] as const)
 
       const tabLine =
         language === "ru"
-          ? "Когда сбросится лимит Claude Code, неизвестно. Письма ждут, adehq проверяет сам."
-          : "It is unknown when the Claude Code limit resets. Letters are waiting, and adehq keeps checking.";
+          ? "1 письмо ждёт: лимит аккаунта кончился, когда сбросится, неизвестно. adehq проверяет сам."
+          : "1 letter is waiting: the account has reached its limit and the reset time is unknown. adehq keeps checking.";
       const readerlessTabLine =
         language === "ru"
-          ? "Когда сбросится лимит Claude Code, неизвестно. Письма ждут, продолжите сами."
-          : "It is unknown when the Claude Code limit resets. Letters are waiting; go on yourself.";
+          ? "1 письмо ждёт: лимит аккаунта кончился, когда сбросится, неизвестно. Продолжите в этой вкладке сами."
+          : "1 letter is waiting: the account has reached its limit and the reset time is unknown. Continue in this tab yourself.";
       const rowLine =
         language === "ru"
           ? "Лимит Claude Code исчерпан, время сброса неизвестно. Письма ждут, adehq проверяет сам. Можно продолжить и раньше, во вкладке агента."
@@ -945,9 +945,8 @@ test(
   "ADE-1127 the tab counts two letters held at an undated limit",
   { tag: "@webkit" },
   async ({ browser, baseURL }, info) => {
-    const capture = process.env.ADE_1127_FRAMES === "1";
-    const widths = capture ? [390, 1440] : [390];
-    const languages = capture ? (["en", "ru"] as const) : (["en"] as const);
+    const widths = [390, 1440];
+    const languages = ["en", "ru"] as const;
     for (const width of widths) {
       for (const language of languages) {
         for (const manual of [false, true]) {
@@ -992,13 +991,12 @@ test(
                 })
                 .locator(".role-tab-limit > p");
               await expect(note).toBeVisible();
-              if (capture)
-                await shot(page, {
-                  path: info.outputPath(
-                    `ade-1127-held-${kind}-${language}-${width}.png`,
-                  ),
-                  animations: "disabled",
-                });
+              await shot(page, {
+                path: info.outputPath(
+                  `ade-1127-held-${kind}-${language}-${width}.png`,
+                ),
+                animations: "disabled",
+              });
               const expected =
                 language === "ru"
                   ? `2 письма ждут: лимит аккаунта кончился, когда сбросится, неизвестно. ${manual ? "Продолжите в этой вкладке сами." : "adehq проверяет сам."}`
