@@ -151,6 +151,192 @@ async fn a_team_role_keeps_dialogue_over_a_restart_until_it_is_switched_off() {
     assert_home(&last_launch(&core), &pair.first);
 }
 
+async fn mode_switch_core() -> Option<(Core, mpsc::Receiver<Launch>, mpsc::Receiver<Value>)> {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let package = dialogue_package(&core).await;
+    assert!(
+        package.is_some() || ade_platform::host_os() != ade_platform::HostOs::Linux,
+        "ADE-1171 managed Claude probe must run on Linux"
+    );
+    let (program, version) = package?;
+    let (send, launches) = mpsc::channel();
+    let (messages, received) = mpsc::channel();
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
+                    .unwrap();
+                return;
+            }
+            let session = args
+                .windows(2)
+                .find(|pair| matches!(pair[0].as_str(), "--session-id" | "--resume"))
+                .expect("managed Claude launch names its session")[1]
+                .clone();
+            let mut input = Vec::new();
+            let init = protocol_line(&ctx, &mut input).expect("managed initialization");
+            let ready = json!({"type":"control_response","response":{"subtype":"success",
+                "request_id":init["request_id"],"response":{"session_state":"idle"}}});
+            ctx.write_out(format!("{ready}\n").as_bytes()).unwrap();
+            send.send(Launch {
+                pid: ctx.pid(),
+                env: ctx.environment().clone(),
+                session,
+                args,
+                input_bytes: Default::default(),
+            })
+            .unwrap();
+            if let Some(message) = protocol_line(&ctx, &mut input) {
+                messages.send(message).unwrap();
+            }
+            while let Ok(Event::Input(_) | Event::Tick | Event::Resize(_)) =
+                ctx.next_event(true, BOUND)
+            {}
+        }),
+    );
+
+    Some((core, launches, received))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changing_dialogue_mode_keeps_the_verified_conversation_on_its_account() {
+    let Some((core, launches, _messages)) = mode_switch_core().await else {
+        return;
+    };
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let project = core.project("same-conversation");
+    let model = "claude-sonnet-5-5";
+    pair.first.catalogue(&[model]);
+    ok(&owner
+        .req("account.set_default", json!({"account_id": pair.first.id}))
+        .await);
+    let mut args = dialogue_start(&project, "claude_code", "dev", "worker");
+    args["model"] = json!(model);
+    let started = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let mut role = ok(&started).clone();
+    let original = launches
+        .recv_timeout(BOUND)
+        .expect("managed Claude started");
+    assert_account(&role, &pair.first);
+    assert_home(&original, &pair.first);
+    assert_model(&original, model);
+    assert!(writes_in_dialogue(&role));
+    let mut peer = verified_claude(&core, &role["terminal"], &original, false).await;
+    idle(&core, &mut peer, &role["terminal"], &original).await;
+    let id = role["role"]["id"].as_str().unwrap().to_owned();
+    let store = core.service().store_handle().unwrap();
+    let saved_account = || {
+        store
+            .lock()
+            .unwrap()
+            .role_account(&id, AccountClient::ClaudeCode)
+            .unwrap()
+    };
+    assert!(saved_account().is_none());
+
+    ok(&owner
+        .req("account.set_default", json!({"account_id": pair.second.id}))
+        .await);
+
+    for (index, managed) in [false, true, false, true].into_iter().enumerate() {
+        let tab = role["terminal"]["id"].clone();
+        let response = owner
+            .mutation(
+                "agent.relaunch",
+                json!({
+                    "role_id": id, "expect_generation": role["terminal"]["generation"],
+                    "session": "resume", "managed": managed, "wait_ms": 1000,
+                    "account_id": pair.first.id, "expect_account_id": pair.first.id,
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        role = ok(&response).clone();
+        assert_eq!(role["terminal"]["id"], tab);
+        assert_eq!(role["terminal"]["generation"], index + 2);
+        assert_account(&role, &pair.first);
+        assert_eq!(writes_in_dialogue(&role), managed);
+        let next = if managed {
+            launches
+                .recv_timeout(BOUND)
+                .expect("managed Claude resumed")
+        } else {
+            last_launch(&core)
+        };
+        assert_resume(&next, &pair.first, &original);
+        assert_model(&next, model);
+        let mut peer = verified_claude(&core, &role["terminal"], &next, true).await;
+        idle(&core, &mut peer, &role["terminal"], &next).await;
+        assert_eq!(
+            adapter(&core, &role["terminal"]).unwrap()["binding"]["session"]["id"],
+            original.session
+        );
+    }
+    eprintln!("RAN ADE-1171 changing_dialogue_mode_keeps_the_verified_conversation_on_its_account");
+    assert!(
+        saved_account().is_none(),
+        "switching modes saved the source account as a role preference"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mode_switch_refuses_a_busy_dialogue_even_with_idle_pty_evidence() {
+    let Some((core, launches, messages)) = mode_switch_core().await else {
+        return;
+    };
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let args = dialogue_start(&pair.project, "claude_code", "dev", "worker");
+    let started = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let role = ok(&started);
+    let tab = &role["terminal"];
+    let source = launches
+        .recv_timeout(BOUND)
+        .expect("managed Claude started");
+    assert_account(role, &pair.first);
+    let mut peer = verified_claude(&core, tab, &source, false).await;
+    idle(&core, &mut peer, tab, &source).await;
+    let source_process = core
+        .machine
+        .identity_of(source.pid)
+        .expect("source is live");
+    let turn = "8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e5f";
+    let result = owner
+        .req(
+            "dialogue.turn",
+            json!({
+                "terminal_id": tab["id"], "expect_generation": tab["generation"],
+                "action": {"kind": "submit", "id": turn, "text": "Hold the active turn."},
+            }),
+        )
+        .await;
+    ok(&result);
+    let message = messages
+        .recv_timeout(BOUND)
+        .expect("Claude got the managed turn");
+    assert_eq!(message["uuid"], turn);
+    assert!(!adapter(&core, tab).unwrap()["binding"]["idle_confirmed_at"].is_null());
+
+    let answer = owner
+        .mutation(
+            "agent.relaunch",
+            json!({
+                "role_id": role["role"]["id"], "expect_generation": tab["generation"],
+                "session": "resume", "managed": false, "wait_ms": 1000,
+                "account_id": pair.first.id, "expect_account_id": pair.first.id,
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    eprintln!("RAN ADE-1171 a_mode_switch_refuses_a_busy_dialogue_even_with_idle_pty_evidence");
+    assert_eq!(answer["error"]["code"], "not_idle", "{answer}");
+    assert_eq!(core.machine.identity_of(source.pid), Some(source_process));
+    assert!(terminal_generation(&core, tab, 1).is_some());
+    assert_no_launch(&core);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_on_the_client_it_names_keeps_the_mode_it_names() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

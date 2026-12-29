@@ -477,11 +477,14 @@ struct TransportState {
     ready: bool,
     vendor_busy: bool,
     fault: bool,
+    stopping_for_mode_switch: bool,
     approvals: VecDeque<Approval>,
     /// The request `permission` last named as waiting.
     named: Option<String>,
     /// The model of the turn that runs, by its `init`.
     model: Option<String>,
+    /// The next model observation to record on this generation.
+    observed_model: Option<String>,
     /// The turns that an overloaded model refused since the last look.
     overloads: Vec<Overload>,
     /// The reset of the window that the client's last word on the limits calls used up. It does
@@ -1110,6 +1113,19 @@ impl Runtime {
             || self.upcoming().is_some()
     }
 
+    /// The writer has committed the relaunch stop. Keep accepting final frames.
+    pub(crate) fn stop_for_mode_switch(&mut self) {
+        self.transport.stopping_for_mode_switch = true;
+    }
+
+    pub(crate) fn observed_model(&self) -> Option<&str> {
+        self.transport.observed_model.as_deref()
+    }
+
+    pub(crate) fn model_recorded(&mut self) {
+        self.transport.observed_model = None;
+    }
+
     /// The place of the turn that goes out next.
     fn upcoming(&self) -> Option<usize> {
         let held = self.held_until().is_some();
@@ -1172,7 +1188,11 @@ impl Runtime {
             Some(false) => return Ok(GoOn::Submitted),
             None => {}
         }
-        if self.transport.fault || !self.transport.ready || held {
+        if self.transport.fault
+            || !self.transport.ready
+            || self.transport.stopping_for_mode_switch
+            || held
+        {
             return Ok(GoOn::Later);
         }
         let any = |state| self.queue.0.iter().any(|turn| turn.view.state == state);
@@ -1235,6 +1255,7 @@ impl Runtime {
         if self.transport.fault
             || !self.transport.ready
             || self.transport.vendor_busy
+            || self.transport.stopping_for_mode_switch
             || held
             || !self.transport.approvals.is_empty()
             || self.queue.0.iter().any(Turn::active)
@@ -1307,6 +1328,11 @@ impl Runtime {
         match kind {
             Some("system") if frame["subtype"] == "init" => {
                 self.transport.model = frame["model"].as_str().map(str::to_owned);
+                if frame["session_id"].as_str() == Some(self.session.as_str())
+                    && let Some(model) = frame["model"].as_str().and_then(crate::accounts::model_id)
+                {
+                    self.transport.observed_model = Some(model);
+                }
             }
             Some("control_response") if frame["response"]["request_id"] == self.init => {
                 self.transport.ready = frame["response"]["subtype"] == "success";

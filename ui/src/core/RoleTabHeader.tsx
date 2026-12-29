@@ -1,4 +1,5 @@
 import {
+  For,
   Match,
   Show,
   Switch,
@@ -212,6 +213,7 @@ import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { focusQuietly } from "../actions/arrival";
 import { roleHosts, type RoleHost } from "../actions/hosts";
 import type { ActionState } from "../actions/types";
+import { dialogueModeLabel, dialogueModes } from "../dialogue/mode-switch";
 import { isRendered } from "../format";
 import { lateFor, useNotice } from "../shell/notice";
 
@@ -473,6 +475,9 @@ type RoleTabHeaderProps = {
   single?: true;
   /** Single-agent mode: «Диалог» brings the agent's terminal into view. */
   onDialog?: () => void;
+  onModeSwitch?: (managed: boolean) => boolean;
+  modeSwitchBusy?: boolean;
+  modeSwitchInDialogue?: boolean;
   stoppedStartMount?: HTMLDivElement;
   /** A refusal already answers beneath the action on this screen. */
   startRefused?: boolean;
@@ -3163,6 +3168,30 @@ function createRoleTab(props: RoleTabHeaderProps) {
       ),
     );
   const notice = useNotice();
+  const modeOptions = () =>
+    props.sandbox || !props.onModeSwitch ? [] : dialogueModes(props.terminal);
+  const stoppedModes = () =>
+    props.terminal.state !== "running" && modeOptions().length > 0;
+  const modeReason = () =>
+    busyReason() ?? (props.modeSwitchBusy ? text.busy : undefined);
+  const modeButtons = () => (
+    <div class="dialogue-mode-buttons">
+      <For each={modeOptions()}>
+        {(managed) => (
+          <button
+            type="button"
+            class="quiet"
+            ref={requireFreshEnter}
+            disabled={Boolean(modeReason())}
+            onClick={() => props.onModeSwitch?.(managed)}
+          >
+            {dialogueModeLabel(props.terminal, managed)}
+          </button>
+        )}
+      </For>
+    </div>
+  );
+  const stoppedStart = () => (stoppedModes() ? modeButtons() : startAction());
   const host: RoleHost = {
     visible: () => Boolean(section && isRendered(section)),
     say: (reason) => notice.say(reason, lateFor),
@@ -3172,6 +3201,11 @@ function createRoleTab(props: RoleTabHeaderProps) {
           return props.onScreen ? answer(undefined) : undefined;
         case "role.dialogue":
           return props.onDialog ? answer(undefined) : undefined;
+        case "role.modeTerminal":
+        case "role.modeDialogue":
+          return modeOptions().includes(id === "role.modeDialogue")
+            ? answer(modeReason())
+            : undefined;
         case "role.start":
           if (props.terminal.state === "running")
             return {
@@ -3219,6 +3253,9 @@ function createRoleTab(props: RoleTabHeaderProps) {
         case "role.dialogue":
           props.onDialog?.();
           return Boolean(props.onDialog);
+        case "role.modeTerminal":
+        case "role.modeDialogue":
+          return props.onModeSwitch?.(id === "role.modeDialogue") ?? false;
         case "role.start": {
           const fallback = managedFallback();
           if (fallback) {
@@ -3550,11 +3587,15 @@ function createRoleTab(props: RoleTabHeaderProps) {
           <div class="role-tab-lead">
             <Switch>
               <Match when={lead() === "stop"}>{stopAction()}</Match>
-              <Match when={!props.stoppedStartMount}>{startAction()}</Match>
+              <Match
+                when={!props.stoppedStartMount && !props.modeSwitchInDialogue}
+              >
+                {stoppedStart()}
+              </Match>
             </Switch>
           </div>
           <Show when={props.stoppedStartMount} keyed>
-            {(mount) => <Portal mount={mount}>{startAction()}</Portal>}
+            {(mount) => <Portal mount={mount}>{stoppedStart()}</Portal>}
           </Show>
           <Show when={props.onDialog}>
             {(open) => (
@@ -3610,9 +3651,25 @@ function createRoleTab(props: RoleTabHeaderProps) {
                 </Show>
               )}
             </Show>
-            <Show when={menu()?.resume || menu()?.newSession}>
+            <Show when={menuOpen() && modeOptions().length > 0}>
               <div class="role-menu-group">
-                <Show when={menu()?.resume}>
+                <For each={modeOptions()}>
+                  {(managed) => (
+                    <RoleAction
+                      label={dialogueModeLabel(props.terminal, managed)}
+                      freshEnter
+                      reason={modeReason()}
+                      run={closeThen(() => props.onModeSwitch?.(managed))}
+                    />
+                  )}
+                </For>
+              </div>
+            </Show>
+            <Show
+              when={(menu()?.resume && !stoppedModes()) || menu()?.newSession}
+            >
+              <div class="role-menu-group">
+                <Show when={menu()?.resume && !stoppedModes()}>
                   <RoleAction
                     label={text.restartSession}
                     freshEnter

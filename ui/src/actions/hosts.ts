@@ -90,6 +90,7 @@ export interface TerminalsHost {
   close(terminalId: string): void;
   /** Chooses the terminal's tab. */
   showTerminal(terminalId: string, chooseAccountFor?: string): void;
+  switchDialogueMode(terminalId: string, managed: boolean): boolean;
   /** One of the project's terminal operations waits for the core. */
   busy(): boolean;
   /** The tab chosen now. */

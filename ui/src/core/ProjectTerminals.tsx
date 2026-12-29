@@ -52,7 +52,15 @@ import {
 } from "../accounts/StartAccounts";
 import { useRoleAccountPlan } from "../accounts/AccountPlanStatus";
 import { DialoguePane, type DialogueBlock } from "../dialogue/DialoguePane";
-import { ManagedComposer } from "../dialogue/ManagedComposer";
+import {
+  ManagedComposer,
+  type ManagedActivity,
+} from "../dialogue/ManagedComposer";
+import {
+  dialogueModeLabel,
+  dialogueModes,
+  dialogueQueue,
+} from "../dialogue/mode-switch";
 import { PreviousMessages } from "../dialogue/PreviousMessages";
 import { createWide } from "../dialogue/wide";
 import { TerminalSessionDialog } from "./PastSessions";
@@ -106,6 +114,18 @@ const TerminalTranscript = lazy(async () => ({
 const text = strings.terminal;
 /** From when a start is said to go on by itself. */
 const START_LATE_MS = 2_000;
+const MODE_SWITCH_WAIT_MS = 5_000;
+
+type ModeSwitch = {
+  client: CoreClient;
+  terminalId: string;
+  generation: number;
+  session: string;
+  managed: boolean;
+  running: boolean;
+  phase: "waiting" | "sent";
+  after?: ManagedActivity["status"];
+};
 
 function stoppedRoleLabel(terminal: Common_Terminal) {
   const exit = terminal.exit;
@@ -174,6 +194,11 @@ function StoppedCard(props: {
   );
 }
 
+type ModeRelaunch = {
+  resumed: (result: Result<"agent.relaunch">, managed: boolean) => void;
+  settled: (idleRefused: boolean) => void;
+};
+
 type ManagedLaunch =
   | {
       op: "agent.start";
@@ -181,7 +206,11 @@ type ManagedLaunch =
       /** What the form that started it does once the role runs. */
       onSuccess?: (result: Result<"agent.start">) => void;
     }
-  | { op: "agent.relaunch"; args: Args<"agent.relaunch"> };
+  | {
+      op: "agent.relaunch";
+      args: Args<"agent.relaunch">;
+      mode?: ModeRelaunch;
+    };
 
 /** A replacement or its answer on its way to the core, or the last refusal. */
 type HandoverWork = {
@@ -471,6 +500,8 @@ export function createProjectTerminals(
           ? () => {
               if (launch.op === "agent.start") {
                 mutateRole(launch.op, launch.args, launch.onSuccess);
+              } else if (launch.mode) {
+                relaunchMode(launch.args, launch.mode);
               } else {
                 relaunch(launch.args, roster);
               }
@@ -483,6 +514,8 @@ export function createProjectTerminals(
             { ...launch.args, managed: false },
             launch.onSuccess,
           );
+        } else if (launch.mode && refusal.resume) {
+          relaunchMode({ ...launch.args, managed: false }, launch.mode);
         } else {
           relaunch(
             {
@@ -511,10 +544,11 @@ export function createProjectTerminals(
     roster?: true,
   ) {
     const connected = client();
-    if (!connected) return;
+    if (!connected || managedLaunch() !== launch) return;
     const focus = rememberFullLimitOpener();
     action.abandon();
     setManagedLaunch(undefined);
+    launch.mode?.settled(false);
     setAttemptedAgent(undefined);
     const args: Args<"agent.relaunch"> = { ...launch.args, managed: false };
     setRelaunchActivity(args.role_id);
@@ -543,6 +577,10 @@ export function createProjectTerminals(
           );
           clear();
           if (!result) return;
+          if (launch.mode) {
+            launch.mode.resumed(result, false);
+            return;
+          }
           if ("terminal" in result) {
             const { id, generation } = result.terminal;
             showStarted({ id, generation, from });
@@ -692,6 +730,7 @@ export function createProjectTerminals(
     track: (opId: string) => void,
     dismissed: () => void,
     keepFullAccountUnpinned = false,
+    abandoned?: () => boolean,
   ): Promise<Result<K> | undefined> {
     const project = projectId();
     const here = consentRoute();
@@ -703,6 +742,7 @@ export function createProjectTerminals(
         return await operation.attempt(connected);
       } catch (error) {
         if (
+          abandoned?.() ||
           !askFullLimit ||
           (op !== "agent.start" && op !== "agent.relaunch") ||
           !("role" in sent || "session" in sent)
@@ -809,6 +849,7 @@ export function createProjectTerminals(
     roster?: true,
     resolution?: ShownResolution,
     keepFullAccountUnpinned = false,
+    mode?: ModeRelaunch,
   ) {
     const connected = client();
     if (!connected || busy()) return;
@@ -817,7 +858,7 @@ export function createProjectTerminals(
     setManagedLaunch(undefined);
     if (op === "agent.start" && "role" in args)
       setAttemptedLaunch({ op, args, onSuccess });
-    else if (op === "agent.relaunch" && "session" in args)
+    else if (op === "agent.relaunch" && "session" in args && !mode)
       setAttemptedLaunch({ op, args, replaces, roster });
     else setAttemptedLaunch(undefined);
     const attempted = attemptedLaunch();
@@ -833,12 +874,17 @@ export function createProjectTerminals(
             tab.agent?.notes.includes("managed_dialogue"),
         ))
     ) {
-      setManagedLaunch({ op, args });
+      setManagedLaunch({ op, args, mode });
     }
+    const modeLaunch = mode && managedLaunch();
+    // Choosing the terminal during a download leaves its earlier launch behind.
+    const abandonedModeLaunch = () =>
+      Boolean(modeLaunch && managedLaunch() !== modeLaunch);
     if (op === "agent.relaunch" && "role_id" in args)
       setRelaunchActivity(args.role_id);
     else setActivity("changingRole");
     const from = startPlace();
+    let idleRefused = false;
     // The role whose agent stood at the press. A replacement asks for another agent than the one
     // that runs, so its refusal is always said.
     const stood =
@@ -862,9 +908,22 @@ export function createProjectTerminals(
               track,
               focus.dismiss,
               keepFullAccountUnpinned,
+              abandonedModeLaunch,
             ),
           ).catch(async (error: unknown) => {
-            if (stood && (await ranAlready(connected, stood, error))) return;
+            if (abandonedModeLaunch()) return;
+            if (
+              mode &&
+              "wait_ms" in args &&
+              args.wait_ms &&
+              error instanceof CoreError &&
+              error.code === "not_idle"
+            ) {
+              idleRefused = true;
+              return;
+            }
+            if (!mode && stood && (await ranAlready(connected, stood, error)))
+              return;
             refreshLaunchResolution(error, resolution);
             if ("go_on" in args && args.go_on && "role_id" in args)
               setGoOnRefused({ roleId: args.role_id, error });
@@ -878,8 +937,8 @@ export function createProjectTerminals(
             throw error;
           });
           if (roster && attemptedLaunch() === attempted) clearRosterAttempt();
-          if (!result) return;
-          if ("terminal" in result) {
+          if (!result || abandonedModeLaunch()) return;
+          if ("terminal" in result && !mode) {
             const { id, generation } = result.terminal;
             if (op === "agent.start" || op === "agent.relaunch")
               showStarted({ id, generation, from });
@@ -890,8 +949,11 @@ export function createProjectTerminals(
         onSuccess || replaces ? undefined : "shown",
       )
       .then((ok) => {
-        focus.restore();
-        if (!ok) onFailure?.();
+        if (!abandonedModeLaunch()) {
+          focus.restore();
+          if (!ok) onFailure?.();
+        }
+        mode?.settled(idleRefused);
       });
   }
 
@@ -910,6 +972,21 @@ export function createProjectTerminals(
       undefined,
       roster,
       resolution,
+    );
+  }
+
+  function relaunchMode(args: Args<"agent.relaunch">, mode: ModeRelaunch) {
+    mutateRole(
+      "agent.relaunch",
+      args,
+      (result) => mode.resumed(result, args.managed === true),
+      undefined,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      mode,
     );
   }
 
@@ -1201,6 +1278,13 @@ export function createProjectTerminals(
     attemptedLaunch,
     launchResolutionRetry,
     relaunch,
+    relaunchMode(
+      args: Args<"agent.relaunch">,
+      resumed: ModeRelaunch["resumed"],
+      settled: ModeRelaunch["settled"],
+    ) {
+      relaunchMode(args, { resumed, settled });
+    },
     /** Shows a refusal the page already knows of, without asking the core. */
     refuseLaunch(
       roleId: string,
@@ -1752,6 +1836,227 @@ export function ProjectTerminals(props: {
       focusQuietly(dialogueRegion?.querySelector<HTMLElement>('[role="log"]')),
     );
   };
+  const [managedActivity, setManagedActivity] = createSignal<ManagedActivity>();
+  const [modeSwitch, setModeSwitch] = createSignal<ModeSwitch>();
+  const [verifyingMode, setVerifyingMode] = createSignal<{
+    terminalId: string;
+    generation: number;
+    session: string;
+  }>();
+  const modeText = text.dialogue.mode;
+  const modeOptions = () => (props.sandbox ? [] : dialogueModes(terminal()));
+  const modeInDialogue = () =>
+    modeOptions().length > 0 && (managed() || !terminalShown());
+  const activityForTab = () => {
+    const activity = managedActivity();
+    const tab = terminal();
+    return activity?.client === client() &&
+      activity?.terminalId === tab?.id &&
+      activity?.generation === tab?.generation &&
+      activity?.session === tab?.agent?.session.id
+      ? activity
+      : undefined;
+  };
+  const queue = () => dialogueQueue(activityForTab()?.status);
+  const modeHandover = () => {
+    const role = terminal()?.agent?.role_id;
+    const handover = role && props.controls.handover(role);
+    return Boolean(handover && unfinished(handover));
+  };
+  const modeBusy = () => busy() || Boolean(modeSwitch()) || modeHandover();
+  const waitingMode = () => modeSwitch()?.phase === "waiting";
+  const checkingMode = () => {
+    const verification = verifyingMode();
+    const tab = terminal();
+    return (
+      props.open &&
+      verification &&
+      tab &&
+      verification.terminalId === tab.id &&
+      tab.generation === verification.generation &&
+      (tab.state === "starting" || tab.state === "running") &&
+      tab.agent?.session.id === verification.session &&
+      tab.agent.session.verification === "pending"
+    );
+  };
+  function switchDialogueMode(id: string, managed: boolean) {
+    const tab = terminal();
+    const connected = client();
+    const session = tab?.agent?.session.id;
+    if (
+      !props.open ||
+      !connected ||
+      modeBusy() ||
+      tab?.id !== id ||
+      !session ||
+      !modeOptions().includes(managed)
+    )
+      return false;
+    if (!terminalShown() && !dialogueShown())
+      setView(tab.state === "running" ? "dialogue" : "terminal");
+    setModeSwitch({
+      client: connected,
+      terminalId: tab.id,
+      generation: tab.generation,
+      session,
+      managed,
+      running: tab.state === "running",
+      phase: "waiting",
+    });
+    return true;
+  }
+  const sameModeSource = (
+    intent: ModeSwitch,
+    tab: Common_Terminal | undefined,
+  ) =>
+    props.open &&
+    client() === intent.client &&
+    !props.controls.elsewhere() &&
+    !modeHandover() &&
+    tab?.id === intent.terminalId &&
+    tab.generation === intent.generation &&
+    tab.agent?.session.id === intent.session &&
+    (tab.state === "running") === intent.running &&
+    (!intent.running || dialogueShown()) &&
+    modeOptions().includes(intent.managed);
+
+  /** Undefined keeps waiting. Null means the original page or session left. */
+  const readyModeRole = (intent: ModeSwitch) => {
+    const tab = terminal();
+    if (!sameModeSource(intent, tab)) return null;
+    if (busy() || !tab?.agent) return;
+    if (intent.running) {
+      const activity = activityForTab();
+      const status = activity?.status;
+      if (!status?.online || status === intent.after || activity?.sending)
+        return;
+      const { held, sendable } = dialogueQueue(status);
+      const state = tab.agent.state;
+      if (
+        (state !== "waiting_input" && !(state === "at_limit" && held > 0)) ||
+        status.approval ||
+        sendable > 0 ||
+        status.current?.state === "submitting" ||
+        status.current?.state === "running" ||
+        status.current?.state === "unknown"
+      )
+        return;
+    }
+    return tab.agent.role_id;
+  };
+  createEffect(
+    () => {
+      const intent = modeSwitch();
+      return intent?.phase === "waiting" ? readyModeRole(intent) : undefined;
+    },
+    () => {
+      const intent = modeSwitch();
+      if (intent?.phase !== "waiting") return;
+      const role = readyModeRole(intent);
+      if (role === null) {
+        setModeSwitch(undefined);
+        return;
+      }
+      if (!role) return;
+      const from = startPlace();
+      const view = selectedView();
+      const sent: ModeSwitch = { ...intent, phase: "sent" };
+      setModeSwitch(sent);
+      props.controls.relaunchMode(
+        {
+          role_id: role,
+          expect_generation: intent.generation,
+          session: "resume",
+          managed: intent.managed,
+          ...(intent.running ? { wait_ms: MODE_SWITCH_WAIT_MS } : {}),
+        },
+        ({ terminal: result }, managed) => {
+          if (
+            !props.open ||
+            client() !== intent.client ||
+            terminal()?.id !== intent.terminalId ||
+            selectedView() !== view ||
+            result.id !== intent.terminalId ||
+            result.agent?.session.id !== intent.session
+          )
+            return;
+          setVerifyingMode({
+            terminalId: result.id,
+            generation: result.generation,
+            session: intent.session,
+          });
+          const moved = movedOn(from);
+          setView(managed ? "dialogue" : "terminal");
+          if (moved) return;
+          if (managed) {
+            showDialogue();
+          } else {
+            setTerminalToFocus({ id: result.id, from });
+            onSettled(() => {
+              if (props.open && terminal()?.id === result.id)
+                revealQuietly(screenRegion, { block: "nearest" });
+            });
+          }
+        },
+        (idleRefused) => {
+          if (modeSwitch() !== sent) return;
+          setModeSwitch(
+            idleRefused && intent.running && sameModeSource(intent, terminal())
+              ? { ...intent, after: activityForTab()?.status }
+              : undefined,
+          );
+        },
+      );
+    },
+  );
+  let modeBack: HTMLButtonElement | undefined;
+  const modeActions = (tab: () => Common_Terminal) => (
+    <div class="dialogue-mode">
+      <div class="dialogue-mode-buttons">
+        <For each={modeOptions()}>
+          {(managed) => (
+            <button
+              type="button"
+              class="quiet"
+              ref={(button) => {
+                requireFreshEnter(button);
+                if (!managed) modeBack = button;
+              }}
+              disabled={modeBusy()}
+              onClick={() => switchDialogueMode(tab().id, managed)}
+            >
+              {dialogueModeLabel(tab(), managed)}
+            </button>
+          )}
+        </For>
+        <Show when={waitingMode()}>
+          <button
+            type="button"
+            class="quiet"
+            onClick={() => {
+              setModeSwitch(undefined);
+              onSettled(() => {
+                if (props.open) focusQuietly(modeBack);
+              });
+            }}
+          >
+            {modeText.cancel}
+          </button>
+        </Show>
+      </div>
+      <Show when={waitingMode()}>
+        <p class="dialogue-note" role="status">
+          {modeText.wait}
+        </p>
+      </Show>
+      <Show when={tab().state === "running" && queue().sendable > 0}>
+        <p class="dialogue-note">{modeText.queue}</p>
+      </Show>
+      <Show when={tab().state === "running" && queue().held > 0}>
+        <p class="dialogue-note">{modeText.held}</p>
+      </Show>
+    </div>
+  );
   // ADE-279: the stopped generation whose transcript is open. Another stop,
   // another tab or leaving «Терминалы» closes it, so a return finds it shut.
   const transcriptId = createUniqueId();
@@ -1825,6 +2130,11 @@ export function ProjectTerminals(props: {
         />
       </Show>
       <Show when={!stoppedRefusal()}>{operationError(barAnswer.place)}</Show>
+      <Show when={checkingMode()}>
+        <p class="dialogue-note" role="status">
+          {modeText.verifying}
+        </p>
+      </Show>
     </>
   );
   /** The single agent's own form stands above the other buttons. */
@@ -2016,6 +2326,9 @@ export function ProjectTerminals(props: {
             codexNoticeShown={codexNoticeShown(id)}
             accountPlan={accountPlan}
             onDialog={props.sandbox || managed() ? undefined : showDialogue}
+            onModeSwitch={(mode) => switchDialogueMode(id, mode)}
+            modeSwitchBusy={modeBusy()}
+            modeSwitchInDialogue={modeInDialogue()}
             stoppedStartMount={
               stoppedRole() && terminalShown() ? stoppedStart() : undefined
             }
@@ -2256,6 +2569,7 @@ export function ProjectTerminals(props: {
     busy,
     current: terminal,
     roleTab: props.controls.roleTab,
+    switchDialogueMode,
   };
   createEffect(
     () => props.controls.projectId(),
@@ -2570,6 +2884,9 @@ export function ProjectTerminals(props: {
                   grown={() => props.controls.dialogueUpdate(current().id)}
                   reread={props.controls.dialogueSnapshots}
                   managed={managed()}
+                  headerActions={
+                    <Show when={modeInDialogue()}>{modeActions(current)}</Show>
+                  }
                   ended={endedUnreported(current().agent)}
                   nudge={() => {
                     const agent = current().agent;
@@ -2583,38 +2900,13 @@ export function ProjectTerminals(props: {
                         terminal={current()}
                         terminalId={id}
                         starting={
+                          modeSwitch()?.phase === "sent" ||
                           props.controls.managedLaunchFor(current())?.state ===
-                          "preparing"
+                            "preparing"
                         }
+                        onActivity={setManagedActivity}
                       />
                     )}
-                  </Show>
-                  <Show
-                    when={
-                      !managed() &&
-                      current().state === "exited" &&
-                      current().agent?.client === "claude_code" &&
-                      current().agent?.session.resumable
-                    }
-                  >
-                    <button
-                      type="button"
-                      class="quiet managed-enable"
-                      ref={requireFreshEnter}
-                      disabled={busy()}
-                      onClick={() => {
-                        const tab = current();
-                        if (!tab.agent) return;
-                        props.controls.mutateRole("agent.relaunch", {
-                          role_id: tab.agent.role_id,
-                          expect_generation: tab.generation,
-                          session: "resume",
-                          managed: true,
-                        });
-                      }}
-                    >
-                      {strings.terminal.dialogue.composer.enable}
-                    </button>
                   </Show>
                 </DialoguePane>
               </div>

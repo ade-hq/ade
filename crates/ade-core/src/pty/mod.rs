@@ -286,6 +286,32 @@ impl Running {
             .is_some_and(crate::agents::managed::Runtime::busy)
     }
 
+    /// Commit the writer stop and seal managed dispatch under the same transport lock.
+    fn stop_for_mode_switch(&self, last_write: Option<i64>, model: Option<&str>) -> Result<bool> {
+        if self.ownership_waits() || !self.writer.resting_since(last_write) {
+            return Ok(false);
+        }
+        let mut managed = self.managed.lock().expect("managed transport poisoned");
+        if let Some(runtime) = managed.as_mut() {
+            runtime.tick(None, true).map_err(|_| rest::refused(false))?;
+            if runtime.busy() {
+                return Err(rest::refused(false));
+            }
+            if runtime
+                .observed_model()
+                .is_some_and(|seen| Some(seen) != model)
+            {
+                return Err(rest::refused(false));
+            }
+            if self.writer.stop_if_unchanged(last_write) {
+                runtime.stop_for_mode_switch();
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        Ok(self.writer.stop_if_unchanged(last_write))
+    }
+
     /// Whether a message of the person waits in the dialogue or is with the client.
     fn written_to(&self) -> bool {
         self.managed
