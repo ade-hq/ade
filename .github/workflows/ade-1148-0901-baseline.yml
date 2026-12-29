@@ -1,0 +1,115 @@
+name: ADE-1148 joined baseline
+on:
+  push:
+    branches: [DXVSI/probe-ade-1148-0901]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  typecheck:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the source and prepare Linux fixtures
+        shell: bash
+        run: |
+          node scripts/check-public.mjs
+          export GIT_INDEX_FILE="$RUNNER_TEMP/ade-1148-index"
+          git read-tree "$GITHUB_SHA"
+          git update-index --force-remove -- .github/workflows/ade-1148-0901-baseline.yml
+          test "$(git write-tree)" = b67cc47c306d050cde91c848bd47aa5d45dfafa2
+          unset GIT_INDEX_FILE
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          mkdir -p ui/dist
+      - run: cargo clippy --locked -p ade-core --tests --features sandbox -- -D warnings
+  cases:
+    if: github.repository == 'ade-hq/ade'
+    needs: typecheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the source and prepare Linux fixtures
+        shell: bash
+        run: |
+          node scripts/check-public.mjs
+          export GIT_INDEX_FILE="$RUNNER_TEMP/ade-1148-index"
+          git read-tree "$GITHUB_SHA"
+          git update-index --force-remove -- .github/workflows/ade-1148-0901-baseline.yml
+          test "$(git write-tree)" = b67cc47c306d050cde91c848bd47aa5d45dfafa2
+          unset GIT_INDEX_FILE
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          mkdir -p ui/dist
+      - name: Record the baseline and controls
+        shell: bash
+        run: |
+          logs="$RUNNER_TEMP/ade-1148-logs"
+          mkdir -p "$logs"
+          mismatches=0
+          probe() {
+            local test="$1" marker="${2:-}" status=0 log="$logs/${1##*::}.log"
+            cargo test --locked -p ade-core --lib --features sandbox "$test" -- --exact --nocapture > "$log" 2>&1 || status=$?
+            cat "$log"
+            if [[ -n "$marker" && "$status" -ne 0 ]] &&
+                grep -Fq 'test result: FAILED. 0 passed; 1 failed;' "$log" &&
+                grep -Fq "$marker" "$log"; then
+              printf 'Expected red assertion: %s\n' "$test"
+            elif [[ -z "$marker" && "$status" -eq 0 ]] &&
+                grep -Fq 'test result: ok. 1 passed; 0 failed;' "$log"; then
+              printf 'Green control: %s\n' "$test"
+            else
+              printf '::error::Unexpected result for %s (exit %s)\n' "$test" "$status"
+              mismatches=$((mismatches + 1))
+            fi
+          }
+          ipc=ipc::control::tests
+          dispatch="$ipc::return_dispatch"
+          stop="$dispatch::person_stop"
+          reset="$ipc::account_plan::standing::stopped_work::orderly_stop::after_reset"
+          hold="the person's stop must hold this dispatch"
+          probe "$dispatch::worker_attempt_two_and_review_round_two_resume_after_their_return_stops" "the work attempt must wait for the person's Resume"
+          probe "$stop::a_person_stop_before_the_next_look_keeps_the_same_dispatch" "$hold"
+          probe "$stop::the_dispatcher_can_give_held_work_to_another_agent" "$hold"
+          probe "$stop::the_persons_stop_keeps_the_dispatch_held_across_core_restart" "$hold"
+          probe "$stop::a_captured_window_restore_cannot_count_as_the_persons_start" "a held role was launched"
+          probe "$stop::the_person_can_approve_an_offer_to_start_this_held_role" "$hold"
+          probe "$stop::an_agents_start_of_a_held_role_is_refused_without_approval" "an agent's start request cannot clear a person's stop"
+          probe "$stop::an_agents_promotion_of_a_held_role_is_refused_without_approval" "an agent's promotion request cannot clear a person's stop"
+          probe "$stop::an_agents_relaunch_of_a_held_role_is_refused_without_approval" "an agent's relaunch request cannot clear a person's stop"
+          probe "$stop::an_agents_handover_of_a_held_role_is_refused_without_approval" "an agent's handover request cannot clear a person's stop"
+          probe "$stop::a_letter_waits_for_a_held_role_until_the_person_resumes_it" "$hold"
+          probe "$stop::a_persons_stop_tells_the_dispatcher_once_even_after_restart" "the dispatcher must get one hold letter"
+          probe "$stop::an_account_move_cannot_clear_the_role_stop_that_survives_reboot" "$hold"
+          probe "$stop::a_review_round_waits_when_a_person_stops_its_reviewer" "$hold"
+          probe "$stop::stop_all_lists_its_held_roles_once_and_start_all_admits_their_work" "the project must accept Stop all"
+          probe "$stop::quitting_with_stop_without_return_keeps_queued_work_held" "quit with Stop without return must be an explicit intent"
+          probe "$stop::a_natural_end_queues_approval_for_the_reassigned_lead"
+          probe "$dispatch::a_standing_worker_keeps_running_after_it_returns_a_task"
+          probe "$dispatch::deliberate_close_preserves_queued_resume_and_reasks_after_restart"
+          probe "$reset::going_on_by_core_after_reset_starts_once_and_tells_the_agent_to_read_its_task"
+          probe "$reset::by_person::a_stop_and_a_start_by_a_lead_tell_nobody"
+          test "$mismatches" -eq 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1148-joined-baseline-logs
+          path: ${{ runner.temp }}/ade-1148-logs
