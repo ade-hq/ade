@@ -1,0 +1,109 @@
+name: ADE-976 and ADE-918 and ADE-916 Windows held-store cases
+on:
+  push:
+    branches: [real/ade-976-win]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  store:
+    name: Held writes and stops (${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [native, loopback]
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the delivery tree
+        run: |
+          test "$(git rev-parse HEAD^)" = 2ea4beb17cd51292059a5fc27c9cc66b57b8cdc9
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/ade-976-win.yml
+          node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Put the files of the Windows tests on drive D
+        id: windows-test-temp
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run all 31 store and stop cases once
+        run: |
+          set -euo pipefail
+          features=sandbox
+          if [[ "${{ matrix.mode }}" == loopback ]]; then features=test-loopback,sandbox; fi
+          cases=(
+            a_tab_that_a_held_store_refused_pauses_and_loses_nothing
+            a_silent_server_of_a_stopped_agent_holds_nobody_else_up
+            the_last_answer_of_a_stopped_agent_is_still_counted
+            a_yes_after_the_stop_does_not_reach_the_server_of_the_agent
+            a_tab_that_ends_beside_a_held_store_ends_in_the_store_too
+            a_persons_stop_whose_end_was_refused_does_not_become_an_exit
+            an_end_that_is_written_on_a_later_try_still_knows_the_limit
+            a_persons_stop_comes_after_what_the_agent_has_reported
+            an_end_that_the_store_refuses_by_itself_is_tried_less_and_less_often
+            a_status_line_refused_between_its_two_writes_leaves_both_in_the_store
+            reports_beside_a_held_store_are_taken_once_each_and_in_order
+            a_limit_told_beside_a_held_store_is_stored_with_its_reset
+            a_session_whose_start_was_refused_halfway_is_verified_and_still_at_its_limit
+            an_agent_that_met_its_limit_beside_a_held_store_comes_back_after_its_reset
+            an_answer_does_not_overtake_the_stop_of_its_agent
+            a_press_beside_a_held_store_takes_place_once_when_it_is_free
+            a_press_beside_a_store_held_throughout_is_told_why_and_works_later
+            typing_goes_ahead_of_a_refused_press_and_a_switch_pressed_on_and_off_ends_off
+            a_press_on_another_agent_waits_for_no_slow_start
+            a_press_that_the_store_refuses_after_its_admission_is_not_tried_again
+            a_yes_or_no_stays_behind_the_refused_stop_of_its_agent
+            a_yes_or_no_waits_for_the_end_of_a_slow_stop_of_its_agent
+            a_yes_or_no_behind_a_stop_that_fails_takes_place_after_it
+            a_yes_or_no_behind_a_stop_that_does_not_end_is_told_so_and_works_later
+            a_yes_or_no_whose_agent_is_found_only_after_its_time_does_not_reach_it
+            a_yes_or_no_waits_for_no_press_on_another_agent
+            a_second_yes_or_no_stays_behind_the_stop_that_was_pressed_before_it
+            the_default_account_chosen_last_stays_the_default
+            each_switch_beside_a_held_store_is_set_once_it_is_free_and_untouched_after_a_no
+            a_timer_rests_after_a_pass_that_met_a_held_database
+            ade_859_a_refused_drain_keeps_the_limit_until_one_recovery
+          )
+          test "${#cases[@]}" -eq 31
+          cargo test --locked -p ade-core --features "$features" --lib -- "${cases[@]}" 2>&1 | tee held-store.log
+          for name in "${cases[@]}"; do
+            test "$(grep -Fc "::$name ... ok" held-store.log)" = 1
+          done
+          grep -F 'test result: ok. 31 passed; 0 failed; 0 ignored;' held-store.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: held-store-${{ matrix.mode }}
+          path: held-store.log
+          if-no-files-found: warn
