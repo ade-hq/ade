@@ -201,7 +201,8 @@ export function SingleAgent(props: {
   const switchMode = (managed: boolean) => {
     const current = roleTab();
     if (!current) return false;
-    toDialog();
+    if (current.state === "running" || managed) toDialog();
+    else toScreen();
     terminalsHosts.whenShown(props.controls.projectId(), (host) =>
       host.switchDialogueMode(current.id, managed),
     );

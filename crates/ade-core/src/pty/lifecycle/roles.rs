@@ -53,7 +53,7 @@ use crate::{
         },
         agents::{
             AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
-            AdapterSession, AdapterSessionMode, AdapterVerification, AnswerLanguage,
+            AdapterSession, AdapterSessionMode, AdapterState, AdapterVerification, AnswerLanguage,
             ApplyPermissionDefaultArgs, ApplyPermissionDefaultResult, ConfirmFullLimit,
             RecoveryCause, RecoveryHistoryKind, RecoverySource, RelaunchArgs, RolePermission,
             RoleProfile, RoleProfileInput, SandboxMode, SetProfileArgs, SetSandboxArgs, StartArgs,
@@ -3375,6 +3375,13 @@ impl Manager {
         role.patch_profile(args.profile);
         let session = self.session(&row)?;
         super::moves::refuse_moving(&session)?;
+        if dialogue_resume
+            && session.running().is_some_and(|process| {
+                process.generation == row.generation && process.managed_busy()
+            })
+        {
+            return Err(crate::pty::rest::refused(false));
+        }
         let (task_start, task_key) = if let Some(promotion) = &promotion {
             role.control.as_mut().ok_or_else(internal)?.set = ControlSet::Lead;
             promotion.prepare_task(service, store, &role, &row)?
@@ -3404,7 +3411,12 @@ impl Manager {
         } else {
             args.prompt.clone().or(line)
         };
-        let letter = if promotion.is_none() && !core && prompt.is_none() && role.local.is_none() {
+        // The press changes a live session's transport. It does not put it to work,
+        // even if the source exits before this launch takes the generation.
+        let switching_running =
+            dialogue_resume && matches!(row.state, State::Starting | State::Running);
+        let carries_mail = promotion.is_none() && !core && !switching_running;
+        let letter = if carries_mail && prompt.is_none() && role.local.is_none() {
             self.waiting_letter(service, store, (&row, &role))?
         } else {
             None
@@ -3416,7 +3428,7 @@ impl Manager {
             }
             None => task_start,
         };
-        let read_mail = promotion.is_none() && !core && resume.is_some() && prompt.is_none();
+        let read_mail = carries_mail && resume.is_some() && prompt.is_none();
         if read_mail && role.local.is_some() {
             let store = store.lock().expect("store poisoned");
             prompt = read_dispatch_mail(&store, &role.id)?;
@@ -3758,6 +3770,7 @@ impl Manager {
         }
         // What the person had typed when the last check began.
         let position = std::cell::Cell::new(None);
+        let brought_back = std::cell::Cell::new(false);
         let result = (|| {
             let stop = if dialogue_resume {
                 dialogue_mode::Stop::ModeSwitch {
@@ -3811,6 +3824,17 @@ impl Manager {
                             approval.sandbox(store, &launch.role)?.mode,
                         )?;
                     }
+                    if switching_running {
+                        let before = store
+                            .claude_generation(&launch.row.id, args.expect_generation)
+                            .map_err(store_failure)?;
+                        brought_back.set(
+                            before.is_some_and(|adapter| adapter.brought_back)
+                                && session
+                                    .running()
+                                    .is_none_or(|process| !process.person_wrote()),
+                        );
+                    }
                     // The question who pays can have brought new limits since the launch was planned.
                     launch.check_account_before_stop(
                         service,
@@ -3820,6 +3844,9 @@ impl Manager {
                     )
                 },
             )?;
+            if switching_running {
+                launch.plan.generation.brought_back = brought_back.get();
+            }
             let replacing = session.replace_running(store);
             launch.replaces_running = replacing.is_some();
             if let Some(position) = pristine.filter(|_| !core)
@@ -4910,8 +4937,36 @@ impl Manager {
                 }
                 let mut refusal = crate::pty::rest::refused(false);
                 if let Some(process) = process {
-                    if dialogue_resume && process.managed_busy() {
-                        return Err(refusal);
+                    if let dialogue_mode::Stop::ModeSwitch { model } = stop
+                        && process.in_dialogue()
+                    {
+                        if process.managed_busy() {
+                            return Err(refusal);
+                        }
+                        let adapter = store
+                            .claude_generation(&session.id, process.generation)
+                            .map_err(store_failure)?;
+                        if !adapter.is_some_and(|adapter| {
+                            adapter.binding.session.verification == AdapterVerification::Verified
+                                && matches!(
+                                    adapter.binding.state,
+                                    AdapterState::WaitingInput | AdapterState::AtLimit
+                                )
+                                && (!adapter.ownership_delivery_unconfirmed()
+                                    || adapter.copy_turn_finished == Some(true))
+                        }) {
+                            return Err(refusal);
+                        }
+                        let last_write = process.writer.last_write();
+                        if process.writer.line_stands() {
+                            return Err(crate::pty::rest::refused(true));
+                        }
+                        recheck(&store)?;
+                        return if process.stop_for_mode_switch(last_write, model)? {
+                            Ok(fence)
+                        } else {
+                            Err(refusal)
+                        };
                     }
                     if let Some(adapter) = store
                         .claude_generation(&session.id, process.generation)

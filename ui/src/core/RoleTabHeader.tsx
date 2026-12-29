@@ -3157,7 +3157,9 @@ function createRoleTab(props: RoleTabHeaderProps) {
     reason === undefined
       ? { kind: "ready" }
       : props.controls.client() &&
-          (reason === busyReason() || reason === strings.accounts.plan.checking)
+          (reason === busyReason() ||
+            reason === text.busy ||
+            reason === strings.accounts.plan.checking)
         ? { kind: "busy", reason }
         : { kind: "unavailable", reason };
   /**
