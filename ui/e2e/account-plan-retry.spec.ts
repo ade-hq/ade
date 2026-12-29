@@ -1002,8 +1002,8 @@ for (const width of [390, 1440]) {
   test(`ADE-1133 copy approval links to the project plan at ${width}`, async ({
     page,
   }, info) => {
-    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     await fixture(page, "copy");
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     await page.goto("/?section=overview");
     const row = page.locator(`[data-waiting="claude-copy:${teamProject.id}"]`);
     await row.locator("button.waiting-row").click();

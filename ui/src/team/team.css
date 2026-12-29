@@ -2576,6 +2576,10 @@ textarea.role-input {
     padding-inline-start: calc(var(--space-3) + 2rem + var(--space-2) + 1px);
   }
 
+  .roster-table[data-live] .copy-wait-full {
+    display: none;
+  }
+
   .roster-table[data-live] .agent-row-state {
     padding-inline-end: var(--space-2);
     overflow-wrap: normal;
@@ -3656,5 +3660,11 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     .roster-branch
     :is(.agent-row-line, .agent-row-runs) {
     padding-inline-start: 1.25rem;
+  }
+}
+
+@container (width < 52rem) {
+  .roster-table[data-live] .copy-wait-short {
+    display: none;
   }
 }

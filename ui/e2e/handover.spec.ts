@@ -3813,6 +3813,11 @@ for (const width of [390, 1440]) {
     await start(page, width, { managedClaude: true, terminals: [idle] });
     const form = await openPanel(await singleAgent(page));
     const disclosure = form.getByText(/Claude скопирует этот разговор/);
+    await expect(disclosure).toContainText("в аккаунт «Вторая подписка»");
+    await choose(form, "Аккаунт", /^Рабочий аккаунт/);
+    await expect(form.getByRole("combobox", { name: "Аккаунт" })).toContainText(
+      account.label,
+    );
     await expect(disclosure).toHaveCount(0);
     await choose(form, "Аккаунт", /^Вторая подписка/);
     await expect(disclosure).toContainText("в аккаунт «Вторая подписка»");
@@ -3837,12 +3842,37 @@ for (const width of [390, 1440]) {
     }, info) => {
       await start(page, width, {
         terminals: [
-          { ...working, agent: { ...working.agent!, notes: [note] } },
+          {
+            ...working,
+            agent: {
+              ...working.agent!,
+              state:
+                note === "ownership_question" ? "waiting_approval" : "running",
+              notes: [note],
+            },
+            ...(note === "ownership_question"
+              ? {
+                  waits: {
+                    id: "permission:1:" + Date.parse(at),
+                    reason: "permission",
+                    since: at,
+                  },
+                }
+              : {}),
+          },
         ],
       });
       const header = await singleAgent(page);
       const warning = header.getByText(words, { exact: true });
       await expect(warning).toBeVisible();
+      if (note === "ownership_question") {
+        await expect(header.getByText("Работает", { exact: true })).toHaveCount(
+          0,
+        );
+        await expect(
+          page.getByText("Ждёт вас: ничего", { exact: true }),
+        ).toHaveCount(0);
+      }
       await warning.scrollIntoViewIfNeeded();
       await shot(page, {
         path: info.outputPath(`ade-1133-${note}-ru-${width}.png`),

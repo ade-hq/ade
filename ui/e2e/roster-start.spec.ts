@@ -2359,8 +2359,12 @@ for (const width of [390, 1440]) {
       },
     });
     const line = state(page, tab);
-    await expect(line).toContainText(
-      "Ждёт вашего разрешения перенести разговор на «Claude, ночной»",
+    const full =
+      "Ждёт вашего разрешения перенести разговор на «Claude, ночной»";
+    await expect(line.locator("[title]")).toHaveAttribute("title", full);
+    await expect(line).toHaveText(
+      width === 390 ? full : "Ждёт вашего разрешения",
+      { useInnerText: true },
     );
     await page.evaluate(() => document.fonts.ready);
     await line.evaluate((element) =>

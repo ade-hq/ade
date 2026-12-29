@@ -8651,6 +8651,7 @@ export const ru: typeof en = {
       waitingFor: (reason: string) =>
         `Ждёт${reason.startsWith("пока ") ? "," : ""} ${reason}`,
       /** `waiting.sign_in` with the name of the account. */
+      waitingCopyApprovalShort: "Ждёт вашего разрешения",
       waitingCopyApproval: (account?: string) =>
         account
           ? `Ждёт вашего разрешения перенести разговор на «${account}»`
