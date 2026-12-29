@@ -2709,14 +2709,14 @@ async fn waiting_for_a_routed_codex_replacement(by_plan: bool, change: RoutedCod
         return;
     }
 
+    assert_eq!(core.machine.identity_of(launch.pid), Some(original));
+    assert!(terminal_generation(&core, terminal, 1).is_some());
     assert_eq!(response["error"]["code"], "conflict", "{response}");
     assert_eq!(response["error"]["admitted"], true, "{response}");
     assert_eq!(
         response["error"]["details"]["state"], "terms_changed",
         "{response}"
     );
-    assert_eq!(core.machine.identity_of(launch.pid), Some(original));
-    assert!(terminal_generation(&core, terminal, 1).is_some());
     assert!(
         shared
             .lock()
