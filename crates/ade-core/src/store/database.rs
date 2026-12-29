@@ -2537,6 +2537,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(original, ("Разработка".into(), None));
+        drop(before_step_40);
         drop(store);
         check(&Store::open(paths, &guard).unwrap());
     }
