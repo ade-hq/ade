@@ -32,6 +32,7 @@ enum Numbers {
     Unwritten,
     /// Between the start reserve and the vendor's own stop.
     NinetyNine,
+    NinetyNineWithHundredPercentThreshold,
     UsedUp,
     /// The vendor has refused work there, whatever its percent.
     Refused,
@@ -245,7 +246,7 @@ async fn seed_vendor(
     store_program_no(core, account, word);
     match numbers {
         Numbers::Unwritten => {}
-        Numbers::NinetyNine | Numbers::Refused => {
+        Numbers::NinetyNine | Numbers::NinetyNineWithHundredPercentThreshold | Numbers::Refused => {
             account.reading_at(core, 99, now() + HOUR, before_the_stop);
         }
         Numbers::UsedUp => account.reading_at(core, 100, now() + HOUR, before_the_stop),
@@ -278,6 +279,9 @@ async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) 
     let vendor = Vendor::install(&mut core);
     let mut owner = core.owner().await;
     let project = core.project("team");
+    if numbers == Numbers::NinetyNineWithHundredPercentThreshold {
+        project_threshold_at_vendor_limit(&core, &project);
+    }
     let account =
         Account::register(&core, &mut owner, "work", AccountClient::ClaudeCode, false).await;
     let (started, launch) = core

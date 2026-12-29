@@ -289,6 +289,19 @@ pub(super) fn approve_claude_copy(core: &Core, project: &str, accounts: &[&Accou
     transaction.commit().unwrap();
 }
 
+/// Keep the current action while giving a 99% fixture the vendor's full window.
+fn project_threshold_at_vendor_limit(core: &Core, project: &str) {
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    let mut store = handle.lock().unwrap();
+    let saved = store.limit_policy(Some(project)).unwrap();
+    let mut policy = saved.effective;
+    policy.used_percent = 100;
+    store
+        .set_limit_policy(Some(project), saved.revision, Some(policy))
+        .unwrap();
+}
+
 async fn start(owner: &mut Client, project: &str, key: &str) -> Value {
     owner
         .mutation(
