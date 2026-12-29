@@ -2348,6 +2348,21 @@ impl Manager {
         letter: &crate::wire::tasks::TaskQueuedDispatch,
     ) {
         use crate::wire::tasks::TaskDispatchQueueState::{Admitted, Queued};
+        // The owner reads held work with role.list, including queued letters without errors.
+        if store
+            .person_stop(&letter.target_role_id)
+            .ok()
+            .flatten()
+            .is_some()
+            && let Ok(Some(mut role)) = store.role(&letter.target_role_id)
+            && role.removed_at.is_none()
+        {
+            self.live_role_view(store, &mut role);
+            let project = Some(role.project_id.clone());
+            service
+                .hub
+                .publish(SubscriptionData::RoleUpdated { role }, project);
+        }
         // Only one with a refusal shows in the tab, and an admitted one brings the tab itself.
         if letter.error.is_none() && matches!(letter.state, Queued | Admitted) {
             return;

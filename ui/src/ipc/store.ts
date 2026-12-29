@@ -8,6 +8,7 @@ import type {
   Common_AdapterRole,
   Common_ControlApproval,
   Common_ControlSession,
+  Common_person_stopped_work,
   Common_ProjectCreation,
   Wire,
 } from "./wire.generated";
@@ -133,6 +134,9 @@ export function createCoreStore(
     readonly Common_ControlSession[]
   >([]);
   const [roles, setRoles] = createSignal<readonly Common_AdapterRole[]>([]);
+  const [heldWork, setHeldWork] = createSignal<
+    readonly Common_person_stopped_work[]
+  >([]);
   const [rolesReady, setRolesReady] = createSignal(false);
   const [clientVersions, setClientVersions] = createSignal<
     ReadonlyMap<string, EventData<"account.client_version.updated">>
@@ -199,6 +203,8 @@ export function createCoreStore(
   const projectId = scope.project_id;
   let cursor: Cursor | undefined;
   let current: Subscription | undefined;
+  let heldChange = 0;
+  const heldProjectChanges = new Map<string, number>();
 
   function accountsChanged(clients: readonly Common_AccountClient[]) {
     accountReadRevision = ++accountRevision;
@@ -229,6 +235,8 @@ export function createCoreStore(
     setSessions([]);
     setRolesReady(false);
     setRoles([]);
+    heldProjectChanges.clear();
+    setHeldWork([]);
     setProjectAccountChanges(projectAccountRevisions);
     setMoveEnds(new Map());
     // A snapshot starts the picture over: a new core instance, or a journal that no longer reaches
@@ -252,11 +260,15 @@ export function createCoreStore(
       case "project.updated":
         setProjects((items) => upsert(items, event.data.project, id));
         break;
-      case "project.removed":
-        setProjects((items) =>
-          items.filter(({ id }) => id !== event.data.project_id),
+      case "project.removed": {
+        const { project_id: projectId } = event.data;
+        heldProjectChanges.set(projectId, ++heldChange);
+        setProjects((items) => items.filter(({ id }) => id !== projectId));
+        setHeldWork((items) =>
+          items.filter((work) => work.project_id !== projectId),
         );
         break;
+      }
       case "project.creation.added":
       case "project.creation.updated":
         setCreations((items) => upsert(items, event.data.creation, id));
@@ -390,14 +402,29 @@ export function createCoreStore(
       }
       case "role.added":
       case "role.updated": {
-        rememberRole(event.data.role);
+        const { role } = event.data;
+        const wasEnded = roles().some(
+          (known) => known.id === role.id && known.state === "ended",
+        );
+        rememberRole(role);
+        if (
+          wasEnded ||
+          role.state === "ended" ||
+          heldWork().some((work) => work.role_id === role.id)
+        ) {
+          heldProjectChanges.set(role.project_id, ++heldChange);
+          void readHeldWork(role.project_id).catch(() => undefined);
+        }
         break;
       }
-      case "role.removed":
-        setRoles((items) =>
-          items.filter(({ id }) => id !== event.data.role_id),
-        );
+      case "role.removed": {
+        const { role_id: roleId, project_id: projectId } = event.data;
+        heldProjectChanges.set(projectId, ++heldChange);
+        setRoles((items) => items.filter(({ id }) => id !== roleId));
+        setHeldWork((items) => items.filter((work) => work.role_id !== roleId));
+        void readHeldWork(projectId).catch(() => undefined);
         break;
+      }
     }
   }
 
@@ -412,6 +439,7 @@ export function createCoreStore(
   /** The control and roles topics need their own lists after a snapshot. */
   function readControl(subscription: Subscription, sub: number) {
     const { client } = subscription;
+    const change = heldChange;
     const currentRead = () =>
       current === subscription && subscription.sub === sub;
     void Promise.allSettled([
@@ -427,14 +455,45 @@ export function createCoreStore(
       client.request(
         "role.list",
         {},
-        ({ roles }) => {
+        ({ roles, held_work }) => {
           if (!currentRead()) return;
           setRoles(roles.filter((role) => role.removed_at === null));
+          // Each change during this read has its own project refresh or removal.
+          const changed = (work: Common_person_stopped_work) =>
+            (heldProjectChanges.get(work.project_id) ?? 0) > change;
+          setHeldWork((items) => [
+            ...items.filter(changed),
+            ...(held_work ?? []).filter((work) => !changed(work)),
+          ]);
           setRolesReady(true);
         },
         { background: true },
       ),
     ]);
+  }
+
+  async function readHeldWork(projectId: string) {
+    const subscription = current;
+    const sub = subscription?.sub;
+    if (!subscription || sub === undefined) return;
+    const change = heldProjectChanges.get(projectId);
+    await subscription.client.request(
+      "role.list",
+      { project_id: projectId },
+      ({ held_work }) => {
+        if (
+          current !== subscription ||
+          subscription.sub !== sub ||
+          heldProjectChanges.get(projectId) !== change
+        )
+          return;
+        setHeldWork((items) => [
+          ...items.filter((item) => item.project_id !== projectId),
+          ...(held_work ?? []),
+        ]);
+      },
+      { background: true },
+    );
   }
 
   /** Every approval the core keeps; a refused read is said, not left out. */
@@ -649,6 +708,8 @@ export function createCoreStore(
     sessions,
     roles,
     rolesReady,
+    heldWork,
+    readHeldWork,
     rememberRole,
     clientVersions,
     installs,

@@ -95,6 +95,7 @@ pub(crate) fn capture(
         tabs: Vec::new(),
         roles: Vec::new(),
         committed: false,
+        person_stop_operation: None,
     };
     for row in store.terminals(None, false)? {
         list.tabs.push(row.id.clone());
@@ -402,6 +403,15 @@ impl Manager {
         entry: &RestoreRole,
         by_another: &mut bool,
     ) -> Result<Option<RestoreOutcome>> {
+        if store
+            .lock()
+            .expect("store poisoned")
+            .person_stop(&entry.role_id)
+            .map_err(store_failure)?
+            .is_some()
+        {
+            return Ok(None);
+        }
         if entry.client == AccountClient::ClaudeCode {
             crate::pty::managed::prepare_inherited(
                 service,

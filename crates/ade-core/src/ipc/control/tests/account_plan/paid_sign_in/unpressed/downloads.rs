@@ -34,17 +34,14 @@ impl Waiting {
                 {}
             }),
         );
-        let lead = case.lead().await;
+        let mut lead = case.lead().await;
         let role = case.working().await;
         plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
         let dialogue = json!({"managed": true});
         let second = role.relaunch(&mut case.owner, 1, dialogue).await;
         let stops = stop(ok(&second));
         if !works {
-            ok(&case
-                .owner
-                .mutation("agent.stop", stops, Uuid::now_v7())
-                .await);
+            ok(&lead.mutation("agent.stop", stops, Uuid::now_v7()).await);
         }
 
         fs::remove_file(program).unwrap();

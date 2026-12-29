@@ -1340,15 +1340,7 @@ fn report_review_and_commit_merge_commands() {
     assert_eq!(dispatch["state"], "queued");
     assert_eq!(dispatch["attempt"], 2);
     assert!(retry.get("assignment_id").is_none());
-    owner.call(
-        "agent.stop",
-        json!({
-            "role_id":worker["role"]["id"],
-            "expect_generation":worker["terminal"]["generation"],
-            "stop_now":true
-        }),
-        Some(Uuid::now_v7()),
-    );
+    fs::write(root.temp.path().join("worker.finish"), b"").unwrap();
     let card = pending(&mut owner, &project);
     assert_eq!(card["op"], "task.dispatch");
     assert_eq!(card["requester"]["role_id"], pm["role"]["id"]);

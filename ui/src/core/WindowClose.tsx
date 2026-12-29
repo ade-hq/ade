@@ -10,7 +10,7 @@ import { settingText } from "./settings-registry";
 
 export const closeBehaviors = ["keep", "stop", "ask"] as const;
 export type CloseBehavior = (typeof closeBehaviors)[number];
-export type CloseChoice = Exclude<CloseBehavior, "ask">;
+export type CloseChoice = Exclude<CloseBehavior, "ask"> | "stopWithoutReturn";
 
 export type ClosePrompt =
   | { state: "ask"; error?: boolean }
@@ -229,6 +229,12 @@ export function WindowCloseDialog(props: {
                       </div>
                     )}
                   </For>
+                  <button
+                    type="button"
+                    onClick={() => props.choose("stopWithoutReturn", false)}
+                  >
+                    {text.stopWithoutReturn}
+                  </button>
                 </div>
               </>
             )}

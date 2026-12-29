@@ -62,7 +62,14 @@ import { UnreadMail } from "./UnreadMail";
 import { useControlActions } from "./ApprovalRows";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { hookStatus } from "./hook-status";
-import { createAnswerView, ErrorMessage, PressNote, Progress } from "./parts";
+import {
+  createAnswerView,
+  ErrorMessage,
+  PressNote,
+  Progress,
+  useCore,
+} from "./parts";
+import { PersonStopButton } from "./PersonStopButton";
 import { moveErrorText } from "./moves";
 import { plainModel, roleModel, rosterModel } from "./roster-model";
 import {
@@ -978,6 +985,7 @@ export function CoreRoster(props: {
   const titleId = createUniqueId();
   const columns = text.roster.columns;
   const { terminals, waiting, failed, count } = props.roster;
+  const core = useCore();
   const control = useControlActions();
   // A line that comes under one row moves the rows below it, so it waits for a press to end.
   const press = createPress();
@@ -1325,29 +1333,51 @@ export function CoreRoster(props: {
   };
   const content = () => (
     <section class="team-section" aria-labelledby={titleId}>
-      <div class="team-section-head">
+      <div class="team-section-head roster-heading">
         <h3 id={titleId} tabindex="-1" data-view-title>
           {text.roster.title}
         </h3>
         <span class="count">
           {strings.number(count() + standalone().length)}
         </span>
-        <Show
-          when={
-            props.controls.roleAvailable() &&
-            (!props.adding || props.adding.kind === "pm")
-          }
-        >
-          <button
-            ref={(element) => (addButton = element)}
-            type="button"
-            class="roster-add ov-button"
-            disabled={props.controls.busy() || props.adoption.checking()}
-            onClick={(event) => add(event.currentTarget)}
+        <div class="roster-heading-actions">
+          <Show
+            when={
+              core?.projectAgents &&
+              terminals().some(
+                (tab) =>
+                  tab.agent &&
+                  (tab.state === "running" || tab.state === "starting"),
+              )
+                ? core.projectAgents
+                : undefined
+            }
           >
-            {text.roster.add}
-          </button>
-        </Show>
+            {(run) => (
+              <PersonStopButton
+                projectId={props.controls.projectId()}
+                run={run()}
+                action="stop_all"
+              />
+            )}
+          </Show>
+          <Show
+            when={
+              props.controls.roleAvailable() &&
+              (!props.adding || props.adding.kind === "pm")
+            }
+          >
+            <button
+              ref={(element) => (addButton = element)}
+              type="button"
+              class="roster-add ov-button"
+              disabled={props.controls.busy() || props.adoption.checking()}
+              onClick={(event) => add(event.currentTarget)}
+            >
+              {text.roster.add}
+            </button>
+          </Show>
+        </div>
       </div>
       <Show when={!props.adding && props.roster.missingPm()}>
         <MissingPm

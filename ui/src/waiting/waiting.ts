@@ -615,6 +615,17 @@ export function createWaiting(source: ProjectsSource) {
     ReadonlyMap<string, VerdictOperation>
   >(new Map());
 
+  const stoppedProjects = createMemo(() => {
+    const byProject = new Map<string, string[]>();
+    for (const work of core?.heldWork?.() ?? []) {
+      const roles = byProject.get(work.project_id) ?? [];
+      roles.push(
+        partyName(work.project_id, { kind: "role", role_id: work.role_id }),
+      );
+      byProject.set(work.project_id, roles);
+    }
+    return [...byProject].map(([id, roles]) => ({ id, roles }));
+  });
   return {
     ...kinds,
     copyLabels,
@@ -637,9 +648,14 @@ export function createWaiting(source: ProjectsSource) {
         reader?.refresh();
       }
     },
+    stoppedProjects,
+    projectAgents: core?.projectAgents,
     /** The rows of every kind together: what the left panel says. */
     total: createMemo(() =>
-      waitingKinds.reduce((sum, kind) => sum + kinds[kind]().rows.length, 0),
+      waitingKinds.reduce(
+        (sum, kind) => sum + kinds[kind]().rows.length,
+        stoppedProjects().length,
+      ),
     ),
     /** Whether any list is still on its way, also beside one that failed. */
     loading: createMemo(() =>

@@ -646,14 +646,19 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture.room(&account);
     // The store as the release before recovery left it: schema 19, no recovery tables.
     fixture.core.stop(&mut *fixture.connection);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM task_dispatch_queue"), 0);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM task_return_stops"), 0);
     fixture
         .db()
         .execute_batch(
-            "DROP TRIGGER revoke_claude_copy_on_account_change;
+            "DROP TRIGGER clear_person_stop_on_role_removal;
+             DROP TABLE role_person_stops;
+             DROP TABLE task_dispatch_queue;
+             DROP TABLE task_return_stops;
+             DROP TRIGGER revoke_claude_copy_on_account_change;
              DROP TRIGGER revoke_claude_copy_on_project_removal;
              DROP TABLE project_claude_copy_accounts;
              ALTER TABLE project_account_settings DROP COLUMN all_accounts;
-             ALTER TABLE task_dispatch_queue DROP COLUMN idle_input;
              ALTER TABLE roles DROP COLUMN legacy_title;
              ALTER TABLE roles DROP COLUMN local;
              ALTER TABLE usage_buckets DROP COLUMN local_engine;
@@ -703,9 +708,13 @@ fn an_older_store_migrates_with_every_role_off() {
              PRAGMA user_version = 19;",
         )
         .unwrap();
+    fixture
+        .db()
+        .execute_batch(include_str!("../../../src/store/schema-v19.sql"))
+        .unwrap();
     let platform = fixture.machine.another_instance();
     (fixture.core, fixture.connection) = connect(platform, &fixture.machine, &fixture.bin);
-    assert_eq!(fixture.count("PRAGMA user_version"), 43);
+    assert_eq!(fixture.count("PRAGMA user_version"), 44);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM role_recovery"), 0);
     assert!(fixture.role_view(&role).get("recovery").is_none());
 

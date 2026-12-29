@@ -64,6 +64,7 @@ import {
   createAction,
   createAnswerView,
   Progress,
+  useCore,
   type AnswerView,
 } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
@@ -1419,6 +1420,7 @@ export function ProjectTerminals(props: {
   /** Where a role works, for its «⋯». */
   places?: RolePlaces;
 }) {
+  const core = useCore();
   const heading = createUniqueId();
   const panelId = createUniqueId();
   const checkout = createUniqueId();
@@ -2016,6 +2018,12 @@ export function ProjectTerminals(props: {
             codexNoticeShown={codexNoticeShown(id)}
             accountPlan={accountPlan}
             onDialog={props.sandbox || managed() ? undefined : showDialogue}
+            heldTask={
+              core
+                ?.heldWork?.()
+                .find((work) => work.role_id === terminal()?.agent?.role_id)
+                ?.task
+            }
             stoppedStartMount={
               stoppedRole() && terminalShown() ? stoppedStart() : undefined
             }

@@ -1992,6 +1992,28 @@
    role's row actions, the role form shared with «Новый проект», and the
    removed roles' history. */
 
+.roster-heading {
+  flex-wrap: wrap;
+}
+
+.roster-heading-actions {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin-inline-start: auto;
+  max-inline-size: 100%;
+}
+
+.roster-heading-actions:empty {
+  display: none;
+}
+
+@container (width < 30rem) {
+  .roster-heading-actions {
+    flex-basis: 100%;
+  }
+}
+
 .team-section-head .roster-add {
   margin-inline-start: auto;
 }

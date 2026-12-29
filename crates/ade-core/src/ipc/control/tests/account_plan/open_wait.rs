@@ -549,7 +549,7 @@ async fn a_local_promotion_asks_about_the_role_and_server_before_discovery() {
     let (mut pm, _) = core.capability(&pm).await;
     let (worker, source) = start_role(&core, &mut owner, &pair, "worker", None).await;
     let _peer = verified_claude(&core, &worker["terminal"], &source, false).await;
-    ok(&owner
+    ok(&pm
         .mutation("agent.stop", stop(&worker), Uuid::now_v7())
         .await);
 

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     JsonObject,
     agents::{AccountClient, AdapterAgentMode},
-    common::{Error, Uuid7},
+    common::{Error, ErrorCode, Uuid7},
     envelope::Success,
 };
 
@@ -219,6 +219,24 @@ pub struct SandboxRemoveArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxCreateResult {
     pub project: Project,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentsBatchResult {
+    pub held_projects: Vec<HeldProject>,
+    pub failures: Vec<AgentFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldProject {
+    pub project_id: Uuid7,
+    pub role_ids: Vec<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentFailure {
+    pub role_id: Uuid7,
+    pub error: Error<ErrorCode>,
 }
 
 pub type ListResponse = Success<ListResult>;

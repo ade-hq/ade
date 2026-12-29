@@ -362,6 +362,7 @@ fn outgoing(
     refuse(store, &role.id)?;
     let terminal = role_terminal(store, &role)?;
     expect_generation(terminal.generation, Some(args.generation))?;
+    let _ = super::roles::person_stop::check_release(store, &role, None)?;
     let location = role_location(service, store, project, &role_cwd(&terminal))?;
     let selected = &args.pick.selected;
     let effort: Option<String> = selected.launch_effort.map(|effort| effort.name().into());
@@ -481,6 +482,8 @@ impl Manager {
             refuse(&db, args.role_id)?;
             let current = super::terminal(&db, &terminal.id)?;
             expect_generation(current.generation, Some(args.generation))?;
+            let role = live_role(&db, args.role_id)?;
+            let _ = super::roles::person_stop::check_release(&db, &role, None)?;
             let mark = db
                 .recovery_mark(&terminal.id, args.generation)
                 .map_err(store_failure)?;
@@ -637,6 +640,8 @@ impl Manager {
         let pick = &args.pick;
         let account = || {
             let db = store.lock().expect("store poisoned");
+            let role = live_role(&db, args.role_id)?;
+            let _ = super::roles::person_stop::check_release(&db, &role, None)?;
             pick.recheck(service, &db, None).map_err(|cause| {
                 // The tab shows why the account was left out, and its reading tells that best.
                 let row = db.account(&pick.selected.account_id).ok().flatten();
@@ -743,7 +748,7 @@ impl Manager {
                     .or_else(|| args.account_id.clone()),
                 session: AdapterSessionMode::New,
             };
-            let (role, terminal, snapshot, location, sandbox, project_record) = {
+            let (role, terminal, snapshot, location, sandbox, project_record, release) = {
                 let db = store.lock().expect("store poisoned");
                 if let Some(result) = receipt.check(&*db)? {
                     return Ok(result);
@@ -792,7 +797,13 @@ impl Manager {
                 )?;
                 refuse_held(&db, snapshot.to.account_id.as_deref())?;
                 let project = role_project_record(&db, &project)?;
-                (role, terminal, snapshot, location, sandbox, project)
+                let release = db
+                    .person_stop(&role.id)
+                    .map_err(store_failure)?
+                    .map(|(id, _)| id);
+                (
+                    role, terminal, snapshot, location, sandbox, project, release,
+                )
             };
             let session = self.session(&terminal)?;
             super::moves::refuse_moving(&session)?;
@@ -831,6 +842,7 @@ impl Manager {
             request_record.sandbox = args.sandbox.map(|_| sandbox);
             request_record.sandbox_saved = Some(role.sandbox_preference());
             request_record.profile = args.profile;
+            request_record.person_stop_release = release;
             let receipt = role_receipt(receipt, &terminal, &role, location.task.clone());
             let mut row = HandoverRecord {
                 id: id.to_string(),
@@ -1598,6 +1610,11 @@ impl Flow<'_> {
             }
             let project = role_project_record(&db, &project).map_err(|_| stale())?;
             let sandbox = self.check_sandbox(&db, &role)?;
+            let _ = super::roles::person_stop::check_release(
+                &db,
+                &role,
+                self.row.request.person_stop_release.as_deref(),
+            )?;
             (role, terminal, location, project, sandbox)
         };
         // Plan before checking the digest so account refresh cannot widen the
@@ -1693,6 +1710,7 @@ impl Flow<'_> {
             launch.account_pick = Some(pick.clone());
         }
         launch.sandbox = sandbox;
+        launch.person_stop_release = self.row.request.person_stop_release.clone();
         launch.handover = Some(self.row.clone());
         launch.recovery = self.recovery.take();
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Handover;

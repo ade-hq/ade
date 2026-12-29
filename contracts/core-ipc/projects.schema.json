@@ -482,6 +482,73 @@
         }
       }
     },
+    "agents_stop_all_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": ["op_id"],
+      "properties": {
+        "op": { "const": "project.agents.stop_all" },
+        "args": {
+          "type": "object",
+          "required": ["project_id"],
+          "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "agents_stop_all_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "#/$defs/agents_batch_result" } }
+    },
+    "agents_start_all_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": ["op_id"],
+      "properties": {
+        "op": { "const": "project.agents.start_all" },
+        "args": {
+          "type": "object",
+          "required": ["project_id"],
+          "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "agents_start_all_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "#/$defs/agents_batch_result" } }
+    },
+    "agents_batch_result": {
+      "type": "object",
+      "required": ["held_projects", "failures"],
+      "properties": {
+        "held_projects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["project_id", "role_ids"],
+            "properties": {
+              "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+              "role_ids": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Uuid7" } }
+            },
+            "additionalProperties": false
+          }
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["role_id", "error"],
+            "properties": {
+              "role_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+              "error": { "$ref": "common.schema.json#/$defs/Error" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "run_stop_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {

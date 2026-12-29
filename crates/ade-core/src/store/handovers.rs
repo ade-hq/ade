@@ -63,6 +63,9 @@ pub struct HandoverRequestRecord {
     /// it, or the project has no plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) account_from: Option<HandoverAccount>,
+    /// The exact hold the person's handover is allowed to release after verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) person_stop_release: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +97,7 @@ impl HandoverRequestRecord {
             owner_note_set: request.owner_note.is_some(),
             explicit_account: false,
             account_from: None,
+            person_stop_release: None,
             sandbox: None,
             sandbox_saved: None,
             profile: None,

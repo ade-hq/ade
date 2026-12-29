@@ -95,6 +95,7 @@ impl ProcessSupervisor for FixtureProcesses {
 }
 
 struct Launch {
+    process: Arc<ProcCtx>,
     generation: u64,
     client: &'static str,
     args: Vec<String>,
@@ -254,7 +255,7 @@ impl Fixture {
                     } else if args == ["app-server"] {
                         codex_account(&ctx);
                     } else {
-                        record_launch(&ctx, name, args, &send);
+                        record_launch(Arc::new(ctx), name, args, &send);
                     }
                 }),
             );
@@ -547,7 +548,7 @@ fn codex_account(ctx: &ProcCtx) {
 }
 
 fn record_launch(
-    ctx: &ProcCtx,
+    ctx: Arc<ProcCtx>,
     client: &'static str,
     args: Vec<String>,
     send: &mpsc::Sender<Launch>,
@@ -563,6 +564,7 @@ fn record_launch(
         .unwrap();
     if send
         .send(Launch {
+            process: Arc::clone(&ctx),
             generation,
             client,
             args,
@@ -1911,6 +1913,7 @@ mod account_relaunch {
     use chrono::{SecondsFormat, TimeDelta, Utc};
 
     struct MoveFixture {
+        source_process: Arc<ProcCtx>,
         fixture: Fixture,
         started: Value,
         source: Value,
@@ -1949,6 +1952,7 @@ mod account_relaunch {
             fs::create_dir_all(source_transcript.parent().unwrap()).unwrap();
             fs::write(&source_transcript, "{\"type\":\"user\"}\n").unwrap();
             let setup = Self {
+                source_process: launch.process,
                 fixture,
                 started,
                 source,
@@ -2220,11 +2224,15 @@ mod account_relaunch {
                 setup.wait_for_admission(op_id);
                 stream
             });
-            let stopped = setup.fixture.write(
-                "agent.stop",
-                json!({"role_id":setup.started["role"]["id"],"expect_generation":1}),
-            );
-            assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
+            if exits_during_wait {
+                setup.source_process.exit(0);
+            } else {
+                let stopped = setup.fixture.write(
+                    "agent.stop",
+                    json!({"role_id":setup.started["role"]["id"],"expect_generation":1}),
+                );
+                assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
+            }
 
             let mut stream = pending.unwrap_or_else(|| setup.send(op_id, wait_ms));
             let launch = setup.fixture.launch.recv_timeout(BOUND).unwrap();
@@ -2237,6 +2245,42 @@ mod account_relaunch {
             assert_eq!(result["move"]["outcome"], "moved");
             assert!(result["move"]["evidence"].is_null());
         }
+    }
+
+    #[test]
+    fn a_persons_later_stop_wins_over_a_relaunch_waiting_for_idle() {
+        if std::env::consts::OS != "linux" {
+            return;
+        }
+        let mut setup = MoveFixture::new();
+        let op_id = Uuid::now_v7();
+        let mut stream = setup.send(op_id, 10_000);
+        setup.wait_for_admission(op_id);
+        let stopped = setup.fixture.write(
+            "agent.stop",
+            json!({"role_id":setup.started["role"]["id"],"expect_generation":1}),
+        );
+        assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
+        let reply = setup.fixture.core.read(&mut *stream);
+        assert_eq!(reply["error"]["code"], "conflict", "{reply}");
+        assert_eq!(
+            reply["error"]["details"]["reason"], "stopped_by_person",
+            "{reply}"
+        );
+        assert!(matches!(
+            setup.fixture.launch.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        let generation: i64 = setup
+            .fixture
+            .db
+            .query_row(
+                "SELECT generation FROM terminals WHERE id = ?1",
+                [setup.started["terminal"]["id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(generation, 1);
     }
 
     #[test]
@@ -2544,7 +2588,7 @@ fn v13_preserves_populated_v12_moves_and_recovers_a_relaunch_receipt() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let mut store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(43));
+    assert_eq!(status.schema_version, Some(44));
     let connection = Connection::open(database).unwrap();
     let v12_backup: String = connection
         .query_row(

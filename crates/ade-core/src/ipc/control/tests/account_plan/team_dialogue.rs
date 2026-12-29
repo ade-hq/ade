@@ -327,7 +327,7 @@ async fn an_agents_relaunch_on_a_server_needs_approval_before_the_key_and_the_se
             "worker",
         )
         .await;
-    ok(&owner
+    ok(&pm
         .mutation("agent.stop", stop(&worker), Uuid::now_v7())
         .await);
     // A start of the role would find its client here, and go on to the key and the server.

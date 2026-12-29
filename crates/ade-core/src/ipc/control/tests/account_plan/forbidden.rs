@@ -148,7 +148,7 @@ async fn an_agent_starts_nobody_past_the_rules_on_the_account_the_person_chose()
     let allowed = [OPUS, "high"];
     let role = working(&core, &mut owner, &pair.project, &pair.second, allowed).await;
     let stopped = stop(&role.started);
-    ok(&owner.mutation("agent.stop", stopped, Uuid::now_v7()).await);
+    ok(&pm.mutation("agent.stop", stopped, Uuid::now_v7()).await);
 
     let named = json!({"model":FABLE, "effort":"medium"});
     let args = start_args(&pair.project, "worker", named);
@@ -168,7 +168,7 @@ async fn an_agent_starts_no_stopped_role_on_a_model_that_is_paused_since() {
     let saved = [SONNET, "high"];
     let role = working(&core, &mut pm, &pair.project, &pair.second, saved).await;
     let stopped = stop(&role.started);
-    ok(&owner.mutation("agent.stop", stopped, Uuid::now_v7()).await);
+    ok(&pm.mutation("agent.stop", stopped, Uuid::now_v7()).await);
     pause(&core, SONNET);
 
     let named = json!({"account_id":pair.second.id});

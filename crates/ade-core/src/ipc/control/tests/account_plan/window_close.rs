@@ -516,3 +516,168 @@ async fn the_request_right_after_a_cancelled_close_is_admitted() {
     ok(&owner.req("core.cancel_window_close", json!({})).await);
     ok(&owner.req("terminal.list", json!({})).await);
 }
+
+async fn awaiting_reset(core: &mut Core) -> (Pair, Worker) {
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(core, &mut owner, false).await;
+    plan(
+        core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None)],
+        &[],
+        false,
+    );
+    let mut worker = works(core, &mut owner, &pair.project, &pair.first, "limited").await;
+    reaches_its_limit(core, &mut worker, &pair.first).await;
+    ok(&owner
+        .req(
+            "role.recovery.set",
+            json!({"role_id":worker.id,"on_reboot":false,"on_reset":true,
+                "on_crash":false,"authority":"ade","expect_revision":0}),
+        )
+        .await);
+    core.restart();
+    (pair, worker)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_durable_person_stop_preempts_the_next_recovery_check() {
+    use crate::{
+        pty::lifecycle::roles::recovery::Attempt, supervisor::recovery_reason::RecoveryEndReason,
+    };
+
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let (_, worker) = awaiting_reset(&mut core).await;
+    let _owner = core.owner().await;
+    let role = worker.id.as_str().unwrap();
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    let episode = shared.lock().unwrap().open_episode(role).unwrap().unwrap();
+    let stop = Uuid::now_v7().to_string();
+    // Model a hold already written by a batch whose child stop could not finish.
+    core.db()
+        .execute(
+            "INSERT INTO role_person_stops (role_id, operation_id, stopped_at, actor)
+             VALUES (?1, ?2, ?3, 'owner')",
+            params![role, stop, now()],
+        )
+        .unwrap();
+    let (attempt, _, _) = service
+        .pty
+        .recover_role(&service, &shared, &episode, &stop, None);
+    assert!(matches!(
+        attempt,
+        Attempt::Cancel(RecoveryEndReason::Stopped)
+    ));
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_committed_quit_without_restore_cancels_waiting_recovery() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let (_, worker) = awaiting_reset(&mut core).await;
+    let role = worker.id.as_str().unwrap();
+    let mut owner = core.owner().await;
+    let shared = core.service().store_handle().unwrap();
+    let episode = shared.lock().unwrap().open_episode(role).unwrap().unwrap();
+
+    let op_id = Uuid::now_v7();
+    assert_stopped(
+        &owner
+            .mutation("core.prepare_window_close", json!({"restore":false}), op_id)
+            .await,
+        &[],
+    );
+    {
+        let store = shared.lock().unwrap();
+        assert_eq!(
+            store.person_stop(role).unwrap().unwrap().0,
+            op_id.to_string()
+        );
+        assert_eq!(store.open_episode(role).unwrap().unwrap().id, episode.id);
+    }
+    drop(shared);
+
+    // Read the ordered shutdown's commit before another core can run recovery.
+    stop_core(&mut core);
+    let db = Connection::open_with_flags(&core.store, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let outcome: (String, String) = db
+        .query_row(
+            "SELECT state, reason FROM recovery_episodes WHERE id = ?1",
+            [&episode.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(outcome, ("cancelled".into(), "stopped".into()));
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_quit_without_restore_clears_only_its_holds_on_roles_left_open() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let (pair, limited) = awaiting_reset(&mut core).await;
+    let mut owner = core.owner().await;
+    let draft = rests(&core, &mut owner, &pair.project, &pair.second, "draft").await;
+    let closed = rests(&core, &mut owner, &pair.project, &pair.second, "closed").await;
+    let prior = rests(&core, &mut owner, &pair.project, &pair.second, "prior").await;
+    let prior_stop = Uuid::now_v7();
+    ok(&owner
+        .mutation(
+            "agent.stop",
+            json!({"role_id":prior.id,"expect_generation":1,"stop_now":true}),
+            prior_stop,
+        )
+        .await);
+    let draft_terminal = draft.terminal["id"].as_str().unwrap();
+    core.service()
+        .pty
+        .test_type(draft_terminal, b"unsent draft");
+
+    let op_id = Uuid::now_v7();
+    let mut window = core.owner().await;
+    let prepared = window
+        .mutation("core.prepare_window_close", json!({"restore":false}), op_id)
+        .await;
+    let prepared = ok(&prepared);
+    assert_eq!(
+        prepared["stopped"].as_array().unwrap().len(),
+        1,
+        "{prepared}"
+    );
+    assert_eq!(prepared["stopped"][0]["role_id"], closed.id);
+    assert_eq!(
+        prepared["failures"].as_array().unwrap().len(),
+        1,
+        "{prepared}"
+    );
+    assert_eq!(prepared["failures"][0]["role_id"], draft.id);
+    assert_eq!(prepared["failures"][0]["reason"], "draft_possible");
+
+    let shared = core.service().store_handle().unwrap();
+    let held = |worker: &Worker| {
+        shared
+            .lock()
+            .unwrap()
+            .person_stop(worker.id.as_str().unwrap())
+            .unwrap()
+            .map(|(id, _)| id)
+    };
+    assert_eq!(held(&draft), Some(op_id.to_string()));
+    assert_eq!(held(&limited), Some(op_id.to_string()));
+    assert_eq!(held(&closed), Some(op_id.to_string()));
+    ok(&window.req("core.cancel_window_close", json!({})).await);
+    assert_eq!(held(&draft), None);
+    assert_eq!(held(&limited), None);
+    assert_eq!(held(&closed), Some(op_id.to_string()));
+    assert_eq!(held(&prior), Some(prior_stop.to_string()));
+    assert!(core.machine.identity_of(draft.launch.pid).is_some());
+    assert!(
+        shared
+            .lock()
+            .unwrap()
+            .open_episode(limited.id.as_str().unwrap())
+            .unwrap()
+            .is_some()
+    );
+    assert_no_launch(&core);
+}

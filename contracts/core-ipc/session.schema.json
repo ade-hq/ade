@@ -286,7 +286,9 @@
           "const": "core.prepare_window_close"
         },
         "args": {
-          "$ref": "#/$defs/Empty"
+          "type": "object",
+          "properties": { "restore": { "type": "boolean" } },
+          "additionalProperties": false
         }
       },
       "unevaluatedProperties": false

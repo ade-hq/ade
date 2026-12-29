@@ -1223,6 +1223,7 @@ impl Service {
                         tasks::dispatch_queue::supersede(&store, &mut task, &mut mutation, at)?;
                         let dispatcher = record::actor(caller)?;
                         let mut dispatch = tasks::dispatch_queue::new_dispatch(
+                            &store,
                             &receipt,
                             args,
                             terminal,

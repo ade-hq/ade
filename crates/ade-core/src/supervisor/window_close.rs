@@ -28,7 +28,7 @@ use crate::{
     },
 };
 
-use super::{Service, now};
+use super::{Service, duty, now};
 
 type Result<T> = std::result::Result<T, Error<ErrorCode>>;
 
@@ -150,6 +150,7 @@ impl Service {
         &self,
         connection: ConnectionId,
         receipt: &Receipt,
+        restore: bool,
     ) -> Result<JsonObject> {
         let store = self.store_handle().ok_or_else(internal)?;
         let progress = OperationProgress {
@@ -184,9 +185,40 @@ impl Service {
             let admitted = capture(&self.pty, &db)
                 .map_err(|_| internal())
                 .and_then(|list| {
+                    let mut list = list;
+                    let mark = (!restore)
+                        .then(|| {
+                            crate::store::person_stop::PersonStop::new(
+                                &receipt.request.principal,
+                                receipt.request.op_id.to_string(),
+                                now(),
+                            )
+                        })
+                        .flatten();
+                    list.person_stop_operation =
+                        mark.as_ref().map(|mark| mark.operation_id.clone());
                     let serialized = serde_json::to_string(&list).map_err(|_| internal())?;
-                    let changes = [Change::PutWindowClose { list: &serialized }];
-                    Ok((receipt.admit(&mut db, &progress, &changes)?, list))
+                    let mut changes = vec![Change::PutWindowClose { list: &serialized }];
+                    let roles = if mark.is_some() {
+                        db.roles(None, false).map_err(|_| internal())?
+                    } else {
+                        Vec::new()
+                    };
+                    if let Some(mark) = &mark {
+                        for role in &roles {
+                            if role.terminal_id.is_some()
+                                && db.person_stop(&role.id).map_err(|_| internal())?.is_none()
+                            {
+                                changes.push(Change::SetPersonStop(&role.id, mark));
+                            }
+                        }
+                    }
+                    let since = db.task_max_event().map_err(|_| internal())?;
+                    let replay = receipt.admit(&mut db, &progress, &changes)?;
+                    if !restore && replay.is_none() {
+                        crate::tasks::publish(self, &db, since);
+                    }
+                    Ok((replay, list))
                 });
             let list = match admitted {
                 Ok((None, list)) => list,
@@ -244,7 +276,7 @@ impl Service {
         let result = object(result);
         // A forced platform stop can prevent the ordered shutdown from updating
         // the list. Preparation still records the owner's explicit stop request.
-        list.committed = true;
+        list.committed = restore;
         let serialized = serde_json::to_string(&list).map_err(|_| internal())?;
         let mut db = store.lock().expect("store poisoned");
         // Updating the list and completing the receipt share one commit. The
@@ -265,11 +297,26 @@ impl Service {
 
     pub(crate) fn cancel_window_close(self: &std::sync::Arc<Self>) -> Result<()> {
         let store = self.store_handle().ok_or_else(internal)?;
-        let pending = self
-            .window_close_pending
-            .lock()
-            .expect("window close state poisoned")
-            .take();
+        let pending = {
+            let mut db = store.lock().expect("store poisoned");
+            let mut pending = self
+                .window_close_pending
+                .lock()
+                .expect("window close state poisoned");
+            if pending.is_some()
+                && let Some(list) = db.restore_list().map_err(|_| internal())?
+                && let Some(operation) = &list.person_stop_operation
+            {
+                let released =
+                    cancel_without_restore(&mut db, &list, operation).map_err(|_| internal())?;
+                *pending = None;
+                drop(pending);
+                drop(db);
+                duty::publish_roles(self, &store, released);
+                return Ok(());
+            }
+            pending.take()
+        };
         if pending.is_some() && self.restore_cancelled_close(&store).is_err() {
             *self
                 .window_close_pending
@@ -318,7 +365,10 @@ impl Service {
         let Some(store) = self.store_handle() else {
             return Ok(false);
         };
-        let db = store.lock().expect("store poisoned");
+        let mut db = store.lock().expect("store poisoned");
+        if !self.window_close_pending() {
+            return Ok(true);
+        }
         let Some(mut list) = db.restore_list()? else {
             return Ok(false);
         };
@@ -342,7 +392,15 @@ impl Service {
             }
         }
         list.committed = true;
-        db.save_restore_list(&list)?;
+        if let Some(operation) = list.person_stop_operation.take() {
+            if !stopped {
+                return Ok(false);
+            }
+            list.roles.clear();
+            duty::commit_quit(self, &mut db, &operation, &serde_json::to_string(&list)?)?;
+        } else {
+            db.save_restore_list(&list)?;
+        }
         Ok(stopped)
     }
 
@@ -376,7 +434,7 @@ impl Service {
         let Some(list) = store.lock().expect("store poisoned").restore_list()? else {
             return Ok((None, Vec::new()));
         };
-        if !list.committed {
+        if !list.committed || list.person_stop_operation.is_some() {
             return Ok((None, self.settle_restored(store, Vec::new(), false)?));
         }
         let step = self.window_close_step.clone().blocking_lock_owned();
@@ -650,6 +708,46 @@ impl Service {
     }
 }
 
+/// Retain exact holds for generations this close actually stopped.
+fn cancel_without_restore(
+    store: &mut Store,
+    list: &RestoreList,
+    operation: &str,
+) -> std::result::Result<Vec<(String, String)>, StoreError> {
+    let captured: HashMap<_, _> = list
+        .roles
+        .iter()
+        .map(|entry| (&entry.role_id, entry))
+        .collect();
+    let mut released = Vec::new();
+    for role in store.roles(None, false)? {
+        if !store
+            .person_stop(&role.id)?
+            .is_some_and(|(id, _)| id == operation)
+        {
+            continue;
+        }
+        if let Some(entry) = captured.get(&role.id)
+            && role.terminal_id.as_ref() == Some(&entry.terminal_id)
+            && store
+                .terminal(&entry.terminal_id)?
+                .is_some_and(|row| row.generation == entry.generation)
+            && store
+                .generation(&entry.terminal_id, entry.generation)?
+                .is_some_and(|generation| {
+                    generation.ended_at.is_some()
+                        && generation.survivors == crate::wire::terminals::Survivors::None
+                })
+        {
+            continue;
+        }
+        released.push((role.project_id, role.id));
+    }
+    let roles: Vec<_> = released.iter().map(|(_, role)| role.clone()).collect();
+    store.cancel_close_without_restore(operation, &roles)?;
+    Ok(released)
+}
+
 /// The agent whose stop did not take effect before the person kept the window open.
 fn left_running(
     store: &Store,
@@ -686,6 +784,7 @@ fn save_restored(
         tabs: list.tabs.clone(),
         roles: (places.iter().map(|place| list.roles[*place].clone())).collect(),
         committed: true,
+        person_stop_operation: None,
     });
     store
         .lock()

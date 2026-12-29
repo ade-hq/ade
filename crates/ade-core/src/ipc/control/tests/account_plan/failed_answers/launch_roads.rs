@@ -1067,6 +1067,11 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
         .await;
     ok(&returned);
 
+    let (_, pm) = core
+        .launch(&mut owner, &project, &claude.id, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&pm).await;
+
     let careful = json!({"step":"careful","by":{"kind":"owner"},"at":timestamp(now())});
     core.db()
         .execute(
@@ -1109,10 +1114,24 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
         "{review}"
     );
 
-    // Finish the pending return-stop before the queue can resume the reviewer.
-    let mut args = stop(resumed);
-    args["stop_now"] = json!(true);
-    let stopped = owner.mutation("agent.stop", args, Uuid::now_v7()).await;
+    // Replace the synthetic return-stop marker with an ordinary stop by the project PM.
+    {
+        let service = core.service();
+        let store = service.store_handle().unwrap();
+        let _held = store.lock().unwrap();
+        assert_eq!(
+            core.db()
+                .execute(
+                    "DELETE FROM task_return_stops WHERE terminal_id = ?1 AND generation = 2",
+                    [terminal["id"].as_str().unwrap()],
+                )
+                .unwrap(),
+            1
+        );
+    }
+    let stopped = pm
+        .mutation("agent.stop", stop(resumed), Uuid::now_v7())
+        .await;
     assert!(
         matches!(
             ok(&stopped)["outcome"].as_str(),

@@ -281,6 +281,27 @@ impl Approvals {
         token(&mut entries, request, id).map(|_| ())
     }
 
+    pub(crate) fn approved_for_role_since(
+        &self,
+        service: &Service,
+        id: &str,
+        project: &str,
+        role_key: &str,
+        stopped_at: Millis,
+    ) -> Result<bool> {
+        let store = service.store_handle().ok_or_else(internal)?;
+        let store = store.lock().expect("store poisoned");
+        super::consent::require_project(&store, project)?;
+        let mut entries = self.entries.lock().expect("approvals poisoned");
+        refresh(service, &mut entries, now());
+        Ok(entries.get(id).is_some_and(|entry| {
+            entry.card.state == State::Approved
+                && entry.card.project_id.as_deref() == Some(project)
+                && entry.card.subject.role_key.as_deref() == Some(role_key)
+                && entry.decided.is_some_and(|decided| decided >= stopped_at)
+        }))
+    }
+
     pub(crate) fn queued_proof(
         &self,
         service: &Service,

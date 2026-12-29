@@ -490,10 +490,12 @@ function TaskParts(props: {
                     ]
                       .filter(Boolean)
                       .join(". ")
-                  : (waitingLetter(dispatch) ??
-                    (dispatch.reason === "approval_pending"
-                      ? detail.dispatchApprovalPending
-                      : detail.dispatchAuthorRunning))}
+                  : dispatch.reason === "stopped_by_person"
+                    ? detail.dispatchStoppedByPerson
+                    : (waitingLetter(dispatch) ??
+                      (dispatch.reason === "approval_pending"
+                        ? detail.dispatchApprovalPending
+                        : detail.dispatchAuthorRunning))}
               </p>
             )}
           </For>

@@ -379,6 +379,9 @@ fn write_generation(
 ) -> Result<(), StoreError> {
     super::tasks::end_generation(connection, record, after)?;
     put_generation(connection, record)?;
+    if let Some(at) = record.ended_at {
+        super::person_stop::generation_ended(connection, &record.terminal_id, at)?;
+    }
     super::pick::follow_generation(connection, record)
 }
 
@@ -485,6 +488,10 @@ pub(super) fn apply_changes(
             }
             Change::EndGeneration(record, after) => {
                 write_generation(connection, record, *after)?;
+            }
+            Change::SetPersonStop(role, stop) => super::person_stop::set(connection, role, stop)?,
+            Change::ClearPersonStop(role, operation) => {
+                super::person_stop::clear(connection, role, operation)?;
             }
             Change::StaysStopped { role, at } => {
                 super::tasks::stays_stopped(connection, role, *at)?;

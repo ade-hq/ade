@@ -539,6 +539,10 @@ fn response(example: &Example) -> Value {
         "projects.schema.json#/$defs/run_stop_response" => {
             round_trip::<Success<terminals::CloseResult>>(example)
         }
+        "projects.schema.json#/$defs/agents_stop_all_response"
+        | "projects.schema.json#/$defs/agents_start_all_response" => {
+            round_trip::<Success<projects::AgentsBatchResult>>(example)
+        }
         "projects.schema.json#/$defs/list_response" => {
             round_trip::<projects::ListResponse>(example)
         }

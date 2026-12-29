@@ -291,7 +291,7 @@ async fn a_waiting_role_of_a_persons_server_is_started_on_it() {
             "worker",
         )
         .await;
-    ok(&owner
+    ok(&pm
         .mutation("agent.stop", stop(&worker), Uuid::now_v7())
         .await);
     let local = json!({"address":"http://127.0.0.1:1/v1", "model":"work"});

@@ -48,6 +48,9 @@ pub(crate) struct RestoreList {
     pub roles: Vec<RestoreRole>,
     /// A crash during preparation does not opt in to automatic restore.
     pub committed: bool,
+    /// The exact hold written by a prepared close without restore.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_stop_operation: Option<String>,
 }
 
 impl Store {
@@ -96,6 +99,23 @@ impl Store {
             .map(serde_json::from_str)
             .transpose()
             .map_err(Into::into)
+    }
+
+    pub(crate) fn cancel_close_without_restore(
+        &mut self,
+        operation: &str,
+        roles_left_open: &[String],
+    ) -> Result<(), StoreError> {
+        let tx = self.connection.transaction()?;
+        for role in roles_left_open {
+            super::person_stop::clear(&tx, role, operation)?;
+        }
+        tx.execute(
+            "UPDATE window_close SET restore_list = NULL WHERE singleton = 1",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     #[cfg(test)]

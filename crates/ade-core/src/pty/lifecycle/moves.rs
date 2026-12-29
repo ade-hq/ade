@@ -3414,6 +3414,10 @@ impl Run {
             }
         }
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Move;
+        launch.person_stop_release = self
+            .relaunch
+            .as_ref()
+            .and_then(|launch| launch.person_stop_release.clone());
         launch.saves_account = false;
         launch.by_person = self.by_person();
         launch.rollback = rollback;
@@ -3753,6 +3757,12 @@ impl Run {
             let mut store = self.store.lock().expect("store poisoned");
             let row = terminal(&store, &self.record.terminal_id).map_err(Exit::Failed)?;
             let mut role = live_role(&store, &self.record.role_key).map_err(Exit::Failed)?;
+            let release = self
+                .relaunch
+                .as_ref()
+                .and_then(|launch| launch.person_stop_release.as_deref());
+            let release = super::roles::person_stop::check_release(&store, &role, release)
+                .map_err(Exit::Rollback)?;
             let binding = AccountBinding {
                 account_id: self.record.to_account_id.clone(),
                 client: self.record.client,
@@ -3810,6 +3820,9 @@ impl Run {
                 changes.extend(choice.change(&role.id, Some(&binding), true));
             }
             changes.extend(departure.map(Change::PutDeparture));
+            if let Some(operation) = &release {
+                changes.push(Change::ClearPersonStop(&role.id, operation));
+            }
             if let Some(relaunch) = &self.relaunch {
                 let sandbox = relaunch
                     .approval
@@ -3888,10 +3901,11 @@ impl Run {
         self.record.finished_at = None;
         self.begin_step()?;
         self.enter(MoveState::RollingBack)?;
-        let restored = self.restore();
-        if matches!(restored, Err(Exit::Interrupted | Exit::Shutdown)) {
-            return restored;
-        }
+        let restored = match self.restore() {
+            Ok(generation) => Ok(generation),
+            Err(error @ (Exit::Interrupted | Exit::Shutdown)) => return Err(error),
+            Err(error) => Err(error),
+        };
         if restored.is_err() {
             // The old binding stays and the tab ends `exited`: a generation
             // nobody confirmed is not left running (accounts.md 5.4).
@@ -3922,7 +3936,28 @@ impl Run {
         self.record.lost = self.losses();
         self.record.updated_at = at;
         self.record.finished_at = Some(at);
-        self.save(&[])?;
+        let release = self
+            .relaunch
+            .as_ref()
+            .and_then(|launch| launch.person_stop_release.clone());
+        if let (Ok(Some(generation)), Some(operation)) = (restored, release) {
+            let operations = self.manager().project_role_operations(&self.project);
+            let _order = operations.lock().expect("role operations poisoned");
+            let session = self.session.clone();
+            let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+            self.begin_step()?;
+            let role = self.record.role_key.clone();
+            let adapter = self.adapter(generation)?;
+            if self.target_is_live(generation, &adapter).is_ok() {
+                self.save(&[Change::ClearPersonStop(&role, &operation)])?;
+                let store = self.store.lock().expect("store poisoned");
+                publish_role(&self.service, &store, Some(&self.project), &role);
+            } else {
+                self.save(&[])?;
+            }
+        } else {
+            self.save(&[])?;
+        }
         let store = self.store.lock().expect("store poisoned");
         if let Ok(Some(row)) = store.terminal(&self.record.terminal_id) {
             let _ = self.manager().publish_updated(&self.service, &store, row);
@@ -3930,7 +3965,7 @@ impl Run {
         Ok(())
     }
 
-    fn restore(&mut self) -> Step {
+    fn restore(&mut self) -> Step<Option<u64>> {
         if let Some(generation) = self.spawned {
             let operations = self.manager().project_role_operations(&self.project);
             let _order = operations.lock().expect("role operations poisoned");
@@ -3952,7 +3987,7 @@ impl Run {
             return Err(Exit::Failed(unsupported("managed_source_stopped")));
         }
         if self.stopped_source {
-            return Ok(());
+            return Ok(None);
         }
         let expected = if self.record.client == AccountClient::Codex {
             Verify::CodexShared
@@ -3982,7 +4017,8 @@ impl Run {
         };
         let account = self.record.from_account_id.clone();
         let generation = self.launch(&account, true)?;
-        self.verify(generation, &expected)
+        self.verify(generation, &expected)?;
+        Ok(Some(generation))
     }
 
     /// `failed` with no outcome and no rollback (accounts.md 5.4).

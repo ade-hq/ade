@@ -151,7 +151,12 @@ function runClaude() {
   console.log("Fixture " + title);
   const request = join(dir, name + ".request");
   const answer = join(dir, name + ".answer");
+  const finish = join(dir, name + ".finish");
   setInterval(() => {
+    if (fs.existsSync(finish)) {
+      fs.unlinkSync(finish);
+      process.exit(0);
+    }
     if (!fs.existsSync(request)) return;
     const command = JSON.parse(fs.readFileSync(request, "utf8"));
     fs.unlinkSync(request);

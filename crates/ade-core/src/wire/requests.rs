@@ -15,6 +15,13 @@ pub struct EmptyArgs {}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct PrepareWindowCloseArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restore: Option<bool>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Call<A> {
     pub t: RequestTag,
     pub id: u32,
@@ -210,7 +217,7 @@ requests! {
     CoreAutostart(Call<EmptyArgs>) => "core.autostart", "session", "autostart_request";
     CoreSetAutostart(Call<session::SetAutostartArgs>) => "core.set_autostart", "session", "set_autostart_request";
     CoreSetCloseBehavior(Call<session::SetCloseBehaviorArgs>) => "core.set_close_behavior", "session", "set_close_behavior_request";
-    CorePrepareWindowClose(IdempotentCall<EmptyArgs>) => "core.prepare_window_close", "session", "prepare_window_close_request";
+    CorePrepareWindowClose(IdempotentCall<PrepareWindowCloseArgs>) => "core.prepare_window_close", "session", "prepare_window_close_request";
     CoreCancelWindowClose(Call<EmptyArgs>) => "core.cancel_window_close", "session", "cancel_window_close_request";
     CoreDismissRestoreSummary(Call<EmptyArgs>) => "core.dismiss_restore_summary", "session", "dismiss_restore_summary_request";
     CoreSetProjectsRoot(Call<session::SetProjectsRootArgs>) => "core.set_projects_root", "session", "set_projects_root_request";
@@ -237,6 +244,8 @@ requests! {
     ProjectRunClear(IdempotentCall<super::project_run::ProjectArgs>) => "project.run.clear", "projects", "run_clear_request";
     ProjectRunStart(IdempotentCall<super::project_run::StartArgs>) => "project.run.start", "projects", "run_start_request";
     ProjectRunStop(IdempotentCall<super::project_run::StopArgs>) => "project.run.stop", "projects", "run_stop_request";
+    ProjectAgentsStopAll(IdempotentCall<super::project_run::ProjectArgs>) => "project.agents.stop_all", "projects", "agents_stop_all_request";
+    ProjectAgentsStartAll(IdempotentCall<super::project_run::ProjectArgs>) => "project.agents.start_all", "projects", "agents_start_all_request";
     ProjectRegister(IdempotentCall<projects::RegisterArgs>) => "project.register", "projects", "register_request";
     ProjectRemove(IdempotentCall<projects::RemoveArgs>) => "project.remove", "projects", "remove_request";
     ProjectPlan(Call<projects::PlanArgs>) => "project.plan", "projects", "plan_request";

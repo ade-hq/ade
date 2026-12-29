@@ -181,9 +181,11 @@ What the person does after the acceptance gives the kept stop up for good: a key
 
 The server may not answer, or never show the end. An agent that still runs five minutes after the acceptance, the bound of 2.4 for an ended turn of this client, is told of once to whoever gave the task out: `<key> still runs after its hand-in. Give it the next task, or stop it with: ade role stop <key>`. The stop still happens if the end comes later. A stop given up tells nobody. `ade role list` says the same line of every running agent whose stop is kept or was given up (`control.runs_after_hand_in`). A core that restarts has ended its agents, so nothing of this is stored and nothing is told again.
 
-**Dispatch to a returned worker or reviewer.** When a return stop, unresolved survivors or owner approval blocks a later dispatch to that role, persist a queue record in `task_dispatch_queue` (6.1). This includes attempt 2 with fixes and round 2 to the same reviewer. The queue holds the original dispatcher, target, attempt and request. The dispatcher remains the holder, and the ordinary holder and `role_busy` checks continue to use active assignments. `task.dispatch` returns `queued_dispatch` with `reason: "author_running"` or `"approval_pending"` and leaves `assignment_id` absent (7.6). A valid replacement dispatch for the same task settles the previous queued request as `superseded` in the same transaction that accepts the replacement. A stopped role outside the return path still needs an explicit start or takeover under 2.7.
+**Dispatch to a returned worker or reviewer.** When a return stop, unresolved survivors or owner approval blocks a later dispatch to that role, persist a queue record in `task_dispatch_queue` (6.1). This includes attempt 2 with fixes and round 2 to the same reviewer. The queue holds the original dispatcher, target, attempt and request. The dispatcher remains the holder, and the ordinary holder and `role_busy` checks continue to use active assignments. `task.dispatch` returns `queued_dispatch` with `reason: "author_running"`, `"approval_pending"` or `"stopped_by_person"` and leaves `assignment_id` absent (7.6). A valid replacement dispatch for the same task settles the previous queued request as `superseded` in the same transaction that accepts the replacement. A stopped role outside the return path still needs an explicit start or takeover under 2.7.
 
 Event: the lead revises a fix brief while a prior dispatch waits for approval. Only the revised brief should start the worker.
+
+A person’s Stop holds the target role and its queued work through resets and core restarts. The queue keeps its dispatcher, brief and attempt without an assignment. A Start or Resume of that role by the person, or their later approval naming the role and exact request, lets it carry the waiting brief under the ordinary launch checks. The dispatcher can give the work to another eligible role and supersede the held queue entry.
 
 Once the prior generation has ended with no survivors and the session lease is free, recheck the original dispatcher's authority, the task and holder, account, worktree and binding. Apply control 5 approvals under that dispatcher's identity. Until approval is granted, show `approval_pending` and give the target no assignment or new generation. After the checks pass, one admission transaction converts the queue record into the assignment and generation, stores the launch receipt and settles the queue as `admitted` (6.2). Use `session: "resume"` (the `--resume` path) and send the brief through the vendor launch interface (2.3, control 6.4 and 7.2). The lead submits the dispatch once. A refused admission leaves the dispatcher as holder and settles the queue with the refusal; a Codex that gives no answer about its rights is asked again first (adapters.md 2.1.2), and so is a client that does not say who is signed in (accounts.md 4.4): ten tries, a minute apart. The refusal then names that reason, `sign_in_unanswered`. A limit of the account does not end the request either: see **A dispatch that waits for room** below. A failed spawn after admission ends the assignment with `start_failed`. An unconfirmed brief remains inspectable on the admitted generation as in control 6.4.
 
@@ -1319,7 +1321,7 @@ CREATE TABLE task_dispatch_queue (
   created_at INTEGER NOT NULL,
   superseded_at INTEGER,
   state TEXT NOT NULL CHECK (state IN ('queued','admitted','refused','withdrawn','superseded')),
-  reason TEXT CHECK (reason IN ('author_running','approval_pending')),
+  reason TEXT CHECK (reason IN ('author_running','approval_pending','stopped_by_person')),
   assignment_id TEXT REFERENCES task_assignments(id),
   launch_op_id TEXT,
   error TEXT                                         -- JSON ErrorV1 for a refused dispatch
@@ -1455,7 +1457,7 @@ The first two carry whole entities (core-ipc 7.1). The topic has no snapshot, as
 
 The topic is for the window and the phone. Roles have no `events.subscribe` (control 4.4); they use `event.wait`.
 
-Queue creation and blocking reason changes record `dispatch_queued` in the task journal. Admission, refusal, withdrawal or replacement records `dispatch_settled`. Both go through `task.updated` with the affected queue record in the journal data. On settlement the core also writes one `dispatch_settled` notice to the original dispatcher's role or named session. When the owner dispatched, the window shows the settlement from the same journal event (3.1). The notice carries the queue id, final state and any assigned id or refusal error (7.6). Denied or expired approvals and pre-spawn refusals report `refused` with their existing error codes and details. Recall, task close and role removal report `withdrawn`. A replacement reports `superseded`. The same transaction writes the settlement, journal row and notice, so a retry or restart cannot send a second notice. A queued dispatch sends `dispatched` to the target only when an assignment is admitted.
+Queue creation and blocking reason changes record `dispatch_queued` in the task journal. On entering `stopped_by_person`, the same transaction records a notice to the original dispatcher that the agent was stopped and the work can be given to another agent. Admission, refusal, withdrawal or replacement records `dispatch_settled`. Both go through `task.updated` with the affected queue record in the journal data. On settlement the core also writes one `dispatch_settled` notice to the original dispatcher's role or named session. When the owner dispatched, the window shows the settlement from the same journal event (3.1). The notice carries the queue id, final state and any assigned id or refusal error (7.6). Denied or expired approvals and pre-spawn refusals report `refused` with their existing error codes and details. Recall, task close and role removal report `withdrawn`. A replacement reports `superseded`. The same transaction writes the settlement, journal row and notice, so a retry or restart cannot send a second notice. A queued dispatch sends `dispatched` to the target only when an assignment is admitted.
 
 ### 7.5 Errors
 
@@ -1797,7 +1799,7 @@ Add `TaskQueuedDispatch` to `common.schema.json` for the return-stop and resume 
       "created_at": { "$ref": "#/$defs/Timestamp" },
       "superseded_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
       "state": { "enum": ["queued", "admitted", "refused", "withdrawn", "superseded"] },
-      "reason": { "enum": ["author_running", "approval_pending"] },
+      "reason": { "enum": ["author_running", "approval_pending", "stopped_by_person"] },
       "assignment_id": { "$ref": "#/$defs/Uuid7" },
       "error": { "$ref": "#/$defs/ErrorV1" }
     },
