@@ -613,15 +613,26 @@ async fn continue_across_organizations(planned: bool) {
     let mut peer = verified_claude(&core, &guest["terminal"], &first, false).await;
     idle(&core, &mut peer, &guest["terminal"], &first).await;
     claude_copy_organizations(&first, &pair.second, Uuid::now_v7(), Uuid::now_v7());
+    let original = core.machine.identity_of(first.pid).unwrap();
+    let id = guest["terminal"]["id"].as_str().unwrap();
+    let store = core.service().store_handle().unwrap();
     if planned {
+        // Removing the running account from the plan stops it independently of Continue.
         plan(&core, &project, &[(&pair.second, None)], &[], false);
+        check_gates(&core, &project);
+        wait("the plan to stop the first generation", || {
+            let store = store.lock().unwrap();
+            store.generation(id, 1).unwrap().unwrap().ended_at?;
+            let first = store.claude_generation(id, 1).unwrap().unwrap();
+            first.removed_from_plan.then_some(())
+        })
+        .await;
     } else {
         ok(&owner
             .req("account.set_default", json!({"account_id": pair.second.id}))
             .await);
     }
     let before = starts(&core, 0).len();
-    let original = core.machine.identity_of(first.pid).unwrap();
     let mut args = stop(&guest);
     args["session"] = json!("resume");
     for preview in [false, true] {
@@ -641,7 +652,10 @@ async fn continue_across_organizations(planned: bool) {
         assert_eq!(details["account_id"], pair.second.id, "{refused}");
         began_nothing(&core, before, &refused);
         assert_no_launch(&core);
-        assert_eq!(core.machine.identity_of(first.pid), Some(original.clone()));
+        if !planned {
+            assert_eq!(core.machine.identity_of(first.pid), Some(original.clone()));
+        }
+        assert!(store.lock().unwrap().generation(id, 2).unwrap().is_none());
         assert!(
             Transcript::find(&pair.second.home, &first.session)
                 .unwrap()
