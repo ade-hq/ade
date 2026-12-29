@@ -639,6 +639,8 @@ type TeamProbe = (change: TeamChange) => void;
 
 export type ControlSetup = {
   unreadWait?: "unread_wait" | "unread_wait_routing";
+  /** Whether the core offers the refusal lines in terminal and role reads. */
+  refusedStarts?: boolean;
   branchPicker?: {
     offered?: boolean;
     manualRead?: boolean;
@@ -1150,6 +1152,7 @@ function controlBridge(setup: BridgeSetup) {
       : []),
     ...(setup.unknownLimit ? ["confirm_unknown_limit"] : []),
     ...(setup.unreadWait ? ["unread_wait"] : []),
+    ...(setup.refusedStarts ? ["refused_starts"] : []),
     ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
     ...(setup.ownerPages || waiting ? ["owner_pages"] : []),
