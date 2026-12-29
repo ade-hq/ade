@@ -1519,7 +1519,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 .role-tab-header[data-folded]
   .role-tab-facts
-  > :not(.role-tab-usage, .role-tab-limit-unknown)
+  > :not(.role-tab-usage, .role-tab-limit-unknown, .role-tab-document-language)
   dt {
   position: absolute;
   inline-size: 1px;
@@ -1538,6 +1538,26 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 .role-tab-header[data-folded] .role-tab-facts dd {
   white-space: nowrap;
+}
+
+.role-tab-facts > .role-tab-document-language {
+  display: block;
+  overflow-wrap: normal;
+}
+
+.role-tab-document-language > :is(dt, dd) {
+  display: inline;
+}
+
+.role-tab-document-language dt {
+  white-space: nowrap;
+  padding-inline-end: var(--space-1);
+}
+
+.role-tab-header[data-folded] .role-tab-facts > .role-tab-document-language,
+.role-tab-header[data-folded] .role-tab-facts > .role-tab-document-language dd {
+  white-space: normal;
+  overflow-wrap: normal;
 }
 
 .role-tab-header[data-folded] .role-tab-account {

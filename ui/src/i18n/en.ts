@@ -428,10 +428,6 @@ export const en = {
   documentLanguage: {
     inherit: (language: string) => `As for all projects (${language})`,
     delivery: {
-      launch: "Included in the launch instructions",
-      first_task: "Included in the first task",
-      letter: "Queued in agent mail",
-      pending: "Waiting for the first task",
       not_sent:
         "Not passed on. Tell the agent yourself which language to use for documents",
     },

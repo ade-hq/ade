@@ -436,10 +436,6 @@ export const ru: typeof en = {
     inherit: (language: string) =>
       `Как у всех проектов (${language.toLocaleLowerCase("ru")})`,
     delivery: {
-      launch: "Передан в указаниях при запуске",
-      first_task: "Передан в первом задании",
-      letter: "Поставлен в очередь писем агенту",
-      pending: "Ожидает первого задания",
       not_sent:
         "Не передан. Напишите агенту сами, на каком языке вести документы",
     },

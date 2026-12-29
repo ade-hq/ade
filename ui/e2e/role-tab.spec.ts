@@ -7689,32 +7689,33 @@ test("a chosen internal document language that could not be sent is shown on the
   await page.addInitScript(() => {
     localStorage.setItem("ade.ui.language.v1", "ru");
   });
+  const solo: Common_Terminal = {
+    ...terminal,
+    state: "running",
+    exit: null,
+    survivors: "none",
+    shell: { program: "/usr/bin/qwen", args: [] },
+    accounts: [],
+    agent: {
+      ...terminal.agent!,
+      client: "qwen_code",
+      model: "qwen3-coder-plus",
+      effort: null,
+      session: {
+        client: "qwen_code",
+        id: terminal.agent!.session.id,
+        bound_by: null,
+        verification: "pending",
+        resumable: false,
+      },
+      state: "running",
+      notes: ["unsupported_version"],
+      document_language_delivery: "not_sent",
+    },
+  };
   await addCoreBridge(page, coreBridge, {
     project: { ...project, agent_mode: "single" },
-    terminal: {
-      ...terminal,
-      state: "running",
-      exit: null,
-      survivors: "none",
-      shell: { program: "/usr/bin/qwen", args: [] },
-      accounts: [],
-      agent: {
-        ...terminal.agent!,
-        client: "qwen_code",
-        model: "qwen3-coder-plus",
-        effort: null,
-        session: {
-          client: "qwen_code",
-          id: terminal.agent!.session.id,
-          bound_by: null,
-          verification: "pending",
-          resumable: false,
-        },
-        state: "running",
-        notes: ["unsupported_version"],
-        document_language_delivery: "not_sent",
-      },
-    },
+    terminal: solo,
     epoch,
     at,
   });
@@ -7724,12 +7725,32 @@ test("a chosen internal document language that could not be sent is shown on the
       /^Не передан\. Напишите агенту сами, на каком языке вести документы$/,
   });
   await expect(detail).toBeVisible();
+  const row = page.locator(".single-agent .role-tab-document-language");
+  await expect(row.locator("dt")).toBeVisible();
   await expect
-    .poll(() => detail.evaluate((line) => line.scrollWidth <= line.clientWidth))
+    .poll(() =>
+      row.locator("dt").evaluate((label) => label.getClientRects().length),
+    )
+    .toBe(1);
+  await expect
+    .poll(() => row.evaluate((line) => line.scrollWidth <= line.clientWidth))
     .toBe(true);
   await detail.scrollIntoViewIfNeeded();
   await shot(page, {
     path: info.outputPath("ade-1152-solo-document-language-not-sent-390.png"),
     animations: "disabled",
   });
+  await page.evaluate(
+    (next) => {
+      const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+        state: Common_Terminal,
+      ) => void;
+      update(next);
+    },
+    {
+      ...solo,
+      agent: { ...solo.agent!, document_language_delivery: "launch" },
+    } satisfies Common_Terminal,
+  );
+  await expect(row).toHaveCount(0);
 });

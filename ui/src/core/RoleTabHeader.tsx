@@ -3463,13 +3463,11 @@ function createRoleTab(props: RoleTabHeaderProps) {
             </div>
           )}
         </Show>
-        <Show when={agent().document_language_delivery}>
-          {(delivery) => (
-            <div>
-              <dt>{settingText("document_language", "label")}</dt>
-              <dd>{strings.documentLanguage.delivery[delivery()]}</dd>
-            </div>
-          )}
+        <Show when={agent().document_language_delivery === "not_sent"}>
+          <div class="role-tab-document-language">
+            <dt>{settingText("document_language", "label")}</dt>
+            <dd>{strings.documentLanguage.delivery.not_sent}</dd>
+          </div>
         </Show>
       </dl>
       <Show when={control()}>
