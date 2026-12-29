@@ -1,0 +1,92 @@
+name: ADE-1131 missed stop baseline
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1131-missed-stop]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  baseline:
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check the source tree and prepare the build
+        run: |
+          node scripts/check-public.mjs
+          export GIT_INDEX_FILE="$RUNNER_TEMP/ade-1131-index"
+          git read-tree "$GITHUB_SHA"
+          git update-index --force-remove -- .github/workflows/ade-1131-missed-stop.yml
+          test "$(git write-tree)" = 4a858ea46598ba05205992bf802bdd1ada33db2a
+          unset GIT_INDEX_FILE
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            bash scripts/ci/hosted-setup.sh bun
+            mkdir -p /d/t
+            printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+          else
+            bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+          fi
+          bun install --frozen-lockfile
+          bun run build
+      - run: cargo clippy --locked -p ade-core --tests --features sandbox -- -D warnings
+      - name: Check the first assertion of each case and all three controls
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          errors=0
+          check_case() {
+            local name="$1" marker="$2" log="out/$1.log" rc=0
+            cargo test --locked -p ade-core --features sandbox --lib "$name" -- --show-output > "$log" 2>&1 || rc=$?
+            cat "$log"
+            if [[ "$marker" == PASS && $rc == 0 ]] &&
+               grep -Fq "::$name ... ok" "$log" &&
+               grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"; then
+              echo "CONTROL $name"
+            elif [[ "$marker" != PASS && $rc == 101 ]] &&
+                 grep -Fq "::$name ... FAILED" "$log" &&
+                 grep -Fq 'test result: FAILED. 0 passed; 1 failed; 0 ignored;' "$log" &&
+                 grep -Fq "$marker" "$log"; then
+              echo "EXPECTED $name"
+            else
+              echo "MISMATCH $name"
+              errors=$((errors+1))
+            fi
+          }
+          check_case a_codex_stop_before_the_next_turn_still_holds_its_account "the running turn hid the stop from the account's launch gate"
+          check_case codex_exit_keeps_a_limit_written_after_the_last_poll "the final rollout read lost the stop"
+          check_case codex_limit_written_during_a_core_crash_is_recovered_once "restart lost the surviving client's written stop"
+          check_case qwen_next_prompt_reads_the_previous_prompts_late_subscription_402 "the next prompt lost the preceding subscription quota stop"
+          check_case one_codex_read_of_a_stop_and_a_later_good_end_leaves_no_hold PASS
+          check_case a_codex_stop_in_an_ordinary_terminal_does_not_hold_the_account PASS
+          check_case qwen_next_prompt_does_not_book_other_billing_evidence_as_subscription_quota PASS
+          test "$errors" -eq 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1131-${{ matrix.os }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 3
