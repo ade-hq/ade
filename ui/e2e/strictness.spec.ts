@@ -117,7 +117,7 @@ async function open(
     // At the icon: the list's button can stand over the middle of the row.
     toggle: () =>
       row
-        .getByRole("button", { name: "Строгость" })
+        .getByRole("button", { name: "Строгость", exact: true })
         .click({ position: { x: 24, y: 24 } }),
   };
 }
@@ -170,6 +170,49 @@ for (const width of [390, 1440])
       // A branch that Git does not find is refused by its name.
       await toggle();
       const field = row.getByLabel("Ветка со своей строгостью");
+      const all = row.getByRole("combobox", { name: "Все ветки", exact: true });
+      const start = row.getByRole("button", {
+        name: "+ Своя строгость для ветки",
+        exact: true,
+      });
+      await expect(all).toHaveText("Черновик");
+      await expect(row).toContainText(
+        "Перед слиянием adehq не требует проверки другим агентом и CI.",
+      );
+      await expect(field).toHaveCount(0);
+
+      // The wide desktop case also supplies the PM's 1200 px frames.
+      const frameWidth = width === 390 ? width : 1200;
+      const capture = async (name: string) => {
+        await noSideScroll(page, frameWidth);
+        await shot(row, {
+          path: info.outputPath(
+            `strictness-${name}-ru-${String(frameWidth)}.png`,
+          ),
+          animations: "disabled",
+        });
+      };
+      if (frameWidth !== width)
+        await page.setViewportSize({ width: frameWidth, height: 900 });
+      await capture("all-branches");
+      await start.click();
+      await expect(field).toBeFocused();
+      await expect(field).toHaveAccessibleDescription(
+        /ветка тестового сервера/,
+      );
+      await capture("add-branch");
+      await field.fill("test-server");
+      await field.press("Escape");
+      await expect(field).toHaveCount(0);
+      await expect(start).toBeFocused();
+      await start.click();
+      await expect(field).toHaveValue("");
+      await row.getByRole("button", { name: "Отмена", exact: true }).click();
+      await expect(field).toHaveCount(0);
+      await expect(start).toBeFocused();
+      expect(await stepsSet(page)).toEqual([{ step: "draft" }]);
+      if (frameWidth !== width)
+        await page.setViewportSize({ width, height: 900 });
       const add = row.getByRole("button", { name: "Добавить", exact: true });
       const choose = async (branch: string, name: string) => {
         await row.getByRole("combobox", { name: branch }).click();
@@ -178,6 +221,7 @@ for (const width of [390, 1440])
           .getByRole("option", option(name))
           .click();
       };
+      await start.click();
       await field.fill("tets-server");
       await add.click();
       await choose("tets-server", "Быстро");
@@ -191,6 +235,8 @@ for (const width of [390, 1440])
         row.getByRole("combobox", { name: "tets-server" }),
       ).toHaveCount(0);
 
+      await expect(start).toBeFocused();
+      await start.click();
       await field.fill("test-server");
       await add.click();
       await choose("test-server", "Обычно");
@@ -198,7 +244,12 @@ for (const width of [390, 1440])
         row.getByRole("combobox", { name: "test-server" }),
       ).toHaveText("Обычно");
       await choose("test-server", "Как у проекта");
-      await expect(row).toContainText("У всех веток строгость проекта.");
+      await expect(start).toBeFocused();
+      await expect(all).toHaveText("Черновик");
+      await expect(
+        row.getByRole("combobox", { name: "test-server" }),
+      ).toHaveCount(0);
+      await expect(field).toHaveCount(0);
       expect(await stepsSet(page)).toEqual([
         { step: "draft" },
         { branch: "tets-server", step: "fast" },
@@ -212,6 +263,10 @@ for (const width of [390, 1440])
         "Лид, Разработчик 2 узнают о новой строгости, когда снова начнут работу.",
       );
       await expect(row).toContainText("CI не подключён");
+      await expect(all).toHaveText("Тщательно");
+      await expect(row).toContainText(
+        "Нужна ли проверка другим агентом и CI, adehq сверяет перед слиянием.",
+      );
       await expect(
         row.getByRole("combobox", { name: "test-server" }),
       ).toHaveText("Черновик");
@@ -234,6 +289,44 @@ for (const width of [390, 1440])
       await expect(steps).toHaveText("Обычно");
       await expect(row).not.toContainText("Проверять некому");
       expect((await stepsSet(page)).at(-1)).toEqual({ step: "usual" });
+
+      // The inline project picker writes the same setting as the header.
+      await toggle();
+      await all.click();
+      await row
+        .getByRole("listbox", { name: "Все ветки" })
+        .getByRole("option", option("Быстро"))
+        .click();
+      await expect(steps).toHaveText("Быстро");
+      await expect(row).toContainText(
+        "Перед слиянием adehq проверяет, что работу посмотрел другой агент. CI не требуется.",
+      );
+      expect((await stepsSet(page)).at(-1)).toEqual({ step: "fast" });
+      await expect(
+        row.getByRole("combobox", { name: "test-server" }),
+      ).toHaveText("Черновик");
+      await row.getByRole("button", { name: "Убрать: test-server" }).click();
+      await expect(start).toBeFocused();
+      await expect(field).toHaveCount(0);
+      expect((await stepsSet(page)).at(-1)).toEqual({
+        branch: "test-server",
+        step: null,
+      });
+
+      // Enter in the typed form names a branch without setting a step.
+      await start.press("Enter");
+      await field.fill("main");
+      await field.press("Enter");
+      const main = row.getByRole("combobox", { name: "main", exact: true });
+      await expect(main).toBeFocused();
+      await expect(field).toHaveCount(0);
+      await row.getByRole("button", { name: "Убрать: main" }).click();
+      await expect(main).toHaveCount(0);
+      await expect(start).toBeFocused();
+      expect((await stepsSet(page)).at(-1)).toEqual({
+        branch: "test-server",
+        step: null,
+      });
     },
   );
 
@@ -332,6 +425,9 @@ test(
     await steps.press("Escape");
     await toggle();
     await expect(row).toContainText(
+      "В проекте с одним агентом слияния нет. Все правила строгости это указания агенту.",
+    );
+    await expect(row).toContainText(
       "Агент работает по прежней строгости. Перезапустите агента или напишите ему о новой.",
     );
     await noSideScroll(page, 390);
@@ -410,7 +506,9 @@ test(
 
     await setUsual.click();
     await expect(setUsual).toHaveCount(0);
-    await expect(row.getByRole("button", { name: "Строгость" })).toBeFocused();
+    await expect(
+      row.getByRole("button", { name: "Строгость", exact: true }),
+    ).toBeFocused();
 
     await toggle();
     const listed = row.getByRole("combobox", { name: "old-try" });
@@ -420,7 +518,10 @@ test(
       .getByRole("option", option("Обычно"))
       .click();
     await expect(listed).toHaveCount(0);
-    await expect(row.getByLabel("Ветка со своей строгостью")).toBeFocused();
+    await expect(
+      row.getByRole("button", { name: "+ Своя строгость для ветки" }),
+    ).toBeFocused();
+    await expect(row.getByLabel("Ветка со своей строгостью")).toHaveCount(0);
     expect(await refused()).toBe(false);
   },
 );

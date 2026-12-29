@@ -420,6 +420,9 @@ test(
       .getByRole("button", { name: "Строгость" })
       .click({ position: { x: 24, y: 24 } });
     await strictness
+      .getByRole("button", { name: "+ Своя строгость для ветки" })
+      .click();
+    await strictness
       .getByRole("combobox", { name: "Ветка со своей строгостью" })
       .click();
     await expect(
@@ -1222,6 +1225,10 @@ test(
       await strictness
         .getByRole("button", { name: "Строгость" })
         .click({ position: { x: 24, y: 24 } });
+      const start = strictness.getByRole("button", {
+        name: "+ Своя строгость для ветки",
+      });
+      await start.click();
       const add = strictness.getByRole("combobox", {
         name: "Ветка со своей строгостью",
       });
@@ -1252,8 +1259,11 @@ test(
           .toEqual({ project_id: teamId, branch: "release", step: "fast" });
         await step.click();
         await page.getByRole("option", { name: /^Как у проекта/ }).click();
-        await expect(add).toBeFocused();
+        await expect(start).toBeFocused();
         await expect(step).toHaveCount(0);
+        await expect(add).toHaveCount(0);
+        await start.click();
+        await expect(add).toBeFocused();
         await add.click();
         await pick.click();
         await expect(step).toBeVisible();
@@ -1294,6 +1304,12 @@ test(
     const label = "Ветка со своей строгостью";
     const field = region.getByRole("combobox", { name: label });
     const list = region.getByRole("listbox", { name: label });
+    const start = region.getByRole("button", {
+      name: "+ Своя строгость для ветки",
+    });
+    await expect(field).toHaveCount(0);
+    await start.press("Enter");
+    await expect(field).toBeFocused();
     await expect(field.locator(".dropdown-value")).toHaveText("Выберите");
     await expect(field).toHaveAccessibleDescription(/ Выберите$/);
     await field.focus();
@@ -1314,6 +1330,14 @@ test(
     await field.press("Escape");
     await expect(field).toHaveAttribute("aria-expanded", "false");
     await expect(field.locator(".dropdown-value")).toHaveText("Выберите");
+    await field.press("Escape");
+    await expect(field).toHaveCount(0);
+    await expect(start).toBeFocused();
+    await start.click();
+    await region.getByRole("button", { name: "Отмена", exact: true }).click();
+    await expect(field).toHaveCount(0);
+    await expect(start).toBeFocused();
+    await start.click();
     await field.press("Enter");
     await expect(list.getByRole("option", { name: "main" })).toBeVisible();
     await field.press("Enter");

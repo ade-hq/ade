@@ -5307,6 +5307,20 @@ export const en = {
       setUsual: "Set to Usual",
       saidProject: (step: string) => `Project strictness: ${step}.`,
       branches: "Branches",
+      branchPicker: {
+        all: "All branches",
+        add: "+ Set strictness for a branch",
+        remove: "Remove",
+        alone:
+          "In a project with one agent there is no merge. All strictness rules are instructions to the agent.",
+        draft:
+          "Before a merge adehq requires neither another agent’s review nor CI.",
+        fast: "Before a merge adehq checks for another agent’s review. CI is optional.",
+        ci: "Before a merge adehq checks the CI requirements. Another agent’s review is optional.",
+        team: "Before a merge adehq checks the review by another agent and CI.",
+        instructions:
+          "Tests, questions and care with data are instructions to the agent.",
+      },
       noBranches: "Every branch goes by the project's strictness.",
       ownBranches: (count: number) =>
         count === 1
