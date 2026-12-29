@@ -306,6 +306,18 @@ impl Manager {
         shared: &SharedStore,
         entry: &QueuedDispatch,
     ) -> Result<()> {
+        self.warn_return_stop_with(service, shared, entry, |session| {
+            session.lifecycle.try_lock().ok()
+        })
+    }
+
+    fn warn_return_stop_with(
+        &self,
+        service: &Arc<Service>,
+        shared: &SharedStore,
+        entry: &QueuedDispatch,
+        take_lifecycle: impl for<'a> FnOnce(&'a Session) -> Option<MutexGuard<'a, ()>>,
+    ) -> Result<()> {
         let at = now();
         if entry.idle_input.is_some()
             || entry.view.reason != Some(TaskDispatchQueueReason::AuthorRunning)
@@ -323,7 +335,7 @@ impl Manager {
         let Some(session) = role.terminal_id.as_deref().and_then(|id| self.get(id)) else {
             return Ok(());
         };
-        let Ok(_fence) = session.lifecycle.try_lock() else {
+        let Some(_fence) = take_lifecycle(&session) else {
             return Ok(());
         };
         let Some(process) = session
@@ -373,9 +385,7 @@ impl Manager {
             .queued_dispatch(id)
             .map_err(store_failure)?
             .filter(|current| {
-                current.target_generation == process.generation
-                    && current.idle_input.is_none()
-                    && current.view.reason == Some(TaskDispatchQueueReason::AuthorRunning)
+                current.target_generation == process.generation && current.idle_input.is_none()
             })
         else {
             return Ok(());
@@ -428,6 +438,16 @@ impl Manager {
             (&session.id, &role.project_id),
         );
         Ok(())
+    }
+
+    /// Checks a captured queue entry without letting a busy lifecycle lock skip the warning check.
+    #[cfg(test)]
+    pub(crate) fn test_warn_return_stop(&self, service: &Arc<Service>, entry: &QueuedDispatch) {
+        let shared = service.store_handle().unwrap();
+        self.warn_return_stop_with(service, &shared, entry, |session| {
+            Some(session.lifecycle.lock().unwrap())
+        })
+        .unwrap();
     }
 
     #[cfg(test)]

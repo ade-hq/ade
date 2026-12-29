@@ -2,6 +2,8 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rusqlite::OptionalExtension as _;
 
+use crate::wire::tasks::TaskDispatchQueueReason;
+
 use super::{
     super::return_dispatch::{approve_dispatch, dispatch, mutate, settled},
     dispatch_wake::terminal_call,
@@ -244,6 +246,7 @@ enum AfterInput {
     DismissQuestion,
     InputBeforeIdle(&'static [&'static [u8]]),
     DraftWarning,
+    LaterPersonStop,
     InterruptWarning,
     LateInput {
         chunks: &'static [&'static [u8]],
@@ -405,7 +408,12 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterIn
     };
     let service = core.service();
     let id = terminal["id"].as_str().unwrap();
-    if warning.is_some() || matches!(after, AfterInput::LateInput { .. }) {
+    if warning.is_some()
+        || matches!(
+            after,
+            AfterInput::LateInput { .. } | AfterInput::LaterPersonStop
+        )
+    {
         ok(&owner
             .req("settings.set", json!({"id":"language","value":"en"}))
             .await);
@@ -500,6 +508,73 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterIn
         assert!(terminal_generation(&core, &terminal, 1).is_some());
         assert!(pending(&core, &terminal).is_some());
         assert!(launches.try_recv().is_err());
+    }
+    if matches!(after, AfterInput::LaterPersonStop) {
+        assert!(idle, "the draft must be at a confirmed idle boundary");
+        let op_id = op_id.to_string();
+        let shared = service.store_handle().unwrap();
+        let mut snapshot = shared
+            .lock()
+            .unwrap()
+            .queued_dispatch(&op_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            snapshot.view.reason,
+            Some(TaskDispatchQueueReason::AuthorRunning)
+        );
+        assert!(snapshot.idle_input.is_none());
+        // Age the watcher's snapshot without making the background queue warn before Stop.
+        snapshot.view.created_at = timestamp(now() - 120_001);
+
+        let stopped = mutate(
+            &mut owner,
+            "agent.stop",
+            json!({"role_id":worker.role["role"]["id"],"expect_generation":terminal["generation"]}),
+        )
+        .await;
+        assert_eq!(stopped["outcome"], "pending");
+        assert_eq!(stopped["terminal"]["state"], "running");
+        assert_eq!(stopped["terminal"]["unsent_line"], true);
+        assert_eq!(stopped["terminal"]["return_stop_pending"], true);
+        let held = shared
+            .lock()
+            .unwrap()
+            .queued_dispatch(&op_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            held.view.reason,
+            Some(TaskDispatchQueueReason::StoppedByPerson)
+        );
+        assert_eq!(held.target_generation, snapshot.target_generation);
+        assert_eq!(held.idle_input, snapshot.idle_input);
+
+        service.pty.test_warn_return_stop(&service, &snapshot);
+        let notices: i64 = core
+            .db()
+            .query_row(
+                "SELECT count(*) FROM messages WHERE to_role_id = ?1
+                AND json_extract(notice, '$.queued_dispatch_id') = ?2
+                AND json_extract(notice, '$.event') = 'worker_warning'
+                AND json_extract(notice, '$.result') = 'return_stop_wait'",
+                params![lead_role["role"]["id"].as_str(), op_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            notices, 0,
+            "a later personal stop suppresses the dispatcher warning"
+        );
+        assert!(
+            service
+                .notifications
+                .test_shown()
+                .iter()
+                .all(|notice| notice != &expected_notice),
+            "a later personal stop suppresses the desktop warning"
+        );
+        return;
     }
     if let Some(expected) = warning {
         let shown = || {
@@ -760,6 +835,16 @@ async fn a_claude_draft_holding_the_stop_warns_once() {
         AccountClient::ClaudeCode,
         &[b"draft"],
         AfterInput::DraftWarning,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_personal_stop_suppresses_the_queued_return_stop_warning() {
+    returned_worker(
+        AccountClient::ClaudeCode,
+        &[b"draft"],
+        AfterInput::LaterPersonStop,
     )
     .await;
 }
