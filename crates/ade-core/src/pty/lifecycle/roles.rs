@@ -2446,6 +2446,24 @@ impl Manager {
                 let db = store.lock().expect("store poisoned");
                 super::managed_plan::Asker::of(&db, &receipt.request.principal)?
             };
+            let principal = &receipt.request.principal;
+            if registered_role && !is_person(principal) && !by_core(principal) {
+                let db = store.lock().expect("store poisoned");
+                let stop = db.person_stop(&role.id).map_err(store_failure)?;
+                if stop.is_some()
+                    && let Some(args) = &args.task
+                {
+                    use crate::tasks::{chain, record};
+                    let task = chain::find(&db, caller, "agent.start", &args.task_id)?;
+                    chain::planner_in_chain(&db, caller, "agent.start", &task)?;
+                    if task.summary.project_id != role.project_id {
+                        return Err(crate::tasks::denied(caller, "agent.start", "outside_scope"));
+                    }
+                    record::require_open(&task)?;
+                }
+                drop(db);
+                let _ = person_stop::release_for_stop(service, &role, receipt, approval_id, stop)?;
+            }
             let cwd = location.cwd.as_path();
             let mut excluded = attempt.excluded.clone();
             let mut unanswered = None;
@@ -3002,7 +3020,7 @@ impl Manager {
         }
         // Nobody pressed: the core restarts a role that stands after its limit has reset.
         let core = by_core(&receipt.request.principal);
-        let (project, key, prepare, antigravity_account) = {
+        let (project, key, prepare, antigravity_account, stopped) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
@@ -3086,6 +3104,23 @@ impl Manager {
             } else {
                 None
             };
+            let mut stopped = None;
+            if args.handover.is_none()
+                && promotion.is_none()
+                && !core
+                && !is_person(principal)
+                && approval_id.is_some()
+                && let Some(stop) = store.person_stop(&role.id).map_err(store_failure)?
+            {
+                let (role, row, _, _) = relaunchable(service, &store, receipt, args, approval_id)?;
+                first.sees(self, &store, &role, Some(&row))?;
+                let session = self.session(&row)?;
+                super::moves::refuse_moving(&session)?;
+                if args.by_plan && args.account_id.is_some() {
+                    return Err(invalid("/args/by_plan"));
+                }
+                stopped = Some((role, stop));
+            }
             let can_preflight = args.handover.is_none()
                 && !is_person(&receipt.request.principal)
                 && (!args.by_plan || args.session == AdapterSessionMode::Resume);
@@ -3129,8 +3164,18 @@ impl Manager {
             } else {
                 None
             };
-            (role.project_id, role.key, prepare, antigravity_account)
+            (
+                role.project_id,
+                role.key,
+                prepare,
+                antigravity_account,
+                stopped,
+            )
         };
+        if let Some((role, stop)) = stopped {
+            let _ =
+                person_stop::release_for_stop(service, &role, receipt, approval_id, Some(stop))?;
+        }
         if let Some(row) = &prepare {
             super::super::managed::prepare_restart(service, store, row)?;
         }
