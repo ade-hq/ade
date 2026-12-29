@@ -23,6 +23,20 @@ pub fn is_link(metadata: &std::fs::Metadata) -> bool {
     metadata.file_type().is_symlink()
 }
 
+/// The owner UID from file metadata on platforms that expose Unix ownership.
+pub fn metadata_uid(metadata: &std::fs::Metadata) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(metadata.uid())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
+}
+
 /// Open a regular file without following its final component. Callers that
 /// confine paths to a root also check the intermediate directories.
 pub fn open_regular_nofollow(path: &Path) -> std::io::Result<File> {

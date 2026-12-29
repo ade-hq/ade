@@ -23,7 +23,8 @@ use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use ade_platform::{
-    Paths, PlatformConfig, PlatformError, native_paths, record_desktop_failure, system_language,
+    Paths, PlatformConfig, PlatformError, ProjectOpeningStep, native_paths, record_desktop_failure,
+    record_project_opening_slow, system_language,
 };
 
 /// The first argument of the process that only shows the message; the log's path may follow.
@@ -182,6 +183,23 @@ pub fn core_request_problem(
     save(&format!(
         "core request {operation}: {kind} (pending={pending})"
     ));
+}
+
+#[tauri::command(async)]
+pub fn project_opening_slow(
+    webview: tauri::Webview,
+    step: ProjectOpeningStep,
+    step_ms: u64,
+    total_ms: u64,
+) {
+    let window = webview.window();
+    if webview.label() == "main"
+        && matches!(window.is_visible(), Ok(true))
+        && matches!(window.is_minimized(), Ok(false))
+        && let Some(paths) = START.get().and_then(|start| start.paths.as_ref())
+    {
+        let _ = record_project_opening_slow(paths.as_ref(), step, step_ms, total_ms);
+    }
 }
 
 #[derive(serde::Deserialize)]

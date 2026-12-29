@@ -60,7 +60,7 @@ pub use desktop::{
 };
 #[cfg(feature = "window")]
 pub use desktop::{name_windows, on_toolkit_end, system_message};
-pub use desktop_log::record_desktop_failure;
+pub use desktop_log::{ProjectOpeningStep, record_desktop_failure, record_project_opening_slow};
 pub use error::{OsCode, PathRefusal, PlatformError};
 pub use file_revision::{
     FileIdentity, file_identity, file_name_from_git, freed_by_removal, has_single_file_link,
