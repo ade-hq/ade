@@ -329,12 +329,13 @@ test(
     await lettersButton(page).click();
     await expect(view(page).getByText(sent, { exact: true })).toBeVisible();
 
-    await page.getByRole("button", { name: ru.shell.search.label }).click();
+    await page
+      .getByRole("button", { name: ru.shell.palette.title, exact: true })
+      .click();
     const palette = page.locator("dialog.command-palette");
     const label = "Открыть диалог";
     await palette.getByRole("combobox").fill(label);
     const options = palette.getByRole("option", { name: label, exact: true });
-    await options.click();
     await options.filter({ hasText: engineer }).click();
     await expect(palette).toBeHidden();
     await expect(view(page)).toHaveCount(0);
