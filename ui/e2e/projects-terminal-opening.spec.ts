@@ -32,6 +32,8 @@ const answer = "Hello from the agent";
 
 type Fixture = {
   release: (() => void) | undefined;
+  releaseStart?: () => void;
+  firstStartAnswerMs?: number;
   title(value: string, observed?: boolean): void;
   exchange(): void;
 };
@@ -47,6 +49,7 @@ function bridge(
     createdId: string;
     prompt: string;
     answer: string;
+    holdStartClient?: Common_AccountClient;
   },
 ) {
   const callbacks = new Map<number, (message: unknown) => void>();
@@ -217,15 +220,27 @@ function bridge(
                 const account = setup.accounts.find(
                   (item) => item.client === frame.args.client,
                 );
-                if (account)
-                  return reply(id, {
-                    account,
-                    binding: {
-                      client: account.client,
-                      account_id: account.id,
-                      resolved_by: "client_default",
-                    },
-                  });
+                if (account) {
+                  const next = () =>
+                    reply(id, {
+                      account,
+                      binding: {
+                        client: account.client,
+                        account_id: account.id,
+                        resolved_by: "client_default",
+                      },
+                    });
+                  if (setup.holdStartClient === account.client) {
+                    fixture.releaseStart = next;
+                    return null;
+                  }
+                  if (
+                    setup.holdStartClient &&
+                    fixture.firstStartAnswerMs === undefined
+                  )
+                    fixture.firstStartAnswerMs = performance.now();
+                  return next();
+                }
                 break;
               }
               case "terminal.create":
@@ -371,7 +386,12 @@ function bridge(
 const projectTabs = ".project-page > .project-tabs-frame";
 const terminalScreen = ".project-terminals .terminal-screen";
 
-async function open(page: Page, tab: "agents" | "terminals", locale = "ru") {
+async function open(
+  page: Page,
+  tab: "agents" | "terminals",
+  locale = "ru",
+  holdStartClient?: Common_AccountClient,
+) {
   await page.addInitScript((language) => {
     localStorage.setItem("ade.ui.language.v1", language);
   }, locale);
@@ -385,6 +405,7 @@ async function open(page: Page, tab: "agents" | "terminals", locale = "ru") {
     createdId,
     prompt,
     answer,
+    holdStartClient,
   });
   await page.goto(`/?project=${teamProject.id}&tab=${tab}`);
   await expect(page.locator(".project-head")).toBeVisible();
@@ -393,6 +414,58 @@ async function open(page: Page, tab: "agents" | "terminals", locale = "ru") {
     await expect(page.locator(".shell > .rail")).toBeVisible();
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
+
+test(
+  "the palette checks the program until the complete start list arrives",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The desktop WebKit palette and the Chromium browser must both keep launch disabled while one account reply is held.",
+    },
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await open(page, "terminals", "ru", "codex");
+    const startList = page.locator(".project-terminals .start-accounts");
+    const waiting = await page.waitForFunction(() => {
+      const { releaseStart, firstStartAnswerMs } = (
+        window as unknown as { ADE_TERMINAL_OPEN_FIXTURE: Fixture }
+      ).ADE_TERMINAL_OPEN_FIXTURE;
+      return releaseStart && firstStartAnswerMs;
+    });
+    const firstStartAnswerMs = await waiting.jsonValue();
+    await expect(startList).toHaveCount(0);
+
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: "Палитра команд" });
+    await palette.getByRole("combobox").fill("Codex");
+    const option = palette.getByRole("option", {
+      name: "Запустить Codex",
+      exact: true,
+    });
+    await expect(option).toHaveAttribute("aria-disabled", "true");
+    await expect(option).toContainText("Проверяем, установлен ли Codex.");
+
+    const releasedAt = await page.evaluate(() => {
+      const now = performance.now();
+      (window as unknown as { ADE_TERMINAL_OPEN_FIXTURE: Fixture })
+        .ADE_TERMINAL_OPEN_FIXTURE.releaseStart!();
+      return now;
+    });
+    await expect(startList).toContainText("Codex по ключу");
+    await expect(option).not.toHaveAttribute("aria-disabled", "true");
+    await expect(option).toContainText("Codex по ключу");
+    const completeListMs = await page.evaluate(
+      (release) => performance.now() - release,
+      releasedAt,
+    );
+    console.log("Start list browser timings", {
+      firstStartAnswerMs,
+      completeListMs,
+    });
+  },
+);
 
 async function capture(page: Page, info: TestInfo, name: string) {
   await expectColumns(page);

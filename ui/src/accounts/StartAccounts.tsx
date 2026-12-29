@@ -4,7 +4,14 @@
 // used). A client whose program is missing cannot be started by its button:
 // the core resolves the program before any binding. And each tab's own
 // bindings, which the core applied.
-import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  onCleanup,
+  untrack,
+} from "solid-js";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { createKept, sameStamp } from "../data/kept";
 import type { AccountActions } from "../data/projects-source";
@@ -35,18 +42,33 @@ export type Start =
     }
   | { kind: "none" }
   | { kind: "notInstalled" }
-  | { kind: "unusable"; label: string; reason: string }
+  | { kind: "unusable"; label: string; reason: string; accountId?: string }
   | { kind: "failed" };
 
 export type StartEntry = { client: Common_AccountClient; start: Start };
 
 /** Nobody was asked, there being no connection: the next one asks again. */
 export const notAsked: Start = { kind: "failed" };
-const allAsked = (entries: readonly StartEntry[]) =>
-  entries.every((entry) => entry.start !== notAsked);
+/** The palette's last display, checked against the current inputs before use. */
+const keptStarts = createKept<{
+  entries: readonly StartEntry[];
+  stamps: readonly (readonly unknown[])[];
+}>();
 
-/** What each project last got, so a later visit shows it before it asks. */
-const keptStarts = createKept<readonly StartEntry[]>();
+function startStamp(
+  actions: AccountActions,
+  client: Common_AccountClient,
+  projectId: string,
+): readonly unknown[] {
+  return [
+    actions,
+    actions.shownConnection?.(),
+    projectId,
+    ...(actions.startReads
+      ? [actions.startReads.revision(client, projectId)]
+      : [actions.list(), actions.projectRevision(projectId)]),
+  ];
+}
 
 function labelOf(actions: Pick<AccountActions, "list">, id: unknown): string {
   return (
@@ -69,6 +91,7 @@ export function refusedStart(
       kind: "unusable",
       label: labelOf(actions, account_id),
       reason: typeof reason === "string" ? reason : "",
+      accountId: typeof account_id === "string" ? account_id : undefined,
     };
   }
   return notConnected(error) ? notAsked : { kind: "failed" };
@@ -80,7 +103,7 @@ async function resolve(
   projectId: string,
 ): Promise<Start> {
   try {
-    const { account, binding } = await actions.resolve({
+    const { account, binding } = await (actions.startReads ?? actions).resolve({
       client,
       project_id: projectId,
     });
@@ -95,45 +118,60 @@ async function resolve(
   }
 }
 
-/** What the project's start list last read, while the accounts are unchanged. */
+/** An earlier picture is only available while its inputs still match. */
 export function keptStartsOf(
   actions: AccountActions,
   projectId: string,
 ): readonly StartEntry[] | null {
-  return (
-    keptStarts.read(actions, projectId, [
-      actions.list(),
-      actions.projectRevision(projectId),
-    ]) ?? null
-  );
+  const kept = keptStarts.read(actions, projectId, [
+    actions.list(),
+    actions.projectRevision(projectId),
+  ]);
+  if (
+    !kept ||
+    !kept.entries.every((entry, index) =>
+      sameStamp(
+        kept.stamps[index]!,
+        startStamp(actions, entry.client, projectId),
+      ),
+    )
+  )
+    return null;
+  return kept.entries;
 }
 
-/**
- * Per client, what a new tab of the project gets, read now (the palette,
- * ADE-281) and kept, so the project's start list shows the same answer.
- */
+/** Read the palette's start list and share pending requests with the page. */
 export async function readStarts(
   actions: AccountActions,
   projectId: string,
   clients: readonly Common_AccountClient[],
 ): Promise<readonly StartEntry[]> {
-  const stamp = [actions.list(), actions.projectRevision(projectId)] as const;
-  const entries = await Promise.all(
-    clients.map(async (client) => ({
-      client,
-      start: await resolve(actions, client, projectId),
-    })),
+  const read = async (client: Common_AccountClient) => {
+    const stamp = startStamp(actions, client, projectId);
+    return { client, stamp, start: await resolve(actions, client, projectId) };
+  };
+  const isCurrent = ({ client, stamp }: Awaited<ReturnType<typeof read>>) =>
+    sameStamp(stamp, startStamp(actions, client, projectId));
+  const initial = await Promise.all(clients.map(read));
+  const resolved = await Promise.all(
+    initial.map((entry) => (isCurrent(entry) ? entry : read(entry.client))),
   );
-  if (allAsked(entries)) keptStarts.write(actions, projectId, stamp, entries);
+  const entries = resolved.map((entry) => ({
+    client: entry.client,
+    start: isCurrent(entry) ? entry.start : notAsked,
+  }));
+  if (entries.every(({ start }) => start !== notAsked)) {
+    keptStarts.write(
+      actions,
+      projectId,
+      [actions.list(), actions.projectRevision(projectId)],
+      { entries, stamps: resolved.map(({ stamp }) => stamp) },
+    );
+  }
   return entries;
 }
 
-/**
- * Per client, what a new tab of the project gets, asked while `shown`. The
- * core looks for each client's program on every request, and the owner may
- * install or remove one at any time, so the answer is asked again whenever
- * the block is shown, the window gets focus, or an account changes.
- */
+/** The displayed answers of this opening, refreshed independently per client. */
 export function createStarts(
   actions: () => AccountActions | null,
   projectId: () => string,
@@ -142,72 +180,103 @@ export function createStarts(
   shown: () => boolean,
 ) {
   const wanted = () => (typeof clients === "function" ? clients() : clients);
-  const [asked, setAsked] = createSignal<{
-    stamp: readonly unknown[];
-    entries: readonly StartEntry[];
-  } | null>(null);
-  // What the accounts say now: any accounts event or a new connection's
-  // snapshot replaces the list, and a project's change moves its revision.
-  const stampOf = (owner: AccountActions) =>
-    [owner.list(), owner.projectRevision(projectId())] as const;
-  // The answer of this visit, or else the last one kept for the project, but
-  // only while the accounts are as they were when it was read: the lines show
-  // at once and are corrected when the new answer arrives, and never claim an
-  // account the registry no longer gives.
-  const starts = (): readonly StartEntry[] | null => {
-    const owner = actions();
-    if (!owner) return null;
-    const stamp = stampOf(owner);
-    const current = asked();
-    if (current && sameStamp(current.stamp, stamp)) return current.entries;
-    // Another form of the project may have kept a client that this one does not ask for.
-    const kept = keptStarts.read(owner, projectId(), stamp);
-    return kept?.filter((entry) => wanted().includes(entry.client)) ?? null;
-  };
   const [focus, setFocus] = createSignal(0);
   const focused = () => setFocus((count) => count + 1);
   window.addEventListener("focus", focused);
   onCleanup(() => window.removeEventListener("focus", focused));
 
+  type Read = { stamp: readonly unknown[]; focus: number };
+  type Answer = Pick<Read, "stamp"> & StartEntry;
+  let asking = new Map<Common_AccountClient, Read>();
+  const [answers, setAnswers] = createSignal<
+    ReadonlyMap<Common_AccountClient, Answer>
+  >(new Map());
+  onCleanup(() => asking.clear());
+
   createEffect(
     () => {
-      const current = shown() ? actions() : null;
+      const owner = shown() ? actions() : null;
+      const project = projectId();
       return {
-        current,
-        accounts: current?.list(),
-        revision: current?.projectRevision(projectId()),
-        project: projectId(),
-        focus: focus(),
-        clients: wanted(),
+        owner,
+        project,
+        windowFocus: focus(),
+        clients: owner
+          ? wanted().map((client) => ({
+              client,
+              stamp: startStamp(owner, client, project),
+            }))
+          : [],
       };
     },
-    ({ current, accounts, revision, project, clients }) => {
-      if (!current) return;
-      const stamp = [accounts, revision] as const;
-      let live = true;
-      void Promise.all(
-        clients.map(async (client) => ({
-          client,
-          start: await resolve(current, client, project),
-        })),
-      ).then((resolved) => {
-        if (!live || !allAsked(resolved)) return;
-        keptStarts.write(current, project, stamp, resolved);
-        setAsked({ stamp, entries: resolved });
-      });
-      return () => {
-        live = false;
-      };
+    ({ owner, project, clients, windowFocus }) => {
+      if (!owner) {
+        asking.clear();
+        setAnswers(new Map());
+        return;
+      }
+      const next = new Map<Common_AccountClient, Read>();
+      for (const { client, stamp } of clients) {
+        const previous = asking.get(client);
+        if (
+          previous?.focus === windowFocus &&
+          sameStamp(previous.stamp, stamp)
+        ) {
+          next.set(client, previous);
+          continue;
+        }
+        const read = { stamp, focus: windowFocus };
+        next.set(client, read);
+        void untrack(() => resolve(owner, client, project)).then((start) => {
+          if (asking.get(client) !== read || start === notAsked) return;
+          // A close or a relevant event can precede this reply in the same turn.
+          const current = untrack(() => startStamp(owner, client, project));
+          if (!sameStamp(stamp, current)) return;
+          setAnswers((known) =>
+            new Map(known).set(client, { stamp, client, start }),
+          );
+        });
+      }
+      asking = next;
     },
   );
+
+  const starts = (): readonly StartEntry[] | null => {
+    const owner = actions();
+    if (!owner || !shown()) return null;
+    const project = projectId();
+    const known = answers();
+    const entries: StartEntry[] = [];
+    for (const client of wanted()) {
+      const answer = known.get(client);
+      if (
+        !answer ||
+        !sameStamp(answer.stamp, startStamp(owner, client, project))
+      )
+        return null;
+      const start = answer.start;
+      if (start.kind !== "account" && start.kind !== "unusable") {
+        entries.push(answer);
+        continue;
+      }
+      const label = owner
+        .list()
+        .find((account) => account.id === start.accountId)?.label;
+      entries.push(
+        label === undefined || label === start.label
+          ? answer
+          : { client, start: { ...start, label } },
+      );
+    }
+    return entries;
+  };
 
   return {
     starts,
     /** The client's program is missing, so its start button cannot work. */
     notInstalled: (client: Common_AccountClient) =>
-      actions() !== null &&
       starts()?.find((entry) => entry.client === client)?.start.kind ===
-        "notInstalled",
+      "notInstalled",
   };
 }
 

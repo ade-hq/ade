@@ -12,8 +12,10 @@ type Status = "detached" | "attaching" | "attached" | "ended" | "error";
 type Resume = { epoch: string; seq: number };
 
 export interface TerminalDisplay {
-  reset(): void;
+  reset(isCurrent: () => boolean): void | Promise<void>;
   resize(cols: number, rows: number): void;
+  resized?(cols: number, rows: number, elapsedMs?: number): void;
+  generationChanged?(): void;
   /** `live`: the program wrote it now, unlike a snapshot or a replay. */
   write(bytes: Uint8Array, done: () => void, live: boolean): void;
 }
@@ -34,6 +36,7 @@ type Attachment = {
   owner: boolean;
   started?: true;
   ended?: true;
+  resizeRequest?: { size: Wire["size"]; at: number };
 };
 
 const WINDOW_BYTES = 65_536;
@@ -85,6 +88,10 @@ export class TerminalAttachment {
 
   get generation(): number | undefined {
     return this.active?.generation;
+  }
+
+  get hasOutputBytes(): boolean {
+    return (this.active?.segment.seq ?? 0) > 0;
   }
 
   async attach(client: CoreClient, after?: Promise<void>): Promise<void> {
@@ -271,13 +278,24 @@ export class TerminalAttachment {
           if (!meta.bytes) await this.applySnapshot(active, segment);
           return;
         }
-        case "stream.resized":
+        case "stream.resized": {
           this.expectPosition(segment, packet.data.seq);
-          this.display.resize(packet.data.cols, packet.data.rows);
+          const { cols, rows } = packet.data;
+          const request = active.resizeRequest;
+          const elapsedMs =
+            request?.size.cols === cols && request.size.rows === rows
+              ? performance.now() - request.at
+              : undefined;
+          if (elapsedMs !== undefined) active.resizeRequest = undefined;
+          if (this.display.resized) this.display.resized(cols, rows, elapsedMs);
+          else this.display.resize(cols, rows);
           return;
+        }
         case "stream.generation":
           this.expectPosition(segment, packet.data.seq);
           active.generation = packet.data.generation;
+          active.resizeRequest = undefined;
+          this.display.generationChanged?.();
           return;
         case "stream.ended":
           this.clear();
@@ -326,7 +344,11 @@ export class TerminalAttachment {
     const snapshot = segment.snapshot;
     if (!snapshot) throw new Error("Missing terminal snapshot");
     const { meta, buffer } = snapshot;
-    this.display.reset();
+    const resetting = this.display.reset(() => this.isCurrent(active, segment));
+    if (resetting) {
+      await resetting;
+      if (!this.isCurrent(active, segment)) return;
+    }
     this.display.resize(meta.cols, meta.rows);
     if (buffer.length) await this.write(buffer, false);
     if (!this.isCurrent(active, segment)) return;
@@ -495,12 +517,19 @@ export class TerminalAttachment {
     if (!active) return;
     const { generation } = active;
     const { stream } = active.server;
-    await active.client.request("terminal.resize", {
-      stream,
-      expect_generation: generation,
-      ...size,
-      ...(claim ? { claim: true } : {}),
-    });
+    const request = { size, at: performance.now() };
+    active.resizeRequest = request;
+    await active.client
+      .request("terminal.resize", {
+        stream,
+        expect_generation: generation,
+        ...size,
+        ...(claim ? { claim: true } : {}),
+      })
+      .catch((error: unknown) => {
+        if (active.resizeRequest === request) active.resizeRequest = undefined;
+        throw error;
+      });
   }
 
   private writable() {

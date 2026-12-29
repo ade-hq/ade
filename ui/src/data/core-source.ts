@@ -286,10 +286,49 @@ function delay(ms: number, cancel: Promise<void>): Promise<void> {
   });
 }
 
+/** Each connection shares only the request in flight for these arguments. */
+function pendingAccountReads<T>() {
+  type Read = {
+    revision: number;
+    answer: Promise<T>;
+    next?: Promise<T>;
+  };
+  const connections = new WeakMap<CoreClient, Map<string, Read>>();
+  return function read(
+    connection: CoreClient,
+    key: string,
+    revision: () => number,
+    send: () => Promise<T>,
+    check: () => void,
+  ): Promise<T> {
+    let reads = connections.get(connection);
+    if (!reads) {
+      reads = new Map();
+      connections.set(connection, reads);
+    }
+    const stamp = revision();
+    const pending = reads.get(key);
+    if (pending) {
+      if (pending.revision === stamp) return pending.answer;
+      // Let the old read settle, even on refusal. Take the new revision when
+      // the single follow-up request is sent.
+      const refresh = () => {
+        check();
+        return read(connection, key, revision, send, check);
+      };
+      return (pending.next ??= pending.answer.then(refresh, refresh));
+    }
+    const active = reads;
+    const answer = send().finally(() => active.delete(key));
+    reads.set(key, { revision: stamp, answer });
+    return answer;
+  };
+}
+
 export function createCoreSource(options: CoreSourceOptions): CoreSource {
   const store = createCoreStore(
     { topics: ["core", "projects", "worktrees", "terminals", "operations"] },
-    { accounts: true, control: true },
+    { accounts: true, control: true, usage: true },
   );
   const wait = options.wait ?? delay;
   const [connection, setConnection] = createSignal<CoreConnection>({
@@ -777,6 +816,23 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     return live().request(op, args);
   }
 
+  const readProjectAccounts =
+    pendingAccountReads<Result<"account.project.get">>();
+  const readAccountResolve = pendingAccountReads<Result<"account.resolve">>();
+
+  async function getProjectAccounts(
+    projectId: string,
+  ): Promise<Result<"account.project.get">> {
+    const connected = live();
+    return readProjectAccounts(
+      connected,
+      projectId,
+      () => store.projectAccountReadStamp(projectId),
+      () => connected.request("account.project.get", { project_id: projectId }),
+      () => requireCurrent(connected),
+    );
+  }
+
   async function perform<K extends Mutation>(
     op: K,
     args: Args<K>,
@@ -931,6 +987,20 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       await perform("account.remove", { account_id: accountId }, track);
     },
     resolve: (args) => ask("account.resolve", args),
+    startReads: {
+      revision: store.accountResolveStamp,
+      async resolve(args) {
+        const connected = live();
+        const { client, project_id, role_id, account_id } = args;
+        return readAccountResolve(
+          connected,
+          JSON.stringify([client, project_id, role_id, account_id]),
+          () => untrack(() => store.accountResolveStamp(client, project_id)),
+          () => connected.request("account.resolve", args),
+          () => requireCurrent(connected),
+        );
+      },
+    },
     passiveModelOptions() {
       const connected = shown();
       if (
@@ -984,8 +1054,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     projectRevision: (projectId) =>
       store.projectAccountChanges().get(projectId),
     lastMoveEnd: (roleId) => store.moveEnds().get(roleId),
-    getProject: (projectId) =>
-      ask("account.project.get", { project_id: projectId }),
+    getProject: getProjectAccounts,
     async setProject(args) {
       return (await live().request("account.project.set", args)).settings;
     },

@@ -47,6 +47,12 @@ import { terminalOutput, type TerminalOutputAction } from "./output";
 import { optionAsMeta, screenReaderMode } from "./preferences";
 import { QuestionKeys } from "./QuestionKeys";
 import { suppressTerminalReplies } from "./queries";
+import {
+  lateSize,
+  rememberRepairScroll,
+  terminalRepair,
+  type RepairCheck,
+} from "./repair";
 import { noteSubmitted } from "./submitted";
 import { selectRenderer, type TerminalRenderer } from "./renderer";
 import { useWideSigns } from "./sign-width";
@@ -153,7 +159,10 @@ export function TerminalView(props: {
   const [mounted, setMounted] = createSignal<{
     terminal: Terminal;
     scheduleFit: () => void;
+    repair: ReturnType<typeof terminalRepair>;
   }>();
+  const [repairRevision, setRepairRevision] = createSignal(0);
+  let pendingRepair: RepairCheck | undefined;
   const keyboardHelp = createUniqueId();
   const actionsId = createUniqueId();
   const [actionsOpen, setActionsOpen] = createSignal(false);
@@ -619,7 +628,18 @@ export function TerminalView(props: {
       if (status() === "attached")
         send(Uint8Array.from(data, (byte) => byte.charCodeAt(0)));
     });
+    const repair = terminalRepair(terminal, host, {
+      connected: () => status() === "attached" && !ended(),
+      hasDrawn: hasOutput,
+      hasOutputBytes: () => attachment?.hasOutputBytes ?? false,
+      renderer,
+      snapshot(check) {
+        pendingRepair = check;
+        setRepairRevision((revision) => revision + 1);
+      },
+    });
     const output = terminal.onRender(() => {
+      repair.rendered();
       if (hasOutput()) return;
       const buffer = terminal.buffer.active;
       for (
@@ -645,7 +665,10 @@ export function TerminalView(props: {
           (x, y) => takeTap?.(x, y) ?? false,
         )
       : undefined;
-    const resizeObserver = new ResizeObserver(scheduleFit);
+    const resizeObserver = new ResizeObserver(() => {
+      repair.visibilityChanged();
+      scheduleFit();
+    });
     resizeObserver.observe(host);
     window.addEventListener("resize", scheduleFit);
     // The WebGL renderer keeps each glyph it has drawn; one drawn before its
@@ -656,7 +679,7 @@ export function TerminalView(props: {
     document.fonts.addEventListener("loadingdone", onFontsLoaded);
     // Accounts can reveal the screen before the attachment writes its first output.
     props.onScreenReady?.(screen);
-    setMounted({ terminal, scheduleFit });
+    setMounted({ terminal, scheduleFit, repair });
     return () => {
       disposed = true;
       document.fonts.removeEventListener("loadingdone", onFontsLoaded);
@@ -675,6 +698,7 @@ export function TerminalView(props: {
       input.dispose();
       binary.dispose();
       output.dispose();
+      repair.dispose();
       resizeListener.dispose();
       parsedActions.dispose();
       scrolledActions.dispose();
@@ -749,7 +773,13 @@ export function TerminalView(props: {
   }
 
   createEffect(
-    () => [mounted(), props.terminalId, props.generation] as const,
+    () =>
+      [
+        mounted(),
+        props.terminalId,
+        props.generation,
+        repairRevision(),
+      ] as const,
     ([emulator, id]) => {
       if (!emulator) return;
       setActionsOpen(false);
@@ -757,18 +787,57 @@ export function TerminalView(props: {
       programCopies++;
       setCopyNotice(undefined);
       setRefused(undefined);
-      const { terminal, scheduleFit } = emulator;
+      const { terminal, scheduleFit, repair } = emulator;
+      let repairing = pendingRepair;
+      pendingRepair = undefined;
+      repair.cancel();
+      repair.releaseReset();
+      let attachAt = performance.now();
+      let renderBefore = repair.renderCount();
+      let attachCols = terminal.cols;
+      let restoreScroll: (() => void) | undefined;
+      function resetDisplay() {
+        renderBefore = repair.renderCount();
+        terminal.reset();
+        setHasOutput(false);
+        clearActions();
+      }
       const display = {
-        reset() {
-          terminal.reset();
-          setHasOutput(false);
-          clearActions();
+        reset(isCurrent?: () => boolean) {
+          const wait = repairing && repair.waitForReset();
+          if (wait)
+            return wait.then(() => {
+              if (next === attachment && isCurrent?.() !== false) {
+                restoreScroll = rememberRepairScroll(terminal);
+                resetDisplay();
+              }
+            });
+          resetDisplay();
         },
         resize: terminal.resize.bind(terminal),
+        resized(cols: number, rows: number, elapsedMs?: number) {
+          if (next !== attachment) {
+            terminal.resize(cols, rows);
+            return;
+          }
+          repair.cancel();
+          const check = {
+            oldCols: terminal.cols,
+            newCols: cols,
+            renderBefore: repair.renderCount(),
+            elapsedMs: elapsedMs ?? 0,
+            late: lateSize(elapsedMs),
+          };
+          terminal.resize(cols, rows);
+          repair.schedule(check);
+        },
+        generationChanged: repair.cancel,
         write(bytes: Uint8Array, done: () => void, live: boolean) {
           // One write at a time: the next one waits for this one's `done`.
           liveOutput = live && next === attachment && next.ownsSize;
           terminal.write(bytes, () => {
+            // A reset can paint before the new snapshot has been parsed.
+            if (repairing && !live) renderBefore = repair.renderCount();
             liveOutput = false;
             done();
           });
@@ -792,6 +861,18 @@ export function TerminalView(props: {
           setSilent(state === "error" && error instanceof CoreSilent);
           const previous = status();
           if (state === "attaching") lastWanted = undefined;
+          if (state !== "attached") repair.cancel();
+          if (
+            state === "detached" ||
+            state === "ended" ||
+            (state === "error" && !(error instanceof CoreSilent))
+          )
+            repair.releaseReset();
+          if (state === "attaching" && previous !== state) {
+            attachAt = performance.now();
+            attachCols = terminal.cols;
+            renderBefore = repair.renderCount();
+          }
           setStatus(state);
           terminal.options.disableStdin =
             !left && state !== "attaching" && state !== "attached";
@@ -800,6 +881,29 @@ export function TerminalView(props: {
             (state === "attached" && (previous !== state || !lastWanted))
           )
             scheduleFit();
+          if (state === "attached" && previous !== state) {
+            if (repairing) {
+              restoreScroll?.();
+              restoreScroll = undefined;
+              repair.completed({ ...repairing, renderBefore }, true);
+              repairing = undefined;
+            } else {
+              repair.schedule({
+                oldCols: attachCols,
+                newCols: terminal.cols,
+                renderBefore,
+                elapsedMs: performance.now() - attachAt,
+                late: false,
+              });
+            }
+          } else if (
+            repairing &&
+            state === "error" &&
+            !(error instanceof CoreSilent)
+          ) {
+            repair.completed(repairing, false);
+            repairing = undefined;
+          }
         },
         undefined,
         (owns) => {
@@ -816,7 +920,7 @@ export function TerminalView(props: {
       lastWanted = undefined;
       setOwner(true);
       setInputError(false);
-      if (props.initiallyDetached && attachWhileLoading !== id) {
+      if (props.initiallyDetached && attachWhileLoading !== id && !repairing) {
         setStatus("detached");
         terminal.options.disableStdin = true;
         void handoff?.then(() => {

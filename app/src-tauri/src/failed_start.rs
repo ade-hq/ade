@@ -184,6 +184,65 @@ pub fn core_request_problem(
     ));
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalRenderer {
+    Dom,
+    Webgl,
+}
+
+#[derive(serde::Deserialize)]
+pub enum TerminalRepairResult {
+    #[serde(rename = "repaired")]
+    Repaired,
+    #[serde(rename = "not repaired")]
+    NotRepaired,
+    #[serde(rename = "late size")]
+    LateSize,
+}
+
+#[tauri::command(async)]
+pub fn terminal_view_repair(
+    webview: tauri::Webview,
+    result: TerminalRepairResult,
+    renderer: TerminalRenderer,
+    old_cols: u16,
+    new_cols: u16,
+    elapsed_ms: u64,
+) {
+    if webview.label() != "main" {
+        return;
+    }
+    save(&terminal_view_repair_line(
+        result, renderer, old_cols, new_cols, elapsed_ms,
+    ));
+}
+
+fn terminal_view_repair_line(
+    result: TerminalRepairResult,
+    renderer: TerminalRenderer,
+    old_cols: u16,
+    new_cols: u16,
+    elapsed_ms: u64,
+) -> String {
+    let result = match result {
+        TerminalRepairResult::Repaired => "repaired",
+        TerminalRepairResult::NotRepaired => "not repaired",
+        TerminalRepairResult::LateSize => "late size",
+    };
+    let renderer = match renderer {
+        TerminalRenderer::Dom => "dom",
+        TerminalRenderer::Webgl => "webgl",
+    };
+    format!(
+        "terminal view {result} (renderer={renderer} old_cols={old_cols} new_cols={new_cols} elapsed_ms={elapsed_ms})"
+    )
+}
+
+#[cfg(test)]
+#[path = "failed_start/terminal_repair_tests.rs"]
+mod terminal_repair_tests;
+
 /// The page is in the window: from here a failure is no failed start.
 pub fn opened() {
     OPENED.store(true, Ordering::Release);
