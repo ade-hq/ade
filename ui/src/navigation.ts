@@ -3,8 +3,9 @@
 // History holds at most one project entry above the page a project was opened
 // from, the list or another section: opening a project from another project
 // replaces the entry, so "back" always returns to that page.
-import { createSignal, onSettled, type Accessor } from "solid-js";
+import { createSignal, onCleanup, onSettled, type Accessor } from "solid-js";
 import { noteMove, traverseHistory } from "./actions/arrival";
+import { watchProjectOpening } from "./project-opening-log";
 import { keepPlace } from "./shell/list-place";
 import { sectionUrl } from "./shell/section-list";
 import { withoutWizard } from "./wizard/wizard-nav";
@@ -83,6 +84,7 @@ export interface Navigation {
   /** Link target for a project, so it can be opened in a new tab or copied. */
   href(projectId: string, tab?: string, agentSection?: AgentSection): string;
   open(projectId: string, tab?: string): void;
+  openFromRail(projectId: string): void;
   /** Opens a project from another section, as one step of the history. */
   openFromSection(projectId: string, tab?: string): void;
   back(): void;
@@ -104,8 +106,34 @@ export function createNavigation(onLeave: (id: string) => void): Navigation {
       setViews((saved) => new Map(saved).set(id, view));
   };
 
+  let cancelOpening: (() => void) | undefined;
+  const stopOpening = () => {
+    cancelOpening?.();
+    cancelOpening = undefined;
+  };
+  onCleanup(stopOpening);
+
+  const open = (id: string, tab?: string, fromRail = false) => {
+    const current = readRoute().id;
+    if (current === id) return;
+    stopOpening();
+    if (fromRail) cancelOpening = watchProjectOpening(id);
+    if (current) onLeave(current);
+    const view = tab ? { tab } : viewFor(id);
+    const url = projectUrl(id, view);
+    if (current && openedHere(history.state)) {
+      history.replaceState(history.state, "", url);
+    } else {
+      history.pushState({ [openedMark]: true }, "", url);
+    }
+    rememberView(id, view);
+    setProjectId(id);
+    noteMove();
+  };
+
   onSettled(() => {
     const sync = () => {
+      stopOpening();
       const { id, view } = readRoute();
       const previous = projectId();
       if (previous && previous !== id) onLeave(previous);
@@ -126,6 +154,7 @@ export function createNavigation(onLeave: (id: string) => void): Navigation {
       const view = { tab, agentSection };
       writeView(url, view);
       if (url.href !== location.href) {
+        stopOpening();
         history.replaceState(history.state, "", url);
         noteMove();
       }
@@ -135,20 +164,9 @@ export function createNavigation(onLeave: (id: string) => void): Navigation {
       const url = projectUrl(id, tab ? { tab, agentSection } : viewFor(id));
       return url.pathname + url.search;
     },
-    open(id, tab) {
-      const current = readRoute().id;
-      if (current === id) return;
-      if (current) onLeave(current);
-      const view = tab ? { tab } : viewFor(id);
-      const url = projectUrl(id, view);
-      if (current && openedHere(history.state)) {
-        history.replaceState(history.state, "", url);
-      } else {
-        history.pushState({ [openedMark]: true }, "", url);
-      }
-      rememberView(id, view);
-      setProjectId(id);
-      noteMove();
+    open,
+    openFromRail(id) {
+      open(id, undefined, true);
     },
     openFromSection(id, tab) {
       const view = tab ? { tab } : viewFor(id);
@@ -163,6 +181,7 @@ export function createNavigation(onLeave: (id: string) => void): Navigation {
       noteMove();
     },
     back() {
+      stopOpening();
       noteMove();
       if (openedFromList(history.state)) {
         // popstate brings the list back.

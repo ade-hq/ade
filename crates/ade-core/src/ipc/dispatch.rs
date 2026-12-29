@@ -211,6 +211,7 @@ impl Call {
                 | Request::TaskGet(_)
                 | Request::TaskDiff(_)
                 | Request::TaskDispatch(_)
+                | Request::MergeCheck(_)
                 | Request::MergeRecord(_)
                 | Request::ReviewSubmit(_)
                 | Request::ReviewResolve(_)
