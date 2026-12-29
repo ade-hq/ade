@@ -152,6 +152,12 @@ async fn a_team_role_keeps_dialogue_over_a_restart_until_it_is_switched_off() {
 }
 
 async fn mode_switch_core() -> Option<(Core, mpsc::Receiver<Launch>, mpsc::Receiver<Value>)> {
+    mode_switch_core_with_reply(false).await
+}
+
+async fn mode_switch_core_with_reply(
+    complete_first_turn: bool,
+) -> Option<(Core, mpsc::Receiver<Launch>, mpsc::Receiver<Value>)> {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let package = dialogue_package(&core).await;
     assert!(
@@ -182,12 +188,17 @@ async fn mode_switch_core() -> Option<(Core, mpsc::Receiver<Launch>, mpsc::Recei
             send.send(Launch {
                 pid: ctx.pid(),
                 env: ctx.environment().clone(),
-                session,
+                session: session.clone(),
                 args,
                 input_bytes: Default::default(),
             })
             .unwrap();
             if let Some(message) = protocol_line(&ctx, &mut input) {
+                if complete_first_turn {
+                    let result = json!({"type":"result", "subtype":"success",
+                        "session_id":session, "user_message_uuid":message["uuid"]});
+                    ctx.write_out(format!("{result}\n").as_bytes()).unwrap();
+                }
                 messages.send(message).unwrap();
             }
             while let Ok(Event::Input(_) | Event::Tick | Event::Resize(_)) =
@@ -197,6 +208,235 @@ async fn mode_switch_core() -> Option<(Core, mpsc::Receiver<Launch>, mpsc::Recei
     );
 
     Some((core, launches, received))
+}
+
+async fn wait_for_managed_turn(
+    client: &mut Client,
+    tab: &Value,
+    id: Option<&Value>,
+    ready: impl Fn(&Value) -> bool,
+) {
+    let deadline = Instant::now() + BOUND;
+    let mut action = json!({"kind":"status"});
+    if let Some(id) = id {
+        action["id"] = id.clone();
+    }
+    loop {
+        let response = client
+            .req(
+                "dialogue.turn",
+                json!({"terminal_id":tab["id"], "expect_generation":tab["generation"],
+                       "action":action}),
+            )
+            .await;
+        let status = ok(&response);
+        if ready(status) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "managed status did not settle: {status}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn switch_managed_without_idle_prompt(name: &str, at_limit: bool) {
+    let Some((core, launches, _messages)) = mode_switch_core().await else {
+        return;
+    };
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let started = owner
+        .mutation(
+            "agent.start",
+            dialogue_start(&pair.project, "claude_code", "dev", "worker"),
+            Uuid::now_v7(),
+        )
+        .await;
+    let role = ok(&started);
+    let tab = &role["terminal"];
+    let source = launches
+        .recv_timeout(BOUND)
+        .expect("managed Claude started");
+    assert!(source.args.iter().any(|arg| arg == "--print"));
+    assert_account(role, &pair.first);
+    let mut peer = verified_claude(&core, tab, &source, false).await;
+    if at_limit {
+        let accounts = [(&pair.first, None), (&pair.second, None)];
+        plan(&core, &pair.project, &accounts, &[], false);
+        hook(
+            &mut peer,
+            tab,
+            "StopFailure",
+            json!({"hook_event_name":"StopFailure", "error":"rate_limit",
+                   "session_id":source.session}),
+        )
+        .await;
+    }
+    let state = if at_limit {
+        "at_limit"
+    } else {
+        "waiting_input"
+    };
+    wait("verified managed source state", || {
+        (adapter(&core, tab)?["binding"]["state"] == state).then_some(())
+    })
+    .await;
+    wait_for_managed_turn(&mut owner, tab, None, |status| {
+        status["online"] == true && status["current"].is_null() && status["queued"] == 0
+    })
+    .await;
+    assert!(adapter(&core, tab).unwrap()["binding"]["idle_confirmed_at"].is_null());
+
+    let switched = owner
+        .mutation(
+            "agent.relaunch",
+            json!({"role_id":role["role"]["id"], "expect_generation":tab["generation"],
+                   "session":"resume", "managed":false, "wait_ms":1000}),
+            Uuid::now_v7(),
+        )
+        .await;
+    eprintln!("RAN ADE-1171 {name}");
+    let successor = ok(&switched);
+    assert_eq!(successor["terminal"]["id"], tab["id"]);
+    assert_eq!(successor["terminal"]["generation"], 2);
+    assert_account(successor, &pair.first);
+    assert!(!writes_in_dialogue(successor));
+    let launched = last_launch(&core);
+    assert_resume(&launched, &pair.first, &source);
+    let _peer = verified_claude(&core, &successor["terminal"], &launched, true).await;
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_managed_dialogue_switches_without_an_idle_prompt() {
+    switch_managed_without_idle_prompt(
+        "a_ready_managed_dialogue_switches_without_an_idle_prompt",
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_parked_managed_dialogue_switches_without_an_idle_prompt() {
+    switch_managed_without_idle_prompt(
+        "a_limit_parked_managed_dialogue_switches_without_an_idle_prompt",
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_switch_keeps_unread_dispatch_without_prompting_but_a_stopped_resume_reads_it() {
+    let Some((core, launches, messages)) = mode_switch_core_with_reply(true).await else {
+        return;
+    };
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let started = owner
+        .mutation(
+            "agent.start",
+            dialogue_start(&pair.project, "claude_code", "dev", "worker"),
+            Uuid::now_v7(),
+        )
+        .await;
+    let role = ok(&started);
+    let tab = &role["terminal"];
+    let role_id = role["role"]["id"].as_str().unwrap();
+    let source = launches
+        .recv_timeout(BOUND)
+        .expect("managed Claude started");
+    let _peer = verified_claude(&core, tab, &source, false).await;
+    wait_for_managed_turn(&mut owner, tab, None, |status| status["online"] == true).await;
+    let task = owner
+        .mutation(
+            "task.create",
+            json!({"project_id":pair.project, "title":"Unread dispatch", "kind":"research"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let dispatch = owner
+        .mutation(
+            "task.dispatch",
+            json!({"task_id":ok(&task)["task"]["id"],
+                   "to":{"kind":"role", "role_id":role_id}, "purpose":"work"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert!(ok(&dispatch)["assignment_id"].is_string(), "{dispatch}");
+    // Claude answers the notice without reading its inbox. The same notice will
+    // not produce a second managed turn, but the dispatch is still unread.
+    let notice = messages
+        .recv_timeout(BOUND)
+        .expect("Claude got the mail notice");
+    assert!(
+        notice["message"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("ADE inbox notice")
+    );
+    wait_for_managed_turn(&mut owner, tab, Some(&notice["uuid"]), |status| {
+        status["submission"]["state"] == "complete"
+            && status["submission"]["mail"] == true
+            && status["queued"] == 0
+    })
+    .await;
+    let store = core.service().store_handle().unwrap();
+    let unread = || store.lock().unwrap().has_unread_dispatch(role_id).unwrap();
+    assert!(unread());
+    payer_files::only_brought_back(&core, tab);
+    assert!(adapter(&core, tab).unwrap()["binding"]["idle_confirmed_at"].is_null());
+
+    let switched = owner
+        .mutation(
+            "agent.relaunch",
+            json!({"role_id":role_id, "expect_generation":tab["generation"],
+                   "session":"resume", "managed":false, "wait_ms":1000}),
+            Uuid::now_v7(),
+        )
+        .await;
+    eprintln!(
+        "RAN ADE-1171 a_running_switch_keeps_unread_dispatch_without_prompting_but_a_stopped_resume_reads_it"
+    );
+    let switched = ok(&switched);
+    let terminal = last_launch(&core);
+    assert_resume(&terminal, &pair.first, &source);
+    assert!(
+        !terminal.args.iter().any(|arg| arg == "--"),
+        "mode switch passed a prompt"
+    );
+    let _peer = verified_claude(&core, &switched["terminal"], &terminal, true).await;
+    assert!(unread());
+    assert!(payer_files::is_only_brought_back(
+        &core,
+        &switched["terminal"]
+    ));
+    assert_no_launch(&core);
+
+    let queued = store
+        .lock()
+        .unwrap()
+        .role_queued_mail(role_id)
+        .unwrap()
+        .len() as u64;
+    let mut resume = stop_role(&mut owner, switched).await;
+    resume["session"] = json!("resume");
+    resume["managed"] = json!(false);
+    let resumed = owner
+        .mutation("agent.relaunch", resume, Uuid::now_v7())
+        .await;
+    ok(&resumed);
+    let continued = last_launch(&core);
+    assert_resume(&continued, &pair.first, &source);
+    let mail = crate::agents::open_wait::read_mail(queued);
+    assert!(
+        continued
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "--" && pair[1].contains(&mail)),
+        "stopped resume did not carry the unread dispatch notice"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -223,8 +463,11 @@ async fn changing_dialogue_mode_keeps_the_verified_conversation_on_its_account()
     assert_home(&original, &pair.first);
     assert_model(&original, model);
     assert!(writes_in_dialogue(&role));
-    let mut peer = verified_claude(&core, &role["terminal"], &original, false).await;
-    idle(&core, &mut peer, &role["terminal"], &original).await;
+    let _peer = verified_claude(&core, &role["terminal"], &original, false).await;
+    wait_for_managed_turn(&mut owner, &role["terminal"], None, |status| {
+        status["online"] == true
+    })
+    .await;
     let id = role["role"]["id"].as_str().unwrap().to_owned();
     let store = core.service().store_handle().unwrap();
     let saved_account = || {
@@ -268,7 +511,14 @@ async fn changing_dialogue_mode_keeps_the_verified_conversation_on_its_account()
         assert_resume(&next, &pair.first, &original);
         assert_model(&next, model);
         let mut peer = verified_claude(&core, &role["terminal"], &next, true).await;
-        idle(&core, &mut peer, &role["terminal"], &next).await;
+        if managed {
+            wait_for_managed_turn(&mut owner, &role["terminal"], None, |status| {
+                status["online"] == true
+            })
+            .await;
+        } else {
+            idle(&core, &mut peer, &role["terminal"], &next).await;
+        }
         assert_eq!(
             adapter(&core, &role["terminal"]).unwrap()["binding"]["session"]["id"],
             original.session
@@ -297,7 +547,7 @@ async fn a_mode_switch_refuses_a_busy_dialogue_even_with_idle_pty_evidence() {
         .expect("managed Claude started");
     assert_account(role, &pair.first);
     let mut peer = verified_claude(&core, tab, &source, false).await;
-    idle(&core, &mut peer, tab, &source).await;
+    wait_for_managed_turn(&mut owner, tab, None, |status| status["online"] == true).await;
     let source_process = core
         .machine
         .identity_of(source.pid)
@@ -317,18 +567,57 @@ async fn a_mode_switch_refuses_a_busy_dialogue_even_with_idle_pty_evidence() {
         .recv_timeout(BOUND)
         .expect("Claude got the managed turn");
     assert_eq!(message["uuid"], turn);
-    assert!(!adapter(&core, tab).unwrap()["binding"]["idle_confirmed_at"].is_null());
+    let switch = json!({
+        "role_id": role["role"]["id"], "expect_generation": tab["generation"],
+        "session": "resume", "managed": false, "wait_ms": 1000,
+        "account_id": pair.first.id, "expect_account_id": pair.first.id,
+    });
+    assert!(adapter(&core, tab).unwrap()["binding"]["idle_confirmed_at"].is_null());
+    wait_for_managed_turn(&mut owner, tab, Some(&json!(turn)), |status| {
+        matches!(
+            status["current"]["state"].as_str(),
+            Some("submitting" | "running")
+        )
+    })
+    .await;
+
+    let ordinary = owner
+        .mutation("agent.relaunch", switch.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(ordinary["error"]["code"], "not_idle", "{ordinary}");
+    assert_eq!(
+        core.machine.identity_of(source.pid).as_ref(),
+        Some(&source_process)
+    );
+    assert!(terminal_generation(&core, tab, 1).is_some());
+    assert_no_launch(&core);
+
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    hook(
+        &mut peer,
+        tab,
+        "StopFailure",
+        json!({"hook_event_name":"StopFailure", "error":"rate_limit",
+               "session_id":source.session}),
+    )
+    .await;
+    wait(
+        "the adapter reports a limit while the managed transport is busy",
+        || (adapter(&core, tab)?["binding"]["state"] == "at_limit").then_some(()),
+    )
+    .await;
+    assert!(adapter(&core, tab).unwrap()["binding"]["idle_confirmed_at"].is_null());
+    wait_for_managed_turn(&mut owner, tab, Some(&json!(turn)), |status| {
+        matches!(
+            status["current"]["state"].as_str(),
+            Some("submitting" | "running")
+        )
+    })
+    .await;
 
     let answer = owner
-        .mutation(
-            "agent.relaunch",
-            json!({
-                "role_id": role["role"]["id"], "expect_generation": tab["generation"],
-                "session": "resume", "managed": false, "wait_ms": 1000,
-                "account_id": pair.first.id, "expect_account_id": pair.first.id,
-            }),
-            Uuid::now_v7(),
-        )
+        .mutation("agent.relaunch", switch, Uuid::now_v7())
         .await;
     eprintln!("RAN ADE-1171 a_mode_switch_refuses_a_busy_dialogue_even_with_idle_pty_evidence");
     assert_eq!(answer["error"]["code"], "not_idle", "{answer}");
