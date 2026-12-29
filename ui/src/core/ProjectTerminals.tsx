@@ -576,8 +576,15 @@ export function createProjectTerminals(
     // Terminal fallback changes the managed mode of the requested start.
     const canUseTerminal =
       launch.op === "agent.relaunch" || !launch.args.refusal_id;
+    const session =
+      launch.op === "agent.relaunch"
+        ? refusal.resume
+          ? launch.args.session
+          : ("new" as const)
+        : undefined;
     return {
       state: refusal.reason,
+      session,
       failure: refusal.failure,
       startsNew:
         launch.op === "agent.relaunch" &&
@@ -614,12 +621,12 @@ export function createProjectTerminals(
               );
             } else {
               const arrival = modeArrival();
-              const session = refusal.resume ? launch.args.session : "new";
+              const fallbackSession = session ?? launch.args.session;
               relaunch(
-                { ...launch.args, session, managed: false },
+                { ...launch.args, session: fallbackSession, managed: false },
                 roster,
                 ({ terminal: result }) => {
-                  verifyTerminalFallback(tab, session, result);
+                  verifyTerminalFallback(tab, fallbackSession, result);
                   if (sameModeView(arrival)) setRoleView("terminal");
                 },
               );

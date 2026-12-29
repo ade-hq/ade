@@ -483,7 +483,7 @@ function FailedRead(props: { text: string; again?: () => void }) {
 type RoleTabHeaderProps = {
   /** The rosters show only the stopped role's start action. */
   startOnly?: boolean;
-  rosterStart?: string;
+  rosterStart?: (fresh: boolean) => string;
   /** A project keeps its terminal header mounted while another tab is open. */
   visible?: boolean;
   terminal: Common_Terminal;
@@ -1572,12 +1572,26 @@ function createRoleTab(props: RoleTabHeaderProps) {
   // the one shown stops a working agent, else «Запустить» starts it.
   const lead = (): "stop" | "start" =>
     props.terminal.state === "running" ? "stop" : "start";
+  const startsFreshAfterRecovery = () => {
+    const outcome = back();
+    return (
+      outcome?.kind === "failed" &&
+      outcome.reason === "handover_transcript_unavailable"
+    );
+  };
   /** «Запустить» resumes the session when it can, else starts a new one. */
   const startsResume = () =>
-    Boolean(restoreLimit()) || (!props.sandbox && !resumeReason());
+    !startsFreshAfterRecovery() &&
+    (Boolean(restoreLimit()) || (!props.sandbox && !resumeReason()));
   const startSession = press.hold((): LaunchSession =>
     startsResume() ? "resume" : "new",
   );
+  const startSessionLabel = (session: LaunchSession) =>
+    session === "resume"
+      ? text.resume
+      : startsFreshAfterRecovery()
+        ? text.startFreshAfterRecovery
+        : text.newSession;
   /**
    * ADE-620: the client that the person chose, while the plan of the project would choose one. It
    * holds on a core without role control too, so it is read of the role itself.
@@ -1682,6 +1696,8 @@ function createRoleTab(props: RoleTabHeaderProps) {
     compactPermission: boolean;
   }>();
   const menuOpen = () => menu() !== undefined;
+  const menuResumeLabel = () =>
+    startsFreshAfterRecovery() ? text.resume : text.restartSession;
   const closeMenu = () => {
     setSetForm(false);
     setMenu(undefined);
@@ -1741,7 +1757,8 @@ function createRoleTab(props: RoleTabHeaderProps) {
         (menuOpen() ||
           (stopped() &&
             (session === "resume") ===
-              (Boolean(restoreLimit()) || !sessionReason()))) &&
+              (!startsFreshAfterRecovery() &&
+                (Boolean(restoreLimit()) || !sessionReason())))) &&
         (session === "new" || (!sessionReason() && !limitHolds()))
           ? {
               project_id: props.controls.projectId(),
@@ -2392,12 +2409,12 @@ function createRoleTab(props: RoleTabHeaderProps) {
     } else send(target(), undefined, expectedAccount);
   };
   const openMenu = () => {
-    // A role that starts gets the actions of a running one. For a stopped
-    // role «Запустить» itself resumes, or starts a new session.
+    // After an unreadable handover, Start uses a new session. The menu
+    // still offers explicit Resume if the saved binding allows it.
     const stopped = lead() === "start" && props.terminal.state !== "starting";
     const { client, session } = agent();
     const resume =
-      !stopped &&
+      (!stopped || startsFreshAfterRecovery()) &&
       !props.sandbox &&
       // ADE cannot resume a Codex role's session at all.
       (client !== "codex" || session.resumable);
@@ -2407,7 +2424,9 @@ function createRoleTab(props: RoleTabHeaderProps) {
     setMenu({
       resume,
       resumeRoom: (resume && sessionReason()) || "",
-      newSession: (!stopped || continues) && !managedFallback(),
+      newSession:
+        (!stopped || (continues && !startsFreshAfterRecovery())) &&
+        !managedFallback(),
       compactPermission: Boolean(
         previous && !clientPromptsLine(previous.prompts, client),
       ),
@@ -2554,14 +2573,18 @@ function createRoleTab(props: RoleTabHeaderProps) {
       ),
     );
   };
-  /** After the Dialogue has refused, «Запустить» starts the agent in its terminal. */
-  const managedFallback = () => {
+  const managedStart = () => {
     const launch = props.controls.managedLaunchFor(
       props.terminal,
       props.rosterStart ? true : undefined,
     );
-    return launch?.state === "preparing" ? undefined : launch?.run;
+    return launch?.state === "preparing" ? undefined : launch;
   };
+  /** After the Dialogue has refused, «Запустить» starts the agent in its terminal. */
+  const managedFallback = () => managedStart()?.run;
+  const primaryStartsFresh = () =>
+    startsFreshAfterRecovery() &&
+    (managedStart()?.session ?? startSession()) === "new";
   const managedNoteId = createUniqueId();
   /** The account «Запустить» of a stopped agent starts on. */
   const startAccount = () =>
@@ -2723,15 +2746,15 @@ function createRoleTab(props: RoleTabHeaderProps) {
     get label() {
       return startChecksCharges()
         ? strings.core.launchAccount.checkingCharges
-        : props.startOnly && !props.rosterStart
-          ? startsResume()
-            ? text.resume
-            : text.newSession
-          : text.start;
+        : primaryStartsFresh()
+          ? text.startFreshAfterRecovery
+          : props.startOnly && !props.rosterStart
+            ? startSessionLabel(managedStart()?.session ?? startSession())
+            : text.start;
     },
     freshEnter: true,
     get accessibleName() {
-      return props.rosterStart;
+      return props.rosterStart?.(primaryStartsFresh());
     },
     icon: <PlayIcon />,
     get hint() {
@@ -2772,11 +2795,8 @@ function createRoleTab(props: RoleTabHeaderProps) {
         return;
       }
       const session = startSession();
-      relaunches(
-        session === "resume" ? text.resume : text.newSession,
-        session,
-        undefined,
-        () => Boolean(startHint()),
+      relaunches(startSessionLabel(session), session, undefined, () =>
+        Boolean(startHint()),
       )();
     }),
     primary: true,
@@ -3270,7 +3290,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
     </div>
   );
   const stoppedStart = () => (
-    <div class="role-tab-start-actions">
+    <div
+      class="role-tab-start-actions"
+      data-start-fresh={primaryStartsFresh() ? "" : undefined}
+    >
       {startAction()}
       <Show when={stoppedModes()}>{modeButtons()}</Show>
     </div>
@@ -3351,11 +3374,8 @@ function createRoleTab(props: RoleTabHeaderProps) {
             return false;
           }
           const session = startSession();
-          relaunches(
-            session === "resume" ? text.resume : text.newSession,
-            session,
-            undefined,
-            () => Boolean(startHint()),
+          relaunches(startSessionLabel(session), session, undefined, () =>
+            Boolean(startHint()),
           )();
           return asks;
         }
@@ -3751,7 +3771,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
               <div class="role-menu-group">
                 <Show when={menu()?.resume}>
                   <RoleAction
-                    label={text.restartSession}
+                    label={menuResumeLabel()}
                     freshEnter
                     icon={<RestartIcon />}
                     unavailable={Boolean(resumeReason() ?? naming("resume"))}
@@ -3764,7 +3784,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
                     hintNote={resumeOwn() ? undefined : menuCost("resume")}
                     describedBy={menuLine() ? menuLineId : undefined}
                     run={relaunches(
-                      text.restartSession,
+                      menuResumeLabel(),
                       "resume",
                       (run) => closeThen(run)(),
                       () => !resumeOwn() && !resumeReason(),

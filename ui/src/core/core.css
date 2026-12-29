@@ -1580,6 +1580,73 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 .terminal-head .role-tab-actions:has(> .role-tab-lead button.primary) {
   --role-lead-width: minmax(max-content, 8rem);
+  align-items: center;
+}
+
+@container role-head (width < 36rem) {
+  .terminal-head
+    .role-tab-actions:has(> .role-tab-lead button.primary):not(
+      :has(> .role-tab-lead .dialogue-mode-buttons)
+    ) {
+    --role-lead-width: minmax(0, 1fr);
+    --role-dialog-width: var(--touch-target);
+    inline-size: max-content;
+    min-inline-size: min(
+      100%,
+      calc(
+        8rem + var(--role-dialog-width) + var(--touch-target) + 2 *
+          var(--space-1)
+      )
+    );
+
+    &:not(:has(> .role-tab-dialog)) {
+      --role-dialog-width: 0px;
+    }
+
+    &:not(:has(> .role-tab-letters)) {
+      grid-template-columns:
+        var(--role-lead-width) var(--role-dialog-width)
+        var(--touch-target);
+    }
+  }
+
+  .terminal-head .role-tab-lead button.primary .role-action-label {
+    white-space: normal;
+  }
+
+  .terminal-head
+    .role-tab-actions:has(
+      > .role-tab-lead [data-start-fresh] > .dialogue-mode-buttons
+    ) {
+    flex-wrap: wrap;
+  }
+}
+
+@container role-head (width < 30rem) {
+  .terminal-head
+    .role-tab-header:has(.role-tab-lead button.primary):not(
+      :has(.role-tab-lead .dialogue-mode-buttons)
+    ) {
+    > .role-tab-row {
+      display: contents;
+    }
+
+    &:not(:has(.role-tab-local))
+      .role-tab-row
+      > :is(.role-tab-who, .role-summary) {
+      grid-area: 1 / 1;
+    }
+
+    .role-tab-actions {
+      grid-area: 2 / 1;
+      justify-self: end;
+    }
+
+    > .terminals-bar {
+      grid-area: 2 / 2;
+      align-self: center;
+    }
+  }
 }
 
 .terminal-head .role-tab-actions:has(> .role-tab-lead:empty) {
@@ -1655,6 +1722,17 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   padding-inline: var(--space-1);
   white-space: normal;
   overflow-wrap: normal;
+
+  &.primary {
+    padding-inline: var(--space-3);
+  }
+}
+
+.role-tab-start-actions[data-start-fresh]
+  .role-tab-action
+  > button.primary
+  .role-action-label {
+  white-space: normal;
 }
 
 .terminal-head .role-tab-actions > .role-tab-dialog {

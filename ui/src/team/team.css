@@ -2098,6 +2098,14 @@
   row-gap: var(--space-1);
 }
 
+.roster-start > .role-tab-action > button.primary {
+  max-inline-size: 100%;
+}
+
+.roster-start > .role-tab-action > button.primary .role-action-label {
+  white-space: normal;
+}
+
 .roster-start > .roster-charge-check {
   margin-block-start: var(--space-1);
 }
