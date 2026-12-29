@@ -3937,7 +3937,21 @@ impl Run {
         let restored = match self.restore() {
             Ok(generation) => Ok(generation),
             Err(error @ (Exit::Interrupted | Exit::Shutdown)) => return Err(error),
-            Err(error) => Err(error),
+            Err(error) => {
+                #[cfg(test)]
+                if let Exit::Failed(cause) | Exit::Rollback(cause) = &error {
+                    let project_threshold_reached = cause
+                        .details
+                        .get("reason")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("project_threshold_reached");
+                    eprintln!(
+                        "B5 restore failure: code={:?} project_threshold_reached={project_threshold_reached}",
+                        cause.code
+                    );
+                }
+                Err(error)
+            }
         };
         if restored.is_err() {
             // The old binding stays and the tab ends `exited`: a generation
