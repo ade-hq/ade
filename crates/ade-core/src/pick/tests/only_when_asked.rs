@@ -180,3 +180,34 @@ fn a_request_that_asks_for_the_client_gets_it() {
         }
     }
 }
+
+#[test]
+fn temporarily_unusable_subscriptions_do_not_make_open_code_sole() {
+    for state in ["paused", "signed_out", "full"] {
+        let mut setup = setup();
+        for id in [CLAUDE_1, CLAUDE_2, CODEX_1, CODEX_2, AGY_1] {
+            match state {
+                "paused" => setup.hold(&[id]),
+                "signed_out" => setup.account(id).unavailable = Some("sign_in_required"),
+                "full" => setup.used(id, 100.0, 100.0),
+                _ => unreachable!(),
+            }
+        }
+        assert_eq!(passes_over(&setup), REFUSED, "{state}");
+    }
+}
+
+/// A choice of program is not permission to move its running session onto another account.
+#[test]
+fn a_chosen_opencode_account_has_no_automatic_move_to_another_opencode_account() {
+    let mut setup = setup();
+    let mut leaving = leaves(open(), OPEN_1, Some(OPEN));
+    leaving.prior.session_verified = false;
+    setup.request.intent = Intent::Successor(leaving);
+    setup.used(OPEN_1, 100.0, 10.0);
+    let decision = setup.decide();
+    assert!(
+        !matches!(&decision.outcome, Outcome::Selected(row) if row.account_id == OPEN_2),
+        "a different account is not a return: {decision:?}"
+    );
+}

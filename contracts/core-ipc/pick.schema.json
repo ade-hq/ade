@@ -81,6 +81,485 @@
       },
       "additionalProperties": false
     },
+    "rules_choice": {
+      "type": "object",
+      "required": [
+        "account_id",
+        "client",
+        "model",
+        "effort",
+        "display_model",
+        "recommendation"
+      ],
+      "properties": {
+        "account_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "client": {
+          "$ref": "common.schema.json#/$defs/AccountClient"
+        },
+        "model": {
+          "description": "Exact launch model ID from the qualified adapter or configured route.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "display_model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "recommendation": {
+          "enum": [
+            "saved_rule",
+            "lighter",
+            "stronger",
+            "matches_kind",
+            "configured_model"
+          ]
+        }
+      }
+    },
+    "rules_prediction": {
+      "type": "object",
+      "required": [
+        "state",
+        "ownership",
+        "first",
+        "next"
+      ],
+      "properties": {
+        "state": {
+          "const": "qualified"
+        },
+        "ownership": {
+          "enum": [
+            "project",
+            "owner",
+            "automatic"
+          ]
+        },
+        "first": {
+          "$ref": "#/$defs/rules_choice"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/rules_choice"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warning": {
+          "enum": [
+            "same_model_provider"
+          ]
+        }
+      }
+    },
+    "rules_refusal": {
+      "type": "object",
+      "required": [
+        "state",
+        "ownership",
+        "reason",
+        "action"
+      ],
+      "properties": {
+        "state": {
+          "const": "blocked"
+        },
+        "ownership": {
+          "enum": [
+            "project",
+            "owner",
+            "automatic"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "action": {
+          "enum": [
+            "choose_model",
+            "choose_account",
+            "sign_in",
+            "choose_program",
+            "allow_provider",
+            "confirm_charge",
+            "review_task",
+            "lift_hold",
+            "wait_for_reset",
+            "repair_policy",
+            "none"
+          ]
+        },
+        "retry_at": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        }
+      }
+    },
+    "rules_review_without_task": {
+      "type": "object",
+      "required": [
+        "state",
+        "ownership",
+        "first_rule"
+      ],
+      "properties": {
+        "state": {
+          "const": "depends_on_author"
+        },
+        "ownership": {
+          "enum": [
+            "project",
+            "owner",
+            "automatic"
+          ]
+        },
+        "first_rule": {
+          "type": "object",
+          "required": [
+            "client",
+            "model",
+            "effort",
+            "display_model"
+          ],
+          "properties": {
+            "client": {
+              "$ref": "common.schema.json#/$defs/AccountClient"
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "effort": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "display_model": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        }
+      }
+    },
+    "rules_kind": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/rules_prediction"
+        },
+        {
+          "$ref": "#/$defs/rules_refusal"
+        }
+      ]
+    },
+    "rules_preview_result": {
+      "type": "object",
+      "required": [
+        "revision",
+        "account_plan_revision",
+        "kinds",
+        "configured_routes"
+      ],
+      "properties": {
+        "revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "account_plan_revision": {
+          "type": "object",
+          "required": [
+            "source",
+            "revision"
+          ],
+          "properties": {
+            "source": {
+              "enum": [
+                "project",
+                "legacy"
+              ]
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          }
+        },
+        "kinds": {
+          "type": "object",
+          "required": [
+            "standing",
+            "client",
+            "helper",
+            "routine",
+            "research",
+            "implementation",
+            "review",
+            "critical",
+            "design"
+          ],
+          "properties": {
+            "standing": {
+              "$ref": "#/$defs/rules_kind"
+            },
+            "client": {
+              "$ref": "#/$defs/rules_kind"
+            },
+            "helper": {
+              "$ref": "#/$defs/rules_kind"
+            },
+            "routine": {
+              "$ref": "#/$defs/rules_kind"
+            },
+            "research": {
+              "$ref": "#/$defs/rules_kind"
+            },
+            "implementation": {
+              "$ref": "#/$defs/rules_kind"
+            },
+            "review": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/rules_kind"
+                },
+                {
+                  "$ref": "#/$defs/rules_review_without_task"
+                }
+              ]
+            },
+            "critical": {
+              "$ref": "#/$defs/rules_kind"
+            },
+            "design": {
+              "$ref": "#/$defs/rules_kind"
+            }
+          }
+        },
+        "configured_routes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rules_configured_route"
+          }
+        }
+      }
+    },
+    "rules_configured_route": {
+      "type": "object",
+      "required": [
+        "account_id",
+        "client",
+        "provider",
+        "route_token",
+        "consent"
+      ],
+      "properties": {
+        "account_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "client": {
+          "enum": [
+            "open_code2",
+            "qwen_code"
+          ]
+        },
+        "provider": {
+          "description": "Safe provider display name. Never an address, credential, or settings content.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "route_token": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "consent": {
+          "enum": [
+            "sole_program",
+            "allowed",
+            "required"
+          ]
+        }
+      }
+    },
+    "rules_provider_consent_result": {
+      "type": "object",
+      "required": [
+        "account_id",
+        "client",
+        "allowed"
+      ],
+      "properties": {
+        "account_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "client": {
+          "enum": [
+            "open_code2",
+            "qwen_code"
+          ]
+        },
+        "allowed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "rules_preview_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "pick.rules.preview"
+        },
+        "args": {
+          "type": "object",
+          "required": [
+            "project_id"
+          ],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "task_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "rules_preview_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/rules_preview_result"
+        }
+      }
+    },
+    "rules_reset_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": [
+        "op_id"
+      ],
+      "properties": {
+        "op": {
+          "const": "pick.rules.reset"
+        },
+        "args": {
+          "type": "object",
+          "required": [
+            "kind",
+            "expected_revision"
+          ],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "kind": {
+              "$ref": "pick-policy.schema.json#/$defs/kind"
+            },
+            "expected_revision": {
+              "$ref": "#/$defs/revision"
+            }
+          },
+          "additionalProperties": false
+        },
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "rules_reset_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": [
+            "revision"
+          ],
+          "properties": {
+            "revision": {
+              "$ref": "#/$defs/revision"
+            }
+          }
+        }
+      }
+    },
+    "rules_provider_consent_set_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": [
+        "op_id"
+      ],
+      "properties": {
+        "op": {
+          "const": "pick.rules.provider_consent.set"
+        },
+        "args": {
+          "type": "object",
+          "required": [
+            "project_id",
+            "account_id",
+            "route_token",
+            "allow"
+          ],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "account_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "route_token": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "allow": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "rules_provider_consent_set_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/rules_provider_consent_result"
+        }
+      }
+    },
     "hold_list_result": {
       "type": "object",
       "required": ["holds"],

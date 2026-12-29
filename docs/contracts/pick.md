@@ -9,7 +9,8 @@ independence. [Control](control.md) owns caller permissions and the CLI.
 ## Policy file (R4)
 
 The core uses a versioned JSON file `pick-policy.json` in ADE's per-user configuration directory
-([Platform §4](platform.md#4-paths)). An absent file uses the ADE release's embedded default.
+([Platform §4](platform.md#4-paths)). For a kind without a saved table, ADE uses rules generated
+from the programs and accounts in the project's effective plan.
 The owner edits it through the operations below. The core validates a complete replacement
 before publishing it atomically. At startup, a file that exists but is invalid disables routed
 picks and non-owner launch admission with `invalid_pick_policy`. A failed owner update keeps
@@ -21,20 +22,23 @@ the owner-controlled `projects` table keyed by ADE project UUID.
 **The file holds only what the owner changed.** A document has one of two versions. Version 1 is the
 whole policy: `pick.policy.get` returns it and the page sends it back. Version 2 is the owner's
 changes, and the core writes the file in this version only. In it every field but `version` is
-optional, with the same names and rules as below. The core lays the changes over the running
-release's rules at every read, so what the file leaves out follows the release: new models arrive
-with a new release while a pause or a ban stays. Objects are laid field by field. A list, and so the
-table of one kind, is one value: with one changed row the whole table is the owner's and gets no new
-models, and the other tables still follow the release.
+optional, with the same names and rules as below. When choosing a model, the core lays the owner's
+changes over the defaults. Each kind with a saved table keeps its complete ordered array. A table
+saved for the project takes precedence over the owner's shared table. Kinds without a saved table
+are generated from the effective account plan at read and launch. Connecting, disconnecting or
+refreshing a program changes the computed view and does not write `pick-policy.json`. The core
+keeps the existing meaning of inherited pauses, limits and bans.
 
 - **What a save keeps.** From a whole policy the core keeps what was already the owner's and what
   differs from the rules in force. A field that the owner set stays theirs when they set it back to
   the default. A version 2 document, which a command can send, is taken as written. The page sends one
   only in place of a damaged file. Over a file in force it lays such a text over the rules in force at
   once: what the text does not name stays, and the owner sees the whole result before the save.
-- **A table equal to the running release's is never stored**, whichever version was sent. That is how
-  a table is given back to the release. It also means that today's table cannot be pinned by sending
-  it unchanged: it goes on following the release.
+- The legacy policy get and replace operations retain their comparison with the running release's
+  tables. A generated table is never written back by a read or a launch. The project rules view
+  reports saved ownership explicitly. Returning a kind to automatic in that view removes its saved
+  override by scope and checks the current policy revision. Removing a project override reveals the
+  shared rule for that kind when one exists.
 - **A default is not a choice.** A ban or a limit that comes from the release and that the owner never
   set is not in the file, so a release that changes this default changes it for them.
 - **A file of an earlier release** is a whole policy and does not say which values the owner set. A
@@ -78,11 +82,13 @@ commands, paths, vendor credentials and pricing configuration have no fields in 
 
 Kinds are `standing` (persistent role), `client` (persistent customer conversation), `helper`,
 `routine`, `research`, `implementation`, `review`, `critical` and `design`. Standing and
-client work requires an explicit kind. Defaults use Claude for standing/client, lighter rows
-for routine/helper/research, and stronger rows first for critical/design. The release file
-lists only adapter-supported options and is versioned with the release. Mark its Codex
-implementation and research rows and its Antigravity-hosted Claude implementation,
-research and review rows with `while_lasts`. High risk uses
+client work requires an explicit kind. ADE ranks qualified models of the programs in the project
+plan. Prefer lighter models for help and routine work, and stronger eligible models for critical work
+and design. For built-in family rules, resolve the newest supported version, with its supported effort,
+on the account considered for launch. A saved exact model and effort stay as written. Offer a
+replacement when a newer qualified version is known or when a saved row can no longer run. Choices
+still obey the existing risk, pace, capability and payer checks. The release entries retain their
+`while_lasts` and other row constraints. High risk uses
 `high` or stronger and skips rows whose risk list excludes it. Architecture, migrations,
 security and real money or purchased credit require high risk. Review stays review at any
 risk. Risk comes from the task or its authorized dispatcher, defaults to `high` for `critical`
@@ -390,19 +396,30 @@ The choice is kept with the launch of the role's newest generation, and every la
 ### A client the plan does not choose
 
 A client is never the plan's own choice while ADE does not know its cost or what is left
-(`plan_may_choose` in the client's definition). OpenCode 2 is the only one: it runs on whatever
-provider the person signed in to. Event: a person's table names OpenCode, every subscription is used
-up at night, and the work would go on where a turn may cost money.
+(`plan_may_choose` in the client's definition). OpenCode 2 and Qwen Code routes other than a
+confirmed Alibaba Coding Plan or Token Plan use the provider, model and effort configured in the
+client. Event: a person's table names OpenCode, every subscription is used up at night, and the work
+would go on where a turn may cost money.
 
 - An option, an agent's own pair and an account of such a client have the blocker `client_not_chosen`
-  unless the request asks for the client. It does so with `client_chosen`, a named model of it, an
-  `override`, or the client that a person chose for the agent.
+  unless the request asks for the client or the project has permission to use that configured provider
+  as described below. A request can ask with `client_chosen`, a named model of the client, an `override`,
+  or the client that a person chose for the agent.
+- In a mixed plan, ADE can choose this client only after the person chooses it for the project. That
+  choice authorizes the project's agents to use its current configured provider. Keeping only that
+  client in the project plan gives the same permission. Count the distinct clients of all accounts
+  the person kept in the plan, including paused, signed-out and out-of-quota accounts. Show the
+  configured provider and ask again before launch if it changes.
 - This is one rule for a start, a move at a limit, a failback, a recovery, an overloaded model and a
-  client given back to the plan. A plan that has accounts of such a client only refuses.
-- An agent can ask for the client. The person is asked before anything starts, whatever kind the
-  account is stored with ([control.md](control.md#51-when-the-owner-is-asked), `api_account`).
-- A role on such a client does not go on by itself after a limit or a restart
-  ([accounts.md](accounts.md#14-kinds-and-metered-accounts)).
+  client given back to the plan. Platform, payer and task approval checks still apply.
+- An agent can ask for the client. If the person has not authorized that client and provider for the
+  project or explicitly chosen it for the start, ask the person before anything starts, whatever kind
+  the account is stored with ([control.md](control.md#51-when-the-owner-is-asked), `api_account`). An
+  answer for one start only applies to that start.
+- A move onto such a client is unavailable. A return on the same account follows the ordinary return
+  checks ([accounts.md](accounts.md#14-kinds-and-metered-accounts)). An unattended return still
+  requires an account and route on which the work does not cost money. Project permission does not
+  lift the `metered` or `billing_route` checks in [Recovery](recovery.md).
 
 ### An overloaded model
 
@@ -541,13 +558,34 @@ chosen one that only `capacity_block` kept out. It needs no field of its own.
 See [Control §4.3](control.md#43-the-sets) for the operation matrix. The local owner has all operations in this table.
 A PM role or an authorized named session with the PM set has the grants shown in the PM column
 for its own project (scope P). Other project roles can read decision history under the grants below.
-Policy and hold writes and exception recording use `op_id` and return a stored receipt for
-an identical resend. A replacement sends a revision object with the policy digest and engine version.
+Policy, rules and hold writes and exception recording use `op_id` and return a stored receipt for
+an identical resend. A replacement or reset sends a revision object with the policy digest and
+engine version. The `pick_rules` feature must be negotiated for the three `pick.rules` operations.
+They use the same local-owner access as policy replacement. The legacy policy operations continue
+without that feature and keep their release-table response.
+
+Rules preview reads stored observations and the effective launch configuration. It makes no vendor
+call, starts no client or server, and stores no choice. Account limits, settings or the plan may
+change before Start. The core reevaluates the actual request at admission. The next choice is the
+next distinct model and effort the same evaluation can use. It may be absent. A refusal names a
+check and an action when the owner can take one. The preview marks an allowed review by the same
+maker without changing the review or approval requirements.
+
+A configured route token binds the shown program and provider to the project, planned account and
+current account plan. It identifies the effective route without disclosing settings or credentials.
+A route or plan change before the person confirms returns `conflict`. The recorded choice is for
+the program and configured provider in this project. It is separate from charge and overage
+approval. Changing to a different provider requires a fresh choice. Withdrawing a choice requires
+a fresh choice even in a project with one program. The core reads the effective provider again at
+launch admission.
 
 | Operation | Arguments and result | PM grant |
 | --- | --- | --- |
 | `pick.policy.get` | Read the rules in force as a whole policy and their revision. `release_kinds` has the running release's own tables: a table of the policy that differs is the owner's. An older core does not send it. An invalid file returns its field diagnostic, the current file digest as the repair revision and, at the owner's computer, its path and text. | None. |
 | `pick.policy.replace` | `{policy, expected_revision}`. `policy` is a whole policy or the owner's changes ([Policy file](#policy-file-r4)). Validate it, compare the revision from `get`, then publish atomically and return the new revision and, for a damaged file, the path of its copy as `damaged_copy`. A stale revision returns `conflict` with the current revision. | None. |
+| `pick.rules.preview` | `{project_id, task_id?}`. Return all nine kinds, along with the policy revision and the account plan source and revision. Each kind names whether its table is saved for the project, inherited from the owner or generated. Return the first and next qualified model and effort from one evaluation snapshot, or a reason and action when neither can be chosen. Review uses the task when supplied and states when a same-provider review is allowed. Without a task it shows the first model in the rules and says that the choice depends on who wrote the code. This is a display result. The core qualifies the actual review against the task. | None. |
+| `pick.rules.reset` | `{project_id?, kind, expected_revision}`. Remove only the named saved kind at that scope. Without a project, remove the owner's shared override. Return the revision using the same mutation receipt and owner check as policy replacement. | None. |
+| `pick.rules.provider_consent.set` | `{project_id, account_id, route_token, allow}`. Authorize or withdraw the configured provider for this client in this project. The preview supplies the account, program, display provider and token for the choice. Compare against the current planned account and effective route before writing. Return the committed provider choice. An identical resend returns its receipt. | None. |
 | `pick.hold.list` | Optional `project_id` for the owner, required for a PM. Return active holds with ID, account, reason and expiry. The project filter covers primary and approved overflow accounts. | P. |
 | `pick.hold.set` | `{project_id, account_id, until, why, confirm_impact?}`. Store one active account-wide hold with issuer, reason, expiry and a new hold ID. Require a future expiry at most 30 days from admission. | P, for an account in the effective plan or its approved overflow. |
 | `pick.hold.lift` | `{project_id, account_id, hold_id}`. Lift that hold and record who lifted it and when. A stale ID conflicts if another hold replaced it. Repeating a lift of the same expired or lifted hold has no further effect. | P, for an account in the effective plan or its approved overflow. |
@@ -630,7 +668,10 @@ round of probes for the same evaluation.
    pick can qualify. Apply any explicit author exclusions as additions. Reuse
    Tasks §5.2 for role-level independence and its existing approval path. For vendor
    independence, the same-maker availability check must run this candidate filter at
-   model level, including supported overflow, with the exception turned off.
+   model level, including supported overflow, with the exception turned off. When the existing
+   review rules allow a distinct reviewer from the same model maker, say “The review uses the same
+   model provider as the work.” A possible same-provider review does not change the task's
+   strictness, the maker checks, or the approvals required by the existing rules.
 4. Apply the account and project plan. The ADE-272 effective plan is the saved ordered
    plan for the project. A new regular project copies the current template at creation.
    Later template edits apply only to future projects. Use ADE IDs. Only eligible rows in
@@ -655,8 +696,10 @@ round of probes for the same evaluation.
    open up to the vendor's limit, and the ceiling, share and overflow gates still apply.
    A stale reading after reset needs a fresh read
    even if the ceiling or share has lifted. Unknown mandatory readings exclude the tuple.
-   Qwen's documented manual-move exception belongs to that path. A routed Qwen start
-   requires a qualified reading even when an interactive manual start is available.
+   A start on a confirmed Alibaba Coding Plan or Token Plan can qualify without a quota reading.
+   The vendor stops at its own limit. A known reached limit, a configured account ceiling or project
+   share, and all other applicable launch checks retain their effect. Qwen's manual-move exception
+   applies only to its existing path. Other Qwen routes use the configured-provider start rules above.
    If all blockers are time-bound and known, return the earliest time at which a tuple
    could pass (the earliest of each tuple's latest blocker times). A reset forecast is a
    time to reevaluate.

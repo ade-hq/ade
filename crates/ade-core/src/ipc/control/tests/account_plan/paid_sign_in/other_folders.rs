@@ -673,3 +673,55 @@ async fn qwen_names_held_mail_before_bringing_it_on_a_confirmed_resume() {
     assert_eq!(same["ok"], false, "a yes started twice: {same}");
     assert!(made.qwen.try_recv().is_err());
 }
+
+/// Synthetic confirmed Alibaba subscription evidence, with no reading. The
+/// linked metered route is exercised separately by the payer tests above.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirmed_qwen_plan_starts_by_its_rules_without_a_quota_reading() {
+    for plan_name in ["Coding Plan", "Token Plan"] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let launches = fake_qwen(&core);
+        let mut owner = core.owner().await;
+        let project = core.project("only-qwen");
+        let account =
+            Account::in_the_default_folder(&core, &mut owner, AccountClient::QwenCode).await;
+        fs::File::create(account.home.join("oauth_creds.json")).unwrap();
+        fs::write(
+            account.home.join("settings.json"),
+            json!({
+                "security": {"auth": {"selectedType": "qwen-subscription"}},
+                "model": {"name": "qwen4-max"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        under_lock(&core, || {
+            let db = core.db();
+            let sign_in = json!({"state": "signed_in", "source": "vendor_status",
+                "method":"qwen-subscription", "plan":plan_name,
+                "identity":null, "expires_at":null, "checked_at":timestamp(now())});
+            assert_eq!(
+                db.execute(
+                    "UPDATE accounts SET sign_in = ?1 WHERE id = ?2",
+                    params![sign_in.to_string(), account.id]
+                )
+                .unwrap(),
+                1
+            );
+            db.execute(
+                "DELETE FROM account_readings WHERE account_id = ?1",
+                [&account.id],
+            )
+            .unwrap();
+        });
+        plan(&core, &project, &[(&account, None)], &[], false);
+        let args = json!({"project_id": project, "role":{"key":"pm","title":"PM"},
+            "cwd":{"kind":"project"}, "control":{"set":"pm"}});
+        let answer = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+        assert_eq!(answer["ok"], true, "{plan_name}: {answer}");
+        assert_account(ok(&answer), &account);
+        launches
+            .recv_timeout(BOUND)
+            .expect("a Qwen process has started");
+    }
+}

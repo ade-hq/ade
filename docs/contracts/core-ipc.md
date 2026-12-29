@@ -233,6 +233,9 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `project_branches` adds `project.branches`, `project.branch.prepare`, and `project.branches.updated` (4.3). The local owner and paired phones can negotiate it. Preparation also requires the task-policy write grant.
 
+`pick_rules` adds the three model rules operations in [Pick](pick.md). Only the local owner can
+negotiate it. The existing policy, hold and history operations keep their current availability.
+
 `terminal_files` adds the operation `terminal.file` (4.5.14). Only the local owner can negotiate it: the file opens in an editor on that computer.
 
 `agent_answer` adds the operations `agent.question` and `agent.answer` (4.5.16). Only the local owner and a paired phone can negotiate it.

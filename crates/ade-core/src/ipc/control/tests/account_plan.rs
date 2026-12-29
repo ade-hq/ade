@@ -38,6 +38,7 @@ mod payer_files;
 mod permission;
 mod picked_client;
 mod private_server;
+mod project_rules;
 mod reading_questions;
 mod recovery_letters;
 mod role_profile;
