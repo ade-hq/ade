@@ -818,6 +818,8 @@ mod tests {
             resize: Mutex::default(),
             resize_unsettled: false.into(),
             agent: None,
+            claude_resume: false,
+            ownership_dialog: Mutex::default(),
             adapter_dirty: false.into(),
             dialogue: Mutex::default(),
             hand_session: None,

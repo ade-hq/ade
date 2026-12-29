@@ -35,8 +35,10 @@ async fn a_return_waits_for_a_silent_client_and_keeps_the_conversation() {
     let packs = pack_git(&core, true);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let reset = now() / 1_000 * 1_000 + 6_000;
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first]);
     let terminal = json!({"id": first["terminal"]["id"], "generation": 2});
     wait("the recorded window reset", || {
         (now() > reset).then_some(())

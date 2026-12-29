@@ -42,6 +42,7 @@ import type { AnswerKept } from "../team/team-source";
 import {
   awaitsMerge,
   ciAwaitsOwner,
+  type ClaudeCopyApproval,
   inUse,
   openProjectReads,
   type ProjectReads,
@@ -65,6 +66,7 @@ export const waitingKinds = [
   "permissions",
   "approvals",
   "moves",
+  "copyApproval",
   "strictness",
   "notDone",
   "merges",
@@ -161,10 +163,25 @@ export function createWaiting(source: ProjectsSource) {
   const [feeds, setFeeds] = createSignal<ReadonlyMap<string, ProjectReads>>(
     new Map(),
   );
+  const [declinedCopies, setDeclinedCopies] = createSignal<
+    ReadonlyMap<string, string>
+  >(new Map());
+  const copyScope = (row: ClaudeCopyApproval) => JSON.stringify(row.accounts);
+  const accounts = () => core?.accounts();
+  const copyLabels = (row: ClaudeCopyApproval) => {
+    const listed = accounts()?.list() ?? [];
+    return row.accounts.flatMap((id) => {
+      const account = listed.find((item) => item.id === id);
+      return account ? [account.label] : [];
+    });
+  };
 
   if (core) {
     const queues = { lists: createQueue(), checks: createQueue() };
-    let open = new Map<string, { single: boolean; reads: ProjectReads }>();
+    let open = new Map<
+      string,
+      { single: boolean; copyApproval: boolean; reads: ProjectReads }
+    >();
     let connection: CoreClient | undefined;
     const closeAll = () => {
       for (const { reads } of open.values()) reads.close();
@@ -187,16 +204,27 @@ export function createWaiting(source: ProjectsSource) {
       },
     );
     createEffect(
-      () => ({ client: core.terminalClient(), projects: known() }),
-      ({ client, projects }) => {
+      () => ({
+        client: core.terminalClient(),
+        projects: known(),
+        claudeAccounts:
+          (accounts()?.list() ?? []).filter(
+            ({ client, kind }) =>
+              client === "claude_code" && kind === "subscription",
+          ).length >= 2,
+      }),
+      ({ client, projects, claudeAccounts }) => {
         // The next connection reads anew, and the rows stand until it has.
         const before = client === connection ? undefined : open;
         if (before) closeAll();
         connection = client;
         const next: typeof open = new Map();
+        const copyApproval =
+          claudeAccounts &&
+          (client?.welcome.features.includes("claude_copy_approval") ?? false);
         for (const { id, single } of client ? projects : []) {
           const kept = open.get(id);
-          if (kept?.single === single) {
+          if (kept?.single === single && kept.copyApproval === copyApproval) {
             next.set(id, kept);
             open.delete(id);
             continue;
@@ -208,17 +236,21 @@ export function createWaiting(source: ProjectsSource) {
             tasks: offersTasks(client) && !single,
             notDone: client.welcome.features.includes("not_done"),
             strictness: client.welcome.features.includes("strictness"),
+            copyApproval,
           };
           const known = before?.get(id);
-          if (offers.proposals || offers.tasks)
+          if (offers.proposals || offers.tasks || copyApproval)
             next.set(id, {
               single,
+              copyApproval,
               reads: openProjectReads(
                 client,
                 id,
                 offers,
                 queues,
-                known?.single === single ? known.reads : undefined,
+                known?.single === single && known.copyApproval === copyApproval
+                  ? known.reads
+                  : undefined,
               ),
             });
         }
@@ -351,6 +383,24 @@ export function createWaiting(source: ProjectsSource) {
       tabs(
         (terminal) => Boolean(terminal.account_move_blocked),
         waitsSince.moves,
+      ),
+    ),
+    copyApproval: createMemo(() =>
+      gather(
+        ({ copyApproval }) => {
+          const read = copyApproval?.read();
+          return (
+            read && {
+              ...read,
+              rows: read.rows.filter(
+                (row) =>
+                  declinedCopies().get(row.projectId) !== copyScope(row) &&
+                  copyLabels(row).length === row.accounts.length,
+              ),
+            }
+          );
+        },
+        () => "",
       ),
     ),
     // The core keeps no time for it: the oldest project comes first.
@@ -567,6 +617,26 @@ export function createWaiting(source: ProjectsSource) {
 
   return {
     ...kinds,
+    copyLabels,
+    async answerCopyApproval(row: ClaudeCopyApproval, allowed: boolean) {
+      const actions = accounts();
+      if (!actions) throw new CoreNotReady("disconnected");
+      const reader = feeds().get(row.projectId)?.copyApproval;
+      try {
+        await actions.savePlan({
+          project_id: row.projectId,
+          revision: row.revision,
+          plan: null,
+          claude_copy_accounts: allowed ? [...row.accounts] : [],
+        });
+        if (!allowed)
+          setDeclinedCopies((previous) =>
+            new Map(previous).set(row.projectId, copyScope(row)),
+          );
+      } finally {
+        reader?.refresh();
+      }
+    },
     /** The rows of every kind together: what the left panel says. */
     total: createMemo(() =>
       waitingKinds.reduce((sum, kind) => sum + kinds[kind]().rows.length, 0),

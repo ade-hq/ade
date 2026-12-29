@@ -3,6 +3,7 @@
 // tasks at the step `merge` with what `merge.check` says of each. The topics
 // `owner_pages` and `tasks` say when to read again.
 import { createSignal, type Accessor } from "solid-js";
+import { createPacer, LIMITS_MS } from "../usage/refresh";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type {
   Common_StrictnessPlace,
@@ -37,6 +38,13 @@ export interface LostProvider {
   places: readonly Common_StrictnessPlace[];
 }
 
+export interface ClaudeCopyApproval {
+  id: string;
+  projectId: string;
+  revision: number;
+  accounts: readonly string[];
+}
+
 export interface ProjectReads {
   projectId: string;
   /** Null where the core or the project's mode has no such list. */
@@ -49,6 +57,7 @@ export interface ProjectReads {
   notDone: Reader<Common_TaskSummary> | null;
   /** One row or none. */
   lostProvider: Reader<LostProvider> | null;
+  copyApproval: Reader<ClaudeCopyApproval> | null;
   checks: Accessor<ReadonlyMap<string, Check>>;
   /** Reads what failed again. */
   retry(): void;
@@ -147,6 +156,7 @@ export function openProjectReads(
     tasks: boolean;
     notDone?: boolean;
     strictness?: boolean;
+    copyApproval?: boolean;
   },
   queues: { lists: Queue; checks: Queue },
   /** The same on the connection before: its rows stand until the new answers. */
@@ -365,6 +375,47 @@ export function openProjectReads(
     putChecks(next);
   }
 
+  const copyReader: Reader<ClaudeCopyApproval> | null = offers.copyApproval
+    ? createReader(
+        queues.lists,
+        async () => {
+          const answer = await client.request("account.plan.get", {
+            project_id: projectId,
+          });
+          const scope = answer.claude_copy_accounts;
+          if (
+            !answer.plan?.auto_move ||
+            !scope?.ask ||
+            scope.eligible.length === 0 ||
+            scope.eligible.every((id) => scope.approved.includes(id))
+          )
+            return [];
+          return [
+            {
+              id: `claude-copy:${projectId}`,
+              projectId,
+              revision: answer.revision,
+              accounts: scope.eligible,
+            },
+          ];
+        },
+        before?.copyApproval?.latest().rows,
+      )
+    : null;
+  function pacedCopyReader(
+    reader: Reader<ClaudeCopyApproval>,
+  ): Reader<ClaudeCopyApproval> {
+    const pacer = createPacer(LIMITS_MS, reader.refresh);
+    return {
+      ...reader,
+      refresh: pacer.poke,
+      close() {
+        pacer.stop();
+        reader.close();
+      },
+    };
+  }
+  const copyApproval = copyReader && pacedCopyReader(copyReader);
   const readers = [
     proposals,
     questions,
@@ -372,6 +423,7 @@ export function openProjectReads(
     tasks,
     notDone,
     lostProvider,
+    copyApproval,
   ].filter((reader) => reader !== null);
 
   function leave(id: number) {
@@ -381,6 +433,10 @@ export function openProjectReads(
   }
 
   function subscribe() {
+    if (!proposals && !questions) {
+      copyApproval?.refresh();
+      return;
+    }
     if (joining) return;
     joining = true;
     for (const reader of readers)
@@ -418,6 +474,14 @@ export function openProjectReads(
   const changesMakers = watchMakers(projectId);
   const unlisten = client.onEvent((event) => {
     if (changesMakers(event)) lostProvider?.refresh();
+    if (
+      ((event.name === "account.updated" || event.name === "account.added") &&
+        event.data?.account.client === "claude_code") ||
+      event.name === "account.removed" ||
+      (event.name === "account.project.updated" &&
+        event.data?.settings.project_id === projectId)
+    )
+      copyApproval?.refresh();
     if (!("sub" in event) || sub === undefined || event.sub !== sub) return;
     if (event.name === "events.lagged") {
       sub = undefined;
@@ -479,6 +543,7 @@ export function openProjectReads(
     tasks,
     notDone,
     lostProvider,
+    copyApproval,
     checks,
     retry() {
       if (sub === undefined) {

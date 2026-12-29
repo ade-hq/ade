@@ -102,6 +102,28 @@ pub fn route(source_home: &Path, target_home: &Path, id: &str) -> Result<Route, 
     })
 }
 
+/// Whether the target's exact resume file already contains every source byte.
+pub(crate) fn already_present(
+    source_home: &Path,
+    target_home: &Path,
+    id: &str,
+) -> io::Result<bool> {
+    let Some(source) = Transcript::find(source_home, id)? else {
+        return Ok(false);
+    };
+    let source_projects = source_home.join("projects");
+    let Ok(relative) = source.path.strip_prefix(&source_projects) else {
+        return Ok(false);
+    };
+    let Some(target) = Transcript::find(target_home, id)? else {
+        return Ok(false);
+    };
+    if target.path != target_home.join("projects").join(relative) {
+        return Ok(false);
+    }
+    is_prefix(&source.path, &target.path)
+}
+
 /// Copy the transcript and report what the target now holds. A target that
 /// already holds the same bytes, or a prefix of them, is replaced atomically.
 pub fn carry(route: &Route) -> Result<Carried, CarryError> {

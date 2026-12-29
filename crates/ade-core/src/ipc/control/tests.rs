@@ -278,11 +278,12 @@ impl Core {
                         }
                         return;
                     }
-                    let status = if method == "untold" {
+                    let mut status = if method == "untold" {
                         json!({"configDirectory": home})
                     } else {
                         json!({"authMethod": method, "configDirectory": home})
                     };
+                    account_plan::add_claude_organization(&mut status, home.as_deref());
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                     if home.is_some_and(|home| home.join("trace-auth-answer").is_file()) {
                         client_trace.emit(

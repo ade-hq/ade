@@ -379,6 +379,7 @@ export class CoreClient {
         "account_plan",
         // accounts.md 3.4: this page can show and save «all connected subscriptions».
         "account_plan_all",
+        "claude_copy_approval",
         "sandbox",
         "size-owner",
         "create_project",

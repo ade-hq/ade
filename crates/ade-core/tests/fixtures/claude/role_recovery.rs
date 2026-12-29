@@ -649,7 +649,10 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture
         .db()
         .execute_batch(
-            "ALTER TABLE project_account_settings DROP COLUMN all_accounts;
+            "DROP TRIGGER revoke_claude_copy_on_account_change;
+             DROP TRIGGER revoke_claude_copy_on_project_removal;
+             DROP TABLE project_claude_copy_accounts;
+             ALTER TABLE project_account_settings DROP COLUMN all_accounts;
              ALTER TABLE task_dispatch_queue DROP COLUMN idle_input;
              ALTER TABLE roles DROP COLUMN legacy_title;
              ALTER TABLE roles DROP COLUMN local;
@@ -702,7 +705,7 @@ fn an_older_store_migrates_with_every_role_off() {
         .unwrap();
     let platform = fixture.machine.another_instance();
     (fixture.core, fixture.connection) = connect(platform, &fixture.machine, &fixture.bin);
-    assert_eq!(fixture.count("PRAGMA user_version"), 42);
+    assert_eq!(fixture.count("PRAGMA user_version"), 43);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM role_recovery"), 0);
     assert!(fixture.role_view(&role).get("recovery").is_none());
 

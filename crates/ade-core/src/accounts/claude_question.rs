@@ -20,13 +20,14 @@ use super::{
     limits::LimitRead,
     model_catalog::claude_list,
     recovery_payer::{self, Waiting},
+    sign_in::ClaudeOwner,
     sign_in_mark::Mark,
     store_error,
     whole_run::{self, HELD, Input, Look, Run, Turn},
 };
 use crate::{
     ipc::internal,
-    store::{AccountRecord, Episode},
+    store::{AccountRecord, Episode, Store, StoreError},
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
@@ -158,6 +159,34 @@ pub(crate) struct Proofs {
     /// Where the client last named the plan, whatever is stored, and the sign-in that was in the
     /// folder when it was asked.
     plans: Mutex<HashMap<String, Plan>>,
+    copy_owners: Mutex<HashMap<String, CopyOwner>>,
+}
+
+fn revoke_for_owner(previous: Option<&ClaudeOwner>, current: Option<&ClaudeOwner>) -> bool {
+    current.is_none() || previous.is_some_and(|known| Some(known) != current)
+}
+
+#[test]
+fn a_first_known_owner_keeps_consent_but_a_changed_or_lost_owner_does_not() {
+    let a = ClaudeOwner {
+        login: "a".into(),
+        organization: uuid::Uuid::now_v7(),
+    };
+    let b = ClaudeOwner {
+        login: "b".into(),
+        organization: a.organization,
+    };
+    assert!(!revoke_for_owner(None, Some(&a)));
+    assert!(!revoke_for_owner(Some(&a), Some(&a)));
+    assert!(revoke_for_owner(Some(&a), Some(&b)));
+    assert!(revoke_for_owner(Some(&a), None));
+    assert!(revoke_for_owner(None, None));
+}
+
+struct CopyOwner {
+    folder: FileId,
+    at: i64,
+    owner: Option<ClaudeOwner>,
 }
 
 struct Plan {
@@ -193,11 +222,68 @@ impl Default for Proofs {
             charge_questions: Mutex::default(),
             denied: Mutex::default(),
             plans: Mutex::default(),
+            copy_owners: Mutex::default(),
         }
     }
 }
 
 impl Proofs {
+    pub(super) fn same_copy_organization(
+        &self,
+        store: &Store,
+        accounts: &[String],
+    ) -> Option<bool> {
+        let owners = self.copy_owners.lock().expect("copy owners poisoned");
+        let at = now();
+        let mut organization = None;
+        for id in accounts {
+            let account = store.account(id).ok()??;
+            let known = owners.get(id)?;
+            if !known.folder.same_object(&account.file_id)
+                || !(0..super::sign_in::FRESH_MS).contains(&at.saturating_sub(known.at))
+                || account.account.sign_in.state != SignInState::SignedIn
+            {
+                return None;
+            }
+            let current = known.owner.as_ref()?.organization;
+            if organization.is_some_and(|prior| prior != current) {
+                return Some(false);
+            }
+            organization = Some(current);
+        }
+        organization.map(|_| true)
+    }
+
+    /// Identity stays in memory; only the approval is removed when a known login changes.
+    pub(super) fn note_copy_owner(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        at: i64,
+        owner: Option<&ClaudeOwner>,
+    ) -> std::result::Result<bool, StoreError> {
+        let mut owners = self.copy_owners.lock().expect("copy owners poisoned");
+        let id = &row.account.id;
+        let previous = owners
+            .get(id)
+            .filter(|previous| previous.folder.same_object(&row.file_id));
+        if previous.is_some_and(|previous| previous.at > at) {
+            return Ok(false);
+        }
+        if revoke_for_owner(previous.and_then(|known| known.owner.as_ref()), owner) {
+            store.revoke_claude_copy_account(id)?;
+        }
+        owners.insert(
+            id.clone(),
+            CopyOwner {
+                folder: row.file_id.clone(),
+                at,
+                owner: owner.cloned(),
+            },
+        );
+        Ok(true)
+    }
+
     /// A client's saved copy can outlive the sign-in it belongs to.
     pub(super) fn login_ended(&self, row: &AccountRecord, at: i64) {
         let id = &row.account.id;

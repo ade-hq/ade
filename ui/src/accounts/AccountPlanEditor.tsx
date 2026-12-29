@@ -146,6 +146,8 @@ export function AccountPlanEditor(props: {
   const [readAfterConflict, setReadAfterConflict] = createSignal(false);
   const [limitOpen, setLimitOpen] = createSignal<string>();
   const [all, setAll] = createSignal(false);
+  const [declinedCopyAccounts, setDeclinedCopyAccounts] =
+    createSignal<string>();
   const [asking, setAsking] = createSignal<{ accountId?: string }>();
   let chargesOpener: HTMLButtonElement | undefined;
   const [drag, setDrag] = createSignal<string>();
@@ -221,6 +223,48 @@ export function AccountPlanEditor(props: {
     dirty() && !choice().all && chosenIds(choice(), accounts()).length === 0;
   const locked = () =>
     action.running() || readAfterConflict() || !!loadError() || !!conflict();
+  const copyAccounts = createMemo(() => {
+    const scope = saved()?.claude_copy_accounts;
+    if (!scope || !projectId()) return [];
+    if (!dirty()) return scope.eligible;
+    const available = accounts().filter(
+      ({ client, kind }) => client === "claude_code" && kind === "subscription",
+    );
+    const chosen = new Set(chosenIds(choice(), accounts()));
+    return available
+      .map(({ id }) => id)
+      .filter((id) => choice().all || chosen.has(id))
+      .sort();
+  });
+  const copyLabels = () =>
+    copyAccounts().flatMap((id) => {
+      const account = accountById(id);
+      return account ? [account.label] : [];
+    });
+  const copyScope = () => JSON.stringify([projectId(), copyAccounts()]);
+  const copyApproved = () =>
+    copyAccounts().every((id) =>
+      saved()?.claude_copy_accounts?.approved.includes(id),
+    );
+  const canWithdrawCopy = () =>
+    Boolean(saved()?.claude_copy_accounts?.approved.length);
+  const copyPossible = () => {
+    const scope = saved()?.claude_copy_accounts;
+    return Boolean(
+      scope?.ask ||
+      (scope &&
+        dirty() &&
+        copyAccounts().length > 1 &&
+        copyAccounts().some((id) => !scope.eligible.includes(id))),
+    );
+  };
+  const askAboutCopy = () =>
+    (dirty() ? choice().autoMove : saved()?.plan?.auto_move) &&
+    copyPossible() &&
+    copyAccounts().length > 0 &&
+    copyLabels().length === copyAccounts().length &&
+    !copyApproved() &&
+    copyScope() !== declinedCopyAccounts();
 
   const usage = useContext(UsageSourceContext);
   const watch = usage.watchLimits(() => {
@@ -591,16 +635,32 @@ export function AccountPlanEditor(props: {
 
   function save(event: SubmitEvent) {
     event.preventDefault();
+    saveChoice();
+  }
+
+  function saveChoice(approval?: string[]) {
     const edited = draft();
-    if (!edited?.changed || nobody() || locked()) return;
+    const current = saved();
+    if (
+      !current ||
+      (!edited?.changed && approval === undefined) ||
+      nobody() ||
+      locked()
+    )
+      return;
     const project = projectId();
+    const scope = copyScope();
     void action.run(async () => {
       const result = await props.actions.savePlan({
         ...(project ? { project_id: project } : {}),
-        revision: edited.revision,
-        plan: planOf(edited.choice, accounts()),
+        revision: edited?.changed ? edited.revision : current.revision,
+        plan: edited?.changed ? planOf(edited.choice, accounts()) : null,
+        ...(approval === undefined ? {} : { claude_copy_accounts: approval }),
       });
       if (projectId() !== project) return;
+      if (approval !== undefined) {
+        setDeclinedCopyAccounts(approval.length === 0 ? scope : undefined);
+      }
       setSaved(result);
       setDraft(undefined);
       setLimitOpen(undefined);
@@ -840,6 +900,36 @@ export function AccountPlanEditor(props: {
               }
             >
               <p class="accounts-warning">{emptyProjectPlanText()}</p>
+            </Show>
+            <Show when={askAboutCopy() || canWithdrawCopy()}>
+              <div class="account-choice-now">
+                <Show
+                  when={askAboutCopy()}
+                  fallback={<p>{words.claudeCopyAllowed}</p>}
+                >
+                  <p>{words.claudeCopyAsk(copyLabels())}</p>
+                </Show>
+                <div class="account-choice-buttons">
+                  <Show when={askAboutCopy()}>
+                    <button
+                      type="button"
+                      class="ov-button primary"
+                      disabled={locked() || nobody()}
+                      onClick={() => saveChoice(copyAccounts())}
+                    >
+                      {words.claudeCopyAllow}
+                    </button>
+                  </Show>
+                  <button
+                    type="button"
+                    class="ov-button quiet"
+                    disabled={locked() || nobody()}
+                    onClick={() => saveChoice([])}
+                  >
+                    {words.claudeCopyDecline}
+                  </button>
+                </div>
+              </div>
             </Show>
             <Show
               when={!now()}

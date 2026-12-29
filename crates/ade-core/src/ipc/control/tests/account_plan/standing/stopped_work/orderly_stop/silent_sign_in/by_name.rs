@@ -353,6 +353,7 @@ async fn an_old_claude_code_is_told_once_and_a_new_one_brings_the_next_try() {
                 team.pair.second.reading(&team.core, 100, now() + 2 * HOUR);
             });
         }
+        approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
         installs(&team, "2.1.341");
         if has_room {
             let launch = last_launch(&team.core);
@@ -435,6 +436,7 @@ async fn an_old_claude_code_is_told_also_beside_a_session_of_the_account() {
     assert_eq!(left_out["client_version"], "too_old", "{left_out}");
 
     let _ = fs::remove_file(team.pair.second.home.join(".claude.json"));
+    approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
     installs(&team, "2.1.341");
     assert_resume(&last_launch(&team.core), &team.pair.second, &role.launch);
     assert_eq!(reads(&team, TOO_OLD), 1);
@@ -488,6 +490,7 @@ async fn an_update_brings_the_next_try_also_after_a_look_at_the_limits_that_were
         return;
     }
     let (team, role) = stopped_beside_an_old_client().await;
+    approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
     installs(&team, "2.1.341");
     assert_resume(&last_launch(&team.core), &team.pair.second, &role.launch);
     assert_eq!(reads(&team, TOO_OLD), 1);
@@ -515,6 +518,7 @@ async fn an_update_brings_the_next_try_also_where_the_plan_does_not_count_the_un
     };
     let unchecked = crate::wire::accounts::AccountOverage::Unknown;
     assert_eq!(first.account.overage, unchecked, "somebody has checked it");
+    approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
     installs(&team, "2.1.341");
     assert_resume(&last_launch(&team.core), &team.pair.second, &role.launch);
     assert_eq!(reads(&team, TOO_OLD), 1);
@@ -561,6 +565,7 @@ async fn an_update_moves_nobody_from_an_account_whose_limit_has_reset() {
         let passed = params![role.terminal["id"].as_str(), timestamp(now() - MINUTE)];
         assert_eq!(team.core.db().execute(stop, passed).unwrap(), 1);
     });
+    approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
     installs(&team, "2.1.341");
     let why = "the agent left an account whose limit has reset";
     the_update_moves_nobody(&team, &role, why).await;
@@ -586,6 +591,7 @@ async fn only_room_that_was_read_after_the_stop_keeps_the_agent_from_another_acc
             let read = if after { ended + 1 } else { ended - 1 };
             (team.pair.first).reading_at(&team.core, 20, now() + HOUR, read);
         });
+        approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
         installs(&team, "2.1.341");
         if after {
             let why = "the agent left an account that has room again";
@@ -616,6 +622,7 @@ async fn after_the_last_silent_try_the_tab_leaves_the_start_to_the_person() {
     under_lock(&team.core, || {
         (team.pair.first).reading(&team.core, 20, now() + HOUR);
     });
+    approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
     installs(&team, "2.1.341");
     let why = "the agent left an account that has room again";
     the_update_moves_nobody(&team, &role, why).await;
@@ -804,6 +811,7 @@ async fn a_try_for_another_account_does_not_ask_the_silent_client_before_its_tim
         "the silent client was asked too early"
     );
     assert_no_launch(&team.core);
+    approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
     client_says(&team.pair.second, "claude.ai");
     let launch = last_launch(&team.core);
     assert_resume(&launch, &team.pair.second, &role.launch);

@@ -566,6 +566,8 @@ impl LaunchPlan {
                 client_version: account.client_version.clone(),
                 confirmation: None,
                 clear_transcript_path: None,
+                ownership_copied_from: None,
+                copy_turn_finished: None,
                 quota_prompt: None,
                 success_prompt: None,
                 effects: Vec::new(),

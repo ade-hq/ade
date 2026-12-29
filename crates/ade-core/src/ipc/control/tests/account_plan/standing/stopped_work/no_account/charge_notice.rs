@@ -320,6 +320,29 @@ async fn a_read_after_the_stopped_tabs_charge_answer_aged_out(credits: Value, ex
     let last_known: crate::wire::accounts::LastKnownExtraCharges =
         serde_json::from_value(after["extra_charges"]["last_known"].clone()).unwrap();
     assert_eq!(last_known.check_failed, expected == "unknown", "{after}");
+    if expected == "unknown" {
+        let updates = limit_updates_for(&mut events, terminal).await;
+        assert!(
+            !updates.is_empty(),
+            "the failed read must update the subscribed tab"
+        );
+        assert_eq!(limit_answers(&updates), vec![json!(false); updates.len()]);
+        for pair in updates.windows(2) {
+            let before = pair[0]["data"]["terminal"].as_object().unwrap();
+            let after = pair[1]["data"]["terminal"].as_object().unwrap();
+            let changed: std::collections::BTreeSet<_> = before
+                .keys()
+                .chain(after.keys())
+                .filter(|key| before.get(*key) != after.get(*key))
+                .collect();
+            println!("Consecutive terminal updates changed fields {changed:?}");
+            assert!(
+                !changed.is_empty(),
+                "identical terminal update after failed charge check"
+            );
+        }
+        return;
+    }
     assert_eq!(
         limit_answers_for(&mut events, terminal).await,
         vec![json!(false)],

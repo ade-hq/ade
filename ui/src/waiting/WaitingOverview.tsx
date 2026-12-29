@@ -18,6 +18,7 @@ import { agentWait } from "./agent-wait";
 import {
   AgentRow,
   CiRow,
+  ClaudeCopyRow,
   MergeRow,
   MoveRow,
   NotDoneRow,
@@ -187,6 +188,20 @@ export function WaitingOverview(props: {
                       projectId={row().project_id ?? ""}
                       project={nameOf(row().project_id)}
                       open={props.open}
+                    />
+                  )}
+                </Rows>
+              </Match>
+              <Match when={kind === "copyApproval"}>
+                <Rows
+                  rows={waiting().copyApproval().rows}
+                  label={text.kinds.copyApproval}
+                >
+                  {(row) => (
+                    <ClaudeCopyRow
+                      row={row()}
+                      waiting={waiting()}
+                      project={nameOf(row().projectId)}
                     />
                   )}
                 </Rows>

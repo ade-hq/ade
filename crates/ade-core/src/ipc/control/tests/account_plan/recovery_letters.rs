@@ -194,6 +194,7 @@ async fn same_session(without_detail: bool) {
     let terminal = &worker["terminal"];
     let initial = verified_claude(&core, terminal, &source, false).await;
     reboot_policy(&mut owner, &worker).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, now() + FIVE_HOURS);
     drop(initial);
     drop(owner);

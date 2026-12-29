@@ -2341,3 +2341,38 @@ test(
     expect(await starts(page), "one start in all").toHaveLength(1);
   },
 );
+
+for (const width of [390, 1440]) {
+  test(`ADE-1133 the stopped agent names whose permission it needs at ${width}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const tab = stopped(1, "Разработчик");
+    await open(page, [tab], {
+      accounts,
+      recovery: {
+        [tab.agent.role_id]: {
+          ...recovery("claude_copy_approval"),
+          waiting_account_id: nightAccount,
+          next_check_at: null,
+        },
+      },
+    });
+    const line = state(page, tab);
+    const full =
+      "Ждёт вашего разрешения перенести разговор на «Claude, ночной»";
+    await expect(line.locator("[title]")).toHaveAttribute("title", full);
+    await expect(line).toHaveText(
+      width === 390 ? full : "Ждёт вашего разрешения",
+      { useInnerText: true },
+    );
+    await page.evaluate(() => document.fonts.ready);
+    await line.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    );
+    await shot(page, {
+      path: info.outputPath(`ade-1133-agents-ru-${width}.png`),
+      animations: "disabled",
+    });
+  });
+}

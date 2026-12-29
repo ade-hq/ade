@@ -238,12 +238,23 @@ impl Snapshot {
             .flatten()
             .filter(|row| row.closed_at.is_none());
         let (generation, account) = if let Some(row) = &terminal {
+            let source = match &role.session {
+                Some(session) if session.verification == AdapterVerification::Verified => store
+                    .conversation_generation(
+                        &row.id,
+                        row.generation,
+                        session.client,
+                        session.id.as_deref(),
+                    )
+                    .map_err(|_| internal())?,
+                _ => row.generation,
+            };
             (
                 store
-                    .claude_generation(&row.id, row.generation)
+                    .claude_generation(&row.id, source)
                     .map_err(|_| internal())?,
                 store
-                    .claude_account(&row.id, row.generation)
+                    .claude_account(&row.id, source)
                     .map_err(|_| internal())?,
             )
         } else {

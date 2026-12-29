@@ -273,6 +273,8 @@ Refresh through the existing reader at the earliest time its throttle allows, fo
 
 A role whose conversation the person has open in a plain terminal ([adapters I4](adapters.md#12-invariants-no-dead-tabs)) is not started beside it, and recovery does not give up on it either. The episode waits with the reason `session_open` and looks again at the same probe delays; the role goes on at the first check after that terminal has ended. After 24 hours it ends as failed with the same reason. Terminals of an earlier core are no obstacle for long: at its start the core marks them `lost`, and one holds the conversation only while its processes are not proved gone, or until the person closes it. For example, `waiting: "session_open"` with `next_check_at` five minutes ahead reads "Waiting until the conversation ends in the project terminal, next check 14:05". An app without words for the code shows the code itself.
 
+If a failed move's attempted account has room but a different account last ran the conversation, recovery still applies the usual successor and copy checks using the conversation's account as the source. If the chooser finds no eligible account and supplies no more specific outcome, recovery waits as `no_resume_account` with the usual probe delays and episode deadline. After 24 hours without usable evidence in that wait, recovery fails with the same reason.
+
 ## Attempts, history and notices
 
 - Each episode is keyed by role and the generation whose qualifying end opened it. Persist the cause, authority epoch, attempt count, next due time, deadline, and current attempt's operation ID. Repeated timer wakes, limits updates or a core restart use that episode. A newer generation can open another only after the previous incident has closed.
@@ -284,6 +286,8 @@ A role whose conversation the person has open in a plain terminal ([adapters I4]
 ## What the interface shows
 
 Every place that names a role's state shows, for a stopped agent, what the recovery does in place of the bare state (`ui/src/core/comes-back.ts`). The tab adds a line with the reason and with what the person has to do. For `sign_in` both name the account («Ждёт входа в аккаунт «{имя}»», «Войдите в аккаунт «{имя}»: «Настройки», «Аккаунты».» / "Waiting for a sign-in to the account “{name}”", "Sign in to the account “{name}”: Settings, Accounts."); where the account is not in the list of accounts, both sentences stand without a name, never with an id.
+
+For `claude_copy_approval`, `waiting_account_id` names the destination that needs permission to receive the conversation, the tab links to Project accounts, and no view promises a restart or shows a next check time.
 
 | Recovery | State | Tone |
 | --- | --- | --- |

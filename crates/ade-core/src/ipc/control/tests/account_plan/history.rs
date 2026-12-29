@@ -406,6 +406,7 @@ async fn a_move_at_a_limit_is_kept_as_the_cores_own_under_the_id_of_the_move() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let (started, source, _peer) = working(&core, &mut owner, &pair).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, now() + HOUR);
     check_gates(&core, &pair.project);
     let successor = last_launch(&core);
@@ -431,6 +432,7 @@ async fn a_move_at_a_limit_prompt_is_kept_as_the_cores_own_under_the_id_of_the_m
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let response = start(&mut owner, &pair.project, "worker").await;
     let started = ok(&response);
     assert_account(started, &pair.first);
@@ -508,8 +510,10 @@ async fn a_return_to_the_preferred_account_is_a_decision_of_its_own() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     // This helper names the account of the first start, so that start has no record.
     let (started, second, mut peer) = move_at_gate(&core, &mut owner, &pair, now() + HOUR).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first]);
     let current = json!({"id":started["terminal"]["id"], "generation":2});
     end_window(&core, &pair.first, &started);
     observe_clear(&core, &pair).await;
@@ -698,6 +702,7 @@ async fn a_recovery_on_another_account_is_kept_as_the_cores_own() {
     let pair = Pair::claude(&core, &mut owner, false).await;
     let (started, source, peer) = working(&core, &mut owner, &pair).await;
     reboot_policy(&mut owner, &started).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, now() + HOUR);
     drop((peer, owner));
     core.restart();

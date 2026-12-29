@@ -313,6 +313,12 @@ function RoleRow(props: {
       />
     </AgentRowName>
   );
+  const waitsForCopy = () => {
+    const back = !props.gone && comesBack(props.terminal, recovery());
+    return (
+      back && back.kind === "held" && back.reason === "claude_copy_approval"
+    );
+  };
   const stateCell = () => (
     <span id={stateId} class="agent-row-state">
       <span
@@ -323,8 +329,13 @@ function RoleRow(props: {
         }
       >
         <span class="state-dot" aria-hidden="true" />
-        <span title={props.under ? stateWords() : undefined}>
-          {stateWords()}
+        <span title={props.under || waitsForCopy() ? stateWords() : undefined}>
+          <Show when={waitsForCopy()} fallback={stateWords()}>
+            <span class="copy-wait-short">
+              {strings.control.recovery.waitingCopyApprovalShort}
+            </span>
+            <span class="copy-wait-full">{stateWords()}</span>
+          </Show>
         </span>
       </span>
     </span>

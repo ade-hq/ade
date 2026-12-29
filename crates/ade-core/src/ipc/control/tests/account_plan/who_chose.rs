@@ -250,6 +250,7 @@ async fn an_agent_back_on_an_account_shows_no_decision_and_no_switch_of_its_earl
         .await;
     let (mut pm, _) = core.capability(&process).await;
     let role = Working::start(&core, &mut owner, &pair.project, None, first).await;
+    approve_claude_copy(&core, &pair.project, &[second]);
     first.reading(&core, 100, now() + HOUR);
     check_gates(&core, &pair.project);
     let (moved, _proof) = verified(&core, &role, 2, true).await;

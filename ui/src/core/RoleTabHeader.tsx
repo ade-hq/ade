@@ -48,7 +48,7 @@ import { accountRemainingPercent } from "../accounts/limit-left";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientNames } from "../terminal/agents";
 import { sameStamp } from "../data/kept";
-import type { Args } from "../ipc/wire";
+import type { Args, Result } from "../ipc/wire";
 import type {
   Common_Account,
   Common_PaidElsewhere,
@@ -101,6 +101,7 @@ import {
   hookReportDue,
   problemText,
 } from "./HookStatusLine";
+import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { quotaRemaining } from "../i18n/quota";
 import {
@@ -741,6 +742,71 @@ export function RoleTabHeader(props: {
     action.run(action.target, named, planAccount);
   };
   const agent = () => props.terminal.agent!;
+  const copyRole = createMemo(
+    () => {
+      if (
+        props.startOnly ||
+        props.visible === false ||
+        agent().client !== "claude_code" ||
+        props.terminal.state === "running" ||
+        props.terminal.state === "starting"
+      )
+        return;
+      const client = props.controls.client();
+      const role = props.controls
+        .projectRoles()
+        ?.find(({ id }) => id === agent().role_id);
+      if (!client || !role || !agent().session.id) return;
+      return {
+        client,
+        key: role.key,
+        role: role.id,
+        session: agent().session.id,
+        generation: props.terminal.generation,
+      };
+    },
+    {
+      equals: (previous, next) =>
+        previous?.client === next?.client &&
+        previous?.key === next?.key &&
+        previous?.role === next?.role &&
+        previous?.session === next?.session &&
+        previous?.generation === next?.generation,
+    },
+  );
+  type Copy = NonNullable<
+    NonNullable<Result<"terminal.list">["past_sessions"]>["ownership_copy"]
+  >;
+  const [copyAnswer, setCopyAnswer] = createSignal<{
+    request: NonNullable<ReturnType<typeof copyRole>>;
+    copy: Copy;
+  }>();
+  const [copyFailure, setCopyFailure] = createSignal<unknown>();
+  createEffect(copyRole, (request) => {
+    setCopyFailure(undefined);
+    if (!request) return;
+    let live = true;
+    void request.client
+      .request("terminal.list", {
+        project_id: props.controls.projectId(),
+        past_sessions: { client: "claude_code", role_key: request.key },
+      })
+      .then(
+        ({ past_sessions }) => {
+          const copy = past_sessions?.ownership_copy;
+          if (live && copy) setCopyAnswer({ request, copy });
+        },
+        () => undefined,
+      );
+    return () => {
+      live = false;
+    };
+  });
+  const foundCopy = () => {
+    const answer = copyAnswer();
+    return answer && answer.request === copyRole() ? answer : undefined;
+  };
+  const copyTime = createUniqueId();
   const tabModel = () =>
     (props.terminal.state === "running" ? agent().observed_model : undefined) ??
     agent().model;
@@ -1368,6 +1434,12 @@ export function RoleTabHeader(props: {
           ?.label ?? text.unknown,
       );
     if (current.state === "failed") {
+      if (current.failure?.details.reason === "claude_copy_approval") {
+        const account = accounts().find(
+          ({ id }) => id === current.to_account_id,
+        );
+        if (account) return text.moveCopyApproval(account.label);
+      }
       if (current.outcome === "rolled_back")
         return returnedForBilling(current)
           ? text.moveBillingReturned
@@ -1384,7 +1456,9 @@ export function RoleTabHeader(props: {
   const ownMoveFirst = () => {
     const current = ownMove();
     return (
-      !!current && ownMoveSpeaks(current, accountPlan.preview.result()?.outcome)
+      !!current &&
+      (current.failure?.details.reason === "claude_copy_approval" ||
+        ownMoveSpeaks(current, accountPlan.preview.result()?.outcome))
     );
   };
   const switchLine = () =>
@@ -2684,7 +2758,17 @@ export function RoleTabHeader(props: {
       <Show when={backNote()}>
         {(note) => (
           <p class="role-tab-notice" data-comes-back-note role="status">
-            {note()}
+            <Show
+              when={recovery()?.waiting === "claude_copy_approval"}
+              fallback={note()}
+            >
+              <a
+                href={planHref()}
+                onClick={(event) => followInApp(event, planHref())}
+              >
+                {note()}
+              </a>
+            </Show>
           </p>
         )}
       </Show>
@@ -3849,6 +3933,18 @@ export function RoleTabHeader(props: {
                     />
                   </div>
                 </div>
+                <Show
+                  when={
+                    agent().client === "claude_code" &&
+                    moveTargets().find(({ id }) => id === moveChoice())
+                  }
+                >
+                  {(account) => (
+                    <p class="role-tab-notice">
+                      {text.moveClaudeCopy(account().label)}
+                    </p>
+                  )}
+                </Show>
                 <Show when={losesLine()}>
                   <p class="role-tab-notice" role="status">
                     {text.moveUnsentLoss}
@@ -3899,6 +3995,55 @@ export function RoleTabHeader(props: {
           </Switch>
           {confirmation()}
         </div>
+      </Show>
+      <Show when={agent().notes.includes("ownership_question")}>
+        <p class="role-tab-gate" role="status">
+          {text.copyQuestion}
+        </p>
+      </Show>
+      <Show when={agent().notes.includes("ownership_delivery_unconfirmed")}>
+        <p class="role-tab-gate" role="status">
+          {text.copyDeliveryUnconfirmed}
+        </p>
+      </Show>
+      <Show when={foundCopy()}>
+        {(found) => (
+          <div class="role-tab-limit">
+            <button
+              type="button"
+              class="ov-button"
+              aria-describedby={copyTime}
+              disabled={props.controls.busy()}
+              ref={requireFreshEnter}
+              onClick={() => {
+                const { copy, request } = found();
+                if (request !== copyRole() || props.controls.busy()) return;
+                setCopyFailure(undefined);
+                props.controls.mutateRole(
+                  "agent.start",
+                  {
+                    project_id: props.controls.projectId(),
+                    role: { key: request.key },
+                    client: "claude_code",
+                    resume_past: copy.session,
+                  },
+                  undefined,
+                  () => setCopyFailure(props.controls.action.error()),
+                );
+              }}
+            >
+              {text.continueOwnershipCopy}
+            </button>
+            <p id={copyTime}>
+              {text.ownershipCopyLastMessage(found().copy.last_message_at)}
+            </p>
+            <Show when={copyFailure()}>
+              {(failure) => (
+                <StartError controls={props.controls} error={failure()} />
+              )}
+            </Show>
+          </div>
+        )}
       </Show>
       <Show when={props.terminal.return_stop_pending}>
         <p class="role-tab-gate" role="status">

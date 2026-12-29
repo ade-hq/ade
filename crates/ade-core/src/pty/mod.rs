@@ -1,6 +1,7 @@
 //! Core-owned terminals and their connection-local attachments.
 
 mod brought_back;
+mod claude_ownership;
 mod file;
 pub(crate) use file::find_file;
 mod hand_session;
@@ -17,7 +18,8 @@ pub(crate) use lifecycle::client_prompts;
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
 pub(crate) use lifecycle::terminal_environment;
 pub(crate) use lifecycle::{
-    ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, RecoveryAttempt, SESSION_OPEN, SIGN_IN_CHECK,
+    ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, NO_RESUME_ACCOUNT, RecoveryAttempt, SESSION_OPEN,
+    SIGN_IN_CHECK,
 };
 mod managed;
 mod open_wait;
@@ -97,6 +99,27 @@ enum ClaudeReport {
     Admitted,
     DisplayOnly,
     Rejected,
+}
+
+// Releases the in-flight check also on a missing status answer, a changed
+// generation, or an early return before the store accepts the new binding.
+struct CopyCheck(Arc<Running>);
+impl Drop for CopyCheck {
+    fn drop(&mut self) {
+        self.0
+            .ownership_dialog
+            .lock()
+            .expect("ownership dialog poisoned")
+            .end_copy_check();
+    }
+}
+
+struct OwnershipCopy {
+    _check: CopyCheck,
+    previous: String,
+    login: String,
+    path: std::path::PathBuf,
+    delivery_unconfirmed: bool,
 }
 
 pub(crate) struct Manager {
@@ -181,6 +204,8 @@ struct Running {
     /// A resize timed out and the platform may still accept it.
     resize_unsettled: AtomicBool,
     agent: Option<crate::notifications::Agent>,
+    claude_resume: bool,
+    ownership_dialog: Mutex<claude_ownership::Ownership>,
     adapter_dirty: AtomicBool,
     /// The length of the dialogue file as the adapter tick last saw it.
     dialogue: Mutex<crate::dialogue::Watch>,
@@ -238,6 +263,15 @@ fn codex_completion<'a>(
 }
 
 impl Running {
+    fn ownership_waits(&self) -> bool {
+        self.claude_resume
+            && self
+                .ownership_dialog
+                .lock()
+                .expect("ownership dialog poisoned")
+                .waiting()
+    }
+
     /// Whether the tab runs a dialogue of adehq's own.
     fn in_dialogue(&self) -> bool {
         let runtime = self.managed.lock().expect("managed transport poisoned");
@@ -404,6 +438,9 @@ impl Manager {
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
         }
+        let copy = session
+            .as_ref()
+            .and_then(|session| self.claude_copy_evidence(service, &store, session, report));
         let _lifecycle = session
             .as_ref()
             .map(|session| session.lifecycle.lock().expect("PTY lifecycle poisoned"));
@@ -539,8 +576,9 @@ impl Manager {
                 )
                 && let Some(process) = &running
             {
-                match Self::observe_claude_report(service, &mut store, process, report, &mut gates)
-                {
+                match Self::observe_claude_report(
+                    service, &mut store, process, report, &mut gates, copy,
+                ) {
                     Ok(ClaudeReport::Admitted) => {}
                     Ok(ClaudeReport::DisplayOnly) => return ReportOutcome::Accepted,
                     Ok(ClaudeReport::Rejected) => return ReportOutcome::UnverifiedSession,
@@ -691,12 +729,79 @@ impl Manager {
         Ok(result)
     }
 
+    fn claude_copy_evidence(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        report: &ReportArgs,
+    ) -> Option<OwnershipCopy> {
+        if report.truncated || report.source.client() != AccountClient::ClaudeCode {
+            return None;
+        }
+        let reported = report.payload.get("session_id")?.as_str()?;
+        let running = session
+            .running()
+            .filter(|running| running.generation == report.generation)?;
+        let (login, delivery) = {
+            let ownership = running
+                .ownership_dialog
+                .lock()
+                .expect("ownership dialog poisoned");
+            (ownership.copy_login.clone()?, ownership.delivery.clone())
+        };
+        let (state, account, cwd) = {
+            let store = store.lock().expect("store poisoned");
+            let state = store
+                .claude_generation(&session.id, report.generation)
+                .ok()??;
+            if state.binding.session.id.as_deref() == Some(reported) {
+                return None;
+            }
+            let binding = store
+                .claude_account(&session.id, report.generation)
+                .ok()??;
+            let account = store.account(&binding.account_id).ok()??;
+            let row = store.terminal(&session.id).ok()??;
+            (state, account, row.cwd_canonical)
+        };
+        let (path, organization) = state.ownership_copy(report)?;
+        if !running
+            .ownership_dialog
+            .lock()
+            .expect("ownership dialog poisoned")
+            .begin_copy_check(&login)
+        {
+            return None;
+        }
+        let check = CopyCheck(running);
+        let owner = service.claude_resume_owner(&account, cwd.as_path())?;
+        if owner.login != login || owner.organization != organization {
+            return None;
+        }
+        let delivery_unconfirmed = match delivery {
+            claude_ownership::Delivery::None => false,
+            claude_ownership::Delivery::Unknown => true,
+            claude_ownership::Delivery::Exact(prompt) => {
+                crate::claude::Generation::ownership_message_delivered(&path, &prompt) != Some(true)
+            }
+        };
+        Some(OwnershipCopy {
+            _check: check,
+            previous: state.binding.session.id?,
+            login,
+            path,
+            delivery_unconfirmed,
+        })
+    }
+
     fn observe_claude_report(
         service: &Service,
         store: &mut Store,
         process: &Running,
         report: &ReportArgs,
         gates: &mut Option<GateScope>,
+        copy: Option<OwnershipCopy>,
     ) -> std::result::Result<ClaudeReport, StoreError> {
         let Some(mut state) = store.claude_generation(&report.terminal_id, report.generation)?
         else {
@@ -713,7 +818,64 @@ impl Manager {
             state.input(at);
         }
         let at = now();
-        let accepted = state.report(report, at);
+        let copied = copy.is_some_and(|copy| {
+            let ownership = process
+                .ownership_dialog
+                .lock()
+                .expect("ownership dialog poisoned");
+            let copied = ownership.copy_login.as_ref() == Some(&copy.login)
+                && state.adopt_ownership_copy(&copy.previous, report, copy.path, at);
+            if copied {
+                if copy.delivery_unconfirmed {
+                    state.mark_ownership_delivery_unconfirmed();
+                } else {
+                    state
+                        .binding
+                        .notes
+                        .retain(|note| *note != AdapterNote::OwnershipDeliveryUnconfirmed);
+                }
+            }
+            copied
+        });
+        if !copied
+            && report
+                .payload
+                .get("session_id")
+                .and_then(serde_json::Value::as_str)
+                != state.binding.session.id.as_deref()
+            && process
+                .ownership_dialog
+                .lock()
+                .expect("ownership dialog poisoned")
+                .copy_login
+                .is_some()
+        {
+            return Ok(ClaudeReport::DisplayOnly);
+        }
+        let accepted = if copied && report.event.as_deref() == Some("SessionStart") {
+            true
+        } else {
+            state.report(report, at)
+        };
+        if accepted && !copied {
+            state.observe_copy_turn(report);
+        }
+        if accepted && process.claude_resume {
+            let mut ownership = process
+                .ownership_dialog
+                .lock()
+                .expect("ownership dialog poisoned");
+            match report.event.as_deref() {
+                Some("UserPromptSubmit") => ownership.reported_prompt(
+                    report
+                        .payload
+                        .get("prompt")
+                        .and_then(serde_json::Value::as_str),
+                ),
+                Some("Stop") => ownership.finished_turn(),
+                _ => {}
+            }
+        }
         if !state.profile.current() {
             return Ok(ClaudeReport::DisplayOnly);
         }
@@ -756,6 +918,21 @@ impl Manager {
                 return Ok(ClaudeReport::DisplayOnly);
             }
             store.save_claude(&report.terminal_id, &state)?;
+            if copied {
+                let mut ownership = process
+                    .ownership_dialog
+                    .lock()
+                    .expect("ownership dialog poisoned");
+                if matches!(ownership.delivery, claude_ownership::Delivery::Exact(_))
+                    && !state.ownership_delivery_unconfirmed()
+                    && let Some(launch) =
+                        process.launch.lock().expect("PTY launch poisoned").as_mut()
+                {
+                    launch.confirm_from(report.generation, "copied_transcript", at);
+                }
+                ownership.copy_login = None;
+                ownership.delivery = claude_ownership::Delivery::None;
+            }
             if state.binding != before.binding
                 || state.context_used_percent != before.context_used_percent
                 || state.observed_model != before.observed_model
@@ -840,7 +1017,9 @@ impl Manager {
             *gates = Some(GateScope::Account(account));
         }
         Ok(if accepted && verified && state.profile.current() {
-            process.launch_evidence(report, at);
+            if !state.ownership_delivery_unconfirmed() && !process.ownership_waits() {
+                process.launch_evidence(report, at);
+            }
             process.return_stop_report(report, &state);
             ClaudeReport::Admitted
         } else if accepted || report.truncated {
@@ -1048,6 +1227,12 @@ impl Manager {
         (sessions.get(terminal)).is_some_and(|session| session.moving().is_some())
     }
 
+    pub(crate) fn waits_for_ownership(&self, terminal: &str, generation: u64) -> bool {
+        self.get(terminal)
+            .and_then(|session| session.running())
+            .is_some_and(|process| process.generation == generation && process.ownership_waits())
+    }
+
     /// The same, or the core looks for an account for its stopped agent.
     pub(crate) fn on_its_way(&self, terminal: &str) -> bool {
         self.gate_moves(terminal) || self.moves(terminal)
@@ -1179,6 +1364,11 @@ impl Manager {
                 if let Some(adapter) = &mut adapter {
                     if let Some(at) = running.writer.last_write() {
                         adapter.input(at);
+                    }
+                    if terminal.state == State::Running && running.ownership_waits() {
+                        adapter.binding.state = AdapterState::WaitingApproval;
+                        adapter.binding.idle_confirmed_at = None;
+                        adapter.binding.notes.push(AdapterNote::OwnershipQuestion);
                     }
                     terminal.unsent_line = terminal.state == State::Running
                         && adapter.binding.client == AccountClient::ClaudeCode
@@ -1730,12 +1920,24 @@ impl Manager {
             .filter(|data| (1..=65_536).contains(&data.len()))
             .ok_or_else(|| invalid("/data"))?;
         let key = (connection, args.stream);
-        // A move keeps the tab's input out: text typed while a generation is
-        // stopped for a rollback would be lost (accounts.md 5.4). It is
-        // asked first, so every phase answers the same: with the source
-        // stopped and the target not yet started `control` would answer that
-        // the terminal has ended.
-        self.find_stream(key)?.0.refuse_moving()?;
+        // A move keeps ordinary input out. Only a person can answer the
+        // ownership question in the current target generation.
+        let (attached, _) = self.find_stream(key)?;
+        let person = matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone);
+        let menu_key = person && claude_ownership::menu_key(&data);
+        if attached.moving().is_some()
+            && !(menu_key
+                && attached.running().is_some_and(|running| {
+                    running.generation == args.expect_generation
+                        && running
+                            .ownership_dialog
+                            .lock()
+                            .expect("ownership dialog poisoned")
+                            .has_menu()
+                }))
+        {
+            attached.refuse_moving()?;
+        }
         let (session, process) = self.control(key, args.expect_generation)?;
         if process
             .managed
@@ -1773,7 +1975,40 @@ impl Manager {
         .flatten();
         let pass = enter(fence, principal)?;
         let stood = process.writer.line_stands();
-        let completion = reserved.submit(data)?;
+        let completion = if process.claude_resume {
+            let mut streams = session.lock_streams();
+            self.render(service, &session, &mut streams);
+            if streams.generation != process.generation {
+                return Err(input::ended(0));
+            }
+            let mut ownership = process
+                .ownership_dialog
+                .lock()
+                .expect("ownership dialog poisoned");
+            let answering = menu_key && ownership.has_menu();
+            if !answering {
+                session.refuse_moving()?;
+                if !person && ownership.waiting() {
+                    return Err(error(
+                        ErrorCode::Conflict,
+                        "Claude is waiting for the person to choose an account",
+                        true,
+                        json!({"reason": "permission"}),
+                    ));
+                }
+            }
+            let key = answering.then(|| data.clone());
+            if !answering {
+                ownership.input(&data);
+            }
+            let completion = reserved.submit(data)?;
+            if let Some(key) = key {
+                ownership.answered(&key);
+            }
+            completion
+        } else {
+            reserved.submit(data)?
+        };
         if process.writer.line_stands() != stood {
             process.adapter_dirty.store(true, Ordering::Release);
         }
@@ -2097,11 +2332,25 @@ impl Manager {
     }
 
     fn render(&self, service: &Service, session: &Session, streams: &mut Streams) {
+        let before = streams.screen.scan();
         if streams.render(&session.ring) {
             service.trace("emulator_overrun");
         }
         let replies = streams.screen.take_replies();
         if let Some(process) = session.running() {
+            if process.claude_resume
+                && streams.generation == process.generation
+                && before != streams.screen.scan()
+            {
+                let dialog = streams.screen.claude_ownership_dialog();
+                let mut current = process
+                    .ownership_dialog
+                    .lock()
+                    .expect("ownership dialog poisoned");
+                if current.observe(dialog) {
+                    process.adapter_dirty.store(true, Ordering::Release);
+                }
+            }
             for reply in replies {
                 service.platform.trace.emit(
                     &process.tag,

@@ -2174,6 +2174,16 @@ export const ru: typeof en = {
         `${role} не может продолжить: модель сейчас перегружена у поставщика. ${appName} попробует снова ${at(until)}.`,
       moveStartAgain: (role: string) => `${role}: запустите агента снова`,
       moveTo: "Аккаунт",
+      moveClaudeCopy: (account: string) =>
+        `Claude скопирует этот разговор в аккаунт «${account}». Там будут видны вся история и файлы, которые прочитал Claude.`,
+      moveCopyApproval: (account: string) =>
+        `Переход ждёт вас: разрешите передать разговор аккаунту ${account}`,
+      copyQuestion: "Claude ждёт вашего ответа о продолжении разговора.",
+      copyDeliveryUnconfirmed:
+        "Проверьте, получил ли Claude сообщение в копии разговора.",
+      continueOwnershipCopy: "Продолжить этот разговор",
+      ownershipCopyLastMessage: (time: string) =>
+        `Последнее сообщение ${moment(time)}`,
       moveUnsentLoss:
         "Если в терминале остался неотправленный текст, он пропадёт.",
       moveBillingWarning: `${appName} не подтвердил оплату по подписке. Перенос может повлечь расходы на API.`,
@@ -2985,6 +2995,7 @@ export const ru: typeof en = {
       permissions: "Агенты ждут вас",
       approvals: "Разрешения: действия в adehq",
       moves: "Остановленные переносы",
+      copyApproval: "Переносы разговоров Claude",
       strictness: "Строгость",
       notDone: "Не сделано",
       merges: "Готово к слиянию",
@@ -3001,6 +3012,8 @@ export const ru: typeof en = {
       permissions: () => "Не удалось прочитать, что просят разрешить агенты.",
       approvals: () => "Не удалось прочитать запросы на разрешение.",
       moves: () => "Не удалось прочитать остановленные переносы.",
+      copyApproval: (project: string) =>
+        `Не удалось прочитать выбор аккаунтов проекта «${project}».`,
       strictness: (project: string) =>
         `Не удалось прочитать строгость проекта «${project}».`,
       notDone: (project: string) =>
@@ -6713,6 +6726,12 @@ export const ru: typeof en = {
         `Сейчас проект тратит не больше ${percentOf(percent)} на каждом аккаунте.`,
       toAll: "Перейти на все подписки",
       toChosen: "Выбрать аккаунты",
+      claudeCopyAsk: (accounts: readonly string[]) =>
+        `При переходе между аккаунтами Claude копирует разговор. На новом аккаунте будут видны вся история и файлы, которые прочитал Claude. Разрешить для аккаунтов: ${namedAccounts(accounts)}?`,
+      claudeCopyAllow: "Разрешить",
+      claudeCopyAllowed:
+        "Вы разрешили переносить разговоры Claude между аккаунтами этого проекта.",
+      claudeCopyDecline: "Не разрешать",
       toAllNote:
         "После перехода adehq сам выберет программу, модель и аккаунт с остатком для запусков, где вы их не назвали, и продолжит работу на другой подписке, когда лимит кончится.",
       /** The accounts that adehq does not pick by itself, each sort with its own reason. */
@@ -8642,6 +8661,7 @@ export const ru: typeof en = {
         gate: "места под потолком или пределом проекта",
         repository: "репозитория",
         busy: "пока роль освободится",
+        no_resume_account: "подходящего аккаунта для продолжения разговора",
         settling: "конца старого процесса",
         duty: "просьбы дежурной роли",
         sign_in_check: "проверки входа в аккаунт",
@@ -8658,6 +8678,11 @@ export const ru: typeof en = {
       waitingFor: (reason: string) =>
         `Ждёт${reason.startsWith("пока ") ? "," : ""} ${reason}`,
       /** `waiting.sign_in` with the name of the account. */
+      waitingCopyApprovalShort: "Ждёт вашего разрешения",
+      waitingCopyApproval: (account?: string) =>
+        account
+          ? `Ждёт вашего разрешения перенести разговор на «${account}»`
+          : "Ждёт вашего разрешения перенести разговор на другой аккаунт",
       waitingSignIn: (account: string) => `входа в аккаунт «${account}»`,
       /** The one try by time failed: nothing is waited for. */
       tryFailed: "попытка не удалась, запустите агента",
@@ -8732,6 +8757,8 @@ export const ru: typeof en = {
         handover_transcript_unavailable:
           "прежний разговор не удалось прочитать",
         no_account: "у роли нет аккаунта",
+        no_resume_account:
+          "ни один подходящий аккаунт не смог продолжить разговор",
         account_policy: "аккаунт здесь не разрешён",
         account_removed: "аккаунт удалён",
         metered: "работа на этом аккаунте может стоить денег",

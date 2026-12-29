@@ -251,6 +251,38 @@ describe("a timed reset on another account", () => {
   });
 });
 
+test("a copy needs permission and never promises an automatic return", () => {
+  nameAccounts((id) => (id === "second" ? "Work" : undefined));
+  try {
+    for (const id of ["second", "missing"]) {
+      const own = { ...waits("claude_copy_approval"), waiting_account_id: id };
+      const back = comesBack(stopped, own)!;
+      const name = id === "second" ? "Work" : undefined;
+      expect(back.kind).toBe("held");
+      expect(comesBackLabel(back)).toBe(words.waitingCopyApproval(name));
+      expect(recoveryStatus(own)).toBe(words.waitingCopyApproval(name));
+      expect(comesBackNote(back)).toBe(strings.overview.limits.projectAccounts);
+      expect(comesBackShort(back)).toBeUndefined();
+    }
+    const ru = catalogs.ru.control.recovery.waitingCopyApproval;
+    const en = catalogs.en.control.recovery.waitingCopyApproval;
+    expect(ru("Work")).toBe(
+      "Ждёт вашего разрешения перенести разговор на «Work»",
+    );
+    expect(ru()).toBe(
+      "Ждёт вашего разрешения перенести разговор на другой аккаунт",
+    );
+    expect(en("Work")).toBe(
+      "Waiting for your permission to copy the conversation to Work",
+    );
+    expect(en()).toBe(
+      "Waiting for your permission to copy the conversation to another account",
+    );
+  } finally {
+    nameAccounts(() => undefined);
+  }
+});
+
 describe("a wait for a sign-in", () => {
   const signIn = (account?: string) => ({
     ...waits("sign_in", null),
