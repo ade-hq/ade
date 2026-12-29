@@ -46,6 +46,13 @@ pub(super) struct LimitRead {
     pub(super) charge_question: Option<Arc<AtomicBool>>,
 }
 
+pub(super) struct CodexLimitAnswer {
+    pub(super) result: ReadLimitsResult,
+    pub(super) observed: bool,
+    fresh: Option<String>,
+    unanswered_at: Option<i64>,
+}
+
 pub(crate) struct Policy {
     pub(crate) room_percent: Room,
     pub(crate) fresh_ms: i64,
@@ -572,79 +579,106 @@ impl Service {
             }
             return Ok(self.limit_result(id, result.account.limits, now()));
         }
-        let mut credits = None;
-        let mut reset_grants = None;
         self.require_account_home(&row)?;
         let asked_at = now();
-        let (report, unanswered) = codex::read_report(
+        let answer = codex::read_report(
             &self.platform,
             &row,
             self.accounts.vendor_timeout,
             read.charge_question.as_deref(),
         );
-        let windows = report.and_then(|reading| {
-            let windows = reading.windows;
-            credits = reading.credits;
-            reset_grants = reading.reset_grants;
+        let mut store = handle.lock().expect("store poisoned");
+        let current = get(&store, id)?;
+        self.require_account_home(&row)?;
+        self.require_account_home(&current)?;
+        // A reading taken across a sign-in change belongs to neither sign-in.
+        if super::codex_reset::same_account(&row, &current) {
+            let answer = self
+                .record_codex_limit_answer(&mut store, current, source, answer, asked_at, false)?;
+            read.fresh = answer.fresh;
+            read.codex_unanswered_at = answer.unanswered_at;
+            Ok(answer.result)
+        } else {
+            Ok(self.limit_result(id, current.account.limits, now()))
+        }
+    }
+
+    pub(super) fn record_codex_limit_answer(
+        &self,
+        store: &mut Store,
+        mut current: AccountRecord,
+        source: LimitSource,
+        (answer, unanswered): (Option<codex::Reading>, bool),
+        asked_at: i64,
+        post_reset: bool,
+    ) -> Result<CodexLimitAnswer> {
+        let at = now();
+        if let Some(answer) = &answer {
+            super::codex_reset::reconcile(store, answer).map_err(store_error)?;
+        }
+        let mut credits = None;
+        let mut reset_grants = None;
+        let mut usage_allowed = false;
+        let windows = answer.and_then(|answer| {
+            usage_allowed = answer.ordinary_usage_allowed.unwrap_or(!post_reset);
+            let windows = answer.windows;
+            credits = answer.credits;
+            reset_grants = answer.reset_grants;
             (windows.len() <= 32
                 && windows.iter().all(|window| {
                     window.name.chars().count() <= 64 && window.window_minutes != Some(0)
                 }))
             .then_some(windows)
         });
-        let mut store = handle.lock().expect("store poisoned");
-        let mut current = get(&store, id)?;
-        self.require_account_home(&row)?;
-        self.require_account_home(&current)?;
-        let at = now();
-        // A reading taken across a sign-in change belongs to neither sign-in.
-        let same_home = current.file_id == row.file_id
-            && current.canonical == row.canonical
-            && current.account.kind == row.account.kind
-            && current.account.sign_in == row.account.sign_in;
-        if same_home {
-            let complete = windows.is_some();
-            let mut reading =
-                self.accounts
-                    .limits
-                    .reading(source, windows.unwrap_or_default(), complete, at);
-            let evidence = credits
-                .as_ref()
-                .filter(|_| complete)
-                .and_then(|credits| super::extra_usage::Observation::codex(credits, asked_at));
-            reading.codex_credits = credits;
-            reading.codex_reset_grants = reset_grants;
-            // A failed question proves no room: a used-up window holds until its reset, or until
-            // a good answer comes.
-            let mut failure = None;
-            if !complete
-                && let Some(last) = &current.account.limits
-                && last.used_up_at(at)
-            {
-                reading.clone_from(last);
-                failure = Some(UsageNoneWhy::NoReading);
-            }
-            let unanswered =
-                unanswered && reading.windows.is_empty() && reading.codex_credits.is_none();
-            let read_at = complete.then(|| reading.read_at.clone());
-            let previous = current.account.overage;
-            if store
-                .save_limit_answer_and_charges(
-                    &mut current,
-                    reading,
-                    failure,
-                    (asked_at, at),
-                    evidence,
-                )
-                .map_err(store_error)?
-            {
-                read.fresh = read_at;
-                read.codex_unanswered_at = unanswered.then_some(asked_at);
-                self.notify_extra_charges(previous, &current.account);
-                self.publish_account_after_limit_answer(&store, current.clone());
-            }
+        let observed = windows.is_some();
+        let complete = observed && usage_allowed;
+        let mut reading =
+            self.accounts
+                .limits
+                .reading(source, windows.unwrap_or_default(), complete, at);
+        let evidence = credits
+            .as_ref()
+            .filter(|_| observed)
+            .and_then(|credits| super::extra_usage::Observation::codex(credits, asked_at));
+        reading.codex_credits = credits;
+        reading.codex_reset_grants = reset_grants;
+        // A failed question proves no room: a used-up window holds until its reset, or until
+        // a good answer comes.
+        let mut failure = None;
+        if !observed
+            && let Some(last) = &current.account.limits
+            && last.used_up_at(at)
+        {
+            reading.clone_from(last);
+            failure = Some(UsageNoneWhy::NoReading);
         }
-        Ok(self.limit_result(id, current.account.limits, at))
+        let unanswered =
+            unanswered && reading.windows.is_empty() && reading.codex_credits.is_none();
+        let sample = observed.then(|| reading.clone());
+        let previous = current.account.overage;
+        let saved = store
+            .save_limit_answer_and_charges(&mut current, reading, failure, (asked_at, at), evidence)
+            .map_err(store_error)?;
+        if saved {
+            self.notify_extra_charges(previous, &current.account);
+            self.publish_account_after_limit_answer(store, current.clone());
+        }
+        // A late reply may save credit evidence while the newer quota sample stays in place.
+        let observed = saved
+            && sample.is_some()
+            && current.account.limits == sample
+            && store
+                .limits_asked_at(&current.account.id)
+                .map_err(store_error)?
+                == Some(asked_at);
+        Ok(CodexLimitAnswer {
+            result: self.limit_result(&current.account.id, current.account.limits, at),
+            observed,
+            fresh: sample
+                .filter(|_| observed && complete)
+                .map(|reading| reading.read_at),
+            unanswered_at: (saved && unanswered).then_some(asked_at),
+        })
     }
 
     /// Starts that come together wait here for one question, and one that failed is not repeated
@@ -1090,7 +1124,7 @@ fn claude_windows(rate_limits: &serde_json::Map<String, Value>) -> (Vec<AccountL
     (windows, complete)
 }
 
-fn used(window: &AccountLimitWindow) -> Option<f64> {
+pub(super) fn used(window: &AccountLimitWindow) -> Option<f64> {
     window.used_percent.as_ref().and_then(Number::as_f64)
 }
 

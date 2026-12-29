@@ -539,15 +539,70 @@ Model-call evidence, including an API retry event, blocks idle probes for that a
   `AccountLimitWindow.model`. The ordinal window key
   remains the quota identifier. A scope without a model, including
   `seven_day_oauth_apps`, can omit the display field.
-- Codex stores the optional `AccountLimitReading.codex_credits` from
+- Codex stores optional `AccountLimitReading.codex_credits` from
   `rateLimits.credits` (`has_credits` from `hasCredits`, `balance` in Codex credits, and `unlimited`) and
   `codex_reset_grants` from `rateLimitResetCredits` (`available_count` from
   `availableCount`, and `earliest_reported_expires_at` from the earliest
-  available full-reset detail with a reported expiry). The vendor can return
-  fewer details than the reported count. Values describe the reading at
-  `read_at`. The credit balance and flags also inform the extra-charge answer
-  (1.4). Reset grants are display-only, including when windows are absent.
-  ADE never calls the reset-credit redemption operation.
+  available full-reset detail with a reported expiry). Values describe the reading at `read_at`.
+  The credit balance and flags also inform the extra-charge answer (1.4). A missing
+  summary is unknown. A reported zero means no available reset credits. Details may be
+  absent or capped and never reduce the reported count. A grant with no expiry has no
+  date in its row.
+- The Limits row takes its count and expiry from the stored `CodexResetGrants`.
+  Opening the page makes no offer request. A person asks for an offer by pressing the
+  reset action. Core distinguishes three unavailable reasons:
+  `no_reset` when a supported account gets a reported zero, `no_answer` when the
+  environment or installed Codex version cannot be verified, Codex gives no usable
+  answer, or the grant details are insufficient, and `not_offered` when the account
+  kind or reported plan is known to be ineligible or the verified version is older
+  than 0.180.0. A saved pending attempt for the same usage account remains available
+  for review unless a fresh complete inventory closes it.
+- When the reset operations are enabled, core will keep one `review_id` in memory per
+  account. A new review replaces the previous one. An unknown or superseded review
+  returns `conflict` with reason `changed`, and the page requests a new offer.
+  Confirmation first checks for an existing saved receipt for its `operation_id`,
+  so replay after a restart can return the original receipt. The operation wiring
+  is deferred to the separate change that enables the screen.
+- Only an authenticated person at the desktop or on their paired phone may confirm a
+  Codex reset. One confirmation names the chosen account and grant, its expiry when
+  reported and the windows it can restore. The core checks `is_person` before admitting
+  the attempt. Agent, CLI, recovery and automatic reads never consume a grant.
+- Use the chosen account's Codex app-server. The grant must be present in a fresh
+  `account/rateLimits/read` answer for that account. At confirmation, verify the
+  account, grant ID, expiry and covered windows. Ask for a new confirmation if any
+  comparable covered window now reports lower usage than shown. Higher usage or a
+  change in the window's reset timestamp alone needs no new confirmation. Use the
+  grant's explicit `id` as `creditId` in `account/rateLimitResetCredit/consume`.
+  Before sending, save one attempt under the phone revocation fence when applicable,
+  with its Codex usage account ID, grant ID and a new `idempotencyKey`. The ADE account
+  ID records where the person confirmed. Find pending attempts by Codex usage account
+  ID only. A different Codex login in the same ADE account registration has its own
+  pending-attempt scope. Concurrent confirmations for the same Codex usage account
+  share or observe the saved attempt. The person may retry from an ADE account whose
+  fresh read proves the same personal Codex usage account ID, while the same grant
+  remains available. Recheck under the store lock that the attempt is still open.
+  Retry keeps the same grant and key under the original admission and checks the phone
+  revocation fence. No restart, view change or automatic read resends consume.
+- A reply of `reset` or `alreadyRedeemed` confirms the reset. `nothingToReset` and
+  `noCredit` give their own results. If the reply could have been lost, keep the
+  attempt unconfirmed. A fresh, complete inventory with the same Codex usage account
+  ID can close it from any verified ADE registration. Complete omission of the grant
+  before expiry closes the attempt as used. If the grant has expired by
+  the time the complete inventory is observed, close the attempt as `expired` and say
+  «Не удалось узнать, использован ли сброс. Его срок закончился». A failed read, a
+  different usage account ID, an absent or capped list, or a still-listed grant
+  keeps the attempt unconfirmed. The offer checks this before showing a pending attempt.
+- Ask for limits immediately if the consume request could have been sent and publish
+  the fresh reading through the ordinary account limit path. A confirmed result
+  survives a failed reread. Explicit `ordinaryUsageAllowed: false` on any Codex read
+  leaves non-full windows incomplete. A missing value keeps ordinary read behavior and
+  cannot show room on the immediate post-reset read. A full window still shows full.
+  Credit evidence is independent of this permission. Waiting agents continue only
+  when a fresh reading satisfies the ordinary gates and recovery rules (5.3).
+  An outcome alone authorizes no start. For Claude, open
+  `https://claude.ai/settings/usage` for the person
+  to check the selected account and reread that account's usage on return. ADE sends no
+  Claude redemption request.
 - An administrator can record API grant observations from the provider console
   or a budget record in ADE's config directory as `api-grants.json`. The file
   is a JSON object keyed by live ADE account UUID. Each entry has RFC 3339
