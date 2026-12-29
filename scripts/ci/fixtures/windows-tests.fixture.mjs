@@ -443,11 +443,12 @@ test("the disk report reads a cut standing test's timeline", () => {
   assert.match(stdout, /Slow write: .*451 ms/);
 });
 
-test("the split gate allows only a complete run with new names in report-only mode", () => {
+test("the split gate rejects a new name or an incomplete run", () => {
   const { jobs } = parse(
     readFileSync(new URL(".github/workflows/gate.yml", root), "utf8"),
   );
-  const { run } = jobs["windows-unit-tests"].steps.find(({ run }) =>
+  const job = jobs["windows-unit-tests"];
+  const { run } = job.steps.find(({ run }) =>
     run?.includes("scripts/ci/windows-tests.mjs"),
   );
   const custom = [
@@ -466,7 +467,7 @@ test("the split gate allows only a complete run with new names in report-only mo
   const fresh = cargo(program("core --lib", ["standing::fresh"]));
   for (const [change, status, verdict] of [
     [standing, 0, /Windows unit test judgement is green/],
-    [fresh, 0, /New Windows unit test failures are report-only/],
+    [fresh, NEW_FAILURES, /## New\n\n```text\ncore --lib: standing::fresh\n/],
     [{ log: standing.log }, 1, /cut off before its end/],
     [
       { log: "error: could not compile `core`\n", exit: 101 },
@@ -506,9 +507,9 @@ test("the split gate allows only a complete run with new names in report-only mo
         encoding: "utf8",
         env: {
           ...process.env,
+          ...job.env,
           LIST: lists,
           RUNNER_TEMP: temp,
-          WINDOWS_UNIT_TESTS_REPORT_ONLY: "true",
           GITHUB_STEP_SUMMARY: summary,
         },
       },

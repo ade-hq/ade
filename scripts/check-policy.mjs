@@ -1614,10 +1614,6 @@ const windowsComparisonCondition = `${"$"}{{ always() && github.repository == '$
 const windowsComparisonRun = `mkdir -p "$RUNNER_TEMP/windows-unit-tests"
 result=0
 node scripts/ci/windows-tests.mjs --split "$RUNNER_TEMP/windows-unit-tests" || result=$?
-if [[ "$WINDOWS_UNIT_TESTS_REPORT_ONLY" == true && "$result" == 3 ]]; then
-  echo "New Windows unit test failures are report-only." >> "$GITHUB_STEP_SUMMARY"
-  exit 0
-fi
 if ((result)); then
   echo "Windows unit test judgement is red." >> "$GITHUB_STEP_SUMMARY"
   node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop,5-loopback-standing,6-core-library,7-rust-libraries,8-rust-docs} || true
@@ -1842,10 +1838,8 @@ function requireWindowsComparison(jobs) {
     "the Windows comparison job must continue only at download",
   );
   assert.ok(
-    !comparison["continue-on-error"] &&
-      download["continue-on-error"] === true &&
-      comparison.env?.WINDOWS_UNIT_TESTS_REPORT_ONLY === "true",
-    "the Windows comparison must report only new names without failing",
+    !comparison["continue-on-error"] && download["continue-on-error"] === true,
+    "the Windows comparison must fail the job on a red verdict and tolerate log download errors",
   );
 }
 
