@@ -1,0 +1,86 @@
+name: ADE-1095 Resume and payer after rollout removal
+on:
+  push:
+    branches: [real/ade-1095-resume]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  payer:
+    name: Codex preview (${{ matrix.runner }}, ${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [native, loopback]
+        runner: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the delivery tree
+        run: |
+          test "$(git rev-parse HEAD^)" = 1265739b5f70cbae1875a561dd30d8fdeaf12008
+          git diff --exit-code HEAD^ HEAD -- . ":(exclude).github/workflows/ade-1095-resume.yml" ":(exclude)crates/ade-core/src/ipc/control/tests/account_plan/shared_codex_home.rs"
+          node scripts/check-public.mjs
+      - name: Prepare Linux fixtures
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Put the files of the Windows tests on drive D
+        id: windows-test-temp
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Check the two session states
+        run: |
+          set -euo pipefail
+          features=sandbox
+          if [[ "${{ matrix.mode }}" == loopback ]]; then features=test-loopback,sandbox; fi
+          cases=(
+            a_resumable_codex_preview_names_the_key_without_its_rollout
+            a_waiting_codex_replacement_refuses_plan_to_key_without_its_rollout
+          )
+          test "${#cases[@]}" -eq 2
+          cargo test --locked -p ade-core --features "$features" --lib -- "${cases[@]}" 2>&1 | tee payer.log
+          for name in "${cases[@]}"; do
+            test "$(grep -Fc "::$name ... ok" payer.log)" = 1
+          done
+          grep -F 'test result: ok. 2 passed; 0 failed; 0 ignored;' payer.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: payer-${{ matrix.runner }}-${{ matrix.mode }}
+          path: payer.log
+          if-no-files-found: warn

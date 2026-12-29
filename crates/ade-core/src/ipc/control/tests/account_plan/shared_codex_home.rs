@@ -2359,6 +2359,15 @@ async fn a_resumable_codex_preview_names_the_key_without_its_rollout() {
     let mut owner = core.owner().await;
     let (project, account, started, launch, _) =
         started_with_shared_payer(&core, &mut owner, &launches).await;
+    let stopped = owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&stopped)["terminal"]["state"], "exited", "{stopped}");
+    assert_eq!(
+        ok(&stopped)["role"]["session"]["resumable"],
+        true,
+        "{stopped}"
+    );
     missing_shared_rollout(&core, &launch.session);
     ok(&owner
         .req(
@@ -2445,8 +2454,30 @@ async fn a_waiting_codex_replacement_refuses_plan_to_key_without_its_rollout() {
     );
     assert_eq!(core.machine.identity_of(launch.pid), Some(original));
     assert!(terminal_generation(&core, terminal, 1).is_some());
+    wait(
+        "the same verified Codex session to become non-resumable",
+        || {
+            let adapter = adapter(&core, terminal)?;
+            let session = &adapter["binding"]["session"];
+            (session["id"].as_str() == Some(launch.session.as_str())
+                && session["verification"] == "verified"
+                && session["resumable"] == false)
+                .then_some(())
+        },
+    )
+    .await;
     let next = picker.req("account.resolve", request).await;
-    assert_eq!(ok(&next)["paid_elsewhere"], json!({"kind":"key"}), "{next}");
+    assert!(ok(&next).get("paid_elsewhere").is_none(), "{next}");
+    let preview = picker
+        .req(
+            "agent.handover_pack",
+            json!({"role_id":started["role"]["id"],
+                "target":{"client":"codex","account_id":account.id,"session":"resume"}}),
+        )
+        .await;
+    let resume = &ok(&preview)["resume"];
+    assert_eq!(resume["available"], false, "{preview}");
+    assert_eq!(resume["reasons"], json!(["missing"]), "{preview}");
     assert!(launches.try_recv().is_err());
 }
 
