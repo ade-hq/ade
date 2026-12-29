@@ -583,17 +583,33 @@ async fn plan_resume(shown: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_changed_default_cannot_authorize_a_copy_on_continue() {
-    continue_across_organizations(false, false).await;
+    continue_across_organizations(false, false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plan_pick_cannot_authorize_a_copy_on_continue() {
-    continue_across_organizations(true, false).await;
+    continue_across_organizations(true, false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn plan_control_without_a_press() {
-    continue_across_organizations(true, true).await;
+    continue_across_organizations(true, true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn original_plan_without_a_press() {
+    continue_across_organizations(true, true, true).await;
+}
+
+fn removal_flag(core: &Core, terminal: &str) -> bool {
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    let store = handle.lock().unwrap();
+    store
+        .claude_generation(terminal, 1)
+        .unwrap()
+        .unwrap()
+        .removed_from_plan
 }
 
 fn snapshot(core: &Core, terminal: &str, pass: &str) {
@@ -616,7 +632,7 @@ fn snapshot(core: &Core, terminal: &str, pass: &str) {
     }
 }
 
-async fn continue_across_organizations(planned: bool, control: bool) {
+async fn continue_across_organizations(planned: bool, control: bool, original_plan: bool) {
     use crate::agents::claude::Transcript;
 
     let core = Core::start_fixture(
@@ -638,8 +654,17 @@ async fn continue_across_organizations(planned: bool, control: bool) {
     let mut peer = verified_claude(&core, &guest["terminal"], &first, false).await;
     idle(&core, &mut peer, &guest["terminal"], &first).await;
     claude_copy_organizations(&first, &pair.second, Uuid::now_v7(), Uuid::now_v7());
-    if planned {
+    if original_plan {
         plan(&core, &project, &[(&pair.second, None)], &[], false);
+    } else if planned {
+        // Keep the running account in the plan while Continue picks the other one.
+        plan(
+            &core,
+            &project,
+            &[(&pair.second, None), (&pair.first, None)],
+            &[],
+            false,
+        );
     } else {
         ok(&owner
             .req("account.set_default", json!({"account_id": pair.second.id}))
@@ -650,9 +675,26 @@ async fn continue_across_organizations(planned: bool, control: bool) {
     let clock = std::time::Instant::now();
     let original = core.machine.identity_of(first.pid).unwrap();
     eprintln!(
-        "ADE1133 begin terminal={id} planned={planned} control={control} pid={} boot={} session={}",
+        "ADE1133 begin terminal={id} planned={planned} control={control} old={original_plan} pid={} boot={} session={}",
         first.pid, original.boot, first.session
     );
+    if original_plan {
+        tokio::time::sleep(BOUND).await;
+        let alive = core.machine.identity_of(first.pid);
+        let removed = removal_flag(&core, id);
+        snapshot(&core, id, "original");
+        eprintln!(
+            "ADE1133 {id} original_control alive={} removed_from_plan={removed}",
+            alive.is_some()
+        );
+        if alive.is_none() {
+            assert!(removed, "old plan lost generation 1 without removal");
+        } else {
+            assert_eq!(alive, Some(original.clone()));
+        }
+        assert_no_launch(&core);
+        return;
+    }
     if control {
         for pass in ["control1", "control2"] {
             tokio::time::sleep(BOUND).await;
@@ -669,7 +711,9 @@ async fn continue_across_organizations(planned: bool, control: bool) {
             assert_eq!(alive, Some(original.clone()));
             assert_no_launch(&core);
         }
-        eprintln!("ADE1133 control completed {id}");
+        let removed = removal_flag(&core, id);
+        eprintln!("ADE1133 control completed {id} removed_from_plan={removed}");
+        assert!(!removed);
         return;
     }
     let mut args = stop(&guest);
@@ -717,7 +761,9 @@ async fn continue_across_organizations(planned: bool, control: bool) {
         );
     }
 
-    eprintln!("ADE1133 {id} both refused, now naming destination");
+    let removed = removal_flag(&core, id);
+    eprintln!("ADE1133 {id} both refused, planned={planned} removed_from_plan={removed}");
+    assert!(!removed);
     // In Replace agent the person sees the copy warning and selects this account.
     args["account_id"] = json!(pair.second.id);
     let press =
