@@ -646,7 +646,24 @@ pub mod windows {
         );
     }
 
+    fn fixture_error_kind(error: &PlatformError) -> String {
+        match error {
+            PlatformError::Io { source, .. } => match source.raw_os_error() {
+                Some(code) => format!("io/{:?}/win32={code}", source.kind()),
+                None => format!("io/{:?}", source.kind()),
+            },
+            PlatformError::SecretStore {
+                state: SecretStoreState::Unavailable { .. },
+            } => "secret_store/unavailable".into(),
+            PlatformError::SecretStore {
+                state: SecretStoreState::Locked,
+            } => "secret_store/locked".into(),
+            _ => error.code().into(),
+        }
+    }
+
     pub fn windows_secret_concurrent_fixture_writes(env: &Env) {
+        use std::collections::BTreeMap;
         use std::sync::Barrier;
         use std::thread;
         use windows_sys::Win32::System::Com::CoCreateGuid;
@@ -726,13 +743,34 @@ pub mod windows {
             counts
         });
 
-        let mut unconfirmed_absence = 0;
+        let mut present = 0;
+        let mut read_errors = BTreeMap::<_, usize>::new();
+        let mut cleanup_deleted = 0;
+        let mut cleanup_already_absent = 0;
+        let mut cleanup_errors = BTreeMap::<_, usize>::new();
         for (key, _) in &fixtures {
-            if !matches!(store.get(key, MODE), Ok(None)) {
-                unconfirmed_absence += 1;
-                let _ = store.delete(key, MODE);
+            match store.get(key, MODE) {
+                Ok(None) => continue,
+                Ok(Some(_)) => present += 1,
+                Err(error) => *read_errors.entry(fixture_error_kind(&error)).or_default() += 1,
+            }
+            match store.delete(key, MODE) {
+                Ok(true) => cleanup_deleted += 1,
+                Ok(false) => cleanup_already_absent += 1,
+                Err(error) => {
+                    *cleanup_errors
+                        .entry(fixture_error_kind(&error))
+                        .or_default() += 1
+                }
             }
         }
+        let unconfirmed_absence = present + read_errors.values().sum::<usize>();
+        let absent = FIXTURES - unconfirmed_absence;
+        println!(
+            "Windows secret fixture audit: absent={absent}, present={present}, \
+             read_errors_by_kind={read_errors:?}, cleanup_deleted={cleanup_deleted}, \
+             cleanup_already_absent={cleanup_already_absent}, cleanup_errors_by_kind={cleanup_errors:?}"
+        );
         assert!(
             (writes, reads, deletes, unconfirmed_absence) == (FIXTURES, FIXTURES, FIXTURES, 0),
             "synthetic fixtures: wrote {writes}/{FIXTURES}, matched {reads}/{FIXTURES}, \

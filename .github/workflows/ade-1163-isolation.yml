@@ -1,0 +1,58 @@
+name: ADE-1163 Windows fixture isolation
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1163-isolation"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  comparison:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Run the whole Windows program thirty times per arm
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = c4da8f344b5129e7212ebee6d40b99aa8793af82
+          mkdir -p out
+          wrapper=crates/ade-platform/tests/windows/paths_shell_secrets.rs
+          target=windows_paths_shell_secrets
+          status=0
+          for arm in concurrent isolated; do
+            case "$arm" in
+              concurrent) git restore --source HEAD^ -- "$wrapper" ;;
+              isolated) git restore --source HEAD -- "$wrapper" ;;
+            esac
+            cargo clippy --locked -p ade-platform --test "$target" -- -D warnings
+            for i in {1..30}; do
+              log="out/$arm-$i.log"
+              echo "Arm $arm round $i"
+              cargo test --locked -p ade-platform --test "$target" -- --show-output 2>&1 | tee "$log" || status=1
+              test "$(grep -c '^test windows_secrets::windows_secret_' "$log")" = 8 || status=1
+              grep -Fq 'Windows secret fixture audit:' "$log" || status=1
+              grep -Fq 'verified concurrent mutations of 256 fixtures' "$log" || status=1
+              grep -Fq 'DID NOTHING windows_secret' "$log" && status=1
+            done
+          done
+          exit "$status"
+      - name: Preserve the sixty logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-isolation
+          path: out/*.log
+          if-no-files-found: error
+          retention-days: 7
