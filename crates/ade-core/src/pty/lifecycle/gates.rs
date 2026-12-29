@@ -966,6 +966,13 @@ impl Manager {
                                 {
                                     adapter.vendor_gate_stopped_at = Some(now());
                                 }
+                                eprintln!(
+                                    "ADE1170 gate generation={} saved_pool={} kind={:?} state={:?}",
+                                    target.generation,
+                                    plan.is_some(),
+                                    stop.gate,
+                                    adapter.binding.state
+                                );
                                 adapter.binding.gate_stop = Some(stop);
                                 adapter.failback_plan = plan
                                     .as_ref()

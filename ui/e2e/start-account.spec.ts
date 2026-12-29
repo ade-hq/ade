@@ -7906,6 +7906,118 @@ test("@webkit ADE-1170 Continue names the threshold-stopped session account at 3
   expect(sent).not.toHaveProperty("confirm_full_limit");
 });
 
+test("ADE-1170 Continue checks charges on the threshold-stopped account at 390 @webkit", async ({
+  page,
+}) => {
+  await addLateAnswers(page, "account.read_limits");
+  const account: Common_Account = {
+    ...own,
+    overage: "unknown",
+    extra_charges: undefined,
+    limits: {
+      source: "codex_app_server",
+      verdict: "room",
+      read_at: new Date().toISOString(),
+      windows: [
+        {
+          name: "five_hour",
+          used_percent: 99,
+          resets_at: until,
+          window_minutes: 300,
+          reached: false,
+        },
+      ],
+    },
+  };
+  const stopped = legacyStopped(true);
+  const terminal: Common_Terminal = {
+    ...stopped,
+    agent: {
+      ...stopped.agent,
+      gate_stop: {
+        gate: "project_threshold",
+        limit_percent: 99,
+        percent: 99,
+        window: "five_hour",
+        resets_at: until,
+      },
+    },
+  };
+  const view = await open(
+    page,
+    "en",
+    390,
+    {
+      limitPolicy: true,
+      terminal,
+      accounts: [account, planned],
+      roles: [savedLegacyRole(terminal)],
+      previews: {
+        new: byPlan.new,
+        resume: {
+          ...preview(planned, "resume"),
+          charge_check: { account_id: planned.id, remaining_percent: 90 },
+          choice: {
+            account_id: account.id,
+            client: account.client,
+            applies: true,
+            reason: "project_threshold_reached",
+            retry_at: null,
+          },
+        },
+      },
+    },
+    "terminals",
+    false,
+  );
+  const panel = page.getByRole("tabpanel", { name: /Saved worker/ });
+  const card = panel.locator(".stopped-role");
+  const press = card
+    .getByRole("button", { name: view.role.resume, exact: true })
+    .or(card.getByRole("button", { name: view.role.start, exact: true }));
+  await expect(press).toBeEnabled();
+  const warning = view.words.overageUnknown(account.label);
+  await expect(panel.getByText(warning, { exact: true })).toBeVisible();
+  await expect(press).toHaveAccessibleDescription(
+    /Not checked: whether “Codex 1” charges extra/,
+  );
+  await expect(
+    panel.getByRole("button", {
+      name: en.accounts.extraCharges.check,
+      exact: true,
+    }),
+  ).toBeEnabled();
+
+  await press.click();
+  await answerIsLate(page);
+  await expect(
+    card.getByRole("button", { name: view.words.checkingCharges, exact: true }),
+  ).toBeDisabled();
+  expect(await view.relaunches()).toEqual([]);
+
+  await answerWith(page, "account.read_limits", {
+    account_id: account.id,
+    reading: null,
+  } satisfies Result<"account.read_limits">);
+  await releaseAnswers(page);
+  const reads = () =>
+    page.evaluate(() =>
+      (
+        window as unknown as { ADE_CHARGE_READS: () => unknown[] }
+      ).ADE_CHARGE_READS(),
+    );
+  await expect.poll(reads).toEqual([{ account_id: account.id }]);
+  await expect.poll(view.relaunches).toEqual([
+    {
+      role_id: terminal.agent!.role_id,
+      expect_generation: terminal.generation,
+      session: "resume",
+      account_id: account.id,
+      expect_account_id: account.id,
+    },
+  ]);
+});
+
 test(
   "ADE-913 starting through the palette carries the account shown on the stopped tab",
   { tag: ["@chromium", "@nightly-webkit"] },

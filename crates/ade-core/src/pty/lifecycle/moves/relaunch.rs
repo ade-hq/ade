@@ -573,12 +573,24 @@ impl Pending<'_> {
         {
             launch.lost.push(MoveLoss::PromptInput);
         }
+        let writer_idle = evidence.as_ref().ok().map(|_| {
+            hold.as_ref()
+                .is_some_and(|hold| hold.0.writer.check_handover_idle(last_write, false))
+        });
+        eprintln!(
+            "ADE1170 admission generation={} writer={} same_session={} verified={} state={:?} stop={:?} idle={} probe={:?} writer_idle={writer_idle:?}",
+            src.row.generation,
+            hold.is_some(),
+            adapter.binding.session.id == src.binding.id,
+            adapter.binding.session.verification == AdapterVerification::Verified,
+            adapter.binding.state,
+            adapter.binding.gate_stop.as_ref().map(|stop| stop.gate),
+            adapter.confirmed_idle(last_write),
+            evidence.as_ref().err(),
+        );
         let (evidence, until) = evidence
             .ok()
-            .filter(|_| {
-                hold.as_ref()
-                    .is_some_and(|hold| hold.0.writer.check_handover_idle(last_write, false))
-            })
+            .filter(|_| writer_idle == Some(true))
             .map(|reset| limit_prompt_evidence(reset, reading))
             .map_or((None, None), |(evidence, until)| (Some(evidence), until));
         let record = MoveRecord {
