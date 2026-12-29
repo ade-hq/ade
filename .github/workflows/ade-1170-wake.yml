@@ -1,0 +1,83 @@
+name: ADE-1170 Queue and limit reading order
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1170-wake]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Queue and reading order (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: trace
+            mode: native
+            features: sandbox
+            revision: eed2e7c01d7d430f24c59be533b43b3d97a35df3
+            tree: dc43acf165a588cee292082cab253aab66a1f299
+          - arm: trace
+            mode: loopback
+            features: test-loopback,sandbox
+            revision: eed2e7c01d7d430f24c59be533b43b3d97a35df3
+            tree: dc43acf165a588cee292082cab253aab66a1f299
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+          test "$(git rev-parse HEAD^{tree})" = "${{ matrix.tree }}"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Run each decision in its own process
+        env:
+          ADE_TEST_TRACE_WAKE_1170: "1"
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          names=(
+            ipc::control::tests::account_plan::dispatch_wake::stop_after_question::by_itself::silent_accounts::a_stop_during_the_questions_leaves_the_agents_for_the_next_start
+            ipc::control::tests::account_plan::dispatch_wake::stop_after_question::waiting_letter::a_letter_after_a_hand_in_waits_until_codex_shows_room
+            ipc::control::tests::account_plan::dispatch_wake::stop_after_question::waiting_letter::a_letter_of_an_agent_waits_as_a_persons_does
+            ipc::control::tests::account_plan::dispatch_wake::stop_after_question::waiting_letter::a_returned_workers_letter_checks_for_a_full_window_again_before_spawn
+            ipc::control::tests::account_plan::dispatch_wake::stop_after_question::waiting_letter::a_waiting_letter_goes_in_once_its_own_question_shows_room
+            ipc::control::tests::account_plan::dispatch_wake::a_silent_antigravity_dispatch_by_the_person_ends_after_ten_checks
+            ipc::control::tests::account_plan::dispatch_wake::the_next_queued_task_launches_after_a_refusal_without_a_reason
+          )
+          failed=0
+          for name in "${names[@]}"; do
+            echo "Testing $name"
+            if ! cargo test --locked -p ade-core --lib --features "$FEATURES" -- --exact "$name" --nocapture 2>&1 | tee case.log; then
+              failed=1
+            fi
+            if ! grep -Fq "test $name ... ok" case.log || ! grep -Fq "ADE1170 wake" case.log; then
+              failed=1
+            fi
+          done
+          exit "$failed"
