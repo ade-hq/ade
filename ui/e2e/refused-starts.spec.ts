@@ -6,15 +6,19 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { ru } from "../src/i18n/ru";
 import type {
+  Common_AdapterRole,
   Common_RefusedStart,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
 import { expectColumns } from "./support/columns";
 import { shot } from "./support/core-build";
 import {
+  accounts,
   addControlCore,
   ago,
+  controlRequests,
   ahead,
   leadRole,
   mainAccount,
@@ -26,7 +30,7 @@ import {
   workerTerminal,
 } from "./support/control-core";
 import { repeatEnterOn } from "./support/held-enter";
-import { addLateAnswers, sentTimes } from "./support/late-answer";
+import { addLateAnswers, answerWith, sentTimes } from "./support/late-answer";
 import { nothingWaits } from "./support/waiting-core";
 
 const account =
@@ -435,3 +439,182 @@ for (const width of [390, 1440] as const)
       );
     },
   );
+
+test(
+  "ADE1138 R1 B4 the waiting role uses its one guarded Start from both rosters",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const text = labels.ru;
+    const billing = ru.core.launchAccount.fullLimit;
+    const payer = { ...accounts[0]!, overage: "possible" as const };
+    const line = {
+      ...refusedStart("ru"),
+      account_id: payer.id,
+      account_label: payer.label,
+      generation: null,
+    };
+    const seed = roles[0]!;
+    const pm: Common_AdapterRole = {
+      ...seed,
+      key: "pm",
+      title: "PM",
+      state: "never_started",
+      terminal_id: null,
+      control: { ...seed.control!, set: "pm" },
+      refused_starts: [line],
+    };
+    const readAt = ago(1);
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      accounts: [payer],
+      roles: [pm, roles[1]!],
+      terminals: [terminals[0]!],
+      refusedStarts: true,
+      launches: ["started"],
+      fullLimit: { account: payer.id, readAt, mayChargeExtra: true },
+      planPreviews: {
+        [pm.id]: {
+          active: null,
+          next: null,
+          outcome: null,
+          retry_at: null,
+          reason: "vendor_limit_reached",
+          limits: [],
+          auto_move: false,
+          skipped: [],
+          choice: {
+            account_id: payer.id,
+            client: "claude_code",
+            applies: true,
+            reason: "vendor_limit_reached",
+            retry_at: null,
+          },
+        },
+      },
+    });
+    await page.goto("/?section=agents");
+    const actions = { name: /^Запустить(?:\s|$)/ };
+    const global = page
+      .locator(".global-roster")
+      .locator(`[data-refusal="${refusalId}"]`);
+    await expect(
+      global.getByRole("button", { name: text.gotIt, exact: true }),
+    ).toBeVisible();
+    await expect(global.getByRole("button", actions)).toHaveCount(0);
+
+    await page.goto(`/?project=${teamId}&tab=agents`);
+    const notice = page.locator(`[data-refusal="${refusalId}"]`);
+    const row = page.locator(".roster-item").filter({ has: notice });
+    const start = row.getByRole("button", actions);
+    await expect(start).toHaveCount(1);
+    await expect(notice.getByRole("button", actions)).toHaveCount(0);
+    await expect(
+      notice.getByRole("button", { name: text.gotIt, exact: true }),
+    ).toBeVisible();
+    await start.click();
+
+    const dialog = page.getByRole("dialog", {
+      name: billing.full(payer.label),
+    });
+    await expect(dialog.getByText(billing.startQuestion)).toBeVisible();
+    await expect(
+      dialog.getByRole("button", { name: billing.cancel, exact: true }),
+    ).toBeFocused();
+    const starts = async () =>
+      (await controlRequests(page))
+        .filter(({ op }) => op === "agent.start")
+        .map(({ args }) => args);
+    expect(await starts()).toMatchObject([
+      {
+        role: { key: pm.key, title: pm.title },
+        account_id: payer.id,
+        expect_account_id: payer.id,
+      },
+    ]);
+    expect((await starts())[0]).not.toHaveProperty("confirm_full_limit");
+    await dialog
+      .getByRole("button", { name: billing.start, exact: true })
+      .click();
+    await expect.poll(starts).toMatchObject([
+      { role: { key: pm.key }, account_id: payer.id },
+      {
+        role: { key: pm.key },
+        account_id: payer.id,
+        confirm_full_limit: { read_at: readAt },
+      },
+    ]);
+  },
+);
+
+test(
+  "ADE1138 R1 intent a managed refusal can retry without downgrading to the terminal",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const text = labels.ru;
+    const composer = ru.terminal.dialogue.composer;
+    const line = {
+      ...refusedStart("ru"),
+      asker: { role_id: workerRole, title: text.worker },
+      generation: null,
+      new_role: { key: "editor", title: text.newRole },
+    };
+    const start = {
+      refusal_id: line.refusal_id,
+      project_id: teamId,
+      role: line.new_role,
+      client: "claude_code",
+      account_id: mainAccount,
+      cwd: { kind: "project" },
+      control: { set: "worker" },
+      prompt: "Review the release notes.",
+      sandbox: "worktree",
+      managed: true,
+    };
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    await addLateAnswers(page);
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      terminals: [tab(text, line, false)],
+      refusedStarts: true,
+      launches: ["package_unavailable", "package_unavailable"],
+    });
+    await page.goto(terminalUrl);
+    await answerWith(page, "agent.refused_start.get", { start });
+    await refusalRow(page)
+      .getByRole("button", { name: text.start, exact: true })
+      .click();
+
+    const managed = page.locator(".managed-notice[role=alert]");
+    const retry = managed.getByRole("button", {
+      name: composer.prepareAgain,
+      exact: true,
+    });
+    await expect(retry).toBeVisible();
+    await expect(
+      managed.getByRole("button", {
+        name: composer.runInTerminal,
+        exact: true,
+      }),
+    ).toHaveCount(0);
+    await retry.click();
+
+    await expect
+      .poll(async () =>
+        (await controlRequests(page))
+          .filter(({ op }) => op === "agent.start")
+          .map(({ args }) => args),
+      )
+      .toEqual([start, start]);
+  },
+);

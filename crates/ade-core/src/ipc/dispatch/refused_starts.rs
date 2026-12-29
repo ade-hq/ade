@@ -379,3 +379,47 @@ pub(crate) fn refresh(service: &Service) {
         service.trace("agent.refused_start_refresh_failed");
     }
 }
+
+#[cfg(test)]
+pub(crate) fn fixture_prospective_limit(
+    service: &Service,
+    store: &Mutex<Store>,
+    asker: &Value,
+    args: Value,
+    reset: Millis,
+) {
+    use crate::wire::{
+        common::{AuthScheme, PrincipalKind},
+        control::ControlSet,
+    };
+    let args: StartArgs = serde_json::from_value(args).unwrap();
+    let role = asker["agent"]["role_id"].as_str().unwrap().to_owned();
+    let generation = asker["generation"].as_u64().unwrap();
+    let principal = Principal {
+        kind: PrincipalKind::Role,
+        via: AuthScheme::RoleCapability,
+        role_id: Some(role.clone()),
+        project_id: Some(args.project_id.clone()),
+        generation: Some(generation),
+        device_id: None,
+        set: Some(ControlSet::Pm),
+        session: None,
+    };
+    let caller = Caller::Role {
+        role_id: role,
+        terminal_id: asker["id"].as_str().unwrap().to_owned(),
+        generation,
+        seat: ControlSet::Pm,
+    };
+    let attempt = Attempt::start(&store.lock().unwrap(), &principal, &caller, &args).unwrap();
+    let failure = error(
+        ErrorCode::NoAccount,
+        "Account limit reached",
+        false,
+        json!({
+            "reason":"vendor_limit_reached", "account_id":args.account_id,
+            "resets_at": crate::supervisor::timestamp(reset),
+        }),
+    );
+    attempt.finish(service, store, &Err(failure));
+}
