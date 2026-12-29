@@ -254,6 +254,10 @@ impl Default for OwedReports {
 const OWED_REPORTS: usize = 256;
 
 impl Running {
+    fn blocks_dialogue_switch(&self) -> bool {
+        self.managed_busy() || (self.in_dialogue() && self.has_owed_observations())
+    }
+
     fn has_owed_observations(&self) -> bool {
         !self
             .owed_reports
@@ -3019,6 +3023,18 @@ pub(crate) mod tests_hook {
     fn running(manager: &super::Manager, terminal: &str) -> Arc<super::Running> {
         let session = manager.get(terminal).expect("the tab is there");
         session.running().expect("the tab runs")
+    }
+
+    /// Move the watcher's next try without changing which reports the real store refused.
+    pub(crate) fn owed_report_retry_in(
+        manager: &super::Manager,
+        terminal: &str,
+        delay: std::time::Duration,
+    ) -> usize {
+        let process = running(manager, terminal);
+        let mut owed = process.owed_reports.lock().expect("PTY reports poisoned");
+        owed.again = std::time::Instant::now() + delay;
+        owed.reports.len()
     }
 
     /// The next role launch in this project fails after its private server started.

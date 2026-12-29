@@ -135,6 +135,12 @@ pub(super) struct Call {
     tried: bool,
     /// A word to an agent stood behind an earlier press on it.
     stood_behind: bool,
+    /// The Stop all barrier of the word's resolved project, separate from mutation keys.
+    word_project_stop: Option<String>,
+}
+
+pub(super) fn project_stop_key(project: &str) -> String {
+    format!("project-stop:{project}")
 }
 
 struct CallTrace {
@@ -246,6 +252,17 @@ impl Call {
             self.decoded,
             Ok(Request::AgentStop(_) | Request::TerminalClose(_))
         )
+    }
+
+    pub(super) fn project_of_stop_all(&self) -> Option<&str> {
+        match &self.decoded {
+            Ok(Request::ProjectAgentsStopAll(call)) => Some(&call.args.project_id),
+            _ => None,
+        }
+    }
+
+    pub(super) fn word_targets_press(&self, names: &[String], object: &str) -> bool {
+        self.word_project_stop.as_deref() == Some(object) || names.iter().any(|name| name == object)
     }
 
     /// What the request changes, as far as its arguments name it: a role before its project. A
@@ -623,12 +640,13 @@ impl Service {
             refused_since: None,
             tried: false,
             stood_behind: false,
+            word_project_stop: None,
         })
     }
 
     /// How requests name what this one is about: an agent by its role and by its terminal, and a yes
     /// or no is about the agent that asked. Waits for the store.
-    pub(super) fn names_of(&self, call: &Call) -> Vec<String> {
+    pub(super) fn names_of(&self, call: &mut Call) -> Vec<String> {
         let named = |name: &str| call.args.get(name).and_then(Value::as_str);
         #[cfg(test)]
         if let Some(approval) = named("approval_id") {
@@ -636,7 +654,8 @@ impl Service {
         }
         let asker = named("approval_id").and_then(|id| self.approvals.asker(id));
         // The operation's name would make one agent of all whose approvals are decided.
-        let object = if call.is_a_word_to_an_agent() {
+        let word = call.is_a_word_to_an_agent();
+        let object = if word {
             call.named_object()
         } else {
             Some(call.object())
@@ -646,12 +665,21 @@ impl Service {
             return names;
         };
         let store = store.lock().expect("store poisoned");
-        if let Some(role) = asker.or_else(|| named("role_id").map(str::to_owned)) {
-            if let Ok(Some(role)) = store.role(&role) {
-                names.extend(role.terminal_id);
+        let named_role = asker.or_else(|| named("role_id").map(str::to_owned));
+        let by_role = named_role.is_some();
+        let role = named_role
+            .or_else(|| named("terminal_id").and_then(|id| store.role_id(id).ok().flatten()));
+        if let Some(role) = role {
+            if (by_role || word)
+                && let Ok(Some(target)) = store.role(&role)
+            {
+                if by_role {
+                    names.extend(target.terminal_id);
+                }
+                if word {
+                    call.word_project_stop = Some(project_stop_key(&target.project_id));
+                }
             }
-            names.push(role);
-        } else if let Some(Ok(Some(role))) = named("terminal_id").map(|id| store.role_id(id)) {
             names.push(role);
         }
         names

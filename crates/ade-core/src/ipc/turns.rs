@@ -4,7 +4,11 @@ use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use tokio::{sync::mpsc, task::JoinSet, time::Instant};
 
-use super::{control::callers::Binding, dispatch::Call, service_failure};
+use super::{
+    control::callers::Binding,
+    dispatch::{Call, project_stop_key},
+    service_failure,
+};
 use crate::{
     events::ConnectionId, store::WRITE_RETRY_DELAY, supervisor::Service, wire::common::Principal,
 };
@@ -115,8 +119,8 @@ pub(super) async fn take(
                 } else {
                     service.dispatch(id, &principal, &binding, call)
                 };
-                let left = left.map(|call| {
-                    let names = service.names_of(&call);
+                let left = left.map(|mut call| {
+                    let names = service.names_of(&mut call);
                     (call, names)
                 });
                 Ended::Ran {
@@ -129,12 +133,12 @@ pub(super) async fn take(
         if !in_order_busy && let Some(next) = in_order.pop_front() {
             in_order_busy = true;
             match next {
-                Waiting::Word(word, before)
+                Waiting::Word(mut word, before)
                     if !(rows.is_empty() && open.is_empty() && before.is_empty()) =>
                 {
                     let service = service.clone();
                     running.spawn_blocking(move || {
-                        let names = service.names_of(&word);
+                        let names = service.names_of(&mut word);
                         Ended::Named {
                             word,
                             names,
@@ -155,7 +159,7 @@ pub(super) async fn take(
                         return;
                     }
                     Ok(Ended::Named { word, names, before }) => {
-                        let word = if before.iter().any(|object| names.contains(object)) {
+                        let word = if before.iter().any(|object| word.word_targets_press(&names, object)) {
                             word.behind_a_press()
                         } else {
                             word
@@ -168,7 +172,11 @@ pub(super) async fn take(
                     }
                     Ok(Ended::Ran { turn, request, left }) => {
                         in_order_busy &= turn != Turn::InOrder;
-                        open.retain(|press| press.request != request);
+                        // Stop all stays in the word's way between retries, including while a
+                        // project mutation has the project's usual turn.
+                        if !left.as_ref().is_some_and(|(call, _)| call.project_of_stop_all().is_some()) {
+                            open.retain(|press| press.request != request);
+                        }
                         for row in rows.iter_mut().filter(|row| row.first == Some(request)) {
                             row.first = None;
                             row.next = Some(Instant::now());
@@ -190,6 +198,14 @@ pub(super) async fn take(
                 let Some(call) = call else {
                     return;
                 };
+                if let Some(project) = call.project_of_stop_all() {
+                    open.push(Open {
+                        request: call.id,
+                        object: project_stop_key(project),
+                        received_at: call.received_at().into(),
+                        ends_an_agent: true,
+                    });
+                }
                 if call.is_a_word_to_an_agent() {
                     let before = open.iter().map(|press| &press.object);
                     let before = before.chain(rows.iter().flat_map(|row| &row.names));
@@ -201,7 +217,10 @@ pub(super) async fn take(
                 }
             }
         };
-        if let Some(press) = begins.as_ref().filter(|call| !call.passes_a_held_press()) {
+        if let Some(press) = begins
+            .as_ref()
+            .filter(|call| !call.passes_a_held_press() && call.project_of_stop_all().is_none())
+        {
             open.push(Open {
                 request: press.id,
                 object: press.object(),
@@ -251,7 +270,7 @@ fn in_the_way<'a>(open: &'a [Open], names: &[String], word: &Call) -> Option<&'a
     let said_at = Instant::from(word.received_at());
     open.iter().find(|press| {
         press.received_at < said_at
-            && names.contains(&press.object)
+            && word.word_targets_press(names, &press.object)
             && stands_until(press).is_none_or(|until| until > Instant::now())
     })
 }
