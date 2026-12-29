@@ -1168,12 +1168,20 @@ async fn a_press_on_claude_after_a_yes_asks_again_until_that_agent_has_had_a_tur
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_brings_two_held_letters_in_one_confirmed_resume() {
     let mut scene = Scene::new(Failure::NoNetwork).await;
-    let args = scene
+    // The first dispatch already occupies the role. A note can arrive beside it.
+    let note = json!({"project_id":scene.team.project, "kind":"note",
+        "to":{"kind":"role","role_id":scene.worker["role"]["id"]},"text":"Second held letter"});
+    let given = scene
         .team
-        .assignment(&scene.worker, "Second held letter")
+        .owner
+        .mutation("mail.send", note, Uuid::now_v7())
         .await;
-    let given = dispatch(&mut scene.team.owner, args).await;
-    assert!(ok(&given)["assignment_id"].is_string(), "{given}");
+    assert!(ok(&given)["message"]["id"].is_string(), "{given}");
+    assert_eq!(
+        given["result"]["message"]["delivery"]["state"], "queued",
+        "{given}"
+    );
+    assert!(scene.launches.try_recv().is_err());
     scene.program.fail(&scene.account);
     let press = scene.args(Road::Resume);
     let reply = scene.press(&press).await;
