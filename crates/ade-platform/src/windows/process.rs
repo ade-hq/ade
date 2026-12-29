@@ -41,6 +41,8 @@ use crate::{
 };
 
 const POLL: Duration = Duration::from_millis(10);
+const MEMBER_ACCESS: PROCESS_ACCESS_RIGHTS =
+    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
 
 pub(crate) fn supervisor(
     ctx: &Arc<NativeContext>,
@@ -176,8 +178,7 @@ pub(super) struct Tree {
 /// One stop's observations, kept across the grace and kill phases.
 #[derive(Default)]
 struct StopMembers {
-    // A held handle pins its PID. None keeps an unverified PID outstanding even if it
-    // disappears from the list, so a later zero count cannot stand in for its exit.
+    // A held handle pins its PID. None needs another lookup even after the PID leaves the list.
     processes: HashMap<u32, Option<OwnedHandle>>,
 }
 
@@ -185,16 +186,20 @@ impl StopMembers {
     fn poll(&mut self, job: &Job, deadline: Instant) -> bool {
         let complete = if let Ok((pids, complete)) = job.pids(deadline) {
             for pid in pids {
-                let process = self.processes.entry(pid).or_default();
-                if process.is_none() && Instant::now() <= deadline {
-                    *process = open_job_member(job.raw(), pid).ok().flatten();
-                }
+                self.processes.entry(pid).or_default();
             }
             complete
         } else {
             false
         };
-        self.processes.retain(|_, process| {
+        self.processes.retain(|&pid, process| {
+            if process.is_none() && Instant::now() <= deadline {
+                match open_job_member(job.raw(), pid) {
+                    Ok(Some(member)) => *process = Some(member),
+                    Ok(None) => return false,
+                    Err(_) => return true,
+                }
+            }
             process.as_ref().is_none_or(|process| {
                 // SAFETY: the entry owns the process handle through the zero-timeout wait.
                 let result = unsafe { WaitForSingleObject(raw(process), 0) };
@@ -766,16 +771,21 @@ pub(super) fn member_identity(job: HANDLE, pid: u32) -> io::Result<Option<Proces
 /// `pid` from a job's list, opened with query access and checked as `member_identity` says:
 /// None when it has ended, is gone, or is not in `job`.
 fn open_member(job: HANDLE, pid: u32) -> io::Result<Option<OwnedHandle>> {
-    Ok(open_job_member(job, pid)?.filter(|process| !signaled(raw(process))))
+    let process = match open_process(pid, MEMBER_ACCESS) {
+        Err(error) if is_code(&error, ERROR_ACCESS_DENIED) => None,
+        result => result?,
+    };
+    Ok(check_job_member(job, process)?.filter(|process| !signaled(raw(process))))
 }
 
-/// An openable member, including one whose handle has already signaled.
+/// A job member, including one whose handle has signaled. None means gone or outside the job.
 fn open_job_member(job: HANDLE, pid: u32) -> io::Result<Option<OwnedHandle>> {
-    let process = match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
-        Ok(Some(process)) => process,
-        Ok(None) => return Ok(None),
-        Err(error) if is_code(&error, ERROR_ACCESS_DENIED) => return Ok(None),
-        Err(error) => return Err(error),
+    check_job_member(job, open_process(pid, MEMBER_ACCESS)?)
+}
+
+fn check_job_member(job: HANDLE, process: Option<OwnedHandle>) -> io::Result<Option<OwnedHandle>> {
+    let Some(process) = process else {
+        return Ok(None);
     };
     let mut inside = 0;
     // SAFETY: a process handle with query access, ADE's own job handle and an output BOOL.
