@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { shot } from "./support/core-build";
 import {
   accounts,
   addControlCore,
@@ -479,3 +480,21 @@ test(
     });
   },
 );
+
+test("ADE-1090 stopped payer at 390 @webkit", async ({ page }, info) => {
+  await openStoppedRole(page, true, unreadable, { width: 390 });
+  const line = page.locator(
+    ".project-terminals .role-tab-header [data-launch-account]",
+  );
+  await expect(line).toContainText(`Начнётся на «${account.label}»`);
+  await expect(
+    page
+      .locator(".stopped-role")
+      .getByRole("button", { name: newStart, exact: true }),
+  ).toBeEnabled();
+  await page.evaluate(() => document.fonts.ready);
+  await shot(page, {
+    path: info.outputPath("ade-1090-payer-ru-390.png"),
+    animations: "disabled",
+  });
+});
