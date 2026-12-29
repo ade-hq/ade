@@ -278,8 +278,26 @@ export function StartError(props: {
     const id = launch.args.role_id;
     return () => (props.chooseAccount ?? props.controls.askAccount)(id);
   };
+  const copyTarget = () => {
+    const { reason, account_id } = details(props.error);
+    return reason === "claude_copy_approval" && typeof account_id === "string"
+      ? accountName(props.controls.accounts(), account_id)
+      : undefined;
+  };
   const remedy = () => (
     <>
+      <Show when={copyTarget() ? accountPicker() : undefined}>
+        {(open) => (
+          <button
+            type="button"
+            class="quiet"
+            ref={requireFreshEnter}
+            onClick={() => open()()}
+          >
+            {strings.handover.title}
+          </button>
+        )}
+      </Show>
       <Show when={details(props.error).choose_full_account === true}>
         <Show
           when={accountPicker()}
@@ -330,6 +348,8 @@ export function StartError(props: {
         retry.previous.resolution.account.label,
         retry.next.account.label,
       );
+    const copy = copyTarget();
+    if (copy) return strings.terminal.role.chooseCopyAccount(copy);
     const refusal = details(props.error);
     if (refusal.choose_full_account === true) {
       const retryAt =

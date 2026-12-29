@@ -2176,6 +2176,8 @@ export const ru: typeof en = {
       moveTo: "Аккаунт",
       moveClaudeCopy: (account: string) =>
         `Claude скопирует этот разговор в аккаунт «${account}». Там будут видны вся история и файлы, которые прочитал Claude.`,
+      chooseCopyAccount: (account: string) =>
+        `Чтобы продолжить на аккаунте «${account}», выберите его сами в «Заменить агента».`,
       moveCopyApproval: (account: string) =>
         `Переход ждёт вас: разрешите передать разговор аккаунту ${account}`,
       copyQuestion: "Claude ждёт вашего ответа о продолжении разговора.",

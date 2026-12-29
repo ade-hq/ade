@@ -615,6 +615,8 @@ async fn a_restart_on_a_named_model_does_not_lower_the_effort_without_a_word() {
         plan(&core, &two.project, &accounts, &[], false);
         let pair = [SONNET, "ultracode"];
         let agent = Named::start(&core, &mut owner, &two.project, &two.first, pair).await;
+        let org = Uuid::now_v7();
+        claude_copy_organizations(&agent.launch, &two.second, org, org);
         if allowed {
             policy(&core, |policy| {
                 policy["owner"]["effort_ceiling"] = json!("max");

@@ -318,7 +318,8 @@ impl Manager {
             service: service.clone(),
             store: store.clone(),
             session: session.clone(),
-            copy_approved_by_press: managed_plan::is_person(&receipt.request.principal)
+            // Choice is captured before routing can fill account_id on the person's behalf.
+            copy_approved_by_press: to.choice == managed_plan::route::Choice::Person
                 && args.account_id.as_ref() == Some(&record.to_account_id),
             returning_home: false,
             record,

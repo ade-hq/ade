@@ -2178,6 +2178,8 @@ export const en = {
       moveTo: "Account",
       moveClaudeCopy: (account: string) =>
         `Claude will copy this conversation to ${account}. Its whole history and the files Claude has read will be visible there.`,
+      chooseCopyAccount: (account: string) =>
+        `To continue on ${account}, choose it yourself in Replace agent.`,
       moveCopyApproval: (account: string) =>
         `The move is waiting for you: allow ${account} to receive this conversation`,
       copyQuestion:

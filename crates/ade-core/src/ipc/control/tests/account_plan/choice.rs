@@ -435,6 +435,8 @@ async fn the_same_session_goes_on_by_the_plan_when_its_account_has_no_room() {
         false,
     );
     let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    let org = Uuid::now_v7();
+    claude_copy_organizations(&role.launch, &pair.second, org, org);
     pair.first.reading(&core, 100, now() + HOUR);
     let args = role.args(
         1,
@@ -477,6 +479,8 @@ async fn the_same_session_leaves_its_account_at_the_start_bound() {
     let accounts = [(&pair.first, None), (&pair.second, None)];
     plan(&core, &pair.project, &accounts, &[], false);
     let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    let org = Uuid::now_v7();
+    claude_copy_organizations(&role.launch, &pair.second, org, org);
     // Between the two bounds the session stays, though the other account has more room.
     nearly_used(&core, &pair.first, 94, now() + HOUR);
     let shown = role.preview(&core, &pair.project, "resume").await;

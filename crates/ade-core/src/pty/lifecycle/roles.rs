@@ -3113,7 +3113,8 @@ impl Manager {
         let mut reset = None;
         // Room alone ended the limit: the line's row then has no reset.
         let mut by_room = false;
-        let mut pristine_account = None;
+        let mut fixed_account = None;
+        let mut implicit_claude_home = None;
         let mut moved_to = None;
         let mut restore_limit = None;
         let mut codex_home = None;
@@ -3141,14 +3142,70 @@ impl Manager {
                     return Err(not_resumable("missing_account"));
                 }
                 if let Some(source) = source {
-                    if pristine.is_some() {
-                        pristine_account = Some(source.clone());
+                    // A reset answers the existing wait and sends its message on that account.
+                    if pristine.is_some()
+                        || (args.go_on.is_some() && binding.client == AccountClient::ClaudeCode)
+                    {
+                        fixed_account = Some(source.clone());
                     }
                     // The accounts of Codex share one history: the plain relaunch below resumes
                     // there, and only the other clients carry it.
                     let shares = route.is_some() && binding.client == AccountClient::Codex;
-                    let target = args.account_id.as_deref();
-                    if let Some(target) = target.filter(|id| *id != source && !shares) {
+                    let (target, _) = crate::accounts::select(
+                        &store,
+                        &ResolveArgs {
+                            account_id: args.account_id.clone().or_else(|| fixed_account.clone()),
+                            client: args.client.unwrap_or(role.client),
+                            role_id: Some(role.id.clone()),
+                            project_id: Some(role.project_id.clone()),
+                        },
+                    )?;
+                    if binding.client == AccountClient::ClaudeCode && args.account_id.is_none() {
+                        // The default may change again while plan_launch resolves the account.
+                        route::shown(args.expect_account_id.as_deref(), Some(&target))?;
+                        implicit_claude_home = Some(target.clone());
+                    }
+                    if target != source && (args.account_id.is_none() || shares) {
+                        if let Some(pointer) = gates.confirmation_pointer() {
+                            return Err(invalid(pointer));
+                        }
+                        if binding.client == AccountClient::OpenCode2 {
+                            return Err(not_resumable("account_mismatch"));
+                        }
+                        let account = store
+                            .account(&target)
+                            .map_err(store_failure)?
+                            .ok_or_else(|| not_found("account", &target))?;
+                        if let Some(refusal) = crate::accounts::moves::metered_refusal(&account) {
+                            return Err(refusal);
+                        }
+                        if binding.client == AccountClient::ClaudeCode {
+                            // Preserve the refusal for a full implicit destination before a move
+                            // can ask it again or offer to spend money there.
+                            let strict = gates.without_full_confirmation();
+                            window_close::check_pressed_resume_limit(
+                                service, &store, &row, strict,
+                            )?;
+                            if let Some(refusal) = crate::accounts::gate::asked_refusal(
+                                service,
+                                &store,
+                                &account,
+                                Some(&role.project_id),
+                                now(),
+                                strict,
+                            )
+                            .map_err(store_failure)?
+                            {
+                                return Err(refusal);
+                            }
+                        }
+                        moved_to = Some(target.clone());
+                    }
+                    // A Claude default can change while the conversation stays in its old home.
+                    // Use the copy checks even when the person did not name the destination.
+                    let carry =
+                        args.account_id.is_some() || binding.client == AccountClient::ClaudeCode;
+                    if target != source && !shares && carry {
                         if let Some(pointer) = gates.confirmation_pointer() {
                             return Err(invalid(pointer));
                         }
@@ -3167,41 +3224,13 @@ impl Manager {
                             (receipt, args, approval_id),
                             from,
                             super::moves::RelaunchTarget {
-                                account: target,
+                                account: &target,
                                 pick,
                                 choice,
-                                saves: route.is_none(),
+                                saves: named,
                             },
                             order,
                         );
-                    }
-                    let (target, _) = crate::accounts::select(
-                        &store,
-                        &ResolveArgs {
-                            account_id: args
-                                .account_id
-                                .clone()
-                                .or_else(|| pristine_account.clone()),
-                            client: args.client.unwrap_or(role.client),
-                            role_id: Some(role.id.clone()),
-                            project_id: Some(role.project_id.clone()),
-                        },
-                    )?;
-                    if target != source {
-                        if let Some(pointer) = gates.confirmation_pointer() {
-                            return Err(invalid(pointer));
-                        }
-                        if binding.client == AccountClient::OpenCode2 {
-                            return Err(not_resumable("account_mismatch"));
-                        }
-                        let account = store
-                            .account(&target)
-                            .map_err(store_failure)?
-                            .ok_or_else(|| not_found("account", &target))?;
-                        if let Some(refusal) = crate::accounts::moves::metered_refusal(&account) {
-                            return Err(refusal);
-                        }
-                        moved_to = Some(target.clone());
                     }
                     if binding.client == AccountClient::Codex {
                         codex_home = Some(CodexHistoryHome::Account(target));
@@ -3366,7 +3395,7 @@ impl Manager {
                 .approvals
                 .check(service, &db, &approval.request, terms)?;
         }
-        let relaunch_account = args.account_id.as_ref().or(pristine_account.as_ref());
+        let relaunch_account = args.account_id.as_ref().or(fixed_account.as_ref());
         let antigravity = antigravity.filter(|preflight| {
             pick.is_none()
                 && role.client == AccountClient::Antigravity
@@ -3426,12 +3455,14 @@ impl Manager {
             launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
         }
         route::shown(
-            args.expect_account_id.as_deref(),
+            args.expect_account_id
+                .as_deref()
+                .or(implicit_claude_home.as_deref()),
             launch.account.as_ref().map(|row| row.account_id.as_str()),
         )?;
         launch.choice = choice;
         launch.client_choice = client_choice;
-        if pristine_account.is_some() || gates.confirmation_pointer().is_some() {
+        if fixed_account.is_some() || gates.confirmation_pointer().is_some() {
             launch.saves_account = false;
         }
         if let Some(route) = &route {

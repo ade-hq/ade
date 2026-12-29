@@ -520,6 +520,8 @@ async fn plan_resume(shown: bool) {
         &[],
         false,
     );
+    let org = Uuid::now_v7();
+    claude_copy_organizations(&scene.first, &third, org, org);
     let asked = scene.vendor.asked_of(&scene.target);
     let before = starts(&scene.core, 0).len();
     let mut args = stop(&scene.guest);
@@ -577,4 +579,86 @@ async fn plan_resume(shown: bool) {
     let answer = tokio::time::timeout(BOUND, press).await.unwrap().unwrap();
     began_once(&scene.core, before, &answer);
     assert_eq!(scene.vendor.asked_of(&scene.target) - asked, 1, "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_default_cannot_authorize_a_copy_on_continue() {
+    continue_across_organizations(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_pick_cannot_authorize_a_copy_on_continue() {
+    continue_across_organizations(true).await;
+}
+
+async fn continue_across_organizations(planned: bool) {
+    use crate::agents::claude::Transcript;
+
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let (core, vendor, mut owner, pair) = with_pair(core).await;
+    pack_git(&core, true);
+    vendor.says(20, now() + HOUR);
+    // This project starts without a plan or a saved account.
+    let project = core.project("continue");
+    ok(&owner
+        .req("account.set_default", json!({"account_id": pair.first.id}))
+        .await);
+    let guest = ok(&start(&mut owner, &project, "guest").await).clone();
+    let first = last_launch(&core);
+    assert_home(&first, &pair.first);
+    let mut peer = verified_claude(&core, &guest["terminal"], &first, false).await;
+    idle(&core, &mut peer, &guest["terminal"], &first).await;
+    claude_copy_organizations(&first, &pair.second, Uuid::now_v7(), Uuid::now_v7());
+    if planned {
+        plan(&core, &project, &[(&pair.second, None)], &[], false);
+    } else {
+        ok(&owner
+            .req("account.set_default", json!({"account_id": pair.second.id}))
+            .await);
+    }
+    let before = starts(&core, 0).len();
+    let original = core.machine.identity_of(first.pid).unwrap();
+    let mut args = stop(&guest);
+    args["session"] = json!("resume");
+    for preview in [false, true] {
+        let mut press = args.clone();
+        if preview {
+            press["expect_account_id"] = json!(pair.second.id);
+            if planned {
+                press["by_plan"] = json!(true);
+            }
+        }
+        let refused = owner
+            .mutation("agent.relaunch", press, Uuid::now_v7())
+            .await;
+        assert_eq!(refused["error"]["code"], "not_ready", "{refused}");
+        let details = &refused["error"]["details"];
+        assert_eq!(details["reason"], "claude_copy_approval", "{refused}");
+        assert_eq!(details["account_id"], pair.second.id, "{refused}");
+        began_nothing(&core, before, &refused);
+        assert_no_launch(&core);
+        assert_eq!(core.machine.identity_of(first.pid), Some(original.clone()));
+        assert!(
+            Transcript::find(&pair.second.home, &first.session)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    // In Replace agent the person sees the copy warning and selects this account.
+    args["account_id"] = json!(pair.second.id);
+    let press =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let launch = core.launches.recv_timeout(2 * BOUND).unwrap();
+    assert_resume(&launch, &pair.second, &first);
+    let mut terminal = guest["terminal"].clone();
+    terminal["generation"] = json!(2);
+    let _peer = verified_claude(&core, &terminal, &launch, true).await;
+    let answer = tokio::time::timeout(BOUND, press).await.unwrap().unwrap();
+    began_once(&core, before, &answer);
+    assert_no_launch(&core);
 }
