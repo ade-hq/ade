@@ -11,13 +11,10 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { quotaRemaining, quotaTone } from "../i18n/quota";
-import { Bar } from "../overview/parts";
 import { ChevronDown } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { usageHref, type ResourcePart, type UsagePlace } from "./address";
-import { Forecast } from "./Forecast";
 import {
   coverageTexts,
   missingLaunches,
@@ -26,9 +23,7 @@ import {
   priceText,
   rateTexts,
   sharedStarts,
-  windowView,
   type Equivalent,
-  type LimitWindow,
   type Reading,
   type Tokens,
 } from "./texts";
@@ -334,80 +329,6 @@ export function Legend(props: { text: string }) {
     <p class="usage-legend muted" aria-hidden="true">
       {props.text}
     </p>
-  );
-}
-
-export function WindowValue(props: {
-  window: LimitWindow;
-  muted?: boolean;
-  detail?: boolean;
-  summary?: boolean;
-  /** Another line of the detail says when this window runs out. */
-  paced?: boolean;
-  /** What new agents have left in it. */
-  room?: string | null;
-}) {
-  const view = () => windowView(props.window);
-  const remaining = () => {
-    const value = view().percent;
-    return value === null ? null : quotaRemaining(value, props.window.reached);
-  };
-  const fill = () => remaining() ?? 0;
-  const reached = () =>
-    remaining() === 0 ||
-    (props.window.state === "current" && props.window.reached);
-  const forecast = () =>
-    (props.summary || props.detail) && !props.paced
-      ? props.window.forecast
-      : undefined;
-  const unreportedPercent = () =>
-    forecast()?.verdict === "not_enough_data" &&
-    props.window.used_percent === null &&
-    props.window.state === "current" &&
-    !props.window.reached;
-  const note = () =>
-    unreportedPercent()
-      ? null
-      : (view().note ?? (reached() ? text.limits.reached : null));
-  const said = () => [note(), view().end].filter((part) => part !== null);
-  return (
-    <span class="usage-window" data-muted={props.muted ? "" : undefined}>
-      <Show when={remaining() !== null}>
-        <span class="usage-window-value">
-          <Bar value={fill()} tone={quotaTone(fill())} />
-          <Show when={remaining()}>
-            {(value) => (
-              <span class="usage-percent">{strings.quota.left(value())}</span>
-            )}
-          </Show>
-        </span>
-      </Show>
-      <Show when={said().length > 0}>
-        <span class="usage-window-text">
-          <Show when={reached() && note()} fallback={text.list(said())}>
-            {(word) => (
-              <>
-                <span class="usage-window-reached">{word()}</span>
-                <Show when={view().end}>{(end) => text.list(["", end()])}</Show>
-              </>
-            )}
-          </Show>
-        </span>
-      </Show>
-      <Show when={props.room}>
-        {(said) => (
-          <span class="usage-window-room" data-room>
-            {said()}
-          </span>
-        )}
-      </Show>
-      <Forecast
-        forecast={forecast()}
-        resetsAt={props.window.resets_at}
-        unreportedPercent={unreportedPercent()}
-        summary={props.summary}
-      />
-    </span>
   );
 }
 

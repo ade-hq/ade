@@ -8922,7 +8922,6 @@ test.describe("ADE-1055 quota rounding", () => {
           await open(page, language, width, scene, "agents");
           const words = catalogs[language];
           const amount = language === "ru" ? "57 %" : "57%";
-          const left = language === "ru" ? "осталось 57 %" : "57% left";
           const listHint =
             language === "ru" ? "Осталось: неделя 57 %" : "Left: week 57%";
           const ringName =
@@ -8958,15 +8957,34 @@ test.describe("ADE-1055 quota rounding", () => {
             `:is(.usage-account-summary, .usage-line)[data-account="${measured.id}"]`,
           );
           const line = `[data-window="${week.name}"] .usage-percent`;
-          await expect(row.locator(line)).toHaveText(left);
-          const spentReset = page.locator(
-            `[data-account="${spent.id}"] [data-window="${week.name}"] .usage-window-text`,
+          await expect(row.locator(line)).toHaveText(amount);
+          const fraction = await row
+            .locator(`[data-window="${week.name}"] .ov-bar-fill`)
+            .evaluate((fill) => {
+              const track = fill.parentElement;
+              if (!track) throw new Error("Missing Limits bar track");
+              return (
+                fill.getBoundingClientRect().width /
+                track.getBoundingClientRect().width
+              );
+            });
+          expect(fraction, "the Limits fill retains all 57.5%").toBeCloseTo(
+            0.575,
+            3,
           );
+          const spentWindow = page.locator(
+            `[data-account="${spent.id}"] [data-window="${week.name}"]`,
+          );
+          await expect(spentWindow.locator(".usage-percent")).toHaveText(
+            language === "ru" ? "0 %" : "0%",
+          );
+          const spentReset = spentWindow.locator("time");
           await expect(spentReset).toHaveText(
-            language === "ru"
-              ? "исчерпан, сброс 31 дек., 08:00"
-              : "used up, resets Dec 31, 08:00",
+            language === "ru" ? "31 дек., 08:00" : "Dec 31, 08:00",
           );
+          await expect(
+            spentWindow.locator(".limits-window-number"),
+          ).toContainText(language === "ru" ? "Кончился" : "Used up");
           if (width === 390) {
             const reset = await spentReset.evaluate((element) => ({
               text: element.scrollWidth,
@@ -8977,7 +8995,10 @@ test.describe("ADE-1055 quota rounding", () => {
           await capture("limits");
           await row.locator("[data-usage-row]").click();
           const detail = page.locator(".usage-account-detail");
-          await expect(detail.locator(line)).toHaveText(left);
+          await expect(row.locator(line)).toHaveText(amount);
+          await expect(detail.locator(".usage-detail-name")).toHaveText(
+            measured.label,
+          );
           await detail.scrollIntoViewIfNeeded();
           await capture("limits-expanded");
 
@@ -9210,8 +9231,12 @@ test.describe("ADE-1055 quota rounding", () => {
       const row = (id: string) =>
         page.locator(`.usage-account-summary[data-account="${id}"]`);
       const remaining = row(low.id);
-      await expect(remaining.locator(".usage-percent")).toHaveText(
-        "осталось 1 %",
+      await expect(remaining.locator(".usage-percent")).toHaveText("1 %");
+      await expect(remaining.locator("[data-account-status]")).toHaveText(
+        "Почти кончился",
+      );
+      await expect(remaining.locator(".limits-window-number")).toContainText(
+        "Почти кончился",
       );
       const fill = remaining.locator(".ov-bar-fill");
       await expectTone(fill, "background-color", "var(--danger)");
@@ -9242,19 +9267,19 @@ test.describe("ADE-1055 quota rounding", () => {
     await expectTone(
       bar,
       "background-color",
-      "color-mix(in srgb, var(--danger) 40%, transparent)",
+      "color-mix(in srgb, var(--text) 10%, transparent)",
     );
-    const note = exhausted.getByText("исчерпан", { exact: true });
+    const note = exhausted.getByText("Кончился", { exact: true });
     await expect(note).toBeVisible();
-    await expectTone(note, "color", "var(--danger)");
-    await expect(exhausted.locator(".usage-window-text")).toHaveText(
-      "исчерпан, сброс 31 дек., 08:00",
+    const zero = exhausted.locator(".usage-percent");
+    await expect(zero).toHaveText("0 %");
+    await expectTone(zero, "color", "var(--danger)");
+    await expect(exhausted.locator(".limits-period time")).toHaveText(
+      "31 дек., 08:00",
     );
     for (const { account, left, tone } of toneAccounts.slice(0, 2)) {
       const limit = row(account.id);
-      await expect(limit.locator(".usage-percent")).toHaveText(
-        `осталось ${left} %`,
-      );
+      await expect(limit.locator(".usage-percent")).toHaveText(`${left} %`);
       await expectTone(
         limit.locator(".ov-bar-fill"),
         "background-color",
