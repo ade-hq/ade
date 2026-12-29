@@ -1765,6 +1765,41 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   gap: var(--space-1) var(--space-2);
 }
 
+/* The wider header still uses the usual button padding for the two start actions. */
+.terminal-head
+  .role-tab-lead
+  .role-tab-start-actions:has(> .dialogue-mode-buttons)
+  button {
+  padding-inline: var(--space-4);
+}
+
+@container role-head (max-width: 36rem) {
+  .terminal-head
+    .role-tab-header:has(.role-tab-start-actions > .dialogue-mode-buttons)
+    > .role-tab-row {
+    flex-wrap: wrap;
+  }
+
+  .terminal-head
+    .role-tab-header:has(.role-tab-start-actions > .dialogue-mode-buttons)
+    .role-tab-actions {
+    display: flex;
+    flex-basis: 100%;
+    justify-content: flex-start;
+    min-inline-size: 0;
+  }
+
+  .terminal-head .role-tab-lead:has(.dialogue-mode-buttons) {
+    max-inline-size: 100%;
+  }
+
+  .role-tab-start-actions:has(> .dialogue-mode-buttons),
+  .refused-start-actions:has(.dialogue-mode-buttons),
+  .refused-start-actions > :has(.dialogue-mode-buttons) {
+    max-inline-size: 100%;
+  }
+}
+
 /* ADE-183: «Запустить» with its icon, as the project header's. */
 .role-tab-lead .role-tab-action > button,
 .stopped-role .role-tab-action > button,

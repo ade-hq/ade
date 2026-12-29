@@ -3213,12 +3213,16 @@ function createRoleTab(props: RoleTabHeaderProps) {
       ),
     );
   const notice = useNotice();
-  const modeOptions = () =>
-    props.sandbox ||
-    !props.onModeSwitch ||
-    (stopped() && props.controls.managedLaunchFor(props.terminal))
+  const modeOptions = () => {
+    const launch = stopped()
+      ? props.controls.managedLaunchFor(props.terminal)
+      : undefined;
+    return props.sandbox ||
+      !props.onModeSwitch ||
+      (launch && launch.state !== "preparing")
       ? []
       : dialogueModes(props.terminal);
+  };
   const stoppedModes = () =>
     props.terminal.state !== "running" && modeOptions().length > 0;
   const modeReason = () =>

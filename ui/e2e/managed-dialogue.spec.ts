@@ -388,6 +388,7 @@ function bridge({
               "accounts",
               ...(unknownLimit ? ["confirm_unknown_limit"] : []),
               ...(stoppedLimit ? ["confirm_full_limit"] : []),
+              ...(stoppedLimit?.startAccount ? ["account_plan"] : []),
             ],
             limits,
             principal: { kind: "owner", via: "peer" },
@@ -420,6 +421,60 @@ function bridge({
           case "account.list":
             reply(frame.id, { accounts: listedAccounts });
             break;
+          case "account.plan.get": {
+            const destination = stoppedLimit?.startAccount;
+            if (!destination) {
+              failure(frame.id, "unsupported");
+              break;
+            }
+            reply(frame.id, {
+              revision: 1,
+              mode: "managed",
+              plan: {
+                auto_move: false,
+                allowed: [
+                  {
+                    account_id: destination.id,
+                    client: destination.client,
+                    spend_cap: null,
+                    limit_share_percent: null,
+                    five_hour_share_percent: null,
+                  },
+                ],
+                overflow: [],
+              },
+              roles: [],
+              limits: [],
+            } satisfies Result<"account.plan.get">);
+            break;
+          }
+          case "account.plan.preview": {
+            const destination = stoppedLimit?.startAccount;
+            if (!destination) {
+              failure(frame.id, "unsupported");
+              break;
+            }
+            const args = frame.args as Args<"account.plan.preview">;
+            reply(frame.id, {
+              outcome: null,
+              active: null,
+              next:
+                "session" in args && args.session === "resume"
+                  ? {
+                      account_id: destination.id,
+                      client: destination.client,
+                      model: terminal.agent?.model ?? "",
+                      transition: "resume",
+                    }
+                  : null,
+              reason: null,
+              retry_at: null,
+              limits: [],
+              auto_move: false,
+              skipped: [],
+            } satisfies Result<"account.plan.preview">);
+            break;
+          }
           case "account.resolve": {
             const binding = terminal.accounts?.[0];
             if (stoppedLimit && binding) {
@@ -977,6 +1032,112 @@ for (const width of [390, 1200]) {
     expect(await fixture.relaunches()).toHaveLength(1);
     await capture("resumed-terminal");
   });
+}
+
+for (const state of ["stopped", "limit", "limit-refusal"] as const) {
+  test(
+    `ADE-1171 stopped Dialogue controls fit inside the card (${state})`,
+    { tag: "@webkit" },
+    async ({ page }, info) => {
+      const limit =
+        state === "stopped"
+          ? undefined
+          : ({
+              account: { ...accounts[0]!, overage: "possible" },
+              readAt: "2026-12-16T04:00:00Z",
+              resetsAt: "2026-12-16T09:00:00Z",
+              savedRefusal: state === "limit-refusal",
+            } satisfies StoppedLimit);
+      if (limit) await page.clock.setFixedTime(new Date(limit.readAt));
+      await open(
+        page,
+        390,
+        "ru",
+        false,
+        false,
+        [],
+        false,
+        false,
+        undefined,
+        limit,
+      );
+      await expect(
+        page.getByRole("textbox", { name: "Сообщение агенту" }),
+      ).toBeVisible();
+      await switchFixture(page).stop();
+
+      const card = page.locator(".terminal-head");
+      const actions = (
+        limit?.savedRefusal ? card.locator("[data-refusal]") : card
+      ).locator(".role-tab-start-actions");
+      await expect(
+        actions.getByRole("button", { name: "Запустить", exact: true }),
+      ).toBeVisible();
+      await expect(
+        actions.getByRole("button", {
+          name: "Продолжить в терминале",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(
+        card.getByRole("button", { name: "Письма", exact: true }),
+      ).toBeVisible();
+      if (limit?.savedRefusal)
+        await expect(
+          card.getByRole("button", { name: "Понятно", exact: true }),
+        ).toBeVisible();
+
+      for (const width of [390, 1200]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await page.evaluate(() => document.fonts.ready);
+        const { outside, overlapping } = await card
+          .locator("button:visible")
+          .evaluateAll((buttons) => {
+            const bounds = buttons[0]!
+              .closest(".terminal-head")!
+              .getBoundingClientRect();
+            const controls = buttons.map((button) => ({
+              label:
+                button.getAttribute("aria-label") ??
+                button.textContent?.trim() ??
+                button.className,
+              rect: button.getBoundingClientRect(),
+            }));
+            const overlap = (a: DOMRect, b: DOMRect) =>
+              a.left < b.right &&
+              b.left < a.right &&
+              a.top < b.bottom &&
+              b.top < a.bottom;
+            return {
+              outside: controls
+                .filter(
+                  ({ rect }) =>
+                    rect.left < bounds.left ||
+                    rect.right > bounds.right ||
+                    rect.top < bounds.top ||
+                    rect.bottom > bounds.bottom,
+                )
+                .map(({ label }) => label),
+              overlapping: controls.flatMap(({ label, rect }, index) =>
+                controls
+                  .slice(index + 1)
+                  .filter((other) => overlap(rect, other.rect))
+                  .map((other) => [label, other.label]),
+              ),
+            };
+          });
+        expect(outside, `buttons outside the card at ${width}px`).toEqual([]);
+        expect(overlapping, `overlapping buttons at ${width}px`).toEqual([]);
+        await shot(card, {
+          path: info.outputPath(`ade-1171-card-${state}-ru-${width}.png`),
+          animations: "disabled",
+        });
+      }
+    },
+  );
 }
 
 for (const savedRefusal of [false, true]) {
