@@ -77,6 +77,7 @@ export function DialoguePane(props: {
   onBlock?: (block: DialogueBlock | undefined) => void;
   onAvailable?: (available: boolean) => void;
   waitingForRecord?: () => boolean;
+  headerActions?: JSX.Element;
   children?: JSX.Element;
 }) {
   const heading = createUniqueId();
@@ -212,6 +213,7 @@ export function DialoguePane(props: {
     >
       <header class="dialogue-head">
         <h5 id={heading}>{text.title}</h5>
+        {props.headerActions}
         <Show when={!props.managed}>
           <p class="dialogue-note">
             {props.stopped ? text.readOnlyStopped : text.readOnly}

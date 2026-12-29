@@ -2627,10 +2627,23 @@ fn update_adapter(
     adapter.binding.usage = store
         .generation_usage(&session.id, Some(process.generation))
         .map_err(store_failure)?;
-    if adapter != before {
-        store
-            .save_claude(&session.id, &adapter)
-            .map_err(store_failure)?;
+    {
+        let mut managed = process.managed.lock().expect("managed transport poisoned");
+        let runtime = managed.as_mut();
+        if let Some(model) = runtime
+            .as_deref()
+            .and_then(|runtime| runtime.observed_model())
+        {
+            adapter.observed_model = Some(model.to_owned());
+        }
+        if adapter != before {
+            store
+                .save_claude(&session.id, &adapter)
+                .map_err(store_failure)?;
+        }
+        if let Some(runtime) = runtime {
+            runtime.model_recorded();
+        }
     }
     let reread = (adapter.compaction_reread, adapter.compaction_observed_at);
     let reread_changed = reread != (before.compaction_reread, before.compaction_observed_at);
@@ -2683,6 +2696,7 @@ fn update_adapter(
         .swap(false, std::sync::atomic::Ordering::AcqRel)
         || asks_anew
         || adapter.binding != before.binding
+        || adapter.observed_model != before.observed_model
         || adapter.session_model != before.session_model
         || reread_changed
         || launch_changed

@@ -1,6 +1,7 @@
 //! Role operations own the tab identity. The terminal lifecycle owns its process.
 
 mod adoption;
+mod dialogue_mode;
 #[cfg(test)]
 mod introduction_tests;
 #[cfg(test)]
@@ -53,7 +54,7 @@ use crate::{
         },
         agents::{
             AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
-            AdapterSession, AdapterSessionMode, AdapterVerification, AnswerLanguage,
+            AdapterSession, AdapterSessionMode, AdapterState, AdapterVerification, AnswerLanguage,
             ApplyPermissionDefaultArgs, ApplyPermissionDefaultResult, ConfirmFullLimit,
             RecoveryCause, RecoveryHistoryKind, RecoverySource, RelaunchArgs, RolePermission,
             RoleProfile, RoleProfileInput, SandboxMode, SetProfileArgs, SetSandboxArgs, StartArgs,
@@ -3020,7 +3021,7 @@ impl Manager {
         }
         // Nobody pressed: the core restarts a role that stands after its limit has reset.
         let core = by_core(&receipt.request.principal);
-        let (project, key, prepare, antigravity_account, stopped) = {
+        let (project, key, prepare, antigravity_account, stopped, dialogue_resume) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
@@ -3086,9 +3087,23 @@ impl Manager {
                 })
                 .unwrap_or(role.client);
             refuse_profile_client(args.profile, client)?;
+            let dialogue_resume = client == AccountClient::ClaudeCode
+                && is_person(&receipt.request.principal)
+                && promotion.is_none()
+                && dialogue_mode::requested(args)
+                && role_project_record(&store, &role.project_id)?.origin != ProjectOrigin::Sandbox;
+            if dialogue_resume
+                && args
+                    .wait_ms
+                    .is_some_and(|wait| wait > dialogue_mode::MAX_WAIT_MS)
+            {
+                return Err(invalid("/args/wait_ms"));
+            }
             let prepare = client == AccountClient::ClaudeCode
                 && args.managed != Some(false)
-                && role_project_record(&store, &role.project_id)?.origin != ProjectOrigin::Sandbox
+                && (dialogue_resume
+                    || role_project_record(&store, &role.project_id)?.origin
+                        != ProjectOrigin::Sandbox)
                 && (args.managed == Some(true) || inherited_managed(&store, &role)?);
             let prepare = if prepare {
                 crate::ipc::control::grants::check_role_mutation(
@@ -3170,6 +3185,7 @@ impl Manager {
                 prepare,
                 antigravity_account,
                 stopped,
+                dialogue_resume,
             )
         };
         if let Some((role, stop)) = stopped {
@@ -3229,7 +3245,7 @@ impl Manager {
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
-            if promotion.is_none() && route::concerns(&store, args)? {
+            if !dialogue_resume && promotion.is_none() && route::concerns(&store, args)? {
                 // The route asks vendors, so what no account changes is refused before it.
                 let (role, row, _, pristine) =
                     relaunchable(service, &store, receipt, args, approval_id)?;
@@ -3281,6 +3297,7 @@ impl Manager {
         let mut moved_to = None;
         let mut restore_limit = None;
         let mut codex_home = None;
+        let mut dialogue_source = None;
         let (mut role, row, location, resume, project_record, pristine) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -3288,6 +3305,9 @@ impl Manager {
             }
             let (role, row, binding, pristine) =
                 relaunchable(service, &store, receipt, args, approval_id)?;
+            if dialogue_resume {
+                verified_binding(&role)?;
+            }
             if promotion.is_some() {
                 promotion::check_target(&store, &role, &row, self.session(&row)?.as_ref())?;
             }
@@ -3304,7 +3324,12 @@ impl Manager {
                 if binding.client == AccountClient::OpenCode2 && source.is_none() {
                     return Err(not_resumable("missing_account"));
                 }
-                if let Some(source) = source {
+                if dialogue_resume {
+                    route::shown(args.expect_account_id.as_deref(), source.as_deref())?;
+                    route::shown(args.account_id.as_deref(), source.as_deref())?;
+                    dialogue_source = Some(dialogue_mode::Source::read(&store, &row, binding)?);
+                    fixed_account = source;
+                } else if let Some(source) = source {
                     // A reset answers the existing wait and sends its message on that account.
                     if pristine.is_some()
                         || (args.go_on.is_some() && binding.client == AccountClient::ClaudeCode)
@@ -3486,11 +3511,23 @@ impl Manager {
         role.patch_profile(args.profile);
         let session = self.session(&row)?;
         super::moves::refuse_moving(&session)?;
-        let person_stop_release = if args.handover.is_none() && promotion.is_none() && !core {
-            person_stop::release_for_request(service, store, &role, receipt, approval_id)?
-        } else {
-            None
-        };
+        if dialogue_resume
+            && session.running().is_some_and(|process| {
+                process.generation == row.generation && process.managed_busy()
+            })
+        {
+            return Err(crate::pty::rest::refused(false));
+        }
+        // Changing the transport of a live conversation does not restart its work.
+        // Keep this decision if the source exits while the replacement is planned.
+        let switching_running =
+            dialogue_resume && matches!(row.state, State::Starting | State::Running);
+        let person_stop_release =
+            if args.handover.is_none() && promotion.is_none() && !core && !switching_running {
+                person_stop::release_for_request(service, store, &role, receipt, approval_id)?
+            } else {
+                None
+            };
         let (mut task_start, task_key) = if let Some(promotion) = &promotion {
             role.control.as_mut().ok_or_else(internal)?.set = ControlSet::Lead;
             let task = promotion.prepare_task(service, store, &role, &row)?;
@@ -3530,9 +3567,10 @@ impl Manager {
         } else {
             args.prompt.clone().or(line)
         };
+        let carries_mail = promotion.is_none() && !core && !switching_running;
         let letter = if person_stop_release.is_some() {
             self.waiting_letter(service, store, (&row, &role), true)?
-        } else if promotion.is_none() && !core && prompt.is_none() && role.local.is_none() {
+        } else if carries_mail && prompt.is_none() && role.local.is_none() {
             self.waiting_letter(service, store, (&row, &role), false)?
         } else {
             None
@@ -3541,7 +3579,7 @@ impl Manager {
             task_start = Some(start);
             prompt = Some(with_start_message(brief, args.prompt.as_deref()));
         }
-        let read_mail = promotion.is_none() && !core && resume.is_some() && prompt.is_none();
+        let read_mail = carries_mail && resume.is_some() && prompt.is_none();
         if read_mail && role.local.is_some() {
             let store = store.lock().expect("store poisoned");
             prompt = read_dispatch_mail(&store, &role.id)?;
@@ -3634,6 +3672,7 @@ impl Manager {
             None,
             task_start.as_ref().map(|start| &start.args),
             (read_mail && prompt.is_none()).then_some(&mut mail_prompt),
+            dialogue_source.as_ref(),
         )
         .map_err(|cause| window_close::keep_restore_reason(restore_limit, cause))?;
         let prompt = prompt.or(mail_prompt);
@@ -3646,9 +3685,13 @@ impl Manager {
                 .or(implicit_claude_home.as_deref()),
             launch.account.as_ref().map(|row| row.account_id.as_str()),
         )?;
-        launch.choice = choice;
+        launch.choice = if dialogue_resume {
+            Choice::Keep
+        } else {
+            choice
+        };
         launch.client_choice = client_choice;
-        if fixed_account.is_some() || gates.confirmation_pointer().is_some() {
+        if dialogue_resume || fixed_account.is_some() || gates.confirmation_pointer().is_some() {
             launch.saves_account = false;
         }
         if let Some(route) = &route {
@@ -3817,7 +3860,14 @@ impl Manager {
                 check_resume_binding(service, store, &role, &idle.binding, &launch.plan)?;
                 check_lease(store, &role, &current, expected, true)
             } else {
-                check_waiting_resume(service, store, Some((launch, expected)))
+                check_waiting_resume(service, store, Some((launch, expected)))?;
+                if dialogue_resume {
+                    let row = terminal(store, &launch.row.id)?;
+                    expect_generation(row.generation, Some(args.expect_generation))?;
+                    let current = dialogue_mode::Source::read(store, &row, expected)?;
+                    current.check(&launch.plan)?;
+                }
+                Ok(())
             }
         };
         let _order = operations.lock().expect("role operations poisoned");
@@ -3840,6 +3890,13 @@ impl Manager {
         {
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             let mut store = store.lock().expect("store poisoned");
+            if dialogue_resume
+                && session
+                    .running()
+                    .is_some_and(|process| process.managed_busy())
+            {
+                return Err(crate::pty::rest::refused(false));
+            }
             check_resume(&store, &launch)?;
             check_go_on(&store, &launch)?;
             launch.check_model(service, &store, &receipt.request.principal)?;
@@ -3870,13 +3927,23 @@ impl Manager {
         }
         // What the person had typed when the last check began.
         let position = std::cell::Cell::new(None);
+        let brought_back = std::cell::Cell::new(false);
         let result = (|| {
+            let stop = if dialogue_resume {
+                dialogue_mode::Stop::ModeSwitch {
+                    model: launch.plan.generation.binding.model.as_deref(),
+                }
+            } else if pristine.is_some() {
+                dialogue_mode::Stop::Pristine
+            } else {
+                dialogue_mode::Stop::Ordinary
+            };
             let _fence = self.wait_and_fence(
                 service,
                 store,
                 &session,
                 args.wait_ms.unwrap_or(0),
-                pristine.is_some(),
+                stop,
                 |store| {
                     if promotion.is_some() {
                         let current = live_role(store, &args.role_id)?;
@@ -3914,6 +3981,18 @@ impl Manager {
                             approval.sandbox(store, &launch.role)?.mode,
                         )?;
                     }
+                    if switching_running {
+                        let _ = person_stop::check_release(store, &launch.role, None)?;
+                        let before = store
+                            .claude_generation(&launch.row.id, args.expect_generation)
+                            .map_err(store_failure)?;
+                        brought_back.set(
+                            before.is_some_and(|adapter| adapter.brought_back)
+                                && session
+                                    .running()
+                                    .is_none_or(|process| !process.person_wrote()),
+                        );
+                    }
                     // The question who pays can have brought new limits since the launch was planned.
                     launch.check_account_before_stop(
                         service,
@@ -3923,6 +4002,9 @@ impl Manager {
                     )
                 },
             )?;
+            if switching_running {
+                launch.plan.generation.brought_back = brought_back.get();
+            }
             let replacing = session.replace_running(store);
             launch.replaces_running = replacing.is_some();
             if let Some(position) = pristine.filter(|_| !core)
@@ -5034,12 +5116,14 @@ impl Manager {
         store: &SharedStore,
         session: &'a Session,
         wait_ms: u32,
-        pristine: bool,
+        stop: dialogue_mode::Stop<'_>,
         recheck: impl Fn(&Store) -> Result<()>,
     ) -> Result<MutexGuard<'a, ()>> {
         // The pristine path takes the lifecycle lock immediately and rechecks that nobody else
         // has already requested a stop. Its writer position fences the stop below that check.
-        let _pending = (!pristine).then(|| session.pending_stop());
+        let _pending =
+            (!matches!(stop, dialogue_mode::Stop::Pristine)).then(|| session.pending_stop());
+        let dialogue_resume = matches!(stop, dialogue_mode::Stop::ModeSwitch { .. });
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
         loop {
             self.check_stopping()?;
@@ -5050,24 +5134,62 @@ impl Manager {
             let process = session.running();
             let refusal = {
                 let store = store.lock().expect("store poisoned");
-                if wait_ms == 0 || process.is_none() {
+                if (wait_ms == 0 && !dialogue_resume) || process.is_none() {
                     recheck(&store)?;
                     return Ok(fence);
                 }
                 let mut refusal = crate::pty::rest::refused(false);
-                if let Some(process) = process
-                    && let Some(adapter) = store
+                if let Some(process) = process {
+                    if let dialogue_mode::Stop::ModeSwitch { model } = stop
+                        && process.in_dialogue()
+                    {
+                        if process.managed_busy() {
+                            return Err(refusal);
+                        }
+                        let adapter = store
+                            .claude_generation(&session.id, process.generation)
+                            .map_err(store_failure)?;
+                        if !adapter.is_some_and(|adapter| {
+                            adapter.binding.session.verification == AdapterVerification::Verified
+                                && matches!(
+                                    adapter.binding.state,
+                                    AdapterState::WaitingInput | AdapterState::AtLimit
+                                )
+                                && (!adapter.ownership_delivery_unconfirmed()
+                                    || adapter.copy_turn_finished == Some(true))
+                        }) {
+                            return Err(refusal);
+                        }
+                        let last_write = process.writer.last_write();
+                        if process.writer.line_stands() {
+                            return Err(crate::pty::rest::refused(true));
+                        }
+                        recheck(&store)?;
+                        return if process.stop_for_mode_switch(last_write, model)? {
+                            Ok(fence)
+                        } else {
+                            Err(refusal)
+                        };
+                    }
+                    if let Some(adapter) = store
                         .claude_generation(&session.id, process.generation)
                         .map_err(store_failure)?
-                {
-                    let last_write = process.writer.last_write();
-                    if crate::pty::rest::stands(&adapter, &process.writer, last_write) {
-                        recheck(&store)?;
-                        if process.writer.stop_if_unchanged(last_write) {
-                            return Ok(fence);
+                    {
+                        let last_write = process.writer.last_write();
+                        if crate::pty::rest::stands(&adapter, &process.writer, last_write) {
+                            recheck(&store)?;
+                            let stopped = match stop {
+                                dialogue_mode::Stop::ModeSwitch { model } => {
+                                    process.stop_for_mode_switch(last_write, model)?
+                                }
+                                _ => process.writer.stop_if_unchanged(last_write),
+                            };
+                            if stopped {
+                                return Ok(fence);
+                            }
                         }
+                        refusal = crate::pty::rest::not_idle(&adapter, &process.writer);
                     }
-                    refusal = crate::pty::rest::not_idle(&adapter, &process.writer);
                 }
                 refusal
             };
@@ -5309,7 +5431,7 @@ pub(super) fn plan_start(
     starts: Option<&crate::wire::tasks::TaskAssignArgs>,
 ) -> Result<RoleLaunch> {
     plan_launch(
-        service, role, row, location, project, options, past, starts, None,
+        service, role, row, location, project, options, past, starts, None, None,
     )
 }
 
@@ -5324,12 +5446,14 @@ fn plan_launch(
     past: Option<&past::Selection>,
     starts: Option<&crate::wire::tasks::TaskAssignArgs>,
     mail_prompt: Option<&mut Option<String>>,
+    dialogue_source: Option<&dialogue_mode::Source>,
 ) -> Result<RoleLaunch> {
     let local_proof = crate::accounts::restore_proof::CodexStopRead::default();
     let mut limit_check = options.limit_check.unwrap_or_default();
     let codex_stop = limit_check.codex_stop.unwrap_or(&local_proof);
     limit_check.codex_stop = Some(codex_stop);
-    let unregistered = past.is_some() && options.account_id.is_none();
+    let unregistered =
+        (past.is_some() || dialogue_source.is_some()) && options.account_id.is_none();
     if role.local.is_some() {
         local::available()?;
         if role.client != AccountClient::OpenCode2
@@ -5600,8 +5724,12 @@ fn plan_launch(
         owner_home,
         account: &account,
         resume: options.resume,
-        model: role.model.as_deref(),
-        effort: role.effort.as_deref(),
+        model: dialogue_source
+            .and_then(|source| source.model.as_deref())
+            .or(role.model.as_deref()),
+        effort: dialogue_source
+            .and_then(|source| source.effort.as_deref())
+            .or(role.effort.as_deref()),
         prompt,
         title: role.shown_title(),
         forwarder: &forwarder,
@@ -5612,6 +5740,9 @@ fn plan_launch(
         None => client.adapter.launch(request, env, row.updated_at),
     }
     .map_err(|cause| not_launched(role.client, &cause))?;
+    if let Some(source) = dialogue_source {
+        source.check(&plan)?;
+    }
     plan.generation.released_undated_resume = released_undated_resume;
     plan.generation.pressed_with_held_dispatch = options.gates.pressed() && held_dispatch_for_reset;
     if options.resume.is_some() && scenario.is_none() && codex_rights::asked_for(&role) {

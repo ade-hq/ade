@@ -33,6 +33,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { SettingsSwitch } from "../components/SettingsSwitch";
+import { terminalsHosts } from "../actions/hosts";
 import { moveBlockedText, moveErrorText } from "./moves";
 import { refusedAgain, waitSentence } from "../waiting/agent-wait";
 import { PastSessions, createPastSessions } from "./PastSessions";
@@ -197,6 +198,16 @@ export function SingleAgent(props: {
     props.controls.setRoleView("terminal");
     props.onTerminals();
   };
+  const switchMode = (managed: boolean) => {
+    const current = roleTab();
+    if (!current) return false;
+    if (current.state === "running" || managed) toDialog();
+    else toScreen();
+    terminalsHosts.whenShown(props.controls.projectId(), (host) =>
+      host.switchDialogueMode(current.id, managed),
+    );
+    return true;
+  };
   const waiting = () => roleTab()?.waits ?? null;
   const away = useAway();
   /** The card's own «нет данных» says already that there is no connection. */
@@ -323,6 +334,7 @@ export function SingleAgent(props: {
                     places={props.places}
                     onDialog={toDialog}
                     onScreen={toScreen}
+                    onModeSwitch={switchMode}
                   />
                 )}
               </Show>
@@ -1922,6 +1934,7 @@ export function StartForm(props: {
             <SettingsSwitch
               class="single-agent-managed"
               label={strings.terminal.dialogue.composer.enable}
+              hint={strings.terminal.dialogue.composer.enableHint}
               checked={managed()}
               onChange={setManaged}
               disabled={busy()}

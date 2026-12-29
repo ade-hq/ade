@@ -482,6 +482,8 @@ function mainActions(ctx: ActionContext, noun: Target): Row[] {
     const running = role?.terminal?.state === "running";
     return [
       ...pick("role.dialogue", noun),
+      ...pick("role.modeTerminal", noun),
+      ...pick("role.modeDialogue", noun),
       ...pick(running ? "role.stop" : "role.start", noun),
       ...pick("role.restart", noun),
       ...pick("role.changeModel", noun),

@@ -4,6 +4,7 @@
 // never reused.
 import type { ClientIconId } from "../clients/marks";
 import { replacementLabel } from "../core/handover";
+import { dialogueModeLabel, dialogueModes } from "../dialogue/mode-switch";
 import { strings } from "../strings";
 import { agentPrograms, agents } from "../terminal/agents";
 import type {
@@ -216,6 +217,11 @@ function roleEntry(entry: {
 }
 
 const busyOnly = (facts: RoleFacts) => fromReason(facts, roleBusyReason(facts));
+
+const stoppedDialogueModes = (role: RoleItem) =>
+  !role.sandbox &&
+  role.terminal?.state !== "running" &&
+  dialogueModes(role.terminal).length > 0;
 
 function launchLabel(program: keyof typeof agents): string {
   return strings.shell.palette.actions[agents[program].command];
@@ -717,6 +723,32 @@ export const actionRegistry: readonly ActionEntry[] = [
     surfaces: everywhere,
     ops: [],
   } satisfies ActionEntry<"role">,
+  roleEntry({
+    id: "role.modeTerminal",
+    label: (target, ctx) => {
+      const tab = roleOf(ctx, target.roleId)?.terminal;
+      return tab
+        ? dialogueModeLabel(tab, false)
+        : strings.terminal.dialogue.mode.back;
+    },
+    stepLabel: () => strings.terminal.dialogue.mode.back,
+    keywords: () => [...text.keywords.terminal, ...text.keywords.resume],
+    effect: "run",
+    keep: (role) =>
+      !role.sandbox && dialogueModes(role.terminal).includes(false),
+    own: busyOnly,
+    ops: ["agent.relaunch"],
+  }),
+  roleEntry({
+    id: "role.modeDialogue",
+    label: () => strings.terminal.dialogue.mode.continueDialogue,
+    keywords: () => [...text.keywords.dialogue, ...text.keywords.resume],
+    effect: "run",
+    keep: (role) =>
+      !role.sandbox && dialogueModes(role.terminal).includes(true),
+    own: busyOnly,
+    ops: ["agent.relaunch"],
+  }),
   {
     id: "role.start",
     group: "agent",
@@ -728,7 +760,10 @@ export const actionRegistry: readonly ActionEntry[] = [
     effect: "run",
     targets: (ctx) =>
       ctx.roles
-        .filter((role) => role.terminal || role.waiting)
+        .filter(
+          (role) =>
+            (role.terminal || role.waiting) && !stoppedDialogueModes(role),
+        )
         .map((role) => ({
           kind: "role",
           projectId: role.projectId,
@@ -777,7 +812,7 @@ export const actionRegistry: readonly ActionEntry[] = [
         : text.labels.roleResume,
     keywords: () => [...text.keywords.resume, ...text.keywords.sameSession],
     effect: "run",
-    keep: (role) => !role.sandbox,
+    keep: (role) => !role.sandbox && !stoppedDialogueModes(role),
     own: (facts) => fromReason(facts, resumeReason(facts)),
     ops: ["agent.relaunch"],
     surfaces: computer,

@@ -261,6 +261,24 @@
   font-size: var(--text-title);
 }
 
+.dialogue-mode {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.dialogue-mode-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+}
+
+.dialogue-mode-buttons button {
+  min-block-size: var(--touch-target);
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
 .dialogue-note {
   margin: 0;
   color: var(--text-muted);
@@ -567,8 +585,7 @@
   resize: vertical;
 }
 
-.managed-composer button,
-.managed-enable {
+.managed-composer button {
   justify-self: start;
   min-block-size: 2.75rem;
 }
