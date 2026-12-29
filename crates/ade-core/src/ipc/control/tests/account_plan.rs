@@ -50,6 +50,7 @@ mod unknown_cost;
 mod unknown_limit;
 mod unread_wait;
 mod unseen_payer;
+mod viewed_tab;
 mod who_chose;
 mod window_close;
 

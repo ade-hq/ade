@@ -3,13 +3,13 @@ use super::*;
 mod person_stop;
 mod same_maker;
 
-async fn mutate(client: &mut Client, op: &str, args: Value) -> Value {
+pub(super) async fn mutate(client: &mut Client, op: &str, args: Value) -> Value {
     let response = client.mutation(op, args, Uuid::now_v7()).await;
     assert_eq!(response["ok"], true, "{op}: {response}");
     response["result"].clone()
 }
 
-fn dispatch(task_id: &Value, target: &Value, purpose: &str, note: &str) -> Value {
+pub(super) fn dispatch(task_id: &Value, target: &Value, purpose: &str, note: &str) -> Value {
     json!({
         "task_id": task_id,
         "to": {"kind":"role", "role_id": target["role"]["id"]},
@@ -113,7 +113,12 @@ async fn decide_dispatch(owner: &mut Client, approval: &Value, decision: &str) -
     ok(&decided)["approval"].clone()
 }
 
-async fn approve_dispatch(owner: &mut Client, project: &str, task: &Value, dispatcher: &Value) {
+pub(super) async fn approve_dispatch(
+    owner: &mut Client,
+    project: &str,
+    task: &Value,
+    dispatcher: &Value,
+) {
     let approval = pending_dispatch(owner, project, task, dispatcher).await;
     assert_eq!(
         decide_dispatch(owner, &approval, "approve").await["state"],
@@ -258,7 +263,7 @@ fn queue_entry(task: &Value, op_id: Uuid) -> &Value {
         .unwrap()
 }
 
-async fn settled(owner: &mut Client, task: &Value, op_id: Uuid, state: &str) -> Value {
+pub(super) async fn settled(owner: &mut Client, task: &Value, op_id: Uuid, state: &str) -> Value {
     tokio::time::timeout(BOUND, async {
         loop {
             let task = detail(owner, task).await;

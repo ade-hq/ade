@@ -232,7 +232,7 @@ async fn task_detail(client: &mut Client, task: &Value) -> Value {
     ok(&response)["task"].clone()
 }
 
-async fn terminal_call(window: &mut Client, op: &str, args: Value) -> Value {
+pub(super) async fn terminal_call(window: &mut Client, op: &str, args: Value) -> Value {
     window.id += 1;
     window
         .send(&json!({"t":"req","id":window.id,"op":op,"args":args}))
