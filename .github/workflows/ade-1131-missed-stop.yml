@@ -49,8 +49,8 @@ jobs:
           else
             bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
           fi
-          bun install --frozen-lockfile
-          bun run build
+      - run: bun install --frozen-lockfile
+      - run: bun run build
       - run: cargo clippy --locked -p ade-core --tests --features sandbox -- -D warnings
       - name: Check the first assertion of each case and all three controls
         run: |
