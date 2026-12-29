@@ -2098,7 +2098,7 @@ export function RoleTabHeader(props: {
   const refusedHere = () => (
     <Show when={windowRefusal()}>
       {(error) => (
-        <div onKeyDown={keepInDialog}>
+        <div class="role-options-refusal" onKeyDown={keepInDialog}>
           <StartError
             controls={props.controls}
             error={error()}
