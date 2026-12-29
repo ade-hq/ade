@@ -36,6 +36,8 @@ use super::{
 
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 const CODEX_STATE_DB: &str = "state_5.sqlite";
+const CODEX_PAYER_BUSY_WAIT: Duration = Duration::from_millis(200);
+const CODEX_PAYER_BUSY_RETRY: Duration = Duration::from_millis(10);
 /// The token of a subscription, which `claude setup-token` makes.
 const CLAUDE_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const CLAUDE_KEY: &str = "ANTHROPIC_API_KEY";
@@ -572,56 +574,104 @@ fn first_of(found: impl IntoIterator<Item = Shown>) -> Shown {
 /// A move requires the ADE shared store on both sides. Check its rollout as well as the
 /// thread metadata so that the file fallback uses the same provider.
 pub(crate) fn codex_saved_openai(service: &Service, id: &str) -> bool {
-    codex_saved_by_openai(service, id) == Some(true)
+    codex_shared_provider(service, id, Duration::ZERO) == Ok(Some(true))
 }
 
-/// `None` where the thread or its record cannot be read, or does not name a provider.
-fn codex_saved_by_openai(service: &Service, id: &str) -> Option<bool> {
-    let store = service.ensure_codex_store().ok()?;
+fn codex_shared_provider(
+    service: &Service,
+    id: &str,
+    busy_wait: Duration,
+) -> Result<Option<bool>, NoPlan> {
+    let store = service.ensure_codex_store().map_err(|_| NoPlan::Unproven)?;
     codex_provider_at(
+        service,
         &store.join("sessions"),
         &store.join("sqlite").join(CODEX_STATE_DB),
         id,
         None,
+        busy_wait,
     )
 }
 
 fn codex_provider_at(
+    service: &Service,
     sessions: &Path,
     database: &Path,
     id: &str,
     confined: Option<&dyn Paths>,
-) -> Option<bool> {
-    let rollout = crate::dialogue::codex::find_session_meta(sessions, id, confined)?;
-    if rollout["model_provider"].as_str()? != "openai" {
-        return Some(false);
+    busy_wait: Duration,
+) -> Result<Option<bool>, NoPlan> {
+    let Some(rollout) = crate::dialogue::codex::find_session_meta(sessions, id, confined)
+        .map_err(|_| NoPlan::Unproven)?
+    else {
+        return Ok(None);
+    };
+    if rollout["model_provider"].as_str().ok_or(NoPlan::Unproven)? != "openai" {
+        return Ok(Some(false));
     }
-    match std::fs::symlink_metadata(database) {
-        Err(error) => (error.kind() == ErrorKind::NotFound).then_some(true),
+    let openai = match std::fs::symlink_metadata(database) {
+        Err(error) if error.kind() == ErrorKind::NotFound => true,
         Ok(meta) if meta.is_file() && !is_link(&meta) => {
-            sqlite_provider(database, id).map(|openai| openai.unwrap_or(true))
+            sqlite_provider(service, database, id, busy_wait)?.unwrap_or(true)
         }
-        Ok(_) => None,
-    }
+        _ => return Err(NoPlan::Unproven),
+    };
+    Ok(Some(openai))
 }
 
-fn sqlite_provider(path: &Path, id: &str) -> Option<Option<bool>> {
+fn sqlite_provider(
+    _service: &Service,
+    path: &Path,
+    id: &str,
+    busy_wait: Duration,
+) -> Result<Option<bool>, NoPlan> {
     if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
-        return None;
+        return Err(NoPlan::Unproven);
     }
     let db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
-    .ok()?;
-    db.busy_timeout(std::time::Duration::ZERO).ok()?;
-    db.query_row(
-        "SELECT model_provider = 'openai' FROM threads WHERE id = ?1",
-        [id],
-        |row| row.get::<_, bool>(0),
-    )
-    .optional()
-    .ok()
+    .map_err(|_| NoPlan::Unproven)?;
+    db.busy_timeout(Duration::ZERO)
+        .map_err(|_| NoPlan::Unproven)?;
+    let deadline = Instant::now() + busy_wait;
+    loop {
+        let provider = db
+            .query_row(
+                "SELECT model_provider = 'openai' FROM threads WHERE id = ?1",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional();
+        match provider {
+            Ok(provider) => return Ok(provider),
+            Err(error)
+                if matches!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                ) =>
+            {
+                if busy_wait.is_zero() {
+                    return Err(NoPlan::Unproven);
+                }
+                // The test writer commits at this gate. Retry without counting the gate's pause.
+                #[cfg(test)]
+                if _service.pty.pass_codex_payer_busy() {
+                    continue;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(NoPlan::Unproven);
+                }
+                std::thread::sleep(remaining.min(CODEX_PAYER_BUSY_RETRY));
+                if Instant::now() >= deadline {
+                    return Err(NoPlan::Unproven);
+                }
+            }
+            Err(_) => return Err(NoPlan::Unproven),
+        }
+    }
 }
 
 fn sqlite_directory(value: &str, base: &Path, user_home: &Path) -> Option<PathBuf> {
@@ -647,16 +697,62 @@ fn sqlite_directory(value: &str, base: &Path, user_home: &Path) -> Option<PathBu
     Some(directory)
 }
 
-/// Use the same history location for plan admission and the approval shown on a named resume.
-/// An explicit location needs a readable thread record. A rollout lookup can also find that
-/// the provider is unknown.
+/// Admission accepts only a proven OpenAI provider. The default history keeps its
+/// original `None` for both missing and unreadable evidence.
 pub(super) fn resume_codex_provider(
     service: &Service,
     home: &Path,
     cwd: &Path,
     env: &Environment,
-    (id, store): (&str, CodexResumeStore),
+    thread: (&str, CodexResumeStore),
 ) -> Result<Option<bool>, NoPlan> {
+    read_resume_codex_provider(
+        service,
+        home,
+        cwd,
+        env,
+        thread,
+        ResumeProviderRead::Admission,
+    )
+}
+
+/// For disclosure and the replacement pause, `Ok(None)` means no rollout and
+/// `Err` means the provider could not be read. Call with no store lock held.
+pub(super) fn conversation_codex_provider(
+    service: &Service,
+    home: &Path,
+    cwd: &Path,
+    env: &Environment,
+    thread: (&str, CodexResumeStore),
+) -> Result<Option<bool>, NoPlan> {
+    read_resume_codex_provider(
+        service,
+        home,
+        cwd,
+        env,
+        thread,
+        ResumeProviderRead::Disclosure,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResumeProviderRead {
+    Admission,
+    Disclosure,
+}
+
+fn read_resume_codex_provider(
+    service: &Service,
+    home: &Path,
+    cwd: &Path,
+    env: &Environment,
+    (id, store): (&str, CodexResumeStore),
+    read: ResumeProviderRead,
+) -> Result<Option<bool>, NoPlan> {
+    let busy_wait = match read {
+        ResumeProviderRead::Admission => Duration::ZERO,
+        ResumeProviderRead::Disclosure => CODEX_PAYER_BUSY_WAIT,
+    };
     let fs = StdFs::new(service.platform.paths.clone());
     for (root, file) in codex_outer_configs(&fs, home, cwd) {
         if read_codex_config(&fs, root, file)?
@@ -687,31 +783,70 @@ pub(super) fn resume_codex_provider(
     } else if let Some(value) = inherited.filter(|_| !matches!(store, CodexResumeStore::Assigned)) {
         sqlite_directory(value, cwd, user_home)
     } else {
-        return match store {
+        let provider = match store {
             CodexResumeStore::Adopted => {
                 let paths = service.platform.paths.as_ref();
                 let home = paths.canonicalize(home).map_err(|_| NoPlan::Unproven)?;
                 let home = home.as_path();
-                Ok(codex_provider_at(
+                codex_provider_at(
+                    service,
                     &home.join("sessions"),
                     &home.join(CODEX_STATE_DB),
                     id,
                     Some(paths),
-                ))
+                    busy_wait,
+                )
             }
             CodexResumeStore::Assigned | CodexResumeStore::Legacy => {
-                Ok(codex_saved_by_openai(service, id))
+                codex_shared_provider(service, id, busy_wait)
             }
+        };
+        if read == ResumeProviderRead::Disclosure
+            && matches!(store, CodexResumeStore::Legacy)
+            && provider == Ok(None)
+            && crate::dialogue::codex::find_session_meta(&home.join("sessions"), id, None)
+                .map_err(|_| NoPlan::Unproven)?
+                .is_some()
+        {
+            // A legacy home can still resume locally without shared payer evidence.
+            return Err(NoPlan::Unproven);
+        }
+        return match read {
+            ResumeProviderRead::Admission => Ok(provider.ok().flatten()),
+            ResumeProviderRead::Disclosure => provider,
         };
     };
     let directory = fs
         .canonicalize(&directory.ok_or(NoPlan::Unproven)?)
         .map_err(|_| NoPlan::Unproven)?;
     let database = directory.join(CODEX_STATE_DB);
-    sqlite_provider(&database, id)
-        .flatten()
-        .map(Some)
-        .ok_or(NoPlan::Unproven)
+    // A configured row can still name the payer after the rollout has gone.
+    let provider = sqlite_provider(service, &database, id, busy_wait)?;
+    if read == ResumeProviderRead::Admission {
+        return provider.map(Some).ok_or(NoPlan::Unproven);
+    }
+    if provider == Some(false)
+        || (provider.is_some() && !matches!(store, CodexResumeStore::Adopted))
+    {
+        return Ok(provider);
+    }
+    let paths = service.platform.paths.as_ref();
+    let (home, confined) = match store {
+        CodexResumeStore::Adopted => (
+            paths
+                .canonicalize(home)
+                .map_err(|_| NoPlan::Unproven)?
+                .as_path()
+                .to_owned(),
+            Some(paths),
+        ),
+        _ => (home.to_owned(), None),
+    };
+    match crate::dialogue::codex::find_session_meta(&home.join("sessions"), id, confined) {
+        Ok(None) => Ok(None),
+        Ok(Some(_)) => provider.map(Some).ok_or(NoPlan::Unproven),
+        Err(_) => Err(NoPlan::Unproven),
+    }
 }
 
 /// The subscription launch strips these shell overrides before applying the settings

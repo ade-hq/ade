@@ -337,17 +337,7 @@ impl Service {
         cwd: &Path,
         env: &Environment,
     ) -> Option<PaidElsewhere> {
-        if row.account.has_no_plan() || self.accounts.proofs.names_a_key(row) {
-            return Some(PaidElsewhere::by_key());
-        }
-        let shown = self.route_shown(
-            row,
-            cwd,
-            &mut env.clone(),
-            CodexBilling::New,
-            Whose::AgentsOwn,
-        );
-        if let Err(NoPlan::Named(named)) = shown {
+        if let Some(named) = self.other_payer_from_settings(row, cwd, env) {
             return Some(named);
         }
         if row.account.client != AccountClient::Codex {
@@ -365,6 +355,55 @@ impl Service {
             (_, Ok(Some(false)) | Err(_)) | (CodexResumeStore::Adopted, Ok(None)) => {
                 Some(PaidElsewhere::unnamed())
             }
+            _ => None,
+        }
+    }
+
+    /// A saved Codex conversation's payer for preview, limit offers and a person's
+    /// paused replacement. The thread read may wait briefly on SQLite.
+    pub(crate) fn codex_conversation_payer(
+        &self,
+        row: &AccountRecord,
+        id: &str,
+        cwd: &Path,
+        env: &Environment,
+    ) -> Option<PaidElsewhere> {
+        if let Some(named) = self.other_payer_from_settings(row, cwd, env) {
+            return Some(named);
+        }
+        let Some(home) = self.account_home(row) else {
+            return Some(PaidElsewhere::unnamed());
+        };
+        let Ok(store) = self.codex_resume_store(row, true) else {
+            return Some(PaidElsewhere::unnamed());
+        };
+        let provider =
+            super::billing_route::conversation_codex_provider(self, &home, cwd, env, (id, store));
+        match (store, provider) {
+            (_, Ok(Some(false)) | Err(_)) | (CodexResumeStore::Adopted, Ok(None)) => {
+                Some(PaidElsewhere::unnamed())
+            }
+            _ => None,
+        }
+    }
+
+    fn other_payer_from_settings(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+    ) -> Option<PaidElsewhere> {
+        if row.account.has_no_plan() || self.accounts.proofs.names_a_key(row) {
+            return Some(PaidElsewhere::by_key());
+        }
+        match self.route_shown(
+            row,
+            cwd,
+            &mut env.clone(),
+            CodexBilling::New,
+            Whose::AgentsOwn,
+        ) {
+            Err(NoPlan::Named(named)) => Some(named),
             _ => None,
         }
     }
