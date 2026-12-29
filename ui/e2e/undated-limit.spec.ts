@@ -215,7 +215,20 @@ for (const width of [390, 1024, 1200] as const) {
 test(
   "ADE-1081 the stopped agent's undated wait leaves both project cards",
   { tag: ["@chromium", "@nightly-webkit"] },
-  async ({ page }) => {
+  async ({ page }, info) => {
+    async function capture(scene: string) {
+      for (const width of [390, 1200]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await shot(page, {
+          path: info.outputPath(`ade-1081-stopped-${scene}-ru-${width}.png`),
+          animations: "disabled",
+        });
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
+    }
     const since = new Date().toISOString();
     const inTeam = waiting(worker, since);
     const alone = waiting(solo, since);
@@ -240,6 +253,7 @@ test(
     ).toBeVisible();
     await publishTerminal(page, stopped(inTeam));
     await expect(accountRow).toHaveCount(0);
+    await capture("project");
 
     await page.goto(`/?project=${singleId}`);
     const advice = page.locator(
@@ -248,5 +262,6 @@ test(
     await expect(advice.getByText(copy.ru.tab, { exact: true })).toBeVisible();
     await publishTerminal(page, stopped(alone));
     await expect(advice).toHaveCount(0);
+    await capture("single");
   },
 );
