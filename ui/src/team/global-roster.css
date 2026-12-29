@@ -352,7 +352,7 @@
     :has(
       .role-launch-cost,
       > button,
-      button:is(:disabled, [aria-disabled="true"]) + .role-action-reason
+      button:is(:disabled, [aria-disabled="true"]) ~ .role-action-reason
     )
   ) {
     position: absolute;
@@ -374,7 +374,7 @@
   .global-roster-relaunch:not([data-checking-charges]):has(
       .role-launch-cost,
       > button,
-      button:is(:disabled, [aria-disabled="true"]) + .role-action-reason
+      button:is(:disabled, [aria-disabled="true"]) ~ .role-action-reason
     )
     > .role-tab-action
     > button {

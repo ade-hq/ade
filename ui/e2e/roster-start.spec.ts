@@ -988,6 +988,108 @@ test("ADE-1145 a lasting Start refusal stays visible beside its button", async (
   }
 });
 
+test("ADE-1145 a disabled sibling keeps its reason and height during Start", async ({
+  page,
+}) => {
+  const ready = stopped(1, "Исполнитель");
+  const blocked = stopped(2, "Ревьюер", true);
+  const held = {
+    ...blocked,
+    restore_limit: { resets_at: null },
+    agent: { ...blocked.agent, notes: ["lease_held"] },
+  } satisfies Common_Terminal;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(
+    page,
+    [ready, held],
+    {
+      accounts: [includedAccount, ...accounts.slice(1)],
+      planPreviews: {
+        [ready.agent.role_id]: planned,
+        [held.agent.role_id]: planned,
+      },
+      launches: ["started"],
+      holdRelaunch: true,
+    },
+    "common list",
+  );
+  const rows = page.locator(".global-roster .roster-item");
+  const item = rows.filter({
+    has: page.getByText(held.title, { exact: true }),
+  });
+  const reason = item
+    .locator(".role-action-reason")
+    .getByText(ru.terminal.role.leaseHeld, { exact: true });
+  const start = rows
+    .filter({ has: page.getByText(ready.title, { exact: true }) })
+    .locator(".global-roster-relaunch button");
+  await expect(start).toBeEnabled();
+  await expect(item.locator(".global-roster-relaunch button")).toBeDisabled();
+  await expectWholeRowWords(reason);
+  await page.evaluate(() => document.fonts.ready);
+  const height = () =>
+    item.evaluate((row) => row.getBoundingClientRect().height);
+  const before = await height();
+  await start.click();
+  await expect.poll(() => heldRelaunches(page)).toBe(1);
+  await expect(
+    item.locator(".global-roster-relaunch button"),
+  ).toHaveAccessibleDescription(ru.terminal.role.busy);
+  await expectWholeRowWords(reason);
+  expect(await height()).toBe(before);
+  expect(await heldRelaunches(page, true)).toBe(1);
+});
+
+test("ADE-1145 a shared charge notice leaves the next account visible on the other row", async ({
+  page,
+}) => {
+  const shared = {
+    ...paidAccount,
+    kind: "subscription" as const,
+    overage: "possible" as const,
+    label: "Claude, подписка",
+  };
+  const previous = {
+    client: includedAccount.client,
+    account_id: includedAccount.id,
+    resolved_by: "role",
+  } as const;
+  const first = { ...stopped(1, "Исполнитель"), accounts: [previous] };
+  const second = { ...stopped(2, "Ревьюер"), accounts: [previous] };
+  await open(
+    page,
+    [first, second],
+    {
+      accounts: [includedAccount, shared],
+      planPreviews: {
+        [first.agent.role_id]: chosenPreview(shared),
+        [second.agent.role_id]: chosenPreview(shared),
+      },
+    },
+    "common list",
+  );
+  const rows = page
+    .locator(".global-roster .roster-item")
+    .filter({ has: page.locator(".global-roster-relaunch") });
+  const warning = rows.locator(".role-launch-cost");
+  await expect(warning).toHaveCount(1);
+  await expect(warning).toHaveText(
+    ru.core.launchAccount.overagePossible(shared.label),
+  );
+  const other = rows.filter({ hasNot: page.locator(".role-launch-cost") });
+  const next = other.locator(".global-roster-next-account");
+  await expect(next).toHaveText("Дальше: " + shared.label);
+  await expectWholeRowWords(next);
+  const button = other.locator(".global-roster-relaunch button");
+  await expect(button).toBeEnabled();
+  const id = await warning.getAttribute("id");
+  expect(id).toBeTruthy();
+  expect(
+    (await button.getAttribute("aria-describedby"))?.split(/\s+/),
+  ).toContain(id);
+  expect(await starts(page)).toEqual([]);
+});
+
 test("ADE-1145 Start keeps the other rows and actions in place", async ({
   context,
 }, info) => {

@@ -2573,10 +2573,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
       return id ? { id, line } : undefined;
     },
     hasChargeDisclosure() {
-      const session = startSession();
-      return Boolean(
-        startChecksCharges() || sessionCost(session) || chargeAccount(session),
-      );
+      return Boolean(startCost());
     },
   });
   if (props.startOnly) return { startLine };
