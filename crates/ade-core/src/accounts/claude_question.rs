@@ -709,6 +709,7 @@ impl Service {
     }
 
     /// The reading of a Claude Code account from its client (accounts.md 4.1).
+    #[cfg_attr(test, track_caller)]
     pub(super) fn read_claude_limits(
         &self,
         id: &str,
@@ -720,6 +721,7 @@ impl Service {
 
     /// The reading, and whether the client was asked. `for_models`: a person or a form waits for
     /// the list of models, so it is asked for whatever its age, and waited for.
+    #[cfg_attr(test, track_caller)]
     pub(super) fn claude_reading(
         &self,
         id: &str,
@@ -729,6 +731,7 @@ impl Service {
         self.claude_reading_with(id, beside, for_models, &mut LimitRead::default())
     }
 
+    #[cfg_attr(test, track_caller)]
     fn claude_reading_with(
         &self,
         id: &str,
@@ -845,6 +848,7 @@ impl Service {
 
     /// Asks the client in the folder of `row` for the limits. What it says is stored, also when
     /// it comes after the caller has stopped waiting.
+    #[cfg_attr(test, track_caller)]
     pub(super) fn ask_claude(
         &self,
         row: &AccountRecord,
@@ -855,6 +859,7 @@ impl Service {
         self.ask_claude_recording(row, turn, ask, models, &mut LimitRead::default())
     }
 
+    #[cfg_attr(test, track_caller)]
     fn ask_claude_recording(
         &self,
         row: &AccountRecord,
@@ -917,6 +922,8 @@ impl Service {
             let state = state.clone();
             Box::new(move |output, last| claude_usage::after_answer(output, &state, asked, last))
         };
+        #[cfg(test)]
+        let caller = std::panic::Location::caller();
         let sent = {
             let charge_question = reading.charge_question.clone();
             let service = self.self_weak.get().cloned();
@@ -926,6 +933,16 @@ impl Service {
                     sent.store(true, Ordering::Relaxed);
                 }
                 if let Some(service) = service.and_then(|service| service.upgrade()) {
+                    #[cfg(test)]
+                    {
+                        let file = caller.file();
+                        let road = file.rsplit_once("/src/").map_or(file, |(_, road)| road);
+                        let tag = format!("{} road={road}:{}", row.account.id, caller.line());
+                        service
+                            .platform
+                            .trace
+                            .emit(&tag, None, Stage::Core("test.usage_origin"));
+                    }
                     service.accounts.proofs.asked_about_charges(&row, asked);
                 }
             })

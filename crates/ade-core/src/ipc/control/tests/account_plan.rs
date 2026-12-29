@@ -77,6 +77,7 @@ use super::*;
 
 const FIVE_HOURS: i64 = 5 * 60 * 60 * 1000;
 
+#[derive(Clone)]
 struct Account {
     id: String,
     home: PathBuf,
@@ -137,6 +138,10 @@ impl Account {
 
     /// For a caller that holds the store's lock itself.
     fn write_reading(&self, core: &Core, percent: u8, reset: i64, at: i64) {
+        self.write_reading_to(&core.db(), percent, reset, at);
+    }
+
+    fn write_reading_to(&self, db: &Connection, percent: u8, reset: i64, at: i64) {
         let source = if self.client == AccountClient::Codex {
             "codex_app_server"
         } else {
@@ -154,7 +159,7 @@ impl Account {
             "windows": [{"name":window, "used_percent":percent, "resets_at":timestamp(reset),
                          "window_minutes":300, "reached":full}],
         });
-        core.db().execute(
+        db.execute(
             "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(account_id) DO UPDATE SET reading=excluded.reading, read_at=excluded.read_at",
             params![self.id, reading.to_string(), at],
