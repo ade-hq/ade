@@ -2492,3 +2492,238 @@ async fn unrelated_codex_rollouts_leave_a_missing_payer_line_quiet() {
     assert!(ok(&answer).get("paid_elsewhere").is_none(), "{answer}");
     assert!(launches.try_recv().is_err());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_managed_codex_replacement_refuses_a_foreign_target_payer() {
+    waiting_for_a_routed_codex_replacement(true, RoutedCodexPayer::ForeignProvider).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_default_codex_replacement_refuses_a_foreign_target_payer() {
+    waiting_for_a_routed_codex_replacement(false, RoutedCodexPayer::ForeignProvider).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_default_codex_replacement_refuses_a_target_that_becomes_a_key() {
+    waiting_for_a_routed_codex_replacement(false, RoutedCodexPayer::TargetKey).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_managed_codex_replacement_starts_once_on_an_unchanged_target() {
+    waiting_for_a_routed_codex_replacement(true, RoutedCodexPayer::Unchanged).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_default_codex_replacement_starts_once_on_an_unchanged_target() {
+    waiting_for_a_routed_codex_replacement(false, RoutedCodexPayer::Unchanged).await;
+}
+
+enum RoutedCodexPayer {
+    ForeignProvider,
+    TargetKey,
+    Unchanged,
+}
+
+async fn waiting_for_a_routed_codex_replacement(by_plan: bool, change: RoutedCodexPayer) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (project, source, started, launch, database) =
+        started_with_shared_payer(&core, &mut owner, &launches).await;
+    let terminal = &started["terminal"];
+    let terminal_id = terminal["id"].as_str().unwrap();
+    let role_id = started["role"]["id"].as_str().unwrap();
+    let original = core.machine.identity_of(launch.pid).unwrap();
+    let target = Account::create_codex(&mut owner, "target").await;
+    target.catalogue(&[MODEL]);
+    super::paid_sign_in::trust_hooks(&core, &target);
+    ok(&owner
+        .req("account.check_sign_in", json!({"account_id":target.id}))
+        .await);
+    target.reading(&core, 20, now() + FIVE_HOURS);
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    let mut picker = directory_test_picker(&core).await;
+    if by_plan {
+        plan(&core, &project, &[(&target, None)], &[], false);
+        let preview = picker
+            .req(
+                "account.plan.preview",
+                json!({"project_id":project,"role_id":role_id,"client":"codex","session":"resume"}),
+            )
+            .await;
+        assert_eq!(ok(&preview)["next"]["account_id"], target.id, "{preview}");
+        assert_eq!(ok(&preview)["next"]["transition"], "resume", "{preview}");
+    } else {
+        assert_eq!(
+            shared
+                .lock()
+                .unwrap()
+                .project_account_plan(&project)
+                .unwrap()
+                .mode,
+            crate::store::account_plan::AccountPlanMode::Legacy
+        );
+        under_lock(&core, || {
+            core.db()
+                .execute("DELETE FROM role_accounts WHERE role_id = ?1", [role_id])
+                .unwrap();
+        });
+        for account in [&source, &target] {
+            ok(&owner
+                .req("account.set_default", json!({"account_id":account.id}))
+                .await);
+            let resolved = picker
+                .req(
+                    "account.resolve",
+                    json!({"project_id":project,"role_id":role_id,"client":"codex"}),
+                )
+                .await;
+            assert_eq!(
+                ok(&resolved)["binding"]["resolved_by"],
+                "client_default",
+                "{resolved}"
+            );
+            assert_eq!(
+                ok(&resolved)["binding"]["account_id"],
+                account.id,
+                "{resolved}"
+            );
+        }
+    }
+
+    let cwd = core.root.path().canonicalize().unwrap().join("team");
+    let mut env = crate::pty::lifecycle::terminal_environment(&service).unwrap();
+    crate::accounts::billing_route::subscription_environment(AccountClient::Codex, &mut env);
+    let read_payers = || {
+        let accounts = {
+            let store = shared.lock().unwrap();
+            [&source, &target].map(|account| store.account(&account.id).unwrap().unwrap())
+        };
+        accounts.map(|account| {
+            service
+                .codex_conversation_payer(&account, &launch.session, &cwd, &env)
+                .map(|payer| json!(payer))
+        })
+    };
+    assert_eq!(
+        read_payers(),
+        [None, None],
+        "both accounts are on the plan at the press"
+    );
+    assert!(move_states(&core, terminal).is_empty());
+
+    let mut args = stop(&started);
+    args["session"] = json!("resume");
+    args["expect_account_id"] = json!(target.id);
+    args["by_plan"] = json!(by_plan);
+    args["wait_ms"] = json!(20_000);
+    let mut replacement =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    tokio::select! {
+        response = &mut replacement => panic!("replacement answered before waiting: {:?}", response.unwrap()),
+        () = wait("the target replacement is waiting for the source to pause", || {
+            (service.pty.test_pending_stops(terminal_id) == 1).then_some(())
+        }) => {}
+    }
+    assert_eq!(core.machine.identity_of(launch.pid), Some(original.clone()));
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+    assert!(launches.try_recv().is_err());
+
+    let target_payer = match change {
+        RoutedCodexPayer::ForeignProvider => {
+            // Both accounts were admitted on the shared store. Give the source separate OpenAI
+            // evidence now, so a fresh read of the source would miss the target's new payer.
+            put_thread(
+                &source.home.join("shared-state/state_5.sqlite"),
+                &launch.session,
+                "openai",
+            );
+            write_config(&source, CATALOGUE);
+            assert_eq!(
+                rusqlite::Connection::open(database)
+                    .unwrap()
+                    .execute(
+                        "UPDATE threads SET model_provider = 'local-ollama' WHERE id = ?1",
+                        [&launch.session],
+                    )
+                    .unwrap(),
+                1
+            );
+            Some(json!({"kind":"way"}))
+        }
+        RoutedCodexPayer::TargetKey => {
+            let mut other = core.owner().await;
+            let updated = other
+                .req(
+                    "account.update",
+                    json!({"account_id":target.id,"kind":"api_key"}),
+                )
+                .await;
+            assert_eq!(ok(&updated)["account"]["kind"], "api_key", "{updated}");
+            Some(json!({"kind":"key"}))
+        }
+        RoutedCodexPayer::Unchanged => None,
+    };
+    assert_eq!(
+        read_payers(),
+        [None, target_payer.clone()],
+        "only the target's current payer decides whether the replacement may start"
+    );
+
+    {
+        let mut store = shared.lock().unwrap();
+        let mut adapter = store.claude_generation(terminal_id, 1).unwrap().unwrap();
+        if let Some(last_write) = service.pty.test_prompt_last_write(terminal_id) {
+            adapter.input(last_write);
+        }
+        adapter.binding.idle_confirmed_at = Some(crate::supervisor::timestamp(now()));
+        store.save_claude(terminal_id, &adapter).unwrap();
+    }
+
+    let response = tokio::time::timeout(BOUND, replacement)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(move_states(&core, terminal).is_empty(), "{response}");
+    if target_payer.is_none() || response["ok"] == true {
+        // A baseline failure counts only after the target has actually launched.
+        let result = ok(&response);
+        assert_account(result, &target);
+        assert_eq!(&result["terminal"]["id"], &terminal["id"], "{response}");
+        assert_eq!(result["terminal"]["generation"], 2, "{response}");
+        let resumed = launches
+            .recv_timeout(BOUND)
+            .expect("the replacement launched on the target");
+        assert_eq!(resumed.session, launch.session, "{response}");
+        assert_eq!(
+            resumed.env.get(OsStr::new("CODEX_HOME")),
+            Some(target.home.as_os_str())
+        );
+        assert!(core.machine.identity_of(launch.pid).is_none());
+        assert!(launches.try_recv().is_err(), "{response}");
+        assert!(
+            target_payer.is_none(),
+            "replacement started on the target with the changed payer {target_payer:?}: {response}"
+        );
+        return;
+    }
+
+    assert_eq!(response["error"]["code"], "conflict", "{response}");
+    assert_eq!(response["error"]["admitted"], true, "{response}");
+    assert_eq!(
+        response["error"]["details"]["state"], "terms_changed",
+        "{response}"
+    );
+    assert_eq!(core.machine.identity_of(launch.pid), Some(original));
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+    assert!(
+        shared
+            .lock()
+            .unwrap()
+            .claude_generation(terminal_id, 2)
+            .unwrap()
+            .is_none()
+    );
+    assert!(launches.try_recv().is_err(), "{response}");
+}
