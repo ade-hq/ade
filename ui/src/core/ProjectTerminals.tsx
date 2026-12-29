@@ -862,15 +862,15 @@ export function createProjectTerminals(
     if (!connected || busy()) return;
     const focus = rememberFullLimitOpener();
     setAttemptedAgent(undefined);
-    setManagedLaunch(undefined);
     if (op === "agent.start" && "role" in args)
       setAttemptedLaunch({ op, args, onSuccess });
     else if (op === "agent.relaunch" && "session" in args && !mode)
       setAttemptedLaunch({ op, args, replaces, roster });
     else setAttemptedLaunch(undefined);
     const attempted = attemptedLaunch();
+    let launch: ManagedLaunch | undefined;
     if (op === "agent.start" && "role" in args && args.managed) {
-      setManagedLaunch({ op, args, onSuccess });
+      launch = { op, args, onSuccess };
     } else if (
       op === "agent.relaunch" &&
       "session" in args &&
@@ -881,9 +881,11 @@ export function createProjectTerminals(
             tab.agent?.notes.includes("managed_dialogue"),
         ))
     ) {
-      setManagedLaunch({ op, args, mode });
+      launch = { op, args, mode };
     }
-    const modeLaunch = mode && managedLaunch();
+    setManagedLaunch(launch);
+    // The signal still holds the previous launch until the next flush.
+    const modeLaunch = mode && launch;
     // Choosing the terminal during a download leaves its earlier launch behind.
     const abandonedModeLaunch = () =>
       Boolean(modeLaunch && managedLaunch() !== modeLaunch);

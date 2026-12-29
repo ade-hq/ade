@@ -102,6 +102,7 @@ function bridge({
   const relaunches: Args<"agent.relaunch">[] = [];
   const permissionReplies: string[] = [];
   let managedReply: number | undefined;
+  let verifyTerminalFallback = false;
   let refuseTerminalRelaunch = false;
   let statusReads = 0;
   let statusRead: Result<"dialogue.turn"> | undefined;
@@ -240,6 +241,7 @@ function bridge({
     },
     ADE_MANAGED_REFUSE(reason: "package_unavailable" | "client_version") {
       if (managedReply === undefined) throw new Error("Missing managed launch");
+      verifyTerminalFallback = reason === "client_version";
       failure(
         managedReply,
         reason === "client_version" ? "unsupported" : "unavailable",
@@ -436,8 +438,16 @@ function bridge({
                 notes: terminal.agent.notes.filter(
                   (note) => note !== "managed_dialogue",
                 ),
+                session: verifyTerminalFallback
+                  ? {
+                      ...terminal.agent.session,
+                      verification: "pending",
+                      resumable: false,
+                    }
+                  : terminal.agent.session,
               },
             });
+            verifyTerminalFallback = false;
             reply(frame.id, { terminal });
             break;
           }
@@ -1181,11 +1191,11 @@ for (const locale of ["ru", "en"] as const) {
           }),
         ).toBeVisible();
       }
-      await draft.fill(
+      const draftText =
         locale === "ru"
           ? "Сверь вывод последнего запуска."
-          : "Compare the output of the last run.",
-      );
+          : "Compare the output of the last run.";
+      await draft.fill(draftText);
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
@@ -1200,6 +1210,8 @@ for (const locale of ["ru", "en"] as const) {
           window as unknown as { ADE_MANAGED_EXIT: () => void }
         ).ADE_MANAGED_EXIT(),
       );
+      const fixture = switchFixture(page);
+      const source = await fixture.terminal();
       const role = page.locator(".role-tab-header");
       const start = page.locator(".dialogue-head").getByRole("button", {
         name: locale === "ru" ? "Продолжить в диалоге" : "Continue in Dialogue",
@@ -1289,6 +1301,10 @@ for (const locale of ["ru", "en"] as const) {
       expect(first).toEqual(attempt);
       expect(attempt?.session).toBe("resume");
       expect(attempt?.managed).toBe(true);
+      expect(attempt?.expect_generation).toBe(source.generation);
+      expect(attempt?.wait_ms).toBeUndefined();
+      expect(await fixture.terminal()).toEqual(source);
+      await expect(draft).toHaveValue(draftText);
       await refusal.scrollIntoViewIfNeeded();
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
@@ -1302,6 +1318,34 @@ for (const locale of ["ru", "en"] as const) {
       await fallback.click();
       await expect(refusal).toHaveCount(0);
       await expect(draft).toHaveCount(0);
+      await expect(page.locator(".role-view-terminal")).toBeVisible();
+      const verifying = page.getByText(
+        locale === "ru"
+          ? "Проверяем, что открылась та же сессия"
+          : "Checking that the same session opened",
+        { exact: true },
+      );
+      await expect(verifying).toBeVisible();
+      await fixture.verify();
+      await expect(verifying).toBeHidden();
+      const resumed = await fixture.terminal();
+      expect(resumed).toMatchObject({
+        id: source.id,
+        generation: source.generation + 1,
+        state: "running",
+        accounts: source.accounts,
+        agent: {
+          role_id: source.agent?.role_id,
+          model: source.agent?.model,
+          effort: source.agent?.effort,
+          session: {
+            id: source.agent?.session.id,
+            resumable: true,
+            verification: "verified",
+          },
+        },
+      });
+      expect(resumed.agent?.notes.includes("managed_dialogue")).toBe(false);
       expect(await relaunches()).toEqual([
         first,
         attempt,
