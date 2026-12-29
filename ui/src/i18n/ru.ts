@@ -5454,7 +5454,10 @@ export const ru: typeof en = {
         idle: (count: number) =>
           `Проекты без нагрузки (${numbers.format(count)})`,
         approximate: "ОЗУ по проектам и процессам показана приблизительно.",
-        cpuAmount: (hundredths: number) => numbers.format(hundredths / 100),
+        cpuAmount: (hundredths: number) =>
+          hundredths > 0 && hundredths < 100
+            ? "<1"
+            : numbers.format(Math.round(hundredths / 100)),
         ramAmount: (tenths: number) => numbers.format(tenths / 10),
       },
     },

@@ -5417,7 +5417,10 @@ export const en = {
         idle: (count: number) =>
           `Projects without load (${numbers.format(count)})`,
         approximate: "RAM use by project and process is approximate.",
-        cpuAmount: (hundredths: number) => numbers.format(hundredths / 100),
+        cpuAmount: (hundredths: number) =>
+          hundredths > 0 && hundredths < 100
+            ? "<1"
+            : numbers.format(Math.round(hundredths / 100)),
         ramAmount: (tenths: number) => numbers.format(tenths / 10),
       },
     },

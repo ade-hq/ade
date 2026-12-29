@@ -38,7 +38,7 @@ function LoadRow(props: {
   label: string;
   load: Events_process_load;
   class?: string;
-  machineRam?: number | null;
+  machineRam?: number | "below-tenth" | null;
   includedInRemainder?: boolean;
   /** The agent client a terminal row runs, marked before its name. */
   client?: ClientIconId;
@@ -80,7 +80,9 @@ function LoadRow(props: {
           ? text.processRam(props.load.rss_bytes)
           : props.machineRam === null
             ? noValue
-            : machineText.ramAmount(props.machineRam)}
+            : props.machineRam === "below-tenth"
+              ? "<" + machineText.ramAmount(1)
+              : machineText.ramAmount(props.machineRam)}
       </td>
     </tr>
   );
@@ -191,6 +193,12 @@ export function MachineBreakdown(props: {
   const ramAttribution = () => sample()?.ram_attribution;
   const memory = (bytes: number | undefined) =>
     bytes === undefined ? null : ramTenths(bytes);
+  const projectMemory = (id: string) => {
+    const bytes = ramAttribution()?.projects[id];
+    return bytes !== undefined && bytes > 0 && ramTenths(bytes) === 0
+      ? ("below-tenth" as const)
+      : memory(bytes);
+  };
   const ramRemaining = createMemo(() => {
     const ram = ramAttribution();
     if (!ram) return null;
@@ -225,9 +233,7 @@ export function MachineBreakdown(props: {
                   class="ov-load-machine-project"
                   label={project.name}
                   load={project.load}
-                  machineRam={memory(
-                    ramAttribution()?.projects[project.project_id],
-                  )}
+                  machineRam={projectMemory(project.project_id)}
                 />
               )}
             </For>
@@ -278,9 +284,7 @@ export function MachineBreakdown(props: {
                     <LoadRow
                       label={project.name}
                       load={project.load}
-                      machineRam={memory(
-                        ramAttribution()?.projects[project.project_id],
-                      )}
+                      machineRam={projectMemory(project.project_id)}
                     />
                   )}
                 </For>

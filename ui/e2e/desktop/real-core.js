@@ -2420,7 +2420,10 @@
             const label = text(row.querySelector("th"));
             const cell = row.querySelector(".ov-load-rss");
             if (!shown(cell)) return null;
-            const value = toTenths(text(cell));
+            const value =
+              row.matches(".ov-load-machine-project") && text(cell) === "<0,1"
+                ? 0
+                : toTenths(text(cell));
             if (row.matches(".ov-load-machine-project")) projectCount += 1;
             if (label === "Система и остальное") remainderCount += 1;
             if (value === null) {
