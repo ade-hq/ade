@@ -724,7 +724,7 @@ export function createPaletteContext(deps: {
     },
     // As in «⋯»: recovery for any role with control fields, compaction
     // where the role may change it.
-    roleForms: (roleId) => {
+    roleForms: (roleId, client) => {
       const control = source.control?.();
       const set =
         control?.offered === true
@@ -734,7 +734,7 @@ export function createPaletteContext(deps: {
         recovery: set !== undefined,
         compaction:
           control?.offered === true &&
-          compactionEditable(control.actions, roleId, set),
+          compactionEditable(control.actions, roleId, set, client),
       };
     },
     get recent() {

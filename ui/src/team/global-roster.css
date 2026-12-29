@@ -278,6 +278,25 @@
   display: none;
 }
 
+/* On the phone the link and Start share a frame, but keep separate hit areas. */
+@container (width < 36rem) {
+  .global-roster .roster-item:has(> .global-roster-relaunch) {
+    border: 1px solid var(--glass-edge);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .global-roster .roster-item:has(> .global-roster-relaunch) > .agent-row {
+    border: 0;
+    padding-block-end: var(--space-1);
+  }
+
+  .global-roster-relaunch {
+    padding-inline: var(--space-4);
+    box-sizing: border-box;
+  }
+}
+
 @container (width < 52rem) {
   .global-roster .roster-item:has(> .global-roster-relaunch) .agent-row-state {
     flex-basis: 100%;
@@ -328,6 +347,22 @@
       )
       minmax(11rem, 1fr) minmax(0, 0.9fr)
       var(--roster-action-width) var(--roster-arrow-width);
+  }
+
+  /* Two lines for an unknown model fit the same 2rem as the role mark.
+     Keep the client icon beside both lines, outside the first line box. */
+  .global-roster .agent-row-model:not([title]) {
+    white-space: normal;
+    line-height: 1rem;
+  }
+
+  .global-roster .agent-row-model:not([title]) > .client-name {
+    display: flex;
+    align-items: center;
+  }
+
+  .global-roster .agent-row-model:not([title]) .client-mark {
+    margin-inline-end: 0;
   }
 
   .global-roster .agent-row[data-live] .agent-row-state {
@@ -389,7 +424,10 @@
     inset-inline-end: var(--roster-action-end);
   }
 
-  .global-roster-relaunch:not([data-checking-charges]) .role-action-label {
+  .global-roster-relaunch:not([data-checking-charges])
+    > .role-tab-action
+    > button
+    .role-action-label {
     max-inline-size: 100%;
     white-space: normal;
     line-height: 1.1;
@@ -411,7 +449,7 @@
 
   .global-roster .roster-item:has(> .global-roster-relaunch) > .agent-row {
     grid-area: 1 / 1;
-    grid-template-columns: auto minmax(0, 1fr) 6.25rem auto;
+    grid-template-columns: auto minmax(0, 1fr) 7.75rem auto;
     grid-template-areas:
       "mark name . open"
       "mark details . open";
@@ -427,21 +465,24 @@
     align-self: center;
     justify-self: end;
     margin-inline-end: calc(var(--space-4) + 1.25rem + var(--space-3) + 1px);
-    max-inline-size: 6.25rem;
+    max-inline-size: 7.75rem;
     z-index: 1;
+  }
+
+  .global-roster-relaunch
+    > .role-tab-action
+    > button.primary
+    .role-action-label {
+    white-space: normal;
   }
 }
 
 @container (52rem <= width < 65rem) {
-  .global-roster :is(.roster-columns, .roster-item) {
-    --roster-action-width: 5.5rem;
-  }
-
   .global-roster :is(.roster-columns, .agent-row) {
     grid-template-columns:
       2.5rem minmax(0, 1.1fr) minmax(8.75rem, 1fr)
       minmax(var(--roster-account-width, 0px), 1.2fr)
-      minmax(7rem, 1fr) minmax(5rem, 0.7fr)
+      minmax(8.25rem, 1fr) minmax(5rem, 0.7fr)
       var(--roster-action-width) var(--roster-arrow-width);
   }
 }

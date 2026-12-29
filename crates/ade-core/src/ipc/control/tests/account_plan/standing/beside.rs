@@ -335,8 +335,8 @@ async fn a_pressed_resume_renews_expired_charge_evidence_on_its_own_account() {
     if !has_a_probe() {
         return;
     }
-    let (core, vendor, mut owner, pair, one) =
-        alone(looks_often("reading_min_interval_ms = 1\n")).await;
+    // Keep the periodic gate check from asking again beside the pressed resume.
+    let (core, vendor, mut owner, pair, one) = alone(looks_often("")).await;
     ok(&owner
         .req(
             "account.update",
@@ -354,8 +354,30 @@ async fn a_pressed_resume_renews_expired_charge_evidence_on_its_own_account() {
     tokio::task::spawn_blocking(move || read.read_limits_for_start(&account_id).unwrap())
         .await
         .unwrap();
-    let at = now() - 6 * MINUTE;
+    let service = core.service();
+    let first = now();
+    service.pty.gates_due(&pair.first.id, first);
+    wait("the account clock to finish its first check", || {
+        service
+            .pty
+            .test_gate_rescheduled_after(&pair.first.id, first)
+            .then_some(())
+    })
+    .await;
+    let age = 6 * MINUTE;
+    let at = now() - age;
     under_lock(&core, || {
+        // The same question set the charge evidence and both minimum read intervals.
+        service.accounts.limits.age_beside(age);
+        assert_eq!(
+            core.db()
+                .execute(
+                    "UPDATE account_readings SET read_at = read_at - ?2 WHERE account_id = ?1",
+                    params![pair.first.id, age],
+                )
+                .unwrap(),
+            1
+        );
         assert_eq!(
             core.db()
                 .execute(

@@ -2249,6 +2249,23 @@ impl Manager {
         }
     }
 
+    /// A limit read can publish the new answer before the recovery writer catches up.
+    /// The recovery time travels in role.updated. Recheck task status even if the tab stayed the same.
+    pub(crate) fn publish_recovery_wait(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: TerminalRecord,
+    ) -> Result<()> {
+        let Some(view) = self.stopped_limit_view(service, store, &row)? else {
+            return self.publish_updated(service, store, row);
+        };
+        service.hub.publish_if_limit_changed(view);
+        crate::tasks::status::terminal_changed(service, store, &row);
+        self.wait_changed.notify_waiters();
+        Ok(())
+    }
+
     fn refresh_stopped_limit(
         &self,
         service: &Service,

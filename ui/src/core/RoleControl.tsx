@@ -592,13 +592,15 @@ export function RoleSetOptions(props: {
   );
 }
 
-/** The role in `set` may have its compaction settings changed here. */
+/** Claude Code can reread files for an eligible role after a summary. */
 export function compactionEditable(
   control: ControlActions | undefined,
   roleId: string,
   set: Common_ControlSet | undefined,
+  client: Common_AccountClient | undefined,
 ): boolean {
   return (
+    client === "claude_code" &&
     !!control?.localRoleSettings() &&
     set !== undefined &&
     ((set !== "worker" && set !== "reviewer") || control.standingRole(roleId))
@@ -608,13 +610,16 @@ export function compactionEditable(
 export function useRoleCompaction(
   roleId: () => string,
   set: () => Common_ControlSet | undefined,
+  client: () => Common_AccountClient,
 ) {
   const actions = useControlActions();
-  return () => compactionEditable(actions() ?? undefined, roleId(), set());
+  return () =>
+    compactionEditable(actions() ?? undefined, roleId(), set(), client());
 }
 
 export function RoleCompactionForm(props: {
   roleId: string;
+  client: Common_AccountClient;
   current: Common_ControlRole;
   onClose: () => void;
 }) {
@@ -623,6 +628,7 @@ export function RoleCompactionForm(props: {
   const eligible = useRoleCompaction(
     () => props.roleId,
     () => props.current.set,
+    () => props.client,
   );
   const [reread, setReread] = createSignal(
     props.current.idle_compaction ?? false,
@@ -634,6 +640,9 @@ export function RoleCompactionForm(props: {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   const answer = createAnswerView(error, busy);
+  const hintId = createUniqueId();
+  const restartHint = hintId + "-restart";
+  const correctionsHint = hintId + "-corrections";
   let checkbox: HTMLInputElement | undefined;
   onSettled(() => focusQuietly(checkbox));
 
@@ -692,6 +701,10 @@ export function RoleCompactionForm(props: {
           <span aria-hidden="true">×</span>
         </button>
       </div>
+      <p class="role-reread-hint">{strings.control.projectCompaction.intro}</p>
+      <p class="role-reread-hint">
+        {strings.control.projectCompaction.optionalRole}
+      </p>
       <label class="role-reread-toggle">
         <input
           ref={(element) => (checkbox = element)}
@@ -703,26 +716,36 @@ export function RoleCompactionForm(props: {
         <span>{text.rereadAfterCompaction}</span>
       </label>
       <Show when={eligible() && reread()}>
-        <label class="single-agent-field">
-          <span>{text.restartPath}</span>
+        <div class="single-agent-field">
+          <label for={restartHint + "-input"}>{text.restartPath}</label>
           <input
             type="text"
+            id={restartHint + "-input"}
+            aria-describedby={restartHint}
             value={restart()}
             required
             disabled={busy()}
             onInput={(event) => setRestart(event.currentTarget.value)}
           />
-        </label>
-        <label class="single-agent-field">
-          <span>{text.correctionsPath}</span>
+          <span class="muted" id={restartHint}>
+            {text.restartPathHelp}
+          </span>
+        </div>
+        <div class="single-agent-field">
+          <label for={correctionsHint + "-input"}>{text.correctionsPath}</label>
           <input
             type="text"
+            id={correctionsHint + "-input"}
+            aria-describedby={correctionsHint}
             value={corrections()}
             required
             disabled={busy()}
             onInput={(event) => setCorrections(event.currentTarget.value)}
           />
-        </label>
+          <span class="muted" id={correctionsHint}>
+            {text.correctionsPathHelp}
+          </span>
+        </div>
         <p class="role-reread-hint">{text.rereadHint}</p>
       </Show>
       <div class="approval-actions">

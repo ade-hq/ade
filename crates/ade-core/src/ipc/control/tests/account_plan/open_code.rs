@@ -17,30 +17,32 @@ mod reading_time;
 
 /// The role's running agent and its accounts, as the store has them for OpenCode.
 pub(super) fn on_opencode(core: &Core, started: &Value, pair: &Pair) {
-    let mut db = core.db();
-    let stored = db.transaction().unwrap();
-    for account in [&pair.first, &pair.second] {
-        let changed = stored.execute(
-            "UPDATE accounts SET client = 'open_code2' WHERE id = ?1",
-            [&account.id],
+    under_lock(core, || {
+        let mut db = core.db();
+        let stored = db.transaction().unwrap();
+        for account in [&pair.first, &pair.second] {
+            let changed = stored.execute(
+                "UPDATE accounts SET client = 'open_code2' WHERE id = ?1",
+                [&account.id],
+            );
+            assert_eq!(changed.unwrap(), 1);
+        }
+        let role = stored.execute(
+            "UPDATE roles SET client = 'open_code2' WHERE id = ?1",
+            [started["role"]["id"].as_str()],
         );
-        assert_eq!(changed.unwrap(), 1);
-    }
-    let role = stored.execute(
-        "UPDATE roles SET client = 'open_code2' WHERE id = ?1",
-        [started["role"]["id"].as_str()],
-    );
-    let generation = stored.execute(
-        "UPDATE generations SET launch = json_set(launch,
+        let generation = stored.execute(
+            "UPDATE generations SET launch = json_set(launch,
            '$.client', 'open_code2', '$.session_id', 'ses_fixture',
            '$.adapter.binding.client', 'open_code2',
            '$.adapter.binding.session.client', 'open_code2',
            '$.adapter.binding.session.id', 'ses_fixture')
          WHERE terminal_id = ?1 AND n = 1",
-        [started["terminal"]["id"].as_str()],
-    );
-    assert_eq!((role.unwrap(), generation.unwrap()), (1, 1));
-    stored.commit().unwrap();
+            [started["terminal"]["id"].as_str()],
+        );
+        assert_eq!((role.unwrap(), generation.unwrap()), (1, 1));
+        stored.commit().unwrap();
+    });
 }
 
 /// Event: the person opens the replacement of a working OpenCode role and goes on with its session.

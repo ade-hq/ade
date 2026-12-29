@@ -3073,11 +3073,12 @@ const roleArrivals: Arrival[] = [
   },
   {
     // The single agent may change it; its header is on «Обзор».
-    name: "«Перечитывание после сжатия» (review B40)",
+    name: "«Память после длинного разговора» (review B40)",
     core: "control",
     project: singleId,
     tab: "settings",
-    choose: (palette) => step(palette, "Перечитывание после сжатия", "Сайт"),
+    choose: (palette) =>
+      step(palette, "Память после длинного разговора", "Сайт"),
     to: { project: singleId, tab: "overview" },
     focus: 'input[type="checkbox"]',
   },
@@ -3205,6 +3206,84 @@ async function followMail(palette: Locator, page: Page, button: string) {
   await view.getByRole("button", { name: button, exact: true }).click();
   await expect(view).toBeHidden();
 }
+
+for (const locale of ["ru", "en"] as const)
+  for (const width of [390, 1200])
+    test(`@webkit memory search and role settings at ${width}px in ${locale}`, async ({
+      page,
+    }, info) => {
+      const russian = locale === "ru";
+      const name = russian
+        ? "Память после длинного разговора"
+        : "Memory after a long conversation";
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript((language) => {
+        localStorage.setItem("ade.ui.language.v1", language);
+      }, locale);
+      await addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+      });
+      await page.goto(`/?project=${singleId}&tab=settings`);
+      const palette = page.getByRole("dialog", { name: words[locale].palette });
+      await page.keyboard.press("Control+K");
+      await palette
+        .getByRole("combobox")
+        .fill(russian ? "пересказ" : "summary");
+      const result = palette.getByRole("option", { name, exact: true });
+      await expect(result).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        path: info.outputPath(`ade-1058-search-${locale}-${width}.png`),
+        animations: "disabled",
+      });
+      await result.click();
+      await pick(palette, name, "Сайт");
+
+      const form = page.getByRole("form", { name, exact: true });
+      await expect(form).toBeVisible();
+      await expect(
+        form.getByText(
+          russian
+            ? "Когда разговор с агентом становится слишком длинным, программа сжимает его в краткий пересказ, и часть договорённостей может потеряться. Если память включена, после пересказа adehq передаёт Claude Code выдержки из выбранных файлов, чтобы агент вспомнил правила и то, на чём остановился."
+            : "When a conversation gets too long, the program shortens it to a summary, and some of what was agreed can be lost. If memory is on, adehq gives Claude Code excerpts from the selected files after the summary to help the agent remember the rules and where it left off.",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await form
+        .getByRole("checkbox", {
+          name: russian
+            ? "Возвращать файлы после пересказа"
+            : "Bring files back after a summary",
+        })
+        .check();
+      await expect(
+        form.getByRole("textbox", {
+          name: russian
+            ? "Где остановился: текущие дела"
+            : "Where the agent left off: current work",
+        }),
+      ).toHaveAccessibleDescription(
+        russian
+          ? "Файл, куда агент записывает, что сделано и что дальше"
+          : "The file where the agent records what it has done and what to do next",
+      );
+      await expect(
+        form.getByRole("textbox", {
+          name: russian ? "Ваши замечания" : "Your feedback",
+        }),
+      ).toHaveAccessibleDescription(
+        russian
+          ? "Файл, куда агент записывает ошибки, на которые вы указали, чтобы их не повторять"
+          : "The file where the agent records mistakes you pointed out so it can avoid repeating them",
+      );
+      await shot(page, {
+        path: info.outputPath(`ade-1058-role-${locale}-${width}.png`),
+        animations: "disabled",
+      });
+    });
 
 const taskArrivals: Arrival[] = [
   {

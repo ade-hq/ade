@@ -951,8 +951,12 @@ for (const locale of locales)
       const file = (title: string, name: string) =>
         row(title).getByRole("combobox", { name, exact: true });
       const [corrections, state, unset] = ru
-        ? ["Поправки", "Состояние", "Не выбрано"]
-        : ["Corrections", "State", "Not chosen"];
+        ? ["Ваши замечания", "Где остановился: текущие дела", "Не выбрано"]
+        : [
+            "Your feedback",
+            "Where the agent left off: current work",
+            "Not chosen",
+          ];
 
       // A PM and a lead stand anyway. A new role stands unless the person says no, and one that
       // is in adehq already does not until the person says so.
@@ -986,6 +990,14 @@ for (const locale of locales)
       }
       await dialog.getByRole("button", { name: say.review }).click();
 
+      await expect(
+        row("Example lead").getByText(
+          ru
+            ? "Когда разговор с агентом становится слишком длинным, программа сжимает его в краткий пересказ, и часть договорённостей может потеряться. Если память включена, после пересказа adehq передаёт Claude Code выдержки из выбранных файлов, чтобы агент вспомнил правила и то, на чём остановился."
+            : "When a conversation gets too long, the program shortens it to a summary, and some of what was agreed can be lost. If memory is on, adehq gives Claude Code excerpts from the selected files after the summary to help the agent remember the rules and where it left off.",
+          { exact: true },
+        ),
+      ).toBeVisible();
       await expect(file("Example lead", corrections!)).toContainText(
         "docs/CORRECTIONS.md",
       );
@@ -998,10 +1010,10 @@ for (const locale of locales)
               "Example lead",
               [
                 "Не перечитываются: docs/PLAN.md",
-                "/fixture/project/CLAUDE.md: Claude перечитает сам.",
+                "/fixture/project/CLAUDE.md: этот файл Claude Code перечитывает сам.",
                 "/fixture/notes/NOTES.md: вне папки проекта, не переносится.",
                 "/fixture/project/docs/GONE.md: файла нет, не переносится.",
-                "После сжатия контекста роль получит эти файлы. Импорт включит «Перечитывать после сжатия».",
+                "После пересказа разговора агент получит выдержки из этих файлов. Импорт включит настройку «Память после длинного разговора».",
               ],
             ],
             [
@@ -1013,26 +1025,28 @@ for (const locale of locales)
             ],
             [
               "Example duty",
-              ["У Codex adehq не возвращает файлы после сжатия."],
+              [
+                "В Codex adehq не возвращает выбранные файлы после пересказа разговора.",
+              ],
             ],
             [
               "Example design",
               [
                 "Постоянная роль продолжает работать после сданной задачи.",
-                "Роль не получит файлы после сжатия, пока не выбраны оба.",
+                "Выберите оба файла, чтобы включить память для этой роли.",
               ],
             ],
             [
               "Example talks",
-              ["Файлы после сжатия получает только постоянная роль."],
+              ["Эта память доступна только для постоянных ролей."],
             ],
             [
               "Проект «Fixture project»: файлы правил",
               [
                 "Сейчас в adehq: docs/OLD.md; файла решений нет",
                 "В роутере: docs/TEAM.md, docs/STYLE.md; решения docs/DECISIONS.md",
-                "Берётся весь файл, а не отдельные разделы. Роль получит начало и указание прочитать остальное.",
-                "Эти файлы получат роли, у которых включено «Перечитывать после сжатия».",
+                "Импорт сохраняет путь к файлу. После пересказа adehq передаст выдержку и укажет, где прочитать остальное, если текст не поместится.",
+                "Эти файлы получат роли Claude Code, у которых включена настройка «Память после длинного разговора».",
               ],
             ],
           ] as const)
@@ -1041,10 +1055,10 @@ for (const locale of locales)
               "Example lead",
               [
                 "Not reread: docs/PLAN.md",
-                "/fixture/project/CLAUDE.md: Claude rereads it itself.",
+                "/fixture/project/CLAUDE.md: Claude Code reloads this file on its own.",
                 "/fixture/notes/NOTES.md: outside the project folder, not imported.",
                 "/fixture/project/docs/GONE.md: the file is missing, not imported.",
-                "After its context is compacted, the role gets these files. The import turns on “Reread after compaction”.",
+                "After the conversation is summarized, the agent gets excerpts from these files. The import turns on “Memory after a long conversation”.",
               ],
             ],
             [
@@ -1056,26 +1070,28 @@ for (const locale of locales)
             ],
             [
               "Example duty",
-              ["adehq does not bring files back after compaction in Codex."],
+              [
+                "In Codex, adehq does not bring the selected files back after a conversation is summarized.",
+              ],
             ],
             [
               "Example design",
               [
                 "A standing role keeps running after it returns a task.",
-                "The role gets no files after compaction until both are chosen.",
+                "Choose both files to turn on memory for this role.",
               ],
             ],
             [
               "Example talks",
-              ["Only a standing role gets files after compaction."],
+              ["This memory is available only to standing roles."],
             ],
             [
               "Project “Fixture project”: rule files",
               [
                 "In adehq now: docs/OLD.md; no decisions file",
                 "In the router: docs/TEAM.md, docs/STYLE.md; decisions docs/DECISIONS.md",
-                "The whole file is used, not single sections. The role gets the beginning and is told to read the rest.",
-                "Roles with “Reread after compaction” turned on get these files.",
+                "The import saves the file path. After the summary, adehq passes along an excerpt and says where to read the rest if the text does not fit.",
+                "Claude Code roles with “Memory after a long conversation” turned on get these files.",
               ],
             ],
           ] as const))
@@ -1083,8 +1099,8 @@ for (const locale of locales)
       // "These files" are the two chosen above it, not the ones named after it.
       await expect(row("Example lead")).toContainText(
         ru
-          ? /роль получит эти файлы.*Не перечитываются:.*не переносится/s
-          : /the role gets these files.*Not reread:.*not imported/s,
+          ? /агент получит выдержки из этих файлов.*Не перечитываются:.*не переносится/s
+          : /the agent gets excerpts from these files.*Not reread:.*not imported/s,
       );
 
       const confirm = dialog.getByRole("button", { name: say.confirm });
@@ -1094,8 +1110,16 @@ for (const locale of locales)
       for (const [title, name] of [
         ["Example lead", "files"],
         ["Example design", "standing"],
+        ...(width === 390 || width === 1200
+          ? ([["Example duty", "codex"]] as const)
+          : []),
         ["Example talks", "not-standing"],
-        [ru ? "После сжатия контекста" : "After the context is compacted", ""],
+        [
+          ru
+            ? "Память после длинного разговора"
+            : "Memory after a long conversation",
+          "",
+        ],
       ] as const)
         await frame(
           page,
@@ -1119,13 +1143,13 @@ for (const locale of locales)
         .click();
       await expect(row("Example design")).toContainText(
         ru
-          ? "После сжатия контекста роль получит эти файлы."
-          : "After its context is compacted, the role gets these files.",
+          ? "После пересказа разговора агент получит выдержки из этих файлов."
+          : "After the conversation is summarized, the agent gets excerpts from these files.",
       );
       // The list was read for a role that does not stand, so its answer is not shown any more.
       await standing("Example talks").check();
       await expect(row("Example talks")).not.toContainText(
-        ru ? "только постоянная роль" : "Only a standing role",
+        ru ? "только для постоянных ролей" : "only to standing roles",
       );
       await row(
         ru
@@ -1285,7 +1309,12 @@ for (const locale of locales)
     ]);
     await row.getByRole("radio", { name: say.take }).check();
     await row
-      .getByRole("combobox", { name: ru ? "Состояние" : "State", exact: true })
+      .getByRole("combobox", {
+        name: ru
+          ? "Где остановился: текущие дела"
+          : "Where the agent left off: current work",
+        exact: true,
+      })
       .click();
     await dialog
       .getByRole("option", { name: "docs/BRIEF.md", exact: true })
