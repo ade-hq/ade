@@ -1,0 +1,75 @@
+name: ADE-1168 WebKit press history
+on:
+  push:
+    branches: [DXVSI/probe-ade-1168-print]
+permissions:
+  contents: read
+jobs:
+  trace:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_BROWSER_TIMINGS: "1"
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = 5baaf25147a64770aec1ab87eeb55e1d2650caf5
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Prove both failure reports on one worker per invocation
+        shell: bash
+        run: |
+          set -euo pipefail
+          file=ui/e2e/start-account.spec.ts
+          first=ui/e2e/aaa-load-bridge.spec.ts
+          cat > "$first" <<'SPEC'
+          import { test } from "@playwright/test";
+          import { fixtureBuild } from "./support/core-build";
+          test("ADE1168 import first", () => {
+            console.log("FIRST1168 " + process.pid + " " + fixtureBuild().build);
+          });
+          SPEC
+          sed -i '/89b a question opened during a press checks charges before confirming/,/expect_account_id: free.id/ {
+            /await yes.click();/a\    console.log("CLICK1168 " + process.pid); throw new Error("ADE1168 forced after click");
+          }' "$file"
+          test "$(grep -c 'throw new Error("ADE1168 forced' "$file")" = 1
+          for arm in alone shared; do
+            files=("$file")
+            if [ "$arm" = shared ]; then files=("$first" "$file"); fi
+            result=0
+            bash scripts/browser-e2e.sh --project=webkit --workers=1 --retries=0 --reporter=list \
+              --grep 'ADE1168 import first|89b a question opened during a press checks charges before confirming' \
+              "${files[@]}" > "$arm.log" 2>&1 || result=$?
+            cat "$arm.log"
+            test "$result" = 1
+            grep -F 'Error: ADE1168 forced after click' "$arm.log"
+            node - "$arm" <<'NODE'
+          const arm = process.argv[2];
+          const log = require("node:fs").readFileSync(arm + ".log","utf8");
+          const rows = log.split("\n").filter(s => s.startsWith("ADE1148 ["));
+          const click = /CLICK1168 (\d+)/.exec(log);
+          const first = /FIRST1168 (\d+)/.exec(log);
+          if (rows.length !== 1 || !click) throw Error("missing report");
+          if (arm === "shared" ? !first || first.index >= click.index || first[1] !== click[1] : first)
+            throw Error("wrong import order or worker");
+          const trace = JSON.parse(rows[0].slice(8));
+          if (!trace.some(e => e.question?.includes("Antigravity Work")))
+            throw Error("question missing");
+          console.log("Verified", arm, "worker", click[1], "events", trace.length);
+          NODE
+          done
