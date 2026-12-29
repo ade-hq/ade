@@ -647,6 +647,21 @@
   overflow-wrap: anywhere;
 }
 
+.ov-agent-wait[data-account-wait] {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  row-gap: 0.125rem;
+}
+
+.ov-agent-wait[data-account-wait] > .icon {
+  margin-block-start: 0.125rem;
+}
+
+.ov-agent-wait[data-account-wait] > .ov-row-meta {
+  grid-column: 2;
+  min-block-size: 0;
+}
+
 /* Ждёт вас */
 
 .ov-waiting {
@@ -689,7 +704,13 @@
   padding-block: var(--space-1);
 }
 
-/* The single agent's own wait is a whole sentence: a phone shows all of it. */
+/* Long advice on the single-agent card wraps at every width. */
+.ov-agent-waiting .ov-waiting-row[data-wrap-wait-text] .ov-row-main {
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+
 @media (max-width: 30rem) {
   .ov-agent-waiting .ov-waiting-row .ov-row-main {
     overflow-wrap: anywhere;

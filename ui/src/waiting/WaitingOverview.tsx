@@ -189,7 +189,7 @@ export function WaitingOverview(props: {
                           waiting={waiting()}
                           projectId={row().project_id ?? ""}
                           project={nameOf(row().project_id)}
-                          undatedLimitCount={row().undatedLimitCount}
+                          accountWaits={row().accountWaits}
                           open={props.open}
                         />
                       )}

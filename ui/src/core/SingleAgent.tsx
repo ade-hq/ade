@@ -35,7 +35,12 @@ import type { JSX } from "@solidjs/web";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { terminalsHosts } from "../actions/hosts";
 import { moveBlockedText, moveErrorText } from "./moves";
-import { refusedAgain, waitSentence } from "../waiting/agent-wait";
+import {
+  refusedAgain,
+  undatedLimitWait,
+  undatedTabLine,
+  waitSentence,
+} from "../waiting/agent-wait";
 import { PastSessions, createPastSessions } from "./PastSessions";
 import {
   accountChoice,
@@ -854,6 +859,8 @@ function HandAgent(props: {
 
 /** What the agent waits for the owner with, in the words of its own page. */
 function waitText(terminal: Common_Terminal, wait: Common_Waits): string {
+  if (undatedLimitWait(wait))
+    return undatedTabLine(wait, terminal.agent?.client ?? "codex");
   switch (wait.reason) {
     case "move_blocked":
       return moveBlockedText(terminal);
@@ -904,6 +911,7 @@ function AgentWaiting(props: {
               <button
                 type="button"
                 class="ov-row ov-waiting-row"
+                data-wrap-wait-text={undatedLimitWait(wait()) || undefined}
                 onClick={() => props.onOpen()}
               >
                 <ArrowRight />
