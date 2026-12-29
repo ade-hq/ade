@@ -3021,6 +3021,18 @@ pub(crate) mod tests_hook {
         session.running().expect("the tab runs")
     }
 
+    /// Move the watcher's next try without changing which reports the real store refused.
+    pub(crate) fn owed_report_retry_in(
+        manager: &super::Manager,
+        terminal: &str,
+        delay: std::time::Duration,
+    ) -> usize {
+        let process = running(manager, terminal);
+        let mut owed = process.owed_reports.lock().expect("PTY reports poisoned");
+        owed.again = std::time::Instant::now() + delay;
+        owed.reports.len()
+    }
+
     /// The next role launch in this project fails after its private server started.
     pub(crate) fn fail_after_server(project: &str, server: Lease) {
         *LAUNCH.lock().expect("launch hook poisoned") = Some((project.to_owned(), server));

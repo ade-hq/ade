@@ -22,6 +22,7 @@ use crate::{
 };
 
 mod held_press;
+mod stop_all;
 
 const FEATURE: &str = "agent_answer";
 const COMMAND: &str = "cd build && touch marker";

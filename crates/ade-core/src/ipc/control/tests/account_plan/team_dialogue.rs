@@ -6,6 +6,8 @@ use crate::{
     wire::agents::{AdapterReportSource, DialogueSender, ReportArgs},
 };
 
+mod owed_switch;
+
 fn writes_in_dialogue(result: &Value) -> bool {
     result["terminal"]["agent"]["notes"]
         .as_array()
