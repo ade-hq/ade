@@ -555,6 +555,11 @@ pub enum Change<'a> {
     ReassignTaskMail(&'a crate::wire::tasks::TaskReassignArgs),
     ObserveTaskHead(&'a str, &'a str, Millis),
     PutMail(&'a tasks::NewMail),
+    /// Retire the core's unsent document instruction when its generation is replaced.
+    ClearPendingDocumentMail {
+        role: &'a str,
+        keep: Option<&'a str>,
+    },
     PutPlainNotice(&'a tasks::PlainNotice),
     OwnerRound(&'a serde_json::Value),
     OwnerVerdict(

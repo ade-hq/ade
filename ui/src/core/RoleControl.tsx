@@ -24,7 +24,11 @@ import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { en } from "../i18n/en";
 import { useControlActions } from "./ApprovalRows";
-import { languageName, type RoleLanguage } from "./answer-language";
+import {
+  answerLanguages,
+  languageName,
+  type RoleLanguage,
+} from "./answer-language";
 import { clientPromptsLine, type ClientPrompts } from "./client-prompts";
 import { sandboxReason } from "./errors";
 import { clientAtLimit } from "./launch-account";
@@ -117,7 +121,7 @@ export function AnswerLanguageField(props: {
         describedBy={hint() ? `${id}-note` : undefined}
         options={[
           { value: "client", label: languageName(null) },
-          ...(["ru", "en"] as const).map((value) => ({
+          ...answerLanguages.map((value) => ({
             value,
             label: languageName(value),
           })),

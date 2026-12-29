@@ -384,7 +384,7 @@ pub(crate) fn dispatch(
     };
     assignment.same_maker_id = exception.as_ref().map(|exception| exception.id.clone());
     let words = super::words::in_brief(store, task)?;
-    let prompt = prompt(
+    let mut prompt = prompt(
         task,
         &assignment,
         &policy,
@@ -398,6 +398,21 @@ pub(crate) fn dispatch(
         },
     );
     let mut mutation = TaskMutation::default();
+    if launch.is_none()
+        && let Some(terminal) = &terminal
+        && let Some(pending) = store
+            .document_language_at_launch(&terminal.id, terminal.generation)
+            .map_err(|_| internal())?
+            .and_then(|language| language.snapshot)
+    {
+        let root = project.canonical_path.as_path();
+        let text = pending.instructions((terminal.cwd_canonical.as_path() != root).then_some(root));
+        prompt = format!("{text}\n\n{prompt}");
+        mutation.writes.push(TaskWrite::DocumentLanguageFirstTask(
+            terminal.id.clone(),
+            terminal.generation,
+        ));
+    }
     let cause = args
         .continues
         .as_ref()

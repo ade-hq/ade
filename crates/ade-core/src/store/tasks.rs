@@ -42,7 +42,8 @@ pub(super) use journal::{
 pub(crate) use mail::Inbox;
 pub use mail::NewMail;
 pub(super) use mail::{
-    WATCH as MAIL_WATCH, acknowledge, fail_removed_mail, insert_mail, repeat_notices,
+    WATCH as MAIL_WATCH, acknowledge, clear_pending_document_mail, fail_removed_mail, insert_mail,
+    repeat_notices,
 };
 pub(crate) use raised::Stuck;
 

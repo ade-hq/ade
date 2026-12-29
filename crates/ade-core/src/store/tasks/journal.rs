@@ -14,6 +14,7 @@ pub(crate) enum TaskWrite {
     Strictness(String, Box<crate::wire::strictness::StrictnessInForce>),
     QueueDispatch(Box<super::dispatch_queue::QueuedDispatch>),
     DispatchLaunchReceipt(String, String),
+    DocumentLanguageFirstTask(String, u64),
     UpdateDispatch(Box<TaskQueuedDispatch>),
     ReassignDispatch(Box<super::dispatch_queue::QueuedDispatch>),
     ReturnStop(String, u64, u64, u64),
@@ -89,6 +90,18 @@ pub(in crate::store) fn apply(
             }
             TaskWrite::DispatchLaunchReceipt(dispatch, receipt) => {
                 connection.execute("UPDATE task_dispatch_queue SET launch_op_id = ?2 WHERE op_id = ?1 AND state = 'admitted'", params![dispatch, receipt])?;
+            }
+            TaskWrite::DocumentLanguageFirstTask(terminal, generation) => {
+                connection.execute(
+                    "UPDATE generations
+                     SET launch = json_remove(
+                         json_set(launch, '$.document_language.delivery', 'first_task'),
+                         '$.document_language.snapshot'
+                     )
+                     WHERE terminal_id = ?1 AND n = ?2
+                       AND json_extract(launch, '$.document_language.delivery') = 'pending'",
+                    params![terminal, integer(*generation)?],
+                )?;
             }
             TaskWrite::QueueDispatch(dispatch) => {
                 super::dispatch_queue::insert(connection, dispatch)?

@@ -190,7 +190,11 @@ async fn a_russian_interface_gives_the_pm_and_worker_their_audience_language() {
             .unwrap()[1]
             .as_str();
         assert_eq!(text.matches(instruction).count(), 1);
-        assert_eq!(text.matches("Write to other agents in English").count(), 1);
+        assert_eq!(
+            text.matches("Use English if that file gives no clear language for this work.")
+                .count(),
+            1
+        );
         assert!(!launch.args.iter().any(|arg| arg == "--"));
         if set == "worker" {
             assert_eq!(started["role"]["profile"]["answer_language"], "ru");

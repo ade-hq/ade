@@ -818,6 +818,20 @@ impl Service {
             return Ok(replayed);
         }
         tasks::publish(self, store, since);
+        for change in changes {
+            let Change::MutateTask(_, mutation) = change else {
+                continue;
+            };
+            for write in &mutation.writes {
+                if let TaskWrite::DocumentLanguageFirstTask(terminal, generation) = write
+                    && let Ok(Some(row)) = store.terminal(terminal)
+                    && row.generation == *generation
+                    && row.closed_at.is_none()
+                {
+                    let _ = self.pty.publish_updated(self, store, row);
+                }
+            }
+        }
         tasks::sprints::publish_changes(self, changes);
         self.publish_steps(changes);
         crate::projects::create::publish_operation(self, store, op_id);

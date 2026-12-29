@@ -149,6 +149,23 @@ pub(in crate::store) fn acknowledge(
     Ok(())
 }
 
+pub(in crate::store) fn clear_pending_document_mail(
+    connection: &Connection,
+    role: &str,
+    keep: Option<&str>,
+) -> Result<(), StoreError> {
+    let prefix = crate::agents::role_profile::DOCUMENT_LANGUAGE_MAIL_PREFIX;
+    connection.execute(
+        "DELETE FROM messages WHERE to_role_id = ?1 AND kind = 'note'
+              AND state = 'queued' AND deliveries = 0
+              AND json_extract(from_actor, '$.kind') = 'core'
+              AND substr(text, 1, length(?2)) = ?2
+              AND text IS NOT ?3",
+        params![role, prefix, keep],
+    )?;
+    Ok(())
+}
+
 /// None also for an event that only a newer adehq writes. Such a letter is read by its text, and
 /// the letters beside it are read as well.
 fn notice(row: &Row<'_>) -> Result<Option<TaskNotice>, StoreError> {

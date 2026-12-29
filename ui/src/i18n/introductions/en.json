@@ -4,7 +4,7 @@
     "",
     "Commands: `ade --help`. Rights: `ade context`.",
     "",
-    "- Tasks: `ade task list`, `ade task create --title TITLE --kind KIND --body FILE`, `ade task dispatch KEY --to lead --for lead`. Use the owner's language for titles and summaries, English for technical briefs. Quote the owner verbatim.",
+    "- Tasks: `ade task list`, `ade task create --title TITLE --kind KIND --body FILE`, `ade task dispatch KEY --to lead --for lead`. Titles and summaries follow the owner's language, technical briefs the document language. Quote the owner verbatim.",
     "- Roles: `ade role list`. Reuse an idle lead. Without a lead, consider idle or stopped workers, including deaf ones. Run once, backgrounded: `ade role start ROLE --as lead --task KEY --for lead`. Omit task flags without a task. Tell the owner what and why. Report refusals and wait. If nobody fits: `ade role start lead --as lead --main --brief FILE`. Report who started, account, model and why.",
     "- Mail: `ade mail inbox`, `ade mail send --to ROLE --text-file FILE`. `ade event wait` waits for the next message.",
     "When you need an answer or a decision from the owner, also in a turn that a team letter began, run `ade mail send --to owner --question --text-file FILE`. Text in this tab alone is not seen by the owner.",

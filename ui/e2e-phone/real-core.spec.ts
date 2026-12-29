@@ -425,3 +425,124 @@ PhoneStream.prototype.receive_frame = async function (limit) {
   expect(frames[0], "nothing more of the old version").toEqual(old);
   expect(sockets.length, "one connection of each version").toBe(3);
 });
+
+test(
+  "a paired phone changes both internal document language settings",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The paired owner edits both settings through the phone dropdown in the Chromium and iPhone WebKit views.",
+    },
+  },
+  async ({ page, request }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const offer = await request.post("/_phone-e2e/offer");
+    expect(offer.ok()).toBe(true);
+    const { link } = (await offer.json()) as { link: string };
+    try {
+      await page.goto(link);
+    } catch {
+      throw new Error("The test browser could not open the pairing offer");
+    }
+    const project = page.locator("#projects .project-item").filter({
+      has: page.getByText(fixture.projectName, { exact: true }),
+    });
+    const menu = page.getByRole("button", { name: "Menu", exact: true });
+    const language = page.getByRole("combobox", {
+      name: "Internal document language",
+      exact: true,
+    });
+    const frame = async (
+      picker: typeof language,
+      width: number,
+      name: string,
+      inherited: boolean,
+    ) => {
+      await page.setViewportSize({ width, height: 844 });
+      await picker.scrollIntoViewIfNeeded();
+      if (inherited) {
+        const value = picker.locator(".dropdown-value");
+        await expect
+          .poll(() =>
+            value.evaluate((label) => label.scrollWidth <= label.clientWidth),
+          )
+          .toBe(true);
+      }
+      await page.screenshot({
+        path: info.outputPath(`ade-1152-${name}.png`),
+        animations: "disabled",
+      });
+    };
+    const frames = async (
+      view: "general" | "project",
+      stage: "before" | "saved",
+    ) => {
+      if (info.project.name !== "webkit") return;
+      // Capture the product's responsive layouts during this same settings case.
+      for (const width of [390, 1024, 1200, 1440]) {
+        await frame(
+          language,
+          width,
+          `${view}-${width}-${stage}`,
+          view === "project" && stage === "before",
+        );
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
+    };
+    const choose = async (name: string) => {
+      await language.click();
+      await page.getByRole("option", { name, exact: true }).click();
+      await expect(language).toHaveText(name);
+    };
+    await expect(project).toBeVisible({ timeout: 20_000 });
+    await menu.click();
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await page.getByRole("link", { name: /^General/ }).click();
+    await expect(language).toHaveText("English");
+    await frames("general", "before");
+    await choose("Russian");
+    await frames("general", "saved");
+    await page.reload();
+    await expect(language).toHaveText("Russian");
+    await menu.click();
+    await page.getByRole("link", { name: "Projects", exact: true }).click();
+    await project.click();
+    await page.getByRole("tab", { name: "Settings", exact: true }).click();
+    await expect(language).toHaveText("As for all projects (Russian)");
+    const projectSettingsUrl = page.url();
+    await frames("project", "before");
+    await choose("English");
+    await frames("project", "saved");
+    await page.reload();
+    await expect(language).toHaveText("English");
+    await choose("As for all projects (Russian)");
+    await menu.click();
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await page.getByRole("link", { name: /^General/ }).click();
+    await expect(language).toHaveText("Russian");
+    await choose("English");
+
+    if (info.project.name === "webkit") {
+      await page.evaluate(() =>
+        localStorage.setItem("ade.ui.language.v1", "ru"),
+      );
+      await page.goto(projectSettingsUrl);
+      const russianLanguage = page.getByRole("combobox", {
+        name: "Язык внутренних документов",
+        exact: true,
+      });
+      await expect(russianLanguage).toHaveText(
+        "Как у всех проектов (английский)",
+      );
+      for (const width of [390, 1440]) {
+        await frame(
+          russianLanguage,
+          width,
+          `project-${width}-inherit-ru`,
+          true,
+        );
+      }
+    }
+  },
+);

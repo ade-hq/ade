@@ -426,6 +426,9 @@ pub(super) fn apply_changes(
             }
             Change::ReassignTaskMail(args) => super::tasks::move_mail(connection, args)?,
             Change::PutMail(mail) => super::tasks::insert_mail(connection, mail)?,
+            Change::ClearPendingDocumentMail { role, keep } => {
+                super::tasks::clear_pending_document_mail(connection, role, *keep)?;
+            }
             Change::PutPlainNotice(notice) => super::tasks::put_plain_notice(connection, notice)?,
             Change::OwnerRound(proposal) => super::owner_pages::insert_round(connection, proposal)?,
             Change::OwnerVerdict(id, round, verdict, mail) => {

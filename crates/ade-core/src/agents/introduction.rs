@@ -28,6 +28,57 @@ pub enum Introduced {
 }
 
 impl LaunchPlan {
+    /// Add ADE's instructions to a task prompt while leaving its redacted record alone.
+    pub(crate) fn introduce_in_task(
+        &mut self,
+        platform: &ade_platform::Platform,
+        text: &str,
+        windows_reserve: usize,
+    ) -> bool {
+        if let Some(prompt) = &mut self.managed_prompt {
+            *prompt = format!("{text}\n\n{prompt}");
+            return true;
+        }
+        if crate::clients::start::through_cmd(platform, &self.spec) {
+            return false;
+        }
+        let Some((index, prefix)) = self.recorded["args"].as_array().and_then(|args| {
+            args.iter()
+                .enumerate()
+                .find_map(|(index, arg)| match arg.as_str()? {
+                    "<prompt>" => Some((index, "")),
+                    "--prompt-interactive=<prompt>" => Some((index, "--prompt-interactive=")),
+                    _ => None,
+                })
+        }) else {
+            return false;
+        };
+        let Some(prompt) = self
+            .spec
+            .args
+            .get(index)
+            .and_then(|arg| arg.to_str())
+            .and_then(|arg| arg.strip_prefix(prefix))
+        else {
+            return false;
+        };
+        let with_instruction = format!("{text}\n\n{prompt}");
+        if with_instruction.len() > 64 * 1024 {
+            return false;
+        }
+        let original = std::mem::replace(
+            &mut self.spec.args[index],
+            format!("{prefix}{with_instruction}").into(),
+        );
+        if ade_platform::host_os() == ade_platform::HostOs::Windows
+            && !crate::clients::start::fits_windows_line(platform, &self.spec, windows_reserve)
+        {
+            self.spec.args[index] = original;
+            return false;
+        }
+        true
+    }
+
     /// Add `text` to this launch. `owner_home` is the OS user's home, for Codex's default home.
     pub fn introduce(&mut self, text: &str, owner_home: &Path) -> io::Result<Introduced> {
         if text.trim().is_empty() {

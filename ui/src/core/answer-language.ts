@@ -11,6 +11,10 @@ import { language as interfaceLanguage, strings } from "../strings";
 
 /** `null` follows the language of the interface. */
 export type RoleLanguage = Common_AnswerLanguage | null;
+export const answerLanguages = [
+  "ru",
+  "en",
+] as const satisfies readonly Common_AnswerLanguage[];
 
 const text = strings.answerLanguage;
 

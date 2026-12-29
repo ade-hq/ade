@@ -5,6 +5,7 @@ use super::{
 };
 use crate::wire::agents::AdapterRole;
 
+mod document_language;
 mod steps;
 
 const TEXT: &str = "Ты единственный агент \"проекта\".\nВторая строка";

@@ -14,6 +14,7 @@ import { Portal, type JSX } from "@solidjs/web";
 import { RestartIcon, SwapIcon } from "../team/icons";
 import { createMinuteClock, createStopClock, holderMark } from "../team/stop";
 import { backgroundWords } from "./background";
+import { settingText } from "./settings-registry";
 import { useControlActions } from "./ApprovalRows";
 import { useConsentRoute } from "../actions/consent-route";
 import {
@@ -3459,6 +3460,14 @@ function createRoleTab(props: RoleTabHeaderProps) {
             <div class="role-tab-usage">
               <dt>{text.usage}</dt>
               <dd>{value()}</dd>
+            </div>
+          )}
+        </Show>
+        <Show when={agent().document_language_delivery}>
+          {(delivery) => (
+            <div>
+              <dt>{settingText("document_language", "label")}</dt>
+              <dd>{strings.documentLanguage.delivery[delivery()]}</dd>
             </div>
           )}
         </Show>

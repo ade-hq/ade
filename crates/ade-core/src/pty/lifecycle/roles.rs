@@ -36,7 +36,7 @@ use crate::{
         continuation,
         opencode::server::Refusal,
         refused::Refused,
-        role_profile::{Audience, check_permission},
+        role_profile::{Audience, DOCUMENT_LANGUAGE_MAIL_PREFIX, check_permission},
         standing::Line,
     },
     claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
@@ -52,16 +52,17 @@ use crate::{
         },
         agents::{
             AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
-            AdapterSession, AdapterSessionMode, AdapterVerification, ApplyPermissionDefaultArgs,
-            ApplyPermissionDefaultResult, ConfirmFullLimit, RecoveryCause, RecoveryHistoryKind,
-            RecoverySource, RelaunchArgs, RolePermission, RoleProfile, RoleProfileInput,
-            SandboxMode, SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs,
-            UnreadDispatchAfterReset,
+            AdapterSession, AdapterSessionMode, AdapterVerification, AnswerLanguage,
+            ApplyPermissionDefaultArgs, ApplyPermissionDefaultResult, ConfirmFullLimit,
+            RecoveryCause, RecoveryHistoryKind, RecoverySource, RelaunchArgs, RolePermission,
+            RoleProfile, RoleProfileInput, SandboxMode, SetProfileArgs, SetSandboxArgs, StartArgs,
+            StopArgs, UnreadDispatchAfterReset,
         },
         common::{CoreState, Principal, PrincipalKind},
         control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
         projects::ProjectOrigin,
         tasks::{TaskActor, TaskHolder, TaskMailKind, TaskMailbox},
+        terminals::DocumentLanguageDelivery,
     },
 };
 
@@ -4524,7 +4525,22 @@ impl Manager {
                     mail: None,
                 }));
             }
-            changes.extend(told.as_ref().map(Change::PutMail));
+            let pending_document = told
+                .as_ref()
+                .filter(|mail| mail.text.starts_with(DOCUMENT_LANGUAGE_MAIL_PREFIX))
+                .map(|mail| mail.text.as_str());
+            changes.push(Change::ClearPendingDocumentMail {
+                role: &role.id,
+                keep: pending_document,
+            });
+            let document_already_waits = pending_document
+                .map(|text| store.has_unread_note(&role.id, text))
+                .transpose()
+                .map_err(store_failure)?
+                .unwrap_or(false);
+            if !document_already_waits {
+                changes.extend(told.as_ref().map(Change::PutMail));
+            }
             let since = store.task_max_event().map_err(store_failure)?;
             let task_change = if let Some(start) = &task_start {
                 let mut task = crate::tasks::chain::find(
@@ -5442,8 +5458,12 @@ fn plan_launch(
     if let Some(data) = codex_hook_data {
         plan.install_scoped_codex_hooks(&data, account.client_version.as_deref());
     }
-    let mut told = None;
-    if scenario.is_none() {
+    let documents = service.document_language(&project.id);
+    let text = documents.instructions(
+        (cwd != project.canonical_path.as_path()).then_some(project.canonical_path.as_path()),
+    );
+    let instructions = audience.instructions(&text);
+    let omitted = if scenario.is_none() {
         let memory = attach_memory(
             service,
             &mut plan,
@@ -5465,26 +5485,76 @@ fn plan_launch(
             &account,
             &row,
         );
-        told = introduce(
-            service,
+        introduce(service, &mut plan, &role, &row, starts, set, &instructions)?
+    } else {
+        introduce_on(
+            ade_platform::host_os(),
+            &service.platform,
             &mut plan,
-            &role,
-            &row,
-            starts,
-            set,
-            &audience.instructions(),
-        )?;
-    } else if let Some(stage) = introduce_on(
-        ade_platform::host_os(),
-        &service.platform,
-        &mut plan,
-        &audience.instructions(),
-        owner_home,
-    )? {
-        service
-            .platform
-            .trace
-            .emit(&row.id, None, ade_platform::Stage::Core(stage));
+            &instructions,
+            owner_home,
+        )?
+        .map(|stage| {
+            service
+                .platform
+                .trace
+                .emit(&row.id, None, ade_platform::Stage::Core(stage));
+            String::new()
+        })
+    };
+    let mut told = None;
+    let delivery = if let Some(lines) = omitted {
+        let mut fallback = if !lines.is_empty() && matches!(set, ControlSet::Pm | ControlSet::Lead)
+        {
+            format!("{lines}\n\n{}", audience.reply_instruction())
+        } else {
+            String::new()
+        };
+        let hears_mail = crate::agents::open_wait::hears_mail(set);
+        let first_prompt = starts.is_some() || (set == ControlSet::Agent && prompt.is_some());
+        let delivery = if first_prompt
+            && plan.introduce_in_task(&service.platform, &text, LATER_ARGS)
+        {
+            Some(DocumentLanguageDelivery::FirstTask)
+        } else if hears_mail && service.control_availability.available && role.control.is_some() {
+            fallback = format!("{DOCUMENT_LANGUAGE_MAIL_PREFIX}{text}\n\n{fallback}");
+            Some(DocumentLanguageDelivery::Letter)
+        } else if hears_mail {
+            Some(DocumentLanguageDelivery::Pending)
+        } else {
+            (documents.project_choice || documents.language != AnswerLanguage::En)
+                .then_some(DocumentLanguageDelivery::NotSent)
+        };
+        if !fallback.is_empty() {
+            let fallback = fallback.trim().to_owned();
+            let already_unread = delivery != Some(DocumentLanguageDelivery::Letter)
+                && shared_role_note(service, &role.id, &fallback)?;
+            if !already_unread {
+                told = Some(NewMail {
+                    id: Uuid::now_v7().to_string(),
+                    project_id: role.project_id.clone(),
+                    task_id: None,
+                    from: TaskActor::Core,
+                    owner_source: None,
+                    to: TaskMailbox::Role {
+                        role_id: role.id.clone(),
+                    },
+                    kind: TaskMailKind::Note,
+                    text: fallback,
+                    reply_to: None,
+                    sent_at: now(),
+                });
+            }
+        }
+        delivery
+    } else {
+        Some(DocumentLanguageDelivery::Launch)
+    };
+    if let Some(delivery) = delivery {
+        plan.recorded["document_language"] = json!({
+            "delivery": delivery,
+            "snapshot": (delivery == DocumentLanguageDelivery::Pending).then_some(documents),
+        });
     }
     row.shell.program = plan.spec.program.to_string_lossy().into_owned();
     // The original arguments are recorded with the generation, including prompt redaction.
@@ -5675,9 +5745,8 @@ fn apply_profile(
 
 /// How agents work (strictness.md 5) goes with every launch, after the stored introduction of a
 /// project's one agent (adapters.md 4.6), and names the step in force. A launch that cannot take it
-/// starts without it, and the trace says why. Then a PM or lead gets the lines by mail, which is
-/// returned here. A worker and a reviewer have them in the brief, and a project's one agent has no
-/// such mailbox.
+/// starts without it, and the trace says why. Return the working rules for the existing PM and
+/// lead mail fallback; the caller chooses how to deliver this launch's document instruction.
 fn introduce(
     service: &Service,
     plan: &mut LaunchPlan,
@@ -5686,7 +5755,7 @@ fn introduce(
     starts: Option<&crate::wire::tasks::TaskAssignArgs>,
     set: ControlSet,
     language_instructions: &str,
-) -> Result<Option<NewMail>> {
+) -> Result<Option<String>> {
     let trace = |stage| {
         let stage = ade_platform::Stage::Core(stage);
         service.platform.trace.emit(&row.id, None, stage);
@@ -5705,11 +5774,10 @@ fn introduce(
         }
         store.introduction(&role.id).map_err(store_failure)?
     };
-    lines.push_str("\n\n");
-    lines.push_str(language_instructions);
+    let launch = format!("{lines}\n\n{language_instructions}");
     let text = own.map_or_else(
-        || lines.clone(),
-        |own| format!("{}\n\n{lines}", crate::agents::introductions::single(&own)),
+        || launch.clone(),
+        |own| format!("{}\n\n{launch}", crate::agents::introductions::single(&own)),
     );
     let host = ade_platform::host_os();
     let owner_home = service.platform.paths.home();
@@ -5717,29 +5785,17 @@ fn introduce(
         return Ok(None);
     };
     trace(left_out);
-    if !matches!(set, ControlSet::Pm | ControlSet::Lead)
-        || store
-            .lock()
-            .expect("store poisoned")
-            .has_unread_note(&role.id, &lines)
-            .map_err(store_failure)?
-    {
-        return Ok(None);
-    }
-    Ok(Some(NewMail {
-        id: Uuid::now_v7().to_string(),
-        project_id: role.project_id.clone(),
-        task_id: None,
-        from: TaskActor::Core,
-        owner_source: None,
-        to: TaskMailbox::Role {
-            role_id: role.id.clone(),
-        },
-        kind: TaskMailKind::Note,
-        text: lines,
-        reply_to: None,
-        sent_at: now(),
-    }))
+    Ok(Some(lines))
+}
+
+fn shared_role_note(service: &Service, role: &str, text: &str) -> Result<bool> {
+    service
+        .store_handle()
+        .ok_or_else(internal)?
+        .lock()
+        .expect("store poisoned")
+        .has_unread_note(role, text)
+        .map_err(store_failure)
 }
 
 /// Room on a Windows command line for what a Codex launch gets after this step: the billing

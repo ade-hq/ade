@@ -7680,3 +7680,50 @@ for (const [reason, words] of [
         });
       },
     );
+
+// The core cases prove the old-Qwen launch route. WebKit checks the resulting solo card at phone width.
+test("a chosen internal document language that could not be sent is shown on the solo card @webkit", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    localStorage.setItem("ade.ui.language.v1", "ru");
+  });
+  await addCoreBridge(page, coreBridge, {
+    project: { ...project, agent_mode: "single" },
+    terminal: {
+      ...terminal,
+      state: "running",
+      exit: null,
+      survivors: "none",
+      shell: { program: "/usr/bin/qwen", args: [] },
+      accounts: [],
+      agent: {
+        ...terminal.agent!,
+        client: "qwen_code",
+        model: "qwen3-coder-plus",
+        effort: null,
+        session: null,
+        state: "running",
+        notes: ["unsupported_version"],
+        document_language_delivery: "not_sent",
+      },
+    },
+    epoch,
+    at,
+  });
+  await page.goto(`/?project=${projectId}`);
+  const detail = page.locator(".single-agent .role-tab-facts dd").filter({
+    hasText:
+      /^Не передан\. Напишите агенту сами, на каком языке вести документы$/,
+  });
+  await expect(detail).toBeVisible();
+  await expect
+    .poll(() => detail.evaluate((line) => line.scrollWidth <= line.clientWidth))
+    .toBe(true);
+  await detail.scrollIntoViewIfNeeded();
+  await shot(page, {
+    path: info.outputPath("ade-1152-solo-document-language-not-sent-390.png"),
+    animations: "disabled",
+  });
+});

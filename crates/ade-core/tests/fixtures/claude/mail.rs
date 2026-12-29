@@ -271,7 +271,7 @@ fn a_codex_and_a_qwen_role_are_never_typed_into() {
     fs::create_dir_all(&fixture.bin).unwrap();
     for (client, program, version) in [
         ("codex", "codex", "codex-cli 0.175.0\n"),
-        ("qwen_code", "qwen", "qwen 0.29.9\n"),
+        ("qwen_code", "qwen", "0.29.9\n"),
     ] {
         let home = fixture
             .account_home

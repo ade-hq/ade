@@ -2508,18 +2508,26 @@ available in English and Russian.
 - The local owner sets and resets `worktree_cleanup`, `worktree_cleanup_days` and
   `worktree_cleanup_project`. Other callers receive `permission_denied` with
   `owner_only`; those with `settings.get` read them, and a paired phone may name
-  these three ids, and no other, in `settings.get`. See 4.4.9.
+  these three IDs and the two internal document language IDs in `settings.get`. See 4.4.9.
 - `new_roles_permission` is `default` or `full`, `default` at first
   ([control 4.1](control.md#41-fields-of-a-role)). The local owner and the paired phone
   change it, and every other caller receives `permission_denied` with `owner_only`.
-  It is the one setting a phone may name in `settings.set` and `settings.reset`:
-  the phone's grants list no `settings.*`, and any other id is refused with
-  `owner_only`. `core.status`, the core snapshot and `core.updated` carry the
+  A paired owner phone may name `new_roles_permission`, `document_language` and
+  `project_document_language` in `settings.set` and `settings.reset`. The phone
+  has no generic `settings.*` grant. Other write IDs are refused with `owner_only`. `core.status`, the core snapshot and `core.updated` carry the
   current value under the same name, which is where the window and the phone read
   it; a core of an older build sends none, and the row is not drawn then. The core
   keeps the value beside the other interface preferences in its state folder, not
   in `config.toml`: an older core refuses to start on a key it does not know, and
   a person who goes back a version must still get their projects.
+- `document_language` defaults to English. `project_document_language` defaults
+  to `inherit`. Both accept all explicit languages available under **Language used
+  with you**. ADE resolves the project setting, the app setting, then English
+  when planning a launch. When the project inherits, the agent follows a clear
+  internal document language rule in the registered project's root AGENTS.md
+  ahead of the fallback. ADE does not parse the file. Reset clears the saved
+  choice. The local owner and paired owner phone can change both choices subject
+  to the existing scope and revocation checks.
 - Task review and CI policy, account records, subscription overage consent and
   catalogue workflows name their existing screens or commands. Their domain
   APIs retain their existing authorization and consent checks.

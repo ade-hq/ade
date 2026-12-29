@@ -30,6 +30,28 @@
     }
   },
   {
+    "id": "document_language",
+    "section": "general",
+    "scope": "app",
+    "kind": "choice",
+    "default": "en",
+    "allowed": null,
+    "label": {
+      "en": "Internal document language",
+      "ru": "Язык внутренних документов"
+    },
+    "description": {
+      "en": "Agents write in it what they read themselves: plans, briefs to each other, handover notes, reports to the lead. An agent answers you in the language chosen in its own settings.",
+      "ru": "На нём агенты пишут то, что читают сами: планы, задания друг другу, записки для передачи, отчёты лиду. Вам агент отвечает на языке, который выбран в его настройках."
+    },
+    "effect": {
+      "en": "Applies the next time an agent starts.",
+      "ru": "Применится при следующем запуске агента."
+    },
+    "restart_required": false,
+    "guard": "owner_only"
+  },
+  {
     "id": "theme",
     "section": "general",
     "scope": "app",
@@ -922,6 +944,28 @@
     "restart_required": false,
     "guard": "owner_only",
     "managed_in": "Project Settings > Terminals"
+  },
+  {
+    "id": "project_document_language",
+    "section": "project",
+    "scope": "project",
+    "kind": "choice",
+    "default": "inherit",
+    "allowed": null,
+    "label": {
+      "en": "Internal document language",
+      "ru": "Язык внутренних документов"
+    },
+    "description": {
+      "en": "Agents write in it what they read themselves: plans, briefs to each other, handover notes, reports to the lead. An agent answers you in the language chosen in its own settings.",
+      "ru": "На нём агенты пишут то, что читают сами: планы, задания друг другу, записки для передачи, отчёты лиду. Вам агент отвечает на языке, который выбран в его настройках."
+    },
+    "effect": {
+      "en": "Applies the next time an agent starts.",
+      "ru": "Применится при следующем запуске агента."
+    },
+    "restart_required": false,
+    "guard": "owner_only"
   },
   {
     "id": "worktree_cleanup_project",

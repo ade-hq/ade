@@ -2286,6 +2286,22 @@
   gap: 0.125rem;
 }
 
+.project-settings .facts + .document-language-setting {
+  border-block-start: 1px solid var(--glass-edge);
+}
+
+.project-settings .document-language-setting > .dropdown {
+  flex-basis: auto;
+  inline-size: max-content;
+  min-inline-size: min(14rem, 100%);
+}
+
+@media (max-width: 43.99rem) {
+  .project-settings .document-language-setting > .dropdown {
+    flex-basis: 100%;
+  }
+}
+
 .project-settings .settings-row > .ov-button {
   flex-shrink: 0;
 }

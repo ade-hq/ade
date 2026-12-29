@@ -18,6 +18,7 @@ import { CatalogueSettings } from "../catalogue/CatalogueSettings";
 import { ChevronLeft } from "../components/icons";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { CleanupSettings } from "../core/CleanupSettings";
+import { DocumentLanguageSetting } from "../core/DocumentLanguageSetting";
 import { CliSessions } from "../core/CliSessions";
 import { DailyBackupSettings } from "../core/DailyBackups";
 import { EditorSetting } from "../core/Editor";
@@ -263,6 +264,7 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
         />
       </div>
     ),
+    document_language: () => core && <DocumentLanguageSetting core={core} />,
     theme: () => (
       <div class="theme-setting settings-row">
         <span class="settings-row-text">
