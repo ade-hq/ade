@@ -343,6 +343,7 @@ impl Service {
         }
     }
 
+    #[cfg_attr(test, track_caller)]
     pub(crate) fn read_account_limits(&self, id: &str) -> Result<ReadLimitsResult> {
         self.read_limits(id, Beside::Never)
     }
@@ -350,18 +351,21 @@ impl Service {
     /// For a role that stands at its limit (4.3): the idle probe also beside a live session, whose
     /// status line reports nothing while it stands. The session's last reading stays when the
     /// probe cannot run or fails, as without a network.
+    #[cfg_attr(test, track_caller)]
     pub(crate) fn read_limits_beside_session(&self, id: &str) -> Result<ReadLimitsResult> {
         self.read_limits(id, Beside::Standing)
     }
 
     /// For a start, or the choice of an account, that has no reading to go by (4.3): the same
     /// probe beside a session that stands idle and reports nothing new.
+    #[cfg_attr(test, track_caller)]
     pub(crate) fn read_limits_for_start(&self, id: &str) -> Result<Option<String>> {
         let mut read = LimitRead::default();
         self.read_limits_with(id, Beside::Start, &mut read, None)?;
         Ok(read.fresh)
     }
 
+    #[cfg_attr(test, track_caller)]
     pub(crate) fn read_limits_for_recovery(
         &self,
         id: &str,
@@ -375,6 +379,7 @@ impl Service {
     }
 
     /// A recent question from before the stop cannot stand in for this one.
+    #[cfg_attr(test, track_caller)]
     pub(crate) fn read_limits_after_stop(&self, id: &str, since: i64) -> Result<ReadLimitsResult> {
         self.read_limits_with(
             id,
@@ -421,6 +426,7 @@ impl Service {
     }
 
     /// Share the reader's interval and report whether the question reached the program.
+    #[cfg_attr(test, track_caller)]
     pub(crate) fn read_recovery_charge_limits(
         &self,
         id: &str,
@@ -436,6 +442,7 @@ impl Service {
         (sent.load(Ordering::Relaxed), read.floor_until)
     }
 
+    #[cfg_attr(test, track_caller)]
     pub(super) fn read_pressed_limits(
         &self,
         id: &str,
@@ -454,10 +461,12 @@ impl Service {
         })
     }
 
+    #[cfg_attr(test, track_caller)]
     fn read_limits(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
         self.read_limits_with(id, beside, &mut LimitRead::default(), None)
     }
 
+    #[cfg_attr(test, track_caller)]
     fn read_limits_with(
         &self,
         id: &str,
@@ -641,6 +650,7 @@ impl Service {
     /// Starts that come together wait here for one question, and one that failed is not repeated
     /// within the interval. A role that stands at its limit has its own times
     /// (`agents/standing.rs`) and is never held back.
+    #[cfg_attr(test, track_caller)]
     fn ask_beside_session(
         &self,
         id: &str,
