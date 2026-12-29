@@ -155,7 +155,7 @@ async fn mode_switch_core() -> Option<(Core, mpsc::Receiver<Launch>, mpsc::Recei
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let package = dialogue_package(&core).await;
     assert!(
-        package.is_some() || !cfg!(target_os = "linux"),
+        package.is_some() || ade_platform::host_os() != ade_platform::HostOs::Linux,
         "ADE-1171 managed Claude probe must run on Linux"
     );
     let (program, version) = package?;
