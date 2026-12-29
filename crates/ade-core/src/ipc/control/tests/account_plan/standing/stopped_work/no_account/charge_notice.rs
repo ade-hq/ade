@@ -270,7 +270,21 @@ async fn a_reset_recovery_outlives_a_cleared_charge_answer_and_resumes_after_a_c
 }
 
 async fn a_read_after_the_stopped_tabs_charge_answer_aged_out(credits: Value, expected: &str) {
-    let core = Core::start_fixture(FakeContainment::Cgroup, RECOVERY, None);
+    charge_answer_after_expiry(credits, expected, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_pass_after_the_failed_read_does_not_repeat_the_tab() {
+    charge_answer_after_expiry(Value::Null, "unknown", true).await;
+}
+
+async fn charge_answer_after_expiry(credits: Value, expected: &str, step: bool) {
+    let config = if step {
+        "recovery_tick_ms = 600000\n"
+    } else {
+        RECOVERY
+    };
+    let core = Core::start_fixture(FakeContainment::Cgroup, config, None);
     let launches = fake_codex(&core);
     core.service().pty.test_queue_turn_gates();
     let mut owner = core.owner().await;
@@ -294,7 +308,11 @@ async fn a_read_after_the_stopped_tabs_charge_answer_aged_out(credits: Value, ex
     account.reading(&core, 100, reset);
     check_gates(&core, &project);
     stopped(&core, terminal).await;
-    waits_for(&core, "limit").await;
+    if step {
+        looks_until_it_waits_for(&core, "limit").await;
+    } else {
+        waits_for(&core, "limit").await;
+    }
     let confirmed = listed_account(&mut owner, &account).await;
     assert_eq!(confirmed["overage"], "none", "{confirmed}");
     assert_eq!(
@@ -321,6 +339,15 @@ async fn a_read_after_the_stopped_tabs_charge_answer_aged_out(credits: Value, ex
         serde_json::from_value(after["extra_charges"]["last_known"].clone()).unwrap();
     assert_eq!(last_known.check_failed, expected == "unknown", "{after}");
     if expected == "unknown" {
+        if step {
+            // Drain only after the writer has published the change away from the timed wait.
+            looks_until_it_waits_for(&core, "extra_charges_unanswered").await;
+            let service = core.service();
+            wait("the recovery writer finished", || {
+                service.recovery.try_writer().map(drop)
+            })
+            .await;
+        }
         let updates = limit_updates_for(&mut events, terminal).await;
         assert!(
             !updates.is_empty(),

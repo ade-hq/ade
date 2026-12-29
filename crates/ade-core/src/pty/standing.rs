@@ -1346,6 +1346,11 @@ impl Manager {
         self.park(&format!("{terminal}/tries"))
     }
 
+    /// Holds the pass for this queue entry after it has read the person's stop.
+    pub(crate) fn park_held_dispatch(&self, op_id: &str) -> Arc<Gate> {
+        self.park(&format!("{op_id}/held-dispatch"))
+    }
+
     /// Holds the next request whose agent changed while its client was asked, before it chooses again.
     pub(crate) fn park_choice(&self) -> Arc<Gate> {
         self.park("a choice")

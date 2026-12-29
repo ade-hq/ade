@@ -587,6 +587,22 @@ async fn a_persons_handover_releases_held_work_once_after_the_successor_verifies
         .recv_timeout(BOUND)
         .expect("the handover successor");
     assert_home(&launch, &pair.second);
+    let confirmed = confirming.await.unwrap();
+    assert_eq!(confirmed["handover"]["phase"], "done", "{confirmed}");
+
+    struct DispatchPause(Arc<crate::pty::tests_hook::Gate>);
+
+    impl Drop for DispatchPause {
+        fn drop(&mut self) {
+            self.0.open();
+        }
+    }
+
+    let dispatch = DispatchPause(core.service().pty.park_held_dispatch(&id.to_string()));
+    assert!(
+        dispatch.0.parks_within(BOUND),
+        "the queue pass for {id} did not read the hold"
+    );
     held(&mut owner, &work.task, id).await;
     assert_eq!(
         saved_stop(&core, &work).as_deref(),
@@ -594,8 +610,16 @@ async fn a_persons_handover_releases_held_work_once_after_the_successor_verifies
     );
     let terminal = json!({"id":work.worker["terminal"]["id"], "generation":2});
     let _peer = verified_claude(&core, &terminal, &launch, false).await;
-    confirming.await.unwrap();
+    assert!(saved_stop(&core, &work).is_none());
+    drop(dispatch);
+
     delivered_after_verification(&core, &mut owner, &work, id, &launch, 2).await;
+    let task = detail(&mut owner, &work.task).await;
+    let entry = queue_entry(&task, id);
+    assert_eq!(entry["attempt"], 2);
+    let notice = settlement_notice(&mut owner, &planner, id).await;
+    assert_eq!(notice["result"], "admitted");
+    assert_eq!(notice["assignment_id"], entry["assignment_id"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
