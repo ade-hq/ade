@@ -291,6 +291,21 @@ impl Check {
         ))
     }
 
+    fn start_refusal(
+        &self,
+        store: &Store,
+        id: &str,
+        project: Option<&str>,
+    ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
+        let mut refusal = self.refusal(id);
+        if self.kind == GateKind::ProjectThreshold
+            && let (Some(project), Some(refusal)) = (project, &mut refusal)
+        {
+            threshold::add_refusal_settings(store, project, refusal)?;
+        }
+        Ok(refusal)
+    }
+
     /// The stop as the generation's binding records it for the role header.
     pub(crate) fn stop_record(&self) -> AccountGateStop {
         AccountGateStop {
@@ -719,10 +734,8 @@ fn checks_by(
     if let Some(project) = project
         && let Some(check) = threshold::check(store, row, project, at, fresh_ms)?
     {
-        let earlier = checks.iter().position(|existing| {
-            existing.kind == GateKind::Ceiling && check.limit < existing.limit
-        });
-        checks.insert(earlier.unwrap_or(checks.len()), check);
+        checks.push(check);
+        threshold::order(&mut checks);
     }
     Ok(checks)
 }
@@ -808,15 +821,24 @@ pub(crate) fn start_refusal(
     at: i64,
     fresh_ms: i64,
 ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
-    let refusal = checks(store, row, project, at, fresh_ms)?
-        .into_iter()
-        .find_map(|check| check.refusal(&row.account.id));
-    if refusal.as_ref().is_some_and(|failure| {
-        failure.details.get("reason").and_then(Value::as_str) == Some("project_threshold_reached")
-    }) {
-        return threshold::refusal(store, row, project, at, fresh_ms);
-    }
-    Ok(refusal)
+    start_refusal_for(store, row, project, at, fresh_ms, false)
+}
+
+pub(crate) fn start_refusal_for(
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    at: i64,
+    fresh_ms: i64,
+    owner_named: bool,
+) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
+    let checks = checks(store, row, project, at, fresh_ms)?;
+    let Some(check) = checks.iter().find(|check| {
+        (!owner_named || check.kind != GateKind::ProjectThreshold) && check.reason().is_some()
+    }) else {
+        return Ok(None);
+    };
+    check.start_refusal(store, &row.account.id, project)
 }
 
 /// Stands in a pick's view for the vendor gate that holds nothing: nobody can ask the account, and
@@ -859,10 +881,34 @@ fn asked_checks(
     unread: bool,
     (gates, codex): (Gates, Option<&CodexStopProof>),
 ) -> std::result::Result<Vec<Check>, StoreError> {
+    asked_checks_for(service, store, row, plan, at, unread, (gates, codex, false))
+}
+
+fn asked_checks_for(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    plan: (Option<&str>, Option<&AccountPlan>),
+    at: i64,
+    unread: bool,
+    (gates, codex, owner_named): (Gates, Option<&CodexStopProof>, bool),
+) -> std::result::Result<Vec<Check>, StoreError> {
+    let check = |row: &AccountRecord, unread| {
+        let mut found = checks_by(
+            store,
+            row,
+            plan,
+            (at, service.accounts.limits.fresh_ms),
+            unread,
+        )?;
+        if owner_named {
+            found.retain(|check| check.kind != GateKind::ProjectThreshold);
+        }
+        Ok::<_, StoreError>(found)
+    };
     let limits = &service.accounts.limits;
-    let times = (at, limits.fresh_ms);
     if row.account.payer() == Payer::Key {
-        let mut found = checks_by(store, row, plan, times, false)?;
+        let mut found = check(row, false)?;
         found.retain(|check| check.kind != GateKind::VendorLimit);
         return Ok(found);
     }
@@ -870,11 +916,11 @@ fn asked_checks(
         let held = full_window_for_press(service, row, at);
         if held.is_some() || stale_undated_full(service, row, at) {
             let mut found = if gates == Gates::StrictHandover {
-                checks_by(store, row, plan, times, false)?
+                check(row, false)?
             } else if duty::cannot_be_asked(row) {
-                checks_by(store, &judged(limits, row, at), plan, times, false)?
+                check(&judged(limits, row, at), false)?
             } else {
-                checks_by(store, row, plan, times, unread)?
+                check(row, unread)?
             };
             found.retain(|check| check.kind != GateKind::VendorLimit);
             // The person's share and ceiling take precedence over a vendor offer.
@@ -894,7 +940,7 @@ fn asked_checks(
         let codex = (gates == Gates::StrictRestore && row.account.client == AccountClient::Codex)
             .then(|| service.codex_restore_proof(&row.account.id))
             .flatten();
-        let mut found = checks_by(store, row, plan, times, false)?;
+        let mut found = check(row, false)?;
         judge_by_stop(
             service,
             store,
@@ -907,13 +953,13 @@ fn asked_checks(
         return Ok(found);
     }
     if !duty::cannot_be_asked(row) {
-        let mut found = checks_by(store, row, plan, times, unread)?;
+        let mut found = check(row, unread)?;
         judge_by_stop(service, store, row, plan.0, at, (gates, codex), &mut found)?;
         return Ok(found);
     }
     let judged = judged(limits, row, at);
     let held = used_up(&judged, at);
-    let mut found = checks_by(store, &judged, plan, times, false)?;
+    let mut found = check(&judged, false)?;
     found.retain_mut(|check| {
         if check.kind != GateKind::VendorLimit {
             return true;
@@ -1246,19 +1292,31 @@ pub(crate) fn confirmed_unknown(
     at: i64,
     gates: Gates,
 ) -> std::result::Result<bool, StoreError> {
+    confirmed_unknown_for(service, store, row, project, at, gates, false)
+}
+
+fn confirmed_unknown_for(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    at: i64,
+    gates: Gates,
+    owner_named: bool,
+) -> std::result::Result<bool, StoreError> {
     if !matches!(gates, Gates::PressedAtUnknown(press) if press.agrees(service, row))
         || full_limit_key(service, row)
     {
         return Ok(false);
     }
-    let checks = asked_checks(
+    let checks = asked_checks_for(
         service,
         store,
         row,
         (project, None),
         at,
         false,
-        (Gates::PressedWithUnknown, None),
+        (Gates::PressedWithUnknown, None, owner_named),
     )?;
     Ok(only_unknown_limit(&checks))
 }
@@ -1456,37 +1514,26 @@ pub(crate) fn asked_refusal_with_proof(
     gates: Gates,
     (codex, owner_named): (Option<&CodexStopProof>, bool),
 ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
-    if let Some(refusal) = threshold::for_start(
-        store,
-        row,
-        project,
-        at,
-        service.accounts.limits.fresh_ms,
-        owner_named,
-    )? {
-        return Ok(Some(refusal));
-    }
     if let Some(refusal) = full_press_refusal(service, row, at, gates) {
         return Ok(Some(refusal));
     }
     let unread = service.never_numbered(store, row, at, gates)?;
-    let mut checks = asked_checks(
+    let checks = asked_checks_for(
         service,
         store,
         row,
         (project, None),
         at,
         unread,
-        (gates, codex),
+        (gates, codex, owner_named),
     )?;
-    if owner_named {
-        checks.retain(|check| check.kind != GateKind::ProjectThreshold);
-    }
     let offer = can_offer_unknown_limit(service, row, &checks, gates)
         && refuse_held(store, &row.account.id).is_ok();
-    Ok(checks
-        .iter()
-        .find_map(|check| check.refusal(&row.account.id))
+    let Some(check) = checks.iter().find(|check| check.reason().is_some()) else {
+        return Ok(None);
+    };
+    Ok(check
+        .start_refusal(store, &row.account.id, project)?
         .map(|mut refusal| {
             if offer {
                 note_unknown_limit(&mut refusal);
@@ -1522,21 +1569,10 @@ pub(crate) fn check_person_start_with_account(
         return Err(super::unusable(&row.account.id, reason));
     }
     let at = now();
-    if let Some(refusal) = threshold::for_start(
-        store,
-        row,
-        project,
-        at,
-        service.accounts.limits.fresh_ms,
-        owner_named,
-    )
-    .map_err(store_error)?
-    {
-        return Err(refusal);
-    }
     let confirmation = confirmed_full_at(service, row, at, gates);
     let confirmed_unknown =
-        confirmed_unknown(service, store, row, project, at, gates).map_err(store_error)?;
+        confirmed_unknown_for(service, store, row, project, at, gates, owner_named)
+            .map_err(store_error)?;
     let metered = if non_metered && confirmation.is_none() && !confirmed_unknown {
         super::moves::metered_refusal(row)
     } else {
@@ -1946,39 +1982,7 @@ impl Service {
                 {
                     refuse_held(&store, id)?;
                 }
-                let passes_threshold = prior.person_named_account == Some(id)
-                    && threshold::permission(&store, &row, project, (at, limits.fresh_ms), false)
-                        .map_err(store_error)?
-                        .is_some();
-                if !passes_threshold
-                    && let Some(project) = project
-                    && let Some(threshold) =
-                        threshold::check(&store, &row, project, at, limits.fresh_ms)
-                            .map_err(store_error)?
-                {
-                    if first
-                        && can_ask_limits(&row)
-                        && !threshold::live(&row, threshold.limit, at, limits.fresh_ms)
-                    {
-                        drop(store);
-                        first = false;
-                        fresh_read_at = ask();
-                        continue;
-                    }
-                    let checks = checks(&store, &row, Some(project), at, limits.fresh_ms)
-                        .map_err(store_error)?;
-                    if let Some(stop) = stopping(checks) {
-                        let refusal = if stop.kind == GateKind::ProjectThreshold {
-                            threshold::refusal(&store, &row, Some(project), at, limits.fresh_ms)
-                                .map_err(store_error)?
-                        } else {
-                            stop.refusal(id)
-                        };
-                        if let Some(refusal) = refusal {
-                            return Err(refusal);
-                        }
-                    }
-                }
+                let owner_named = prior.person_named_account == Some(id);
                 if let Some(refusal) = full_press_refusal(self, &row, at, gates) {
                     return Err(refusal);
                 }
@@ -2037,28 +2041,30 @@ impl Service {
                         continue;
                     }
                 }
-                let mut checks = if gates.sees_stops() {
+                let checks = if gates.sees_stops() {
                     // The client is asked once before its silence counts for nothing.
                     let unread = !first
                         && self
                             .never_numbered(&store, &row, at, gates)
                             .map_err(store_error)?;
-                    asked_checks(
+                    asked_checks_for(
                         self,
                         &store,
                         &row,
                         (project, None),
                         at,
                         unread,
-                        (gates, proof.as_deref()),
+                        (gates, proof.as_deref(), owner_named),
                     )
                 } else {
-                    checks(&store, &row, project, at, limits.fresh_ms)
+                    checks(&store, &row, project, at, limits.fresh_ms).map(|mut found| {
+                        if owner_named {
+                            found.retain(|check| check.kind != GateKind::ProjectThreshold);
+                        }
+                        found
+                    })
                 }
                 .map_err(store_error)?;
-                if passes_threshold {
-                    checks.retain(|check| check.kind != GateKind::ProjectThreshold);
-                }
                 let offer = can_offer_unknown_limit(self, &row, &checks, gates);
                 let Some(check) = checks.iter().find(|check| check.reason().is_some()) else {
                     check_stale_unknown_press(self, &store, &row, project, gates)?;
@@ -2066,18 +2072,31 @@ impl Service {
                 };
                 if first
                     && (check.gate.state == LimitGateState::Unknown
-                        || check.kind == GateKind::VendorLimit && needs_full_answer(&row, at))
+                        || check.kind == GateKind::VendorLimit && needs_full_answer(&row, at)
+                        || check.kind == GateKind::ProjectThreshold
+                            && can_ask_limits(&row)
+                            && !threshold::live(&row, check.limit, at, limits.fresh_ms))
                 {
                     None
-                } else if gates.asked() {
-                    check.refusal(id).map(|mut refusal| {
-                        if offer {
-                            note_unknown_limit(&mut refusal);
-                        }
-                        says_unaskable(self, &row, refusal, gates, fresh_read_at.as_deref())
-                    })
                 } else {
-                    check.refusal(id)
+                    check
+                        .start_refusal(&store, id, project)
+                        .map_err(store_error)?
+                        .map(|mut refusal| {
+                            if gates.asked() {
+                                if offer {
+                                    note_unknown_limit(&mut refusal);
+                                }
+                                refusal = says_unaskable(
+                                    self,
+                                    &row,
+                                    refusal,
+                                    gates,
+                                    fresh_read_at.as_deref(),
+                                );
+                            }
+                            refusal
+                        })
                 }
             };
             if let Some(refusal) = refusal {

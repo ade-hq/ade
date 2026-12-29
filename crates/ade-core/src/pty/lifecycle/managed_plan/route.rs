@@ -126,6 +126,7 @@ pub(in crate::pty::lifecycle) struct Press {
     gates: Gates,
     /// The session account named in the person's limit confirmation.
     confirmed_account: Option<String>,
+    person_named_account: Option<String>,
     asker: Asker,
     /// An agent asked for the start and no person: the client says first who pays.
     unpressed: bool,
@@ -159,6 +160,31 @@ pub(in crate::pty::lifecycle) fn shown(
         )),
         _ => Ok(()),
     }
+}
+
+/// A person's resume can name a saved choice by confirming its identity.
+pub(in crate::pty::lifecycle) fn person_named_relaunch<'a>(
+    args: &'a RelaunchArgs,
+    principal: &Principal,
+    saved: Option<&(AccountClient, String)>,
+) -> Option<&'a str> {
+    if !is_person(principal)
+        || args.by_plan
+        || args.go_on.is_some()
+        || args.recovery_revision.is_some()
+        || args.handover.is_some()
+        || args.local.is_some()
+    {
+        return None;
+    }
+    args.account_id.as_deref().or_else(|| {
+        let expected = args.expect_account_id.as_deref()?;
+        let (client, account) = saved?;
+        (args.session == AdapterSessionMode::Resume
+            && expected == account.as_str()
+            && args.client.is_none_or(|wanted| wanted == *client))
+        .then_some(expected)
+    })
 }
 
 /// Whether a press on this role is routed: its project has a plan, or the request asks for one.
@@ -475,6 +501,9 @@ impl Press {
         let mut press = Self::of(service, store, role, plan)?;
         press.asked = Some(asked);
         press.by_person = super::is_person(&request.principal);
+        press.person_named_account =
+            person_named_relaunch(args, &request.principal, press.choice.as_ref())
+                .map(str::to_owned);
         press.requested_plan_resume = press.by_person && args.session == AdapterSessionMode::Resume;
         press.asks = Some(request.principal.clone());
         press.gates = gates;
@@ -565,6 +594,7 @@ impl Press {
             asked: None,
             gates: Gates::Pressed,
             confirmed_account: None,
+            person_named_account: None,
             asker: Asker::Person,
             unpressed: false,
         })
@@ -711,7 +741,13 @@ impl Press {
                 (true, checked)
             }
             Some(source) if source.account_id == account_id => {
-                let prior_read = pressed.gate_read(&account_id);
+                let prior_read = StartLimitCheck {
+                    person_named_account: self
+                        .person_named_account
+                        .as_deref()
+                        .filter(|id| *id == account_id.as_str()),
+                    ..pressed.gate_read(&account_id)
+                };
                 let checked = self.own_account(service, db, source, preview, prior_read);
                 (true, checked)
             }

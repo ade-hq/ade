@@ -234,14 +234,12 @@ pub(crate) fn room_since_stop(
         return Ok(false);
     }
     if stop.gate == gate::GateKind::ProjectThreshold {
-        return Ok(gate::threshold::check(
-            store,
-            &row,
-            project,
-            now(),
-            crate::accounts::extra_usage::DEFAULT_FRESH_MS,
-        )?
-        .is_none());
+        let at = now();
+        let fresh_ms = store.account_reading_fresh_ms;
+        let limit = store.limit_policy(Some(project))?.effective.used_percent;
+        return Ok(gate::used_up(&row, at).is_none()
+            && gate::threshold::room_evidence(reading, limit, at, fresh_ms)
+            && gate::threshold::check(store, &row, project, at, fresh_ms)?.is_none());
     }
     Ok(since_stop(store, project, stopped, stop, &row)? == SinceStop::Room)
 }

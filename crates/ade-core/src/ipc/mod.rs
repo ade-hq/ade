@@ -476,7 +476,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         account_profile_status: _,
         account_plan: _,
         account_plan_all: _,
-        account_limit_policy: _,
+        account_limit_policy,
         claude_copy_approval: _,
         create_project,
         usage,
@@ -557,7 +557,13 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
             )
             .chain(usage_ops)
             // The account grant describes authority; dispatch also checks the negotiated feature.
-            .chain(account_ops)
+            .chain(account_ops.iter().filter(|op| {
+                account_limit_policy
+                    || !matches!(
+                        **op,
+                        crate::accounts::limit_policy::GET | crate::accounts::limit_policy::SET
+                    )
+            }))
             .chain(
                 (account_pace && principal.kind == PrincipalKind::Phone)
                     .then_some(&crate::wire::accounts::PACE_SET),

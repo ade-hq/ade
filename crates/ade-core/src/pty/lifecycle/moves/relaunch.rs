@@ -5,11 +5,11 @@ use std::sync::MutexGuard;
 
 use super::*;
 use crate::{
-    accounts::claude_usage::PROOF_MS,
+    accounts::{claude_usage::PROOF_MS, departure::By},
     control::approvals::Request as ApprovalRequest,
     pty::lifecycle::roles::roles_approval::LaunchApproval,
     wire::{
-        accounts::ResolveArgs,
+        accounts::{LimitGateKind, ResolveArgs},
         agents::{AdapterRole, RelaunchArgs, RoleProfileInput},
     },
 };
@@ -514,6 +514,69 @@ impl Pending<'_> {
             .map_err(|cause| managed_plan::route::unanswered(cause, self.target))
     }
 
+    fn stopped_vendor_evidence(
+        &self,
+        db: &Store,
+        adapter: &Generation,
+        at: i64,
+    ) -> Result<Option<(AccountMoveEvidence, Option<i64>)>> {
+        let src = self.source;
+        let Some(prompt) = adapter.vendor_prompt_at_stop.as_ref() else {
+            return Ok(None);
+        };
+        if adapter.binding.client != AccountClient::ClaudeCode
+            || !adapter.profile.current()
+            || adapter.binding.client != src.binding.client
+            || adapter.binding.session.verification != AdapterVerification::Verified
+            || adapter.binding.session.id.as_deref() != Some(prompt.session_id.as_str())
+            || src.binding.id.as_deref() != Some(prompt.session_id.as_str())
+            || adapter.binding.state != AdapterState::Ended
+            || adapter.ended_in != Some(AdapterState::AtLimit)
+            || !adapter
+                .binding
+                .gate_stop
+                .as_ref()
+                .is_some_and(|stop| stop.gate == LimitGateKind::VendorLimit)
+            || !parse_limit_timestamp(&prompt.resets_at).is_some_and(|reset| reset > at)
+        {
+            return Ok(None);
+        }
+        let Some(ended_at) = db
+            .generation(&src.row.id, src.row.generation)
+            .map_err(store_failure)?
+            .filter(|record| {
+                record.end_reason == Some(EndReason::Closed) && record.survivors == Survivors::None
+            })
+            .and_then(|record| record.ended_at)
+        else {
+            return Ok(None);
+        };
+        if !db
+            .claude_account(&src.row.id, src.row.generation)
+            .map_err(store_failure)?
+            .is_some_and(|binding| binding.account_id == src.account)
+            || self
+                .service
+                .reset_early(
+                    db,
+                    &src.role.id,
+                    &src.account,
+                    By::Hand {
+                        since: Some(ended_at),
+                    },
+                )
+                .map_err(store_failure)?
+        {
+            return Ok(None);
+        }
+        // The live prompt supplied this reset. A reading taken during the later move
+        // could describe another window and must not extend the departure.
+        Ok(Some(limit_prompt_evidence(
+            Some(prompt.resets_at.clone()),
+            None,
+        )))
+    }
+
     /// Called with the project and lifecycle locks, a target that passed `ask_target` and, for a
     /// running generation, the writer hold already in place.
     fn admit_ready(
@@ -573,14 +636,21 @@ impl Pending<'_> {
         {
             launch.lost.push(MoveLoss::PromptInput);
         }
-        let (evidence, until) = evidence
+        let evidence = evidence
             .ok()
             .filter(|_| {
                 hold.as_ref()
                     .is_some_and(|hold| hold.0.writer.check_handover_idle(last_write, false))
             })
-            .map(|reset| limit_prompt_evidence(reset, reading))
-            .map_or((None, None), |(evidence, until)| (Some(evidence), until));
+            .map(|reset| limit_prompt_evidence(reset, reading));
+        let evidence =
+            if hold.is_none() && launch.saved == (managed_plan::route::Choice::Person, true) {
+                self.stopped_vendor_evidence(&db, adapter, at)?
+            } else {
+                evidence
+            };
+        let (evidence, until) =
+            evidence.map_or((None, None), |(evidence, until)| (Some(evidence), until));
         let record = MoveRecord {
             move_id: Uuid::now_v7().to_string(),
             op_id: Some(launch.receipt.request.op_id),

@@ -10,7 +10,7 @@ use crate::{
     accounts::gate::{Gates, VENDOR_UNKNOWN, allows_paid_work, asked_refusal, can_ask_limits},
     control::approvals::Request as ApprovalRequest,
     ipc::{Caller, receipts},
-    pty::brought_back::waits_for_a_person,
+    pty::{Session, brought_back::waits_for_a_person},
     store::{
         AccountRecord, Change, GenerationState, TerminalRecord,
         tasks::{NewMail, dispatch_queue::QueuedDispatch},
@@ -34,7 +34,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
-    sync::{Arc, Weak},
+    sync::{Arc, Weak, atomic::Ordering},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -375,6 +375,17 @@ impl Manager {
             super::managed_plan::check_pause(service, store, &entry.principal, project_id)?;
             super::handovers::refuse(store, &role.id)?;
             let binding = if stopping {
+                let session = self
+                    .get(&row.id)
+                    .ok_or_else(|| chain::conflict("changed"))?;
+                // The gate changes its pending flag under the lifecycle lock. The store is
+                // already held, so leave a busy lifecycle to the next pass.
+                let Ok(_fence) = session.lifecycle.try_lock() else {
+                    return Ok(None);
+                };
+                if dispatch_gate_pending(&session, row.generation) {
+                    return Ok(None);
+                }
                 self.dispatch_idle_with_refusal(
                     service,
                     store,
@@ -597,6 +608,9 @@ impl Manager {
                 }
                 roles::check_lease(&store, &launch.role, &current, &binding, stopping)?;
                 super::window_close::check_resume_limit(service, &store, &current)?;
+                if stopping && dispatch_gate_pending(&session, current.generation) {
+                    return Ok(());
+                }
                 // Check the chosen account and approval while the source can still keep running.
                 launch.check_idle_dispatch(service, &store, &entry.principal)?;
                 if stopping {
@@ -921,6 +935,12 @@ impl Manager {
         }
         Ok(())
     }
+}
+
+fn dispatch_gate_pending(session: &Session, generation: u64) -> bool {
+    session.running().is_some_and(|process| {
+        process.generation == generation && process.gate_pending.load(Ordering::Acquire)
+    })
 }
 
 /// Who gave the letter and its task, while both still stand.

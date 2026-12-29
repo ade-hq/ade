@@ -382,6 +382,75 @@ async fn fractional_weekly_use_crosses_only_at_the_project_threshold() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_working_agent_without_a_pool_stops_at_its_turn_boundary_on_vendor_exhaustion() {
+    let core = looks_often("");
+    let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
+    let mut owner = core.owner().await;
+    let project = core.project("no_pool_at_exhaustion");
+    let account = Account::register(
+        &core,
+        &mut owner,
+        "source",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let reset = in_an_hour();
+    account.reading(&core, 20, reset);
+    let (started, launch) = core
+        .launch(&mut owner, &project, &account.id, "no-pool-full", "worker")
+        .await;
+    let terminal = started["terminal"].clone();
+    let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+    let scope = GateScope::Terminal(terminal["id"].as_str().unwrap().to_owned());
+
+    hook(
+        &mut peer,
+        &terminal,
+        "UserPromptSubmit",
+        json!({
+            "hook_event_name": "UserPromptSubmit", "session_id": launch.session,
+            "prompt_id": "working-at-full", "prompt": "Finish this",
+        }),
+    )
+    .await;
+    wait("the verified source is in its turn", || {
+        (adapter(&core, &terminal)?["binding"]["state"] == "running").then_some(())
+    })
+    .await;
+    account.reading(&core, 100, reset);
+    service.pty.test_enforce_gate_scope(&service, scope.clone());
+    assert!(terminal_generation(&core, &terminal, 1).is_some());
+    assert!(adapter(&core, &terminal).unwrap()["binding"]["gate_stop"].is_null());
+
+    hook(
+        &mut peer,
+        &terminal,
+        "Stop",
+        json!({
+            "hook_event_name": "Stop", "session_id": launch.session,
+            "prompt_id": "working-at-full",
+        }),
+    )
+    .await;
+    report_idle(&mut peer, &terminal, &launch).await;
+    let ended = wait("a vendor stop after an ordinary turn end", || {
+        service.pty.test_enforce_gate_scope(&service, scope.clone());
+        let state = adapter(&core, &terminal)?;
+        (state["binding"]["state"] == "ended" && terminal_generation(&core, &terminal, 1).is_none())
+            .then_some(state)
+    })
+    .await;
+    assert_eq!(ended["ended_in"], "waiting_input", "{ended}");
+    let stop = &ended["binding"]["gate_stop"];
+    assert_eq!(stop["gate"], "vendor_limit", "{stop}");
+    assert_eq!(stop["percent"], 100, "{stop}");
+    assert!(move_states(&core, &terminal).is_empty());
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_empty_project_pool_never_moves_to_an_unselected_subscription() {
     let core = looks_often("");
     let mut owner = policy_owner(&core).await;
@@ -836,4 +905,233 @@ async fn a_manual_move_can_roll_back_above_the_threshold() {
     let result = tokio::time::timeout(BOUND, press).await.unwrap().unwrap();
     assert_eq!(result["ok"], false, "{result}");
     assert!(terminal_generation(&core, &returned, 3).is_some());
+}
+
+async fn stopped_for_named_continue() -> (Core, Client, Pair, Role, i64) {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = policy_owner(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let project = Some(pair.project.as_str());
+    let saved = policy(&mut owner, project).await;
+    ok(&save_policy(
+        &mut owner,
+        project,
+        &saved["revision"],
+        json!({"used_percent": 99, "action": "wait_for_reset"}),
+    )
+    .await);
+    core.service().pty.test_queue_turn_gates();
+    let mut role = worker(&core, &mut owner, &pair, "named-continue").await;
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+    let reset = in_an_hour();
+    pair.first.reading(&core, 99, reset);
+    check_gates(&core, &pair.project);
+    wait("the named Continue's threshold stop", || {
+        (terminal_generation(&core, &role.terminal, 1).is_none()
+            && gate_stop(&core, &role)["gate"] == "project_threshold")
+            .then_some(())
+    })
+    .await;
+    assert_no_launch(&core);
+    (core, owner, pair, role, reset)
+}
+
+fn named_continue(role: &Role, account: &Account) -> Value {
+    json!({
+        "role_id": role.id, "expect_generation": 1, "session": "resume",
+        "account_id": account.id, "expect_account_id": account.id,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn named_continue_from_a_threshold_stop_asks_before_overage_at_exhaustion() {
+    let (core, mut owner, pair, role, reset) = stopped_for_named_continue().await;
+    crate::ipc::control::tests::account_plan::all_accounts::can_charge(&mut owner, &pair.first)
+        .await;
+    let read = now();
+    pair.first.reading_at(&core, 100, reset, read);
+    let mut args = named_continue(&role, &pair.first);
+
+    let answer = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(answer["ok"], false, "{answer}");
+    let details = &answer["error"]["details"];
+    assert_eq!(details["reason"], "vendor_limit_reached", "{answer}");
+    assert_eq!(details["account_id"], pair.first.id, "{answer}");
+    let warning = json!({"read_at": timestamp(read), "may_charge_extra": true});
+    assert_eq!(details["confirm_full_limit"], warning, "{answer}");
+    assert_no_launch(&core);
+
+    args["confirm_full_limit"] = json!({"read_at": timestamp(read)});
+    let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(
+        answer["error"]["details"]["confirm_full_limit"], warning,
+        "{answer}"
+    );
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn named_unknown_limit_consent_resumes_with_a_standing_threshold_hold() {
+    use crate::supervisor::duty::ASKABLE;
+
+    struct Askable(String);
+    impl Drop for Askable {
+        fn drop(&mut self) {
+            ASKABLE.lock().unwrap().retain(|id| id != &self.0);
+        }
+    }
+
+    let (core, mut owner, pair, role, reset) = stopped_for_named_continue().await;
+    ASKABLE.lock().unwrap().push(pair.first.id.clone());
+    let _askable = Askable(pair.first.id.clone());
+    // The cached reading is older than the stop. It cannot clear the threshold hold.
+    pair.first.reading_at(&core, 20, reset, now() - 60 * MINUTE);
+    let mut args = named_continue(&role, &pair.first);
+    let question = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(question["ok"], false, "{question}");
+    let details = &question["error"]["details"];
+    assert_eq!(details["reason"], "vendor_limit_unknown", "{question}");
+    assert_eq!(details["account_id"], pair.first.id, "{question}");
+    let offer = &details["confirm_unknown_limit"];
+    assert!(offer["offer_id"].is_string(), "{question}");
+    assert_eq!(offer["may_charge_extra"], false, "{question}");
+    assert_no_launch(&core);
+    {
+        let db = store(&core);
+        let db = db.lock().unwrap();
+        let row = db.account(&pair.first.id).unwrap().unwrap();
+        assert!(
+            db.threshold_stop(&pair.project, &pair.first.id)
+                .unwrap()
+                .is_some()
+        );
+        let hold = crate::accounts::gate::threshold::check(
+            &db,
+            &row,
+            &pair.project,
+            now(),
+            db.account_reading_fresh_ms,
+        )
+        .unwrap()
+        .expect("the threshold still holds when the person confirms");
+        assert_eq!(hold.gate.percent, Some(99));
+    }
+
+    args["confirm_unknown_limit"] = json!({
+        "offer_id": offer["offer_id"], "confirm_extra_charge": false,
+    });
+    let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(ok(&answer)["terminal"]["generation"], 2, "{answer}");
+    assert_resume(&last_launch(&core), &pair.first, &role.launch);
+}
+
+async fn named_move_after_gate(exhausted: bool) {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    core.service().pty.test_park_periodic_gate_checks();
+    let (core, vendor, mut owner, pair) = with_pair(core).await;
+    let reset = in_an_hour();
+    vendor.says(20, reset);
+    pack_git(&core, true);
+    set_project_threshold(&core, &pair.project, if exhausted { 100 } else { 99 });
+    let mut role = worker(&core, &mut owner, &pair, "named-move-after-gate").await;
+    if exhausted {
+        stops(&core, &mut role, "vendor-prompt", |_| {}).await;
+        shows_full(&mut role, "vendor-prompt", reset).await;
+        is_proved(&core, &role).await;
+    }
+    pair.first
+        .reading(&core, if exhausted { 100 } else { 99 }, reset);
+    report_idle(&mut role.peer, &role.terminal, &role.launch).await;
+    let service = core.service();
+    let scope = GateScope::Terminal(role.terminal["id"].as_str().unwrap().into());
+    let stop = wait("generation one ended at the gate", || {
+        service.pty.test_enforce_gate_scope(&service, scope.clone());
+        let state = adapter(&core, &role.terminal)?;
+        (state["binding"]["state"] == "ended"
+            && terminal_generation(&core, &role.terminal, 1).is_none())
+        .then(|| state["binding"]["gate_stop"].clone())
+    })
+    .await;
+    let gate = if exhausted {
+        "vendor_limit"
+    } else {
+        "project_threshold"
+    };
+    assert_eq!(stop["gate"], gate, "{stop}");
+    use std::io::Write as _;
+    writeln!(
+        std::io::stderr(),
+        "ADE1170 gate generation=1 saved_pool=true kind={gate}"
+    )
+    .unwrap();
+    assert!(move_states(&core, &role.terminal).is_empty());
+    assert_no_launch(&core);
+
+    let args = json!({
+        "role_id": role.id, "expect_generation": 1, "session": "resume",
+        "account_id": pair.second.id,
+    });
+    let press =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let next = last_launch(&core);
+    assert_resume(&next, &pair.second, &role.launch);
+    let _peer = arrives(&core, &role, &next).await;
+    let reply = tokio::time::timeout(BOUND, press).await.unwrap().unwrap();
+    let result = ok(&reply);
+    assert_eq!(
+        result["role"]["session"]["id"], role.launch.session,
+        "{reply}"
+    );
+    let moved = &result["move"];
+    assert_eq!(moved["trigger"], "relaunch", "{reply}");
+    assert_eq!(moved["state"], "done", "{reply}");
+    assert_eq!(moved["outcome"], "moved", "{reply}");
+    assert_eq!(moved["from_account_id"], pair.first.id, "{reply}");
+    assert_eq!(moved["to_account_id"], pair.second.id, "{reply}");
+    let departures: i64 = core
+        .db()
+        .query_row(
+            "SELECT count(*) FROM account_departures WHERE role_key = ?1",
+            [role.id.as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    if exhausted {
+        assert_eq!(
+            moved["evidence"]["signal"], "claude_stop_failure_rate_limit",
+            "{reply}"
+        );
+        assert_eq!(departures, 1);
+        assert_eq!(departure_reset(&core, &pair.first), reset);
+    } else {
+        assert!(moved["evidence"].is_null(), "{reply}");
+        assert_eq!(departures, 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_move_after_a_saved_pool_vendor_stop_keeps_the_prompt_proof() {
+    if has_a_probe() {
+        named_move_after_gate(true).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_move_after_a_project_threshold_stop_records_no_vendor_proof() {
+    if has_a_probe() {
+        named_move_after_gate(false).await;
+    }
 }

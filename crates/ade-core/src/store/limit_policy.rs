@@ -1,11 +1,18 @@
 //! Live subscription policy and the evidence that holds a project at its threshold.
 
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-use crate::wire::accounts::AccountGateStop;
+use crate::{
+    accounts::gate::threshold,
+    supervisor::now,
+    wire::accounts::{AccountGateStop, AccountLimitReading},
+};
 
-use super::{Store, StoreError, entities::read_one};
+use super::{
+    Store, StoreError,
+    entities::{read_many, read_one},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -160,9 +167,7 @@ impl Store {
         {
             return Err(StoreError::InvalidData("invalid subscription limit policy"));
         }
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         let saved = read(&tx, project)?;
         if saved.revision != expected_revision {
             return Err(StoreError::AccountPlanConflict {
@@ -193,6 +198,30 @@ impl Store {
             )?;
         }
         let view = read(&tx, project)?;
+        if view.effective.used_percent > saved.effective.used_percent {
+            let at = now();
+            for (project, account) in hold_keys(&tx, project, None)? {
+                let limit = read(&tx, Some(&project))?;
+                if limit.effective.used_percent <= saved.effective.used_percent
+                    || view.default_revision != saved.default_revision && limit.own.is_some()
+                {
+                    continue;
+                }
+                if let Some(row) = self.account(&account)?
+                    && let Some(reading) = &row.account.limits
+                {
+                    let proof_at = self.limit_evidence_at(&account, reading)?;
+                    clear_relieved_stop(
+                        &tx,
+                        &project,
+                        &account,
+                        reading,
+                        proof_at,
+                        (at, self.account_reading_fresh_ms),
+                    )?;
+                }
+            }
+        }
         tx.commit()?;
         Ok(view)
     }
@@ -202,27 +231,7 @@ impl Store {
         project: &str,
         account: &str,
     ) -> Result<Option<ThresholdStop>, StoreError> {
-        let row = read_one(
-            &self.connection,
-            "SELECT stopped_at, stop, windows FROM project_threshold_stops
-             WHERE project_id = ?1 AND account_id = ?2",
-            params![project, account],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            },
-        )?;
-        row.map(|(stopped_at, stop, windows)| {
-            Ok(ThresholdStop {
-                stopped_at,
-                stop: serde_json::from_str(&stop)?,
-                windows: serde_json::from_str(&windows)?,
-            })
-        })
-        .transpose()
+        threshold_stop(&self.connection, project, account)
     }
 
     pub(crate) fn put_threshold_stop(
@@ -241,4 +250,88 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+fn threshold_stop(
+    db: &Connection,
+    project: &str,
+    account: &str,
+) -> Result<Option<ThresholdStop>, StoreError> {
+    let row = read_one(
+        db,
+        "SELECT stopped_at, stop, windows FROM project_threshold_stops
+         WHERE project_id = ?1 AND account_id = ?2",
+        params![project, account],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        },
+    )?;
+    row.map(|(stopped_at, stop, windows)| {
+        Ok(ThresholdStop {
+            stopped_at,
+            stop: serde_json::from_str(&stop)?,
+            windows: serde_json::from_str(&windows)?,
+        })
+    })
+    .transpose()
+}
+
+fn hold_keys(
+    db: &Connection,
+    project: Option<&str>,
+    account: Option<&str>,
+) -> Result<Vec<(String, String)>, StoreError> {
+    read_many(
+        db,
+        "SELECT project_id, account_id FROM project_threshold_stops
+         WHERE (?1 IS NULL OR project_id = ?1) AND (?2 IS NULL OR account_id = ?2)",
+        params![project, account],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+}
+
+fn clear_relieved_stop(
+    db: &Connection,
+    project: &str,
+    account: &str,
+    reading: &AccountLimitReading,
+    proof_at: Option<i64>,
+    times: (i64, i64),
+) -> Result<(), StoreError> {
+    let Some(hold) = threshold_stop(db, project, account)? else {
+        return Ok(());
+    };
+    let limit = read(db, Some(project))?.effective.used_percent;
+    if threshold::relieved(&hold, reading, proof_at, limit, times) {
+        db.execute(
+            "DELETE FROM project_threshold_stops WHERE project_id = ?1 AND account_id = ?2",
+            params![project, account],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn clear_relieved_account_stops(
+    db: &Connection,
+    account: &str,
+    reading: &AccountLimitReading,
+    proof_at: Option<i64>,
+    times: (i64, i64),
+) -> Result<(), StoreError> {
+    for (project, _) in hold_keys(db, None, Some(account))? {
+        clear_relieved_stop(db, &project, account, reading, proof_at, times)?;
+    }
+    Ok(())
+}
+
+pub(super) fn clear_account_stops(db: &Connection, account: &str) -> Result<(), StoreError> {
+    db.execute(
+        "DELETE FROM project_threshold_stops WHERE account_id = ?1",
+        [account],
+    )?;
+    Ok(())
 }

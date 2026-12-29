@@ -1583,7 +1583,11 @@ impl Manager {
                 .map(|binding| vec![binding]);
             if matches!(terminal.state, State::Exited | State::Lost)
                 && binding.gate_stop.as_ref().is_some_and(|stop| {
-                    stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
+                    matches!(
+                        stop.gate,
+                        crate::wire::accounts::LimitGateKind::VendorLimit
+                            | crate::wire::accounts::LimitGateKind::ProjectThreshold
+                    )
                 })
             {
                 let account = terminal

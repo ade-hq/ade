@@ -80,6 +80,7 @@ import { PHONE_QUERY } from "../shell/phone";
 import { createPress, requireFreshEnter } from "../shell/press";
 import {
   createChargeProgress,
+  namedPressChargeAccount,
   pressChargeAccount,
 } from "./launch-charge-check";
 import {
@@ -1704,6 +1705,15 @@ function createRoleTab(props: RoleTabHeaderProps) {
     props.terminal.accounts?.find(
       (binding) => binding.client === agent().session.client,
     )?.account_id;
+  const thresholdResumeAccount = (session: LaunchSession) =>
+    session === "resume" &&
+    stopped() &&
+    !local() &&
+    !props.sandbox &&
+    agent().gate_stop?.gate === "project_threshold" &&
+    props.controls.client()?.welcome.features.includes("account_limit_policy")
+      ? resumeAccount()
+      : undefined;
   const resolutionOf = (session: LaunchSession) => {
     const version = createMemo(
       () => [
@@ -1776,6 +1786,8 @@ function createRoleTab(props: RoleTabHeaderProps) {
       : undefined;
   const launchAccount = (session: LaunchSession) => {
     if (local()) return undefined;
+    const thresholdAccount = thresholdResumeAccount(session);
+    if (thresholdAccount) return nameOf(thresholdAccount);
     if (accountPlan.mode() === "none") return legacyAccount(session)?.line;
     const shown = launchPreviews[session].preview();
     const line = launchLine(shown, session, currentAccount(), nameOf);
@@ -1847,12 +1859,21 @@ function createRoleTab(props: RoleTabHeaderProps) {
       const resolution = legacyVisible()
         ? resolutions[session].shown()
         : undefined;
+      const thresholdAccount = thresholdResumeAccount(session);
       const request = (at: RoleTarget): Args<"agent.relaunch"> => ({
         ...at,
         session,
-        ...shownNow(session, resolution),
+        ...(thresholdAccount
+          ? {
+              account_id: thresholdAccount,
+              expect_account_id: thresholdAccount,
+            }
+          : shownNow(session, resolution)),
       });
-      const preview = launchPreviews[session].preview();
+      // An automatic preview can exclude the account this press explicitly names.
+      const preview = thresholdAccount
+        ? undefined
+        : launchPreviews[session].preview();
       const refusal = refusedBeforePress(preview, agent().role_id);
       const mayConfirmFull = canAskAboutFullLimit(
         props.controls.client(),
@@ -1927,13 +1948,18 @@ function createRoleTab(props: RoleTabHeaderProps) {
         accountPlan.mode() === "none" && !resolution
           ? undefined
           : launchAccount(session);
+      const pressCharge = () =>
+        thresholdAccount
+          ? namedPressChargeAccount(costAccount)
+          : chargeAccount(session);
       then(
         guarded(
           label,
           (at, named, planAccount) => {
-            const checking = chargeAccount(session);
+            const checking = pressCharge();
             chargeProgress.begin(Boolean(checking), checking);
             const expected =
+              thresholdAccount ??
               named?.resolution.binding.account_id ??
               planAccount ??
               expectedAccount;
@@ -1945,7 +1971,8 @@ function createRoleTab(props: RoleTabHeaderProps) {
               },
               props.rosterStart ? true : undefined,
               undefined,
-              named ?? resolution,
+              thresholdAccount ? undefined : (named ?? resolution),
+              thresholdAccount ? checking?.id : undefined,
             );
           },
           undefined,
@@ -1954,7 +1981,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
             (!lookup && !costAccount && !local() && !props.sandbox
               ? strings.core.launchAccount.maybePaidStart
               : undefined),
-          () => Boolean(chargeAccount(session)),
+          () => Boolean(pressCharge()),
           local() ? undefined : (payerId ?? costAccount?.id),
           lookup,
           codexResume
@@ -2597,6 +2624,15 @@ function createRoleTab(props: RoleTabHeaderProps) {
     startSession() === "resume" && Boolean(startHint());
   const shownForNew = () => startSession() === "new" && Boolean(startHint());
   const sessionCostAccount = (session: LaunchSession) => {
+    const named = thresholdResumeAccount(session);
+    if (named) {
+      return props.controls
+        .accounts()
+        ?.list()
+        .find(
+          ({ id, client }) => id === named && client === agent().session.client,
+        );
+    }
     const role = props.controls.savedModel(agent().role_id);
     if (accountPlan.mode() === "none") {
       return resolutionCostAccount(
@@ -2688,13 +2724,14 @@ function createRoleTab(props: RoleTabHeaderProps) {
   );
   const startActionProps = (): Parameters<typeof RoleAction>[0] => ({
     get label() {
-      return startChecksCharges()
-        ? strings.core.launchAccount.checkingCharges
-        : props.startOnly && !props.rosterStart
-          ? startsResume()
-            ? text.resume
-            : text.newSession
-          : text.start;
+      if (startChecksCharges())
+        return strings.core.launchAccount.checkingCharges;
+      if (thresholdResumeAccount(startSession())) return text.resume;
+      return props.startOnly && !props.rosterStart
+        ? startsResume()
+          ? text.resume
+          : text.newSession
+        : text.start;
     },
     freshEnter: true,
     get accessibleName() {

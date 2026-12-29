@@ -15,7 +15,7 @@ use crate::{
         moves::{metered_refusal, unchecked},
     },
     agents::turn_end::holds_until,
-    claude::Generation,
+    claude::{Generation, VendorPromptAtStop},
     notifications::Stopped,
     pty::same_codex_binding,
     store::AccountRecord,
@@ -403,6 +403,24 @@ fn turn_cost(
         None if !metered => TurnCost::Free,
         _ => TurnCost::Unknown,
     }
+}
+
+fn vendor_prompt_at_stop(
+    adapter: &Generation,
+    process: &Running,
+    last_write: Option<i64>,
+) -> Option<VendorPromptAtStop> {
+    if adapter.binding.client != AccountClient::ClaudeCode || !adapter.profile.current() {
+        return None;
+    }
+    let prompt = super::moves::prompt_key(adapter, process, now())?;
+    if prompt.input != last_write || !process.writer.check_handover_idle(last_write, false) {
+        return None;
+    }
+    Some(VendorPromptAtStop {
+        session_id: adapter.binding.session.id.clone()?,
+        resets_at: adapter.binding.limit.as_ref()?.resets_at.clone()?,
+    })
 }
 
 impl Manager {
@@ -863,6 +881,26 @@ impl Manager {
                 .map_err(store_failure)?;
             if adapter
                 .as_ref()
+                .is_some_and(|adapter| adapter.binding.state == AdapterState::AtLimit)
+                && checks
+                    .iter()
+                    .any(|check| check.kind == LimitGateKind::VendorLimit)
+            {
+                let has_saved_pool = match &plan {
+                    Some(plan) => {
+                        plan.plan.accounts.is_some()
+                            || !plan.plan.allowed.is_empty()
+                            || !plan.plan.overflow.is_empty()
+                    }
+                    None => super::managed_plan::read_for_move(&store, &target.project)?.is_some(),
+                };
+                if !has_saved_pool {
+                    // Leave the live vendor prompt to the client and its existing move path.
+                    checks.retain(|check| check.kind != LimitGateKind::VendorLimit);
+                }
+            }
+            if adapter
+                .as_ref()
                 .is_some_and(|adapter| super::moves::prompt_key(adapter, &process, at).is_some())
             {
                 // The verified prompt is already a vendor stop. Its existing handler owns the
@@ -930,6 +968,15 @@ impl Manager {
                     held = command
                         .filter(|_| holds)
                         .and_then(|since| process.command_holds(since, now()));
+                    let vendor_prompt = at_rest
+                        .filter(|_| {
+                            !removed
+                                && held.is_none()
+                                && check
+                                    .as_ref()
+                                    .is_some_and(|check| check.kind == LimitGateKind::VendorLimit)
+                        })
+                        .and_then(|adapter| vendor_prompt_at_stop(adapter, &process, last_write));
                     if !turn_ended {
                         Decision::Pending(reason)
                     } else if let Some(quiet_at) = quiet_at {
@@ -944,6 +991,7 @@ impl Manager {
                     } else {
                         // The role header shows the reason the core recorded.
                         if let Some(mut adapter) = adapter {
+                            adapter.vendor_prompt_at_stop = vendor_prompt;
                             adapter.cut = crate::agents::continuation::Cut {
                                 turn: false,
                                 command: command.is_some(),

@@ -349,18 +349,6 @@ impl AccountCheck {
         replaces_running: bool,
     ) -> Result<Option<i64>> {
         let owner_named = self.person_named_account && recovery.is_none();
-        if let Some(refusal) = gate::threshold::for_start(
-            store,
-            account,
-            Some(role_project),
-            now(),
-            service.accounts.limits.fresh_ms,
-            owner_named,
-        )
-        .map_err(store_failure)?
-        {
-            return Err(refusal);
-        }
         if !self.gated {
             return Ok(None);
         }
@@ -414,7 +402,7 @@ impl AccountCheck {
                     )
                 } else {
                     let fresh_ms = service.accounts.limits.fresh_ms;
-                    gate::start_refusal(store, account, project, at, fresh_ms)
+                    gate::start_refusal_for(store, account, project, at, fresh_ms, owner_named)
                 }
                 .map_err(store_failure)?
             }
@@ -2973,10 +2961,6 @@ impl Manager {
         attempt: &mut StartAttempt,
     ) -> Result<JsonObject> {
         let pressed = &mut attempt.pressed;
-        let person_named_account = args
-            .account_id
-            .as_deref()
-            .filter(|_| is_person(&receipt.request.principal) && args.go_on.is_none());
         let gates = if let Some(confirmation) = &args.confirm_unknown_limit {
             if args.confirm_full_limit.is_some()
                 || args.by_plan
@@ -3248,12 +3232,18 @@ impl Manager {
             Ok::<_, Failure>(read)
         };
         let store_handle = store;
-        let press = {
+        let (press, person_named_account) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
-            if promotion.is_none() && route::concerns(&store, args)? {
+            let person_named_account = if promotion.is_none() {
+                let choice = store.role_choice(&args.role_id).map_err(store_failure)?;
+                route::person_named_relaunch(args, &receipt.request.principal, choice.as_ref())
+            } else {
+                None
+            };
+            let press = if promotion.is_none() && route::concerns(&store, args)? {
                 // The route asks vendors, so what no account changes is refused before it.
                 let (role, row, _, pristine) =
                     relaunchable(service, &store, receipt, args, approval_id)?;
@@ -3269,7 +3259,8 @@ impl Manager {
                 }
             } else {
                 None
-            }
+            };
+            (press, person_named_account)
         };
         let named = args.account_id.is_some()
             && args.confirm_full_limit.is_none()

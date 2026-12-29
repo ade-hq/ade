@@ -89,6 +89,7 @@ import {
   fullLimitRefusal,
   useFullLimitConfirmation,
 } from "./FullLimitConfirmation";
+import { readNamedPressCharges } from "./launch-charge-check";
 import { createResolutionRetry, type ShownResolution } from "./legacy-launch";
 import { startInPlace, type GivesPlace } from "./sent-role";
 import { StartError } from "./StartError";
@@ -698,9 +699,20 @@ export function createProjectTerminals(
     track: (opId: string) => void,
     dismissed: () => void,
     keepFullAccountUnpinned = false,
+    checkChargesFor?: string,
   ): Promise<Result<K> | undefined> {
     const project = projectId();
     const here = consentRoute();
+    if (checkChargesFor) {
+      await readNamedPressCharges(connected, checkChargesFor);
+      if (
+        !here() ||
+        !mounted ||
+        client() !== connected ||
+        projectId() !== project
+      )
+        return;
+    }
     let sent = args;
     for (;;) {
       const operation = prepareOperation(op, sent);
@@ -815,6 +827,7 @@ export function createProjectTerminals(
     roster?: true,
     resolution?: ShownResolution,
     keepFullAccountUnpinned = false,
+    checkChargesFor?: string,
   ) {
     const connected = client();
     if (!connected || busy()) return;
@@ -868,6 +881,7 @@ export function createProjectTerminals(
               track,
               focus.dismiss,
               keepFullAccountUnpinned,
+              checkChargesFor,
             ),
           ).catch(async (error: unknown) => {
             if (stood && (await ranAlready(connected, stood, error))) return;
@@ -906,6 +920,7 @@ export function createProjectTerminals(
     roster?: true,
     onSuccess?: (result: Result<"agent.relaunch">) => void,
     resolution?: ShownResolution,
+    checkChargesFor?: string,
   ) {
     mutateRole(
       "agent.relaunch",
@@ -916,6 +931,8 @@ export function createProjectTerminals(
       undefined,
       roster,
       resolution,
+      false,
+      checkChargesFor,
     );
   }
 
