@@ -2141,7 +2141,10 @@ fn dispatch_module(
                 &mut store.lock().expect("store poisoned"),
                 principal,
                 &call.args,
-                features.features.account_plan_all,
+                (
+                    features.features.account_plan_all,
+                    features.features.account_limit_policy,
+                ),
             )?;
             if let Some(project) = &call.args.project_id {
                 service
@@ -2182,6 +2185,7 @@ fn dispatch_module(
                 &mut store.lock().expect("store poisoned"),
                 principal,
                 &call.args,
+                features.features.account_limit_policy,
             )
             .map(|result| {
                 service.pty.check_gates(

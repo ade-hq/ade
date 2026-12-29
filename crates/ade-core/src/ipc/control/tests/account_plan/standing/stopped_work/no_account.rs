@@ -1629,3 +1629,125 @@ async fn the_limit_tab_knows_which_saved_terms_prevent_recovery() {
         "a payer the client has not reported is still unanswered"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn both_old_account_editors_wake_a_waiting_worker_when_switching_is_enabled() {
+    for managed in [false, true] {
+        let config = RECOVERY.replace("recovery_tick_ms = 50\n", "recovery_tick_ms = 600000\n");
+        let core = Core::start_fixture(
+            FakeContainment::Cgroup,
+            &config,
+            Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+        );
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        if !managed {
+            // Keep the fixture pool in the legacy format, before any agent starts.
+            let handle = store(&core);
+            let _held = handle.lock().unwrap();
+            let legacy = "UPDATE project_account_settings SET plan_mode = 'legacy'
+                          WHERE project_id = ?1";
+            assert_eq!(core.db().execute(legacy, [&pair.project]).unwrap(), 1);
+        }
+
+        let modern_features: Vec<_> = FEATURES
+            .iter()
+            .copied()
+            .chain(["account_limit_policy", "account_plan"])
+            .collect();
+        let (mut modern, _) = core.hello(core.owner_pid, None, &modern_features).await;
+        let project = json!({"project_id": pair.project});
+        let initial = modern
+            .req("account.limit_policy.get", project.clone())
+            .await;
+        let wait_policy = json!({"used_percent": 87, "action": "wait_for_reset"});
+        let set_wait = modern
+            .req(
+                "account.limit_policy.set",
+                json!({
+                    "project_id": pair.project,
+                    "expected_revision": ok(&initial)["revision"],
+                    "policy": wait_policy,
+                }),
+            )
+            .await;
+        assert_eq!(ok(&set_wait)["effective"], wait_policy);
+        let worker = Worker::idle(&core, &mut owner, &pair).await;
+        recovers(&core, &mut owner, &worker, true).await;
+        pair.second.reading(&core, 100, now() + 2 * HOUR);
+        pair.first.reading(&core, 100, now() + 3 * HOUR);
+        check_gates(&core, &pair.project);
+        looks_until_it_waits_for(&core, "limit").await;
+
+        let before = episode_for(&core, &worker);
+        let checked = before.checked_at.expect("the first look was recorded");
+        assert_eq!(before.state, crate::store::EpisodeState::Waiting);
+        let later = now() + HOUR;
+        {
+            // Move the clock's next check out of the way. Tick once to prove
+            // the worker stays unexamined without the policy change.
+            let handle = store(&core);
+            let _held = handle.lock().unwrap();
+            let set_due = "UPDATE recovery_episodes SET due_at = ?1 WHERE id = ?2";
+            assert_eq!(
+                core.db()
+                    .execute(set_due, params![later, before.id])
+                    .unwrap(),
+                1
+            );
+        }
+        crate::supervisor::duty::tick(&core.service());
+        let unchanged = episode_for(&core, &worker);
+        assert_eq!(unchanged.due_at, Some(later), "{unchanged:?}");
+        assert_eq!(unchanged.checked_at, Some(checked), "{unchanged:?}");
+
+        if managed {
+            let features: Vec<_> = FEATURES.iter().copied().chain(["account_plan"]).collect();
+            let (mut old, _) = core.hello(core.owner_pid, None, &features).await;
+            let reply = old.req("account.plan.get", project.clone()).await;
+            let current = ok(&reply);
+            assert_eq!(current["plan"]["auto_move"], false, "{current}");
+            let mut plan = current["plan"].clone();
+            plan["auto_move"] = json!(true);
+            let saved = old
+                .req(
+                    "account.plan.set",
+                    json!({
+                        "project_id": pair.project, "revision": current["revision"], "plan": plan,
+                    }),
+                )
+                .await;
+            assert_eq!(ok(&saved)["plan"]["auto_move"], true);
+        } else {
+            let reply = owner.req("account.project.get", project.clone()).await;
+            let mut settings = ok(&reply)["settings"].clone();
+            assert_eq!(settings["auto_move"], false, "{settings}");
+            settings["auto_move"] = json!(true);
+            let saved = owner.req("account.project.set", settings).await;
+            assert_eq!(ok(&saved)["settings"]["auto_move"], true);
+        }
+        let policy = modern.req("account.limit_policy.get", project).await;
+        assert_eq!(
+            ok(&policy)["effective"],
+            json!({"used_percent": 87, "action": "move"}),
+        );
+        let woken = episode_for(&core, &worker);
+        assert!(
+            woken.due_at.is_some_and(|due| due < later && due <= now()),
+            "managed={managed}: {woken:?}"
+        );
+        crate::supervisor::duty::tick(&core.service());
+        let after = episode_for(&core, &worker);
+        assert_eq!(after.id, before.id, "{after:?}");
+        assert!(
+            after
+                .due_at
+                .zip(woken.due_at)
+                .is_some_and(|(next, due)| next > due),
+            "the immediate check was consumed and the same episode rescheduled (managed={managed}): {after:?}"
+        );
+        assert_eq!(after.wait_reason.as_deref(), Some("limit"), "{after:?}");
+        assert_eq!(after.attempts, before.attempts, "{after:?}");
+        assert_no_launch(&core);
+    }
+}

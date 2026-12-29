@@ -396,7 +396,9 @@ fn response(example: &Example) -> Value {
         }
         "accounts.schema.json#/$defs/plan_get_response"
         | "accounts.schema.json#/$defs/plan_set_response"
-        | "accounts.schema.json#/$defs/plan_preview_response" => {
+        | "accounts.schema.json#/$defs/plan_preview_response"
+        | "accounts.schema.json#/$defs/limit_policy_get_response"
+        | "accounts.schema.json#/$defs/limit_policy_set_response" => {
             round_trip::<Success<ade_core::wire::JsonObject>>(example)
         }
         "accounts.schema.json#/$defs/projection_get_response"

@@ -16,12 +16,14 @@ pub(crate) const SET: &str = "account.limit_policy.set";
 #[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GetArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     pub expected_revision: i64,
     pub(crate) policy: Option<LimitPolicy>,
@@ -102,15 +104,17 @@ impl Service {
         Ok(object(result))
     }
 
-    fn limit_policy_changed(
+    pub(super) fn limit_policy_changed(
         &self,
         store: &mut Store,
         project: Option<&str>,
         view: &LimitPolicyView,
-        projects: &[String],
+        projects: &[impl AsRef<str>],
     ) {
         if crate::supervisor::duty::look_again_waiting(store, |_, episode| {
-            projects.contains(&episode.project_id)
+            projects
+                .iter()
+                .any(|project| project.as_ref() == episode.project_id.as_str())
         })
         .is_err()
         {

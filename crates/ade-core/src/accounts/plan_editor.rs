@@ -106,7 +106,7 @@ impl Service {
         store: &mut Store,
         principal: &Principal,
         args: &AccountPlanSetArgs,
-        knows_all: bool,
+        (knows_all, knows_limit_policy): (bool, bool),
     ) -> Result<JsonObject> {
         let _pass = self
             .lan
@@ -152,10 +152,11 @@ impl Service {
             return Err(invalid("/args/plan", "required"));
         }
         let current = store.project_account_plan(project).map_err(store_error)?;
-        if let Some(plan) = &args.plan
-            && current.revision == args.revision
-            && plan.auto_move != current.plan.auto_move
-        {
+        let changes_action = args
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.auto_move != current.plan.auto_move);
+        if knows_limit_policy && current.revision == args.revision && changes_action {
             return Err(super::limit_policy::legacy_switch("/args/plan/auto_move"));
         }
         let saved = store
@@ -167,10 +168,15 @@ impl Service {
             )
             .map_err(plan_error)?;
         if saved.revision != args.revision {
-            crate::supervisor::duty::look_again_waiting(store, |_, episode| {
-                episode.project_id == project
-            })
-            .map_err(store_error)?;
+            if changes_action {
+                let policy = store.limit_policy(Some(project)).map_err(store_error)?;
+                self.limit_policy_changed(store, Some(project), &policy, &[project]);
+            } else {
+                crate::supervisor::duty::look_again_waiting(store, |_, episode| {
+                    episode.project_id == project
+                })
+                .map_err(store_error)?;
+            }
             let settings = store.project_accounts(project).map_err(store_error)?;
             self.hub
                 .publish(SubscriptionData::AccountProjectUpdated { settings }, None);

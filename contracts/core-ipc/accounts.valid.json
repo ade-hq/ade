@@ -1,6 +1,179 @@
 {
   "cases": [
     {
+      "name": "return the saved common subscription limit policy",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_response",
+      "message": {
+        "t": "res",
+        "id": 813,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "revision": 3,
+          "default_revision": 3,
+          "override": {
+            "used_percent": 99,
+            "action": "move"
+          },
+          "effective": {
+            "used_percent": 99,
+            "action": "move"
+          }
+        }
+      }
+    },
+    {
+      "name": "return the common subscription limit policy",
+      "ref": "accounts.schema.json#/$defs/limit_policy_get_response",
+      "message": {
+        "t": "res",
+        "id": 811,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "revision": 2,
+          "default_revision": 2,
+          "override": {
+            "used_percent": 95,
+            "action": "wait_for_reset"
+          },
+          "effective": {
+            "used_percent": 95,
+            "action": "wait_for_reset"
+          }
+        }
+      }
+    },
+    {
+      "name": "read the common subscription limit policy",
+      "ref": "accounts.schema.json#/$defs/limit_policy_get_request",
+      "message": {
+        "t": "req",
+        "id": 811,
+        "op": "account.limit_policy.get",
+        "args": {}
+      }
+    },
+    {
+      "name": "read the effective policy of a project",
+      "ref": "accounts.schema.json#/$defs/limit_policy_get_request",
+      "message": {
+        "t": "req",
+        "id": 812,
+        "op": "account.limit_policy.get",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001"
+        }
+      }
+    },
+    {
+      "name": "read a project that inherits its subscription limit policy",
+      "ref": "accounts.schema.json#/$defs/limit_policy_get_response",
+      "message": {
+        "t": "res",
+        "id": 812,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "revision": 0,
+          "default_revision": 2,
+          "override": null,
+          "effective": {
+            "used_percent": 99,
+            "action": "move"
+          }
+        }
+      }
+    },
+    {
+      "name": "change the common subscription limit policy",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_request",
+      "message": {
+        "t": "req",
+        "id": 813,
+        "op": "account.limit_policy.set",
+        "args": {
+          "expected_revision": 2,
+          "policy": {
+            "used_percent": 99,
+            "action": "move"
+          }
+        }
+      }
+    },
+    {
+      "name": "save a project subscription limit override",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_request",
+      "message": {
+        "t": "req",
+        "id": 814,
+        "op": "account.limit_policy.set",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "expected_revision": 0,
+          "policy": {
+            "used_percent": 87,
+            "action": "wait_for_reset"
+          }
+        }
+      }
+    },
+    {
+      "name": "clear a project subscription limit override",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_request",
+      "message": {
+        "t": "req",
+        "id": 815,
+        "op": "account.limit_policy.set",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "expected_revision": 1,
+          "policy": null
+        }
+      }
+    },
+    {
+      "name": "return the saved project subscription limit override",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_response",
+      "message": {
+        "t": "res",
+        "id": 814,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "revision": 1,
+          "default_revision": 3,
+          "override": {
+            "used_percent": 87,
+            "action": "wait_for_reset"
+          },
+          "effective": {
+            "used_percent": 87,
+            "action": "wait_for_reset"
+          }
+        }
+      }
+    },
+    {
+      "name": "return to the inherited subscription limit policy",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_response",
+      "message": {
+        "t": "res",
+        "id": 815,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "revision": 2,
+          "default_revision": 3,
+          "override": null,
+          "effective": {
+            "used_percent": 99,
+            "action": "move"
+          }
+        }
+      }
+    },
+    {
       "name": "adopt a reduced pin with a weekly quota",
       "ref": "accounts.schema.json#/$defs/import_preview_request",
       "message": {
