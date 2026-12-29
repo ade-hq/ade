@@ -3557,3 +3557,133 @@ test("an Opus snapshot of the saved version is not a rule upgrade", async ({
     row.getByRole("button", { name: "Update this rule to Claude Opus 5.6" }),
   ).toHaveCount(0);
 });
+
+test(
+  "captures the Russian replacement preview with one project at 390",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    const text = labels.ru;
+    const policy = {
+      ...defaultPolicy,
+      projects: {
+        [teamProject.id]: {
+          kinds: {
+            review: [
+              {
+                client: "antigravity",
+                model: "gemini-4-hydrogen-medium",
+                tier: 1,
+                effort: null,
+              },
+            ],
+          },
+        },
+      },
+    } satisfies FixturePolicy;
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const editor = await open(page, "ru", "valid", {
+      policy,
+      accounts: [antigravityAccount, pausedAccount],
+      catalogModels: [
+        {
+          id: "gemini-4-neon-medium",
+          efforts: [],
+          output_micros_per_mtok: null,
+        },
+      ],
+    });
+    const action = "Заменить модель везде";
+    await editor.getByRole("button", { name: action, exact: true }).click();
+    const fields = editor.getByRole("region", { name: action, exact: true });
+    await choose(
+      fields.getByRole("combobox", { name: text.client, exact: true }),
+      "Antigravity",
+      page,
+    );
+    await choose(
+      fields.getByRole("combobox", { name: "Какую модель заменить" }),
+      "Gemini 4 Hydrogen (Medium)",
+      page,
+    );
+    await choose(
+      fields.getByRole("combobox", { name: text.model, exact: true }),
+      "Gemini 4 Neon",
+      page,
+    );
+
+    const total = "Правила, которые изменятся (2)";
+    const preview = fields.getByRole("status").filter({ hasText: total });
+    await expect(preview.getByText(total, { exact: true })).toBeVisible();
+    await expect(preview.getByRole("listitem")).toHaveText([
+      "Общие правила · 1",
+      teamProject.name + " · 1",
+    ]);
+    await expect(
+      fields.getByRole("button", {
+        name: "Применить к черновику",
+        exact: true,
+      }),
+    ).toBeEnabled();
+    expect(await sentPolicy(page)).toBeUndefined();
+    await capture(page, info, "ade-1141-r1-ru-390-replace-everywhere");
+  },
+);
+
+test(
+  "captures the Russian overview with one saved list open at 1200",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    const text = labels.ru;
+    const policy = structuredClone(defaultPolicy);
+    policy.kinds.client = [
+      {
+        client: "claude_code",
+        model: "claude-opus-4-6",
+        tier: 4,
+        effort: "high",
+      },
+    ];
+
+    await page.setViewportSize({ width: 1200, height: 900 });
+    const editor = await open(
+      page,
+      "ru",
+      "valid",
+      {
+        policy,
+        releaseKinds: defaultPolicy.kinds,
+        accounts: [weeklyOnly, pausedAccount],
+        catalogMode: "versioned",
+      },
+      true,
+    );
+    const overview = editor.locator(".pick-rules-overview");
+    await expect(overview.locator("details[open]")).toHaveCount(0);
+    const group = overview.locator("details").filter({
+      has: page.getByText("Команда и общение", { exact: true }),
+    });
+    await group.locator(":scope > summary").click();
+    await expect(group).toHaveJSProperty("open", true);
+    await expect(overview.locator("details[open]")).toHaveCount(1);
+    const own = group.locator("section").filter({
+      has: page.getByRole("heading", {
+        name: "Диалоги с клиентами",
+        exact: true,
+      }),
+    });
+    const marker = own.getByText(text.ownList, { exact: true });
+    const model = own.getByText("Claude Opus 4.6", { exact: true });
+    await expect(marker).toBeVisible();
+    await expect(model).toBeVisible();
+    expect(await sentPolicy(page)).toBeUndefined();
+    await capture(
+      page,
+      info,
+      "ade-1141-r1-ru-1200-overview-own-list",
+      overview,
+    );
+    await expect(marker).toBeInViewport();
+    await expect(model).toBeInViewport();
+  },
+);
