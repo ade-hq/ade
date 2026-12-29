@@ -1,4 +1,5 @@
-import { For, Show, createSignal, onCleanup } from "solid-js";
+import { For, Show, createSignal, onCleanup, type Accessor } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { useConsentRoute } from "../actions/consent-route";
 import type { Common_RefusedStart } from "../ipc/wire.generated";
 import { followInApp } from "../shell/section-list";
@@ -37,6 +38,7 @@ export function RefusedStartRows(props: {
   start?: () => void;
   open?: () => void;
   href?: string;
+  stoppedStartSlot?: (refusalId: Accessor<string>) => JSX.Element;
 }) {
   const consentRoute = useConsentRoute();
   return (
@@ -80,6 +82,7 @@ export function RefusedStartRows(props: {
               )}
             </p>
             <div class="refused-start-actions">
+              {props.stoppedStartSlot?.(() => line().refusal_id)}
               <Show when={line().new_role || props.start || props.open}>
                 <button
                   type="button"

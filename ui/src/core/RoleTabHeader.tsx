@@ -8,6 +8,7 @@ import {
   createSignal,
   createUniqueId,
   latest,
+  onCleanup,
   onSettled,
   untrack,
 } from "solid-js";
@@ -2525,6 +2526,21 @@ export function RoleTabHeader(props: {
         {checkChargesAction()}
       </>
     );
+  const stoppedRefusalId = () =>
+    props.terminal.state === "exited" || props.terminal.state === "lost"
+      ? props.terminal.refused_starts?.find((line) => !line.new_role)
+          ?.refusal_id
+      : undefined;
+  const [refusalStart, setRefusalStart] = createSignal<{
+    id: string;
+    mount: HTMLDivElement;
+  }>();
+  const startMount = () => {
+    const placement = refusalStart();
+    return placement && placement.id === stoppedRefusalId()
+      ? placement.mount
+      : props.stoppedStartMount;
+  };
   // «Выбрать другой аккаунт» of a refused start opens the list of accounts.
   createEffect(
     () => props.controls.accountAsked() === agent().role_id,
@@ -3281,10 +3297,10 @@ export function RoleTabHeader(props: {
           <div class="role-tab-lead">
             <Switch>
               <Match when={lead() === "stop"}>{stopAction()}</Match>
-              <Match when={!props.stoppedStartMount}>{startAction()}</Match>
+              <Match when={!startMount()}>{startAction()}</Match>
             </Switch>
           </div>
-          <Show when={props.stoppedStartMount} keyed>
+          <Show when={startMount()} keyed>
             {(mount) => <Portal mount={mount}>{startAction()}</Portal>}
           </Show>
           <Show when={props.onDialog}>
@@ -4074,6 +4090,29 @@ export function RoleTabHeader(props: {
         controls={props.controls}
         lines={props.terminal.refused_starts}
         running={props.terminal.state === "running"}
+        stoppedStartSlot={(refusalId) => (
+          <Show
+            when={refusalId() === stoppedRefusalId() ? refusalId() : undefined}
+            keyed
+          >
+            {(id) => {
+              let mount: HTMLDivElement | undefined;
+              onCleanup(() =>
+                setRefusalStart((placement) =>
+                  placement?.mount === mount ? undefined : placement,
+                ),
+              );
+              return (
+                <div
+                  ref={(element) => {
+                    mount = element;
+                    setRefusalStart({ id, mount: element });
+                  }}
+                />
+              );
+            }}
+          </Show>
+        )}
       />
       {props.launchers}
     </section>

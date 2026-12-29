@@ -189,10 +189,11 @@ async function frame(
   row: Locator,
   message: Locator,
   width: Width,
-  name: string,
+  name: string | undefined,
+  scroll = true,
 ) {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  await row.scrollIntoViewIfNeeded();
+  if (scroll) await row.scrollIntoViewIfNeeded();
   await expect(row).toBeInViewport({ ratio: 1 });
   const windowSize = await page.evaluate(() => ({
     width: window.innerWidth,
@@ -213,10 +214,11 @@ async function frame(
     );
     expect(overflow, `${label} scrolls sideways`).toBeLessThanOrEqual(0);
   }
-  await shot(page, {
-    path: info.outputPath(`ade-1138-${name}.png`),
-    animations: "disabled",
-  });
+  if (name)
+    await shot(page, {
+      path: info.outputPath(`ade-1138-${name}.png`),
+      animations: "disabled",
+    });
 }
 
 for (const language of ["ru", "en"] as const)
@@ -381,9 +383,15 @@ for (const width of [390, 1440] as const)
       const terminal = page.locator(".project-terminals");
       const start = terminal.getByRole("button", startButton);
       await expect(start).toHaveCount(1);
+      await expect(row.getByRole("button", startButton)).toBeEnabled();
+      const stoppedCard = terminal.locator(".stopped-role");
+      await expect(stoppedCard.getByRole("button", startButton)).toHaveCount(0);
       await expect(
-        terminal.locator(".stopped-role").getByRole("button", startButton),
-      ).toBeEnabled();
+        stoppedCard.getByRole("button", {
+          name: "Показать вывод",
+          exact: true,
+        }),
+      ).toBeVisible();
       await expect(row).toHaveClass("role-tab-limit");
       await expect(message).toHaveText(withReset(text.stopped + text.reset));
       await frame(
@@ -393,6 +401,7 @@ for (const width of [390, 1440] as const)
         message,
         width,
         `notice-stopped-ru-${width}`,
+        false,
       );
       await expect(start).toBeInViewport({ ratio: 1 });
 
@@ -422,7 +431,7 @@ for (const width of [390, 1440] as const)
         newRole,
         newMessage,
         width,
-        `notice-new-role-ru-${width}`,
+        width === 390 ? "notice-new-role-ru-390" : undefined,
       );
     },
   );
