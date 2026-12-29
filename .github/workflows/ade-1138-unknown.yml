@@ -1,0 +1,72 @@
+name: ADE-1138 refusal baseline
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1138-unknown]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Check two refusal cases (${{ matrix.mode }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Verify each named refusal and its first missing line
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          suite=ipc::control::tests::account_plan::paid_sign_in::unpressed::agents_relaunch::refused_starts
+          errors=0
+          check_case() {
+            local case_name="$1" assertion="$2" log="$RUNNER_TEMP/$1.log" rc=0
+            shift 2
+            cargo test --locked -p ade-core --lib --features "$FEATURES" "$suite::$case_name" -- --exact --nocapture > "$log" 2>&1 || rc=$?
+            cat "$log"
+            if [[ $rc != 101 ]] || ! grep -Fq 'test result: FAILED. 0 passed; 1 failed;' "$log" ||
+               ! grep -Fq "assertion \`left == right\` failed: $assertion" "$log"; then
+              errors=$((errors+1))
+            fi
+            for marker in "$@"; do
+              if ! grep -F "ADE1138 $marker:" "$log" | grep -Fq '"reason":"vendor_limit_unknown"'; then
+                echo "::error::No vendor_limit_unknown for $marker"
+                errors=$((errors+1))
+              fi
+            done
+          }
+          check_case a_refusal_at_an_unknown_limit_has_a_line_without_a_reset 'the person sees no refusal:' 'Start, Unknown'
+          check_case a_refusal_waits_for_the_person_only_at_a_stopped_agent_without_a_known_reset 'nobody is told at night, Start, Unknown:' 'Relaunch, Unknown' 'Start, Unknown'
+          test "$errors" -eq 0
