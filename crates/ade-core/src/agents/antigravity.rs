@@ -641,7 +641,7 @@ impl Generation {
         let state = match field(body, "agent_state").as_str() {
             Some("working" | "reviewing") => {
                 self.binding.last_error = None;
-                self.binding.limit = None;
+                self.clears_limit();
                 Running
             }
             Some("tool_use") if dialog_open(body) => WaitingApproval,
@@ -670,7 +670,7 @@ impl Generation {
             Some("PreInvocation") => {
                 self.turn.forget_named();
                 self.binding.last_error = None;
-                self.binding.limit = None;
+                self.clears_limit();
                 Running
             }
             Some("PostToolUse") if self.binding.state == WaitingApproval => Running,
@@ -734,7 +734,13 @@ impl Generation {
             tasks: tasks.into_iter().collect(),
             ..Named::default()
         };
-        self.turn.ended(now, outcome, code, named);
+        self.turn.ended_by_client(
+            now,
+            outcome,
+            code,
+            named,
+            self.binding.limit.is_some() || self.binding.state == AdapterState::AtLimit,
+        );
     }
 }
 

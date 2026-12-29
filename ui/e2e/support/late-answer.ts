@@ -1,5 +1,11 @@
 // An answer of the fake core that comes while a button is down (ADE-567).
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { Args } from "../../src/ipc/wire";
+
+type ResolutionRequest = Pick<
+  Args<"account.resolve">,
+  "client" | "account_id" | "project_id" | "role_id"
+>;
 
 type LateAnswers = {
   hold: (op: string) => void;
@@ -8,6 +14,8 @@ type LateAnswers = {
   answerNext: () => void;
   sent: string[];
   received: string[];
+  resolutions: ResolutionRequest[];
+  resumePreviews: string[];
   results: Record<string, object>;
   /** Operations that the core refuses; without it, none. */
   refused?: string[];
@@ -55,6 +63,8 @@ export async function addLateAnswers(page: Page, first?: string) {
       },
       sent,
       received,
+      resolutions: [],
+      resumePreviews: [],
       results,
       publish: () => {
         throw new Error("The core has not answered yet");
@@ -116,9 +126,30 @@ export async function addLateAnswers(page: Page, first?: string) {
             bridge.transformCallback(relay(callback), once),
           invoke(command, args) {
             if (command !== "core_send") return invoke(command, args);
-            const { op, id } = JSON.parse(
+            const {
+              op,
+              id,
+              args: request,
+            } = JSON.parse(
               decoder.decode((args as Uint8Array).subarray(1)),
-            ) as { op?: string; id: number };
+            ) as {
+              op?: string;
+              id: number;
+              args?: ResolutionRequest & { session?: string };
+            };
+            if (
+              op === "account.plan.preview" &&
+              request?.session === "resume" &&
+              request.role_id
+            )
+              late.resumePreviews.push(request.role_id);
+            if (op === "account.resolve" && request)
+              late.resolutions.push({
+                client: request.client,
+                account_id: request.account_id,
+                project_id: request.project_id,
+                role_id: request.role_id,
+              });
             if (op) {
               sent.push(op);
               asked.set(id, op);
@@ -205,6 +236,20 @@ export const receivedTimes = (page: Page, op: string) =>
         (each) => each === name,
       ).length,
     op,
+  );
+
+export const resolutionRequests = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as LateWindow).ADE_LATE_ANSWERS.resolutions,
+  );
+
+export const resumePreviewTimes = (page: Page, roleId: string) =>
+  page.evaluate(
+    (id) =>
+      (window as unknown as LateWindow).ADE_LATE_ANSWERS.resumePreviews.filter(
+        (role) => role === id,
+      ).length,
+    roleId,
   );
 
 export const sentTimes = (page: Page, op: string) =>

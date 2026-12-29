@@ -96,8 +96,8 @@ async fn a_silent_client_holds_the_line_back_until_it_names_the_plan() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_of_this_minute_serves_the_line_while_the_same_sign_in_is_there() {
     for key in [false, true] {
-        if key && ade_platform::host_os() == ade_platform::HostOs::Macos {
-            // The sign-in is in the keychain there, where adehq does not look.
+        if !key && ade_platform::host_os() == ade_platform::HostOs::Macos {
+            // The no-question branch requires a reusable sign-in mark. macOS asks for this line.
             continue;
         }
         let (core, vendor, mut owner, pair) = fixture().await;
@@ -138,11 +138,11 @@ fn signs_in_again(pair: &Pair, written: &str) {
 /// once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sign_in_after_the_answer_holds_the_line_until_the_plan_is_named_again() {
-    if ade_platform::host_os() == ade_platform::HostOs::Macos {
-        // The sign-in is in the keychain there, where adehq does not look.
-        return;
-    }
     for ago in [2 * MINUTE, 0] {
+        if ago == 0 && ade_platform::host_os() == ade_platform::HostOs::Macos {
+            // The recent-answer branch expects to reuse the answer of an earlier check.
+            continue;
+        }
         let (core, vendor, mut owner, pair) = fixture().await;
         let set = at_its_limit(&core, &vendor, &mut owner, &pair, ago).await;
         let Some((dialogue, role)) = set else {
@@ -179,9 +179,6 @@ async fn a_sign_in_after_the_answer_holds_the_line_until_the_plan_is_named_again
 /// then: the tab says that nobody knows who is signed in, and a minute later it is asked once more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sign_in_that_changes_again_is_asked_about_a_minute_later() {
-    if ade_platform::host_os() == ade_platform::HostOs::Macos {
-        return;
-    }
     let (core, vendor, mut owner, pair) = fixture().await;
     let set = at_its_limit(&core, &vendor, &mut owner, &pair, 2 * MINUTE).await;
     let Some((dialogue, role)) = set else {

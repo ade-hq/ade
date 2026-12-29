@@ -7,6 +7,7 @@ import {
   answerWith,
   holdAnswers,
   pressThroughAnswer,
+  publishEvent,
   refuseFromLoad,
   refuseNoMore,
   releaseAnswers,
@@ -119,6 +120,7 @@ function coreBridge({
   epoch,
   at,
   accounts,
+  resolvesDefault,
   projectSettings,
   shares,
   moveRefusal,
@@ -146,6 +148,7 @@ function coreBridge({
   epoch: string;
   at: string;
   accounts?: Common_Account[];
+  resolvesDefault?: boolean;
   projectSettings?: Common_AccountProjectSettings;
   shares?: Common_AccountProjectShare[];
   /** The details of the `no_move_target` refusal `account.move` answers with. */
@@ -224,6 +227,7 @@ function coreBridge({
     ...(extraTerminals ?? []),
   ];
   let rejectRestart = refuseRestart;
+  let relaunchAccount: string | undefined;
   // The account move the page asked for last (accounts.md 5.4).
   let asked: { terminal_id: string; to_account_id: string } | undefined;
   let failedReads = failedMoveReads ?? 0;
@@ -285,6 +289,9 @@ function coreBridge({
     ADE_ROLE_REQUESTS: requests,
     ADE_PROJECT_SETS: projectSets,
     ADE_UPDATE_ROLE_TERMINAL: updateTerminal,
+    ADE_CHANGE_RELAUNCH_ACCOUNT: (id: string) => {
+      relaunchAccount = id;
+    },
     ADE_MOVE_READS: () => moveReads,
     ADE_MODEL_OPTIONS_READS: () => modelOptionsReads,
     __TAURI_INTERNALS__: {
@@ -582,6 +589,32 @@ function coreBridge({
                   ],
                 });
                 break;
+              case "account.resolve": {
+                const { client, account_id } = frame.args as {
+                  client: string;
+                  account_id?: string;
+                };
+                const account = resolvesDefault
+                  ? accounts?.find(
+                      (row) =>
+                        row.client === client &&
+                        (account_id ? row.id === account_id : row.is_default),
+                    )
+                  : undefined;
+                if (!account) {
+                  unsupported(frame.id, frame.op);
+                  break;
+                }
+                reply(frame.id, {
+                  account,
+                  binding: {
+                    client,
+                    account_id: account.id,
+                    resolved_by: account_id ? "explicit" : "client_default",
+                  },
+                });
+                break;
+              }
               case "dialogue.read": {
                 const { terminal_id } = frame.args as { terminal_id: string };
                 if (
@@ -691,6 +724,33 @@ function coreBridge({
               }
               case "agent.relaunch": {
                 requests.push(frame.args);
+                const { expect_account_id } = frame.args as {
+                  expect_account_id?: string;
+                };
+                if (
+                  relaunchAccount &&
+                  expect_account_id &&
+                  relaunchAccount !== expect_account_id
+                ) {
+                  send({
+                    t: "res",
+                    id: frame.id,
+                    ev,
+                    ok: false,
+                    error: {
+                      code: "conflict",
+                      message: "The account changed since it was shown",
+                      retryable: true,
+                      admitted: false,
+                      details: {
+                        reason: "account_changed",
+                        expected_account_id: expect_account_id,
+                        account_id: relaunchAccount,
+                      },
+                    },
+                  });
+                  break;
+                }
                 if (startedElsewhere) {
                   terminal.generation++;
                   terminal.state = "running";
@@ -2403,6 +2463,9 @@ test.describe("role menu during a state change", () => {
           terminal: scenario.before,
           epoch,
           at,
+          ...(scenario.outcome === "confirm"
+            ? { accounts: [subscription], resolvesDefault: true }
+            : {}),
         });
         await page.goto(`/?project=${projectId}`);
         const header = page
@@ -3212,6 +3275,159 @@ test.describe("limit gates", () => {
       }, reply);
       await expect(line).toHaveText(answer === false ? manual : reason);
     }
+  });
+
+  // ADE-1024: after the reset nothing starts this agent, so its tab says what is
+  // known of the limit and leaves the start to the person.
+  for (const language of ["ru", "en"] as const) {
+    const lines = {
+      ru: {
+        read: "Лимит сброшен. Запустите агента сами.",
+        passed: "Время сброса лимита прошло. Запустите агента сами.",
+      },
+      en: {
+        read: "The limit has reset. Start the agent yourself.",
+        passed: "The limit's reset time has passed. Start the agent yourself.",
+      },
+    }[language];
+    test(`after the reset the tab leaves the start to the person, ${language}`, async ({
+      page,
+    }, info) => {
+      await page.clock.setFixedTime(new Date("2026-12-10T14:05:00.000Z"));
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      const stopped: Common_Terminal = {
+        ...terminal,
+        survivors: "none",
+        agent: {
+          ...terminal.agent!,
+          session: { ...terminal.agent!.session, resumable: true },
+          notes: [],
+          gate_stop: {
+            gate: "vendor_limit",
+            limit_percent: 100,
+            percent: 100,
+            window: "five_hour",
+            resets_at: reset,
+          },
+        },
+      };
+      const passed: Common_Terminal = { ...stopped, limit_goes_on: false };
+      const read: Common_Terminal = { ...passed, limit_room: true };
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: passed,
+        epoch,
+        at,
+        accounts: [subscription],
+        limitAnswer: true,
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      );
+      const update = (next: Common_Terminal) =>
+        page.evaluate((value) => {
+          const send = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+            terminal: Common_Terminal,
+          ) => void;
+          send(value);
+        }, next);
+      // The project's overview, not shown here, has the same header.
+      const line = page
+        .getByRole("tabpanel", {
+          name: { ru: "Терминалы", en: "Terminals" }[language],
+          exact: true,
+        })
+        .locator(".role-tab-header .role-tab-gate");
+      for (const width of [390, 1200]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        for (const [state, tab] of [
+          ["passed", passed],
+          ["read", read],
+        ] as const) {
+          await update(tab);
+          await expect(line).toHaveText(lines[state]);
+          await expectColumns(page);
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(width);
+          await page.evaluate(() => document.fonts.ready);
+          await shot(page, {
+            path: info.outputPath(`ade-1024-${language}-${width}-${state}.png`),
+            animations: "disabled",
+          });
+        }
+      }
+      // A move, a recovery or a return is still due, or the core has not said.
+      for (const goesOn of [
+        { limit_goes_on: true },
+        { limit_goes_on: true, limit_room: true },
+        {},
+      ] as const) {
+        await update({ ...stopped, ...goesOn });
+        await expect(line).toHaveCount(0);
+        await update(passed);
+        await expect(line).toHaveText(lines.passed);
+      }
+    });
+  }
+
+  test("an account at its next limit is not called free", async ({ page }) => {
+    await page.clock.setFixedTime(new Date("2026-12-10T14:05:00.000Z"));
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: {
+        ...terminal,
+        survivors: "none",
+        limit_goes_on: false,
+        agent: {
+          ...terminal.agent!,
+          notes: [],
+          gate_stop: {
+            gate: "vendor_limit",
+            limit_percent: 100,
+            percent: 100,
+            window: "five_hour",
+            resets_at: reset,
+          },
+        },
+      },
+      epoch,
+      at,
+      accounts: [
+        {
+          ...subscription,
+          limits: {
+            source: "claude_usage_control",
+            read_at: "2026-12-10T14:04:00.000Z",
+            verdict: "full",
+            windows: [
+              {
+                name: "seven_day",
+                used_percent: 100,
+                resets_at: "2026-12-14T09:00:00.000Z",
+                window_minutes: 10080,
+                reached: true,
+              },
+            ],
+          },
+        },
+      ],
+      limitAnswer: true,
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    const header = page
+      .getByRole("tabpanel", { name: "Терминалы", exact: true })
+      .locator(".role-tab-header");
+    await expect(header.locator(".role-tab-limit p")).toBeVisible();
+    await expect(header.getByText("Запустите агента сами")).toHaveCount(0);
   });
 
   const projectSettings = {
@@ -4358,6 +4574,442 @@ test.describe("account move", () => {
   );
 
   for (const width of [390, 1440]) {
+    test(
+      `Replace rejects a changed payer and keeps the form at ${width}px`,
+      {
+        annotation: {
+          type: "why-engines",
+          description:
+            "The phone sheet and desktop form must both preserve the chosen fields after a refusal in Chromium and WebKit.",
+        },
+      },
+      async ({ page }, info) => {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        const running: Common_Terminal = {
+          ...stopped,
+          agent: {
+            ...stopped.agent!,
+            state: "waiting_input",
+            model: "claude-sonnet-5-5",
+            limit: null,
+          },
+        };
+        await addLateAnswers(page);
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: running,
+          epoch,
+          at,
+          accounts: [
+            { ...subscription, overage: "possible" },
+            { ...second, overage: "possible" },
+          ],
+        });
+        await page.goto(`/?project=${projectId}`);
+        const header = page.getByRole("region", { name: "Агент", exact: true });
+        await header.getByRole("button", { name: "Ещё действия" }).click();
+        await header
+          .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+          .click();
+        const form = header.getByRole("form", { name: "Заменить агента" });
+        const model = form.getByRole("combobox", { name: "Модель" });
+        await model.click();
+        await form.getByRole("option", { name: /^Claude Opus 5\.5/ }).click();
+        const effort = form.getByRole("combobox", { name: "Усилие" });
+        await effort.click();
+        await form.getByRole("option", { name: "Низкое", exact: true }).click();
+        const now = form.getByRole("radio", {
+          name: "Остановить и применить сейчас",
+        });
+        await now.check();
+        await form
+          .getByRole("button", { name: "Заменить", exact: true })
+          .click();
+        const question = header.getByRole("group", {
+          name: "Прервать работу агента?",
+        });
+        await expect(
+          question.getByText(
+            `Когда лимит подписки кончится, «${subscription.label}» может тратить деньги сверх неё.`,
+          ),
+        ).toBeVisible();
+        await expect(
+          question.getByRole("button", { name: "Отмена" }),
+        ).toBeFocused();
+        expect(await sentTimes(page, "agent.relaunch")).toBe(0);
+
+        await page.evaluate((next) => {
+          const change = Reflect.get(window, "ADE_CHANGE_RELAUNCH_ACCOUNT") as (
+            id: string,
+          ) => void;
+          change(next);
+        }, second.id);
+        await question.getByRole("button", { name: "Да, заменить" }).click();
+        await expect(
+          page.getByText(
+            `Агент не заменён и работает как раньше: пока форма была открыта, аккаунт сменился с «${subscription.label}» на «${second.label}». Нажмите ещё раз, чтобы начать на «${second.label}».`,
+          ),
+        ).toBeVisible();
+        await expect(question).toHaveCount(0);
+        await expect(form).toBeVisible();
+        await expect(model).toContainText("Claude Opus 5.5");
+        await expect(effort).toHaveText("Низкое");
+        await expect(now).toBeChecked();
+        await expect(header.locator(".role-tab-state")).toHaveAttribute(
+          "data-state",
+          "waiting_input",
+        );
+        const requests = await page.evaluate(
+          () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+        );
+        expect(requests).toEqual([
+          expect.objectContaining({
+            role_id: roleId,
+            expect_generation: 1,
+            session: "resume",
+            model: "claude-opus-5-5",
+            effort: "low",
+            wait_ms: 0,
+            expect_account_id: subscription.id,
+          }),
+        ]);
+        expect(await sentTimes(page, "agent.relaunch")).toBe(1);
+        expect(await sentTimes(page, "agent.stop")).toBe(0);
+
+        // The core publishes the new binding for the same running generation.
+        const updated: Common_Terminal = {
+          ...running,
+          accounts: [
+            {
+              client: "claude_code",
+              account_id: second.id,
+              resolved_by: "role",
+            },
+          ],
+        };
+        await page.evaluate((next) => {
+          const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+            terminal: Common_Terminal,
+          ) => void;
+          update(next);
+        }, updated);
+        await expect(
+          form.getByRole("combobox", { name: "Аккаунт", exact: true }),
+        ).toContainText(second.label);
+        const secondCost = `Когда лимит подписки кончится, «${second.label}» может тратить деньги сверх неё.`;
+        await expect(form.getByText(secondCost, { exact: true })).toBeVisible();
+        if (width === 390) {
+          await shot(form, {
+            path: info.outputPath("replace-updated-payer-ru-390.png"),
+            animations: "disabled",
+          });
+        }
+        await form
+          .getByRole("button", { name: "Заменить", exact: true })
+          .click();
+        await expect(
+          question.getByText(secondCost, { exact: true }),
+        ).toBeVisible();
+        await expect(
+          question.getByRole("button", { name: "Отмена" }),
+        ).toBeFocused();
+        expect(await sentTimes(page, "agent.relaunch")).toBe(1);
+        await question.getByRole("button", { name: "Да, заменить" }).click();
+        await expect(form).toHaveCount(0);
+        expect(
+          await page.evaluate(
+            () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+          ),
+        ).toEqual([
+          expect.objectContaining({ expect_account_id: subscription.id }),
+          expect.objectContaining({
+            role_id: roleId,
+            expect_generation: 1,
+            session: "resume",
+            model: "claude-opus-5-5",
+            effort: "low",
+            wait_ms: 0,
+            expect_account_id: second.id,
+          }),
+        ]);
+        expect(await sentTimes(page, "agent.relaunch")).toBe(2);
+        expect(await sentTimes(page, "agent.stop")).toBe(0);
+      },
+    );
+  }
+
+  for (const phase of ["waiting", "stopped"] as const) {
+    test(
+      `Replace refuses a changed payer when ${phase}`,
+      {
+        annotation: {
+          type: "why-engines",
+          description:
+            "Both engines must submit the payer shown in the replacement form.",
+        },
+      },
+      async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const source: Common_Terminal = {
+          ...stopped,
+          state: phase === "stopped" ? "exited" : "running",
+          agent: {
+            ...stopped.agent!,
+            state: phase === "stopped" ? "ended" : "waiting_input",
+            model: "claude-sonnet-5-5",
+            limit: null,
+          },
+        };
+        await addLateAnswers(page);
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: source,
+          epoch,
+          at,
+          accounts: [{ ...subscription, overage: "possible" }, second],
+        });
+        await page.goto(`/?project=${projectId}`);
+        const header = page.getByRole("region", { name: "Агент", exact: true });
+        await header.getByRole("button", { name: "Ещё действия" }).click();
+        await header
+          .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+          .click();
+        const form = header.getByRole("form", { name: "Заменить агента" });
+        const model = form.getByRole("combobox", { name: "Модель" });
+        await model.click();
+        await form.getByRole("option", { name: /^Claude Opus 5\.5/ }).click();
+        const effort = form.getByRole("combobox", { name: "Усилие" });
+        await effort.click();
+        await form.getByRole("option", { name: "Низкое", exact: true }).click();
+        const pause = form.getByRole("radio", { name: "Дождаться паузы" });
+        if (phase === "waiting") await pause.check();
+        await expect(form.locator(".role-launch-cost")).toContainText(
+          subscription.label,
+        );
+
+        await page.evaluate((next) => {
+          const change = Reflect.get(window, "ADE_CHANGE_RELAUNCH_ACCOUNT") as (
+            id: string,
+          ) => void;
+          change(next);
+        }, second.id);
+        await form
+          .getByRole("button", { name: "Заменить", exact: true })
+          .click();
+        await expect(
+          page.getByText(
+            phase === "stopped"
+              ? `Агент не запущен: пока форма была открыта, аккаунт сменился с «${subscription.label}» на «${second.label}». Нажмите ещё раз, чтобы начать на «${second.label}».`
+              : `Агент не заменён и работает как раньше: пока форма была открыта, аккаунт сменился с «${subscription.label}» на «${second.label}». Нажмите ещё раз, чтобы начать на «${second.label}».`,
+          ),
+          "Replace refuses the account changed before the press",
+        ).toBeVisible();
+        await expect(form).toBeVisible();
+        await expect(model).toContainText("Claude Opus 5.5");
+        await expect(effort).toHaveText("Низкое");
+        if (phase === "waiting") await expect(pause).toBeChecked();
+        await expect(header.locator(".role-tab-state")).toHaveAttribute(
+          "data-state",
+          source.agent!.state,
+        );
+        expect(await sentTimes(page, "agent.relaunch")).toBe(1);
+        expect(await sentTimes(page, "agent.stop")).toBe(0);
+        expect(
+          await page.evaluate(
+            () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+          ),
+        ).toEqual([
+          expect.objectContaining({
+            expect_generation: 1,
+            expect_account_id: subscription.id,
+            session: "resume",
+            ...(phase === "waiting" ? { wait_ms: 600_000 } : {}),
+          }),
+        ]);
+      },
+    );
+  }
+
+  test(
+    "Replace ignores a press across a change of payer",
+    {
+      annotation: {
+        type: "why-engines",
+        description:
+          "The held pointer must not replace the agent in either engine.",
+      },
+    },
+    async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const running: Common_Terminal = {
+        ...stopped,
+        agent: {
+          ...stopped.agent!,
+          state: "waiting_input",
+          model: "claude-sonnet-5-5",
+          limit: null,
+        },
+      };
+      await addLateAnswers(page);
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: running,
+        epoch,
+        at,
+        accounts: [
+          { ...subscription, overage: "possible" },
+          { ...second, overage: "possible" },
+        ],
+      });
+      await page.goto(`/?project=${projectId}`);
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      await header
+        .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+        .click();
+      const form = header.getByRole("form", { name: "Заменить агента" });
+      await form.getByRole("combobox", { name: "Модель" }).click();
+      await form.getByRole("option", { name: /^Claude Opus 5\.5/ }).click();
+      await form.getByRole("radio", { name: "Дождаться паузы" }).check();
+      const cost = form.locator(".role-launch-cost");
+      await expect(cost).toContainText(subscription.label);
+      const replace = form.getByRole("button", {
+        name: "Заменить",
+        exact: true,
+      });
+      await expect(replace).toBeEnabled();
+      await replace.scrollIntoViewIfNeeded();
+      const button = await replace.boundingBox();
+      if (!button) throw new Error("Replace has no pointer target");
+      await page.mouse.move(
+        button.x + button.width / 2,
+        button.y + button.height / 2,
+      );
+      await page.mouse.down();
+      try {
+        await page.evaluate(
+          async (next) => {
+            const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+              terminal: Common_Terminal,
+            ) => void;
+            update(next);
+            for (let frame = 0; frame < 3; frame++)
+              await new Promise((done) => requestAnimationFrame(done));
+          },
+          {
+            ...running,
+            accounts: [
+              {
+                client: "claude_code",
+                account_id: second.id,
+                resolved_by: "role",
+              },
+            ],
+          } satisfies Common_Terminal,
+        );
+      } finally {
+        await page.mouse.up();
+      }
+      expect(
+        await sentTimes(page, "agent.relaunch"),
+        "An account change during the press sends no replacement",
+      ).toBe(0);
+      await expect(cost).toContainText(second.label);
+      await replace.click();
+      await expect.poll(() => sentTimes(page, "agent.relaunch")).toBe(1);
+      expect(
+        await page.evaluate(
+          () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+        ),
+      ).toEqual([expect.objectContaining({ expect_account_id: second.id })]);
+    },
+  );
+
+  test(
+    "Replace ignores a press across changed charges on the same account",
+    {
+      annotation: {
+        type: "why-engines",
+        description: "Both engines must reread the charge at pointer release.",
+      },
+    },
+    async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const account: Common_Account = { ...subscription, overage: "none" };
+      const running: Common_Terminal = {
+        ...stopped,
+        agent: {
+          ...stopped.agent!,
+          state: "waiting_input",
+          model: "claude-sonnet-5-5",
+          limit: null,
+        },
+      };
+      await addLateAnswers(page);
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: running,
+        epoch,
+        at,
+        accounts: [account, second],
+      });
+      await page.goto(`/?project=${projectId}`);
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      await header
+        .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+        .click();
+      const form = header.getByRole("form", { name: "Заменить агента" });
+      await form.getByRole("combobox", { name: "Модель" }).click();
+      await form.getByRole("option", { name: /^Claude Opus 5\.5/ }).click();
+      await form.getByRole("radio", { name: "Дождаться паузы" }).check();
+      const cost = form.locator(".role-launch-cost");
+      await expect(cost).toHaveCount(0);
+      const replace = form.getByRole("button", {
+        name: "Заменить",
+        exact: true,
+      });
+      await expect(replace).toBeEnabled();
+      await replace.scrollIntoViewIfNeeded();
+      const button = await replace.boundingBox();
+      if (!button) throw new Error("Replace has no pointer target");
+      await page.mouse.move(
+        button.x + button.width / 2,
+        button.y + button.height / 2,
+      );
+      await page.mouse.down();
+      try {
+        await publishEvent(page, "account.updated", 800, {
+          account: { ...account, overage: "possible" },
+        });
+        await page.evaluate(async () => {
+          for (let frame = 0; frame < 3; frame++)
+            await new Promise((done) => requestAnimationFrame(done));
+        });
+        await expect(cost).toHaveCount(0);
+      } finally {
+        await page.mouse.up();
+      }
+      expect(
+        await sentTimes(page, "agent.relaunch"),
+        "A cost change during the press sends no replacement",
+      ).toBe(0);
+      expect(await sentTimes(page, "agent.stop")).toBe(0);
+      await expect(cost).toContainText(account.label);
+      await replace.click();
+      await expect.poll(() => sentTimes(page, "agent.relaunch")).toBe(1);
+      expect(
+        await page.evaluate(
+          () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+        ),
+      ).toEqual([expect.objectContaining({ expect_account_id: account.id })]);
+    },
+  );
+
+  for (const width of [390, 1440]) {
     // What no width changes runs at one width.
     if (width === 390)
       test(
@@ -4498,6 +5150,7 @@ test.describe("account move", () => {
             role_id: roleId,
             expect_generation: 1,
             session: "resume",
+            expect_account_id: subscription.id,
             model: "claude-opus-5-5",
             effort: "max",
             wait_ms: 0,
@@ -4540,6 +5193,7 @@ test.describe("account move", () => {
           role_id: roleId,
           expect_generation: 2,
           session: "resume",
+          expect_account_id: subscription.id,
           model: "claude-sonnet-5-5",
           effort: null,
           wait_ms: 0,
@@ -4693,6 +5347,7 @@ test.describe("account move", () => {
           role_id: roleId,
           expect_generation: 1,
           session: "resume",
+          expect_account_id: subscription.id,
           model: null,
           effort: null,
           wait_ms: 0,

@@ -1069,7 +1069,10 @@ type Bridge = {
   releasePlanReply: () => void;
   disconnect: () => void;
   asked: Asked[];
-  replaceLimits: (accounts: Common_usage_limits_result["accounts"]) => void;
+  replaceLimits: (
+    accounts: Common_usage_limits_result["accounts"],
+    publish?: boolean,
+  ) => void;
   releaseLimitRead: () => void;
   refusePlanRead: () => void;
   /** While true, the answers to `usage.*` wait for `release`. */
@@ -1188,8 +1191,9 @@ function coreBridge(setup: Setup) {
       heldPlanReads = [];
       for (const refuse of pending) refuse();
     },
-    replaceLimits(accounts) {
+    replaceLimits(accounts, publish = true) {
       setup.limits.accounts = accounts;
+      if (!publish) return;
       const hour = `${setup.limits.as_of.slice(0, 13)}:00:00.000Z`;
       bridge.emit("usage", "usage.changed", {
         first_hour: hour,
@@ -1353,6 +1357,8 @@ function coreBridge(setup: Setup) {
       }
       case "usage.limits":
         return reply(id, setup.limits);
+      case "usage.limits.watch":
+        return reply(id, {});
       case "usage.spend":
         return setup.spendError
           ? refuse(id, setup.spendError)
@@ -1390,6 +1396,8 @@ function coreBridge(setup: Setup) {
             );
             index = 0;
             return { conn: 1 };
+          case "window_limits_visible":
+            return true;
           case "desktop_build":
             return setup.desktop;
           case "list_repositories":
@@ -1964,6 +1972,134 @@ for (const viewport of sizes) {
       );
       await capture(page, info, "ade-176-qwen-month");
     });
+
+    test(
+      "ADE-1146 renews visible limits and keeps the last numbers during failed reads",
+      {
+        annotation: [
+          {
+            type: "why-widths",
+            description:
+              "The account list and table mount their own visible rows.",
+          },
+          {
+            type: "why-engines",
+            description:
+              "Desktop Chromium and phone WebKit both release the lease on pagehide.",
+          },
+        ],
+      },
+      async ({ page }) => {
+        const base = limits.accounts[0]!;
+        const read = {
+          ...base,
+          reading: {
+            state: "stale",
+            source: "codex_app_server",
+            read_at: now,
+            completeness: "complete",
+            headline: "seven_day",
+            windows: [
+              {
+                name: "seven_day",
+                class: "week",
+                used_percent: 27,
+                reached: false,
+                window_minutes: 10080,
+                resets_at: null,
+                ends_at: null,
+                ends_by: "none",
+                state: "current",
+              },
+            ],
+          },
+        } satisfies Common_usage_limits_result["accounts"][number];
+        await openCore(page, "section=limits", {
+          limits: { ...limits, visible_refresh: true, accounts: [read] },
+        });
+        const rows = page.locator(`[data-account="${codexId}"]`);
+        const row = rows.first();
+        await expect
+          .poll(() => asked(page, "usage.limits.watch"))
+          .toEqual([{ account_ids: [codexId] }]);
+        expect(await asked(page, "account.read_limits")).toEqual([]);
+        await expect(row).toContainText(/осталось 73\s?%/);
+        await expect(row.getByText("устарело", { exact: true })).toHaveCount(0);
+        await opener(row).click();
+        await expect(
+          page.getByRole("button", { name: "Обновить лимиты: Codex рабочий" }),
+        ).toHaveCount(0);
+        await opener(row).click();
+        const update = async (
+          account: Common_usage_limits_result["accounts"][number],
+        ) => {
+          await page.evaluate((account) => {
+            const bridge = (window as unknown as { ADE_BRIDGE: Bridge })
+              .ADE_BRIDGE;
+            bridge.replaceLimits([account], false);
+          }, account);
+          await emit(page, "usage", "usage.limits.updated", {
+            account_id: codexId,
+          });
+        };
+        const failure = row.getByText(/Не удаётся узнать лимит/);
+        await update({
+          ...read,
+          renewal: { state: "failed", since: now, why: "codex_no_windows" },
+        });
+        await expect(failure).toBeVisible();
+        await expect(row).toContainText(
+          "Codex не вернул данные о лимитах. Проверьте вход в Codex.",
+        );
+        await expect(row).toContainText(/осталось 73\s?%/);
+        await update({
+          ...read,
+          reading: {
+            ...read.reading,
+            state: "fresh",
+            windows: read.reading.windows.map((window) => ({
+              ...window,
+              used_percent: 30,
+            })),
+          },
+        });
+        await expect(row).toContainText(/осталось 70\s?%/);
+        await expect(failure).toHaveCount(0);
+        await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+        await expect
+          .poll(async () => (await asked(page, "usage.limits.watch")).at(-1))
+          .toEqual({ account_ids: [] });
+      },
+    );
+
+    for (const [client, why] of [
+      ["claude_code", "claude_auth_unverified"],
+      ["antigravity", "signed_out"],
+    ] as const) {
+      test(`ADE-1146 opens the ${client} account in place after renewal fails`, async ({
+        page,
+      }) => {
+        const account = {
+          ...limits.accounts[0]!,
+          client,
+          label: client,
+          renewal: { state: "failed", since: now, why },
+        } satisfies LimitsRow;
+        await openCore(page, "section=limits", {
+          limits: { ...limits, visible_refresh: true, accounts: [account] },
+        });
+        const row = page
+          .locator(`[data-account="${account.account_id}"]`)
+          .first();
+        await expect(row).toContainText("Не удаётся узнать лимит");
+        const link = row.getByRole("link", { name: "Войти", exact: true });
+        const original = await page.evaluateHandle(() => document);
+        await link.click();
+        await expect(page).toHaveURL(/section=settings.*settings=accounts/);
+        expect(new URL(page.url()).hash).toBe(`#account-${account.account_id}`);
+        expect(await original.evaluate((doc) => doc === document)).toBe(true);
+      });
+    }
 
     test("«Лимиты» reads an account without a reading once, and no Qwen Code", async ({
       page,

@@ -37,6 +37,7 @@ import type {
 import { ListPreview } from "../overview/parts";
 import { ChevronDown, ShieldIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
+import { requireFreshEnter } from "../shell/press";
 import { shownRoleTitle } from "../team/role-titles";
 import { strings } from "../strings";
 import { KeyText } from "../team/parts";
@@ -846,6 +847,7 @@ function ApprovalRow(props: {
               type="button"
               class="primary"
               disabled={busy()}
+              ref={requireFreshEnter}
               onClick={() => void decide("approve")}
             >
               {text.approve}
@@ -867,6 +869,7 @@ function ApprovalRow(props: {
                 type="button"
                 disabled={busy()}
                 aria-describedby={hintId}
+                ref={requireFreshEnter}
                 onClick={() => void allowInProject(given())}
               >
                 {text.allowInProject}

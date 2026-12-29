@@ -1,0 +1,178 @@
+name: Dedicated page side runner
+
+on: workflow_call
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  page:
+    name: Page suite on the dedicated runner
+    if: >-
+      github.repository == 'ade-hq/ade' &&
+      github.event_name == 'push' &&
+      github.event.repository.full_name == 'ade-hq/ade' &&
+      github.event.repository.fork == false &&
+      github.ref_type == 'branch' &&
+      github.event.deleted == false &&
+      github.run_attempt == 1
+    runs-on:
+      group: ci-linux
+      labels: ci-linux-probe-a
+    timeout-minutes: 26
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - name: Require the controller grant before checkout
+        id: grant
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          python3 - <<'PY_GRANT'
+          import json
+          import os
+          import time
+          from datetime import datetime
+          from http.client import HTTPException
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+
+          repository = "ade-hq/ade"
+          companion = int(os.environ["GITHUB_RUN_ID"])
+          branch = os.environ["GITHUB_REF_NAME"]
+          sha = os.environ["GITHUB_SHA"]
+          base = f"https://api.github.com/repos/{repository}/actions/"
+
+          def api(path, end):
+              request = Request(base + path, headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+              })
+              while True:
+                  remaining = end - time.time()
+                  if remaining <= 0:
+                      raise TimeoutError
+                  try:
+                      with urlopen(request, timeout=min(4, remaining)) as response:
+                          return json.load(response)
+                  except (OSError, HTTPException):
+                      time.sleep(min(5, max(0, end - time.time())))
+
+          def receives_grant():
+              # The first successful read supplies the real run deadline.
+              end = time.time() + 240
+              owned = api(f"runs/{companion}", end)
+              if owned["path"].split("@", 1)[0] != ".github/workflows/page-side-companion.yml":
+                  return False
+              if (
+                  owned["event"] != "push" or owned["run_attempt"] != 1
+                  or owned["head_sha"] != sha or owned["head_branch"] != branch
+                  or (owned["head_repository"] or {}).get("full_name") != repository
+                  or (owned["repository"] or {}).get("full_name") != repository
+              ):
+                  return False
+              query = urlencode({"event": "push", "branch": branch, "head_sha": sha})
+              end = min(end, datetime.fromisoformat(owned["created_at"]).timestamp() + 240)
+              while time.time() < end:
+                  receipt = api(f"workflows/page-side.yml/runs?{query}&per_page=100", end)
+                  runs = receipt["workflow_runs"]
+                  if receipt["total_count"] > len(runs):
+                      return False
+                  exact = [
+                      run for run in runs
+                      if run["path"].split("@", 1)[0] == ".github/workflows/page-side.yml"
+                      and run["event"] == "push" and run["run_attempt"] == 1
+                      and run["head_branch"] == branch and run["head_sha"] == sha
+                      and (run["head_repository"] or {}).get("full_name") == repository
+                      and (run["repository"] or {}).get("full_name") == repository
+                  ]
+                  if len(exact) > 1:
+                      return False
+                  if exact:
+                      controller = exact[0]
+                      cutoff = int(datetime.fromisoformat(controller["created_at"]).timestamp()) + 240
+                      end = min(end, cutoff)
+                      artifacts = api(f"runs/{controller['id']}/artifacts", end)["artifacts"]
+                      decisions = [
+                          item for item in artifacts
+                          if item["name"].startswith("page-route-") and not item["expired"]
+                      ]
+                      if decisions:
+                          if len(decisions) != 1 or decisions[0]["name"] != f"page-route-owned-{companion}-{cutoff}":
+                              return False
+                          jobs = api(f"runs/{companion}/attempts/1/jobs", end)["jobs"]
+                          return (
+                              len(jobs) == 1
+                              and jobs[0]["status"] == "in_progress"
+                              and jobs[0]["runner_id"]
+                              and datetime.fromisoformat(jobs[0]["started_at"]).timestamp() <= cutoff - 60
+                              and time.time() <= end
+                          )
+                      if controller["status"] == "completed":
+                          return False
+                  time.sleep(min(5, max(0, end - time.time())))
+              return False
+
+          try:
+              granted = receives_grant()
+          except (OSError, HTTPException, ValueError, KeyError, TypeError):
+              granted = False
+          if not granted:
+              raise SystemExit("Missing or expired page route grant. Checkout did not run.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("granted=true", file=output)
+          PY_GRANT
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.grant.outputs.granted == 'true'
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.grant.outputs.granted == 'true'
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        if: steps.grant.outputs.granted == 'true'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Copy sealed Bun download cache
+        if: steps.grant.outputs.granted == 'true'
+        id: seed
+        shell: bash
+        run: |
+          if [[ $(uname -m) == x86_64 && -x /usr/local/bin/bun && -x /usr/local/lib/ci-guest/use-seed.sh ]] &&
+            [[ $(bun --version) == "$(/usr/local/bin/bun --version)" ]]; then
+            /usr/local/lib/ci-guest/use-seed.sh bun
+          else
+            echo 'Bun dependency seed: miss'
+            echo 'hit=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore the Bun download cache
+        if: steps.grant.outputs.granted == 'true' && steps.seed.outputs.hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        if: steps.grant.outputs.granted == 'true'
+        run: bun install --frozen-lockfile
+      - name: Prepare the page suite
+        if: steps.grant.outputs.granted == 'true'
+        run: bash scripts/ci/page-side-suite.sh prepare
+      - name: Run page suite
+        if: steps.grant.outputs.granted == 'true'
+        run: bash scripts/ci/page-side-suite.sh test
+      - name: Upload page screenshots and timings
+        if: always() && steps.grant.outputs.granted == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: page-side-owned-attempt-${{ github.run_attempt }}
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7

@@ -1917,6 +1917,59 @@
       }
     },
     {
+      "name": "no_account with a full-limit Codex conversation payer offer",
+      "ref": "envelope.schema.json#/$defs/error_response_v1",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 0,
+        "ok": false,
+        "error": {
+          "code": "no_account",
+          "message": "The project account plan has no eligible launch on Codex",
+          "retryable": true,
+          "admitted": false,
+          "details": {
+            "client": "codex",
+            "account_id": "019c0000-0000-7000-8000-000000000001",
+            "resets_at": "2026-01-01T05:00:00.000Z",
+            "confirm_full_limit": {
+              "read_at": "2026-01-01T00:00:00.000Z",
+              "paid_elsewhere": { "kind": "way" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "account_unusable with an unknown-limit Codex conversation payer offer",
+      "ref": "envelope.schema.json#/$defs/error_response_v1",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 0,
+        "ok": false,
+        "error": {
+          "code": "account_unusable",
+          "message": "The account's current vendor limit is unknown",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "account_id": "019c0000-0000-7000-8000-000000000001",
+            "client": "codex",
+            "reason": "vendor_limit_unknown",
+            "limit_percent": 100,
+            "confirm_unknown_limit": {
+              "offer_id": "019c0000-0000-7000-8000-000000000002",
+              "account_name": "Codex Work",
+              "may_charge_extra": true,
+              "paid_elsewhere": { "kind": "way" }
+            }
+          }
+        }
+      }
+    },
+    {
       "name": "home_not_a_directory account error",
       "ref": "envelope.schema.json#/$defs/error_response_v1",
       "message": {

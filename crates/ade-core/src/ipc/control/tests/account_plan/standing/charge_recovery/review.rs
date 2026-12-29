@@ -592,3 +592,110 @@ async fn a_codex_server_that_never_initializes_still_sends_one_wait_notice() {
         assert_eq!(waiting_role(&core, &started).id, waiting.id);
     }
 }
+
+/// The held charge read covers the recovery that asked for it. A process that crashes while
+/// that read is on its way has to get its own payer answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_that_arrives_during_a_charge_read_asks_for_its_own_payer() {
+    if ade_platform::host_os() != ade_platform::HostOs::Macos {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = claude_wait_scene().await;
+    let account = &pair.first;
+    vendor.crash_on_exit.store(true, Ordering::SeqCst);
+    let mut roles = Vec::new();
+    for key in ["first", "late"] {
+        let (started, launch) = core
+            .launch(&mut owner, &pair.project, &account.id, key, "worker")
+            .await;
+        let terminal = &started["terminal"];
+        let mut peer = verified_claude(&core, terminal, &launch, false).await;
+        idle(&core, &mut peer, terminal, &launch).await;
+        ok(&owner
+            .req(
+                "role.recovery.set",
+                json!({
+                    "role_id": started["role"]["id"], "on_reboot": false, "on_reset": false,
+                    "on_crash": true, "authority": "ade", "expect_revision": 0,
+                }),
+            )
+            .await);
+        roles.push((started, peer));
+    }
+    let first = &roles[0].0["terminal"];
+    let late = &roles[1].0["terminal"];
+    let late_role = roles[1].0["role"]["id"].as_str().unwrap();
+    let crash = |terminal: &Value| {
+        core.service()
+            .pty
+            .test_type(terminal["id"].as_str().unwrap(), b"exit\r");
+    };
+    let ended = |terminal: &Value| {
+        core.db()
+            .query_row(
+                "SELECT ended_at FROM generations WHERE terminal_id = ?1 AND n = 1",
+                [terminal["id"].as_str().unwrap()],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .unwrap()
+    };
+
+    know_charges(&mut owner, account, "unknown").await;
+    vendor
+        .extra_usage
+        .lock()
+        .unwrap()
+        .insert(account.home.clone(), false);
+    vendor.silent.store(true, Ordering::SeqCst);
+    let before = vendor.asked_of(account);
+    crash(first);
+    wait("the first process to crash", || ended(first)).await;
+
+    let service = core.service();
+    service.recovery.ended();
+    let first_look = tokio::task::spawn_blocking(move || crate::supervisor::duty::tick(&service));
+    wait("the held charge question", || {
+        (vendor.asked_of(account) == before + 1).then_some(())
+    })
+    .await;
+    assert!(
+        store(&core)
+            .lock()
+            .unwrap()
+            .open_episode(late_role)
+            .unwrap()
+            .is_none()
+    );
+    crash(late);
+    wait("the late process to crash during the question", || {
+        ended(late)
+    })
+    .await;
+    vendor.silent.store(false, Ordering::SeqCst);
+    first_look.await.unwrap();
+
+    wait("the first recovery on the clean charge answer", || {
+        terminal_generation(&core, first, 2)
+    })
+    .await;
+    assert_eq!(
+        vendor.asked_of(account),
+        before + 1,
+        "the first recovery uses the charge question it asked"
+    );
+    assert!(terminal_generation(&core, late, 2).is_none());
+
+    core.service().recovery.ended();
+    look(&core);
+    wait("the late recovery on its own payer answer", || {
+        terminal_generation(&core, late, 2)
+    })
+    .await;
+    assert_eq!(
+        vendor.asked_of(account),
+        before + 2,
+        "the later recovery asks again while the first answer is fresh"
+    );
+    assert!(terminal_generation(&core, first, 3).is_none());
+    assert!(terminal_generation(&core, late, 3).is_none());
+}

@@ -5,6 +5,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -12,7 +14,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { LIST, parts, readList, windowsTests } from "../windows-tests.mjs";
+import {
+  LIST,
+  NEW_FAILURES,
+  parts,
+  readList,
+  windowsTests,
+} from "../windows-tests.mjs";
 
 const root = new URL("../../../", import.meta.url);
 const script = fileURLToPath(new URL("../windows-tests.mjs", import.meta.url));
@@ -163,7 +171,7 @@ test("a new name is red, whichever pass has it", () => {
         program("core --test adapter", [second]),
       ),
     });
-    assert.equal(result.code, 1);
+    assert.equal(result.code, NEW_FAILURES);
     assert.equal(result.annotation.level, "error");
     assert.equal(title(result), "Windows unit tests: 1 new, 0 gone");
     assert.match(result.annotation.message, /New:\ncore --lib: paths::fresh$/);
@@ -206,7 +214,7 @@ test("the same name in another program is another failure", () => {
       program("core --test adapter", [second, slash]),
     ),
   });
-  assert.equal(result.code, 1);
+  assert.equal(result.code, NEW_FAILURES);
   assert.match(
     result.annotation.message,
     /New:\ncore --test adapter: paths::slash$/,
@@ -326,7 +334,7 @@ test("a program that crashes after its last test passed is a failure", () => {
       "error: test failed, to rerun pass `-p desktop --test window`",
     ]),
   });
-  assert.equal(result.code, 1);
+  assert.equal(result.code, NEW_FAILURES);
   assert.equal(title(result), "Windows unit tests: 1 new, 0 gone");
   assert.match(
     result.annotation.message,
@@ -354,7 +362,7 @@ test("a Vitest report that cannot be read leaves the Rust parts compared", () =>
 
 test("Vitest names its failures, and its report must be there", () => {
   const fresh = compare({ "1-ui": vitest(["closes"]) });
-  assert.equal(fresh.code, 1);
+  assert.equal(fresh.code, NEW_FAILURES);
   assert.equal(fresh.annotation.level, "error");
   assert.match(
     fresh.annotation.message,
@@ -394,7 +402,7 @@ test("the command writes the summary, one annotation and the names of the run", 
       },
     },
   );
-  assert.equal(status, 1);
+  assert.equal(status, NEW_FAILURES);
   assert.deepEqual(
     stdout.split("\n").filter((line) => line.startsWith("::")),
     [
@@ -406,6 +414,138 @@ test("the command writes the summary, one annotation and the names of the run", 
     readFileSync(join(path, "failures.txt"), "utf8"),
     "core --lib: paths::fresh\ncore --lib: paths::slash\ncore --test adapter: roles::second_start\n",
   );
+});
+
+test("the disk report reads a cut standing test's timeline", () => {
+  const at = 1_700_000_000_000;
+  const records = [
+    { kind: "start", at },
+    { kind: "slow", at, ms: 451 },
+    { kind: "progress", until: at + 451 },
+  ];
+  const path = folder({
+    "5-loopback-standing": {
+      log: cargo(program("core --lib")).log,
+      "disk.jsonl": records.map((record) => JSON.stringify(record)).join("\n"),
+    },
+  });
+  const { status, stdout, stderr } = spawnSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL("../windows-disk-clock.mjs", import.meta.url)),
+      "report",
+      join(path, "5-loopback-standing"),
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(status, 0, stderr);
+  assert.match(stdout, /Shard-level disk timeline/);
+  assert.match(stdout, /Slow write: .*451 ms/);
+});
+
+test("the split gate allows only a complete run with new names in report-only mode", () => {
+  const { jobs } = parse(
+    readFileSync(new URL(".github/workflows/gate.yml", root), "utf8"),
+  );
+  const { run } = jobs["windows-unit-tests"].steps.find(({ run }) =>
+    run?.includes("scripts/ci/windows-tests.mjs"),
+  );
+  const custom = [
+    "     Running tests\\windows\\hook_command.rs (target\\debug\\windows_hook_command.exe)",
+    "Windows hook scenarios passed",
+  ];
+  const workspace = cargo(program("core --test adapter", [second]), custom);
+  const core = cargo(program("core --lib", [slash]));
+  const libraries = cargo(program("other --lib"));
+  const docs = cargo([
+    "   Doc-tests core",
+    "running 0 tests",
+    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+  ]);
+  const standing = cargo(program("core --lib"));
+  const fresh = cargo(program("core --lib", ["standing::fresh"]));
+  for (const [change, status, verdict] of [
+    [standing, 0, /Windows unit test judgement is green/],
+    [fresh, 0, /New Windows unit test failures are report-only/],
+    [{ log: standing.log }, 1, /cut off before its end/],
+    [
+      { log: "error: could not compile `core`\n", exit: 101 },
+      1,
+      /could not compile/,
+    ],
+    [undefined, 1, /did not run/],
+  ]) {
+    const temp = folder({
+      "2-rust": workspace,
+      "5-loopback-standing": change,
+      "6-core-library": core,
+      "7-rust-libraries": libraries,
+      "8-rust-docs": docs,
+    });
+    const logDir = join(temp, "windows-unit-tests");
+    mkdirSync(logDir);
+    for (const file of readdirSync(temp).filter(
+      (file) => file !== "windows-unit-tests",
+    ))
+      renameSync(join(temp, file), join(logDir, file));
+    const summary = join(temp, "summary.md");
+    const lists = join(temp, "known.txt");
+    writeFileSync(lists, list);
+    const output = spawnSync(
+      "bash",
+      [
+        "-eu",
+        "-c",
+        run.replace(
+          '--split "$RUNNER_TEMP/windows-unit-tests"',
+          '--split "$RUNNER_TEMP/windows-unit-tests" "$LIST"',
+        ),
+      ],
+      {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          LIST: lists,
+          RUNNER_TEMP: temp,
+          WINDOWS_UNIT_TESTS_REPORT_ONLY: "true",
+          GITHUB_STEP_SUMMARY: summary,
+        },
+      },
+    );
+    assert.equal(output.status, status, output.stdout + output.stderr);
+    assert.doesNotMatch(output.stderr, /Unknown Windows test part/);
+    assert.match(output.stdout + readFileSync(summary, "utf8"), verdict);
+  }
+});
+
+test("every new Windows receipt must have its own log and exit code", () => {
+  const part = cargo(program("core --lib"));
+  const additional = {
+    "5-loopback-standing": part,
+    "6-core-library": part,
+    "7-rust-libraries": part,
+    "8-rust-docs": part,
+  };
+  for (const [id, name] of [
+    ["6-core-library", "core library"],
+    ["7-rust-libraries", "other libraries"],
+    ["8-rust-docs", "doctests"],
+  ]) {
+    for (const [change, reason] of [
+      [undefined, "it did not run"],
+      [{ log: part.log }, "it was cut off before its end"],
+    ]) {
+      const result = windowsTests(
+        folder({ ...additional, [id]: change }),
+        list,
+        { split: true },
+      );
+      assert.equal(result.code, 1);
+      assert.ok(result.text.includes(`test:rust (${name}): ${reason}`));
+      assert.match(result.text, /gone names not judged/);
+    }
+  }
 });
 
 test("the list is sorted and has no name twice", () => {

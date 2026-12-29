@@ -1,3 +1,4 @@
+import { createStartLimits } from "../usage/start-limits";
 // Single-agent mode (adapters.md 9, ADE-65): the project's one agent on its
 // «Обзор», where a team project shows its team. Before the first start a
 // short form asks for the agent CLI, the account and the model, each set to
@@ -79,7 +80,7 @@ import { usePlanRead } from "../accounts/AccountPlanStatus";
 import type { CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
-import { createPress } from "../shell/press";
+import { createPress, requireFreshEnter } from "../shell/press";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { createMinuteClock } from "../team/stop";
@@ -122,6 +123,7 @@ import {
   chargeCheckHint,
   planItem,
   planPick,
+  planModelName,
   type LaunchPair,
   unnamedReason,
   usesAccountLaunchOrder,
@@ -133,6 +135,7 @@ import {
   previewChargeAccounts,
 } from "./launch-charge-check";
 import { createClientPrompts } from "./client-prompts";
+import { canCheckFullPlan, supportsFullLimit } from "./FullLimitConfirmation";
 import { StartError } from "./StartError";
 import {
   createAction,
@@ -329,12 +332,14 @@ export function SingleAgent(props: {
           <Show
             when={
               !props.controls.managedPreparing() &&
-              !props.controls.checkingCharges()
+              !props.controls.checkingCharges() &&
+              !props.controls.awaitingFullLimit()
             }
           >
             <Progress
               action={action}
               what={strings.terminal[props.controls.activity()]}
+              late={props.controls.startLate()}
             />
           </Show>
           <Show when={refusal()}>
@@ -765,6 +770,7 @@ function HandAgent(props: {
             {(resume) => (
               <form
                 class="core-form"
+                ref={requireFreshEnter}
                 onPointerDown={press.begin}
                 onSubmit={(event) => {
                   event.preventDefault();
@@ -1480,16 +1486,40 @@ export function StartForm(props: {
         .find((row) => row.id === id),
     );
   });
+  const [accountListOpen, setAccountListOpen] = createSignal(false);
+  const quotaAccountId = () => {
+    const start = resolved();
+    return (
+      account() ||
+      plannedAccount() ||
+      (start?.kind === "account" ? start.accountId : undefined)
+    );
+  };
+  const visibleQuota = createStartLimits(
+    () =>
+      props.open &&
+      !props.collapsed &&
+      !local() &&
+      ownClient() &&
+      !past.selected()
+        ? props.controls.projectId()
+        : null,
+    () =>
+      accountListOpen()
+        ? accounts().map(({ id }) => id)
+        : [quotaAccountId() ?? ""],
+  );
+  const describedAccounts = () => accounts().map(visibleQuota.account);
   const launchOrderHint = () => {
     if (selection()?.managed) {
       const preview = selection()?.preview;
       return plannedAccount() === preview?.next?.account_id
-        ? previewAccountHint(preview, accounts(), limitNow())
+        ? previewAccountHint(preview, describedAccounts(), limitNow())
         : undefined;
     }
     const start = resolved();
     if (start?.kind !== "account" || !start.accountId) return undefined;
-    const next = accounts().find(({ id }) => id === start.accountId);
+    const next = describedAccounts().find(({ id }) => id === start.accountId);
     return next && previewLimitLeft(next, named.model(), limitNow());
   };
   /** What stops the default start before the core is asked. */
@@ -1509,7 +1539,7 @@ export function StartForm(props: {
   };
   const busy = () => props.controls.busy();
   const chargeProgress = createChargeProgress(
-    busy,
+    props.controls.awaitsCore,
     props.controls.trackChargeCheck,
   );
   const chargeHint = () =>
@@ -1529,6 +1559,7 @@ export function StartForm(props: {
       <form
         id={props.id}
         class="core-form single-agent-start"
+        ref={requireFreshEnter}
         hidden={props.collapsed}
         aria-labelledby={ids.title}
         aria-describedby={ids.lead}
@@ -1561,7 +1592,8 @@ export function StartForm(props: {
             !account &&
             planMode() !== "none" &&
             !expected &&
-            !chargesToCheck()
+            !chargesToCheck() &&
+            !canCheckFullPlan(props.controls.client(), selection()?.preview)
           ) {
             setAsked((times) => times + 1);
             selection()?.again();
@@ -1569,9 +1601,10 @@ export function StartForm(props: {
             return;
           }
           const checksCharges = Boolean(chargesToCheck());
-          setStayForAnswer(
-            Boolean((resume || checksCharges) && props.onStarted),
-          );
+          const stayForConsent =
+            !local() && supportsFullLimit(props.controls.client());
+          const stay = resume || checksCharges || stayForConsent;
+          setStayForAnswer(Boolean(stay && props.onStarted));
           chargeProgress.begin(checksCharges);
           props.controls.mutateRole(
             "agent.start",
@@ -1607,10 +1640,10 @@ export function StartForm(props: {
               ...(model ? { model } : {}),
               ...(effort ? { effort } : {}),
             },
-            resume || checksCharges ? props.onStarted : undefined,
+            stay ? props.onStarted : undefined,
             resume ? past.refresh : undefined,
           );
-          if (!resume && !checksCharges) props.onStarted?.();
+          if (!stay) props.onStarted?.();
         }}
       >
         <div class="single-agent-start-head">
@@ -1701,7 +1734,7 @@ export function StartForm(props: {
                     describeSelectedOption={(id) =>
                       !id ||
                       describeAccountLimit(
-                        pickedAccount(),
+                        describedAccounts().find((row) => row.id === id),
                         { client: client(), model: named.model() },
                         limitNow(),
                       )
@@ -1727,17 +1760,22 @@ export function StartForm(props: {
                         disabled: !!charged(),
                       },
                       ...accountOptions(
-                        accounts(),
+                        describedAccounts(),
                         planGivesClient(),
                         { client: client(), model: named.model() },
                         limitNow(),
                       ),
                       ...goneOption(unoffered()),
                     ]}
+                    onOpen={() => setAccountListOpen(true)}
+                    onClose={() => setAccountListOpen(false)}
                     onChange={(id) =>
                       setOwnAccount(accountChoice(accounts(), id))
                     }
                   />
+                  <Show when={visibleQuota.note(quotaAccountId())}>
+                    {(line) => <small class="handover-why">{line()}</small>}
+                  </Show>
                   <Show when={unoffered()?.why}>
                     {(why) => (
                       <small id={ids.goneAccount} class="handover-why">
@@ -1784,6 +1822,19 @@ export function StartForm(props: {
                       effortName="effort"
                       disabled={busy()}
                       planned={byPlan()}
+                      plan={
+                        byPlan()
+                          ? {
+                              name: planModelName(
+                                selection()?.preview?.next,
+                                options.options()?.models,
+                                plannedAccount(),
+                              ),
+                            }
+                          : past.selected() || naming()
+                            ? {}
+                            : undefined
+                      }
                     />
                   </RoleFieldRow>
                 );
@@ -1928,6 +1979,9 @@ export function StartForm(props: {
                   controls={props.controls}
                   error={error()}
                   texts={adoptionText}
+                  openAccountPicker={() =>
+                    document.getElementById(ids.account)?.click()
+                  }
                 />
               }
             >

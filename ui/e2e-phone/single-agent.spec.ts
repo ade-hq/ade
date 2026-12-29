@@ -494,10 +494,11 @@ test("«Перезапустить с новой сессией» asks first whi
   await openMore(agent);
   await fresh.click();
   await expect(
-    question(agent).getByRole("button", {
-      name: "Да, перезапустить с новой сессией",
-    }),
+    question(agent).getByRole("button", { name: "Отмена" }),
   ).toBeFocused();
+  await expect(
+    question(agent).getByText("Аккаунт может быть платным.", { exact: true }),
+  ).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(question(agent)).toHaveCount(0);
   await expect(roleState(agent)).toHaveAttribute("data-state", "running");
@@ -537,10 +538,11 @@ test("restarting the current session asks first while the agent works", async ({
     `«${restartSession}» остановит агента, и его текущий ответ прервётся.`,
   );
   await expect(
-    question(agent).getByRole("button", {
-      name: `Да, ${restartSession.toLocaleLowerCase("ru")}`,
-    }),
+    question(agent).getByRole("button", { name: "Отмена" }),
   ).toBeFocused();
+  await expect(
+    question(agent).getByText("Аккаунт может быть платным.", { exact: true }),
+  ).toBeVisible();
   // Confirming is not tried here: on CI the stopped run may keep its lease,
   // and Resume is then refused (adapters.md I4, ADE-58 N1).
   await question(agent).getByRole("button", { name: "Отмена" }).click();
@@ -561,7 +563,12 @@ test("a question asked before a restart from another connection sends nothing", 
   const yes = question(agent).getByRole("button", {
     name: "Да, перезапустить с новой сессией",
   });
-  await expect(yes).toBeFocused();
+  await expect(
+    question(agent).getByRole("button", { name: "Отмена" }),
+  ).toBeFocused();
+  await expect(
+    question(agent).getByText("Аккаунт может быть платным.", { exact: true }),
+  ).toBeVisible();
 
   // The owner restarts the agent from the core's other connection.
   const restart = await request.post("/_phone-e2e/agent/restart");

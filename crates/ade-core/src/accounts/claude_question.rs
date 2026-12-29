@@ -7,10 +7,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Mutex, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -22,13 +19,14 @@ use super::{
     get,
     limits::LimitRead,
     model_catalog::claude_list,
+    recovery_payer::{self, Waiting},
     sign_in_mark::Mark,
     store_error,
     whole_run::{self, HELD, Input, Look, Run, Turn},
 };
 use crate::{
     ipc::internal,
-    store::AccountRecord,
+    store::{AccountRecord, Episode},
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
@@ -150,6 +148,8 @@ pub(crate) struct Proofs {
     since: i64,
     /// With the sign-in that was in the folder before the question.
     given: Mutex<HashMap<String, (FileId, i64, Mark)>>,
+    /// A discarded quota answer counts only toward the minimum time between questions.
+    discarded: Mutex<HashMap<String, (FileId, i64)>>,
     logins: Mutex<HashMap<String, (FileId, i64)>>,
     charge_questions: Mutex<HashMap<String, ChargeQuestion>>,
     /// What the client last named where that was another sign-in than the plan's, or none. Numbers
@@ -188,6 +188,7 @@ impl Default for Proofs {
         Self {
             since: now(),
             given: Mutex::default(),
+            discarded: Mutex::default(),
             logins: Mutex::default(),
             charge_questions: Mutex::default(),
             denied: Mutex::default(),
@@ -201,6 +202,7 @@ impl Proofs {
     pub(super) fn login_ended(&self, row: &AccountRecord, at: i64) {
         let id = &row.account.id;
         self.given.lock().expect("proofs poisoned").remove(id);
+        self.discarded.lock().expect("proofs poisoned").remove(id);
         self.logins
             .lock()
             .expect("logins poisoned")
@@ -336,6 +338,23 @@ impl Proofs {
         proofs.insert(row.account.id.clone(), proof);
     }
 
+    fn note_discarded(&self, row: &AccountRecord, asked_at: i64) {
+        let mut discarded = self.discarded.lock().expect("proofs poisoned");
+        let id = &row.account.id;
+        if discarded
+            .get(id)
+            .is_none_or(|(folder, previous)| *folder != row.file_id || asked_at > *previous)
+        {
+            discarded.insert(id.clone(), (row.file_id.clone(), asked_at));
+        }
+    }
+
+    fn discarded_at(&self, row: &AccountRecord) -> Option<i64> {
+        let discarded = self.discarded.lock().expect("proofs poisoned");
+        let (folder, at) = discarded.get(&row.account.id)?;
+        (*folder == row.file_id).then_some(*at)
+    }
+
     /// When the numbers were given that still prove the sign-in.
     fn given(&self, row: &AccountRecord) -> Option<i64> {
         self.proof(row).map(|(given, _)| given)
@@ -378,6 +397,7 @@ struct Named {
     mark: Mark,
     /// Its numbers when their time is unknown.
     undated: Option<Vec<AccountLimitWindow>>,
+    recovery: Option<recovery_payer::Answer>,
 }
 
 /// The last such answer of each account. It serves only roles that go on under their own account
@@ -386,16 +406,33 @@ struct Named {
 pub(crate) struct Answers(Mutex<HashMap<String, Named>>);
 
 impl Answers {
-    fn note(&self, row: &AccountRecord, undated: Option<Vec<AccountLimitWindow>>, mark: Mark) {
-        let named = Named {
-            folder: row.file_id.clone(),
-            sign_in: row.account.sign_in.clone(),
-            at: now(),
-            mark,
-            undated,
-        };
+    fn note(
+        &self,
+        row: &AccountRecord,
+        undated: Option<Vec<AccountLimitWindow>>,
+        mark: Mark,
+        recovery: Option<recovery_payer::Answer>,
+    ) {
         let mut answers = self.0.lock().expect("answers poisoned");
-        answers.insert(row.account.id.clone(), named);
+        let recovery = recovery.or_else(|| {
+            let old = answers.get_mut(&row.account.id)?;
+            if old.folder == row.file_id && old.sign_in == row.account.sign_in {
+                old.recovery.take()
+            } else {
+                None
+            }
+        });
+        answers.insert(
+            row.account.id.clone(),
+            Named {
+                folder: row.file_id.clone(),
+                sign_in: row.account.sign_in.clone(),
+                at: now(),
+                mark,
+                undated,
+                recovery,
+            },
+        );
     }
 
     /// What `read` takes from the answer while it counts: as long as numbers prove a sign-in, for
@@ -411,6 +448,66 @@ impl Answers {
 }
 
 impl Service {
+    pub(crate) fn keep_recovery_payer(
+        &self,
+        row: &AccountRecord,
+        waiting: Waiting,
+        cwd: Option<&Path>,
+        asked_at: i64,
+        mark: Mark,
+    ) {
+        if waiting.account != row.account.id || !mark.allows_start(&self.sign_in_mark(row)) {
+            return;
+        }
+        let mut answers = self.accounts.answers.0.lock().expect("answers poisoned");
+        let named = answers
+            .entry(row.account.id.clone())
+            .or_insert_with(|| Named {
+                folder: row.file_id.clone(),
+                sign_in: row.account.sign_in.clone(),
+                at: asked_at,
+                mark: mark.clone(),
+                undated: None,
+                recovery: None,
+            });
+        if named.folder == row.file_id && named.sign_in == row.account.sign_in {
+            named.recovery = Some(recovery_payer::Answer {
+                waiting,
+                cwd: cwd.map(Path::to_owned),
+                asked_at,
+                mark,
+            });
+        }
+    }
+
+    pub(crate) fn take_recovery_payer(
+        &self,
+        row: &AccountRecord,
+        episode: &Episode,
+        cwd: &Path,
+    ) -> Option<(i64, Mark)> {
+        if self.accounts.proofs.denied(row).is_some() {
+            return None;
+        }
+        let current = self.sign_in_mark(row);
+        let mut answers = self.accounts.answers.0.lock().expect("answers poisoned");
+        let named = answers.get_mut(&row.account.id)?;
+        let answer = named.recovery.as_mut()?;
+        if named.folder != row.file_id
+            || named.sign_in != row.account.sign_in
+            || !(0..=PROOF_MS).contains(&(now() - answer.asked_at))
+            || !answer.mark.allows_start(&current)
+        {
+            named.recovery = None;
+            return None;
+        }
+        if answer.cwd.as_deref().is_some_and(|asked| asked != cwd) || !answer.waiting.take(episode)
+        {
+            return None;
+        }
+        Some((answer.asked_at, answer.mark.clone()))
+    }
+
     /// What the numbers of an unknown time say of a session that goes on under its own account: the
     /// verdict by the start bound, and when a full window resets.
     pub(crate) fn undated_verdict(
@@ -484,7 +581,8 @@ impl Service {
     /// the same sign-in is still in the folder. The settings are looked at elsewhere.
     pub(crate) fn plan_just_named(&self, row: &AccountRecord) -> bool {
         let proofs = &self.accounts.proofs;
-        proofs.named_the_plan_lately(row)
+        !recovery_payer::scoped()
+            && proofs.named_the_plan_lately(row)
             && (row.account.payer() == Payer::Plan || proofs.names_the_plan(row))
             && proofs
                 .plan_mark(row)
@@ -581,7 +679,8 @@ impl Service {
                     store.limits_stored_at(id).map_err(store_error)?
                 }
                 _ => None,
-            };
+            }
+            .max(self.accounts.proofs.discarded_at(&row));
             // A session has brought newer numbers since the last answer. The client would only
             // repeat that answer, and the core would have to hold it.
             let read = (row.account.limits.as_ref())
@@ -593,10 +692,17 @@ impl Service {
                     .zip(self.accounts.proofs.given(&row))
                     .is_some_and(|(read, given)| read > given);
             let interval = self.accounts.limits.min_interval_ms;
-            reading.floor_until = asked
-                .filter(|asked| at.saturating_sub(*asked) < interval)
-                .map(|asked| asked.saturating_add(interval));
-            if repeats || reading.floor_until.is_some() {
+            let recent = if let Some(stop) = reading.after_stop {
+                self.accounts
+                    .limits
+                    .asked_after_stop(&store, id, stop, at)?
+            } else {
+                reading.floor_until = asked
+                    .filter(|asked| at.saturating_sub(*asked) < interval)
+                    .map(|asked| asked.saturating_add(interval));
+                repeats || reading.floor_until.is_some()
+            };
+            if recent {
                 return Ok((self.limit_result(id, row.account.limits, at), false));
             }
             if let Some(why) = unavailable {
@@ -631,14 +737,10 @@ impl Service {
                 } else {
                     Models::NotAsked
                 };
-                if let Asked::Unable(why, _turn) = self.ask_claude_recording(
-                    &row,
-                    turn,
-                    ask,
-                    models,
-                    reading.charge_question.clone(),
-                )? {
-                    self.store_claude_answer(&row, Answer::none(why), None, ask, None)?;
+                if let Asked::Unable(why, _turn) =
+                    self.ask_claude_recording(&row, turn, ask, models, reading)?
+                {
+                    self.store_claude_answer(&row, Answer::none(why), None, ask, None, None)?;
                 } else {
                     asked = true;
                 }
@@ -657,7 +759,7 @@ impl Service {
         ask: Ask,
         models: Models,
     ) -> Result<Asked> {
-        self.ask_claude_recording(row, turn, ask, models, None)
+        self.ask_claude_recording(row, turn, ask, models, &mut LimitRead::default())
     }
 
     fn ask_claude_recording(
@@ -666,18 +768,20 @@ impl Service {
         turn: Turn,
         ask: Ask,
         models: Models,
-        charge_question: Option<Arc<AtomicBool>>,
+        reading: &mut LimitRead,
     ) -> Result<Asked> {
         let timeout = self.accounts.vendor_timeout;
         let until = Instant::now() + timeout;
         if let Some(why) = claude_usage::unaskable(row) {
             return Ok(Asked::Unable(why, turn));
         }
-        let question = match claude_usage::prepare(&self.platform, row, timeout) {
+        let question = match claude_usage::prepare(&self.platform, row, |program, env| {
+            super::detection::version(&self.platform, env, program, timeout)
+        }) {
             Ok(question) => question,
             // It can go well the next time, so nothing else may run in its place.
             Err(why @ UsageNoneWhy::ClaudeProbeFailed) => {
-                self.store_claude_answer(row, Answer::none(why), None, ask, None)?;
+                self.store_claude_answer(row, Answer::none(why), None, ask, None, None)?;
                 return Ok(Asked::NoAnswer);
             }
             Err(why) => return Ok(Asked::Unable(why, turn)),
@@ -721,6 +825,7 @@ impl Service {
             Box::new(move |output, last| claude_usage::after_answer(output, &state, asked, last))
         };
         let sent = {
+            let charge_question = reading.charge_question.clone();
             let service = self.self_weak.get().cloned();
             let row = row.clone();
             Box::new(move || {
@@ -746,7 +851,7 @@ impl Service {
                 }
                 service.trace("account.claude_usage_late");
                 if service
-                    .store_claude_answer(&row, answer, Some(&version), ask, Some(mark))
+                    .store_claude_answer(&row, answer, Some(&version), ask, Some(mark), None)
                     .is_err()
                 {
                     service.trace("account.claude_usage_late_lost");
@@ -792,7 +897,15 @@ impl Service {
             self.forget_claude_models(&row.account.id);
         }
         if ask != Ask::Check || !gone {
-            self.store_claude_answer(row, answer, Some(&question.version), ask, Some(mark))?;
+            let waiting = reading.waiting.take();
+            reading.fresh = self.store_claude_answer(
+                row,
+                answer,
+                Some(&question.version),
+                ask,
+                Some(mark),
+                waiting.map(|waiting| (waiting, asked)),
+            )?;
         }
         Ok(Asked::Said(said, turn))
     }
@@ -811,7 +924,7 @@ impl Service {
 
     /// The file in which the client keeps its own state: in the account's folder, but beside the
     /// client's default one.
-    fn claude_state_file(&self, row: &AccountRecord) -> PathBuf {
+    pub(super) fn claude_state_file(&self, row: &AccountRecord) -> PathBuf {
         let folder = if row.account.home.location == HomeLocation::ClientDefault {
             self.platform.paths.home()
         } else {
@@ -851,7 +964,8 @@ impl Service {
         version: Option<&str>,
         ask: Ask,
         mark: Option<Mark>,
-    ) -> Result<()> {
+        waiting: Option<(Waiting, i64)>,
+    ) -> Result<Option<String>> {
         if answer.undated.is_some() {
             // The client has renamed the field or changed its shape: adehq has to follow.
             self.platform.trace.emit(
@@ -865,12 +979,12 @@ impl Service {
         let mut store = handle.lock().expect("store poisoned");
         // A folder can be looked at before it is an account.
         let Some(mut current) = store.account(id).map_err(store_error)? else {
-            return Ok(());
+            return Ok(None);
         };
         // Another folder than the account's: a person has just said that it takes the account's
         // place, and that check stores what it finds. Or the account went elsewhere meanwhile.
         if current.file_id != row.file_id || current.canonical != row.canonical {
-            return Ok(());
+            return Ok(None);
         }
         // A status-line update can supersede a reading while the block still applies.
         if let (Outcome::Block(_), Some(version)) = (&answer.outcome, version) {
@@ -900,7 +1014,7 @@ impl Service {
             || current.account.sign_in != row.account.sign_in
             || current.account.sign_in.state != SignInState::SignedIn
         {
-            return Ok(());
+            return Ok(None);
         }
         let at = now();
         if let Some(said @ (Said::Nobody | Said::Refused)) = answer.said {
@@ -913,7 +1027,7 @@ impl Service {
                 .save_account_limits(&mut current, None, at)
                 .map_err(store_error)?;
             self.publish_account_after_limit_answer(&store, current);
-            return Ok(());
+            return Ok(None);
         }
         let answer = if answer
             .read_at
@@ -924,12 +1038,41 @@ impl Service {
             answer
         };
         let mark = mark.unwrap_or(Mark::Unreadable);
-        if let (Outcome::Reading(..), Some(given)) = (&answer.outcome, answer.read_at) {
-            self.accounts.proofs.note(&current, given, mark.clone());
-        }
-        if matches!(answer.said, Some(Said::Named | Said::Fresh)) {
-            self.accounts.answers.note(&current, answer.undated, mark);
-        }
+        let stale_for_full = if let (Outcome::Reading(_, windows), Some(given), Some(asked_at)) =
+            (&answer.outcome, answer.read_at, answer.asked_at)
+            && super::limits::lowers_full_claude_window(&current, windows, at)
+            && let Some(sample_at) = current
+                .account
+                .limits
+                .as_ref()
+                .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+            && store
+                .claude_vendor_stop_since(id, sample_at)
+                .map_err(store_error)?
+                .map_or(given.min(asked_at) < sample_at, |stop| {
+                    given.min(asked_at) <= stop
+                }) {
+            self.accounts.proofs.note_discarded(&current, asked_at);
+            true
+        } else {
+            if let (Outcome::Reading(..), Some(given)) = (&answer.outcome, answer.read_at) {
+                self.accounts.proofs.note(&current, given, mark.clone());
+            }
+            if matches!(answer.said, Some(Said::Named | Said::Fresh)) {
+                let recovery = waiting.filter(|(waiting, _)| waiting.account == *id).map(
+                    |(waiting, asked_at)| recovery_payer::Answer {
+                        waiting,
+                        cwd: None,
+                        asked_at,
+                        mark: mark.clone(),
+                    },
+                );
+                self.accounts
+                    .answers
+                    .note(&current, answer.undated, mark, recovery);
+            }
+            false
+        };
         let previous = current.account.overage;
         let positive = answer
             .asked_at
@@ -943,11 +1086,12 @@ impl Service {
                 && at - given <= PROOF_MS)
                 .then(|| super::extra_usage::Observation::claude(false, given.min(asked)))
         });
-        if current.account.limits != row.account.limits
+        if stale_for_full
+            || current.account.limits != row.account.limits
             || ask != Ask::Beside && store.has_live_claude_account(id).map_err(store_error)?
         {
-            // The current session owns its numbers. The same sign-in can still have given a
-            // charge answer independently, including after a pressed start stopped waiting.
+            // These numbers cannot replace the current reading. The same sign-in can still
+            // have given a charge answer independently, including after a press stopped waiting.
             if let Some(observation) = observation
                 && store
                     .save_charge_observation(&mut current, observation, at)
@@ -956,8 +1100,9 @@ impl Service {
                 self.notify_extra_charges(previous, &current.account);
                 self.publish_account_after_limit_answer(&store, current);
             }
-            return Ok(());
+            return Ok(None);
         }
+        let mut fresh = None;
         let changed = match (answer.outcome, answer.read_at, answer.asked_at) {
             (Outcome::Reading(source, windows), Some(given), Some(asked_at)) => {
                 let kept = current.account.limits.clone();
@@ -970,6 +1115,9 @@ impl Service {
                     .then_some(UsageNoneWhy::ClaudeNoAnswer);
                 if newer {
                     let reading = self.accounts.limits.reading(source, windows, true, given);
+                    if old.is_none() && given >= asked_at {
+                        fresh = Some(reading.read_at.clone());
+                    }
                     store.save_limit_answer_and_charges(
                         &mut current,
                         reading,
@@ -980,7 +1128,7 @@ impl Service {
                 } else if let Some(observation) = observation {
                     store.save_charge_observation(&mut current, observation, at)
                 } else if ask == Ask::Beside {
-                    return Ok(());
+                    return Ok(None);
                 } else {
                     match old {
                         Some(why) => store.save_claude_limit_failure(&mut current, why, at),
@@ -1004,13 +1152,14 @@ impl Service {
             (Outcome::Unavailable(why) | Outcome::Block(why), _, _) if ask != Ask::Beside => {
                 store.save_claude_limit_failure(&mut current, why, at)
             }
-            _ => return Ok(()),
+            _ => return Ok(None),
         };
         if changed.map_err(store_error)? {
             self.notify_extra_charges(previous, &current.account);
             self.publish_account_after_limit_answer(&store, current);
+            return Ok(fresh);
         }
-        Ok(())
+        Ok(None)
     }
 
     /// The sign-in that a session on `row` would use in `cwd`, where a settings file of the
@@ -1057,7 +1206,8 @@ impl Service {
         // One answer serves every role that goes on: its client can still be held in the folder, and
         // the next one would say the same.
         let told = |row: &AccountRecord| {
-            start == Start::Again
+            !recovery_payer::scoped()
+                && start == Start::Again
                 && (self.proves_who_pays(row) || self.accounts.answers.read(row, |_| ()).is_some())
                 && !self.signed_in_since(row)
         };

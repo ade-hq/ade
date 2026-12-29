@@ -171,6 +171,8 @@ async fn a_new_start_keeps_the_account_whose_limit_is_over_before_its_reset() {
         limit(&core, &role).is_null().then_some(())
     })
     .await;
+    role.reports("Stop", json!({"background_tasks": [], "prompt_id": "next"}))
+        .await;
     wait("the room of the account", || {
         let sql = "SELECT reading FROM account_readings WHERE account_id = ?1";
         let row = core.db().query_row(sql, [&first], |row| row.get(0));

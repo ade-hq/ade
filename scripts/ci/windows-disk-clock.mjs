@@ -11,11 +11,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   LIST,
   linesOf,
-  parts,
   programsOf,
   readList,
   readPart,
   readProgram,
+  splitParts,
 } from "./windows-tests.mjs";
 
 const script = fileURLToPath(import.meta.url);
@@ -261,7 +261,7 @@ function printIntervals(records, range) {
 }
 
 function report(stem) {
-  const part = parts.find(({ id }) => id === basename(stem));
+  const part = splitParts.find(({ id }) => id === basename(stem));
   if (!part) throw new Error(`Unknown Windows test part: ${stem}`);
   const { failures, problems } = readPart(dirname(stem), part);
   const { known, flaky } = readList(readFileSync(LIST, "utf8"));

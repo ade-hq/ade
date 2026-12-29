@@ -669,6 +669,7 @@ impl Snapshot {
             .state
             .filter(|state| *state != generation.binding.state)
         {
+            generation.leaves_limit();
             generation.binding.state = state;
             generation.binding.state_since = timestamp(now());
             if matches!(state, AdapterState::Running | AdapterState::WaitingApproval) {
@@ -699,7 +700,14 @@ impl Snapshot {
                 Turn::Interrupted | Turn::Refused => TurnOutcome::Interrupted,
                 _ => TurnOutcome::Done,
             };
-            // It says nothing about background work.
+            // The monitor reports the outcome of each completed request, including several
+            // requests read in one look. None of them replaces another request's outcome.
+            if outcome == TurnOutcome::Done
+                && generation.binding.state != AdapterState::AtLimit
+                && generation.binding.limit.is_none()
+            {
+                generation.turn.remember_done(at);
+            }
             generation.turn.ended(at, outcome, None, Named::default());
             generation.binding.last_error = match turn {
                 Turn::Failed => Some("OpenCode execution failed".into()),
@@ -2333,6 +2341,23 @@ mod tests {
         assert_eq!(role.binding.session.id.as_deref(), Some("ses_fixture"));
         assert_eq!(role.binding.state, AdapterState::WaitingInput);
         assert!(!role.usage_incomplete);
+    }
+
+    #[test]
+    fn opencode_that_goes_on_from_its_limit_keeps_the_stop() {
+        let root = tempfile::tempdir().unwrap();
+        let mut agent = generation(root.path());
+        agent.binding.state = AdapterState::AtLimit;
+        let mut snapshot = Snapshot {
+            state: Some(AdapterState::Running),
+            ..Snapshot::default()
+        };
+        snapshot
+            .apply("ses_fixture", &mut agent, |_| Ok(()))
+            .unwrap();
+        assert_eq!(agent.binding.state, AdapterState::Running);
+        let since = agent.left_limit().map(|left| left.since);
+        assert_eq!(since, Some(1000), "OpenCode lost the stop");
     }
 
     #[test]

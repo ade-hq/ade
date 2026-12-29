@@ -1,6 +1,9 @@
 //! Selection over one snapshot: the same policy, request and snapshot give the same decision.
 
-use std::{cmp::Reverse, collections::BTreeSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,8 +18,8 @@ use crate::{
     usage::forecast,
     wire::{
         accounts::{
-            AccountLimitReading, AccountLimitWindow, AccountPlanGate, LimitGateKind,
-            LimitGateState, LimitVerdict, Payer, SignInState, parse_limit_timestamp,
+            AccountLimitReading, AccountLimitWindow, AccountModelOption, AccountPlanGate,
+            LimitGateKind, LimitGateState, LimitVerdict, Payer, SignInState, parse_limit_timestamp,
         },
         agents::AccountClient,
         pick::HoldRecord,
@@ -1088,13 +1091,14 @@ pub struct Decision {
 
 /// Pick a tuple and an account, or say what stands in the way.
 pub fn evaluate(policy: &ActivePolicy, request: &Request, snapshot: &Snapshot) -> Decision {
-    evaluate_with_account_check(policy, request, snapshot, &|_| None)
+    evaluate_with_account_check(policy, request, snapshot, &BTreeMap::new(), &|_| None)
 }
 
 pub(crate) fn evaluate_with_account_check(
     policy: &ActivePolicy,
     request: &Request,
     snapshot: &Snapshot,
+    catalogues: &BTreeMap<String, Vec<AccountModelOption>>,
     account_check: &dyn Fn(&Candidate) -> Option<&'static str>,
 ) -> Decision {
     let review = snapshot.review.as_ref();
@@ -1104,6 +1108,7 @@ pub(crate) fn evaluate_with_account_check(
         policy,
         request,
         snapshot,
+        catalogues,
         kind,
         risk,
         needs,
@@ -1153,9 +1158,11 @@ struct Row {
     same_tier: bool,
     /// A pair of the agent itself, from outside the table.
     own: bool,
+    /// The shipped Claude row whose model is chosen from each account's catalogue.
+    release_option: Option<PickOption>,
 }
 
-type Placed<'a> = (usize, &'a PlanAccount, Candidate);
+type Placed<'a> = (usize, &'a PlanAccount, Candidate, bool);
 
 /// The order of preference, field by field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1417,6 +1424,7 @@ struct Pick<'a> {
     policy: &'a ActivePolicy,
     request: &'a Request,
     snapshot: &'a Snapshot,
+    catalogues: &'a BTreeMap<String, Vec<AccountModelOption>>,
     account_check: &'a dyn Fn(&Candidate) -> Option<&'static str>,
     kind: Kind,
     risk: Risk,
@@ -1472,14 +1480,26 @@ impl Pick<'_> {
         let table = |kind| -> Vec<Row> {
             let options = self.policy.options(&self.request.project_id, kind).iter();
             let options = options.filter(|option| self.request.may_run_on(option.client));
+            let release = self
+                .policy
+                .uses_release_table(&self.request.project_id, kind)
+                && !matches!(intent, Intent::Override { .. } | Intent::Continue(_));
             match intent {
-                Intent::Named(named) => self.named_rows(named, kind, options),
+                Intent::Named(named) => self.named_rows(named, kind, options, release),
                 _ => options
-                    .map(|option| self.row(kind, option, false))
+                    .map(|option| self.table_row(kind, option, release))
                     .collect(),
             }
         };
-        let usable = |rows: &[Row]| rows.iter().any(|row| row.usable);
+        let usable = |rows: &[Row]| {
+            rows.iter().any(|row| {
+                row.usable
+                    || self.snapshot.accounts.iter().any(|account| {
+                        self.release_row(row, account)
+                            .is_ok_and(|resolved| resolved.is_some_and(|row| row.usable))
+                    })
+            })
+        };
         // The fallback is consulted once, and only when risk or retry strength leaves nothing.
         let mut rows = table(self.kind);
         if !usable(&rows) && self.policy.fallback_kind != self.kind {
@@ -1561,6 +1581,7 @@ impl Pick<'_> {
         named: &Named,
         kind: Kind,
         options: impl Iterator<Item = &'p PickOption>,
+        release: bool,
     ) -> Vec<Row> {
         let mut rows: Vec<Row> = Vec::new();
         for option in options.filter(|option| named.asks_for(option.client, &option.model)) {
@@ -1569,7 +1590,7 @@ impl Pick<'_> {
             if named.model.is_some() {
                 option.risk = vec![self.risk];
             }
-            let row = self.row(kind, &option, false);
+            let row = self.table_row(kind, &option, release && named.model.is_none());
             if rows.iter().all(|kept| kept.item.tuple != row.item.tuple) {
                 rows.push(row);
             }
@@ -1597,7 +1618,13 @@ impl Pick<'_> {
                 || self.request.prior().and_then(|prior| prior.tier),
                 |listed| listed.item.tier,
             );
-            table.retain(|item| !listed(item));
+            table.retain(|item| {
+                !listed(item)
+                    || self.snapshot.accounts.iter().any(|account| {
+                        self.release_row(item, account)
+                            .is_ok_and(|row| row.is_some())
+                    })
+            });
             rows.push(row);
         }
         if !matches!(&self.request.intent, Intent::Successor(successor) if !successor.table) {
@@ -1627,6 +1654,30 @@ impl Pick<'_> {
             .filter(|level| *level <= ceiling);
         let below = levels.clone().filter(|level| *level <= wanted).max();
         Some(below.or(levels.min()).unwrap_or(wanted))
+    }
+
+    fn table_row(&self, kind: Kind, option: &PickOption, release: bool) -> Row {
+        let mut row = self.row(kind, option, false);
+        if release && option.client == AccountClient::ClaudeCode && !self.catalogues.is_empty() {
+            row.release_option = Some(option.clone());
+        }
+        row
+    }
+
+    fn release_row(&self, row: &Row, account: &PlanAccount) -> Result<Option<Row>, &'static str> {
+        let (Some(option), Some(list)) = (&row.release_option, self.catalogues.get(&account.id))
+        else {
+            return Ok(None);
+        };
+        let model = newest_claude_model(&option.model, list).ok_or("account_model_unavailable")?;
+        if model == option.model {
+            return Ok(None);
+        }
+        let option = PickOption {
+            model: model.into(),
+            ..option.clone()
+        };
+        Ok(Some(self.row(row.item.kind, &option, false)))
     }
 
     /// `own`: a pair of the agent, which the table's filters of risk do not concern.
@@ -1720,6 +1771,7 @@ impl Pick<'_> {
             usable,
             same_tier,
             own,
+            release_option: None,
         }
     }
 
@@ -1804,16 +1856,27 @@ impl Pick<'_> {
                 let group: Vec<Placed<'_>> = (accounts.iter().enumerate())
                     .filter(|(_, (account, _))| account.client == tuple.client)
                     .map(|(position, (account, maximum))| {
-                        (
-                            position,
-                            *account,
-                            self.candidate(row, account, *pool, *maximum),
-                        )
+                        let resolved = self.release_row(row, account);
+                        let placed = resolved
+                            .as_ref()
+                            .ok()
+                            .and_then(Option::as_ref)
+                            .unwrap_or(row);
+                        let mut item = self.candidate(placed, account, *pool, *maximum);
+                        if let Err(reason) = &resolved
+                            && !item
+                                .blockers
+                                .iter()
+                                .any(|blocker| blocker.reason == *reason)
+                        {
+                            item.blockers.push(Blocker::never(reason));
+                        }
+                        (position, *account, item, placed.same_tier)
                     })
                     .collect();
                 let pace = self.weekly_pace(row, &group);
                 let spare = self.week_spare(&group);
-                for (position, account, mut item) in group {
+                for (position, account, mut item, same_tier) in group {
                     item.pace.clone_from(&pace);
                     item.reserve = reserve.clone().filter(|_| claude);
                     item.week_spare = spare.as_ref().and_then(|(id, used)| {
@@ -1829,7 +1892,7 @@ impl Pick<'_> {
                         pair: order.min(pairs),
                         pool: *pool,
                         same: Reverse((same_account, same_tuple)),
-                        same_tier: row.same_tier,
+                        same_tier,
                         reserve: item.reserve.is_some(),
                         pace: !item.pace.is_empty(),
                         order,
@@ -1955,7 +2018,7 @@ impl Pick<'_> {
         if !self.request.unbound_worker() {
             return None;
         }
-        group.iter().find_map(|(_, account, item)| {
+        group.iter().find_map(|(_, account, item, _)| {
             let used = claude_week(account, self.snapshot.at)?;
             (item.eligible() && used < WEEK_SPARE).then(|| (account.id.clone(), used))
         })
@@ -2217,8 +2280,10 @@ impl Pick<'_> {
         }
         let slowing = self.slowing();
         let paces: Option<Vec<_>> = (group.iter())
-            .filter(|(_, _, item)| item.eligible())
-            .map(|(_, account, item)| slowing.weekly_pace(account, &item.gates, &item.tuple.model))
+            .filter(|(_, _, item, _)| item.eligible())
+            .map(|(_, account, item, _)| {
+                slowing.weekly_pace(account, &item.gates, &item.tuple.model)
+            })
             .collect();
         paces.unwrap_or_default()
     }
@@ -2416,6 +2481,35 @@ pub(super) fn claude_families(model: &str) -> &'static [&'static str] {
         "opusplan" => &["opus", "sonnet"],
         _ => &[],
     }
+}
+
+fn newest_claude_model<'a>(fallback: &str, list: &'a [AccountModelOption]) -> Option<&'a str> {
+    let family = ["opus", "sonnet", "haiku", "fable"]
+        .into_iter()
+        .find(|family| of_family(fallback, family))?;
+    list.iter()
+        .filter_map(|entry| {
+            let model = entry.resolved_id.as_deref().unwrap_or(&entry.id);
+            let name = base_name(model);
+            let mut parts = name.strip_prefix("claude-")?.split(['-', '[']);
+            if parts.next()? != family {
+                return None;
+            }
+            let major = parts.next()?.parse::<u32>().ok()?;
+            let version_part = |part: Option<&str>| {
+                part.filter(|number| number.len() <= 3)
+                    .and_then(|number| number.parse::<u32>().ok())
+                    .unwrap_or(0)
+            };
+            let version = (
+                major,
+                version_part(parts.next()),
+                version_part(parts.next()),
+            );
+            Some((version, entry.id == family, model))
+        })
+        .max()
+        .map(|(_, _, model)| model)
 }
 
 /// Antigravity writes the effort into the model id (`gemini-4-neon-high`): the model without it,

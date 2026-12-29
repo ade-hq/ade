@@ -260,7 +260,14 @@ impl Service {
         } else {
             After::Request
         };
-        self.probe_registered(registered, snapshot, principal, after, None, accept)
+        self.probe_registered(
+            registered,
+            snapshot,
+            principal,
+            after,
+            (None, &mut None),
+            accept,
+        )
     }
 
     pub(super) fn refresh_before_launch(
@@ -295,7 +302,7 @@ impl Service {
         principal: Option<&Principal>,
         after: After,
     ) -> Result<AccountResult> {
-        self.probe_sign_in_keeping_agy(snapshot, principal, after, None)
+        self.probe_sign_in_keeping_agy(snapshot, principal, after, None, &mut None)
     }
 
     pub(super) fn probe_sign_in_keeping_agy(
@@ -304,10 +311,18 @@ impl Service {
         principal: Option<&Principal>,
         after: After,
         keep: Option<&mut agy_usage::LaunchInspection>,
+        fresh_reading: &mut Option<String>,
     ) -> Result<AccountResult> {
         let registered = snapshot.clone();
-        self.probe_registered(&registered, snapshot, principal, after, keep, |_| true)?
-            .ok_or_else(internal)
+        self.probe_registered(
+            &registered,
+            snapshot,
+            principal,
+            after,
+            (keep, fresh_reading),
+            |_| true,
+        )?
+        .ok_or_else(internal)
     }
 
     /// `snapshot` is `registered`, or the same account with the folder it is about to get. `None`
@@ -318,7 +333,10 @@ impl Service {
         snapshot: AccountRecord,
         principal: Option<&Principal>,
         after: After,
-        keep: Option<&mut agy_usage::LaunchInspection>,
+        (keep, fresh_reading): (
+            Option<&mut agy_usage::LaunchInspection>,
+            &mut Option<String>,
+        ),
         accept: impl FnOnce(&AccountSignIn) -> bool,
     ) -> Result<Option<AccountResult>> {
         let rebinds =
@@ -460,7 +478,8 @@ impl Service {
                     self.accounts
                         .limits
                         .reading(LimitSource::AgyUsage, windows, true, at);
-                store
+                let read_at = reading.read_at.clone();
+                if store
                     .save_limit_answer_and_charges(
                         &mut row,
                         reading,
@@ -468,7 +487,10 @@ impl Service {
                         (started, at),
                         observation,
                     )
-                    .map_err(store_error)?;
+                    .map_err(store_error)?
+                {
+                    *fresh_reading = Some(read_at);
+                }
             } else {
                 row.charges.evidence.program = observation;
                 row.charges.contradicted |= observation.is_some();

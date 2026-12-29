@@ -130,6 +130,8 @@ pub enum SubscriptionData {
     RoleRemoved { role_id: Uuid7, project_id: Uuid7 },
     #[serde(rename = "usage.changed")]
     UsageChanged(UsageChangedData),
+    #[serde(rename = "usage.limits.updated")]
+    UsageLimitsUpdated { account_id: Uuid7 },
     #[serde(rename = "control.approval.updated")]
     ControlApprovalUpdated(super::control::ApprovalResult),
     #[serde(rename = "control.session.updated")]
