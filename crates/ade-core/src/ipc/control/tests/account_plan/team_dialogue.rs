@@ -289,6 +289,21 @@ async fn switch_managed_without_idle_prompt(name: &str, at_limit: bool) {
     .await;
     assert!(adapter(&core, tab).unwrap()["binding"]["idle_confirmed_at"].is_null());
 
+    if at_limit {
+        let stopped = adapter(&core, tab).unwrap();
+        let since = parse_limit_timestamp(stopped["binding"]["state_since"].as_str().unwrap())
+            .expect("the managed adapter recorded the stop time");
+        let read_at = wait("a quota reading newer than the stop", || {
+            let at = now();
+            (at > since).then_some(at)
+        })
+        .await;
+        // A later account answer clears the quota hold while the adapter still reports its stop.
+        pair.first
+            .reading_at(&core, 20, read_at + 3_600_000, read_at);
+        assert_eq!(adapter(&core, tab).unwrap()["binding"]["state"], "at_limit");
+    }
+
     let switched = owner
         .mutation(
             "agent.relaunch",
@@ -325,6 +340,109 @@ async fn a_limit_parked_managed_dialogue_switches_without_an_idle_prompt() {
         true,
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_limit_offer_allows_an_idle_dialogue_to_resume_in_the_terminal() {
+    let Some((core, launches, messages)) = mode_switch_core().await else {
+        return;
+    };
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let started = owner
+        .mutation(
+            "agent.start",
+            dialogue_start(&pair.project, "claude_code", "dev", "worker"),
+            Uuid::now_v7(),
+        )
+        .await;
+    let role = ok(&started);
+    let tab = &role["terminal"];
+    let source = launches
+        .recv_timeout(BOUND)
+        .expect("managed Claude started");
+    assert!(source.args.iter().any(|arg| arg == "--print"));
+    assert_account(role, &pair.first);
+    let source_process = core
+        .machine
+        .identity_of(source.pid)
+        .expect("source is live");
+    let mut peer = verified_claude(&core, tab, &source, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    hook(
+        &mut peer,
+        tab,
+        "StopFailure",
+        json!({"hook_event_name":"StopFailure", "error":"rate_limit",
+               "session_id":source.session}),
+    )
+    .await;
+    wait("the managed adapter reports an undated limit", || {
+        let adapter = adapter(&core, tab)?;
+        let binding = &adapter["binding"];
+        (binding["state"] == "at_limit" && binding["limit"]["resets_at"].is_null()).then_some(())
+    })
+    .await;
+    wait_for_managed_turn(&mut owner, tab, None, |status| {
+        status["online"] == true
+            && status["current"].is_null()
+            && status["approval"].is_null()
+            && status["queued"] == 0
+    })
+    .await;
+    assert!(adapter(&core, tab).unwrap()["binding"]["idle_confirmed_at"].is_null());
+
+    let mut switch = json!({
+        "role_id": role["role"]["id"], "expect_generation": tab["generation"],
+        "session": "resume", "managed": false, "wait_ms": 1000,
+    });
+    let refused = owner
+        .mutation("agent.relaunch", switch.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["code"], "account_unusable", "{refused}");
+    assert_eq!(refused["error"]["admitted"], false, "{refused}");
+    let details = &refused["error"]["details"];
+    assert_eq!(details["reason"], "vendor_limit_unknown", "{refused}");
+    assert_eq!(details["account_id"], pair.first.id, "{refused}");
+    let offer = &details["confirm_unknown_limit"];
+    let offer_id = offer["offer_id"].as_str().expect("unknown-limit offer");
+    assert_eq!(offer["may_charge_extra"], false, "{refused}");
+    assert_eq!(
+        core.machine.identity_of(source.pid).as_ref(),
+        Some(&source_process)
+    );
+    assert!(terminal_generation(&core, tab, 1).is_some());
+    assert!(launches.try_recv().is_err());
+    assert_no_launch(&core);
+
+    switch["expect_account_id"] = details["account_id"].clone();
+    switch["confirm_unknown_limit"] = json!({"offer_id": offer_id});
+    let resumed = owner
+        .mutation("agent.relaunch", switch, Uuid::now_v7())
+        .await;
+    eprintln!(
+        "RAN ADE-1171 an_unknown_limit_offer_allows_an_idle_dialogue_to_resume_in_the_terminal"
+    );
+    let successor = ok(&resumed);
+    assert_eq!(successor["terminal"]["id"], tab["id"]);
+    assert_eq!(successor["terminal"]["generation"], 2);
+    assert!(!writes_in_dialogue(successor));
+    assert_account(successor, &pair.first);
+    let launched = last_launch(&core);
+    assert_resume(&launched, &pair.first, &source);
+    assert!(
+        !launched
+            .args
+            .iter()
+            .any(|arg| arg == "--print" || arg == "--"),
+        "the interactive successor starts without a prompt"
+    );
+    let _peer = verified_claude(&core, &successor["terminal"], &launched, true).await;
+    assert!(terminal_generation(&core, tab, 2).is_some());
+    assert!(messages.try_recv().is_err());
+    assert!(launches.try_recv().is_err());
+    assert_no_launch(&core);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

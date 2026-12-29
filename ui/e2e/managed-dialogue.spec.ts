@@ -26,6 +26,7 @@ type Setup = FixtureBuild & {
   /** The client runs and has not come online. */
   offline?: boolean;
   waiting?: WaitingMessage[];
+  unknownLimit?: { offerId: string; accountName: string };
 };
 
 /** A message that waits at a limit until 18:40 today: the answer to its first withdrawal can get lost, or it went out. */
@@ -51,6 +52,7 @@ function bridge({
   locale,
   offline = false,
   waiting = [],
+  unknownLimit,
 }: Setup) {
   localStorage.setItem("ade.ui.language.v1", locale);
   let terminal = initialTerminal;
@@ -329,7 +331,11 @@ function bridge({
             t: "welcome",
             protocol: 1,
             core,
-            features: ["agents", "accounts"],
+            features: [
+              "agents",
+              "accounts",
+              ...(unknownLimit ? ["confirm_unknown_limit"] : []),
+            ],
             limits,
             principal: { kind: "owner", via: "peer" },
             grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -423,6 +429,32 @@ function bridge({
           case "agent.relaunch": {
             const args = frame.args as Args<"agent.relaunch">;
             relaunches.push(args);
+            if (unknownLimit && args.managed === false) {
+              const accountId = terminal.accounts?.[0]?.account_id;
+              if (!accountId) throw new Error("Missing Claude account fixture");
+              if (!args.confirm_unknown_limit) {
+                failure(frame.id, "account_unusable", {
+                  account_id: accountId,
+                  client: "claude_code",
+                  reason: "vendor_limit_unknown",
+                  limit_percent: 100,
+                  confirm_unknown_limit: {
+                    account_name: unknownLimit.accountName,
+                    offer_id: unknownLimit.offerId,
+                    may_charge_extra: false,
+                  },
+                });
+                break;
+              }
+              if (
+                args.expect_account_id !== accountId ||
+                args.confirm_unknown_limit.offer_id !== unknownLimit.offerId ||
+                args.confirm_unknown_limit.confirm_extra_charge !== undefined
+              ) {
+                failure(frame.id, "invalid_argument");
+                break;
+              }
+            }
             if (deferModeRelaunch) {
               if (pendingModeRelaunch || completedModeReply !== undefined) {
                 failure(frame.id, "conflict", {
@@ -652,6 +684,7 @@ async function open(
   waiting: WaitingMessage[] = [],
   inTerminal = false,
   soloOverview = false,
+  unknownLimit?: Setup["unknownLimit"],
 ) {
   const id = soloOverview ? agentTerminal : workerTerminal;
   const source = terminals.find((item) => item.id === id);
@@ -708,6 +741,7 @@ async function open(
     locale,
     offline,
     waiting,
+    ...(unknownLimit ? { unknownLimit } : {}),
   });
   const tab = soloOverview ? "overview" : "terminals";
   await page.goto(`/?project=${project.id}&tab=${tab}&terminal=${terminal.id}`);
@@ -1071,6 +1105,116 @@ test("ADE-1171 a limit with an empty queue can return to the terminal", async ({
   });
   expect(await fixture.relaunches()).toEqual([request]);
 });
+
+for (const answer of ["resume", "cancel"] as const) {
+  test(
+    `ADE-1171 ${answer} the unknown-limit offer when returning from an empty Dialogue`,
+    { tag: "@webkit" },
+    async ({ page }) => {
+      const offer = {
+        offerId: "01a254bc-f780-7000-8000-5eed00000018",
+        accountName: "Рабочая подписка",
+      };
+      await open(page, 390, "ru", false, false, [], false, false, offer);
+      const fixture = switchFixture(page);
+      const source = await fixture.terminal();
+      const accountId = source.accounts?.[0]?.account_id;
+      if (!accountId || !source.agent?.session.id)
+        throw new Error("Missing verified Claude account or session");
+      await fixture.defer();
+      await fixture.activity("at_limit");
+      await expect.poll(fixture.status).toMatchObject({
+        online: true,
+        current: null,
+        queued: 0,
+        approval: null,
+      });
+      expect((await fixture.status())?.waiting ?? []).toEqual([]);
+      expect((await fixture.terminal()).agent?.state).toBe("at_limit");
+
+      const header = page.locator(".dialogue-head");
+      const back = header.getByRole("button", {
+        name: ru.terminal.dialogue.mode.back,
+        exact: true,
+      });
+      const text = ru.core.launchAccount.fullLimit;
+      const dialog = page.getByRole("dialog", {
+        name: text.unknown(offer.accountName),
+      });
+      const cancel = dialog.getByRole("button", {
+        name: text.cancel,
+        exact: true,
+      });
+      await back.click();
+      await expect(dialog.getByText(text.resumeQuestion)).toBeVisible();
+      await expect(cancel).toBeFocused();
+      await expect(
+        dialog.getByText(ru.core.launchAccount.overageStart, { exact: true }),
+      ).toBeHidden();
+      const before = await fixture.relaunches();
+      expect(before).toHaveLength(1);
+      const first = before[0];
+      expect(first).toMatchObject({
+        role_id: source.agent.role_id,
+        expect_generation: source.generation,
+        session: "resume",
+        managed: false,
+      });
+      expect(first?.wait_ms).toBeGreaterThan(0);
+      expect(first?.wait_ms).toBeLessThanOrEqual(5000);
+      expect(first).not.toHaveProperty("confirm_unknown_limit");
+      expect(await fixture.terminal()).toMatchObject({
+        id: source.id,
+        generation: source.generation,
+        state: "running",
+      });
+
+      if (answer === "cancel") {
+        await cancel.click();
+        await expect(dialog).toBeHidden();
+        await expect(
+          page.getByRole("textbox", { name: "Сообщение агенту" }),
+        ).toBeVisible();
+        await expect(back).toBeVisible();
+        await expect(back).toBeEnabled();
+        await expect(page.locator(".role-view-terminal")).toBeHidden();
+        expect(await fixture.terminal()).toMatchObject({
+          id: source.id,
+          generation: source.generation,
+          agent: {
+            state: "at_limit",
+            session: { id: source.agent.session.id },
+          },
+        });
+        expect(await fixture.relaunches()).toEqual([first]);
+        return;
+      }
+
+      await dialog
+        .getByRole("button", { name: text.resume, exact: true })
+        .click();
+      const retry = {
+        ...first,
+        by_plan: false,
+        expect_account_id: accountId,
+        confirm_unknown_limit: { offer_id: offer.offerId },
+      };
+      await expect.poll(fixture.relaunches).toEqual([first, retry]);
+      await fixture.complete();
+      await expect(dialog).toBeHidden();
+      await expect(page.locator(".role-view-terminal")).toBeVisible();
+      await fixture.verify();
+      expect(await fixture.terminal()).toMatchObject({
+        id: source.id,
+        generation: source.generation + 1,
+        agent: {
+          session: { id: source.agent.session.id, verification: "verified" },
+        },
+      });
+      expect(await fixture.relaunches()).toEqual([first, retry]);
+    },
+  );
+}
 
 for (const retry of [false, true]) {
   test(`ADE-1171 ${retry ? "retry" : "terminal fallback"} uses the view at the new press`, async ({
