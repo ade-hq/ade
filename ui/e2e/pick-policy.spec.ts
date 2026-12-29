@@ -1889,7 +1889,16 @@ test("model rules show the version, offer family efforts and save a word compari
   await capture(page, info, "ade-1141-ru-1200-own-rules", row);
   const originalSize = page.viewportSize()!;
   await page.setViewportSize({ ...originalSize, width: 800 });
-  await capture(page, info, "ade-1141-ru-800-own-rules", row);
+  await expect(page.locator(".topbar-menu")).toBeInViewport();
+  await row.evaluate((element) => element.scrollIntoView({ block: "center" }));
+  await expect(model).toBeInViewport();
+  expect(
+    await page.evaluate(() => window.document.documentElement.scrollWidth),
+  ).toBe(800);
+  await shot(page, {
+    path: info.outputPath("ade-1141-ru-800-own-rules.png"),
+    animations: "disabled",
+  });
   await page.setViewportSize(originalSize);
   await row.locator(".pick-rule-details summary").click();
   await model.click();
@@ -2990,6 +2999,10 @@ test(
     await model.press("Enter");
     const search = row.getByRole("combobox", { name: "Название или версия" });
     await expect(search).toBeFocused();
+    await shot(page, {
+      path: info.outputPath("ade-1141-ru-390-models.png"),
+      animations: "disabled",
+    });
     await expect(
       list.getByRole("option", { name: "Claude Opus 4.6", exact: true }),
     ).toHaveCount(0);
