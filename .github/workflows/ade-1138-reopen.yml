@@ -1,0 +1,78 @@
+name: ADE-1138 Retained backups and upgrades
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1138-reopen]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Check three upgrades (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: v45
+            mode: native
+            features: sandbox
+            revision: 2f36c6e7b4df8a2c5b32f49225a1512f57f976df
+            tree: a49a4c59e59625a71f679d0dfb6dfc04ace6cb9e
+          - arm: v45
+            mode: loopback
+            features: test-loopback,sandbox
+            revision: 2f36c6e7b4df8a2c5b32f49225a1512f57f976df
+            tree: a49a4c59e59625a71f679d0dfb6dfc04ace6cb9e
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+          test "$(git rev-parse HEAD^{tree})" = "${{ matrix.tree }}"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Check retained v38 backups
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          first=store::database::tests::a_v38_dispatch_queue_keeps_all_rows_and_can_hold_an_idle_lead
+          second=store::database::tests::version_40_reserves_distinct_labels_and_keeps_saved_role_names
+          cargo test --locked -p ade-core --lib --features "$FEATURES" -- --exact "$first" "$second" --show-output | tee retained.log
+          grep -Fq "$first ... ok" retained.log
+          grep -Fq "$second ... ok" retained.log
+          grep -Fq "test result: ok. 2 passed; 0 failed; 0 ignored;" retained.log
+      - name: Check recovery from v19
+        if: success() || failure()
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          name=role_tabs::role_recovery::an_older_store_migrates_with_every_role_off
+          cargo test --locked -p ade-core --test claude_adapter --features "$FEATURES" -- --exact "$name" --show-output | tee recovery.log
+          grep -Fq "$name ... ok" recovery.log
+          grep -Fq "test result: ok. 1 passed; 0 failed; 0 ignored;" recovery.log
