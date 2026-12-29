@@ -250,8 +250,10 @@ impl Scene {
             let changed = self.core.db().execute(
                 "UPDATE generations
                  SET launch = json_set(launch, '$.adapter.turn.end.at', ?2,
+                                       '$.adapter.ended_at_limit_since', ?2,
                                        '$.adapter.binding.session.bound_at', ?3)
-                 WHERE terminal_id = ?1 AND json_type(launch, '$.adapter.turn.end') = 'object'",
+                 WHERE terminal_id = ?1 AND json_type(launch, '$.adapter.turn.end') = 'object'
+                   AND json_type(launch, '$.adapter.ended_at_limit_since') = 'integer'",
                 params![
                     self.worker["terminal"]["id"].as_str().unwrap(),
                     at,
