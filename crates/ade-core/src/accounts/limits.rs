@@ -58,6 +58,8 @@ pub(crate) struct Policy {
     /// Only an unanswered Antigravity check that stores nothing needs a separate
     /// time. Count it even if the client never reached its usage command.
     agy_asked: Mutex<HashMap<String, i64>>,
+    /// A pending Qwen failure is resolved by a hook of a live generation in this core.
+    qwen_successes: Mutex<HashMap<String, i64>>,
     pub(crate) qwen_console: super::qwen_console::Readings,
 }
 
@@ -71,6 +73,7 @@ impl Default for Policy {
             message_reads: Mutex::default(),
             beside: Mutex::default(),
             agy_asked: Mutex::default(),
+            qwen_successes: Mutex::default(),
             qwen_console: super::qwen_console::Readings::default(),
         }
     }
@@ -928,8 +931,26 @@ fn save_told(
 }
 
 impl Service {
-    /// What an admitted Qwen Code report says about the account the generation runs under
-    /// (adapters.md 6.4; accounts.md 1.5 and 4.1).
+    pub(crate) fn qwen_success_before_report(
+        &self,
+        store: &Store,
+        terminal: &str,
+        generation: u64,
+    ) -> std::result::Result<Option<i64>, StoreError> {
+        Ok(store
+            .claude_account(terminal, generation)?
+            .and_then(|binding| {
+                self.accounts
+                    .limits
+                    .qwen_successes
+                    .lock()
+                    .expect("Qwen successes poisoned")
+                    .get(&binding.account_id)
+                    .copied()
+            }))
+    }
+
+    #[cfg(test)]
     pub(crate) fn record_qwen_effect(
         &self,
         store: &mut Store,
@@ -938,6 +959,20 @@ impl Service {
         effect: crate::agents::qwen::Effect,
         at: i64,
     ) -> std::result::Result<(), StoreError> {
+        self.record_timed_qwen_effect(store, terminal, generation, effect, (at, at))
+    }
+
+    /// What an admitted Qwen Code report says about the account the generation runs under
+    /// (adapters.md 6.4; accounts.md 1.5 and 4.1).
+    pub(crate) fn record_timed_qwen_effect(
+        &self,
+        store: &mut Store,
+        terminal: &str,
+        generation: u64,
+        effect: crate::agents::qwen::Effect,
+        (evidence_at, at): (i64, i64),
+    ) -> std::result::Result<(), StoreError> {
+        use crate::agents::qwen::Effect;
         let Some(binding) = store.claude_account(terminal, generation)? else {
             return Ok(());
         };
@@ -947,7 +982,22 @@ impl Service {
         if row.account.client != AccountClient::QwenCode || self.check_account_home(&row).is_err() {
             return Ok(());
         }
-        let changed = apply_qwen_effect(&self.accounts.limits, store, &mut row, effect, at)?;
+        let policy = &self.accounts.limits;
+        let changed = if effect == Effect::QuotaExhausted && evidence_at != at {
+            save_qwen_quota(policy, store, &mut row, evidence_at, at)?
+        } else {
+            apply_qwen_effect(policy, store, &mut row, effect, at)?
+        };
+        if effect == Effect::TurnSucceeded {
+            let mut successes = policy
+                .qwen_successes
+                .lock()
+                .expect("Qwen successes poisoned");
+            let latest = successes
+                .entry(row.account.id.clone())
+                .or_insert(evidence_at);
+            *latest = (*latest).max(evidence_at);
+        }
         if changed {
             self.publish_account_after_limit_answer(store, row);
         }
@@ -966,19 +1016,7 @@ pub(crate) fn apply_qwen_effect(
     use crate::agents::qwen::Effect;
 
     Ok(match effect {
-        Effect::QuotaExhausted => {
-            // The 402 carries no reset time that the CLI keeps (adapters.md 6.4).
-            let window = AccountLimitWindow {
-                name: "quota".into(),
-                model: None,
-                used_percent: None,
-                resets_at: None,
-                window_minutes: None,
-                reached: true,
-            };
-            let reading = policy.reading(LimitSource::QwenQuotaError, vec![window], true, at);
-            store.save_account_limits(row, Some(reading), at)?
-        }
+        Effect::QuotaExhausted => save_qwen_quota(policy, store, row, at, at)?,
         Effect::SignInExpired => {
             let mut sign_in = row.account.sign_in.clone();
             sign_in.state = SignInState::Expired;
@@ -1002,6 +1040,32 @@ pub(crate) fn apply_qwen_effect(
             lift_expired(store, row, at)? || cleared
         }
     })
+}
+
+fn save_qwen_quota(
+    policy: &Policy,
+    store: &mut Store,
+    row: &mut AccountRecord,
+    since: i64,
+    at: i64,
+) -> std::result::Result<bool, StoreError> {
+    if row.account.limits.as_ref().is_some_and(|reading| {
+        reading.source == LimitSource::QwenQuotaError
+            && parse_limit_timestamp(&reading.read_at).is_some_and(|read_at| read_at > since)
+    }) {
+        return Ok(false);
+    }
+    // The 402 carries no reset time that the CLI keeps (adapters.md 6.4).
+    let window = AccountLimitWindow {
+        name: "quota".into(),
+        model: None,
+        used_percent: None,
+        resets_at: None,
+        window_minutes: None,
+        reached: true,
+    };
+    let reading = policy.reading(LimitSource::QwenQuotaError, vec![window], true, since);
+    store.save_account_limits(row, Some(reading), at)
 }
 
 /// Lifts an `expired` mark that the adapter set from a session (`source: session`): the account

@@ -24,7 +24,7 @@ const LONGEST_WINDOW_MS: Millis = 31 * DAY_MS;
 
 /// How long a stop without a named reset counts, from the stop itself: the longest window that the
 /// client's plans name. A client that names none gets a month.
-const fn undated_stop_ms(client: AccountClient) -> Millis {
+pub(crate) const fn undated_stop_ms(client: AccountClient) -> Millis {
     match client {
         AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::Antigravity => 7 * DAY_MS,
         AccountClient::QwenCode | AccountClient::OpenCode2 => LONGEST_WINDOW_MS,
