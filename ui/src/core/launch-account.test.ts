@@ -13,6 +13,7 @@ import {
   accountsOf,
   askedClient,
   changedAccount,
+  resumeAfterChange,
   changedOn,
   choiceReason,
   clientAtLimit,
@@ -234,6 +235,38 @@ test("a plan's answer without an account starts nobody, unless a chosen account 
       reason: "project_paused",
     } as LaunchPreview),
   ).toBe(false);
+});
+
+test("the resume button offers the new account only when no choice would be cleared", () => {
+  const args = {
+    role_id: "role",
+    session: "resume",
+    expect_generation: 1,
+    expect_account_id: "b",
+  } as const;
+  const error = refusal({
+    reason: "account_changed",
+    expected_account_id: "b",
+    account_id: "c",
+  });
+  const retry = resumeAfterChange({ op: "agent.relaunch", args }, error);
+  expect(retry?.role).toBe("role");
+  expect(retry?.offer(undefined)).toBeUndefined();
+  expect(retry?.offer(preview("b", {}))).toBeUndefined();
+  expect(retry?.offer(preview("b", { applies: false }))).toBeUndefined();
+  expect(retry?.offer(preview("b"))).toBe("c");
+  expect(
+    resumeAfterChange(
+      { op: "agent.relaunch", args: { ...args, account_id: "b" } },
+      error,
+    ),
+  ).toBeUndefined();
+  expect(
+    resumeAfterChange(
+      { op: "agent.relaunch", args: { ...args, by_plan: true } },
+      error,
+    ),
+  ).toBeUndefined();
 });
 
 test("an account that changed names both", () => {

@@ -1,5 +1,4 @@
 use super::*;
-use rusqlite::OptionalExtension;
 
 const RESET: &str = "2099-01-12T08:00:00.000Z";
 
@@ -93,24 +92,6 @@ fn hook_with(fixture: &mut Fixture, role: &Value, event: &str, mut payload: Valu
     fixture.listed();
 }
 
-fn fixture_reading(fixture: &Fixture, account: &Value) -> Option<String> {
-    fixture
-        .db()
-        .query_row(
-            "SELECT json_object('source', json_extract(reading, '$.source'),
-                            'read_at', json_extract(reading, '$.read_at'),
-                            'asked_at', json_extract(reading, '$.asked_at'),
-                            'failed_asked_at', json_extract(reading, '$.failed_asked_at'),
-                            'failure', json_extract(reading, '$.failure'),
-                            'windows', json_extract(reading, '$.windows'))
-         FROM account_readings WHERE account_id = ?1",
-            [account.as_str().unwrap()],
-            |row| row.get(0),
-        )
-        .optional()
-        .unwrap()
-}
-
 #[test]
 fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
     let mut fixture = Fixture::new(FakeContainment::Cgroup);
@@ -126,7 +107,22 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
         .unwrap();
     let continued = start(&mut fixture, "continue", "Continued");
     let interrupted = start(&mut fixture, "interrupted", "Interrupted");
+    // A new answer with room would also release Limited on the shared account.
+    let home = fixture.account_home.with_file_name("limited-home");
+    fs::create_dir_all(home.join("projects/fixture")).unwrap();
+    let separate = ok(fixture.write(
+        "account.register",
+        json!({
+            "client":"claude_code","path":home,"kind":"subscription","label":"Limited",
+        }),
+    ))["account"]["id"]
+        .clone();
+    ok(fixture.read("account.set_default", json!({"account_id":separate})));
+    let previous = std::mem::replace(&mut fixture.account_home, home);
     let limited = start(&mut fixture, "limited", "Limited");
+    assert_eq!(limited["terminal"]["accounts"][0]["account_id"], separate);
+    fixture.account_home = previous;
+    ok(fixture.read("account.set_default", json!({"account_id":account})));
     let fresh = start(&mut fixture, "fresh", "Fresh");
     let removed = start(&mut fixture, "removed", "Removed");
     // This agent worked normally after an earlier rate limit. The adapter
@@ -221,9 +217,24 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
         [removed["role"]["id"].as_str().unwrap()],
     )
     .unwrap();
+    let now = chrono::Utc::now();
+    let room = json!({
+        "source":"claude_usage_control","read_at":now.to_rfc3339(),"asked_at":now.timestamp_millis(),
+        "verdict":"room","windows":[{"name":"five_hour","used_percent":20,
+        "resets_at":(now + chrono::TimeDelta::hours(4)).to_rfc3339(),"window_minutes":300,"reached":false}]
+    });
+    db.execute(
+        "INSERT INTO account_readings(account_id,reading,read_at) VALUES (?1,?2,?3)
+        ON CONFLICT(account_id) DO UPDATE SET reading=excluded.reading, read_at=excluded.read_at",
+        params![
+            account.as_str().unwrap(),
+            room.to_string(),
+            now.timestamp_millis()
+        ],
+    )
+    .unwrap();
     drop(db);
 
-    let reading_before = fixture_reading(&fixture, &account);
     restart(&mut fixture);
     let until = Instant::now() + BOUND;
     let after = loop {
@@ -238,79 +249,6 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
         std::thread::sleep(Duration::from_millis(10));
     };
     assert_eq!(after["close_behavior"], "stop");
-    let reading_after = fixture_reading(&fixture, &account);
-    println!(
-        "ADE1108 restore summary: {}; synthetic account: {}; Windows unaskable: {}; before: {reading_before:?}; after: {reading_after:?}",
-        after["restore_summary"],
-        account,
-        ade_platform::host_os() == ade_platform::HostOs::Windows,
-    );
-    let mut page = fixture.core.connect();
-    let mut greeting = hello();
-    greeting["features"] = json!(["window_close", "restore_limit_unknown"]);
-    fixture.core.write(&mut *page, &greeting);
-    let welcome = fixture.core.read(&mut *page);
-    if welcome["t"] == "welcome" {
-        fixture.core.write(
-            &mut *page,
-            &json!({"t":"req","id":10,"op":"core.status","args":{}}),
-        );
-        let native = fixture.core.read(&mut *page);
-        println!(
-            "ADE1108 native restore summary: {}",
-            native["result"]["restore_summary"]
-        );
-    }
-    let continued_outcome = after["restore_summary"].as_array().and_then(|summary| {
-        summary
-            .iter()
-            .find(|entry| entry["terminal_id"] == terminal_id(&continued))
-    });
-    let continued_reset = continued_outcome.and_then(|entry| entry["resets_at"].as_str());
-    let mut matching_stops = Vec::new();
-    for entry in roles {
-        let terminal = entry["terminal_id"].as_str().unwrap();
-        if continued_reset.is_some() && entry["limit"]["resets_at"].as_str() == continued_reset {
-            matching_stops.push(json!({"title":entry["title"],"terminal_id":terminal}));
-        }
-        let (state, since, active, ended_at_limit, turn): (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<i64>,
-            Option<String>,
-        ) = fixture
-            .db()
-            .query_row(
-                "SELECT json_extract(launch, '$.adapter.binding.state'),
-                    json_extract(launch, '$.adapter.binding.state_since'),
-                    json_extract(launch, '$.adapter.binding.limit'),
-                    json_extract(launch, '$.adapter.ended_at_limit_since'),
-                    json_extract(launch, '$.adapter.turn.end')
-             FROM generations WHERE terminal_id = ?1 AND n = 1",
-                [terminal],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                    ))
-                },
-            )
-            .unwrap();
-        let end: Value = turn
-            .and_then(|json| serde_json::from_str(&json).ok())
-            .unwrap_or_default();
-        println!(
-            "ADE1108 restore stop candidate {} terminal={terminal} saved_limit={} state={state:?} since={since:?} last_limit={active:?} ended_at_limit={ended_at_limit:?} last_end_kind={} last_end_at={}",
-            entry["title"], entry["limit"], end["outcome"], end["at"]
-        );
-    }
-    println!(
-        "ADE1108 Continued outcome={continued_outcome:?} same-reset saved stops={matching_stops:?}"
-    );
     let summary = after["restore_summary"].as_array().unwrap();
     assert_eq!(summary.len(), 5, "{summary:?}");
     let tabs = fixture.listed();
@@ -718,4 +656,86 @@ fn a_window_close_leaves_a_begun_line_and_stops_the_role_once_it_is_sent() {
     let result = prepare(&mut fixture, Uuid::now_v7());
     assert_eq!(result["failures"], json!([]));
     assert_eq!(result["stopped"][0]["interrupted"], false);
+}
+
+#[test]
+fn a_shared_account_stop_keeps_its_reset_for_both_tabs_after_close() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    let account = fixture.account();
+    fixture
+        .db()
+        .execute("UPDATE projects SET agent_mode='team'", [])
+        .unwrap();
+    let neighbour = start(&mut fixture, "neighbour", "Neighbour");
+    let limited = start(&mut fixture, "limited", "Limited");
+    for role in [&neighbour, &limited] {
+        assert_eq!(role["terminal"]["accounts"][0]["account_id"], account);
+    }
+    hook_with(
+        &mut fixture,
+        &limited,
+        "UserPromptSubmit",
+        json!({"prompt":"Fix the build"}),
+    );
+    hook(&mut fixture, &limited, "StopFailure");
+    let reset = chrono::DateTime::parse_from_rfc3339(RESET).unwrap();
+    let payload = json!({
+        "session_id":limited["terminal"]["agent"]["session"]["id"],"prompt_id":"fixture-limit",
+        "rate_limits":{"five_hour":{"used_percentage":100,"resets_at":reset.timestamp()}}
+    });
+    fixture.core.write(&mut *fixture.connection, &json!({
+        "t":"ntf","op":"adapter.report","args":{
+            "terminal_id":terminal_id(&limited),"generation":1,"source":"claude_statusline",
+            "event":null,"payload_bytes":payload.to_string().len(),"payload":payload,"truncated":false
+        }
+    }));
+    let tabs = fixture.listed();
+    let stopped = tabs
+        .iter()
+        .find(|tab| tab["id"] == terminal_id(&limited))
+        .unwrap();
+    assert_eq!(stopped["agent"]["limit"]["resets_at"], RESET, "{stopped}");
+    let result = prepare(&mut fixture, Uuid::now_v7());
+    assert_eq!(result["failures"], json!([]));
+    fixture.core.stop(&mut *fixture.connection);
+    let db = fixture.db();
+    let marked: i64 = db.query_row(
+        "SELECT resets_at FROM recovery_marks WHERE terminal_id=?1 AND generation=1 AND at_limit=1",
+        [terminal_id(&limited)], |row| row.get(0)).unwrap();
+    assert_eq!(marked, reset.timestamp_millis());
+    db.execute(
+        "DELETE FROM account_readings WHERE account_id=?1",
+        [account.as_str().unwrap()],
+    )
+    .unwrap();
+    drop(db);
+    restart(&mut fixture);
+    let until = Instant::now() + BOUND;
+    let summary = loop {
+        let after = status(&mut fixture);
+        if after["restore_summary"]
+            .as_array()
+            .is_some_and(|entries| entries.len() == 2)
+        {
+            break after;
+        }
+        assert!(Instant::now() < until, "{after}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let tabs = fixture.listed();
+    for role in [&limited, &neighbour] {
+        let id = terminal_id(role);
+        let line = summary["restore_summary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["terminal_id"] == id)
+            .unwrap();
+        assert_eq!(line["state"], "waiting_limit", "{line}");
+        assert_eq!(line["resets_at"], RESET, "{line}");
+        let tab = tabs.iter().find(|tab| tab["id"] == id).unwrap();
+        assert_eq!(tab["generation"], 1);
+        assert_ne!(tab["state"], "running");
+    }
+    fixture.core.stop(&mut *fixture.connection);
 }

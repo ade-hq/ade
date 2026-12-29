@@ -205,7 +205,9 @@ impl Manager {
                     // The approval is a later word than a stop until then.
                     *first = roles::First::default();
                 }
-                if error.code == ErrorCode::Conflict && error.details["state"] == "moving" {
+                if error.code == ErrorCode::Conflict
+                    && error.details.get("state").and_then(Value::as_str) == Some("moving")
+                {
                     continue;
                 }
                 if roles::changed_while_asked(&error) {
@@ -661,14 +663,15 @@ impl Manager {
                             && moved.outcome == Some(MoveOutcome::RolledBack)
                             && moved.generation == entry.target_generation
                             && row.generation.saturating_sub(moved.generation) <= 2
-                            && held.details["account_id"].as_str()
+                            && held.details.get("account_id").and_then(Value::as_str)
                                 == Some(moved.from_account_id.as_str())
                     })
                     && store
                         .claude_account(&row.id, row.generation)
                         .map_err(store_failure)?
                         .is_some_and(|binding| {
-                            held.details["account_id"].as_str() == Some(binding.account_id.as_str())
+                            held.details.get("account_id").and_then(Value::as_str)
+                                == Some(binding.account_id.as_str())
                         })
             } else {
                 false

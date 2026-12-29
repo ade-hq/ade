@@ -186,8 +186,7 @@ impl Manager {
                 None => super::super::roles::read_dispatch_mail(&db, &src.role.id)?,
             };
             let mut launch = Launch {
-                requested_plan_resume: args.by_plan
-                    && to.pick.is_some()
+                requested_plan_resume: to.pick.is_some()
                     && managed_plan::is_person(&receipt.request.principal),
                 receipt,
                 approval: None,

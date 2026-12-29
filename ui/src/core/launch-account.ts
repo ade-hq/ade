@@ -756,6 +756,28 @@ export function changedAccount(error: unknown): string | undefined {
     : undefined;
 }
 
+/** The preview may still show the silent account. Only the refusal names its replacement. */
+export function resumeAfterChange(
+  attempted: AttemptedLaunch | undefined,
+  error: unknown,
+) {
+  if (
+    attempted?.op !== "agent.relaunch" ||
+    attempted.args.session !== "resume" ||
+    attempted.args.account_id ||
+    attempted.args.by_plan
+  )
+    return;
+  const account = changedAccount(error);
+  if (!account) return;
+  return {
+    role: attempted.args.role_id,
+    // Retrying by the plan would clear even a choice that does not apply now.
+    offer: (preview: LaunchPreview | undefined) =>
+      preview?.choice === null ? account : undefined,
+  };
+}
+
 /** The client of a start that somebody chose, for the plan's preview of the same start. */
 export const askedClient = (args: Args<"agent.start">) =>
   args.client_chosen && args.client ? { client: args.client } : {};

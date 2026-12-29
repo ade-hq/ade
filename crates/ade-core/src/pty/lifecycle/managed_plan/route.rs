@@ -114,7 +114,7 @@ pub(in crate::pty::lifecycle) struct Press {
     stays: bool,
     /// A person made this press.
     by_person: bool,
-    /// A person explicitly asked to resume by the plan.
+    /// If the plan picks the account for this person's resume, check its last stop.
     requested_plan_resume: bool,
     /// Absent for a preview, which asks nobody.
     asks: Option<Principal>,
@@ -475,8 +475,7 @@ impl Press {
         let mut press = Self::of(service, store, role, plan)?;
         press.asked = Some(asked);
         press.by_person = super::is_person(&request.principal);
-        press.requested_plan_resume =
-            press.by_person && args.by_plan && args.session == AdapterSessionMode::Resume;
+        press.requested_plan_resume = press.by_person && args.session == AdapterSessionMode::Resume;
         press.asks = Some(request.principal.clone());
         press.gates = gates;
         if gates.confirmation_pointer().is_some() {

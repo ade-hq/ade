@@ -37,6 +37,8 @@ pub(super) struct Vendor {
     given_at: Mutex<Option<i64>>,
     /// The folder of each question.
     asked: Mutex<Vec<PathBuf>>,
+    /// Exit without a reply for this account alone.
+    pub(super) unanswered: Mutex<Option<PathBuf>>,
     /// It is asked and says nothing until this ends.
     silent: AtomicBool,
     /// The quota command attempts a model call instead of answering.
@@ -124,6 +126,9 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                         let label = folder.file_name().and_then(OsStr::to_str).unwrap_or("");
                         trace.emit(label, None, Stage::Core(USAGE_QUESTION));
                         asked.push(folder.clone());
+                    }
+                    if double.unanswered.lock().unwrap().as_ref() == Some(&folder) {
+                        return;
                     }
                     while double.silent.load(Ordering::SeqCst) {
                         if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {

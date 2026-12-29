@@ -24,6 +24,7 @@ import {
   accountName,
   askedClient,
   changedAccount,
+  resumeAfterChange,
   createLaunchPreview,
   details,
   isOverloaded,
@@ -63,6 +64,7 @@ function LaunchRefusal(props: {
   /** The person had gone back to the plan, and it gives another account by now. */
   const moved = () =>
     props.attempted?.args.by_plan ? changedAccount(props.error) : undefined;
+  const resume = () => resumeAfterChange(props.attempted, props.error);
   const refusedRole = () => {
     const { chosen_by, role_id } = details(props.error);
     return chosen_by === "person" && typeof role_id === "string"
@@ -78,7 +80,7 @@ function LaunchRefusal(props: {
   const planned = createLaunchPreview({
     actions: props.controls.accounts,
     args: () => {
-      const role_id = refusedRole();
+      const role_id = resume()?.role ?? refusedRole();
       const attempted = props.attempted;
       if (!role_id || !attempted) return undefined;
       const project_id = props.controls.projectId();
@@ -103,7 +105,12 @@ function LaunchRefusal(props: {
     },
     version: () => [props.controls.accounts()?.list(), props.error],
   });
-  const next = () => moved() ?? planned.preview()?.next?.account_id;
+  const next = () => {
+    const retry = resume();
+    return retry
+      ? retry.offer(planned.currentPreview())
+      : (moved() ?? planned.preview()?.next?.account_id);
+  };
   createEffect(
     () => Boolean(next()),
     (offered) => {
@@ -132,7 +139,7 @@ function LaunchRefusal(props: {
       <Show
         when={next()}
         fallback={
-          <Show when={planned.preview()}>
+          <Show when={!resume() && planned.preview()}>
             <p>
               {isPaused(planned.preview())
                 ? tabRole()
@@ -163,7 +170,9 @@ function LaunchRefusal(props: {
             >
               {text.startByPlan(name(account()))}
             </button>
-            <p class="muted">{text.startByPlanNote}</p>
+            <Show when={!resume()}>
+              <p class="muted">{text.startByPlanNote}</p>
+            </Show>
           </>
         )}
       </Show>

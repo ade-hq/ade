@@ -447,7 +447,29 @@ async fn going_on_by_core_after_reset_starts_once_and_tells_the_agent_to_read_it
     let mut team = team().await;
     let (role, work, _) = at_its_limit(&mut team, "worker").await;
     allow(&mut team.owner, &role, "ade", &["reset"], 0).await;
-    has_room_after(&team.core, &team.pair, &role, now() - 30 * MINUTE).await;
+    // Move the end of the actual failed turn and its status line with the
+    // account clock. Otherwise the later room reading predates the stop.
+    let reset = now() - 30 * MINUTE;
+    under_lock(&team.core, || {
+        let moved = "UPDATE generations SET launch = json_set(launch,
+            '$.adapter.turn.end.at', ?2, '$.adapter.binding.limit.resets_at', ?3)
+            WHERE terminal_id=?1 AND n=1";
+        assert_eq!(
+            team.core
+                .db()
+                .execute(
+                    moved,
+                    params![
+                        role.terminal["id"].as_str(),
+                        now() - 120 * MINUTE,
+                        timestamp(reset)
+                    ]
+                )
+                .unwrap(),
+            1
+        );
+    });
+    has_room_after(&team.core, &team.pair, &role, reset).await;
     wait("the restart by adehq", || {
         (traced(&team.core, "recovery.standing_restart") > 0).then_some(())
     })

@@ -485,6 +485,15 @@ async fn a_team_past_shell_checks_room_after_another_agent_stops() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_requested_claude_plan_resume_skips_the_stopped_target_for_the_third_account() {
+    plan_resume(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_shown_the_silent_account_must_confirm_the_third_before_launch() {
+    plan_resume(true).await;
+}
+
+async fn plan_resume(shown: bool) {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         return;
     }
@@ -515,8 +524,24 @@ async fn a_requested_claude_plan_resume_skips_the_stopped_target_for_the_third_a
     let before = starts(&scene.core, 0).len();
     let mut args = stop(&scene.guest);
     args["session"] = json!("resume");
-    args["by_plan"] = json!(true);
     let mut owner = scene.owner;
+    if shown {
+        *scene.vendor.unanswered.lock().unwrap() = Some(scene.target.home.clone());
+        args["expect_account_id"] = json!(scene.target.id);
+        let refused = owner
+            .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+            .await;
+        assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+        let details = &refused["error"]["details"];
+        assert_eq!(details["reason"], "account_changed", "{refused}");
+        assert_eq!(details["expected_account_id"], scene.target.id, "{refused}");
+        assert_eq!(details["account_id"], third.id, "{refused}");
+        began_nothing(&scene.core, before, &refused);
+        assert_no_launch(&scene.core);
+        assert_eq!(scene.vendor.asked_of(&scene.target) - asked, 1, "{refused}");
+        args["expect_account_id"] = json!(third.id);
+        args["by_plan"] = json!(true);
+    }
     let press =
         tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
     let launch = scene.core.launches.recv_timeout(2 * BOUND).unwrap();

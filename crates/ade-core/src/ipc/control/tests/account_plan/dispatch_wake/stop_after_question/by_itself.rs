@@ -485,12 +485,13 @@ async fn window_restore_holds_a_stale_full_reading_without_a_plan_or_proof() {
             .unwrap()
             .expect("a full window holds restore even after the reading goes stale");
         assert_eq!(
-            refused.details["reason"], "vendor_limit_reached",
+            refused.details.get("reason").and_then(Value::as_str),
+            Some("vendor_limit_reached"),
             "{refused:?}"
         );
         assert_eq!(
-            refused.details["resets_at"],
-            timestamp(reset),
+            refused.details.get("resets_at").and_then(Value::as_str),
+            Some(timestamp(reset).as_str()),
             "{refused:?}"
         );
     }
