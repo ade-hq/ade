@@ -201,7 +201,10 @@ test("the phone suite has two distinct parts per browser", () => {
   const suite = steps.find(({ run }) => run?.includes("bun run e2e:phone"));
   assert.equal(suite.env.PHONE_ENGINE, "${{ matrix.engine }}");
   assert.equal(suite.env.PHONE_PART, "${{ matrix.part }}");
-  assert.match(suite.run, /^bun run e2e:phone "\$PHONE_ENGINE" "\$PHONE_PART"$/m);
+  assert.match(
+    suite.run,
+    /^bun run e2e:phone "\$PHONE_ENGINE" "\$PHONE_PART"$/m,
+  );
 });
 
 test("branch gates use four queues and main has a separate group", () => {
