@@ -1041,6 +1041,10 @@ enum ContinueAnswer {
     NewlyPossible,
     Unread,
     Key,
+    CodexKey,
+    CodexOtherProvider,
+    CodexKeyOnYes,
+    CodexSilentPayer,
     KnownNone,
     Token,
     SilentPayer,
@@ -1066,16 +1070,22 @@ async fn threshold_continue_charges(
     let mut owner = policy_owner(&core).await;
     let project = core.project("threshold-continue-charges");
     let reads = Arc::new(AtomicUsize::new(0));
+    let codex_statuses = Arc::new(AtomicUsize::new(0));
     let vendor = if client == AccountClient::ClaudeCode {
         let vendor = with_readings(&mut core);
         vendor.updated.store(true, Ordering::SeqCst);
         Some(vendor)
     } else {
         let reads = reads.clone();
-        core.launches = fake_codex_with_requests(&core, move |_, method| {
-            if method == "account/rateLimits/read" {
+        let statuses = codex_statuses.clone();
+        core.launches = fake_codex_with_requests(&core, move |_, method| match method {
+            "account/rateLimits/read" => {
                 reads.fetch_add(1, Ordering::SeqCst);
             }
+            "account/read" => {
+                statuses.fetch_add(1, Ordering::SeqCst);
+            }
+            _ => {}
         });
         None
     };
@@ -1086,6 +1096,22 @@ async fn threshold_continue_charges(
         account.catalogue(&["gpt-6.2-sol"]);
         account
     };
+    if matches!(
+        answer,
+        ContinueAnswer::CodexKey
+            | ContinueAnswer::CodexKeyOnYes
+            | ContinueAnswer::CodexOtherProvider
+            | ContinueAnswer::CodexSilentPayer
+    ) {
+        let subscription = owner
+            .req("account.check_sign_in", json!({"account_id":account.id}))
+            .await;
+        assert_eq!(
+            ok(&subscription)["account"]["sign_in"]["method"],
+            "chatgpt",
+            "{subscription}"
+        );
+    }
     match plan_kind {
         ContinuePlan::Listed => plan(&core, &project, &[(&account, None)], &[], false),
         ContinuePlan::All => works_on_all(&core, &project),
@@ -1149,7 +1175,12 @@ async fn threshold_continue_charges(
             .req("account.check_sign_in", json!({"account_id":account.id}))
             .await);
     } else {
-        if !matches!(answer, ContinueAnswer::KnownNone) {
+        if !matches!(
+            answer,
+            ContinueAnswer::KnownNone
+                | ContinueAnswer::CodexKey
+                | ContinueAnswer::CodexOtherProvider
+        ) {
             ok(&owner
                 .req(
                     "account.update",
@@ -1187,11 +1218,33 @@ async fn threshold_continue_charges(
             }
         } else {
             match answer {
+                ContinueAnswer::CodexKey => {
+                    fs::write(account.home.join(SIGNED_IN_WITH), "apiKey").unwrap();
+                }
+                ContinueAnswer::CodexOtherProvider => {
+                    fs::write(account.home.join(SIGNED_IN_WITH), ANOTHER_PROVIDER).unwrap();
+                }
+                ContinueAnswer::CodexSilentPayer => {
+                    fs::write(account.home.join(TELLS_NO_PAYER), []).unwrap();
+                }
+                _ => {}
+            }
+            match answer {
                 ContinueAnswer::UnknownCost | ContinueAnswer::Unread => {
                     fs::write(account.home.join(TELLS_NO_LIMITS), []).unwrap();
                 }
-                ContinueAnswer::NewlyPossible | ContinueAnswer::KnownNone => {
-                    let possible = matches!(answer, ContinueAnswer::NewlyPossible);
+                ContinueAnswer::NewlyPossible
+                | ContinueAnswer::KnownNone
+                | ContinueAnswer::CodexKey
+                | ContinueAnswer::CodexOtherProvider
+                | ContinueAnswer::CodexKeyOnYes
+                | ContinueAnswer::CodexSilentPayer => {
+                    let possible = matches!(
+                        answer,
+                        ContinueAnswer::NewlyPossible
+                            | ContinueAnswer::CodexKeyOnYes
+                            | ContinueAnswer::CodexSilentPayer
+                    );
                     let reply = json!({"rateLimits":{
                         "limitId":"codex",
                         "primary":{"usedPercent":99,"windowDurationMins":300,"resetsAt":reset / 1000},
@@ -1214,9 +1267,49 @@ async fn threshold_continue_charges(
         )
     };
     let status_count = || {
-        vendor
-            .as_ref()
-            .map_or(0, |vendor| vendor.status_after.lock().unwrap().len())
+        vendor.as_ref().map_or_else(
+            || codex_statuses.load(Ordering::SeqCst),
+            |vendor| vendor.status_after.lock().unwrap().len(),
+        )
+    };
+    let assert_codex_payer_refused = |response: &Value, silence: bool| {
+        assert_eq!(
+            response["ok"], false,
+            "the stopped session launched: {response}"
+        );
+        let error = &response["error"];
+        let details = &error["details"];
+        assert_eq!(details["account_id"], account.id, "{response}");
+        let (code, reason) = if silence {
+            ("conflict", "sign_in_unanswered")
+        } else {
+            ("account_unusable", "billing_unverified")
+        };
+        assert_eq!(details["reason"], reason, "{response}");
+        assert_eq!(error["code"], code, "{response}");
+        assert_eq!(error["retryable"], silence, "{response}");
+        assert!(details.get("confirm_unknown_limit").is_none(), "{response}");
+        assert!(details.get("confirm_full_limit").is_none(), "{response}");
+        assert_no_launch(&core);
+        let latest_generation: i64 = core
+            .db()
+            .query_row(
+                "SELECT MAX(n) FROM generations WHERE terminal_id = ?1",
+                [terminal["id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(latest_generation, 1);
+        assert_eq!(person_choice(&core, &started), None);
+        let db = store(&core);
+        let row = db.lock().unwrap().account(&account.id).unwrap().unwrap();
+        assert_eq!(
+            service.accounts.proofs.names_a_key(&row),
+            matches!(
+                answer,
+                ContinueAnswer::CodexKey | ContinueAnswer::CodexKeyOnYes
+            )
+        );
     };
     let before = read_count();
     let statuses = status_count();
@@ -1250,6 +1343,25 @@ async fn threshold_continue_charges(
         );
         assert_no_launch(&core);
         assert_eq!(person_choice(&core, &started), None);
+        return;
+    }
+    if matches!(
+        answer,
+        ContinueAnswer::CodexKey
+            | ContinueAnswer::CodexOtherProvider
+            | ContinueAnswer::CodexSilentPayer
+    ) {
+        assert_codex_payer_refused(&pressed, matches!(answer, ContinueAnswer::CodexSilentPayer));
+        assert_eq!(
+            status_count() - statuses,
+            1,
+            "payer checks on the first press"
+        );
+        assert_eq!(
+            read_count(),
+            before,
+            "quota was asked before proving the payer"
+        );
         return;
     }
     if matches!(answer, ContinueAnswer::SilentPayer) {
@@ -1313,6 +1425,10 @@ async fn threshold_continue_charges(
         args["confirm_unknown_limit"] = json!({
             "offer_id":offer["offer_id"],"confirm_extra_charge":true,
         });
+        if matches!(answer, ContinueAnswer::CodexKeyOnYes) {
+            // The offer was for the subscription. Only the client knows who pays now.
+            fs::write(account.home.join(SIGNED_IN_WITH), "apiKey").unwrap();
+        }
         let confirm_statuses = status_count();
         let reads = read_count();
         let press_began = std::time::Instant::now();
@@ -1325,6 +1441,17 @@ async fn threshold_continue_charges(
                 status_count() - confirm_statuses,
                 read_count() - reads,
             );
+        }
+        if matches!(answer, ContinueAnswer::CodexKeyOnYes) {
+            assert_codex_payer_refused(&confirmed, false);
+            assert_eq!(
+                confirm_statuses - statuses,
+                1,
+                "payer checks before the offer"
+            );
+            assert_eq!(status_count() - confirm_statuses, 1, "payer checks on yes");
+            assert_eq!(read_count(), reads, "quota was asked after the switch");
+            return;
         }
         if matches!(answer, ContinueAnswer::Token) {
             assert!(
@@ -1437,6 +1564,50 @@ async fn threshold_continue_refuses_a_key_switch() {
         AccountClient::ClaudeCode,
         ContinuePlan::Listed,
         ContinueAnswer::Key,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_refuses_a_key_switch_before_the_offer() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::CodexKey,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_refuses_a_key_switch_on_yes() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::CodexKeyOnYes,
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_refuses_another_provider_before_quota() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::CodexOtherProvider,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_refuses_a_silent_payer_before_quota() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::CodexSilentPayer,
         false,
     )
     .await;

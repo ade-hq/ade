@@ -1,0 +1,71 @@
+name: ADE-1170 Codex payer before quota
+
+on:
+  push:
+    branches: [real/ade-1170-codex-red]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: ADE-1170 Codex payer before quota (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: red
+            mode: native
+            features: sandbox
+          - arm: red
+            mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "c4033529753ddbfa5ec6ef140bb5e5de6fae3aa6"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Run the selected cases on the baseline
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          names=(
+            threshold_continue_codex_refuses_a_key_switch_before_the_offer
+            threshold_continue_codex_refuses_a_key_switch_on_yes
+            threshold_continue_codex_refuses_a_silent_payer_before_quota
+            threshold_continue_codex_refuses_another_provider_before_quota
+          )
+          expected=4
+          result=0
+          cargo test --locked -p ade-core --lib --features "$FEATURES" -- "${names[@]}" --show-output 2>&1 | tee selected.log || result=$?
+          grep -Fx "running $expected tests" selected.log
+          for name in "${names[@]}"; do
+            test "$(grep -Ec "::$name \.\.\. (ok|FAILED)$" selected.log)" = 1
+          done
+          exit "$result"

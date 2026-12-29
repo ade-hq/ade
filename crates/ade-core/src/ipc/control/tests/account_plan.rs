@@ -388,6 +388,9 @@ const SAYS_NOTHING: &str = "codex-says-nothing";
 /// In the account's folder: this Codex ends before it says anything about its limits.
 const TELLS_NO_LIMITS: &str = "codex-tells-no-limits";
 
+/// In the account's folder: this Codex ends before it names the payer.
+const TELLS_NO_PAYER: &str = "codex-tells-no-payer";
+
 /// An override for the stand-in's answer to account/rateLimits/read.
 const CODEX_LIMIT_ANSWER: &str = "codex-limit-answer.json";
 
@@ -492,6 +495,13 @@ fn fake_codex_with_limit_reply(
                     on_request(&ctx, method);
                     let result = match method {
                         "initialize" => json!({"userAgent":"fixture"}),
+                        "account/read"
+                            if ctx.environment().get(OsStr::new("CODEX_HOME")).is_some_and(
+                                |home| Path::new(home).join(TELLS_NO_PAYER).exists(),
+                            ) =>
+                        {
+                            return;
+                        }
                         "account/read" => codex_account(&ctx),
                         "account/rateLimits/read"
                             if ctx.environment().get(OsStr::new("CODEX_HOME")).is_some_and(
