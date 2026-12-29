@@ -280,7 +280,7 @@ pub struct Generation {
     pub(crate) success_prompt: Option<String>,
     /// Account effects of the last report, taken by the core in the same call chain.
     #[serde(skip)]
-    pub(crate) effects: Vec<QwenEffect>,
+    pub(crate) effects: Vec<(QwenEffect, i64)>,
     pub(crate) home: PathBuf,
     /// The launch's saved registration, resolved by ID when the generation is loaded.
     #[serde(skip)]
@@ -666,6 +666,15 @@ impl Generation {
 
     /// True when the report can also feed this generation's notification episode.
     pub fn report(&mut self, report: &ReportArgs, at: i64) -> bool {
+        self.report_with_qwen_success(report, at, None)
+    }
+
+    pub(crate) fn report_with_qwen_success(
+        &mut self,
+        report: &ReportArgs,
+        at: i64,
+        qwen_success: Option<i64>,
+    ) -> bool {
         if !self.reports_enabled
             || report.generation != self.generation
             || report.source.client() != self.binding.client
@@ -816,7 +825,7 @@ impl Generation {
             }
         }
         if hook && self.binding.client == AccountClient::QwenCode {
-            self.qwen_hook(event, report, at);
+            self.qwen_hook(event, report, at, qwen_success);
         } else if hook {
             self.hook(event, kind, report, at);
         } else {

@@ -40,7 +40,7 @@ mod sprints;
 mod strictness;
 pub mod tasks;
 mod undated_limits;
-pub(crate) use undated_limits::{NewestStop, UNDATED_LIMIT_HANDOFF_MS};
+pub(crate) use undated_limits::{NewestStop, UNDATED_LIMIT_HANDOFF_MS, undated_stop_ms};
 mod usage;
 pub(crate) mod window_close;
 

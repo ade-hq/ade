@@ -1718,6 +1718,8 @@ impl Manager {
             .map_err(store_failure)?
         {
             drain_at_limit = crate::store::held_limit(&adapter).is_some();
+            let previous_stop =
+                crate::wire::accounts::parse_limit_timestamp(&adapter.binding.state_since);
             let before_drain = adapter.clone();
             if let Some(input_at) = process.writer.last_write() {
                 adapter.input(input_at);
@@ -1751,10 +1753,17 @@ impl Manager {
             }
             captured = handovers::capture(service, &store, &row, &adapter)?;
             if adapter.profile.current() {
+                adapter.read_turn_end_through(at);
                 limited = store
                     .limit_at_end(&row.id, &adapter)
                     .map_err(store_failure)?;
-                adapter.read_turn_end();
+                if adapter.binding.client == AccountClient::Codex {
+                    drain_at_limit = limited.is_some()
+                        || (drain_at_limit
+                            && previous_stop.is_none_or(|since| {
+                                adapter.ended_well_at().is_none_or(|done| done <= since)
+                            }));
+                }
             }
             confirm_notices(&mut store, &row.id, &adapter)?;
             adapter.end(at);
