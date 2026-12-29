@@ -276,14 +276,35 @@ PhoneStream.prototype.receive_frame = async function (limit) {
       missingFonts.push(`${response.status()} ${pathname}`);
   });
 
-  await openAgent(page, request);
+  const agent = await openAgent(page, request);
   await page.setViewportSize({ width: 390, height: 844 });
+  const letters = { name: "Письма", exact: true };
+  const checkMenu = async (area: Locator) => {
+    const more = roleHeader(area).getByRole("button", { name: "Ещё действия" });
+    await openMore(area);
+    await expect(
+      roleHeader(area).getByRole("group", {
+        name: "Ещё действия",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      area.getByRole("button", letters).or(area.getByRole("link", letters)),
+    ).toHaveCount(0);
+    await more.click();
+  };
+  await expect(roleHeader(agent)).toBeVisible();
+  await checkMenu(agent);
   await page.getByRole("tab", { name: "Терминалы", exact: true }).click();
-  const header = roleHeader(page.locator(".project-terminals"));
+  const terminals = page.locator(".project-terminals");
+  const header = roleHeader(terminals);
   await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
-  const letters = page.getByRole("button", { name: "Письма", exact: true });
-  await expect(letters).toBeVisible();
   await expect(header.locator(".role-tab-state")).toHaveText("Свободен");
+  await checkMenu(terminals);
+  const terminalView = page
+    .getByRole("group", { name: "Что показать у роли" })
+    .getByRole("button", { name: "Терминал", exact: true });
+  await expect(terminalView).toBeVisible();
   // The page's fonts are off with its styles: the app has to bring its own.
   const faces = await page.evaluate(async () => {
     const all = [...document.fonts];
@@ -308,7 +329,7 @@ PhoneStream.prototype.receive_frame = async function (limit) {
     animations: "disabled",
   });
   expect(olderPages, "the page came with the older rule").toBe(1);
-  const { spill, gap } = await letters.evaluate((button) => {
+  const { spill, gap } = await terminalView.evaluate((button) => {
     const range = document.createRange();
     range.selectNodeContents(button);
     const words = range.getBoundingClientRect();

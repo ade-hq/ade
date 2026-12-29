@@ -287,6 +287,8 @@ export function createProjectTerminals(
   );
   const [chosenWorktree, setWorktree] = createSignal("");
   const [roleView, setRoleView] = createSignal<RoleView>("terminal");
+  const leaveLetters = () =>
+    setRoleView((view) => (view === "letters" ? "terminal" : view));
   const [activity, setActivity] = createSignal<
     "creating" | "launching" | "closing" | "changingRole" | "startingRole"
   >("creating");
@@ -345,7 +347,10 @@ export function createProjectTerminals(
       document.activeElement?.matches(
         `[data-project-page="${projectId()}"] .project-terminals :is(input, textarea)`,
       );
-    if (!typing) setChosen(started.id);
+    if (!typing) {
+      setChosen(started.id);
+      leaveLetters();
+    }
     setStartedAgent(moved ? undefined : started);
   }
   const pageAction = createAction(core);
@@ -1365,6 +1370,7 @@ export function createProjectTerminals(
     clearStartedAgent: () => setStartedAgent(undefined),
     roleView,
     setRoleView,
+    leaveLetters,
     /** Where the core last said a role tab's session file stands (adapters.md 13.4). */
     dialogueUpdate: (terminalId: string) =>
       core.dialogueUpdates().get(terminalId),
@@ -1702,7 +1708,7 @@ export function ProjectTerminals(props: {
       : undefined;
   };
   const roleId = () => terminal()?.agent?.role_id;
-  const hasLetters = () => Boolean(roleId()) && !props.sandbox;
+  const hasLetters = () => !props.single && !props.sandbox && Boolean(roleId());
   const lettersShown = () => hasLetters() && selectedView() === "letters";
   const regularViews = () =>
     (isRole() || detectedDialogueAvailable()) &&
@@ -2338,6 +2344,7 @@ export function ProjectTerminals(props: {
     },
     showTerminal(terminalId, chooseAccountFor) {
       props.controls.setChosen(terminalId);
+      props.controls.leaveLetters();
       if (chooseAccountFor) props.controls.askAccount(chooseAccountFor);
     },
     busy,

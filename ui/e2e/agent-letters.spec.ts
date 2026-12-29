@@ -86,7 +86,10 @@ function review(n: number, task_id: string): Common_TaskMail {
   };
 }
 
-async function open(page: Page, holdOlder = false) {
+async function open(
+  page: Page,
+  { holdOlder = false, onlyWorker = false } = {},
+) {
   await page.addInitScript(() =>
     localStorage.setItem("ade.ui.language.v1", "ru"),
   );
@@ -122,6 +125,7 @@ async function open(page: Page, holdOlder = false) {
     sessions: [],
     consents: [],
     unreadWait: "unread_wait_routing",
+    launches: ["started"],
     limits: {
       [mainAccount]: {
         source: "claude_usage_command",
@@ -158,10 +162,13 @@ async function open(page: Page, holdOlder = false) {
         title: reviewer,
         control: undefined,
       },
-    ],
+    ].filter(
+      (role) =>
+        !onlyWorker || role.project_id !== teamId || role.id === workerRole,
+    ),
     waiting: {
       ...scene,
-      terminals: [stopped, lead],
+      terminals: onlyWorker ? [stopped] : [stopped, lead],
       proposals: [],
       questions: [],
       thread: [
@@ -270,11 +277,100 @@ test("ADE-1147 Letters controls and cards fit the window @webkit", async ({
 });
 
 test(
+  "ADE-1147 switching to one agent clears the selected Letters view",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, { onlyWorker: true });
+    await lettersButton(page).click();
+    await expect(view(page).getByText(sent, { exact: true })).toBeVisible();
+
+    await page.getByRole("tab", { name: "Настройки", exact: true }).click();
+    const mode = page.getByRole("combobox", { name: "Режим проекта" });
+    await mode.click();
+    await page.getByRole("option", { name: /^Один агент/ }).click();
+    await expect(mode).toContainText("Один агент");
+    await expect(
+      page.getByRole("tab", { name: "Агенты", exact: true }),
+    ).toHaveCount(0);
+    await page.getByRole("tab", { name: "Терминалы", exact: true }).click();
+    await expect(view(page)).toHaveCount(0);
+    await expect(lettersButton(page)).toHaveCount(0);
+    await expect(page.locator(".role-view-terminal")).toBeVisible();
+  },
+);
+
+test(
+  "ADE-1147 an Agents row opens its terminal after reading Letters",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 950 });
+    await open(page);
+    await lettersButton(page).click();
+    await expect(view(page).getByText(sent, { exact: true })).toBeVisible();
+
+    await page.getByRole("tab", { name: "Агенты", exact: true }).click();
+    await page.locator(`[data-opener="roster:${leadTerminal}"]`).click();
+    await expect(page.locator(".terminal-tab.is-active")).toHaveAttribute(
+      "data-terminal",
+      leadTerminal,
+    );
+    await expect(view(page)).toHaveCount(0);
+    await expect(page.locator(".role-view-terminal")).toBeVisible();
+  },
+);
+
+test(
+  "ADE-1147 the palette can open Dialogue from Letters",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page);
+    await lettersButton(page).click();
+    await expect(view(page).getByText(sent, { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: ru.shell.search.label }).click();
+    const palette = page.locator("dialog.command-palette");
+    const label = "Открыть диалог";
+    await palette.getByRole("combobox").fill(label);
+    const options = palette.getByRole("option", { name: label, exact: true });
+    await options.click();
+    await options.filter({ hasText: engineer }).click();
+    await expect(palette).toBeHidden();
+    await expect(view(page)).toHaveCount(0);
+    await expect(page.locator(".role-view-dialogue")).toBeVisible();
+    await expect(page.locator(".role-view-terminal")).toBeHidden();
+  },
+);
+
+test(
+  "ADE-1147 starting the stopped role from Letters shows its terminal",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 950 });
+    await open(page);
+    await lettersButton(page).click();
+    await expect(view(page).getByText(sent, { exact: true })).toBeVisible();
+
+    const header = page.locator(".terminal-head .role-tab-header");
+    await header
+      .getByRole("button", { name: "Запустить", exact: true })
+      .click();
+    await expect(header.locator(".role-tab-state")).toHaveAttribute(
+      "data-state",
+      "waiting_input",
+    );
+    await expect(view(page)).toHaveCount(0);
+    await expect(page.locator(".role-view-terminal")).toBeVisible();
+  },
+);
+
+test(
   "ADE-1147 Letters page and refresh within the selected role",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     await page.setViewportSize({ width: 1200, height: 950 });
-    await open(page, true);
+    await open(page, { holdOlder: true });
     await lettersButton(page).click();
     const panel = view(page);
     const older = panel.getByRole("button", { name: "Показать предыдущие" });

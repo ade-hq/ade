@@ -162,6 +162,9 @@ export function ProjectPage(props: {
       () => projectId,
       createReplaceDraft(projectId),
     );
+  createEffect(single, (single) => {
+    if (single) terminals?.leaveLetters();
+  });
   /** What stands in the forms that start an agent. */
   const keptForms = createKeptForms(projectId);
   const [chosenSingleClient, setSingleClient] = createClientPick(
@@ -303,6 +306,11 @@ export function ProjectPage(props: {
     if (!terminals) return;
     terminals.setChosen(id);
     if (view) terminals.setRoleView(view);
+    else terminals.leaveLetters();
+    tabs.select("terminals");
+  };
+  const openTerminalsFromStart = () => {
+    terminals?.leaveLetters();
     tabs.select("terminals");
   };
   // ADE-486: a task, its roles' terminals and its folder lead to each other.
@@ -766,8 +774,8 @@ export function ProjectPage(props: {
                   open={
                     props.active && tabs.selected() === "agents" && rolesOpen()
                   }
-                  onTerminals={() => tabs.select("terminals")}
-                  onStarted={() => tabs.select("terminals")}
+                  onTerminals={openTerminalsFromStart}
+                  onStarted={openTerminalsFromStart}
                   draft={startDrafts.agents}
                 />
               </Show>
