@@ -1,0 +1,84 @@
+name: ADE-1167 Restart after a gate stop
+
+on:
+  push:
+    branches: [real/ade-1167-red]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Restart after a gate stop (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: baseline
+            mode: native
+            features: sandbox
+          - arm: baseline
+            mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "4a3698e0d740f5004ac65df0cf9f591cfef1cde0"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Run each decision in its own process
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          names=(
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_without_a_move_row_resumes_work_and_delivers_the_letter_once
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_without_a_move_row_can_resume_after_vendor_exhaustion
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_before_target_spawn_keeps_the_receipt_and_chooses_again
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_after_target_spawn_keeps_the_receipt_without_another_launch
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_before_the_source_stops_has_no_gate_stop_to_continue
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_respects_a_person_stop_of_the_gate_stopped_generation
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_does_not_repeat_a_move_requested_by_a_person
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_respects_the_policy_changed_to_wait
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_waits_if_every_account_is_now_full
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_does_not_use_a_superseded_stop
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_waits_for_conversation_copy_permission
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_waits_for_charge_consent_without_spawning
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::codex_gate_restart_without_a_move_row_resumes_work_once
+          )
+          failed=0
+          for name in "${names[@]}"; do
+            echo "Testing $name"
+            if ! cargo test --locked -p ade-core --lib --features "$FEATURES" -- --exact "$name" --nocapture 2>&1 | tee case.log; then
+              failed=1
+            fi
+            if ! grep -Fxq 'running 1 test' case.log; then
+              echo "::error::No single-test result for $name"
+              failed=1
+            fi
+          done
+          exit "$failed"
