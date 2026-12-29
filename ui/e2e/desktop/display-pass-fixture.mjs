@@ -21,6 +21,7 @@ const features = [
 const receiptOps = new Set([
   "account.create",
   "account.move",
+  "agent.relaunch",
   "agent.start",
   "agent.stop",
   "project.create",
@@ -308,9 +309,10 @@ async function dispatchReturnedRole(task, recipient, purpose) {
       `${task.key} queued dispatch has an unexpected generation or assignment`,
     );
 
+  let stop;
   if (["starting", "running"].includes(previous.state)) {
     try {
-      await owner("agent.stop", {
+      stop = await owner("agent.stop", {
         role_id: role.id,
         expect_generation: previous.generation,
         stop_now: true,
@@ -320,6 +322,29 @@ async function dispatchReturnedRole(task, recipient, purpose) {
       if (error.message !== "agent.stop refused: generation_mismatch")
         throw error;
     }
+  }
+  if (stop) {
+    await until(`${task.key} held dispatch to ${recipient}`, async () => {
+      const detail = await owner("task.get", { task: { task_id: task.id } });
+      const entry = detail.task.queued_dispatches.find(
+        (dispatch) => dispatch.op_id === queued.op_id,
+      );
+      if (!entry) return false;
+      if (
+        entry.state !== "queued" ||
+        entry.reason !== "stopped_by_person" ||
+        entry.assignment_id !== undefined
+      )
+        throw new Error(
+          `${task.key} dispatch after Stop was not held: ${JSON.stringify(entry)}`,
+        );
+      return true;
+    });
+    await owner("agent.relaunch", {
+      role_id: role.id,
+      expect_generation: previous.generation,
+      session: "resume",
+    });
   }
   await until(`${task.key} assignment to resumed ${recipient}`, async () => {
     const detail = await owner("task.get", { task: { task_id: task.id } });
