@@ -2309,14 +2309,22 @@ async fn an_unconfirmed_resume_stays_visible_while_an_undated_limit_holds() {
     let generation = resumed["terminal"]["generation"].as_u64().unwrap();
     let shared = core.service().store_handle().unwrap();
     let store = shared.lock().unwrap();
-    let state = store.claude_generation(terminal, generation).unwrap().unwrap();
+    let state = store
+        .claude_generation(terminal, generation)
+        .unwrap()
+        .unwrap();
     let binding = &state.binding;
     assert_eq!(binding.state, AdapterState::Starting);
     assert_eq!(binding.session.verification, AdapterVerification::Pending);
     assert!(state.prompt_passed());
     // The mail prompt leaves the new generation starting. The old stop still gates a press.
     let limit = store
-        .limit_before_press(terminal, generation + 1, &binding.session, Some(&account.id))
+        .limit_before_press(
+            terminal,
+            generation + 1,
+            &binding.session,
+            Some(&account.id),
+        )
         .unwrap()
         .filter(|limit| limit.resets_at.is_none())
         .expect("the earlier undated stop still holds");
