@@ -194,7 +194,14 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                         input_bytes: input_bytes.clone(),
                     })
                     .unwrap();
-                    while let Ok(event) = ctx.next_event(true, BOUND) {
+                    loop {
+                        let event = match ctx.next_event(true, BOUND) {
+                            Ok(ev) => ev,
+                            Err(e) => {
+                                eprintln!("ADE1133 vendor pid={} Err {e:?}", ctx.pid());
+                                break;
+                            }
+                        };
                         match event {
                             Event::Input(bytes) => {
                                 if double.crash_on_exit.load(Ordering::SeqCst)
@@ -206,7 +213,14 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                                 input_bytes.fetch_add(bytes.len(), Ordering::Relaxed);
                             }
                             Event::Tick | Event::Resize(_) => {}
-                            Event::Eof | Event::Signal(_) => break,
+                            Event::Eof => {
+                                eprintln!("ADE1133 vendor pid={} Eof", ctx.pid());
+                                break;
+                            }
+                            Event::Signal(signal) => {
+                                eprintln!("ADE1133 vendor pid={} Signal {signal:?}", ctx.pid());
+                                break;
+                            }
                         }
                     }
                 }

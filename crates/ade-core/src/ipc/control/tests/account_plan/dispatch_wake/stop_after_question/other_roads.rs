@@ -583,15 +583,40 @@ async fn plan_resume(shown: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_changed_default_cannot_authorize_a_copy_on_continue() {
-    continue_across_organizations(false).await;
+    continue_across_organizations(false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plan_pick_cannot_authorize_a_copy_on_continue() {
-    continue_across_organizations(true).await;
+    continue_across_organizations(true, false).await;
 }
 
-async fn continue_across_organizations(planned: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plan_control_without_a_press() {
+    continue_across_organizations(true, true).await;
+}
+
+fn snapshot(core: &Core, terminal: &str, pass: &str) {
+    let db = core.db();
+    for (label, sql) in [
+        (
+            "gen1",
+            "SELECT json_array(state, started_at, ended_at, end_reason, exit_status, forced, survivors) FROM generations WHERE terminal_id=?1 AND n=1",
+        ),
+        (
+            "moves",
+            "SELECT json_array(move_id, generation, trigger, state, outcome, json_extract(failure,'$.code'), created_at, finished_at) FROM account_moves WHERE terminal_id=?1 ORDER BY created_at",
+        ),
+    ] {
+        let rows = db.prepare(sql).and_then(|mut stmt| {
+            stmt.query_map([terminal], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        });
+        eprintln!("ADE1133 {terminal} pass={pass} {label}={rows:?}");
+    }
+}
+
+async fn continue_across_organizations(planned: bool, control: bool) {
     use crate::agents::claude::Transcript;
 
     let core = Core::start_fixture(
@@ -621,10 +646,39 @@ async fn continue_across_organizations(planned: bool) {
             .await);
     }
     let before = starts(&core, 0).len();
+    let id = guest["terminal"]["id"].as_str().unwrap();
+    let clock = std::time::Instant::now();
     let original = core.machine.identity_of(first.pid).unwrap();
+    eprintln!(
+        "ADE1133 begin terminal={id} planned={planned} control={control} pid={} boot={} session={}",
+        first.pid, original.boot, first.session
+    );
+    if control {
+        for pass in ["control1", "control2"] {
+            tokio::time::sleep(BOUND).await;
+            let alive = core.machine.identity_of(first.pid);
+            eprintln!(
+                "ADE1133 {id} pass={pass} ms={} alive={alive:?}",
+                clock.elapsed().as_millis()
+            );
+            if alive.as_ref() != Some(&original) {
+                snapshot(&core, id, pass);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                snapshot(&core, id, "control_later");
+            }
+            assert_eq!(alive, Some(original.clone()));
+            assert_no_launch(&core);
+        }
+        eprintln!("ADE1133 control completed {id}");
+        return;
+    }
     let mut args = stop(&guest);
     args["session"] = json!("resume");
     for preview in [false, true] {
+        eprintln!(
+            "ADE1133 {id} preview={preview} press ms={}",
+            clock.elapsed().as_millis()
+        );
         let mut press = args.clone();
         if preview {
             press["expect_account_id"] = json!(pair.second.id);
@@ -641,7 +695,21 @@ async fn continue_across_organizations(planned: bool) {
         assert_eq!(details["account_id"], pair.second.id, "{refused}");
         began_nothing(&core, before, &refused);
         assert_no_launch(&core);
-        assert_eq!(core.machine.identity_of(first.pid), Some(original.clone()));
+        let alive = core.machine.identity_of(first.pid);
+        eprintln!(
+            "ADE1133 {id} preview={preview} refused ms={} alive={alive:?}",
+            clock.elapsed().as_millis()
+        );
+        if alive.as_ref() != Some(&original) {
+            snapshot(&core, id, if preview { "preview" } else { "plain" });
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            snapshot(&core, id, "later");
+        }
+        assert_eq!(
+            alive,
+            Some(original.clone()),
+            "terminal={id} preview={preview}"
+        );
         assert!(
             Transcript::find(&pair.second.home, &first.session)
                 .unwrap()
@@ -649,6 +717,7 @@ async fn continue_across_organizations(planned: bool) {
         );
     }
 
+    eprintln!("ADE1133 {id} both refused, now naming destination");
     // In Replace agent the person sees the copy warning and selects this account.
     args["account_id"] = json!(pair.second.id);
     let press =

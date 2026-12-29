@@ -1602,6 +1602,7 @@ impl Manager {
             .take();
     }
 
+    #[track_caller]
     pub(super) fn finalize(
         &self,
         service: &Service,
@@ -1611,6 +1612,12 @@ impl Manager {
         exit: (EndReason, Option<ExitStatus>, Duration),
         stop_receipt: Option<(&Receipt, &OperationProgress)>,
     ) -> Result<Option<JsonObject>> {
+        eprintln!(
+            "ADE1133 {} finalize gen={} exit={exit:?} caller={}",
+            session.id,
+            process.generation,
+            std::panic::Location::caller()
+        );
         let (reason, status, grace) = exit;
         let end = if let Some(status) = status
             && session.ring.is_closed()

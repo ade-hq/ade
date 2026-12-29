@@ -462,6 +462,7 @@ impl State {
     }
 
     /// Ends a process with `status`, closing the channel ends it held.
+    #[track_caller]
     pub(crate) fn end(&mut self, pid: u32, status: ExitStatus) {
         let Some(proc) = self.procs.get_mut(&pid) else {
             return;
@@ -469,6 +470,11 @@ impl State {
         if !proc.alive {
             return;
         }
+        eprintln!(
+            "ADE1133 boot={} end pid={pid} status={status:?} caller={}",
+            proc.identity.boot,
+            std::panic::Location::caller()
+        );
         proc.alive = false;
         proc.status = Some(status);
         let (stdin, stdout, stderr) = (proc.stdin, proc.stdout, proc.stderr);
@@ -507,6 +513,10 @@ impl State {
         if !proc.alive {
             return;
         }
+        eprintln!(
+            "ADE1133 boot={} signal pid={pid} kind={signal:?} handled={}",
+            proc.identity.boot, proc.handled
+        );
         if proc.handled && signal != Signal::Kill {
             proc.pending.push_back(signal);
         } else {

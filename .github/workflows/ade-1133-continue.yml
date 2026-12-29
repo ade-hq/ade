@@ -1,0 +1,72 @@
+name: ADE-1133 Continue on Windows
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1133-continue]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  trace:
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4]
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Use the native core test folders
+        run: |
+          mkdir -p /d/t out
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Compile native core tests
+        run: cargo test --locked -p ade-core --features sandbox --lib --no-run
+      - name: Keep all five rounds including failures
+        env:
+          SLOT: ${{ matrix.slot }}
+        run: |
+          errors=0
+          suite=ipc::control::tests::account_plan::dispatch_wake::stop_after_question
+          for pass in 1 2 3 4 5; do
+            log="out/slot-$SLOT-round-$pass.log"
+            rc=0
+            cargo test --locked -p ade-core --features sandbox --lib -- "$suite::other_roads::" "$suite::late_yes::" --show-output > "$log" 2>&1 || rc=$?
+            echo "slot=$SLOT pass=$pass rc=$rc"
+            grep -E '^test result:|^test .* (FAILED|ignored)$|^ADE1133 .* (preview=|pass=)' "$log" || true
+            if [[ "$rc" != 0 ]] || ! grep -Fq 'test result: ok. 27 passed; 0 failed; 0 ignored;' "$log" ||
+               ! grep -Fq 'a_plan_pick_cannot_authorize_a_copy_on_continue ... ok' "$log" ||
+               ! grep -Fq 'plan_control_without_a_press ... ok' "$log" ||
+               ! grep -Fq 'ADE1133 control completed' "$log"; then
+              errors=$((errors+1))
+            fi
+          done
+          test "$errors" -eq 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1133-windows-${{ matrix.slot }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 3
