@@ -47,7 +47,7 @@ import {
   letterLine,
   letterWait,
   refusedAgain,
-  waitReason,
+  rowReason,
   waitTitle,
 } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
@@ -413,14 +413,14 @@ const waitIcon: Record<Common_Waits["reason"], () => JSX.Element> = {
  * everything else opens the tab, where alone it can be dealt with.
  */
 export function AgentRow(
-  props: AgentRowProps & { wait: Common_Waits; undatedLimitCount?: number },
+  props: AgentRowProps & { wait: Common_Waits; accountWaits?: number },
 ) {
   const asks = () =>
     props.wait.reason === "permission" || props.wait.reason === "question";
   const inDialogue = () => answeredInDialogue(props.terminal);
   const Icon = () => waitIcon[props.wait.reason]();
   const title = () => {
-    const count = props.undatedLimitCount;
+    const count = props.accountWaits;
     if (count === undefined) return waitTitle(props.terminal, props.wait);
     return count > 1
       ? text.undatedLimit.many(count)
@@ -437,13 +437,13 @@ export function AgentRow(
           // What to do is its last word.
           whole={props.wait.reason === "unread"}
           where={[
-            props.undatedLimitCount === undefined ? props.project : undefined,
+            props.accountWaits === undefined ? props.project : undefined,
             // Where the title says it, no reason under it says it again.
             refusedAgain(props.wait)
               ? undefined
               : letterWait(props.wait)
                 ? letterLine(props.terminal)
-                : waitReason(props.wait, props.terminal.agent?.client),
+                : rowReason(props.terminal, props.wait),
           ]}
           wide={Boolean(props.wait.paid_elsewhere) || letterWait(props.wait)}
           at={props.wait.since}

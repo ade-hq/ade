@@ -22,6 +22,10 @@ export function agentWait(terminal: Common_Terminal): Common_Waits | undefined {
   return waits;
 }
 
+/** The account that an agent's tab works on. */
+export const accountOf = ({ accounts, agent }: Common_Terminal) =>
+  accounts?.find(({ client }) => client === agent?.client)?.account_id;
+
 /** A letter waits for room that adehq cannot ask about: the person starts the agent. */
 export const letterWait = (wait: Common_Waits | undefined) =>
   wait?.reason === "limit" && wait.id.startsWith("limit_letter:");
@@ -127,6 +131,11 @@ export function waitReason(
   const unknown =
     wait.reason === "limit_reset" ? payerUnknown(wait) : undefined;
   return unknown ?? restartObstacle(wait, client);
+}
+
+/** What stands under the title of a tab's row in a list. */
+export function rowReason(terminal: Common_Terminal, wait: Common_Waits) {
+  return waitReason(wait, terminal.agent?.client);
 }
 
 /** The title where no small line stands under it: a kept letter says why there too. */

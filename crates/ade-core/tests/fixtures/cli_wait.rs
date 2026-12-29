@@ -99,6 +99,120 @@ fn terminal_wait_cli_deadline_and_ended_result() {
 }
 
 #[test]
+fn terminal_wait_cli_limit_reset_output() {
+    if host_os() != HostOs::Linux {
+        return;
+    }
+    let [past, future, unknown] = std::array::from_fn(|_| Uuid::now_v7().to_string());
+    let ids = [past.as_str(), future.as_str(), unknown.as_str()];
+    let as_of = "2026-12-27T20:00:00Z";
+    let offset = "+07:00";
+    let snapshot = json!({
+        "as_of": as_of,
+        "met": ids.map(|id| json!({
+            "terminal_id": id, "generation": 1, "condition": "needs_owner", "at": as_of,
+        })),
+        "tabs": [
+            {"terminal_id":past,"agent_state":"at_limit","limit":{"resets_at":"2026-12-27T16:59:00Z"}},
+            {"terminal_id":future,"agent_state":"at_limit","limit":{"resets_at":"2026-12-27T23:00:00Z"}},
+            {"terminal_id":unknown,"agent_state":"at_limit","limit":{"resets_at":null}},
+        ],
+    });
+    let output = cli_wait_output(&ids, "needs_owner", snapshot);
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        format!(
+            "{past} generation 1: needs_owner at {as_of}\n  The limit reset time has passed (2026-12-27 23:59:00 {offset})\n\
+             {future} generation 1: needs_owner at {as_of}\n  Limit resets at 06:00:00 {offset}\n\
+             {unknown} generation 1: needs_owner at {as_of}\n  The limit reset time is unknown\n"
+        )
+    );
+}
+
+#[test]
+fn terminal_wait_cli_an_ended_agent_has_no_limit_reset_advice() {
+    if host_os() != HostOs::Linux {
+        return;
+    }
+    let terminal = Uuid::now_v7().to_string();
+    let as_of = "2026-12-27T20:00:00Z";
+    let snapshot = json!({
+        "as_of": as_of,
+        "met": [{"terminal_id":terminal,"generation":1,"condition":"ended","at":as_of}],
+        "tabs": [{"terminal_id":terminal,"state":"exited","agent_state":"at_limit",
+            "limit":{"resets_at":null}}],
+    });
+    let output = cli_wait_output(&[&terminal], "ended,needs_owner", snapshot);
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        format!("{terminal} generation 1: ended at {as_of}\n")
+    );
+}
+
+fn cli_wait_output(ids: &[&str], until: &str, snapshot: Value) -> Vec<u8> {
+    let root = Root::new();
+    let runtime = runtime();
+    let guard = root.platform.lifetime.acquire_instance().unwrap();
+    let mut listener = {
+        let _enter = runtime.enter();
+        root.platform.ipc.bind(&guard).unwrap()
+    };
+    let mut args = vec!["--project", "wait", "terminal", "wait"];
+    args.extend_from_slice(ids);
+    args.extend(["--until", until, "--timeout", "0"]);
+    let child = root
+        .cli(Path::new(CORE), &args)
+        .env("TZ", "Asia/Bangkok")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let stream = runtime
+        .block_on(async { timeout(BOUND, listener.accept()).await })
+        .unwrap()
+        .unwrap()
+        .stream;
+    let mut server = Owner {
+        stream,
+        runtime,
+        id: 0,
+    };
+    assert_eq!(server.receive()["t"], "hello");
+    server.send(&json!({
+        "t":"welcome","protocol":1,
+        "core":{"version":"1","instance_id":Uuid::now_v7(),"boot":"fixture",
+            "state":"ready","started_at":snapshot["as_of"]},
+        "features":["control"],"limits":ade_core::ipc::default_limits(),
+        "principal":{"kind":"cli","via":"cli-approval"},"grants":[],
+    }));
+    for (op, reply) in [
+        (
+            "project.list",
+            json!({"projects":[{"id":Uuid::now_v7(),"key":"wait"}]}),
+        ),
+        (
+            "terminal.list",
+            json!({"terminals":ids.iter().map(|id| json!({"id":id,"generation":1})).collect::<Vec<_>>()}),
+        ),
+        ("terminal.wait", snapshot),
+    ] {
+        let request = server.receive();
+        assert_eq!(request["op"], op);
+        server.send(&json!({"t":"res","id":request["id"],"ev":0,"ok":true,"result":reply}));
+    }
+    drop(server);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+#[test]
 fn all_256_waits_release_the_dispatcher_and_receive_ordered_stop() {
     if !in_delegated_scope("waiting::all_256_waits_release_the_dispatcher_and_receive_ordered_stop")
     {
