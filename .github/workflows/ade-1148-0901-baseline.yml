@@ -31,8 +31,9 @@ jobs:
           git update-index --force-remove -- .github/workflows/ade-1148-0901-baseline.yml
           test "$(git write-tree)" = b67cc47c306d050cde91c848bd47aa5d45dfafa2
           unset GIT_INDEX_FILE
-          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
-          mkdir -p ui/dist
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
       - run: cargo clippy --locked -p ade-core --tests --features sandbox -- -D warnings
   cases:
     if: github.repository == 'ade-hq/ade'
@@ -57,8 +58,9 @@ jobs:
           git update-index --force-remove -- .github/workflows/ade-1148-0901-baseline.yml
           test "$(git write-tree)" = b67cc47c306d050cde91c848bd47aa5d45dfafa2
           unset GIT_INDEX_FILE
-          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
-          mkdir -p ui/dist
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
       - name: Record the baseline and controls
         shell: bash
         run: |
