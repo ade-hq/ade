@@ -67,7 +67,7 @@ export function ProjectCompaction(props: {
     >
       <summary>
         <h4>
-          {text.role.rereadAfterCompaction}
+          {text.role.compactionSettings}
           <ChevronDown />
         </h4>
       </summary>
@@ -175,6 +175,7 @@ function CompactionForm(props: { projectId: string; core: CoreActions }) {
       }}
     >
       <p class="settings-intro">{text.projectCompaction.intro}</p>
+      <p class="settings-intro">{text.projectCompaction.optional}</p>
       <Show
         when={draft()}
         fallback={

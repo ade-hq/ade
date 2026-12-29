@@ -7188,19 +7188,15 @@ export const en = {
         dutyNotes: "Notes for the duty agent",
       },
       reread: {
-        title: "After the context is compacted",
-        corrections: "Corrections",
-        restart: "State",
         notChosen: "Not chosen",
         left: "Not reread:",
         enabled: (setting: string) =>
-          `After its context is compacted, the role gets these files. The import turns on “${setting}”.`,
-        incomplete:
-          "The role gets no files after compaction until both are chosen.",
+          `After the conversation is summarized, the agent gets excerpts from these files. The import turns on “${setting}”.`,
+        incomplete: "Choose both files to turn on memory for this role.",
         kept: "This role already has both files chosen. The import does not change them.",
         client: (client: string) =>
-          `${appName} does not bring files back after compaction in ${client}.`,
-        standingOnly: "Only a standing role gets files after compaction.",
+          `In ${client}, ${appName} does not bring the selected files back after a conversation is summarized.`,
+        standingOnly: "This memory is available only to standing roles.",
         tooLong: (limit: number) =>
           `More than ${limit} files to reread. The import leaves them out.`,
         project: (project: string) => `Project “${project}”: rule files`,
@@ -7208,11 +7204,11 @@ export const en = {
         decisions: "decisions",
         noDecisions: "no decisions file",
         projectHelp: (setting: string) =>
-          `Roles with “${setting}” turned on get these files.`,
+          `Claude Code roles with “${setting}” turned on get these files.`,
         whole:
-          "The whole file is used, not single sections. The role gets the beginning and is told to read the rest.",
+          "The import saves the file path. After the summary, adehq passes along an excerpt and says where to read the rest if the text does not fit.",
         outside: "outside the project folder, not imported.",
-        native: "Claude rereads it itself.",
+        native: "Claude Code reloads this file on its own.",
         missing: "the file is missing, not imported.",
         notMarkdown: (file: string) =>
           `The decisions file ${file} is not imported: ${appName} reads only .md.`,
@@ -8703,21 +8699,29 @@ export const en = {
       close: "Close",
       setChanged: (title: string, set: string) =>
         `“${title}” now has “${set}” permissions.`,
-      compactionSettings: "Compaction reread settings",
-      rereadAfterCompaction: "Reread after compaction",
+      compactionSettings: "Memory after a long conversation",
+      rereadAfterCompaction: "Bring files back after a summary",
       contextUsed: (percent: number) => `Context ${percentOf(percent)}`,
-      restartPath: "Restart instructions file",
-      correctionsPath: "Corrections file",
+      restartPath: "Where the agent left off: current work",
+      restartPathHelp:
+        "The file where the agent records what it has done and what to do next",
+      correctionsPath: "Your feedback",
+      correctionsPathHelp:
+        "The file where the agent records mistakes you pointed out so it can avoid repeating them",
       rereadHint: "Takes effect after the role is restarted.",
-      rereadSaved: "Compaction reread settings saved.",
+      rereadSaved: "Memory settings saved.",
       rereadMissed: (time: string) =>
-        `${capitalized(at(time))}, after its context was compacted, the agent did not get its files back. Check that they are in place, then ask the agent to read them.`,
+        `${capitalized(at(time))}, after the conversation was summarized, the agent did not get the selected files. Check that they are in place, then ask the agent to read them.`,
       rereadPartial: (time: string, settings: string) =>
-        `${capitalized(at(time))}, after its context was compacted, the agent got its files back only in part: one is missing or they did not all fit. Check them in the role's menu, “${settings}”.`,
+        `${capitalized(at(time))}, after the conversation was summarized, the agent received only part of the selected material. A file could not be opened or some text did not fit. Check the files under “${settings}” in the role’s menu.`,
     },
     projectCompaction: {
       intro:
-        "After context is compacted, the agent rereads these files to remember the project rules.",
+        "When a conversation gets too long, the program shortens it to a summary, and some of what was agreed can be lost. If memory is on, adehq gives Claude Code excerpts from the selected files after the summary to help the agent remember the rules and where it left off.",
+      optional:
+        "You can leave these fields blank. Claude Code reloads CLAUDE.md from the working folder’s root on its own.",
+      optionalRole:
+        "You can leave memory off. Claude Code reloads CLAUDE.md from the working folder’s root on its own.",
       recordsFolder: "Team records folder if it’s outside the project",
       chooseFolder: "Choose…",
     },
@@ -9107,7 +9111,15 @@ export const en = {
       restart: ["restart", "relaunch", "new session", "fresh session"],
       resume: ["resume", "continue"],
       sameSession: ["restart", "same session"],
-      compaction: ["compaction", "context", "reread"],
+      compaction: [
+        "memory",
+        "long conversation",
+        "summary",
+        "compaction",
+        "context",
+        "reread",
+        "reread after compaction",
+      ],
       recovery: ["recovery", "reboot", "crash"],
       model: ["model", "effort"],
       account: ["account", "switch", "move"],
