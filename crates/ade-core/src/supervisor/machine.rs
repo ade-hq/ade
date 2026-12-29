@@ -1,12 +1,13 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::Path,
     sync::{Arc, Weak},
     time::Duration,
 };
 
 use ade_platform::{
-    CpuCounters, PlatformError, ProcessCounters, ProcessSample, ProcessTicks, RecordedTree,
+    CpuCounters, PlatformError, ProcessCounters, ProcessSample, ProcessTicks, ProjectMemorySample,
+    RecordedTree,
 };
 
 use super::Service;
@@ -17,7 +18,8 @@ use crate::{
         common::Topic,
         events::SubscriptionData,
         telemetry::{
-            LoadAgent, LoadAttribution, MachineLoad, ProcessLoad, ProjectLoad, TerminalLoad,
+            LoadAgent, LoadAttribution, MachineLoad, MachineRamAttribution, ProcessLoad,
+            ProjectLoad, TerminalLoad,
         },
     },
 };
@@ -49,7 +51,12 @@ pub(super) async fn sample(service: Weak<Service>) {
             let processes = ProcessRoster::read(&read_service).and_then(|roster| {
                 let boot = read_service.platform.processes.boot_id();
                 source
-                    .read_processes(&boot, &roster.trees, before.as_ref())
+                    .read_project_processes(
+                        &boot,
+                        &roster.trees,
+                        &roster.project_trees(),
+                        before.as_ref(),
+                    )
                     .ok()
                     .map(|sample| (roster, sample))
             });
@@ -66,7 +73,8 @@ pub(super) async fn sample(service: Weak<Service>) {
                     .and_then(|before| sample.cpu.total.checked_sub(before.total))
                     .filter(|&ticks| ticks > 0 && cpu_percent.is_some() && had_processes);
                 let attribution = processes.map(|(roster, processes)| {
-                    let (attribution, ticks) = roster.finish(processes, total_ticks);
+                    let (attribution, ticks) =
+                        roster.finish(processes, total_ticks, sample.ram_used_bytes);
                     previous_processes = Some(ticks);
                     attribution
                 });
@@ -128,11 +136,36 @@ impl ProcessRoster {
         })
     }
 
+    fn project_trees(&self) -> Vec<bool> {
+        let known: HashSet<_> = self
+            .projects
+            .iter()
+            .map(|project| project.id.as_str())
+            .collect();
+        self.terminals
+            .iter()
+            .map(|terminal| {
+                terminal
+                    .project_id
+                    .as_deref()
+                    .is_some_and(|id| known.contains(id))
+            })
+            .collect()
+    }
+
     fn finish(
         self,
         sample: ProcessSample,
         total_ticks: Option<u64>,
+        ram_used_bytes: u64,
     ) -> (LoadAttribution, ProcessTicks) {
+        let ram_attribution = ram_attribution(
+            self.projects.iter().map(|project| project.id.as_str()),
+            self.terminals.iter().map(|row| row.project_id.as_deref()),
+            self.trees.len(),
+            &sample,
+            ram_used_bytes,
+        );
         let mut projects: BTreeMap<_, _> = self
             .projects
             .into_iter()
@@ -191,10 +224,50 @@ impl ProcessRoster {
                 unassigned: to_load(&unassigned),
                 adehq: Some(to_load(&sample.adehq)),
                 other: to_load(&sample.other),
+                ram_attribution,
             },
             sample.ticks,
         )
     }
+}
+
+fn ram_attribution<'a>(
+    projects: impl Iterator<Item = &'a str>,
+    tree_projects: impl ExactSizeIterator<Item = Option<&'a str>>,
+    tree_count: usize,
+    sample: &ProcessSample,
+    ram_used_bytes: u64,
+) -> Option<MachineRamAttribution> {
+    if sample.trees.len() != tree_count || tree_projects.len() != tree_count {
+        return None;
+    }
+    let proportional = match &sample.project_memory {
+        ProjectMemorySample::Resident => None,
+        ProjectMemorySample::Proportional(bytes) if bytes.len() == tree_count => Some(bytes),
+        _ => return None,
+    };
+    let mut projects: BTreeMap<_, u64> = projects.map(|id| (id.to_owned(), 0)).collect();
+    let mut unassigned = 0_u64;
+    for (index, (project, counters)) in tree_projects.zip(&sample.trees).enumerate() {
+        let bytes = proportional.map_or(counters.rss_bytes, |rows| rows[index]);
+        let bucket = project
+            .and_then(|id| projects.get_mut(id))
+            .unwrap_or(&mut unassigned);
+        *bucket = bucket.checked_add(bytes)?;
+    }
+    let adehq_bytes = proportional.is_none().then_some(sample.adehq.rss_bytes);
+    let unassigned_bytes = proportional.is_none().then_some(unassigned);
+    let owned = projects
+        .values()
+        .copied()
+        .chain(adehq_bytes)
+        .chain(unassigned_bytes)
+        .try_fold(0_u64, u64::checked_add)?;
+    (owned <= ram_used_bytes).then_some(MachineRamAttribution {
+        projects,
+        adehq_bytes,
+        unassigned_bytes,
+    })
 }
 
 fn launch_agent(program: &str) -> Option<LoadAgent> {
@@ -214,6 +287,61 @@ impl Service {
                 self.hub
                     .publish(SubscriptionData::MachineLoadUpdated(sample), None);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn estimate(
+        project_memory: ProjectMemorySample,
+        observed_trees: usize,
+        total: u64,
+    ) -> Option<MachineRamAttribution> {
+        let sample = ProcessSample {
+            ticks: ProcessTicks::new(),
+            trees: (0..observed_trees)
+                .map(|_| ProcessCounters {
+                    rss_bytes: 60,
+                    ..ProcessCounters::default()
+                })
+                .collect(),
+            adehq: ProcessCounters::default(),
+            other: ProcessCounters::default(),
+            project_memory,
+        };
+        ram_attribution(
+            ["first", "second"].into_iter(),
+            [Some("first"), Some("second")].into_iter(),
+            2,
+            &sample,
+            total,
+        )
+    }
+
+    #[test]
+    fn missing_project_ram_is_unavailable() {
+        assert!(estimate(ProjectMemorySample::Unavailable, 2, 100).is_none());
+    }
+
+    #[test]
+    fn owned_ram_above_machine_used_ram_is_unavailable() {
+        assert!(estimate(ProjectMemorySample::Resident, 2, 100).is_none());
+        assert!(estimate(ProjectMemorySample::Proportional(vec![60, 45]), 2, 100).is_none());
+        let estimate = estimate(ProjectMemorySample::Proportional(vec![60, 40]), 2, 100).unwrap();
+        assert_eq!(
+            estimate.projects,
+            BTreeMap::from([("first".into(), 60), ("second".into(), 40)])
+        );
+    }
+
+    #[test]
+    fn partial_project_ram_samples_do_not_turn_missing_rows_into_zeroes() {
+        for count in [1, 3] {
+            assert!(estimate(ProjectMemorySample::Resident, count, 200).is_none());
+            assert!(estimate(ProjectMemorySample::Proportional(vec![40; count]), 2, 200).is_none());
         }
     }
 }

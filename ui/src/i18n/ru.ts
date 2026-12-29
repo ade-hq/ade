@@ -5479,6 +5479,29 @@ export const ru: typeof en = {
         `${gigabytes.format(used)} / ${gigabytes.format(total)} ГБ`,
       capacityValue: (bytes: number, totalBytes: number) =>
         `${gibibytes(bytes)} / ${gibibytes(totalBytes)} ГиБ`,
+      machineMeasurements: {
+        cpu: "Процессор",
+        ram: "ОЗУ",
+        disk: "Диск с проектами",
+        occupied: (value: string) => `Занято ${value}`,
+        capacity: (used: number, total: number) =>
+          `Занято ${gibibytes(used)} из ${gibibytes(total)} ГиБ`,
+        free: (bytes: number) => `Свободно ${gibibytes(bytes)} ГиБ`,
+        cpuColumn: "Процессор, %",
+        ramColumn: "ОЗУ, ГиБ",
+        breakdown: "Нагрузка по проектам",
+        itemColumn: "Проекты и процессы",
+        rest: "Система и остальное",
+        total: "Всего занято",
+        idle: (count: number) =>
+          `Проекты без нагрузки (${numbers.format(count)})`,
+        approximate: "ОЗУ по проектам и процессам показана приблизительно.",
+        cpuAmount: (hundredths: number) =>
+          hundredths > 0 && hundredths < 100
+            ? "<1"
+            : numbers.format(Math.round(hundredths / 100)),
+        ramAmount: (tenths: number) => numbers.format(tenths / 10),
+      },
     },
     models: {
       title: "Модели",

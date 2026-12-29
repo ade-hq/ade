@@ -1487,6 +1487,23 @@
   white-space: normal;
 }
 
+.ov-meters-machine .ov-meter {
+  align-content: start;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+}
+
+.ov-meters-machine .ov-meter-project-disk {
+  grid-column: 1 / -1;
+}
+
+.ov-meter-note {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
 .ov-meter .ov-bar {
   grid-column: 1 / -1;
 }
@@ -1546,6 +1563,53 @@
 .ov-machine-dialog .ov-load-table th[scope="row"] span {
   overflow-wrap: anywhere;
   white-space: normal;
+}
+
+.ov-machine-breakdown h3 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.ov-load-table-machine {
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-load-table-machine th:first-child {
+  inline-size: auto;
+  text-align: start;
+  overflow-wrap: normal;
+}
+
+.ov-load-table-machine thead th:nth-child(2) {
+  inline-size: 6.8rem;
+}
+
+.ov-load-table-machine thead th:nth-child(3) {
+  inline-size: 4.7rem;
+}
+
+.ov-load-table-machine th,
+.ov-load-table-machine td {
+  padding-block: var(--space-2);
+  border-block-end: 1px solid var(--border);
+}
+
+.ov-load-table-machine th[scope="row"] span {
+  white-space: normal;
+  overflow-wrap: normal;
+}
+
+.ov-load-table-machine .ov-machine-total {
+  font-weight: 600;
+}
+
+.ov-machine-breakdown p,
+.ov-machine-idle {
+  margin-block: var(--space-2) 0;
+}
+
+.ov-machine-idle summary {
+  cursor: pointer;
 }
 
 .ov-machine-dialog > * + * {

@@ -375,6 +375,7 @@ fn sample_processes(
         trees: trees.iter().map(|_| ProcessCounters::default()).collect(),
         adehq: ProcessCounters::default(),
         other: ProcessCounters::default(),
+        project_memory: crate::ProjectMemorySample::Resident,
     };
     // A pid of the snapshot names the same process here unless that process ended and its pid came
     // back within this sample. Darwin hands out pids in sequence up to 99,999, so that takes a

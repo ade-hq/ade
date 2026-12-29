@@ -1630,7 +1630,7 @@
       await press("Нагрузка", usageChoice("Что показать"));
       await until(
         "the computer's meters",
-        () => all(".usage-load .ov-meter-value").filter(shown).length === 4,
+        () => all(".usage-load .ov-meter-value").filter(shown).length === 3,
       );
       await shot("usage-load-1440");
     });
@@ -2247,38 +2247,59 @@
       document.querySelector(".ov-machine-dialog[open]"),
     );
     await check(
-      "machine load shows real Linux CPU, RAM, disk and load average",
+      "machine load shows real Linux CPU, RAM and occupied projects disk",
       async () => {
         await until("populated machine load dialog", () => {
           if (!shown(dialog) || !text(dialog).includes("Нагрузка")) return null;
           const meters = all(".ov-meter-value", dialog).map(text);
+          const number = (value) => Number(value.replace(",", "."));
           const capacity = (value) => {
             const match = value
               ?.replace(/[\u00a0\u202f]/g, "")
-              .match(/^(\d+(?:,\d+)?) \/ (\d+(?:,\d+)?) ГиБ$/);
-            if (!match) return false;
-            const [, amount, total] = match;
-            const size = Number(total.replace(",", "."));
-            return size > 0 && Number(amount.replace(",", ".")) <= size;
+              .match(/^Занято (\d+(?:,\d+)?) из (\d+(?:,\d+)?) ГиБ$/);
+            if (!match) return null;
+            const used = number(match[1]);
+            const total = number(match[2]);
+            return total > 0 && used <= total ? { used, total } : null;
           };
-          const percent = Number.parseInt(meters[0] ?? "", 10);
-          return meters.length === 4 &&
-            meters[0].endsWith("%") &&
-            percent >= 0 &&
-            percent <= 100 &&
+          const cpu = meters[0]?.match(/^Занято (\d+)\s*%$/);
+          const disk = capacity(meters[2]);
+          const diskMeter = dialog.querySelector(".ov-meter-project-disk");
+          const free = text(diskMeter?.querySelector(".ov-meter-note"))
+            .replace(/[\u00a0\u202f]/g, "")
+            .match(/^Свободно (\d+(?:,\d+)?) ГиБ$/);
+          const track = diskMeter?.querySelector(".ov-bar");
+          const fill = track?.querySelector(".ov-bar-fill");
+          if (!cpu || !disk || !free || !track?.clientWidth || !fill)
+            return null;
+          const expectedWidth =
+            disk.used === 0
+              ? 0
+              : Math.max(4, (disk.used / disk.total) * track.clientWidth);
+          // The label rounds to tenths of a GiB. Compare the actual width with
+          // the occupied fraction from those rounded quantities.
+          const roundingPixels = (0.1 / disk.total) * track.clientWidth;
+          return meters.length === 3 &&
+            number(cpu[1]) <= 100 &&
             capacity(meters[1]) &&
-            capacity(meters[2]) &&
-            /^\d+,\d{2}$/.test(meters[3].replace(/[\u00a0\u202f]/g, ""))
+            text(diskMeter.querySelector(".ov-meter-label")) ===
+              "Диск с проектами" &&
+            Math.abs(disk.used + number(free[1]) - disk.total) <= 0.2 &&
+            Math.abs(fill.getBoundingClientRect().width - expectedWidth) <=
+              roundingPixels + 1 &&
+            !text(dialog).includes("Нагрузка за минуту")
             ? dialog
             : null;
         });
       },
     );
     if (width === 1440) {
-      await check("disk and load average values fit at 1440px", async () => {
-        const [, , disk, average] = all(".ov-meter-value", dialog);
-        for (const value of [disk, average]) {
+      await check("disk occupied and free values fit at 1440px", async () => {
+        const disk = dialog.querySelector(".ov-meter-project-disk");
+        for (const selector of [".ov-meter-value", ".ov-meter-note"]) {
+          const value = disk?.querySelector(selector);
           if (
+            !value ||
             !shown(value) ||
             value.scrollWidth > value.clientWidth ||
             value.scrollHeight > value.clientHeight
@@ -2356,27 +2377,76 @@
         const dialog = await until("the computer load dialog", () =>
           document.querySelector(".ov-machine-dialog[open]"),
         );
-        await until("alpha above idle beta in the machine load list", () => {
-          const rows = all(".ov-load-machine-project", dialog);
-          const app = all("tbody tr", dialog).find(
-            (row) => text(row.querySelector("th")) === "adehq",
-          );
-          return (
-            rows.map((row) => text(row.querySelector("th"))).join(",") ===
-              "alpha,beta" &&
-            cpu(rows[0]) >= busyCpu &&
-            cpu(rows[1]) === 0 &&
-            rss(rows[1]) > 0 &&
-            rss(app) > 0 &&
-            text(dialog).includes("Остальные процессы")
-          );
-        });
+        await until(
+          "alpha above the RAM-only beta in the machine load list",
+          () => {
+            const rows = all(".ov-load-machine-project", dialog);
+            const app = all("tbody tr", dialog).find(
+              (row) => text(row.querySelector("th")) === "adehq",
+            );
+            return (
+              rows.map((row) => text(row.querySelector("th"))).join(",") ===
+                "alpha,beta" &&
+              cpu(rows[0]) >= busyCpu &&
+              cpu(rows[1]) === 0 &&
+              rss(rows[1]) > 0 &&
+              rss(app) > 0 &&
+              text(dialog).includes("Система и остальное")
+            );
+          },
+        );
         const other = all('th[scope="row"] span', dialog).find(
-          (label) => text(label) === "Остальные процессы",
+          (label) => text(label) === "Система и остальное",
         );
         if (!other || other.scrollWidth > other.clientWidth) {
           throw new Error("clipped label for processes outside ADE");
         }
+        const toTenths = (value) => {
+          const digits = value.replace(/[\s\u00a0\u202f]/g, "");
+          return /^\d+(?:,\d)?$/.test(digits)
+            ? Math.round(Number(digits.replace(",", ".")) * 10)
+            : null;
+        };
+        await until("visible RAM figures add to the visible total", () => {
+          const table = dialog.querySelector(".ov-load-table-machine");
+          if (!table) return null;
+          const total = toTenths(
+            text(table.querySelector(".ov-machine-total td:last-child")),
+          );
+          let sum = 0;
+          let projectCount = 0;
+          let remainderCount = 0;
+          for (const row of all("tbody tr", table).filter(shown)) {
+            const label = text(row.querySelector("th"));
+            const cell = row.querySelector(".ov-load-rss");
+            if (!shown(cell)) return null;
+            const value =
+              row.matches(".ov-load-machine-project") && text(cell) === "<0,1"
+                ? 0
+                : toTenths(text(cell));
+            if (row.matches(".ov-load-machine-project")) projectCount += 1;
+            if (label === "Система и остальное") remainderCount += 1;
+            if (value === null) {
+              const includedInRemainder =
+                cell.dataset.ramState === "included" &&
+                text(cell) === "—" &&
+                (label === "adehq" || label === "Терминалы adehq без проекта");
+              if (!includedInRemainder) return null;
+            } else {
+              sum += value;
+            }
+          }
+          return (
+            projectCount === 2 &&
+            remainderCount === 1 &&
+            total !== null &&
+            total > 0 &&
+            sum === total
+          );
+        });
+        const idleProjects = dialog.querySelector(".ov-machine-idle");
+        if (idleProjects?.open)
+          throw new Error("zero-load projects are initially expanded");
         await shot(`machine-load-${width}`);
         await press("Закрыть", dialog);
 

@@ -256,9 +256,9 @@ export function Bar(props: { value: number; tone?: "warn" | "danger" }) {
   );
 }
 
-/** Amber from 80 %, red when spent. */
+/** Capacity warns from 80 % occupied and is critical from 95 %. */
 export function usageTone(value: number): "warn" | "danger" | undefined {
-  if (value >= 100) return "danger";
+  if (value >= 95) return "danger";
   return value >= 80 ? "warn" : undefined;
 }
 
