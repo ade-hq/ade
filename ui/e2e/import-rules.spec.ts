@@ -1309,7 +1309,12 @@ for (const locale of locales)
     ]);
     await row.getByRole("radio", { name: say.take }).check();
     await row
-      .getByRole("combobox", { name: ru ? "Состояние" : "State", exact: true })
+      .getByRole("combobox", {
+        name: ru
+          ? "Где остановился: текущие дела"
+          : "Where the agent left off: current work",
+        exact: true,
+      })
       .click();
     await dialog
       .getByRole("option", { name: "docs/BRIEF.md", exact: true })
