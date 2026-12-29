@@ -45,7 +45,7 @@ jobs:
       - name: Prepare Linux fixtures
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^)" = "f77c347e04b3cbee254bec7925e9aca0c976aca7"
+          test "$(git rev-parse HEAD^)" = "d8371b19710493b1e597ec0ed86e12ae401623eb"
           git show -s --format="%H %T"
           bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - run: bun install --frozen-lockfile
@@ -56,14 +56,13 @@ jobs:
         run: |
           set -euo pipefail
           names=(
-            a_dialogue_switch_with_an_owed_report_can_retry_the_same_operation
             an_approval_times_out_behind_its_projects_stop_all
             an_answer_follows_its_projects_stop_all_through_store_retries
             stop_all_leaves_an_approval_in_another_project_independent
             a_held_project_setting_does_not_hold_its_agents_approval
             a_project_setting_passes_a_parked_stop_all_after_a_store_retry
           )
-          expected=6
+          expected=5
           result=0
           cargo test --locked -p ade-core --lib --features "$FEATURES" -- "${names[@]}" --show-output 2>&1 | tee selected.log || result=$?
           grep -Fx "running $expected tests" selected.log

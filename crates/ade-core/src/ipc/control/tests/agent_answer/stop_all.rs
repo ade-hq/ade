@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 async fn window(core: &Core) -> Client {
     let wanted = [FEATURES, &[FEATURE]].concat();
+    drop(core.owner().await);
     core.hello(core.owner_pid, None, &wanted).await.0
 }
 
