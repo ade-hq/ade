@@ -641,16 +641,18 @@ impl Store {
                     continue;
                 }
             }
-            // One that saw no turn leaves the session where it stood. A turn can be known by its
-            // end alone: Codex writes it in the rollout without a prompt hook, and Qwen Code and
-            // Antigravity report no start.
-            if !past.began_turn() && ended.is_none() {
+            let own_stop = codex
+                .then(|| crate::agents::codex_binding::own_limit_ended_at(&past))
+                .flatten();
+            // A generation without a turn or its own stop leaves the session where it stood.
+            // Codex may show only the end in the rollout. Qwen Code and Antigravity report no start.
+            if !past.began_turn() && ended.is_none() && own_stop.is_none() {
                 continue;
             }
             if !same || past.ended_in != Some(AdapterState::AtLimit) {
                 return Ok((None, false));
             }
-            let since = ended.or(row.ended_at);
+            let since = ended.max(own_stop).or(row.ended_at);
             return Ok(since.map_or((None, false), |since| {
                 let resets_at = resets_at.or_else(|| read_reset(since));
                 still_waits(CarriedLimit {
@@ -1373,6 +1375,28 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn read_recovered_turn_end(
+        &self,
+        terminal: &str,
+        state: &mut Generation,
+        ended_at: Millis,
+    ) -> Result<(), StoreError> {
+        let mut through = ended_at;
+        if state.binding.client == AccountClient::Codex {
+            // A successor can write to the same rollout. Its start closes this read's window.
+            let successor: Option<Millis> = self.connection.query_row(
+                "SELECT MIN(started_at) FROM generations WHERE terminal_id = ?1 AND n > ?2",
+                params![terminal, sqlite_integer(state.generation)?],
+                |row| row.get(0),
+            )?;
+            if let Some(started_at) = successor {
+                through = through.min(started_at.saturating_sub(1));
+            }
+        }
+        state.read_turn_end_through(through);
+        Ok(())
+    }
+
     pub(crate) fn recover_claude(&mut self) -> Result<(), StoreError> {
         let ended = {
             let mut query = self.connection.prepare(
@@ -1405,6 +1429,7 @@ impl Store {
                 let unreadable = state.binding.notes.contains(&AdapterNote::UsageUnreadable)
                     || state.transcript().is_err();
                 set_unreadable(&mut state, unreadable);
+                self.read_recovered_turn_end(&terminal, &mut state, at)?;
                 // recovery.md: a generation settled after a power loss or a core
                 // crash keeps the limit it held, as an orderly end records it,
                 // before the adapter's end clears it.
@@ -1419,7 +1444,6 @@ impl Store {
                         at,
                     )?;
                 }
-                state.read_turn_end();
                 state.end(at);
                 self.save_claude(&terminal, &state)?;
             }
@@ -2527,6 +2551,353 @@ mod tests {
             let store = &self.fixture.store;
             store.newest_limit_stop("one", None, at).unwrap().is_some()
         }
+    }
+
+    fn write_codex_stop_rollout(home: &Path, rows: &[(Millis, serde_json::Value)]) {
+        let sessions = home.join("sessions/2026/12/11");
+        fs::create_dir_all(&sessions).unwrap();
+        let path = sessions.join(format!("rollout-2026-12-11T00-00-00-{SESSION}.jsonl"));
+        let meta = serde_json::json!({"type": "session_meta", "payload": {"id": SESSION}});
+        let mut file = fs::File::create(path).unwrap();
+        writeln!(file, "{meta}").unwrap();
+        for (at, payload) in rows {
+            let row = serde_json::json!({
+                "type": "event_msg", "timestamp": timestamp(*at), "payload": payload,
+            });
+            writeln!(file, "{row}").unwrap();
+        }
+    }
+
+    fn codex_quota_completion() -> serde_json::Value {
+        serde_json::json!({
+            "type": "task_complete", "turn_id": "cut",
+            "error": {"codex_error_info": "usage_limit_exceeded"},
+        })
+    }
+
+    #[test]
+    fn a_codex_stop_before_the_next_turn_still_holds_its_account() {
+        use crate::agents::codex_binding::follow_rollout;
+        use serde_json::json;
+
+        let mut stops = Stops::new(AccountClient::Codex);
+        let home = stops
+            .fixture
+            ._platform
+            .paths
+            .home()
+            .join(AccountClient::Codex.plain_home());
+        let other_home = stops.fixture._platform.paths.home().join("two");
+        let paths = stops.fixture._platform.paths.clone();
+        stops.fixture.store.set_profile_paths(paths);
+        stops.saves(1, (1_000, None), |state| state.home.clone_from(&home));
+        let store = &mut stops.fixture.store;
+        let mut state = store.claude_generation(Stops::AGENT, 1).unwrap().unwrap();
+        assert!(state.profile.current());
+
+        // One observation sees all of these records. The next turn starts 50 ms after the stop.
+        let mut rows = vec![
+            (1_010, json!({"type": "task_started", "turn_id": "before"})),
+            (1_020, json!({"type": "task_complete", "turn_id": "before"})),
+            (1_050, json!({"type": "task_started", "turn_id": "cut"})),
+            (1_100, codex_quota_completion()),
+            (1_150, json!({"type": "task_started", "turn_id": "next"})),
+        ];
+        write_codex_stop_rollout(&home, &rows);
+        follow_rollout(&mut state, 1_250);
+        assert_eq!(state.binding.state, AdapterState::Running);
+        assert_eq!(state.ended_well_at(), Some(1_020));
+        store.save_claude(Stops::AGENT, &state).unwrap();
+
+        assert_eq!(
+            store
+                .newest_limit_stop("one", None, 1_250)
+                .unwrap()
+                .map(|stop| (stop.is_of(Stops::AGENT), stop.since)),
+            Some((true, 1_100)),
+            "the running turn hid the stop from the account's launch gate"
+        );
+
+        // The same session id succeeds under a different account, in that account's home.
+        write_codex_stop_rollout(
+            &other_home,
+            &[
+                (1_310, json!({"type": "task_started", "turn_id": "other"})),
+                (1_320, json!({"type": "task_complete", "turn_id": "other"})),
+            ],
+        );
+        stops.saves_in((TERMINAL, "two"), 1, (1_300, None), |other| {
+            other.home = other_home;
+            follow_rollout(other, 1_350);
+            assert_eq!(other.ended_well_at(), Some(1_320));
+        });
+        assert!(stops.stands(1_350));
+        let store = &mut stops.fixture.store;
+        assert!(
+            store
+                .newest_limit_stop("two", None, 1_350)
+                .unwrap()
+                .is_none()
+        );
+
+        rows.push((1_360, json!({"type": "turn_aborted", "turn_id": "next"})));
+        write_codex_stop_rollout(&home, &rows);
+        follow_rollout(&mut state, 1_400);
+        store.save_claude(Stops::AGENT, &state).unwrap();
+        assert!(stops.stands(1_400), "an abort ended the stop");
+
+        rows.extend([
+            (1_410, json!({"type": "task_started", "turn_id": "good"})),
+            (1_420, json!({"type": "task_complete", "turn_id": "good"})),
+        ]);
+        write_codex_stop_rollout(&home, &rows);
+        follow_rollout(&mut state, 1_450);
+        assert_eq!(state.ended_well_at(), Some(1_420));
+        let store = &mut stops.fixture.store;
+        store.save_claude(Stops::AGENT, &state).unwrap();
+        assert!(!stops.stands(1_450), "a later good turn left the stop");
+    }
+
+    #[test]
+    fn one_codex_read_of_a_stop_and_a_later_good_end_leaves_no_hold() {
+        use crate::agents::codex_binding::follow_rollout;
+        use serde_json::json;
+
+        let mut stops = Stops::new(AccountClient::Codex);
+        let paths = stops.fixture._platform.paths.clone();
+        let home = paths.home().join(AccountClient::Codex.plain_home());
+        stops.fixture.store.set_profile_paths(paths);
+        stops.saves(1, (1_000, None), |state| state.home.clone_from(&home));
+        let store = &mut stops.fixture.store;
+        let mut state = store.claude_generation(Stops::AGENT, 1).unwrap().unwrap();
+        assert!(state.profile.current());
+
+        // The first look sees both the stop and a subsequent successful turn in this account's rollout.
+        write_codex_stop_rollout(
+            &home,
+            &[
+                (1_010, json!({"type": "task_started", "turn_id": "cut"})),
+                (1_100, codex_quota_completion()),
+                (1_150, json!({"type": "task_started", "turn_id": "good"})),
+                (1_180, json!({"type": "task_complete", "turn_id": "good"})),
+            ],
+        );
+        follow_rollout(&mut state, 1_250);
+        assert_eq!(state.binding.state, AdapterState::WaitingInput);
+        assert_eq!(state.ended_well_at(), Some(1_180));
+        store.save_claude(Stops::AGENT, &state).unwrap();
+        assert!(
+            !stops.stands(1_250),
+            "a later good end in the same read left a hold"
+        );
+    }
+
+    #[test]
+    fn codex_limit_written_during_a_core_crash_is_recovered_once() {
+        use serde_json::json;
+
+        let mut stops = Stops::new(AccountClient::Codex);
+        let home = stops
+            .fixture
+            ._platform
+            .paths
+            .home()
+            .join(AccountClient::Codex.plain_home());
+        let paths = stops.fixture._platform.paths.clone();
+        stops.fixture.store.set_profile_paths(paths);
+        stops.saves(1, (1_000, None), |state| {
+            state.home.clone_from(&home);
+            state.binding.state = AdapterState::Running;
+            state.binding.state_since = timestamp(1_010);
+        });
+        // The surviving client writes at 1_120, after the core's saved observation at 1_010.
+        write_codex_stop_rollout(
+            &home,
+            &[
+                (1_010, json!({"type": "task_started", "turn_id": "cut"})),
+                (1_120, codex_quota_completion()),
+            ],
+        );
+        let store = &mut stops.fixture.store;
+        // The input to recover_claude after recover_generations has settled the process row.
+        assert_eq!(
+            store.connection.execute(
+                "UPDATE generations
+                 SET state = 'ended', ended_at = 1400, end_reason = 'core_crash', survivors = 'possible'
+                 WHERE terminal_id = ?1 AND n = 1",
+                [Stops::AGENT],
+            ).unwrap(),
+            1
+        );
+
+        for _ in 0..2 {
+            store.recover_claude().unwrap();
+            let recovered = store.claude_generation(Stops::AGENT, 1).unwrap().unwrap();
+            assert_eq!(recovered.binding.state, AdapterState::Ended);
+            assert_eq!(
+                recovered
+                    .turn
+                    .end
+                    .as_ref()
+                    .and_then(|end| end.code.as_deref()),
+                Some("usage_limit_exceeded")
+            );
+            assert_eq!(
+                store
+                    .newest_limit_stop("one", None, 1_500)
+                    .unwrap()
+                    .map(|stop| (stop.is_of(Stops::AGENT), stop.since)),
+                Some((true, 1_120)),
+                "restart lost the surviving client's written stop"
+            );
+            assert!(store.recovery_mark(Stops::AGENT, 1).unwrap().at_limit);
+            assert!(
+                store
+                    .newest_limit_stop("two", None, 1_500)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn a_codex_stop_in_an_ordinary_terminal_does_not_hold_the_account() {
+        let mut stops = Stops::new(AccountClient::Codex);
+        let home = stops
+            .fixture
+            ._platform
+            .paths
+            .home()
+            .join(AccountClient::Codex.plain_home());
+        write_codex_stop_rollout(&home, &[(1_120, codex_quota_completion())]);
+        let store = &mut stops.fixture.store;
+        // The normal terminal has a process generation, with no account launch or adapter.
+        store
+            .connection
+            .execute("UPDATE terminals SET role_id = NULL", [])
+            .unwrap();
+        store
+            .connection
+            .execute(
+                "UPDATE generations SET state = 'ended', ended_at = 1400, end_reason = 'core_crash'
+             WHERE terminal_id = ?1",
+                [TERMINAL],
+            )
+            .unwrap();
+
+        store.recover_claude().unwrap();
+        assert!(store.claude_generation(TERMINAL, 1).unwrap().is_none());
+        assert!(
+            store
+                .newest_limit_stop("one", None, 1_500)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn codex_recovered_token_limit_uses_the_stop_time_on_a_new_generation() {
+        use crate::{
+            accounts::limits::Policy,
+            wire::accounts::{AccountLimitWindow, LimitSource},
+        };
+        use serde_json::json;
+
+        for (settled, lookup, reading) in [
+            (6_000, 6_100, None),
+            (6_000, 6_100, Some((100_u32, 2_000, 5_000))),
+            (6_000, 6_100, Some((20, 5_500, 9_000))),
+            (8 * 24 * 60 * 60 * 1_000, 8 * 24 * 60 * 60 * 1_000 + 1, None),
+        ] {
+            let mut stops = Stops::new(AccountClient::Codex);
+            let paths = stops.fixture._platform.paths.clone();
+            let home = paths.home().join(AccountClient::Codex.plain_home());
+            stops.fixture.store.set_profile_paths(paths);
+            stops.saves(1, (1_000, None), |state| {
+                state.home = home.clone();
+                state.binding.state = AdapterState::Running;
+            });
+            write_codex_stop_rollout(
+                &home,
+                &[
+                    (1_010, json!({"type": "task_started", "turn_id": "cut"})),
+                    (
+                        1_120,
+                        json!({"type": "token_count",
+                    "rate_limits": {"rate_limit_reached_type": "primary"}}),
+                    ),
+                ],
+            );
+            let store = &mut stops.fixture.store;
+            store
+                .connection
+                .execute(
+                    "UPDATE generations SET state='ended', ended_at=?2, end_reason='core_crash'
+                 WHERE terminal_id=?1 AND n=1",
+                    params![Stops::AGENT, settled],
+                )
+                .unwrap();
+            if let Some((used, sample, reset)) = reading {
+                let mut account = store.account("one").unwrap().unwrap();
+                let answer = Policy::default().reading(
+                    LimitSource::CodexAppServer,
+                    vec![AccountLimitWindow {
+                        name: "codex.primary".into(),
+                        model: None,
+                        used_percent: Some(used.into()),
+                        resets_at: Some(timestamp(reset)),
+                        window_minutes: Some(300),
+                        reached: used == 100,
+                    }],
+                    true,
+                    sample,
+                );
+                store
+                    .save_limit_answer(&mut account, answer, None, sample, sample)
+                    .unwrap();
+            }
+            store.recover_claude().unwrap();
+            let state = store.claude_generation(Stops::AGENT, 1).unwrap().unwrap();
+            assert_eq!(state.ended_at_limit_since, Some(1_120));
+            assert!(!state.began_turn());
+            assert!(state.turn.end.is_none());
+            let room_at = reading
+                .filter(|(used, _, _)| *used < 100)
+                .map(|(_, sample, _)| sample);
+            let stop = store.newest_limit_stop("one", room_at, lookup).unwrap();
+            assert_eq!(
+                stop.map(|stop| (stop.is_of(Stops::AGENT), stop.since)),
+                (reading.is_none() && lookup == 6_100).then_some((true, 1_120)),
+                "a token-count-only stop must use its own date before evaluating reset, room or age"
+            );
+            assert!(
+                store
+                    .newest_limit_stop("two", None, lookup)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        // A later generation that merely stood at an inherited stop cannot become its owner.
+        let stops = Stops::new(AccountClient::Codex);
+        stops.saves(1, (1_000, Some(1_300)), |state| stops_at(state, 1_120));
+        stops.saves(2, (1_400, Some(2_000)), |state| {
+            state.binding.state = AdapterState::AtLimit;
+            state.binding.state_since = timestamp(1_120);
+            state.carried_limit = Some(CarriedLimit {
+                generation: 1,
+                since: 1_120,
+                resets_at: Some(5_000),
+                by_person: false,
+            });
+        });
+        let store = &stops.fixture.store;
+        let resumed = store.claude_generation(Stops::AGENT, 2).unwrap().unwrap();
+        let hold = store
+            .limit_before_press(Stops::AGENT, 3, &resumed.binding.session, Some("one"))
+            .unwrap()
+            .unwrap();
+        assert_eq!((hold.generation, hold.since), (1, 1_120));
     }
 
     /// The turn of this generation ran into the limit at this time.

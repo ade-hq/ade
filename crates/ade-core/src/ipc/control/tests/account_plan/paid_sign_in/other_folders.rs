@@ -673,3 +673,201 @@ async fn qwen_names_held_mail_before_bringing_it_on_a_confirmed_resume() {
     assert_eq!(same["ok"], false, "a yes started twice: {same}");
     assert!(made.qwen.try_recv().is_err());
 }
+
+fn qwen_quota_hook(core: &Core, tab: &Value, session: &str, event: &str, mut payload: Value) {
+    payload["hook_event_name"] = json!(event);
+    payload["session_id"] = json!(session);
+    let report = serde_json::from_value(json!({
+        "terminal_id": tab["id"], "generation": tab["generation"], "source": "qwen_hook",
+        "event": event, "payload_bytes": payload.to_string().len(), "payload": payload,
+        "truncated": false,
+    }))
+    .unwrap();
+    let service = core.service();
+    assert!(matches!(
+        service.pty.adapter_report(&service, &report, None),
+        crate::agents::ReportOutcome::Accepted
+    ));
+}
+
+fn qwen_quota_event(path: &Path, at: i64, event: Value) {
+    use std::io::Write as _;
+
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    let row = json!({"type": "system", "subtype": "ui_telemetry", "timestamp": timestamp(at),
+        "systemPayload": {"uiEvent": event}});
+    writeln!(file, "{row}").unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn qwen_late_402_respects_its_date_and_subscription_success_on_the_bound_account() {
+    let day = 24 * 60 * 60 * 1_000;
+    for (aged, auth, other_account, refusal_after_good) in [
+        (true, None, false, false),
+        (false, Some("qwen-subscription"), false, false),
+        (false, Some("openai"), false, false),
+        (false, Some("qwen-subscription"), true, false),
+        (false, Some("qwen-subscription"), false, true),
+    ] {
+        let mut made = InDefaultFolder::new(AccountClient::QwenCode).await;
+        let core = &made.case.core;
+        let tab = &made.role["terminal"];
+        let own = &made.case.own;
+        let start = now() - 33 * day;
+        under_lock(core, || {
+            assert_eq!(
+                core.db()
+                    .execute(
+                        "UPDATE accounts SET created_at=?1 WHERE id=?2",
+                        params![start, own.id],
+                    )
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                core.db()
+                    .execute(
+                        "UPDATE generations SET started_at=?2,
+                   launch=json_set(launch,'$.adapter.binding.session.bound_at',?3)
+                 WHERE terminal_id=?1 AND n=1",
+                        params![tab["id"].as_str(), start, timestamp(start)],
+                    )
+                    .unwrap(),
+                1
+            );
+        });
+        let mut failure_at = if aged { start + day } else { now() };
+        let record = own
+            .home
+            .join("projects/-fixture/chats")
+            .join(format!("{}.jsonl", made.session));
+        qwen_quota_hook(
+            core,
+            tab,
+            &made.session,
+            "UserPromptSubmit",
+            json!({"prompt_id": "cut"}),
+        );
+        assert_eq!(adapter(core, tab).unwrap()["binding"]["state"], "running");
+        let refuse = || {
+            qwen_quota_hook(
+                core,
+                tab,
+                &made.session,
+                "StopFailure",
+                json!({"prompt_id": "cut", "error": "billing_error"}),
+            );
+            assert_eq!(
+                adapter(core, tab).unwrap()["binding"]["state"],
+                "waiting_input"
+            );
+        };
+        if !refusal_after_good {
+            refuse();
+        }
+
+        if let Some(auth) = auth {
+            let other = if other_account {
+                Some(
+                    Account::register(
+                        core,
+                        &mut made.case.owner,
+                        "other-qwen",
+                        AccountClient::QwenCode,
+                        false,
+                    )
+                    .await,
+                )
+            } else {
+                None
+            };
+            let account = other.as_ref().unwrap_or(own);
+            let args = json!({"project_id": made.case.project, "client": "qwen_code",
+                "role": {"key": "greeter", "title": "greeter"}, "account_id": account.id,
+                "cwd": {"kind": "project"}, "control": {"set": "worker"}});
+            let reply = made
+                .case
+                .owner
+                .mutation("agent.start", args, Uuid::now_v7())
+                .await;
+            let second = &ok(&reply)["terminal"];
+            let session = made.qwen.recv_timeout(BOUND).unwrap().session;
+            let folder = account.home.join("projects/-fixture/chats");
+            fs::create_dir_all(&folder).unwrap();
+            let log = folder.join(format!("{session}.jsonl"));
+            let first = json!({"uuid": Uuid::now_v7(), "sessionId": session, "type": "user",
+                "timestamp": timestamp(now()),
+                "message": {"role": "user", "parts": [{"text": "Say hello"}]}});
+            fs::write(&log, format!("{first}\n")).unwrap();
+            qwen_quota_hook(
+                core,
+                second,
+                &session,
+                "SessionStart",
+                json!({"source": "startup", "transcript_path": log}),
+            );
+            qwen_quota_hook(
+                core,
+                second,
+                &session,
+                "UserPromptSubmit",
+                json!({"prompt_id": "good"}),
+            );
+            let succeeded_at = wait("a good turn after the first prompt", || {
+                let at = now();
+                (at > failure_at).then_some(at)
+            })
+            .await;
+            qwen_quota_event(
+                &log,
+                succeeded_at,
+                json!({"event.name": "qwen-code.api_response",
+                "prompt_id": "good", "status_code": 200, "auth_type": auth}),
+            );
+            qwen_quota_hook(core, second, &session, "Stop", json!({"prompt_id": "good"}));
+            if refusal_after_good {
+                failure_at = wait("a refusal after the good turn", || {
+                    let at = now();
+                    (at > succeeded_at).then_some(at)
+                })
+                .await;
+                refuse();
+            }
+        }
+
+        qwen_quota_event(
+            &record,
+            failure_at,
+            json!({"event.name": "qwen-code.api_error",
+            "prompt_id": "cut", "status_code": 402, "auth_type": "qwen-subscription",
+            "error_message": "You've used up your fixture quota"}),
+        );
+        qwen_quota_hook(
+            core,
+            tab,
+            &made.session,
+            "UserPromptSubmit",
+            json!({"prompt_id": "next"}),
+        );
+        let keep =
+            !aged && (other_account || auth != Some("qwen-subscription") || refusal_after_good);
+        let store = store(core);
+        let guard = store.lock().unwrap();
+        let row = guard.account(&own.id).unwrap().unwrap();
+        assert_eq!(
+            row.account.limits.map(|limit| limit.read_at),
+            keep.then(|| timestamp(failure_at)),
+            "late evidence must keep its refusal time and account"
+        );
+        let terminal = tab["id"].as_str().unwrap();
+        let state = guard.claude_generation(terminal, 1).unwrap().unwrap();
+        assert_eq!(
+            state.binding.state,
+            crate::wire::agents::AdapterState::Running
+        );
+        assert_eq!(
+            state.left_limit().map(|left| left.since),
+            keep.then_some(failure_at)
+        );
+    }
+}

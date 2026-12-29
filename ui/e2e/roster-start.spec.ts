@@ -1185,6 +1185,38 @@ test("ADE-1145 Start keeps the other rows and actions in place", async ({
           if (phase === "ready") await expectWholeRowWords(next(changed));
           if (phase === "refused")
             await expectWholeRowWords(item(same).locator(".agent-row-state"));
+          if (phase === "ready" && viewport.width === 1200) {
+            for (const tab of [changed, same, paid]) {
+              const model = item(tab).locator(".agent-row-model");
+              await expect(model).toContainText("Claude Opus 5.5");
+              for (const cell of [
+                model,
+                item(tab).locator(".agent-row-task"),
+              ]) {
+                await expectWholeRowWords(cell);
+                expect(
+                  await cell.evaluate((el) => el.scrollWidth <= el.clientWidth),
+                ).toBe(true);
+              }
+            }
+          }
+          if (phase === "ready" && viewport.width === 800) {
+            for (const tab of [changed, same, paid]) {
+              const link = item(tab).locator(".agent-row");
+              const card = await link.boundingBox();
+              const arrow = await link.locator(".agent-row-open").boundingBox();
+              const start = await button(tab).boundingBox();
+              expect(card).not.toBeNull();
+              expect(arrow).not.toBeNull();
+              expect(start).not.toBeNull();
+              expect(start!.x).toBeGreaterThanOrEqual(card!.x);
+              expect(start!.x + start!.width).toBeLessThanOrEqual(arrow!.x);
+              expect(start!.y).toBeGreaterThanOrEqual(card!.y);
+              expect(start!.y + start!.height).toBeLessThanOrEqual(
+                card!.y + card!.height,
+              );
+            }
+          }
           if (phase === "ready") before.set(viewport.width, await positions());
           if (phase === "starting") {
             await expect(next(changed)).toContainText(selected.label);
