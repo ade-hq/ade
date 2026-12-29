@@ -349,8 +349,20 @@
       var(--roster-action-width) var(--roster-arrow-width);
   }
 
+  /* Two lines for an unknown model fit the same 2rem as the role mark.
+     Keep the client icon beside both lines, outside the first line box. */
   .global-roster .agent-row-model:not([title]) {
     white-space: normal;
+    line-height: 1rem;
+  }
+
+  .global-roster .agent-row-model:not([title]) > .client-name {
+    display: flex;
+    align-items: center;
+  }
+
+  .global-roster .agent-row-model:not([title]) .client-mark {
+    margin-inline-end: 0;
   }
 
   .global-roster .agent-row[data-live] .agent-row-state {
