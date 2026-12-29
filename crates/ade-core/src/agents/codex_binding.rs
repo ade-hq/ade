@@ -123,7 +123,9 @@ struct RolloutState {
     /// How the record ended its turn, with the code of an error.
     end: Option<(TurnOutcome, Option<String>)>,
     /// When the last turn that was done ended, also where a later one has begun since.
-    last_done: Option<String>,
+    last_done: Option<i64>,
+    /// The last quota stop in the record, even if a later turn changed the display state.
+    last_limit: Option<i64>,
 }
 
 /// How a turn ended by its closing record. The codes are those of Codex 0.180.0's source
@@ -155,6 +157,10 @@ fn turn_end(payload: &Value) -> Option<(TurnOutcome, Option<String>)> {
 
 /// The display state and whether its record ended a turn at a subscription limit.
 fn rollout_state(path: &Path) -> Option<RolloutState> {
+    rollout_state_through(path, i64::MAX)
+}
+
+fn rollout_state_through(path: &Path, through: i64) -> Option<RolloutState> {
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let start = len.saturating_sub(TAIL);
@@ -167,9 +173,11 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
         lines.next();
     }
     let mut shown = None;
+    let mut shown_at = None;
     let mut limited = false;
     let mut turn = None;
     let mut last_done = None;
+    let mut last_limit = None;
     for line in lines {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -182,6 +190,12 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
+        let Some(recorded) = parse_limit_timestamp(&at) else {
+            continue;
+        };
+        if recorded > through || shown_at.is_some_and(|shown_at| recorded < shown_at) {
+            continue;
+        }
         let payload = &record["payload"];
         let usage_limit_completion = matches!(
             payload["type"].as_str(),
@@ -195,8 +209,7 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
                 limited = false;
                 turn = payload["turn_id"]
                     .as_str()
-                    .zip(parse_limit_timestamp(&at))
-                    .map(|(id, start)| (id.to_owned(), start));
+                    .map(|id| (id.to_owned(), recorded));
                 AdapterState::Running
             }
             Some("task_complete" | "turn_complete") if limited || usage_limit_completion => {
@@ -221,7 +234,10 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
             && payload["type"] != "turn_aborted"
             && payload["error"].is_null();
         if done {
-            last_done = Some(at.clone());
+            last_done = last_done.max(Some(recorded));
+        }
+        if next == AdapterState::AtLimit {
+            last_limit = last_limit.max(Some(recorded));
         }
         let completed_turn = (next == AdapterState::WaitingInput
             && matches!(
@@ -234,6 +250,7 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
             .as_ref()
             .filter(|(id, _)| Some(id) == completed_turn.as_ref())
             .map(|(_, start)| *start);
+        shown_at = Some(recorded);
         shown = Some(RolloutState {
             shown: next,
             recorded: at,
@@ -244,9 +261,14 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
             done,
             end: turn_end(payload),
             last_done: None,
+            last_limit: None,
         });
     }
-    shown.map(|shown| RolloutState { last_done, ..shown })
+    shown.map(|shown| RolloutState {
+        last_done,
+        last_limit,
+        ..shown
+    })
 }
 
 /// The model and the effort of the turn that the record at `recorded` ended, from the last
@@ -320,6 +342,19 @@ pub(crate) fn own_turn_ended_at(state: &Generation) -> Option<i64> {
         .as_ref()
         .map(|end| end.at)
         .filter(|at| *at >= bound)
+}
+
+/// A dated stop of this generation, also if only a token_count reported it.
+pub(crate) fn own_limit_ended_at(state: &Generation) -> Option<i64> {
+    let bound = bound_at(state)?;
+    state.ended_at_limit_since.filter(|since| {
+        state.ended_in == Some(AdapterState::AtLimit)
+            && *since >= bound
+            && state
+                .carried_limit
+                .as_ref()
+                .is_none_or(|carry| carry.since != *since)
+    })
 }
 
 /// Whether the last turn is known to have ended by itself in this generation; `None` when the
@@ -409,24 +444,47 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> Option<i64> {
     let began = rollout
         .began
         .filter(|began| bound_at(state).is_some_and(|bound| *began > bound) && *began <= at);
-    if follows_rollout(state, &rollout) {
+    apply_rollout(state, &rollout, at);
+    began
+}
+
+fn apply_rollout(state: &mut Generation, rollout: &RolloutState, at: i64) {
+    let bound = bound_at(state);
+    if let Some(done) = rollout
+        .last_done
+        .filter(|done| bound.is_some_and(|bound| *done >= bound))
+    {
+        state.turn.remember_done(done);
+    }
+    let limit = rollout.last_limit.filter(|since| {
+        bound.is_some_and(|bound| *since >= bound)
+            && *since <= at
+            && state.ended_well_at().is_none_or(|done| done <= *since)
+    });
+    if follows_rollout(state, rollout) {
         let stood_at_carry = state.carried().is_some();
         let carry = state.carried_limit.as_ref();
-        if carry.is_some() || rollout.shown == AdapterState::AtLimit {
-            let recorded = parse_limit_timestamp(&rollout.recorded);
-            if bound_at(state).is_none_or(|bound| recorded.is_none_or(|at| at < bound)) {
-                return began;
-            }
+        let recorded = parse_limit_timestamp(&rollout.recorded);
+        let already_at_limit = state.binding.state == AdapterState::AtLimit;
+        if rollout.shown == AdapterState::AtLimit && limit.is_none()
+            || (carry.is_some() || already_at_limit)
+                && bound.is_none_or(|bound| recorded.is_none_or(|at| at < bound))
+            || already_at_limit
+                && recorded
+                    .zip(parse_limit_timestamp(&state.binding.state_since))
+                    .is_some_and(|(recorded, since)| recorded < since)
+        {
+            return;
         }
         let carried = carry.is_some();
         let since = carry
             .filter(|one| one.resets_at.is_none())
             .map(|one| one.since);
-        follow_turn(state, &rollout);
+        let previous_end = own_turn_ended_at(state);
+        follow_turn(state, rollout);
         let clears = carried
             && since.is_none_or(|since| {
-                state.ended_well_at().is_some_and(|at| at > since)
-                    || rollout.shown == AdapterState::AtLimit
+                state.ended_well_at().is_some_and(|at| at > since) || limit.is_some()
             });
         if clears {
             state.carried_limit = None;
@@ -435,21 +493,35 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> Option<i64> {
             if !stood_at_carry {
                 state.takes_up_limit(at);
             }
-            return began;
+            return;
         }
+        let shown_limit = limit.filter(|_| rollout.shown == AdapterState::AtLimit);
+        let shown_at = shown_limit.unwrap_or(at);
         if clears || stood_at_carry {
             state.binding.limit = None;
-            state.binding.state_since = crate::supervisor::timestamp(at);
+            state.binding.state_since = crate::supervisor::timestamp(shown_at);
         }
         if clears || stood_at_carry || rollout.shown != state.binding.state {
-            state.state(rollout.shown, at);
+            state.state(rollout.shown, shown_at);
+        } else if let Some(since) = shown_limit
+            && let Some(began) = rollout.began
+            && previous_end.is_none_or(|end| end < began)
+            && parse_limit_timestamp(&state.binding.state_since)
+                .is_some_and(|old| old < began && began <= since)
+        {
+            // The start of an already recorded turn cannot make its stop new again.
+            state.binding.state_since = crate::supervisor::timestamp(since);
         }
         if stood_at_carry {
             // The generation before it keeps that stop.
             state.forgets_left_limit();
         }
     }
-    began
+    if let Some(since) = limit
+        && state.binding.state != AdapterState::AtLimit
+    {
+        state.remember_left_limit(since);
+    }
 }
 
 fn follows_rollout(state: &Generation, rollout: &RolloutState) -> bool {
@@ -457,17 +529,17 @@ fn follows_rollout(state: &Generation, rollout: &RolloutState) -> bool {
         || rollout.recorded > state.binding.state_since
 }
 
-/// The record's state, unless an approval shown by the hook is later than it.
-fn later_rollout(state: &Generation) -> Option<RolloutState> {
-    bound_rollout(state).filter(|rollout| follows_rollout(state, rollout))
-}
-
-/// Reads the end of the last turn alone, for a generation that ends.
-pub(crate) fn read_turn(state: &mut Generation) {
+/// Reconciles the final rollout before the generation's limit and turn end are saved.
+pub(crate) fn read_turn(state: &mut Generation, through: i64) {
     if state.binding.client == AccountClient::Codex
-        && let Some(rollout) = later_rollout(state)
+        && state.binding.state != AdapterState::Ended
+        && let Some(path) = bound_path(state)
+        && let Some(rollout) = rollout_state_through(&path, through)
+        && let Some(recorded) = parse_limit_timestamp(&rollout.recorded)
+        && bound_at(state).is_some_and(|bound| recorded >= bound)
+        && state.profile.current()
     {
-        follow_turn(state, &rollout);
+        apply_rollout(state, &rollout, recorded);
     }
 }
 
@@ -477,17 +549,8 @@ fn follow_turn(state: &mut Generation, rollout: &RolloutState) {
     let Some(recorded) = parse_limit_timestamp(&rollout.recorded) else {
         return;
     };
-    let Some(bound) = bound_at(state).filter(|bound| recorded >= *bound) else {
+    if bound_at(state).is_none_or(|bound| recorded < bound) {
         return;
-    };
-    // A task_complete record alone cannot prove success when the rollout shows quota ran out.
-    if let Some(done) = rollout
-        .last_done
-        .as_deref()
-        .and_then(parse_limit_timestamp)
-        .filter(|done| *done >= bound)
-    {
-        state.turn.remember_done(done);
     }
     match &rollout.end {
         Some((outcome, code)) => {

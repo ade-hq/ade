@@ -517,6 +517,35 @@ async fn the_request_right_after_a_cancelled_close_is_admitted() {
     ok(&owner.req("terminal.list", json!({})).await);
 }
 
+fn waiting_episode(core: &Core, worker: &Worker) -> Option<crate::store::Episode> {
+    let shared = core.service().store_handle().unwrap();
+    let db = shared.lock().unwrap();
+    let role = worker.id.as_str().unwrap();
+    let episode = db.open_episode(role).unwrap();
+    if episode.is_none() {
+        let terminal = worker.terminal["id"].as_str().unwrap();
+        let generation = db.generation(terminal, 1).unwrap();
+        let policy = db.recovery_policy(role).unwrap();
+        eprintln!(
+            "role={role} armed_at={:?} ended_at={:?} end_reason={:?} gate_stop={:?} mark={:?} drains={:?} move={:?} episodes={:?} history={:?}",
+            policy.map(|p| p.armed_at),
+            generation.as_ref().and_then(|g| g.ended_at),
+            generation.and_then(|g| g.end_reason),
+            db.claude_generation(terminal, 1)
+                .unwrap()
+                .and_then(|g| g.binding.gate_stop),
+            db.recovery_mark(terminal, 1),
+            db.drains(),
+            db.running_move(role).unwrap().map(|m| (m.move_id, m.state)),
+            db.episode_of(role, 1)
+                .unwrap()
+                .map(|e| (e.id, e.state, e.reason)),
+            db.recovery_history(role, 0, 100),
+        );
+    }
+    episode
+}
+
 async fn awaiting_reset(core: &mut Core) -> (Pair, Worker) {
     let mut owner = core.owner().await;
     let pair = Pair::claude(core, &mut owner, false).await;
@@ -528,7 +557,6 @@ async fn awaiting_reset(core: &mut Core) -> (Pair, Worker) {
         false,
     );
     let mut worker = works(core, &mut owner, &pair.project, &pair.first, "limited").await;
-    reaches_its_limit(core, &mut worker, &pair.first).await;
     ok(&owner
         .req(
             "role.recovery.set",
@@ -536,6 +564,7 @@ async fn awaiting_reset(core: &mut Core) -> (Pair, Worker) {
                 "on_crash":false,"authority":"ade","expect_revision":0}),
         )
         .await);
+    reaches_its_limit(core, &mut worker, &pair.first).await;
     core.restart();
     (pair, worker)
 }
@@ -552,7 +581,7 @@ async fn a_durable_person_stop_preempts_the_next_recovery_check() {
     let role = worker.id.as_str().unwrap();
     let service = core.service();
     let shared = service.store_handle().unwrap();
-    let episode = shared.lock().unwrap().open_episode(role).unwrap().unwrap();
+    let episode = waiting_episode(&core, &worker).unwrap();
     let stop = Uuid::now_v7().to_string();
     // Model a hold already written by a batch whose child stop could not finish.
     core.db()
@@ -579,7 +608,7 @@ async fn only_the_committed_quit_without_restore_cancels_waiting_recovery() {
     let role = worker.id.as_str().unwrap();
     let mut owner = core.owner().await;
     let shared = core.service().store_handle().unwrap();
-    let episode = shared.lock().unwrap().open_episode(role).unwrap().unwrap();
+    let episode = waiting_episode(&core, &worker).unwrap();
 
     let op_id = Uuid::now_v7();
     assert_stopped(
@@ -671,13 +700,79 @@ async fn cancelling_quit_without_restore_clears_only_its_holds_on_roles_left_ope
     assert_eq!(held(&closed), Some(op_id.to_string()));
     assert_eq!(held(&prior), Some(prior_stop.to_string()));
     assert!(core.machine.identity_of(draft.launch.pid).is_some());
-    assert!(
-        shared
-            .lock()
-            .unwrap()
-            .open_episode(limited.id.as_str().unwrap())
-            .unwrap()
-            .is_some()
-    );
+    assert!(waiting_episode(&core, &limited).is_some());
     assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_gate_ends_the_generation_before_or_after_the_policy_is_armed() {
+    use crate::wire::agents::RecoveryCause;
+    for arm_first in [false, true] {
+        let mut fixture = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let core = &mut fixture;
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(core, &mut owner, false).await;
+        plan(
+            core,
+            &pair.project,
+            &[(&pair.first, None), (&pair.second, None)],
+            &[],
+            false,
+        );
+        let mut worker = works(core, &mut owner, &pair.project, &pair.first, "limited").await;
+
+        let terminal = worker.terminal["id"].as_str().unwrap().to_owned();
+        let role = worker.id.as_str().unwrap().to_owned();
+        if arm_first {
+            ok(&owner
+                .req(
+                    "role.recovery.set",
+                    json!({"role_id":worker.id,"on_reboot":false,"on_reset":true,
+                "on_crash":false,"authority":"ade","expect_revision":0}),
+                )
+                .await);
+        }
+        reaches_its_limit(core, &mut worker, &pair.first).await;
+        check_gates(core, &pair.project);
+        let ended = wait("the vendor gate to finish generation one", || {
+            let shared = core.service().store_handle().unwrap();
+            let db = shared.lock().unwrap();
+            let generation = db.generation(&terminal, 1).unwrap()?;
+            let end = generation.ended_at?;
+            let gate = db
+                .claude_generation(&terminal, 1)
+                .unwrap()?
+                .binding
+                .gate_stop?;
+            assert_eq!(generation.end_reason, Some(crate::store::EndReason::Closed));
+            assert_eq!(gate.gate, crate::wire::accounts::LimitGateKind::VendorLimit);
+            (now() > end).then_some(end)
+        })
+        .await;
+        if !arm_first {
+            ok(&owner
+                .req(
+                    "role.recovery.set",
+                    json!({"role_id":worker.id,"on_reboot":false,"on_reset":true,
+                "on_crash":false,"authority":"ade","expect_revision":0}),
+                )
+                .await);
+        }
+        let db = core.db();
+        let armed: i64 = db
+            .query_row(
+                "SELECT armed_at FROM role_recovery WHERE role_id=?1",
+                [&role],
+                |row| row.get(0),
+            )
+            .unwrap();
+        drop(db);
+        assert_eq!(ended < armed, !arm_first);
+        core.restart();
+        let _new_owner = core.owner().await;
+        let shared = core.service().store_handle().unwrap();
+        let episode = shared.lock().unwrap().open_episode(&role).unwrap();
+        let cause = episode.as_ref().map(|row| row.cause);
+        assert_eq!(cause, arm_first.then_some(RecoveryCause::Reset));
+    }
 }

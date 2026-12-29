@@ -656,7 +656,13 @@ impl LaunchPlan {
 impl Generation {
     /// The state table of adapters.md 6.4 for an admitted hook report. Session binding is the
     /// caller's (`Generation::report`).
-    pub(super) fn qwen_hook(&mut self, event: Option<&str>, report: &ReportArgs, at: i64) {
+    pub(super) fn qwen_hook(
+        &mut self,
+        event: Option<&str>,
+        report: &ReportArgs,
+        at: i64,
+        account_success: Option<i64>,
+    ) {
         use AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
         let body = &report.payload;
         let prompt = || {
@@ -671,10 +677,12 @@ impl Generation {
         }
         let state = match event {
             Some("UserPromptSubmit") => {
+                // The old failure's 402 can have reached the file since its hook.
+                self.success_prompt = None;
+                self.read_pending_evidence(at, true, account_success);
                 self.binding.last_error = None;
                 self.clears_limit();
                 self.quota_prompt = None;
-                self.success_prompt = None;
                 Running
             }
             Some("PermissionRequest") => WaitingApproval,
@@ -702,7 +710,7 @@ impl Generation {
                 });
                 let error = body.get("error").and_then(Value::as_str);
                 if body.get("error_details").and_then(Value::as_str) == Some(SIGN_IN_REQUIRED) {
-                    self.effects.push(Effect::SignInExpired);
+                    self.effects.push((Effect::SignInExpired, at));
                     self.binding.last_error = Some("authentication_failed".into());
                 } else {
                     self.binding.last_error = error.map(str::to_owned);
@@ -728,7 +736,7 @@ impl Generation {
                 // The owner signed in again in the running session (qw-src `config.ts`
                 // `refreshAuth`: `NotificationType.AuthSuccess`).
                 if body.get("notification_type").and_then(Value::as_str) == Some("auth_success") {
-                    self.effects.push(Effect::SignedIn);
+                    self.effects.push((Effect::SignedIn, at));
                 }
                 self.resolve_evidence(at);
                 return;
@@ -753,7 +761,11 @@ impl Generation {
     ///   is the role's limit alone.
     /// - A `Stop` is a successful turn when the prompt has a `qwen-code.api_response` with
     ///   status 200 (`Effect::TurnSucceeded`).
-    pub(crate) fn resolve_evidence(&mut self, at: i64) {
+    fn resolve_evidence(&mut self, at: i64) {
+        self.read_pending_evidence(at, false, None);
+    }
+
+    fn read_pending_evidence(&mut self, at: i64, next_prompt: bool, account_success: Option<i64>) {
         if self.quota_prompt.is_none() && self.success_prompt.is_none() {
             return;
         }
@@ -773,9 +785,36 @@ impl Generation {
             match evidence.error {
                 Some(error) if error.status == PAYMENT_REQUIRED => {
                     self.quota_prompt = None;
+                    let subscription = error.is_subscription_quota();
+                    if next_prompt {
+                        let refusal_at = error.at.or_else(|| {
+                            let failure = self.failed_turn.as_ref()?;
+                            matches!(&failure.evidence, Evidence::Qwen { prompt: failed } if *failed == prompt)
+                                .then_some(failure.at)
+                        });
+                        let bound = self
+                            .binding
+                            .session
+                            .bound_at
+                            .as_ref()
+                            .and_then(|at| at.as_deref())
+                            .and_then(parse_limit_timestamp);
+                        if subscription
+                            && let Some(since) = refusal_at
+                            && bound.is_some_and(|bound| since >= bound)
+                            && since <= at
+                            && at.saturating_sub(since)
+                                <= crate::store::undated_stop_ms(AccountClient::QwenCode)
+                            && account_success.is_none_or(|done| done <= since)
+                            && self.left_limit().is_none_or(|left| left.since <= since)
+                        {
+                            self.remember_left_limit(since);
+                            self.effects.push((Effect::QuotaExhausted, since));
+                        }
+                        return;
+                    }
                     // The mark of this very failure, when nothing came after it.
                     self.limit_input = self.quota_mark.take();
-                    let subscription = error.is_subscription_quota();
                     self.binding.limit = Some(AdapterLimit {
                         kind: if subscription {
                             AdapterLimitKind::UsageLimit
@@ -787,7 +826,7 @@ impl Generation {
                     });
                     self.state(AdapterState::AtLimit, at);
                     if subscription {
-                        self.effects.push(Effect::QuotaExhausted);
+                        self.effects.push((Effect::QuotaExhausted, at));
                     }
                 }
                 Some(_) => {
@@ -799,20 +838,29 @@ impl Generation {
         }
         if let Some(prompt) = self.success_prompt.clone()
             && self.profile.current()
-            && let Some(auth) = prompt_evidence(&transcript.path, &prompt).success_auth
+            && let Some((auth, success_at)) =
+                prompt_evidence(&transcript.path, &prompt).success_auth
             && self.profile.current()
         {
             self.success_prompt = None;
             // The reading and the sign-in mark are the subscription's: a turn of an API-key
             // provider run in the same session says nothing about either.
             if auth.as_deref() == Some(SUBSCRIPTION_AUTH) {
-                self.effects.push(Effect::TurnSucceeded);
+                let success_at = success_at.or(self.last_stop).unwrap_or(at).min(at);
+                self.effects.push((Effect::TurnSucceeded, success_at));
             }
         }
     }
 
-    pub fn take_effects(&mut self) -> Vec<Effect> {
+    pub(crate) fn take_timed_effects(&mut self) -> Vec<(Effect, i64)> {
         std::mem::take(&mut self.effects)
+    }
+
+    pub fn take_effects(&mut self) -> Vec<Effect> {
+        self.take_timed_effects()
+            .into_iter()
+            .map(|(effect, _)| effect)
+            .collect()
     }
 }
 
@@ -855,6 +903,7 @@ fn named_work(body: &JsonObject, at: i64) -> Named {
 
 /// The API error of a prompt, as the session file's `qwen-code.api_error` event holds it.
 struct ApiError {
+    at: Option<i64>,
     status: u64,
     auth_type: Option<String>,
     message: Option<String>,
@@ -880,9 +929,9 @@ impl ApiError {
 #[derive(Default)]
 struct PromptEvidence {
     error: Option<ApiError>,
-    /// The auth type of the last `api_response` with status 200 that no error of the prompt
-    /// followed: `Some(None)` when that record names none.
-    success_auth: Option<Option<String>>,
+    /// The auth type and time of the last `api_response` with status 200 that no error of
+    /// the prompt followed.
+    success_auth: Option<(Option<String>, Option<i64>)>,
 }
 
 /// What the file's tail holds of `prompt`: the last `qwen-code.api_error`, and whether a
@@ -917,9 +966,14 @@ fn prompt_evidence(path: &Path, prompt: &str) -> PromptEvidence {
         if event["prompt_id"] != prompt {
             continue;
         }
+        let at = event["event.timestamp"]
+            .as_str()
+            .and_then(parse_limit_timestamp)
+            .or_else(|| row["timestamp"].as_str().and_then(parse_limit_timestamp));
         match event["event.name"].as_str() {
             Some("qwen-code.api_error") => {
                 evidence.error = event["status_code"].as_u64().map(|status| ApiError {
+                    at,
                     status,
                     auth_type: event["auth_type"].as_str().map(str::to_owned),
                     message: event["error_message"].as_str().map(str::to_owned),
@@ -928,7 +982,7 @@ fn prompt_evidence(path: &Path, prompt: &str) -> PromptEvidence {
                 evidence.success_auth = None;
             }
             Some("qwen-code.api_response") if event["status_code"].as_u64() == Some(200) => {
-                evidence.success_auth = Some(event["auth_type"].as_str().map(str::to_owned));
+                evidence.success_auth = Some((event["auth_type"].as_str().map(str::to_owned), at));
             }
             _ => {}
         }
