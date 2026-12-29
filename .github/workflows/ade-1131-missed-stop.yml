@@ -1,0 +1,112 @@
+name: ADE-1131 missed stop before and after R1
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1131-r1]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  evidence:
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        arm: [before, after]
+        include:
+          - arm: before
+            revision: 77d349e2b316d5aa4115054e3bdc3d174c6a752f
+            tree: faa07b301b7d6dbd169f011241e5e5b26ac297c1
+          - arm: after
+            revision: a3da6e5de74c57c08bfc70973a1073f4bd80c835
+            tree: d968c76eb2baacc665ae315a59ade90bb56ccc5c
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check the source tree and prepare the build
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+          test "$(git rev-parse 'HEAD^{tree}')" = "${{ matrix.tree }}"
+          git show -s --format='%H %T'
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            bash scripts/ci/hosted-setup.sh bun
+            mkdir -p /d/t
+            printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+          else
+            bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+          fi
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: cargo clippy --locked -p ade-core --tests --features sandbox -- -D warnings
+      - name: Check results by name and first failed assertion
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          errors=0
+          arm="${{ matrix.arm }}"
+          check_case() {
+            local name="$1" marker="$2" log="out/$1.log" rc=0
+            if [[ "$arm" == after ]]; then marker=PASS; fi
+            cargo test --locked -p ade-core --features sandbox --lib "$name" -- --show-output > "$log" 2>&1 || rc=$?
+            cat "$log"
+            if [[ "$marker" == PASS && $rc == 0 ]] &&
+               grep -Fq "::$name ... ok" "$log" &&
+               grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"; then
+              echo "CONTROL $name"
+            elif [[ "$marker" != PASS && $rc == 101 ]] &&
+                 grep -Fq "::$name ... FAILED" "$log" &&
+                 grep -Fq 'test result: FAILED. 0 passed; 1 failed; 0 ignored;' "$log" &&
+                 grep -Fq "$marker" "$log"; then
+              echo "EXPECTED $name"
+            else
+              echo "MISMATCH $name"
+              errors=$((errors+1))
+            fi
+          }
+          check_case codex_orderly_drain_keeps_a_polled_limit_after_an_abort "the final abort erased the live drain limit"
+          check_case undated_or_older_codex_rollout_evidence_leaves_a_known_stop "an undated start cleared a known stop"
+          check_case codex_recovered_token_limit_uses_the_stop_time_on_a_new_generation "a token-count-only stop must use its own date before evaluating reset, room or age"
+          check_case qwen_late_402_respects_its_date_and_subscription_success_on_the_bound_account "late evidence must keep its refusal time and account"
+          check_case codex_orderly_drain_clears_a_polled_limit_after_a_good_end PASS
+          if [[ "$arm" == after ]]; then
+            check_case a_codex_stop_before_the_next_turn_still_holds_its_account PASS
+            check_case codex_exit_keeps_a_limit_written_after_the_last_poll PASS
+            check_case codex_limit_written_during_a_core_crash_is_recovered_once PASS
+            check_case qwen_next_prompt_reads_the_previous_prompts_late_subscription_402 PASS
+            check_case one_codex_read_of_a_stop_and_a_later_good_end_leaves_no_hold PASS
+            check_case a_codex_stop_in_an_ordinary_terminal_does_not_hold_the_account PASS
+            check_case qwen_next_prompt_does_not_book_other_billing_evidence_as_subscription_quota PASS
+            check_case a_reset_sends_an_agent_in_the_persons_codex_folder_on_but_not_where_a_key_pays PASS
+            check_case a_reset_sends_no_agent_on_in_the_default_codex_folder_where_its_settings_name_another_payer PASS
+            check_case a_reset_sends_no_codex_agent_on_where_a_key_pays PASS
+            check_case a_standing_letter_checks_the_thread_in_an_adopted_codex_home PASS
+          fi
+          test "$errors" -eq 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1131-${{ matrix.os }}-${{ matrix.arm }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 3
