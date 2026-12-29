@@ -1,3 +1,4 @@
+import { followInApp } from "../shell/section-list";
 // The rows of «Ждёт вас» over all projects. A proposal, a question and a
 // permission request of a role's dialogue open in place and are answered
 // there, with the card and the form their own screens use. What else an agent
@@ -477,6 +478,8 @@ export function ClaudeCopyRow(props: {
   waiting: Waiting;
   project?: string;
 }) {
+  const planHref = () =>
+    `/?project=${encodeURIComponent(props.row.projectId)}&tab=settings#project-account-plan`;
   const words = strings.accounts.choice;
   const [state, setState] = createSignal<"sending" | "failed">();
   const answer = async (allowed: boolean) => {
@@ -515,6 +518,12 @@ export function ClaudeCopyRow(props: {
         >
           {words.claudeCopyDecline}
         </button>
+        <a
+          href={planHref()}
+          onClick={(event) => followInApp(event, planHref())}
+        >
+          {strings.overview.limits.projectAccounts}
+        </a>
       </div>
       <Show when={state() === "failed"}>
         <p role="alert">{strings.windowClose.saveFailed}</p>

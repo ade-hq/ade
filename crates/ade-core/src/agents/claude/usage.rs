@@ -43,16 +43,34 @@ pub struct Batch {
     pub more: bool,
 }
 
+// Only complete, individually bounded records can establish ownership or delivery.
+// A long transcript can have its first derived-from row after all the copied turns.
+fn ownership_rows(path: &Path) -> Option<impl Iterator<Item = Option<Value>>> {
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    Some(std::iter::from_fn(move || {
+        line.clear();
+        match reader
+            .by_ref()
+            .take(MAX_RECORD_BYTES + 1)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) => None,
+            Ok(n) if n as u64 <= MAX_RECORD_BYTES && line.ends_with(b"\n") => {
+                Some(serde_json::from_slice(&line).ok())
+            }
+            _ => Some(None),
+        }
+    }))
+}
+
 impl Generation {
     pub(crate) fn ownership_organization(&self) -> Option<Uuid> {
         let transcript = self.transcript().ok()??;
-        let file = File::open(transcript.path).ok()?;
         let mut organization = None;
-        for row in BufReader::new(file.take(MAX_RECORD_BYTES))
-            .lines()
-            .take(BATCH_LINES)
-        {
-            let row: Value = serde_json::from_str(&row.ok()?).ok()?;
+        for row in ownership_rows(&transcript.path)? {
+            let row = row?;
             if row.get("type").and_then(Value::as_str) != Some("session-owner") {
                 continue;
             }
@@ -87,15 +105,14 @@ impl Generation {
     }
 
     pub(crate) fn copy_organization(path: &Path, previous: &str) -> Option<Uuid> {
-        let file = File::open(path).ok()?;
-        let mut rows = BufReader::new(file.take(MAX_RECORD_BYTES)).lines();
-        let owner: Value = serde_json::from_str(&rows.next()?.ok()?).ok()?;
+        let mut rows = ownership_rows(path)?;
+        let owner = rows.next()??;
         if owner.get("type")?.as_str()? != "session-owner" {
             return None;
         }
         let organization = Uuid::parse_str(owner.get("organizationUuid")?.as_str()?).ok()?;
-        for row in rows.take(BATCH_LINES) {
-            let row: Value = serde_json::from_str(&row.ok()?).ok()?;
+        for row in rows {
+            let row = row?;
             if row.get("type").and_then(Value::as_str) != Some("derived-from")
                 || row.get("v").and_then(Value::as_u64) != Some(1)
             {
@@ -154,22 +171,9 @@ impl Generation {
     /// Copied rows carry forkedFrom. Only one new user row can acknowledge the
     /// message that reached the account question.
     pub(crate) fn ownership_message_delivered(path: &Path, prompt: &str) -> Option<bool> {
-        let file = File::open(path).ok()?;
         let mut completed = 0;
-        let mut reader = BufReader::new(file.take(MAX_RECORD_BYTES + 1));
-        let mut line = String::new();
-        let mut bytes = 0;
-        loop {
-            line.clear();
-            let count = reader.read_line(&mut line).ok()?;
-            if count == 0 {
-                return Some(completed == 1);
-            }
-            bytes += count as u64;
-            if bytes > MAX_RECORD_BYTES || !line.ends_with('\n') {
-                return None;
-            }
-            let row: Value = serde_json::from_str(&line).ok()?;
+        for row in ownership_rows(path)? {
+            let row = row?;
             if row["type"] != "user"
                 || row.get("forkedFrom").is_some()
                 || row["message"]["role"] != "user"
@@ -192,6 +196,7 @@ impl Generation {
                 }
             }
         }
+        Some(completed == 1)
     }
 
     /// Whether the Resume preflight, which looks under the generation's home, finds this file.
@@ -572,6 +577,9 @@ fn decode(line: &[u8], launch_model: Option<&str>, at: i64) -> Result<Option<Row
     if !row.is_object() {
         return Err(());
     }
+    if row.get("forkedFrom").is_some() {
+        return Ok(None);
+    }
     if row["type"] == "system" && row["subtype"] == "compact_boundary" {
         return Ok(Some(Row::Compaction));
     }
@@ -621,6 +629,66 @@ fn decode(line: &[u8], launch_model: Option<&str>, at: i64) -> Result<Option<Row
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_long_copy_keeps_its_owner_and_its_new_message() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.jsonl");
+        let org = Uuid::now_v7();
+        let previous = Uuid::now_v7().to_string();
+        let mut file = File::create(&path).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"session-owner","organizationUuid":org})
+        )
+        .unwrap();
+        let history =
+            json!({"type":"user","forkedFrom":{"sessionId":previous},"text":"x".repeat(30000)})
+                .to_string();
+        for _ in 0..300 {
+            writeln!(file, "{history}").unwrap();
+        }
+        assert!(file.metadata().unwrap().len() > MAX_RECORD_BYTES);
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"derived-from","v":1,"sessions":{"0":{
+            "type":"claude_code_session","id":previous,"via":"branch"}}})
+        )
+        .unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"user","message":{"role":"user","content":"Continue"}})
+        )
+        .unwrap();
+        drop(file);
+        assert_eq!(Generation::copy_organization(&path, &previous), Some(org));
+        assert_eq!(
+            Generation::ownership_message_delivered(&path, "Continue"),
+            Some(true)
+        );
+        fs::write(&path, vec![b'x'; MAX_RECORD_BYTES as usize + 1]).unwrap();
+        assert_eq!(
+            Generation::ownership_message_delivered(&path, "Continue"),
+            None
+        );
+    }
+
+    #[test]
+    fn only_new_turns_on_the_copy_count_for_usage_and_compaction() {
+        let mut answer = json!({"type":"assistant","message":{"id":"new","model":"opus","usage":{"input_tokens":7,"output_tokens":9}}});
+        let mut boundary = json!({"type":"system","subtype":"compact_boundary"});
+        let read = |value: &Value| decode(value.to_string().as_bytes(), None, 0).unwrap();
+        assert!(matches!(read(&answer), Some(Row::Usage(_))));
+        assert!(matches!(read(&boundary), Some(Row::Compaction)));
+        for row in [&mut answer, &mut boundary] {
+            row["forkedFrom"] = json!({"sessionId":"previous"});
+            assert!(read(row).is_none());
+        }
+    }
 
     #[test]
     fn a_copy_receipt_needs_exactly_one_new_user_message() {

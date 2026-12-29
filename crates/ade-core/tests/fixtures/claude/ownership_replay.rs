@@ -904,3 +904,60 @@ fn a_stopped_role_can_continue_the_proven_copy_of_its_conversation() {
             .any(|args| args[0] == "--resume" && args[1] == NEW_ID)
     );
 }
+
+#[test]
+fn a_later_confirmed_turn_allows_a_second_move_without_confirming_the_first_message() {
+    let Some((mut setup, first_move, _)) = scene(false, DialogAt::FirstMessage) else {
+        return;
+    };
+    let tab = setup.tab();
+    let generation = setup.generation() + 1;
+    setup.fixture.mv_wait(&first_move["move_id"], "done");
+    let mut input = Typist::attach(&setup.fixture, &tab);
+    ok(input.type_text(&setup.fixture, generation, &format!("{MESSAGE}\r")));
+    poll("the copy is written", || {
+        terminal_has(&mut setup.fixture, &tab, "Copy ready").then_some(())
+    });
+    let copy = setup.carried().with_file_name(format!("{NEW_ID}.jsonl"));
+    setup
+        .fixture
+        .mv_resumed(&tab, generation, &json!(NEW_ID), &copy);
+    let uncertain = |row: &Value| {
+        row["agent"]["notes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ownership_delivery_unconfirmed"))
+    };
+    poll("the manual line has no delivery receipt", || {
+        let row = setup.fixture.mv_tab(&tab);
+        (row["agent"]["session"]["id"] == NEW_ID && uncertain(&row)).then_some(())
+    });
+    ok(input.type_text(&setup.fixture, generation, &format!("{NEXT_MESSAGE}\r")));
+    poll("the next message reached the copy", || {
+        (message_count(&copy, NEXT_MESSAGE) == 1).then_some(())
+    });
+    drop(input);
+    for event in ["UserPromptSubmit", "Stop"] {
+        setup.fixture.mv_report(&tab,generation,Some(event),json!({
+            "hook_event_name":event,"session_id":NEW_ID,"transcript_path":copy,"prompt":NEXT_MESSAGE
+        }));
+    }
+    let copied = json!({"terminal":setup.fixture.mv_tab(&tab)});
+    setup.fixture.mv_idle(&copied);
+    assert!(uncertain(&setup.fixture.mv_tab(&tab)));
+    setup.fixture.mv_at_limit(&copied);
+    let (third, home) = setup.fixture.mv_account("claude-third", "none");
+    let next = ok(setup.fixture.mv_move(&copied, generation, &third))["move"].clone();
+    assert_eq!(next["vendor_session_id"], NEW_ID);
+    setup.fixture.mv_wait_generation(&tab, generation + 1);
+    let transcript = home
+        .join("projects/fixture")
+        .join(format!("{NEW_ID}.jsonl"));
+    setup
+        .fixture
+        .mv_resumed(&tab, generation + 1, &json!(NEW_ID), &transcript);
+    let done = setup.fixture.mv_wait(&next["move_id"], "done");
+    assert_eq!(done["outcome"], "moved");
+    assert_eq!(done["to_account_id"], third);
+    assert_eq!(message_count(&transcript, MESSAGE), 1);
+}

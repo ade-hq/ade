@@ -2158,7 +2158,7 @@ export const ru: typeof en = {
       moveStartAgain: (role: string) => `${role}: запустите агента снова`,
       moveTo: "Аккаунт",
       moveClaudeCopy: (account: string) =>
-        `Claude скопирует этот разговор в аккаунт ${account}. Там будут видны вся история и файлы, которые прочитал Claude.`,
+        `Claude скопирует этот разговор в аккаунт «${account}». Там будут видны вся история и файлы, которые прочитал Claude.`,
       moveCopyApproval: (account: string) =>
         `Переход ждёт вас: разрешите передать разговор аккаунту ${account}`,
       copyQuestion: "Claude ждёт вашего ответа о продолжении разговора.",
@@ -6702,6 +6702,8 @@ export const ru: typeof en = {
       claudeCopyAsk: (accounts: readonly string[]) =>
         `При переходе между аккаунтами Claude копирует разговор. На новом аккаунте будут видны вся история и файлы, которые прочитал Claude. Разрешить для аккаунтов: ${namedAccounts(accounts)}?`,
       claudeCopyAllow: "Разрешить",
+      claudeCopyAllowed:
+        "Вы разрешили переносить разговоры Claude между аккаунтами этого проекта.",
       claudeCopyDecline: "Не разрешать",
       toAllNote:
         "После перехода adehq сам выберет программу, модель и аккаунт с остатком для запусков, где вы их не назвали, и продолжит работу на другой подписке, когда лимит кончится.",

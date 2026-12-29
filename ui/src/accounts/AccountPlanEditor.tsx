@@ -408,7 +408,9 @@ export function AccountPlanEditor(props: {
         () => undefined,
       );
     try {
-      const value = await actions.getPlan(project);
+      const value = await actions.getPlan(project, () => {
+        void pacer.poke();
+      });
       const settings =
         value.mode === "legacy" && project
           ? await actions.getProject(project).then(
@@ -903,7 +905,10 @@ export function AccountPlanEditor(props: {
             </Show>
             <Show when={askAboutCopy() || canWithdrawCopy()}>
               <div class="account-choice-now">
-                <Show when={askAboutCopy()}>
+                <Show
+                  when={askAboutCopy()}
+                  fallback={<p>{words.claudeCopyAllowed}</p>}
+                >
                   <p>{words.claudeCopyAsk(copyLabels())}</p>
                 </Show>
                 <div class="account-choice-buttons">

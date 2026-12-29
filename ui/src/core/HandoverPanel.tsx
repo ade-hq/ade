@@ -704,8 +704,12 @@ export function HandoverPanel(props: {
       else if (client() === "qwen_code" || client() === "antigravity")
         lines.push(text.lines.unchecked(strings.accounts.clients[client()]));
     }
-    if (shownAccountMoves())
+    if (shownAccountMoves()) {
+      const target = accounts().find((entry) => entry.id === shownAccountId());
+      if (client() === "claude_code" && target)
+        lines.push(strings.terminal.role.moveClaudeCopy(target.label));
       lines.push(text.lines.move, text.lines.moveChecked);
+    }
     return lines;
   };
 

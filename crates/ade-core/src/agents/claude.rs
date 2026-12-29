@@ -266,6 +266,10 @@ pub struct Generation {
     clear_transcript_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ownership_copied_from: Option<String>,
+    // None until the copied session reports its own later prompt. A Stop
+    // confirms rest, without acknowledging the message that triggered the copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) copy_turn_finished: Option<bool>,
     /// Qwen Code: the prompt whose `StopFailure` was a `billing_error` and whose HTTP status
     /// the session file has not yet confirmed (adapters.md 6.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -441,6 +445,7 @@ impl Generation {
             context_used_percent: None,
             clear_transcript_path: None,
             ownership_copied_from: None,
+            copy_turn_finished: None,
             quota_prompt: None,
             success_prompt: None,
             effects: Vec::new(),
@@ -587,9 +592,30 @@ impl Generation {
     }
 
     pub fn confirmed_idle(&self, last_write: Option<i64>) -> bool {
-        !self.ownership_delivery_unconfirmed()
+        (!self.ownership_delivery_unconfirmed() || self.copy_turn_finished == Some(true))
             && self.binding.idle_confirmed_at.is_some()
             && last_write.is_none_or(|at| self.last_input == Some(at))
+    }
+
+    pub(crate) fn observe_copy_turn(&mut self, report: &ReportArgs) {
+        if !self.ownership_delivery_unconfirmed()
+            || self.ownership_copied_from.is_none()
+            || report.source != AdapterReportSource::ClaudeHook
+            || self.binding.session.verification != AdapterVerification::Verified
+            || report.payload["session_id"].as_str() != self.binding.session.id.as_deref()
+        {
+            return;
+        }
+        match report.event.as_deref() {
+            Some("UserPromptSubmit") if !super::client_began(report) => {
+                self.copy_turn_finished = Some(false)
+            }
+            Some("Stop" | "StopFailure") if self.copy_turn_finished == Some(false) => {
+                self.copy_turn_finished = Some(true)
+            }
+            Some("Interrupt") => self.copy_turn_finished = None,
+            _ => {}
+        }
     }
 
     pub(crate) fn ownership_copy_delivery(&self, previous: &str) -> Option<bool> {
@@ -1048,6 +1074,7 @@ impl Generation {
 
     pub(super) fn bind(&mut self, id: &str, by: AdapterBoundBy, at: i64) {
         self.ownership_copied_from = None;
+        self.copy_turn_finished = None;
         self.compaction_observed_at = None;
         self.compaction_reread = None;
         self.compaction_half = None;

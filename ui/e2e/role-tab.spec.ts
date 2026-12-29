@@ -5318,6 +5318,9 @@ test.describe("account move", () => {
         path: info.outputPath(`ade-531-move-ru-${width}.png`),
         animations: "disabled",
       });
+      await expect(
+        held.form.getByRole("button", { name: "Перенести", exact: true }),
+      ).toBeEnabled();
 
       // Where no account changes by itself the header promises nothing, and
       // the form still says what the move costs.

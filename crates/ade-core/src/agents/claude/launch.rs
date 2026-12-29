@@ -567,6 +567,7 @@ impl LaunchPlan {
                 confirmation: None,
                 clear_transcript_path: None,
                 ownership_copied_from: None,
+                copy_turn_finished: None,
                 quota_prompt: None,
                 success_prompt: None,
                 effects: Vec::new(),

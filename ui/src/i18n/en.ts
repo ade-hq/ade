@@ -6657,6 +6657,8 @@ export const en = {
       claudeCopyAsk: (accounts: readonly string[]) =>
         `When moving between accounts, Claude copies the conversation. Its whole history and the files Claude has read will be visible on the new account. Allow this for ${namedAccounts(accounts)}?`,
       claudeCopyAllow: "Allow",
+      claudeCopyAllowed:
+        "You allowed Claude conversations to be copied between accounts in this project.",
       claudeCopyDecline: "Don't allow",
       toAllNote:
         "After the switch adehq itself picks the program, the model and an account with some limit left for starts where you name none, and continues on another subscription when a limit runs out.",

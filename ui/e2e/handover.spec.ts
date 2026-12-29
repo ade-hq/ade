@@ -3805,3 +3805,49 @@ for (const [engine, name, address, shown] of [
     await fitsWidth(page, 390);
   });
 }
+
+for (const width of [390, 1440]) {
+  test(`@chromium @webkit ADE-1133 only a Claude continuation changing accounts discloses the copy at ${width}`, async ({
+    page,
+  }, info) => {
+    await start(page, width, { managedClaude: true, terminals: [idle] });
+    const form = await openPanel(await singleAgent(page));
+    const disclosure = form.getByText(/Claude скопирует этот разговор/);
+    await expect(disclosure).toHaveCount(0);
+    await choose(form, "Аккаунт", /^Вторая подписка/);
+    await expect(disclosure).toContainText("в аккаунт «Вторая подписка»");
+    await disclosure.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`ade-1133-replace-ru-${width}.png`),
+      animations: "disabled",
+    });
+  });
+  for (const [note, words] of [
+    [
+      "ownership_question",
+      "Claude ждёт вашего ответа о продолжении разговора.",
+    ],
+    [
+      "ownership_delivery_unconfirmed",
+      "Проверьте, получил ли Claude сообщение в копии разговора.",
+    ],
+  ] as const) {
+    test(`@chromium @webkit ADE-1133 the role tab shows ${note} at ${width}`, async ({
+      page,
+    }, info) => {
+      await start(page, width, {
+        terminals: [
+          { ...working, agent: { ...working.agent!, notes: [note] } },
+        ],
+      });
+      const header = await singleAgent(page);
+      const warning = header.getByText(words, { exact: true });
+      await expect(warning).toBeVisible();
+      await warning.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`ade-1133-${note}-ru-${width}.png`),
+        animations: "disabled",
+      });
+    });
+  }
+}

@@ -1,5 +1,17 @@
 //! The ownership question in Claude Code's rendered terminal.
 
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+enum OwnerCheck {
+    #[default]
+    Ready,
+    Checking,
+    ScreenChanged,
+    RetryAt(Instant),
+    Done,
+}
+
 const MISMATCH: &str = "This session belongs to another account";
 const COPY: &str = "Copy this session to ";
 const DISCLOSURE: &str = "Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.";
@@ -17,7 +29,7 @@ pub(super) struct Ownership {
     chosen_login: Option<String>,
     pub(super) copy_login: Option<String>,
     checking_copy: bool,
-    automatic_screen: Option<Dialog>,
+    owner_check: OwnerCheck,
     pub(super) delivery: Delivery,
     pub(super) recovery: bool,
     pub(super) owner_selected_account: bool,
@@ -76,6 +88,10 @@ impl Ownership {
         true
     }
 
+    pub(super) fn end_copy_check(&mut self) {
+        self.checking_copy = false;
+    }
+
     pub(super) fn observe(&mut self, screen: Option<Dialog>) -> bool {
         if screen == self.screen {
             return false;
@@ -83,20 +99,51 @@ impl Ownership {
         if matches!(screen, Some(Dialog::Choose { .. })) {
             self.copy_login = None;
             self.chosen_login = None;
-            self.checking_copy = false;
         }
-        self.automatic_screen = None;
+        self.owner_check = match self.owner_check {
+            OwnerCheck::Checking | OwnerCheck::ScreenChanged => OwnerCheck::ScreenChanged,
+            _ => OwnerCheck::Ready,
+        };
         self.screen = screen;
         true
     }
 
-    pub(super) fn automatic_screen(&mut self) -> Option<Dialog> {
-        let screen = self.screen.as_ref()?;
-        if self.automatic_screen.as_ref() == Some(screen) || self.copy_key(screen).is_none() {
-            return None;
+    pub(super) fn begin_owner_check(&mut self, now: Instant) -> Option<Dialog> {
+        match self.owner_check {
+            OwnerCheck::Ready => {}
+            OwnerCheck::RetryAt(at) if now >= at => {}
+            _ => return None,
         }
-        self.automatic_screen = Some(screen.clone());
+        let screen = self.screen.as_ref()?;
+        self.copy_key(screen)?;
+        self.owner_check = OwnerCheck::Checking;
         Some(screen.clone())
+    }
+
+    pub(super) fn finish_owner_check(&mut self, login: Option<&str>, now: Instant) -> bool {
+        if matches!(self.owner_check, OwnerCheck::ScreenChanged) {
+            self.owner_check = OwnerCheck::Ready;
+            return false;
+        }
+        if !matches!(self.owner_check, OwnerCheck::Checking) {
+            return false;
+        }
+        let Some(login) = login else {
+            self.owner_check = OwnerCheck::RetryAt(now + Duration::from_secs(30));
+            return false;
+        };
+        if self.screen.as_ref().and_then(Dialog::login) != Some(login) {
+            self.owner_check = OwnerCheck::Done;
+            return false;
+        }
+        // If the write cannot go through, check the login again before retrying.
+        self.owner_check = OwnerCheck::RetryAt(now + Duration::from_secs(30));
+        true
+    }
+
+    pub(super) fn sent_automatic_key(&mut self, key: &[u8]) {
+        self.owner_check = OwnerCheck::Done;
+        self.answered(key);
     }
 
     pub(super) fn copy_key(&self, expected: &Dialog) -> Option<&'static [u8]> {
@@ -293,6 +340,47 @@ mod tests {
             Some(Dialog::Unknown)
         ));
         assert!(dialog("How does a Claude Code account copy work?").is_none());
+    }
+
+    #[test]
+    fn an_unanswered_owner_check_can_retry_but_a_sent_key_cannot() {
+        let mut ownership = Ownership::default();
+        ownership.observe(dialog(CHOOSE));
+        let now = Instant::now();
+        let later = now + Duration::from_secs(30);
+        let login = "after@example.invalid";
+        let first = ownership.begin_owner_check(now).unwrap();
+        assert!(ownership.begin_owner_check(later).is_none());
+        assert!(!ownership.finish_owner_check(None, now));
+        assert!(
+            ownership
+                .begin_owner_check(later - Duration::from_millis(1))
+                .is_none()
+        );
+        assert!(ownership.begin_owner_check(later).unwrap() == first);
+        assert!(!ownership.finish_owner_check(Some("other@example.invalid"), later));
+        assert!(
+            ownership
+                .begin_owner_check(later + Duration::from_secs(60))
+                .is_none()
+        );
+
+        ownership.observe(None);
+        ownership.observe(dialog(CHOOSE));
+        assert!(ownership.begin_owner_check(now).is_some());
+        ownership.observe(None);
+        ownership.observe(dialog(CHOOSE));
+        assert!(ownership.begin_owner_check(now).is_none());
+        assert!(!ownership.finish_owner_check(Some(login), now));
+        assert!(ownership.begin_owner_check(now).is_some());
+        assert!(ownership.finish_owner_check(Some(login), now));
+        ownership.sent_automatic_key(b"\r");
+        assert!(ownership.begin_owner_check(later).is_none());
+        ownership.copy_login = Some(login.into());
+        assert!(ownership.begin_copy_check(login));
+        assert!(!ownership.begin_copy_check(login));
+        ownership.end_copy_check();
+        assert!(ownership.begin_copy_check(login));
     }
 
     #[test]

@@ -8,7 +8,7 @@ import {
   teamProject,
   terminals,
 } from "./support/control-core";
-import { addCoreBridge, type FixtureBuild } from "./support/core-build";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 type PlanScenario =
   | "empty"
@@ -21,7 +21,8 @@ type PlanScenario =
   | "failed"
   | "silent"
   | "preview"
-  | "automatic-preview";
+  | "automatic-preview"
+  | "copy";
 
 type Setup = FixtureBuild & {
   project: typeof teamProject;
@@ -52,7 +53,10 @@ type Probe = {
 };
 
 function bridge(setup: Setup) {
-  localStorage.setItem("ade.ui.language.v1", "en");
+  localStorage.setItem(
+    "ade.ui.language.v1",
+    setup.scenario === "copy" ? "ru" : "en",
+  );
   const core = {
     build: setup.build,
     version: "0.1.0",
@@ -161,6 +165,18 @@ function bridge(setup: Setup) {
           ]
         : [],
   };
+  if (setup.scenario === "copy") {
+    const pair = setup.accounts.slice(0, 2);
+    plan = {
+      ...plan,
+      plan: { auto_move: true, allowed: pair.map(allowed), overflow: [] },
+      claude_copy_accounts: {
+        ask: true,
+        approved: [],
+        eligible: pair.map((row) => row.id),
+      },
+    };
+  }
   const callbacks = new Map<number, (message: unknown) => void>();
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
@@ -980,3 +996,45 @@ test("@chromium @nightly-webkit ADE-945 a reopened removal check can answer whil
     question.getByText(`Agents of ${teamProject.name} will have no account.`),
   ).toBeVisible({ timeout: 3_000 });
 });
+
+for (const width of [390, 1440]) {
+  test(`@chromium @webkit ADE-1133 copy approval links to the project plan at ${width}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await fixture(page, "copy");
+    await page.goto("/?section=overview");
+    const row = page.locator(`[data-waiting="claude-copy:${teamProject.id}"]`);
+    await row.locator("button.waiting-row").click();
+    const link = row.getByRole("link", { name: "Аккаунты проекта" });
+    await expect(link).toHaveAttribute(
+      "href",
+      `/?project=${teamProject.id}&tab=settings#project-account-plan`,
+    );
+    for (const [view, scope] of [
+      ["waiting", row],
+      ["plan", page.locator("#project-account-plan")],
+    ] as const) {
+      const allow = scope.getByRole("button", {
+        name: "Разрешить",
+        exact: true,
+      });
+      await expect(allow).toBeEnabled();
+      await expect(
+        scope.getByRole("button", { name: "Не разрешать", exact: true }),
+      ).toBeEnabled();
+      await expect(scope).toContainText(
+        "При переходе между аккаунтами Claude копирует разговор",
+      );
+      await page.evaluate(() => document.fonts.ready);
+      await allow.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await shot(page, {
+        path: info.outputPath(`ade-1133-${view}-ru-${width}.png`),
+        animations: "disabled",
+      });
+      if (view === "waiting") await link.click();
+    }
+  });
+}

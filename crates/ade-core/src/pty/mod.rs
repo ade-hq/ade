@@ -101,7 +101,21 @@ enum ClaudeReport {
     Rejected,
 }
 
+// Releases the in-flight check also on a missing status answer, a changed
+// generation, or an early return before the store accepts the new binding.
+struct CopyCheck(Arc<Running>);
+impl Drop for CopyCheck {
+    fn drop(&mut self) {
+        self.0
+            .ownership_dialog
+            .lock()
+            .expect("ownership dialog poisoned")
+            .end_copy_check();
+    }
+}
+
 struct OwnershipCopy {
+    _check: CopyCheck,
     previous: String,
     login: String,
     path: std::path::PathBuf,
@@ -760,6 +774,7 @@ impl Manager {
         {
             return None;
         }
+        let check = CopyCheck(running);
         let owner = service.claude_resume_owner(&account, cwd.as_path())?;
         if owner.login != login || owner.organization != organization {
             return None;
@@ -772,6 +787,7 @@ impl Manager {
             }
         };
         Some(OwnershipCopy {
+            _check: check,
             previous: state.binding.session.id?,
             login,
             path,
@@ -841,6 +857,9 @@ impl Manager {
         } else {
             state.report(report, at)
         };
+        if accepted && !copied {
+            state.observe_copy_turn(report);
+        }
         if accepted && process.claude_resume {
             let mut ownership = process
                 .ownership_dialog

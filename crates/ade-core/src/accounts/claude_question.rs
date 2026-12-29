@@ -162,6 +162,27 @@ pub(crate) struct Proofs {
     copy_owners: Mutex<HashMap<String, CopyOwner>>,
 }
 
+fn revoke_for_owner(previous: Option<&ClaudeOwner>, current: Option<&ClaudeOwner>) -> bool {
+    current.is_none() || previous.is_some_and(|known| Some(known) != current)
+}
+
+#[test]
+fn a_first_known_owner_keeps_consent_but_a_changed_or_lost_owner_does_not() {
+    let a = ClaudeOwner {
+        login: "a".into(),
+        organization: uuid::Uuid::now_v7(),
+    };
+    let b = ClaudeOwner {
+        login: "b".into(),
+        organization: a.organization,
+    };
+    assert!(!revoke_for_owner(None, Some(&a)));
+    assert!(!revoke_for_owner(Some(&a), Some(&a)));
+    assert!(revoke_for_owner(Some(&a), Some(&b)));
+    assert!(revoke_for_owner(Some(&a), None));
+    assert!(revoke_for_owner(None, None));
+}
+
 struct CopyOwner {
     folder: FileId,
     at: i64,
@@ -249,7 +270,7 @@ impl Proofs {
         if previous.is_some_and(|previous| previous.at > at) {
             return Ok(false);
         }
-        if owner.is_none() || previous.is_some_and(|previous| previous.owner.as_ref() != owner) {
+        if revoke_for_owner(previous.and_then(|known| known.owner.as_ref()), owner) {
             store.revoke_claude_copy_account(id)?;
         }
         owners.insert(

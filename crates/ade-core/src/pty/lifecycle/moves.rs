@@ -4065,11 +4065,19 @@ fn answer_ownership(
             .ownership_dialog
             .lock()
             .expect("ownership dialog poisoned")
-            .automatic_screen()?;
+            .begin_owner_check(Instant::now())?;
         (target, row.cwd_canonical, screen)
     };
-    let owner = service.claude_resume_owner(&target, cwd.as_path())?;
-    if screen.login() != Some(owner.login.as_str()) {
+    let owner = service.claude_resume_owner(&target, cwd.as_path());
+    if !process
+        .ownership_dialog
+        .lock()
+        .expect("ownership dialog poisoned")
+        .finish_owner_check(
+            owner.as_ref().map(|owner| owner.login.as_str()),
+            Instant::now(),
+        )
+    {
         return None;
     }
     let _lifecycle = session.lifecycle.lock().expect("PTY lifecycle poisoned");
@@ -4107,7 +4115,7 @@ fn answer_ownership(
         .ok()?
         .submit(key.to_vec())
         .ok()?;
-    ownership.answered(key);
+    ownership.sent_automatic_key(key);
     Some(())
 }
 
