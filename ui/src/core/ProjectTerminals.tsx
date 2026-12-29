@@ -1719,7 +1719,6 @@ export function ProjectTerminals(props: {
   const lettersShown = () => hasLetters() && selectedView() === "letters";
   const regularViews = createMemo(
     () =>
-      !wide() &&
       !lettersShown() &&
       (isRole() || detectedDialogueAvailable()) &&
       !managed() &&
@@ -1800,13 +1799,14 @@ export function ProjectTerminals(props: {
   };
   const views = (forLetters: boolean) => {
     const choices = (): readonly RoleView[] => {
-      if (!hasLetters()) return roleViews;
+      if (!hasLetters() || (!forLetters && wide())) return roleViews;
       if (managed()) return ["dialogue", "letters"];
       return ["terminal", "dialogue", "letters"];
     };
     return (
       <div
         class={forLetters ? "role-views agent-letter-views" : "role-views"}
+        hidden={!forLetters && wide()}
         role="group"
         ref={(element) => {
           if (forLetters) lettersViews = element;
@@ -2109,7 +2109,11 @@ export function ProjectTerminals(props: {
                 : showDialogue
             }
             lettersEntry={
-              <Show when={hasLetters() && !lettersShown() && !regularViews()}>
+              <Show
+                when={
+                  hasLetters() && !lettersShown() && (wide() || !regularViews())
+                }
+              >
                 <button
                   type="button"
                   class="quiet role-tab-letters"

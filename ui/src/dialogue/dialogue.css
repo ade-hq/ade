@@ -12,6 +12,10 @@
   background: var(--surface);
 }
 
+.role-views[hidden] {
+  display: none;
+}
+
 .role-views > button {
   border-color: transparent;
   border-radius: 999px;
