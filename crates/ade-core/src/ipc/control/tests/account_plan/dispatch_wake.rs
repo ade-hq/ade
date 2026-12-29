@@ -1629,7 +1629,7 @@ async fn codex_brings_held_mail_on_a_yes_and_later_mail_needs_room() {
 
     let hand_in = json!({
         "task_id":first_task, "result":"ready", "summary":"First assignment complete",
-        "report":"The first dispatch was read and its assignment is complete.", "not_done":[],
+        "report":"The first dispatch was read and its assignment is complete.",
     });
     ok(&receiver
         .mutation("task.return", hand_in, Uuid::now_v7())
@@ -2304,21 +2304,23 @@ async fn an_unconfirmed_resume_stays_visible_while_an_undated_limit_holds() {
     let (resumed, _) = team
         .resume_with_unknown_limit_confirmation(&worker, &account, &launches)
         .await;
+    assert_one_letter(&core, &resumed);
     let terminal = resumed["terminal"]["id"].as_str().unwrap();
     let generation = resumed["terminal"]["generation"].as_u64().unwrap();
     let shared = core.service().store_handle().unwrap();
     let store = shared.lock().unwrap();
-    let (_, limit) = store.undated_limit(terminal, generation).unwrap().unwrap();
-    let mut binding = store
-        .claude_generation(terminal, generation)
+    let state = store.claude_generation(terminal, generation).unwrap().unwrap();
+    let binding = &state.binding;
+    assert_eq!(binding.state, AdapterState::Starting);
+    assert_eq!(binding.session.verification, AdapterVerification::Pending);
+    assert!(state.prompt_passed());
+    // The mail prompt leaves the new generation starting. The old stop still gates a press.
+    let limit = store
+        .limit_before_press(terminal, generation + 1, &binding.session, Some(&account.id))
         .unwrap()
-        .unwrap()
-        .binding;
+        .filter(|limit| limit.resets_at.is_none())
+        .expect("the earlier undated stop still holds");
     let at = now();
-    // Query the wait once the adapter has failed to confirm the resumed start.
-    binding.state = AdapterState::Starting;
-    binding.state_since = timestamp(at);
-    binding.session.verification = AdapterVerification::Pending;
     let assert_wait = |time| {
         let shown = read(
             &store,
@@ -2327,8 +2329,8 @@ async fn an_unconfirmed_resume_stays_visible_while_an_undated_limit_holds() {
                 project: Some(&team.project),
                 state: State::Running,
                 generation,
-                binding: &binding,
-                prompted: true,
+                binding,
+                prompted: state.prompt_passed(),
                 asked: Asked {
                     silent: Some(time - at),
                     ..Asked::default()

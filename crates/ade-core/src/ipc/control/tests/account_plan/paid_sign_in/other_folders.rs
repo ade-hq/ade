@@ -648,12 +648,13 @@ async fn qwen_names_held_mail_before_bringing_it_on_a_confirmed_resume() {
     assert_account(ok(&replied), account);
     let resumed = made.qwen.recv_timeout(BOUND).unwrap();
     assert_eq!(resumed.session, made.session);
-    let expected = crate::agents::open_wait::read_mail(1);
+    let inbox = crate::agents::open_wait::read_mail(1);
+    let prompt = crate::agents::open_wait::first_message(&inbox);
     assert_eq!(
         resumed
             .args
             .iter()
-            .filter(|arg| *arg == &format!("--prompt-interactive={expected}"))
+            .filter(|arg| *arg == &format!("--prompt-interactive={prompt}"))
             .count(),
         1,
         "{:?}",

@@ -2,6 +2,7 @@ import type {
   Common_AdapterRole,
   Common_ControlSet,
   Common_Terminal,
+  Common_Waits,
 } from "../ipc/wire.generated";
 
 export const UNREAD_WAIT = "unread_wait";
@@ -25,6 +26,12 @@ export function usesUnreadWait(
   );
 }
 
+export const heldDispatchWait = (wait: Common_Waits | undefined) =>
+  wait?.reason === "limit" && wait.id.startsWith("limit_dispatch:");
+
+export const undatedLimitWait = (wait: Common_Waits | undefined) =>
+  wait?.reason === "limit" && wait.id.startsWith("limit_undated:");
+
 /** Before routing was available, worker and reviewer waits could be addressed to their leads. */
 export function ownerTerminalMail(
   terminal: Common_Terminal,
@@ -41,7 +48,10 @@ export function ownerTerminalMail(
     seatPending ||
     (usesUnreadWait(features, set, terminal.state) && !unreadWait);
   if (!hideWait && (!hideMark || !terminal.unread_mail)) return terminal;
-  const clearCount = hideMark && (hideWait || !unreadWait);
+  // The limit line counts the letters even when the separate unread mark is hidden.
+  const limitLine =
+    undatedLimitWait(terminal.waits) || heldDispatchWait(terminal.waits);
+  const clearCount = hideMark && (hideWait || !unreadWait) && !limitLine;
   return {
     ...terminal,
     waits: hideWait ? undefined : terminal.waits,

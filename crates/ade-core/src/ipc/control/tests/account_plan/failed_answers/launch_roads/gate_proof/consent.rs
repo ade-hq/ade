@@ -289,13 +289,16 @@ async fn antigravity_brings_held_mail_on_a_confirmed_resume() {
             .windows(2)
             .any(|pair| pair[0] == "--conversation" && pair[1] == session)
     );
-    let expected = crate::agents::open_wait::read_mail(1);
-    assert!(
+    let inbox = crate::agents::open_wait::read_mail(1);
+    let prompt = crate::agents::open_wait::first_message(&inbox);
+    assert_eq!(
         launch
             .args
             .iter()
-            .any(|arg| arg == &format!("--prompt-interactive={expected}")),
-        "the confirmed Antigravity resume omitted its letter: {:?}",
+            .filter(|arg| *arg == &format!("--prompt-interactive={prompt}"))
+            .count(),
+        1,
+        "the confirmed Antigravity resume must bring one inbox prompt and its wait: {:?}",
         launch.args
     );
     let (mut receiver, _) = case.core.capability(&launch).await;

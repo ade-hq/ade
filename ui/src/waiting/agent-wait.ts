@@ -10,6 +10,9 @@ import type {
 import { accountNamed } from "../core/comes-back";
 import { moveBlockedText } from "../core/moves";
 import { strings } from "../strings";
+import { heldDispatchWait, undatedLimitWait } from "./unread";
+
+export { heldDispatchWait, undatedLimitWait };
 
 export function agentWait(terminal: Common_Terminal): Common_Waits | undefined {
   const { waits } = terminal;
@@ -18,12 +21,6 @@ export function agentWait(terminal: Common_Terminal): Common_Waits | undefined {
     return undefined;
   return waits;
 }
-
-export const heldDispatchWait = (wait: Common_Waits | undefined) =>
-  wait?.reason === "limit" && wait.id.startsWith("limit_dispatch:");
-
-export const undatedLimitWait = (wait: Common_Waits | undefined) =>
-  wait?.reason === "limit" && wait.id.startsWith("limit_undated:");
 
 /** A letter waits for room that adehq cannot ask about: the person starts the agent. */
 export const letterWait = (wait: Common_Waits | undefined) =>
@@ -132,8 +129,14 @@ export function waitReason(
 
 /** The title where no small line stands under it: a kept letter says why there too. */
 export function waitSentence(terminal: Common_Terminal, wait: Common_Waits) {
-  if (undatedLimitWait(wait))
-    return undatedTabLine(wait, terminal.agent?.client ?? "codex");
+  if (undatedLimitWait(wait)) {
+    const client = terminal.agent?.client ?? "codex";
+    return noLimitReader(wait)
+      ? strings.waiting.undatedLimit.adviceWithoutReader(
+          strings.accounts.clients[client],
+        )
+      : undatedTabLine(wait, client);
+  }
   const title = waitTitle(terminal, wait);
   if (letterWait(wait)) return `${title}. ${letterLine(terminal)}`;
   return keptLetter(wait) ? `${title}. ${waitReason(wait)}` : title;
