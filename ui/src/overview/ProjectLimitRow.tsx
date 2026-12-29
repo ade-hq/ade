@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { ClientMark } from "../clients/ClientMark";
 import { strings } from "../strings";
 import { StaleChip } from "../usage/parts";
+import { limitRenewalLine, visibleLimitReason } from "../usage/renewal-copy";
 import { needsSignIn } from "../usage/refresh";
 import { readingText, windowName, type LimitWindow } from "../usage/texts";
 import type { LimitsAccount } from "../usage/usage-source";
@@ -47,6 +48,7 @@ export function ProjectLimitRow(props: {
   groupHistory?: boolean | undefined;
   reading?: boolean | undefined;
   readFailed?: boolean | undefined;
+  visibleRefresh?: boolean | undefined;
   /** Nothing is read here, so the row says neither what is left nor what was used. */
   noReading?: boolean | undefined;
   before?: JSX.Element;
@@ -96,10 +98,18 @@ export function ProjectLimitRow(props: {
     if (needsLogin()) return usage.why.signed_out;
     if (props.reading) return usage.reading;
     if (!current) return strings.usage.loading;
-    return readingText(current, props.account.client)?.text ?? usage.noWindow;
+    return (
+      (props.visibleRefresh &&
+      "why" in current &&
+      current.why &&
+      current.why !== "no_reading"
+        ? visibleLimitReason(current.why)
+        : readingText(current, props.account.client)?.text) ?? usage.noWindow
+    );
   };
   const readNote = () => {
     if (props.noReading || needsLogin() || props.limits?.home) return null;
+    if (props.visibleRefresh) return limitRenewalLine(props.limits);
     if (props.readFailed) return usage.readFailed;
     const current = reading();
     if (!current || !("windows" in current)) return null;
@@ -132,7 +142,9 @@ export function ProjectLimitRow(props: {
           </span>
         </span>
         <span class="ov-limit-marks">
-          <Show when={windows().length > 0 && reading()}>
+          <Show
+            when={!props.visibleRefresh && windows().length > 0 && reading()}
+          >
             {(current) => <StaleChip reading={current()} />}
           </Show>
           <Show when={props.defaultAccount}>

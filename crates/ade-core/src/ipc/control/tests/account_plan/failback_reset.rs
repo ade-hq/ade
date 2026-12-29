@@ -118,12 +118,7 @@ async fn a_claude_prompt_stop_400_ms_from_the_window_end_can_return_after_reset(
         .then_some(())
     })
     .await;
-    let service = core.service();
-    let handle = service.store_handle().unwrap();
-    {
-        let _db = handle.lock().unwrap();
-        pair.first.reading(&core, 20, reset + 400);
-    }
+    pair.first.reading(&core, 20, reset + 400);
     plan(&core, &pair.project, &accounts, &[], true);
     let spare = last_launch(&core);
     assert_resume(&spare, &pair.second, &launch);
@@ -142,13 +137,12 @@ async fn a_claude_prompt_stop_400_ms_from_the_window_end_can_return_after_reset(
         parse_limit_timestamp(stop["resets_at"].as_str().unwrap()),
         Some(reset)
     );
-    {
-        let _db = handle.lock().unwrap();
+    under_lock(&core, || {
         keep_model::window_ends(&core, &pair.first, &started, 1);
         let read_at = now();
         pair.first
             .reading_at(&core, 20, read_at + FIVE_HOURS, read_at);
-    }
+    });
     idle_or_returning(&core, &mut peer, &current, &spare).await;
     check_gates(&core, &pair.project);
     let restored = core
@@ -170,9 +164,7 @@ async fn the_tab_explains_the_return_checks_actual_wait_then_drops_it_after_retu
     let reset = now() - period - 1_000;
     let end = now() + 12 * 60_000;
     let service = core.service();
-    let handle = service.store_handle().unwrap();
-    {
-        let _db = handle.lock().unwrap();
+    under_lock(&core, || {
         keep_model::window_ends(&core, &pair.first, &started, 1);
         assert_eq!(
             core.db()
@@ -186,7 +178,7 @@ async fn the_tab_explains_the_return_checks_actual_wait_then_drops_it_after_retu
             1
         );
         pair.first.reading(&core, 100, end);
-    }
+    });
     idle(&core, &mut peer, &current, &spare).await;
     service
         .pty

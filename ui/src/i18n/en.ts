@@ -96,6 +96,7 @@ const {
   clock,
   moment,
   datedMoment,
+  longDate,
   wholeDay,
   ago,
   when,
@@ -144,6 +145,14 @@ const roleQuotaUsage = (fiveHour: number, week: number) => {
 /** The same of a `moment` that is ready. */
 const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `at ${time}` : time;
+
+const accountLimitReset = (iso: string, now: number) => {
+  const time = moment(iso, new Date(now)).replace(
+    /,? (\d{2}:\d{2})$/,
+    " at $1",
+  );
+  return `resets ${atReady(time).replace(/at (?=\d{2}:\d{2}$)/, "at\u00a0")}`;
+};
 
 /** Behind the reason of a blocked move, or alone where that stands above. */
 /** A role's state, in its row and in the count of a folded branch (ADE-933). */
@@ -650,8 +659,14 @@ export const en = {
       fixedEffort: "Fixed by model",
       chosenEffort: "Chosen by adehq",
       noEffortOptions: "No effort options",
-      strength: "Model strength for retries",
-      strengthHelp: "Higher values mean a stronger model.",
+      strengthComparison: (model: string) =>
+        `Stronger or weaker than ${model}?`,
+      chooseStrength: "Choose a comparison",
+      strengthWeaker: "Weaker",
+      strengthSame: "About the same",
+      strengthStronger: "Stronger",
+      invalidStrength: (model: string) =>
+        `Invalid model strength. Choose a comparison with ${model}.`,
       addRule: "Add rule",
       ownList: "Your list. adehq will not add new models to it.",
       releaseList: "Use adehq's list",
@@ -1169,13 +1184,7 @@ export const en = {
       left: (windows: string) => `Left: ${windows}`,
       reached: "Limit reached",
       reachedWindow: (window: string) => `Limit reached (${window})`,
-      reset: (iso: string, now: number) => {
-        const time = moment(iso, new Date(now)).replace(
-          /,? (\d{2}:\d{2})$/,
-          " at $1",
-        );
-        return `resets ${atReady(time).replace(/at (?=\d{2}:\d{2}$)/, "at\u00a0")}`;
-      },
+      reset: accountLimitReset,
       unknown: "Limit unknown",
       awaitingReading: "The limit has reset, waiting for new numbers",
       asOf: (line: string, iso: string, now: number) =>
@@ -1210,6 +1219,37 @@ export const en = {
       newPair: (pair: string) => `Program and model: ${pair}.`,
       paidStart: "This account is paid: work costs money.",
       maybePaidStart: "This account may cost money.",
+      overageStart: "Use beyond the subscription may cost extra.",
+      noPlanLimits: (until?: string) =>
+        `No suitable account has enough limit left for a start right now.${startable(until)}`,
+      chooseFullAccount: "Choose an account and start",
+      chooseFullAccountHint: "To start anyway, choose an account yourself.",
+      fullLimit: {
+        unknown: (name: string) => `The limits of “${name}” are unknown.`,
+        full: (name?: string) =>
+          name
+            ? `The last reading showed the account “${name}” at its limit.`
+            : "The last reading showed this account at its limit.",
+        fresh: (name?: string) =>
+          name
+            ? `The account “${name}” is at its limit.`
+            : "This account is at its limit.",
+        stale: (readAt: string) => {
+          const date = new Date(readAt);
+          const time = clock.format(date);
+          return isToday(readAt)
+            ? `At ${time} the limit was used up; there is no newer data.`
+            : `On ${longDate(date)} at ${time} the limit was used up; there is no newer data.`;
+        },
+        resetMoment: (time: string) => moment(time),
+        reset: (time: string) => `Expected reset: ${time}.`,
+        noReset: "The reset time is unknown.",
+        startQuestion: "Start anyway?",
+        resumeQuestion: "Resume anyway?",
+        start: "Start",
+        resume: "Resume",
+        cancel: "Cancel",
+      },
       overageUnknown: (account: string) =>
         `Not checked: whether “${account}” charges extra once the plan's limit is used up.`,
       overagePossible: (account: string) =>
@@ -1949,6 +1989,8 @@ export const en = {
   terminal: {
     changingRole: "Updating the agent session…",
     startingRole: "Starting the agent…",
+    startLate:
+      "The start is still being prepared and goes on by itself. No need to press again.",
     role: {
       title: "Agent",
       resume: "Resume",
@@ -2495,6 +2537,8 @@ export const en = {
         versionMismatch:
           "This Claude Code version has not been verified for Dialogue yet. For now, you can write to the agent in the terminal.",
         preparing: "Preparing Claude Code for Dialogue…",
+        downloading:
+          "Downloading Claude Code for the dialogue. You can start in the terminal instead of waiting.",
         fetchFailed:
           "adehq could not download or verify its copy of Claude Code.",
         runInTerminal: "Run in terminal",
@@ -2905,6 +2949,22 @@ export const en = {
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {
+    undatedLimit: {
+      lettersWaiting: "Letters are waiting.",
+      many: (count: number) => `Agents waiting: ${count}`,
+      advice: (program: string) =>
+        `The ${program} limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also go on earlier, in the agent's tab.`,
+      adviceWithoutReader: (program: string) =>
+        `The ${program} limit is used up and its reset time is unknown. Letters are waiting. Go on yourself, in the agent's tab.`,
+      tab: (program: string) =>
+        `It is unknown when the ${program} limit resets. Letters are waiting, and adehq keeps checking.`,
+      tabWithoutReader: (program: string) =>
+        `It is unknown when the ${program} limit resets. Letters are waiting; go on yourself.`,
+      sender: (program: string, reset?: string | null) =>
+        reset
+          ? `The letter is waiting: the agent is at its ${program} limit. It ${accountLimitReset(reset, Date.now())}.`
+          : `The letter is waiting: the agent is at its ${program} limit and the reset time is unknown.`,
+    },
     kinds: {
       proposals: "Proposals",
       questions: "Questions",
@@ -6010,6 +6070,21 @@ export const en = {
       reading: "reading…",
       read: "Refresh",
       readLabel: (account: string) => `Refresh limits: ${account}`,
+      renewalFailed: (time: string) =>
+        `Could not read the limit since ${moment(time)}`,
+      renewalWorking:
+        "Waiting for the agent to finish working before checking limits",
+      renewalWhy: {
+        claude_client_missing: "Install Claude Code.",
+        claude_auth_unverified: "Sign in again to this account in Claude Code.",
+        claude_output_unrecognised:
+          "Claude Code returned limits in an unrecognized format. Update adehq or Claude Code.",
+        claude_probe_failed: "Claude Code did not answer the limits request.",
+        codex_no_windows:
+          "Codex returned no usable limits. Check your Codex sign-in.",
+        agy_no_windows: "Check that agy is installed and signed in.",
+        no_reading: "The program returned no limits.",
+      } as Partial<Record<Common_UsageNoneWhy, string>>,
       agyOpenForRefresh:
         "No limits. Check that agy is installed and signed in. Open the account, then select Refresh.",
       readFailed: "Could not read this account's limits.",
@@ -7439,6 +7514,10 @@ export const en = {
         reset
           ? `Subscription limit reached, resets ${at(reset)}`
           : "Subscription limit reached",
+      /** ADE-1024: nothing starts the agent, and the limit is over: read, or only by its time. */
+      limitHasReset: "The limit has reset. Start the agent yourself.",
+      resetTimePassed:
+        "The limit's reset time has passed. Start the agent yourself.",
       startAfterReset:
         "adehq will not go on by itself: start the agent after the reset.",
       startWhenLimitFree:
@@ -8560,6 +8639,8 @@ export const en = {
         starting: "adehq is starting the agent again",
         next: (at: string) =>
           `adehq will start the agent again, next try: ${moment(at)}`,
+        nextOn: (account: string, reset: string) =>
+          `adehq will start the agent again, next attempt on “${account}”: ${moment(reset)}`,
         /** The time of the next try has come. */
         later: "adehq will start the agent again",
         /** The same beside the agent's mark in the list of projects. */

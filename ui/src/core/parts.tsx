@@ -154,7 +154,12 @@ export function ErrorMessage(props: {
  * «Создаём worktree, этап: …» while the action runs. The line ends in its own
  * ellipsis, so one in `what` is dropped.
  */
-export function Progress(props: { action: Action; what: string }) {
+export function Progress(props: {
+  action: Action;
+  what: string;
+  /** Said under the line once the action takes long. */
+  late?: string;
+}) {
   return (
     <Show when={props.action.running()}>
       <p class="core-progress" role="status">
@@ -162,6 +167,9 @@ export function Progress(props: { action: Action; what: string }) {
           props.what.replace(/…$/, ""),
           props.action.phase(),
         )}
+        <Show when={props.late}>
+          {(late) => <span class="core-progress-late">{late()}</span>}
+        </Show>
       </p>
     </Show>
   );

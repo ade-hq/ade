@@ -9,6 +9,7 @@ pub(crate) mod claude_usage;
 pub mod codex;
 pub(crate) mod departure;
 mod detection;
+pub(crate) mod display_limits;
 pub(crate) mod extra_usage;
 pub(crate) mod gate;
 mod generator;
@@ -35,6 +36,7 @@ pub(crate) mod moves;
 pub(crate) mod probe;
 mod projection;
 pub(crate) mod qwen_console;
+pub(crate) mod recovery_payer;
 pub mod scan;
 use home_binding::HomeBindingError;
 use probe::vendor_output;
@@ -53,7 +55,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{CanonicalPath, FileId, PlatformError};
+use ade_platform::{CanonicalPath, Environment, FileId, PlatformError};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -81,9 +83,12 @@ use crate::{
 
 type Result<T> = std::result::Result<T, Error<ErrorCode>>;
 
+pub(crate) mod unknown_limit;
+
 pub(crate) struct Registry {
     pub(crate) vendor_timeout: Duration,
     pub(crate) limits: limits::Policy,
+    pub(crate) unknown_limits: unknown_limit::Offers,
     pub(crate) moves: moves::Policy,
     // The latest install of each client (accounts.md 2.7), in memory.
     pub(crate) installs: install::Installs,
@@ -146,6 +151,7 @@ impl Default for Registry {
         Self {
             vendor_timeout: Duration::from_secs(15),
             limits: limits::Policy::default(),
+            unknown_limits: unknown_limit::Offers::default(),
             moves: moves::Policy::default(),
             installs: install::Installs::default(),
             folders: Arc::default(),
@@ -172,9 +178,22 @@ struct Home {
 }
 
 impl Service {
+    /// The selected launcher, or the program found by account detection.
+    fn codex_check_program(&self, env: &Environment) -> Option<PathBuf> {
+        self.preferred_codex_launcher()
+            .or_else(|| detection::program(&self.platform, AccountClient::Codex, env))
+    }
+
+    fn client_version_program(&self, client: AccountClient, env: &Environment) -> Option<PathBuf> {
+        match client {
+            AccountClient::Codex => self.codex_check_program(env),
+            _ => detection::program(&self.platform, client, env),
+        }
+    }
+
     pub(crate) fn observed_client_version(&self, client: AccountClient) -> Option<String> {
         let env = self.platform.shells.base_environment(false).ok()?;
-        let program = detection::program(&self.platform, client, &env.env)?;
+        let program = self.client_version_program(client, &env.env)?;
         self.accounts
             .versions
             .observed(self.platform.paths.as_ref(), client, &program)
@@ -184,10 +203,7 @@ impl Service {
     /// with no account.
     pub(crate) fn installed_client_version(&self, client: AccountClient) -> Option<String> {
         let env = self.platform.shells.base_environment(false).ok()?.env;
-        let program = (client == AccountClient::Codex)
-            .then(|| self.preferred_codex_launcher())
-            .flatten()
-            .or_else(|| detection::program(&self.platform, client, &env))?;
+        let program = self.client_version_program(client, &env)?;
         let budget = model_catalog::CODEX_VERSION_BUDGET;
         versions::verified_program(self, client, program, &env, budget)
     }
@@ -430,13 +446,33 @@ impl Service {
         args: &ResolveArgs,
         gates: gate::Gates,
         managed_claude: bool,
-        asked_account: Option<&str>,
+        prior_read: Option<gate::StartLimitCheck<'_>>,
     ) -> Result<ResolveResult> {
         require_launch_available(args.client, "account.resolve")?;
         let store = self.store_handle().ok_or_else(internal)?;
         let account = {
             let store = store.lock().expect("store poisoned");
-            let (id, resolved_by) = select(&store, args)?;
+            let (id, resolved_by) = match select(&store, args) {
+                Ok(selected) => selected,
+                Err(mut refusal) => {
+                    drop(store);
+                    if gates.direct_press()
+                        && refusal.code == ErrorCode::NoAccount
+                        && refusal
+                            .details
+                            .get("reason")
+                            .and_then(serde_json::Value::as_str)
+                            == Some("no_default")
+                    {
+                        self.offer_full_without_default(
+                            args,
+                            &mut refusal,
+                            prior_read.unwrap_or_default(),
+                        )?;
+                    }
+                    return Err(refusal);
+                }
+            };
             let row = get(&store, &id)?;
             if row.account.client != args.client {
                 return Err(invalid("/args/account_id", "client_mismatch"));
@@ -462,11 +498,12 @@ impl Service {
                 .shells
                 .base_environment(false)
                 .map_err(|cause| platform_error(&cause, "account.resolve"))?;
-            if args.client != AccountClient::OpenCode2
-                && detection::program(&self.platform, args.client, &env.env).is_none()
-                && !(args.client == AccountClient::Codex
-                    && self.preferred_codex_launcher().is_some())
-            {
+            let installed = match args.client {
+                AccountClient::OpenCode2 => true,
+                AccountClient::Codex => self.codex_check_program(&env.env).is_some(),
+                _ => detection::program(&self.platform, args.client, &env.env).is_some(),
+            };
+            if !installed {
                 return Err(unusable(&account.account.id, "client_not_installed"));
             }
         }
@@ -475,9 +512,71 @@ impl Service {
         if gates != gate::Gates::Skipped {
             let project = args.project_id.as_deref();
             let id = account.binding.account_id.as_str();
-            self.check_start_gates_with_read(id, project, gates, asked_account == Some(id))?;
+            self.check_start_gates_with_read(id, project, gates, prior_read.unwrap_or_default())?;
         }
         Ok(account)
+    }
+
+    /// Where no account was selected, offer a full account only if nothing can start now.
+    fn offer_full_without_default(
+        &self,
+        args: &ResolveArgs,
+        refusal: &mut Error<ErrorCode>,
+        prior_read: gate::StartLimitCheck<'_>,
+    ) -> Result<()> {
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let mut asked = prior_read
+            .account
+            .map(|id| (id.to_owned(), prior_read.fresh.map(str::to_owned)));
+        loop {
+            let store = handle.lock().expect("store poisoned");
+            let at = now();
+            let mut offers = Vec::new();
+            for row in store.registered_accounts().map_err(store_error)? {
+                if row.account.client != args.client
+                    || row.profile_retired
+                    || unusable_reason(&row.account).is_some()
+                    || gate::refuse_held(&store, &row.account.id).is_err()
+                {
+                    continue;
+                }
+                let Some(found) = gate::asked_refusal(
+                    self,
+                    &store,
+                    &row,
+                    args.project_id.as_deref(),
+                    at,
+                    gate::Gates::Pressed,
+                )
+                .map_err(store_error)?
+                else {
+                    return Ok(());
+                };
+                if found.details.contains_key("confirm_full_limit") {
+                    offers.push((row, found));
+                }
+            }
+            match offers.as_mut_slice() {
+                [] => {}
+                [(row, offer)] => {
+                    if asked.is_none() && gate::refresh_full_before_press(self, row, at) {
+                        let id = row.account.id.clone();
+                        drop(store);
+                        let read_at = self.read_limits_for_press(&id, prior_read.wait);
+                        asked = Some((id, read_at));
+                        continue;
+                    }
+                    if let Some((id, fresh)) = &asked
+                        && *id == row.account.id
+                    {
+                        gate::mark_full_offer_fresh(offer, fresh.as_deref());
+                    }
+                    gate::copy_full_offer(refusal, args.client, offer);
+                }
+                [(_, first), (_, second), ..] => gate::note_ambiguous_full(refusal, first, second),
+            }
+            return Ok(());
+        }
     }
 
     pub(crate) fn register_account(
@@ -987,6 +1086,7 @@ impl Service {
                 Change::ClearAccountPreferences(id),
             ],
         )?;
+        self.usage.visible.forget_account(id);
         self.accounts.model_catalogs.remove(id);
         let paths = self.platform.paths.as_ref();
         self.accounts.model_catalogs.lists.remove(paths, id);

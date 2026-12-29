@@ -523,3 +523,37 @@ async fn wait_for_state(owner: &mut Client, project: &str, expected: &str) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_limit_confirmation_cannot_move_a_past_session() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, true).await;
+    let (source, file) = past(&core, &pair.first.home, Some(&pair.first.id));
+    let target = pair
+        .second
+        .home
+        .join(file.strip_prefix(&pair.first.home).unwrap());
+    fs::write(pair.second.home.join("remote-settings.json"), "{}").unwrap();
+    let read = now();
+    pair.second.reading_at(&core, 100, read + FIVE_HOURS, read);
+
+    let refusal = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":pair.project, "role":{"key":"worker","title":"Worker"},
+                "client":"claude_code", "account_id":pair.second.id, "resume_past":source,
+                "confirm_full_limit":{"read_at":timestamp(read),"confirm_extra_charge":true}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(
+        refusal["error"]["details"]["at"], "/args/confirm_full_limit",
+        "full-limit consent cannot move a past session: {refusal}"
+    );
+    assert!(file.exists());
+    assert!(!target.exists());
+    assert_no_launch(&core);
+}

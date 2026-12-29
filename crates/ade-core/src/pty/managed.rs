@@ -2,7 +2,7 @@
 
 use std::{
     path::Path,
-    sync::{Mutex, atomic::Ordering},
+    sync::{Arc, Mutex, atomic::Ordering},
 };
 
 use ade_platform::Paths;
@@ -75,6 +75,55 @@ pub(super) fn prepare_inherited(
         crate::claude::managed_package::prepare(service)?;
     }
     Ok(())
+}
+
+/// The tab says that a restart downloads the dialogue's Claude Code. It ends with this value,
+/// however the download ends.
+struct Downloading<'a> {
+    service: &'a Service,
+    store: &'a Mutex<Store>,
+    session: Arc<Session>,
+}
+
+impl<'a> Downloading<'a> {
+    fn begin(service: &'a Service, store: &'a Mutex<Store>, row: &TerminalRecord) -> Result<Self> {
+        let session = service.pty.session(row)?;
+        session.downloads.fetch_add(1, Ordering::AcqRel);
+        let shown = Self {
+            service,
+            store,
+            session,
+        };
+        shown.publish();
+        Ok(shown)
+    }
+
+    fn publish(&self) {
+        if let Ok(store) = self.store.lock()
+            && let Ok(Some(row)) = store.terminal(&self.session.id)
+        {
+            let _ = self.service.pty.publish_updated(self.service, &store, row);
+        }
+    }
+}
+
+impl Drop for Downloading<'_> {
+    fn drop(&mut self) {
+        self.session.downloads.fetch_sub(1, Ordering::AcqRel);
+        self.publish();
+    }
+}
+
+/// `prepare` for the restart of this tab, called before its locks.
+pub(super) fn prepare_restart(
+    service: &Service,
+    store: &Mutex<Store>,
+    row: &TerminalRecord,
+) -> Result<()> {
+    let _shown = managed_package::needs_download(service)
+        .then(|| Downloading::begin(service, store, row))
+        .transpose()?;
+    managed_package::prepare(service)
 }
 
 /// What an attempt finds of the package that the agent needs on an account.
@@ -390,9 +439,8 @@ impl Manager {
         let shared = service.store_handle().ok_or_else(internal)?;
         let row = terminal(&shared.lock().expect("store poisoned"), &args.terminal_id)?;
         let session = self.session(&row)?;
-        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let _pass = super::enter(&service.lan.fence, principal)?;
-        let (adapter, lease_ended, may_move) = {
+        let lifecycle = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let (adapter, lease_ended, may_move, quota) = {
             let store = shared.lock().expect("store poisoned");
             let row = terminal(&store, &args.terminal_id)?;
             ensure_open(&row)?;
@@ -413,6 +461,7 @@ impl Manager {
                         .contains(&AdapterNote::ManagedDialogue)
                 });
             if adapter.is_none() {
+                let _pass = super::enter(&service.lan.fence, principal)?;
                 if store
                     .role_id(&row.id)
                     .map_err(super::store_failure)?
@@ -436,32 +485,48 @@ impl Manager {
                 return Ok(queue.view(id, false));
             }
             let adapter = adapter.ok_or_else(internal)?;
-            (adapter, ended, may_move(&store, &row)?)
+            let quota = if row.state == super::State::Running
+                && matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
+                && matches!(
+                    args.action,
+                    DialogueTurnAction::Submit { .. } | DialogueTurnAction::SendWaiting { .. }
+                ) {
+                super::message_limit_question(service, &store, &row.id, row.generation)
+            } else {
+                None
+            };
+            (adapter, ended, may_move(&store, &row)?, quota)
         };
+        let pass = super::enter(&service.lan.fence, principal)?;
         if let Some(process) = session
             .running()
             .filter(|process| process.generation == args.expect_generation)
-            && let Some(runtime) = process
-                .managed
-                .lock()
-                .expect("managed transport poisoned")
-                .as_mut()
         {
-            if !matches!(
-                args.action,
-                DialogueTurnAction::Status { .. } | DialogueTurnAction::Input { .. }
-            ) {
-                session.refuse_moving()?;
-                if process.writer.handover_held() {
-                    return Err(super::input::handover_conflict());
+            let mut managed = process.managed.lock().expect("managed transport poisoned");
+            if let Some(runtime) = managed.as_mut() {
+                if !matches!(
+                    args.action,
+                    DialogueTurnAction::Status { .. } | DialogueTurnAction::Input { .. }
+                ) {
+                    session.refuse_moving()?;
+                    if process.writer.handover_held() {
+                        return Err(super::input::handover_conflict());
+                    }
                 }
+                let sends = quota.is_some() && runtime.sends_message(&args.action);
+                let mut result = runtime.action(&args.action)?;
+                result.hold = runtime.held_until().map(|until| ManagedHold {
+                    until: timestamp(until),
+                    may_move,
+                });
+                drop(managed);
+                drop(pass);
+                drop(lifecycle);
+                if sends {
+                    service.read_limits_after_message(quota);
+                }
+                return Ok(result);
             }
-            let mut result = runtime.action(&args.action)?;
-            result.hold = runtime.held_until().map(|until| ManagedHold {
-                until: timestamp(until),
-                may_move,
-            });
-            return Ok(result);
         }
         let vendor = adapter
             .binding

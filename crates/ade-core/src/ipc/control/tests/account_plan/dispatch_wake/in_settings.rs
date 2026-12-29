@@ -46,6 +46,7 @@ async fn a_leads_task_starts_no_session_that_was_only_brought_back_where_another
         assert!(result["assignment_id"].is_string());
         assert_eq!(result["unread_dispatch"]["resume"], false);
         assert_one_letter(&core, &worker);
+        core.service().mail_tick();
         assert_no_launch(&core);
         assert_value_stays_in(&file, &core, &[&response]);
     }

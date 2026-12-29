@@ -8,10 +8,10 @@
 
 use std::sync::{
     Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use ade_platform::{Stage, TraceEvent, TraceSink};
+use ade_platform::{Stage, TraceEvent, TraceSink, fake::ProcCtx};
 
 use super::*;
 
@@ -147,6 +147,19 @@ impl Fixture {
             .unwrap();
     }
 
+    /// Room as the account itself told it, asked for after everything before this.
+    fn answered_room(&self, account: &Value) {
+        self.room(account);
+        self.db()
+            .execute(
+                "UPDATE account_readings SET reading = json_set(reading,
+                   '$.source', 'claude_usage_control', '$.asked_at', read_at)
+                 WHERE account_id = ?1",
+                [account.as_str().unwrap()],
+            )
+            .unwrap();
+    }
+
     /// A Claude Code hook from the role's tab.
     fn hook(&mut self, result: &Value, event: &str, payload: Value) {
         let terminal = &result["terminal"];
@@ -189,6 +202,16 @@ impl Fixture {
 
     /// `crashing_claude`, and the arguments of every session it starts.
     fn recorded_claude(&self, crash: Arc<AtomicBool>, bad_resume: Arc<AtomicBool>) -> Launches {
+        self.answering_claude(crash, bad_resume, crate::claude_answers::answer)
+    }
+
+    /// `recorded_claude` whose client says `answer` of its limits.
+    fn answering_claude(
+        &self,
+        crash: Arc<AtomicBool>,
+        bad_resume: Arc<AtomicBool>,
+        answer: impl Fn(&ProcCtx) + Send + Sync + 'static,
+    ) -> Launches {
         let launches = Launches::default();
         let seen = launches.clone();
         let status_home = self.account_home.clone();
@@ -205,7 +228,7 @@ impl Fixture {
                     return;
                 }
                 if crate::claude_answers::asked(&args) {
-                    crate::claude_answers::answer(&process);
+                    answer(&process);
                     return;
                 }
                 seen.0.lock().unwrap().push(args.clone());
@@ -1293,6 +1316,11 @@ struct GoingOn {
 
 impl GoingOn {
     fn new() -> Self {
+        Self::answering(crate::claude_answers::answer)
+    }
+
+    /// The same with a client that says `answer` of its limits.
+    fn answering(answer: impl Fn(&ProcCtx) + Send + Sync + 'static) -> Self {
         let (mut fixture, _) = recovering(FakeContainment::Cgroup);
         // The person chose Russian in Settings, whatever the machine speaks.
         fs::write(
@@ -1301,7 +1329,8 @@ impl GoingOn {
         )
         .unwrap();
         let crash = Arc::new(AtomicBool::new(false));
-        let launches = fixture.recorded_claude(crash.clone(), Arc::new(AtomicBool::new(false)));
+        let launches =
+            fixture.answering_claude(crash.clone(), Arc::new(AtomicBool::new(false)), answer);
         let account = fixture.plan_account();
         let first = fixture.start();
         fixture.verify(&first, "startup");
@@ -1433,9 +1462,116 @@ fn a_role_brought_back_after_a_limit_is_told_once_to_go_on() {
     let mut case = GoingOn::new();
     let first = case.first.clone();
     let limit = case.fixture.at_limit(&first);
-    case.fixture.room(&case.account);
+    case.fixture.answered_room(&case.account);
     case.fixture.power_loss_at_limit(&first, &limit);
     case.goes_on("a limit");
+}
+
+/// The agent stops at its limit during a turn, its session still tells of room, and then the
+/// computer or the client alone ends. `stopped` is set in between: the stop stands, and nothing
+/// has ended yet.
+fn ends_at_its_limit(case: &mut GoingOn, power_loss: bool, stopped: &AtomicBool) {
+    case.submits(1, "Fix the build");
+    let first = case.first.clone();
+    let limit = case.fixture.at_limit(&first);
+    stopped.store(true, Ordering::Release);
+    case.fixture.room(&case.account);
+    if power_loss {
+        case.fixture.power_loss_at_limit(&first, &limit);
+    } else {
+        case.crash.store(true, Ordering::Release);
+    }
+}
+
+/// Answers with the used percent of the five hours, or with no numbers, and says that nothing is
+/// charged beyond the plan. `asked` runs when the question comes, and not for an introduction.
+fn answers_with_charges(ctx: &ProcCtx, used: Option<u64>, asked: impl FnOnce()) {
+    use crate::claude_answers::{Limits, keep, reply, request};
+
+    let Some(request) = request(ctx) else {
+        return;
+    };
+    asked();
+    let mut limits = Limits::recorded(chrono::Utc::now().timestamp_millis());
+    limits.five_hour.0 = used.unwrap_or(0);
+    let (mut answer, kept) = limits.told();
+    let told = &mut answer["response"]["response"]["rate_limits"];
+    if used.is_some() {
+        told["extra_usage"] = json!({"is_enabled":false,"monthly_limit":null,"used_credits":null,
+            "utilization":null});
+        keep(ctx, kept);
+    } else {
+        *told = Value::Null;
+    }
+    reply(ctx, &request, answer);
+}
+
+/// A client that says `used` once `stopped` is set, and room before, and the questions that it
+/// has got since then.
+fn asked_after_the_stop(used: Option<u64>) -> (GoingOn, Arc<AtomicBool>, Arc<AtomicUsize>) {
+    let stopped = Arc::new(AtomicBool::new(false));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (after, count) = (stopped.clone(), asked.clone());
+    let case = GoingOn::answering(move |ctx| {
+        if after.load(Ordering::Acquire) {
+            answers_with_charges(ctx, used, || {
+                count.fetch_add(1, Ordering::AcqRel);
+            });
+        } else {
+            answers_with_charges(ctx, Some(4), || {});
+        }
+    });
+    (case, stopped, asked)
+}
+
+/// recovery.md, "Room": the numbers of a session prove no room after a stop that names no reset.
+/// Nobody has told of extra charges on this account yet, so the recovery asks it about them, and
+/// the numbers of that answer prove the room.
+#[test]
+fn a_stop_without_a_reset_is_asked_about_at_once() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return; // Nobody asks Claude Code there.
+    }
+    for power_loss in [true, false] {
+        let (mut case, stopped, asked) = asked_after_the_stop(Some(4));
+        ends_at_its_limit(&mut case, power_loss, &stopped);
+        case.told(1);
+        let questions = asked.load(Ordering::Acquire);
+        assert_eq!(
+            questions, 1,
+            "asked after the stop, power loss {power_loss}"
+        );
+        case.goes_on("a limit");
+    }
+}
+
+#[test]
+fn an_answer_without_room_after_a_stop_starts_nothing_and_is_not_asked_for_again_at_once() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return; // Nobody asks Claude Code there.
+    }
+    for (used, waiting) in [(Some(100), "limit"), (None, "reading")] {
+        let (mut case, stopped, asked) = asked_after_the_stop(used);
+        ends_at_its_limit(&mut case, true, &stopped);
+        let role = case.role.clone();
+        poll("the question", || {
+            (asked.load(Ordering::Acquire) > 0).then_some(())
+        });
+        poll(&format!("a wait after {used:?}"), || {
+            let view = case.fixture.role_view(&role);
+            (view["recovery"]["waiting"] == waiting).then_some(())
+        });
+        let questions = asked.load(Ordering::Acquire);
+        assert_eq!(questions, 1, "asked after the stop, {used:?}");
+        // An edit of the account wakes the wait before its time.
+        let edit = json!({"account_id":case.account,"label":"Edited"});
+        ok(case.fixture.read("account.update", edit));
+        std::thread::sleep(Duration::from_millis(2500));
+        let questions = asked.load(Ordering::Acquire);
+        assert_eq!(questions, 1, "asked again after the edit, {used:?}");
+        assert_eq!(case.fixture.listed()[0]["generation"], 1, "after {used:?}");
+        assert!(case.launches.resumed(&case.session).is_empty());
+    }
 }
 
 #[test]

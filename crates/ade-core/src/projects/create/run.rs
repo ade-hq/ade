@@ -1126,6 +1126,8 @@ impl<'a, 'c> Run<'a, 'c> {
                 account_id,
                 by_plan: false,
                 expect_account_id: None,
+                confirm_full_limit: None,
+                confirm_unknown_limit: None,
                 model: wanted.model.clone(),
                 effort: wanted.effort.clone(),
                 prompt: wanted

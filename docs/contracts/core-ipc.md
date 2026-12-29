@@ -243,7 +243,7 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `try_failed_wait` adds the value `try_failed` to the same list (waiting.md 2), for the same two kinds of connection and in the same way: without it such a tab comes without `waits`. Event: a page of the version before has no words for the reason.
 
-`limit_goes_on` lets an owner window or a paired phone with `agents` and `accounts` receive `terminal.limit_goes_on` in a snapshot or update. For a role stopped at its subscription limit, `false` means the person has to start it and `true` means the core can try by itself. The field is absent while the core has yet to determine the answer and for connections without the feature.
+`limit_goes_on` lets an owner window or a paired phone with `agents` and `accounts` receive `terminal.limit_goes_on` in a snapshot or update. For a role stopped at its subscription limit, `false` means the person has to start it and `true` means the core can try by itself. The field is absent while the core has yet to determine the answer and for connections without the feature. `terminal.limit_room` goes with it under the same feature: present and `true` only where `limit_goes_on` is `false` and room on that account was asked for after the stop ([accounts.md](accounts.md) 5.3). Where `limit_goes_on` is `false`, the tab says with it that the limit has reset, and without it, once the reset that the stop named is over, that only this time has passed. Both lines ask the person to start the agent.
 
 ### 2.8 Operation ids: admission, idempotency, expiry
 
@@ -290,7 +290,7 @@ Unless the table says otherwise, `admitted` is false.
 | `approval_required`, `approval_invalid`, `session_expired` | no | Sent only with the feature `control` (section 18, control.md 6.3); `session_expired` is also reserved for S7 (section 3). |
 | `pairing_code_invalid` | no | `device.pair` with a code that does not pair (4.7). `reason`: `wrong`, `expired`, `none` (no code in force: none was shown, it was used, or its attempts ran out); with `wrong` also `attempts_left`. |
 | `op_id_conflict` | no | `op`. |
-| `op_in_progress` | yes | The `op_id` is running; ask again or call `operation.get`. |
+| `op_in_progress` | yes | The `op_id` is running; ask again or call `operation.get`. With `reason: "start_under_way"` a start or relaunch of the same agent that a person pressed before is still under way, and this one starts nothing. |
 | `op_id_expired` | no | 2.8. |
 | `interrupted` | yes | Admitted. The core stopped or crashed during the operation, and recovery settled it as failed. `phase`; for a Git operation also the settlement details of 4.4.8. |
 | `not_found` | no | `kind`, `id`. |

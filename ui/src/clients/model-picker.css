@@ -193,10 +193,24 @@
   text-overflow: ellipsis;
 }
 
-/* A named default is read whole, however narrow its field is, as the account is (ADE-853). */
-.model-default-named .dropdown-value {
-  overflow: visible;
-  text-overflow: clip;
+/* Preserve the separator's trailing space when the name moves to the next
+   line, including when the rendered label is read as text. */
+.model-label-prefix {
+  white-space: pre-wrap;
+}
+
+/* Let the name move to the next line as a unit. A name wider than the
+   field itself can then wrap within its own box. */
+.model-label-name {
+  display: inline-block;
+  max-inline-size: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.dropdown.model-choice :is(.dropdown-value, .dropdown-option-label) {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
 }

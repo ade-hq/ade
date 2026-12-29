@@ -351,6 +351,19 @@
     },
     "control_approval_updated": {"$ref":"envelope.schema.json#/$defs/sub_event_base","properties":{"name":{"const":"control.approval.updated"},"data":{"$ref":"common.schema.json#/$defs/control_approval_updated_data"}}},
     "control_session_updated": {"$ref":"envelope.schema.json#/$defs/sub_event_base","properties":{"name":{"const":"control.session.updated"},"data":{"$ref":"common.schema.json#/$defs/control_session_updated_data"}}},
+    "usage_limits_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "required": ["name", "data"],
+      "properties": {
+        "name": { "const": "usage.limits.updated" },
+        "data": {
+          "type": "object",
+          "required": ["account_id"],
+          "properties": { "account_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "additionalProperties": false
+        }
+      }
+    },
     "usage_changed": {
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": {
@@ -430,6 +443,7 @@
         { "$ref": "#/$defs/control_approval_updated" },
         { "$ref": "#/$defs/control_session_updated" },
         { "$ref": "#/$defs/usage_changed" },
+        { "$ref": "#/$defs/usage_limits_updated" },
         { "$ref": "#/$defs/task_updated" },
         { "$ref": "#/$defs/sprint_changed" },
         { "$ref": "#/$defs/sprint_membership_changed" },

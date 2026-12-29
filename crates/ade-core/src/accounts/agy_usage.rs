@@ -251,6 +251,37 @@ pub(super) fn command_overrides(env: &mut Environment) {
     env.set("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 }
 
+/// Use the quota command without saving a sign-in or giving out launch proof.
+pub(super) fn display_usage(
+    service: &crate::supervisor::Service,
+    row: &AccountRecord,
+) -> Option<Answer> {
+    let (env, program) = command_environment(&service.platform, row)?;
+    let program = service
+        .platform
+        .paths
+        .canonicalize(&program)
+        .ok()?
+        .as_path()
+        .to_owned();
+    let timeout = service.accounts.vendor_timeout;
+    let until = Instant::now() + timeout;
+    let version = super::versions::verified_program(
+        service,
+        AccountClient::Antigravity,
+        program.clone(),
+        &env,
+        timeout,
+    )?;
+    if !version_at_least(version.trim_start_matches('v'), MIN_VERSION) {
+        return None;
+    }
+    if !service.usage.visible.wants(&row.account.id) || service.require_account_home(row).is_err() {
+        return None;
+    }
+    read_usage(&service.platform, env, program, until)
+}
+
 pub(super) fn read_usage(
     platform: &Platform,
     env: Environment,

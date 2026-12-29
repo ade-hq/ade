@@ -773,6 +773,16 @@ impl Service {
         Ok(CLAUDE_OFFLINE_PICK_MODELS.lines().collect())
     }
 
+    /// The account's own models, without probing the client or using documented fallback names.
+    pub(crate) fn managed_claude_catalogue(
+        &self,
+        row: &AccountRecord,
+    ) -> Option<Vec<AccountModelOption>> {
+        let (_, catalogue) = self.model_catalog_local(row);
+        let snapshot = catalogue.snapshot?;
+        matches!(snapshot.source, Source::VendorClient | Source::VendorApi).then_some(snapshot.rows)
+    }
+
     /// Reread local sources without starting or waiting for a Codex version probe.
     pub(crate) fn read_model_catalog_passive(
         &self,

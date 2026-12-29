@@ -11,6 +11,8 @@ use tokio::io::AsyncReadExt;
 
 use super::*;
 
+#[path = "press_after_stop.rs"]
+mod press_after_stop;
 #[path = "usage_view.rs"]
 mod usage_view;
 
