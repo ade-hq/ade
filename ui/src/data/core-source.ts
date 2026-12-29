@@ -816,6 +816,19 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     return live().request(op, args);
   }
 
+  const hasLimitPolicy = (connected: CoreClient | undefined) =>
+    connected?.welcome.features.includes("account_limit_policy") ?? false;
+
+  function planConflict(revision: number): CoreError {
+    return new CoreError({
+      code: "conflict",
+      message: "The project account plan changed. Reload it before saving.",
+      details: { revision },
+      admitted: false,
+      retryable: true,
+    });
+  }
+
   const readProjectAccounts =
     pendingAccountReads<Result<"account.project.get">>();
   const readAccountResolve = pendingAccountReads<Result<"account.resolve">>();
@@ -1027,13 +1040,39 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     shownConnection: shown,
     catalogueVersions: store.clientVersions,
+    limitPolicy: {
+      available: () => hasLimitPolicy(shown()),
+      stamp: store.limitPolicyStamp,
+      get: (projectId) =>
+        ask(
+          "account.limit_policy.get",
+          projectId ? { project_id: projectId } : {},
+        ),
+      set: (args) => ask("account.limit_policy.set", args),
+    },
     planAvailable: () =>
       untrack(shown)?.welcome.features.includes("account_plan") ?? false,
     planAllAvailable: () =>
       untrack(shown)?.welcome.features.includes("account_plan_all") ?? false,
     getPlan: (projectId) =>
       ask("account.plan.get", projectId ? { project_id: projectId } : {}),
-    savePlan: (args) => ask("account.plan.set", args),
+    async savePlan(args) {
+      const connected = live();
+      if (args.project_id && args.plan && hasLimitPolicy(connected)) {
+        const current = await connected.request("account.plan.get", {
+          project_id: args.project_id,
+        });
+        requireCurrent(connected);
+        if (current.revision !== args.revision || !current.plan)
+          throw planConflict(current.revision);
+        // The limit policy owns this field. The old plan revision still guards the rest.
+        args = {
+          ...args,
+          plan: { ...args.plan, auto_move: current.plan.auto_move },
+        };
+      }
+      return connected.request("account.plan.set", args);
+    },
     previewPlan: (args) => ask("account.plan.preview", args),
     pageReads: {
       from: asked,
@@ -1052,11 +1091,22 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         pageRead((connected) => connected.request("account.resolve", args)),
     },
     projectRevision: (projectId) =>
-      store.projectAccountChanges().get(projectId),
+      Math.max(
+        store.projectAccountChanges().get(projectId) ?? 0,
+        hasLimitPolicy(shown()) ? store.limitPolicyStamp(projectId) : 0,
+      ) || undefined,
     lastMoveEnd: (roleId) => store.moveEnds().get(roleId),
     getProject: getProjectAccounts,
     async setProject(args) {
-      return (await live().request("account.project.set", args)).settings;
+      const connected = live();
+      if (hasLimitPolicy(connected)) {
+        const current = await connected.request("account.project.get", {
+          project_id: args.project_id,
+        });
+        requireCurrent(connected);
+        args = { ...args, auto_move: current.settings.auto_move };
+      }
+      return (await connected.request("account.project.set", args)).settings;
     },
   };
 

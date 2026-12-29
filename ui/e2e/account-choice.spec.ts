@@ -1,6 +1,7 @@
 // ADE-946: «На каких аккаунтах работает проект», the one block of a project's settings that says
 // which accounts its agents work on. The core is a bridge in the page.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import type { Args, ClientFrame, Result } from "../src/ipc/wire";
 import type {
@@ -66,6 +67,15 @@ const many = [
 
 type Read = Result<"account.plan.get">;
 type Saved = Args<"account.plan.set">;
+type LimitReading = Result<"account.limit_policy.get">;
+type LimitWrite = Args<"account.limit_policy.set">;
+type LegacyWrite = Args<"account.project.set">;
+type LimitState = {
+  common: LimitReading["effective"];
+  commonRevision: number;
+  project: LimitReading["override"];
+  projectRevision: number;
+};
 type Setup = FixtureBuild & {
   now: string;
   project: Common_Project;
@@ -99,12 +109,14 @@ type Setup = FixtureBuild & {
   /** Reading the choice is refused with this code, or gets no answer at all. */
   unread: { code: string; retryable: boolean } | "silent" | null;
   features: string[];
+  limitPolicy?: true;
+  language?: "en" | "ru";
   automaticRefusals?: Record<string, string | null>;
   cataloguePending?: string;
 };
 
 function bridge(setup: Setup) {
-  localStorage.setItem("ade.ui.language.v1", "ru");
+  localStorage.setItem("ade.ui.language.v1", setup.language ?? "ru");
   const epoch = "01a254bc-f780-7008-8006-946000000001";
   const core = {
     build: setup.build,
@@ -157,6 +169,58 @@ function bridge(setup: Setup) {
   document.addEventListener("save-fails", () => failSave());
   const tell = (name: string, data: object) =>
     send({ t: "evt", sub: 1, ev: ++ev, name, data });
+  const limit: LimitState = {
+    common: { used_percent: 99, action: "move" },
+    commonRevision: 1,
+    project: null,
+    projectRevision: 3,
+  };
+  const limitSeen = {
+    offered: false,
+    saves: [] as LimitWrite[],
+    legacySaves: [] as LegacyWrite[],
+  };
+  Object.assign(window, { ADE_LIMIT_SEEN: limitSeen });
+
+  function limitReading(project: boolean): LimitReading {
+    return {
+      revision: project ? limit.projectRevision : limit.commonRevision,
+      default_revision: limit.commonRevision,
+      override: project ? limit.project : limit.common,
+      effective: project ? (limit.project ?? limit.common) : limit.common,
+    };
+  }
+
+  function tellLimit(project: boolean, revision: number) {
+    tell("account.limit_policy.updated", {
+      project_id: project ? setup.project.id : null,
+      revision,
+    });
+  }
+
+  if (setup.limitPolicy)
+    document.addEventListener("limit-policy-other-window", (event) => {
+      const change = (
+        event as CustomEvent<{
+          project: boolean;
+          policy: LimitReading["effective"];
+          silent?: boolean;
+        }>
+      ).detail;
+      if (change.project) {
+        limit.project = change.policy;
+        limit.projectRevision++;
+      } else {
+        limit.common = change.policy;
+        limit.commonRevision++;
+      }
+      if (!change.silent)
+        tellLimit(
+          change.project,
+          change.project ? limit.projectRevision : limit.commonRevision,
+        );
+    });
+
   document.addEventListener("catalogue-observed", () => {
     cataloguePending = undefined;
     tell("account.client_version.updated", {
@@ -269,6 +333,78 @@ function bridge(setup: Setup) {
           ...usage,
           as_of: new Date(Date.parse(usage.as_of) + reads++).toISOString(),
         });
+      case "account.limit_policy.get":
+        if (!setup.limitPolicy) throw new Error("Limit policy was not offered");
+        return result(
+          limitReading(
+            Boolean((args as Args<"account.limit_policy.get">).project_id),
+          ),
+        );
+      case "account.limit_policy.set": {
+        if (!setup.limitPolicy) throw new Error("Limit policy was not offered");
+        const change = args as LimitWrite;
+        limitSeen.saves.push(change);
+        const project = Boolean(change.project_id);
+        const current = limitReading(project);
+        if (change.expected_revision !== current.revision)
+          return send({
+            t: "res",
+            id,
+            ev,
+            ok: false,
+            error: {
+              code: "conflict",
+              message: "The subscription limit setting changed.",
+              retryable: true,
+              admitted: false,
+              details: {
+                reason: "account_limit_policy_changed",
+                revision: current.revision,
+              },
+            },
+          });
+        if (project) {
+          limit.project = change.policy;
+          limit.projectRevision++;
+        } else {
+          if (!change.policy) throw new Error("The common policy is required");
+          limit.common = change.policy;
+          limit.commonRevision++;
+        }
+        const saved = limitReading(project);
+        tellLimit(project, saved.revision);
+        return result(saved);
+      }
+      case "account.project.set": {
+        if (!setup.limitPolicy) return result({});
+        const change = args as LegacyWrite;
+        limitSeen.legacySaves.push(change);
+        if (
+          change.auto_move !==
+          (limitReading(true).effective.action === "move")
+        )
+          return send({
+            t: "res",
+            id,
+            ev,
+            ok: false,
+            error: {
+              code: "invalid_argument",
+              message: "Change switching in the subscription limit settings.",
+              retryable: false,
+              admitted: false,
+              details: {
+                pointer: "/args/auto_move",
+                reason: "project_threshold_settings",
+              },
+            },
+          });
+        const settings = {
+          ...change,
+          limit_share_percent: change.limit_share_percent ?? undefined,
+        };
+        return result({ settings });
+      }
       case "account.project.get":
         return result({
           settings: {
@@ -278,7 +414,9 @@ function bridge(setup: Setup) {
               client,
               spend_cap: null,
             })),
-            auto_move: setup.oldMoves,
+            auto_move: setup.limitPolicy
+              ? limitReading(true).effective.action === "move"
+              : setup.oldMoves,
             ...(setup.oldLimit === null
               ? {}
               : { limit_share_percent: setup.oldLimit }),
@@ -333,7 +471,17 @@ function bridge(setup: Setup) {
             },
           });
         seen.planReads++;
-        return result(read);
+        return result(
+          setup.limitPolicy && read.plan
+            ? {
+                ...read,
+                plan: {
+                  ...read.plan,
+                  auto_move: limitReading(true).effective.action === "move",
+                },
+              }
+            : read,
+        );
       case "account.plan.preview": {
         const requested = args as Args<"account.plan.preview">;
         if (
@@ -451,6 +599,27 @@ function bridge(setup: Setup) {
             },
           });
         const plan = change.plan!;
+        if (
+          setup.limitPolicy &&
+          change.project_id &&
+          plan.auto_move !== (limitReading(true).effective.action === "move")
+        )
+          return send({
+            t: "res",
+            id,
+            ev,
+            ok: false,
+            error: {
+              code: "invalid_argument",
+              message: "Change switching in the subscription limit settings.",
+              retryable: false,
+              admitted: false,
+              details: {
+                pointer: "/args/plan/auto_move",
+                reason: "project_threshold_settings",
+              },
+            },
+          });
         read = {
           ...read,
           mode: "managed",
@@ -531,16 +700,22 @@ function bridge(setup: Setup) {
             const frame = JSON.parse(
               decoder.decode((args as Uint8Array).subarray(1)),
             ) as ClientFrame;
-            if (frame.t === "hello")
+            if (frame.t === "hello") {
+              limitSeen.offered =
+                frame.features?.includes("account_limit_policy") ?? false;
               send({
                 t: "welcome",
                 protocol: 1,
                 core,
-                features: setup.features,
+                features: setup.features.filter(
+                  (feature) =>
+                    feature !== "account_limit_policy" || limitSeen.offered,
+                ),
                 limits,
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
               });
+            }
             if (frame.t === "req") answer(frame);
             return null;
           }
@@ -598,6 +773,9 @@ interface Scene {
   automaticRefusals?: Setup["automaticRefusals"];
   cataloguePending?: string;
   size?: { width: number; height: number };
+  limitPolicy?: true;
+  language?: "en" | "ru";
+  legacyEditor?: true;
 }
 
 const names = ["ПМ", "Разработка"] as const;
@@ -770,10 +948,12 @@ async function prepare(page: Page, scene: Scene) {
     features: [
       "agents",
       "accounts",
-      "account_plan",
-      "account_plan_all",
+      ...(scene.legacyEditor ? [] : ["account_plan", "account_plan_all"]),
+      ...(scene.limitPolicy ? ["account_limit_policy"] : []),
       "usage",
     ],
+    ...(scene.limitPolicy ? { limitPolicy: scene.limitPolicy } : {}),
+    ...(scene.language ? { language: scene.language } : {}),
   });
   await page.clock.setFixedTime(now);
 }
@@ -1253,7 +1433,7 @@ test("@chromium @nightly-webkit ADE-1022 r4 a paused project omits the auto-move
   await expect(block).toContainText(words.moveOff);
 });
 
-test("@chromium @nightly-webkit ADE-1022 r4 the new-project plan explains auto-move from its chosen accounts", async ({
+test("@chromium @nightly-webkit ADE-1022 r4 the new-project template saves account selections without a move switch", async ({
   page,
 }) => {
   await prepare(page, {
@@ -1261,14 +1441,23 @@ test("@chromium @nightly-webkit ADE-1022 r4 the new-project plan explains auto-m
     accounts: [work, studio],
   });
   await page.goto("/?section=settings&settings=accounts");
-  const block = page.locator(".account-plan");
-  await expect(block.getByRole("switch")).toBeChecked();
-  await expect(
-    block,
-    "the new-project plan must show its auto-move hint",
-  ).toContainText(words.moveHint);
+  const block = page.getByRole("region", {
+    name: words.template,
+    exact: true,
+  });
+  await expect(tick(block, work)).toBeChecked();
+  await expect(tick(block, studio)).toBeChecked();
+  await expect(block.getByRole("switch", { includeHidden: true })).toHaveCount(
+    0,
+  );
+  await expect(block).not.toContainText(words.moveHint);
+
   await tick(block, studio).uncheck();
-  await expect(block).toContainText(words.nowhere);
+  await save(block).click();
+  await expect(block.getByRole("status")).toHaveText(words.saved);
+  await expect(tick(block, work)).toBeChecked();
+  await expect(tick(block, studio)).not.toBeChecked();
+  expect(await saves(page)).toEqual([{ revision: 3, plan: list([row(work)]) }]);
 });
 
 test("@chromium @nightly-webkit ADE-1022 r4 stale limits only hide the move hint when they could change it", async ({
@@ -1853,7 +2042,7 @@ test("@chromium @nightly-webkit ADE-1027 a saved spare keeps its limit when its 
   await expect(move).toContainText(words.nowhereWithDatedAnswer);
 });
 
-test("@chromium @nightly-webkit ADE-1027 the new-project plan mentions the dated answer by its move switch", async ({
+test("@chromium @nightly-webkit ADE-1027 the new-project template keeps the dated payer answer without a move switch", async ({
   page,
 }) => {
   const dated: Common_Account = {
@@ -1876,9 +2065,10 @@ test("@chromium @nightly-webkit ADE-1027 the new-project plan mentions the dated
   const block = page.getByRole("region", { name: words.template });
   const datedRow = block.locator(`li[data-account="${dated.id}"]`);
   await expect(datedRow).toContainText(/Доплаты нет. Проверено/u);
-  const move = block.locator(".settings-switch-text");
-  await expect(move).toContainText(words.nowhereWithDatedAnswer);
-  await expect(move).not.toContainText(words.nowhere);
+  await expect(block.getByRole("switch", { includeHidden: true })).toHaveCount(
+    0,
+  );
+  await expect(block).not.toContainText(words.nowhereWithDatedAnswer);
 });
 
 const spareGate = (
@@ -2026,3 +2216,256 @@ test("@chromium a list that adehq reads again by itself shows no error beside th
     ).toHaveCount(0);
   }
 });
+
+const limitSeen = (page: Page) =>
+  page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          ADE_LIMIT_SEEN: {
+            offered: boolean;
+            saves: LimitWrite[];
+            legacySaves: LegacyWrite[];
+          };
+        }
+      ).ADE_LIMIT_SEEN,
+  );
+
+const otherLimitWindow = (
+  page: Page,
+  change: {
+    project: boolean;
+    policy: LimitReading["effective"];
+    silent?: boolean;
+  },
+) =>
+  page.evaluate(
+    (detail) =>
+      document.dispatchEvent(
+        new CustomEvent("limit-policy-other-window", { detail }),
+      ),
+    change,
+  );
+
+test("@webkit ADE-1170 common limit settings at 1200 and 390", async ({
+  page,
+}, info) => {
+  const limitWords = ru.accounts.limitPolicy;
+  await prepare(page, {
+    limitPolicy: true,
+    plan: list([row(work), row(studio)]),
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  const policy = page.getByRole("region", { name: limitWords.title });
+  const percent = policy.getByRole("textbox", { name: limitWords.percent });
+  const apply = policy.getByRole("button", { name: limitWords.save });
+  await expect(policy).toHaveCount(1);
+  await expect(percent).toHaveValue("99");
+  await expect(policy.getByLabel(limitWords.action)).toHaveValue("move");
+  await expect(policy).toContainText(limitWords.help);
+  await expect(policy).toContainText(limitWords.unmeasured);
+  await expect(
+    page.getByRole("region", { name: words.template }).getByRole("switch"),
+  ).toHaveCount(0);
+  expect((await limitSeen(page)).offered).toBe(true);
+
+  for (const width of [1200, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(policy).toBeVisible();
+    await expect
+      .poll(() =>
+        policy.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      )
+      .toBe(true);
+    await shot(page, { path: info.outputPath(`ade-1170-common-${width}.png`) });
+  }
+
+  for (const invalid of ["0", "101", "98.5"]) {
+    await percent.fill(invalid);
+    await expect(policy.getByRole("alert")).toHaveText(
+      limitWords.invalidPercent,
+    );
+    await expect(apply).toBeDisabled();
+  }
+  expect((await limitSeen(page)).saves).toEqual([]);
+  await percent.fill("100");
+  await expect(apply).toBeEnabled();
+  await percent.fill("85");
+  await policy.getByRole("radio", { name: limitWords.waitForReset }).check();
+  await apply.click();
+  await expect(policy.getByText(limitWords.saved)).toBeVisible();
+  expect((await limitSeen(page)).saves).toEqual([
+    {
+      expected_revision: 1,
+      policy: { used_percent: 85, action: "wait_for_reset" },
+    },
+  ]);
+  await shot(page, { path: info.outputPath("ade-1170-common-saved-390.png") });
+});
+
+test("@webkit ADE-1170 project inheritance, updates, conflict and empty account navigation at 390", async ({
+  page,
+}, info) => {
+  const limitWords = ru.accounts.limitPolicy;
+  await prepare(page, {
+    limitPolicy: true,
+    size: { width: 390, height: 900 },
+  });
+  await page.goto(
+    `/?project=${teamProject.id}&tab=settings#project-limit-policy`,
+  );
+  const policy = page.getByRole("region", { name: limitWords.title });
+  const inherit = policy.getByRole("radio", { name: /^Как у всех проектов/ });
+  const custom = policy.getByRole("radio", { name: limitWords.custom });
+  const percent = policy.getByLabel(limitWords.percent);
+  const apply = policy.getByRole("button", { name: limitWords.save });
+  await expect(policy).toBeFocused();
+  await expect(inherit).toBeChecked();
+  await expect(inherit).toHaveAccessibleName(limitWords.commonValue(99, true));
+  await expect(percent).not.toBeEditable();
+  const move = policy.getByRole("radio", { name: limitWords.move });
+  const wait = policy.getByRole("radio", { name: limitWords.waitForReset });
+  await expect(move).toBeChecked();
+  await expect(move).toBeDisabled();
+  await expect(wait).toBeDisabled();
+  await expect(policy).toContainText(limitWords.noAccounts);
+  await shot(page, {
+    path: info.outputPath("ade-1170-project-inherited-390.png"),
+  });
+  await policy.getByRole("link", { name: limitWords.chooseAccounts }).click();
+  await expect(page).toHaveURL(/tab=settings#project-account-plan$/);
+  await expect(page.locator("#project-account-plan")).toBeFocused();
+
+  await otherLimitWindow(page, {
+    project: false,
+    policy: { used_percent: 81, action: "wait_for_reset" },
+  });
+  await expect(percent).toHaveValue("81");
+  await custom.check();
+  await percent.fill("70");
+  await policy.getByRole("radio", { name: limitWords.move }).check();
+  await apply.click();
+  await expect(policy.getByText(limitWords.saved)).toBeVisible();
+  expect((await limitSeen(page)).saves).toEqual([
+    {
+      project_id: teamProject.id,
+      expected_revision: 3,
+      policy: { used_percent: 70, action: "move" },
+    },
+  ]);
+
+  await otherLimitWindow(page, {
+    project: false,
+    policy: { used_percent: 76, action: "wait_for_reset" },
+  });
+  await expect(inherit).toHaveAccessibleName(limitWords.commonValue(76, false));
+  await expect(percent).toHaveValue("70");
+  await expect(move).toBeChecked();
+  await shot(page, {
+    path: info.outputPath("ade-1170-project-custom-390.png"),
+  });
+  await percent.fill("71");
+  // The core has another paired window's save, whose event is still in flight.
+  await otherLimitWindow(page, {
+    project: true,
+    policy: { used_percent: 72, action: "move" },
+    silent: true,
+  });
+  await apply.click();
+  await expect(policy.getByRole("alert")).toHaveText(limitWords.conflict);
+  await expect(percent).toHaveValue("71");
+  await expect(apply).toBeDisabled();
+  expect((await limitSeen(page)).saves).toHaveLength(2);
+  await shot(page, {
+    path: info.outputPath("ade-1170-project-conflict-390.png"),
+  });
+
+  await policy.getByRole("button", { name: limitWords.reload }).click();
+  await expect(percent).toHaveValue("72");
+  await inherit.check();
+  await apply.click();
+  await expect(policy.getByText(limitWords.saved)).toBeVisible();
+  await expect(percent).toHaveValue("76");
+  await expect(percent).not.toBeEditable();
+  expect((await limitSeen(page)).saves.at(-1)).toEqual({
+    project_id: teamProject.id,
+    expected_revision: 5,
+    policy: null,
+  });
+  await otherLimitWindow(page, {
+    project: true,
+    policy: { used_percent: 52, action: "move" },
+  });
+  await expect(custom).toBeChecked();
+  await expect(percent).toHaveValue("52");
+});
+
+for (const legacy of [false, true]) {
+  test(`@chromium ADE-1170 ${legacy ? "legacy" : "managed"} account editor echoes current action only`, async ({
+    page,
+  }) => {
+    const limitWords = en.accounts.limitPolicy;
+    await prepare(page, {
+      limitPolicy: true,
+      language: "en",
+      ...(legacy
+        ? { legacyEditor: true, oldList: [work, studio] }
+        : { plan: list([row(work), row(studio)]) }),
+    });
+    await page.goto(`/?project=${teamProject.id}&tab=settings`);
+    await expect(
+      page.getByRole("region", { name: limitWords.title }),
+    ).toHaveCount(1);
+    const block = page.locator("#project-account-plan");
+    const share = block.getByRole("combobox", {
+      name: en.accounts.project.share,
+    });
+    const workChoice = block.getByRole("checkbox", {
+      name: work.label,
+      exact: true,
+    });
+    if (legacy) await expect(share).toBeEnabled();
+    else await expect(workChoice).toBeChecked();
+    await expect(block.getByRole("switch")).toHaveCount(0);
+    await otherLimitWindow(page, {
+      project: false,
+      policy: { used_percent: 84, action: "wait_for_reset" },
+      silent: true,
+    });
+
+    if (legacy) {
+      await share.click();
+      await block.getByRole("option", { name: en.percentOf(50) }).click();
+      await expect
+        .poll(async () => (await limitSeen(page)).legacySaves)
+        .toEqual([
+          {
+            project_id: teamProject.id,
+            auto_move: false,
+            limit_share_percent: 50,
+            allowed: [work, studio].map(({ id, client }) => ({
+              account_id: id,
+              client,
+              spend_cap: null,
+            })),
+          },
+        ]);
+    } else {
+      await workChoice.uncheck();
+      await block
+        .getByRole("button", { name: en.accounts.choice.save, exact: true })
+        .click();
+      await expect(
+        block.getByText(en.accounts.choice.saved, { exact: true }),
+      ).toBeVisible();
+      expect(await saves(page)).toEqual([
+        {
+          project_id: teamProject.id,
+          revision: 3,
+          plan: list([row(studio)], { auto_move: false }),
+        },
+      ]);
+    }
+    expect((await limitSeen(page)).saves).toEqual([]);
+  });
+}

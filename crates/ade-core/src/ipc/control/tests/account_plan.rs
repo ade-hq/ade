@@ -628,7 +628,7 @@ fn adapter(core: &Core, terminal: &Value) -> Option<Value> {
     Some(serde_json::from_str(&state).unwrap())
 }
 
-async fn wait<T>(message: &str, mut state: impl FnMut() -> Option<T>) -> T {
+async fn wait<T>(message: impl std::fmt::Display, mut state: impl FnMut() -> Option<T>) -> T {
     let until = Instant::now() + BOUND;
     loop {
         if let Some(value) = state() {

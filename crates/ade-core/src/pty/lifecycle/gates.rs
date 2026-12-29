@@ -101,6 +101,8 @@ struct Clock {
     /// When each watched account's next check is due, in ms.
     due: HashMap<String, i64>,
     running: bool,
+    #[cfg(test)]
+    parked: bool,
 }
 
 /// The move that follows a stop of a gate, or a later try of it, for as long as this is held.
@@ -425,6 +427,10 @@ impl Manager {
         let at = now().saturating_add(service.accounts.limits.min_interval_ms);
         let clock = &self.gate_clock;
         let mut state = clock.state.lock().expect("gate clock poisoned");
+        #[cfg(test)]
+        if state.parked {
+            return;
+        }
         let due = state.due.entry(account).or_insert(at);
         *due = (*due).min(at);
         if !state.running {
@@ -549,6 +555,17 @@ impl Manager {
         if spawned.is_err() {
             service.trace("account.gate_check_failed");
         }
+    }
+
+    /// Select before launching any role in a fixture that counts another caller's reads.
+    #[cfg(test)]
+    pub(crate) fn test_park_periodic_gate_checks(&self) {
+        let mut state = self.gate_clock.state.lock().expect("gate clock poisoned");
+        assert!(
+            !state.running && state.due.is_empty(),
+            "the account gate clock has already started"
+        );
+        state.parked = true;
     }
 
     #[cfg(test)]

@@ -295,11 +295,12 @@ impl Look<'_> {
 
     fn at_limit(&self, store: &Store) -> Result<Stop, StoreError> {
         let binding = &self.adapter.binding;
-        let own_move = if store.moves_by_itself(self.project)? {
-            OWN_MOVE_BOUND
-        } else {
-            0
-        };
+        let own_move =
+            if waits::can_try_move(store, self.project, self.terminal, self.adapter.generation)? {
+                OWN_MOVE_BOUND
+            } else {
+                0
+            };
         // Claude Code can go on by itself in a terminal, but it does not say whether it will.
         let by_core = matches!(
             binding.client,

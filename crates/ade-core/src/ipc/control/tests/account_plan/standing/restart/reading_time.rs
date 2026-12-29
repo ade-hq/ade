@@ -54,6 +54,7 @@ async fn check(question: Question) {
         let _ = pending.lock().unwrap().recv_timeout(BOUND);
     });
     let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
     service.pty.test_queue_turn_gates();
     let mut owner = core.owner().await;
     let project = core.project("team");

@@ -6666,6 +6666,20 @@ export const en = {
   /** S10-c: the accounts screen in Settings (accounts.md). */
   accounts: {
     limitPolicy: {
+      scope:
+        "At this threshold, adehq stops the agent and won’t start new agents on the account. If you chose the account yourself, the agent keeps working until it reaches the provider’s limit.",
+      action: "What to do",
+      commonValue: (percent: number, moves: boolean) =>
+        `Use the common setting (${percentOf(percent)}, ${moves ? "switch" : "wait for reset"})`,
+      reload: "Reload values",
+      save: "Save",
+      loading: "Loading limit settings…",
+      saved: "Limit settings saved.",
+      loadFailed: "Could not load limit settings.",
+      saveFailed:
+        "Could not verify whether the setting was saved. Reload the values and try again.",
+      refusedAt: (used: number, threshold: number) =>
+        `The account has used ${percentOf(used)}. The project threshold is ${percentOf(threshold)}.`,
       title: "When usage reaches the limit",
       percent: "Used (%)",
       move: "Switch to another subscription if one has room",

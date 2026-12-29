@@ -83,6 +83,19 @@ pub(crate) async fn watch(service: Weak<Service>) {
 }
 
 impl Manager {
+    #[cfg(test)]
+    pub(crate) fn park_before_dispatch_pass(
+        &self,
+        task: &str,
+    ) -> Arc<crate::pty::tests_hook::Gate> {
+        self.park_restart_of(&format!("{task}/dispatch-before"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn park_after_dispatch_pass(&self, op: &str) -> Arc<crate::pty::tests_hook::Gate> {
+        self.park_restart_of(&format!("{op}/dispatch-after"))
+    }
+
     pub(in crate::pty) fn idle_dispatch_account_allowed(
         &self,
         service: &Service,
@@ -208,6 +221,8 @@ impl Manager {
                 *first = roles::First::default();
             }
             let limit_retry_due = early.is_none() && asked.is_some_and(|asked| asked.at_limit > 0);
+            #[cfg(test)]
+            self.pass_gate(&format!("{}/dispatch-before", entry.view.task_id));
             if let Err(error) =
                 self.resume_dispatch(service, &shared, &entry, first, limit_retry_due)
             {
@@ -273,6 +288,8 @@ impl Manager {
                     service.trace("dispatch_queue.settlement_failed");
                 }
             }
+            #[cfg(test)]
+            self.pass_gate(&format!("{}/dispatch-after", entry.view.op_id));
         }
     }
 

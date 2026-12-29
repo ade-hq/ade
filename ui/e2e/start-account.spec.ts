@@ -159,6 +159,7 @@ type Setup = FixtureBuild & {
   naming?: "hold" | "refuse";
   /** Of two reads of the plan sent together the second fails. */
   secondPlanRead?: "refuse";
+  limitPolicy?: true;
   /** The core names an account for a client asked about by itself. */
   resolves?: true;
   resolveAntigravity?: Result<"account.resolve">;
@@ -346,6 +347,19 @@ function bridge(setup: Setup) {
         return result(setup.control ? { sessions: [] } : {});
       case "account.detect":
         return result({ clients: [], candidates: [] });
+      case "account.limit_policy.get": {
+        if (!setup.limitPolicy) throw new Error("Limit policy was not offered");
+        const common = { used_percent: 80, action: "move" };
+        const isProject = Boolean(
+          (args as Args<"account.limit_policy.get">).project_id,
+        );
+        return result({
+          revision: isProject ? 0 : 1,
+          default_revision: 1,
+          override: isProject ? null : common,
+          effective: common,
+        });
+      }
       case "account.plan.get":
         if (planRefused || (planRead && setup.secondPlanRead))
           return send({
@@ -606,6 +620,10 @@ function bridge(setup: Setup) {
                   ...(setup.usageLimits ? ["usage"] : []),
                   ...(setup.control ? ["control"] : []),
                   ...(setup.models ? ["account_model_catalog"] : []),
+                  ...(setup.limitPolicy &&
+                  frame.features.includes("account_limit_policy")
+                    ? ["account_limit_policy"]
+                    : []),
                 ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
@@ -640,6 +658,7 @@ async function open(
         | "terminal"
         | "automaticPlan"
         | "usageLimits"
+        | "limitPolicy"
       >
     > & { withoutSavedModel?: true },
   /** A tab of the project, or the common «Агенты». */
@@ -7825,6 +7844,63 @@ test(
   },
 );
 
+test("@webkit ADE-1170 Continue names the threshold-stopped session account at 390", async ({
+  page,
+}) => {
+  const stopped = legacyStopped(true);
+  const held = preview(planned, "resume", {
+    applies: true,
+    reason: "project_threshold_reached",
+  });
+  const terminal: Common_Terminal = {
+    ...stopped,
+    agent: {
+      ...stopped.agent,
+      gate_stop: {
+        gate: "project_threshold",
+        limit_percent: 99,
+        percent: 99,
+        window: "five_hour",
+        resets_at: until,
+      },
+    },
+  };
+  const view = await open(
+    page,
+    "ru",
+    390,
+    {
+      limitPolicy: true,
+      terminal,
+      roles: [savedLegacyRole(terminal)],
+      previews: {
+        new: byPlan.new,
+        resume: {
+          ...held,
+          choice: { ...held.choice!, account_id: own.id },
+        },
+      },
+    },
+    "terminals",
+    false,
+  );
+
+  const header = page.locator(".role-tab-header");
+  await header
+    .getByRole("button", { name: view.role.resume, exact: true })
+    .or(header.getByRole("button", { name: view.role.start, exact: true }))
+    .click();
+  await expect
+    .poll(view.relaunches)
+    .toMatchObject([
+      { session: "resume", account_id: own.id, expect_account_id: own.id },
+    ]);
+  const [sent] = await view.relaunches();
+  expect(sent).not.toHaveProperty("by_plan");
+  expect(sent).not.toHaveProperty("go_on");
+  expect(sent).not.toHaveProperty("confirm_full_limit");
+});
+
 test(
   "ADE-913 starting through the palette carries the account shown on the stopped tab",
   { tag: ["@chromium", "@nightly-webkit"] },
@@ -11047,3 +11123,42 @@ test(
       .toMatchObject([{ session: "resume", expect_account_id: account.id }]);
   },
 );
+
+test("@webkit ADE-1170 a threshold refusal opens project limit settings at 390", async ({
+  page,
+}, info) => {
+  const policy = ru.accounts.limitPolicy;
+  const view = await open(page, "ru", 390, {
+    previews: byPlan,
+    limitPolicy: true,
+    refusals: [
+      {
+        code: "account_unusable",
+        details: {
+          reason: "project_threshold_reached",
+          percent: 83,
+          limit_percent: 80,
+          window: "five_hour",
+          project_id: teamProject.id,
+          account_id: planned.id,
+          settings: "account_limit_policy",
+        },
+      },
+    ],
+  });
+  await view.openMenu();
+  await view.press(view.role.newSession);
+  const refusal = page.getByRole("alert").filter({
+    hasText: policy.refusedAt(83, 80),
+  });
+  await expect(refusal).toBeVisible();
+  await shot(page, {
+    path: info.outputPath("ade-1170-threshold-refusal-390.png"),
+  });
+  await refusal.getByRole("link", { name: policy.openSettings }).click();
+  await expect(page).toHaveURL(/tab=settings#project-limit-policy$/);
+  const block = page.getByRole("region", { name: policy.title });
+  await expect(block).toBeFocused();
+  await expect(block.getByLabel(policy.percent)).toHaveValue("80");
+  expect(await view.relaunches()).toHaveLength(1);
+});

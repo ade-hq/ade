@@ -154,6 +154,7 @@ const EARLY: ReadonlySet<Operation> = new Set<Operation>([
 const ACTS: ReadonlySet<Operation> = new Set<RequestOperation>([
   "account.import.cancel",
   "account.import.confirm",
+  "account.limit_policy.set",
   "account.own_skills.set",
   "account.plan.set",
   "account.profile.cancel",
@@ -377,6 +378,7 @@ export class CoreClient {
         "account_profile_recovery",
         "account_profile_status",
         "account_plan",
+        "account_limit_policy",
         // accounts.md 3.4: this page can show and save «all connected subscriptions».
         "account_plan_all",
         "claude_copy_approval",

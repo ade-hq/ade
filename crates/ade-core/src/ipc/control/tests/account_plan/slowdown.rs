@@ -455,13 +455,9 @@ async fn full_pace_does_not_lift_the_project_threshold() {
     let answer = ok(&reply);
     assert_eq!(answer["next"]["account_id"], second.id, "{answer}");
     assert!(
-        answer["skipped"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| {
-                row["account_id"] == first.id && row["reason"] == "project_threshold_reached"
-            }),
+        answer["skipped"].as_array().unwrap().iter().any(|row| {
+            row["account_id"] == first.id && row["reason"] == "project_threshold_reached"
+        }),
         "{answer}"
     );
     assert_no_launch(&core);

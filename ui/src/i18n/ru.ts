@@ -6711,6 +6711,20 @@ export const ru: typeof en = {
   /** S10-c: the accounts screen in «Настройках» (accounts.md). */
   accounts: {
     limitPolicy: {
+      scope:
+        "На этой отметке adehq сам останавливает агента и не запускает на аккаунте новых. Если аккаунт выбрали вы, агент работает до лимита поставщика.",
+      action: "Что делать",
+      commonValue: (percent: number, moves: boolean) =>
+        `Как у всех проектов (${percentOf(percent)}, ${moves ? "переход" : "ожидание сброса"})`,
+      reload: "Обновить значения",
+      save: "Сохранить",
+      loading: "Загружаем настройки лимита…",
+      saved: "Настройки лимита сохранены.",
+      loadFailed: "Не удалось загрузить настройки лимита.",
+      saveFailed:
+        "Не удалось проверить, сохранилась ли настройка. Обновите значения и попробуйте ещё раз.",
+      refusedAt: (used: number, threshold: number) =>
+        `Аккаунт израсходован на ${percentOf(used)}, порог проекта ${percentOf(threshold)}.`,
       title: "Когда лимит заканчивается",
       percent: "Израсходовано, %",
       move: "Перейти на другую подписку, если есть свободная",

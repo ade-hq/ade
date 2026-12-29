@@ -12,6 +12,8 @@ export function accountErrorText(
   details: Parameters<ErrorTexts>[1],
   program?: string,
 ): ReturnType<ErrorTexts> {
+  if (details.reason === "project_threshold_settings")
+    return text.limitPolicy.conflict;
   if (code === "invalid_argument" && details.reason === "not_measured")
     return text.unmeasured.notSet;
   if (code === "invalid_argument" && details.reason === "home_fixed")

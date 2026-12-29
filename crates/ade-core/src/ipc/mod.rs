@@ -1320,3 +1320,36 @@ fn service_failure(service: &Service, id: crate::events::ConnectionId) {
 fn parse(text: &str) -> Result<Value, Fault> {
     serde_json::from_str(text).map_err(|_| Fault::BadFrame("syntax"))
 }
+
+#[cfg(test)]
+mod limit_policy_grant_tests {
+    use super::*;
+
+    #[test]
+    fn paired_phone_advertises_limit_policy_only_when_negotiated() {
+        use crate::accounts::limit_policy::{GET, SET};
+
+        let phone = Principal {
+            kind: PrincipalKind::Phone,
+            ..owner_principal(AuthScheme::PhoneSession)
+        };
+        let operations = |account_limit_policy| {
+            grants(
+                &phone,
+                Features {
+                    accounts: true,
+                    account_limit_policy,
+                    ..Features::default()
+                },
+            )
+            .remove(0)
+            .ops
+        };
+        let old = operations(false);
+        assert!(old.iter().any(|op| op == "account.list"));
+        assert!(!old.iter().any(|op| op == GET || op == SET));
+        let current = operations(true);
+        assert!(current.iter().any(|op| op == GET));
+        assert!(current.iter().any(|op| op == SET));
+    }
+}
