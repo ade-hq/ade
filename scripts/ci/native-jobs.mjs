@@ -1,7 +1,6 @@
 // The jobs of gate.yml that check and test on the systems themselves: the id of each, its name on
-// GitHub and its machine. macOS has two, side by side: `workspace` runs the workspace and desktop
-// tests, which share a build, and `loopback` the loopback tests and Clippy on their build. The two
-// share the libraries' tests; scripts/ci/rust-tests.mjs says which runs what. Each has an id of its
+// GitHub and its machine. The workspace and loopback builds each have two macOS jobs.
+// scripts/ci/rust-tests.mjs divides the library tests. Each job has an id of its
 // own, so that `gate` sees when one is gone. Windows gives the workspace core library and the
 // loopback standing tests jobs of their own. scripts/check-policy.mjs holds gate.yml to this.
 export const nativeJobs = {
@@ -11,10 +10,20 @@ export const nativeJobs = {
     machine: "macos-15",
     part: "workspace",
   },
+  "native-macos-control": {
+    name: "macOS control library tests",
+    machine: "macos-15",
+    part: "control",
+  },
   "native-macos-loopback": {
     name: "macOS Clippy and loopback tests",
     machine: "macos-15",
     part: "loopback",
+  },
+  "native-macos-loopback-rest": {
+    name: "macOS remaining loopback tests",
+    machine: "macos-15",
+    part: "loopback-rest",
   },
   "native-windows-core-library": {
     name: "Windows core library unit tests",

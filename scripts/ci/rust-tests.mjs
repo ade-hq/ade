@@ -5,10 +5,9 @@
 //   node scripts/ci/rust-tests.mjs loopback-library|loopback-tasks|loopback-account-plan|loopback-standing|loopback-rest
 // The Windows comparison collects a separate log and exit code for each workspace command.
 //   node scripts/ci/rust-tests.mjs windows-core-library|windows-workspace-targets|windows-workspace-libraries|windows-workspace-docs
-// The two macOS jobs run them whole but for the libraries' tests, which they share; each writes
-// its list of these to a file, and `gate` compares the two lists:
-//   node scripts/ci/rust-tests.mjs macos-workspace|macos-loopback <list file>
-//   node scripts/ci/rust-tests.mjs macos-lists <folder of both lists>
+// Each macOS job writes its full and selected library lists for comparison in `gate`:
+//   node scripts/ci/rust-tests.mjs macos-workspace|macos-control|macos-loopback|macos-loopback-rest <list file>
+//   node scripts/ci/rust-tests.mjs macos-lists <folder of lists>
 // The targets come from Cargo's metadata, so a new test file or crate needs no entry here.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -63,26 +62,30 @@ const libraryParts = [
     beside: ["claude_adapter", "ade_cli"],
   },
 ];
-// On macOS these library tests run in the loopback job, and the workspace job runs the rest.
+// On macOS these library tests use the loopback build. The rest use the workspace build.
 // The account-plan fixtures use local IPC. The loopback WebSocket listener, notice-link capture,
 // hook routing override, and fault injection are inactive in those fixtures. Both builds use
 // the same payer, extra-charge, and move decisions. Linux and Windows cover both builds.
 const macOSLoopbackPaths = [
   "git::tests::cleanup",
   "ipc::websocket",
-  ...standingPaths,
   "ipc::control::tests::account_plan::paid_sign_in::",
 ];
 const skipped = (paths) => paths.flatMap((path) => ["--skip", path]);
 const isBeside = ({ beside }, { name, kind }) =>
   kind.includes("test") && beside.includes(name);
+const standingInSecond = ({ second, standingPaths }) =>
+  (second?.paths ?? []).filter((path) =>
+    standingPaths.some((standingPath) => path.startsWith(standingPath)),
+  );
+const standingFilter = (parts) => [
+  ...parts.standingPaths,
+  ...skipped(standingInSecond(parts)),
+];
 const splitLibrary = (parts, args, core) => {
   const { others, chosen, second, standing, standingPaths, paths } = parts;
   const library = [...args, "--lib", "--"];
   const own = named(core.targets.filter((target) => isBeside(parts, target)));
-  const standingInSecond = (second?.paths ?? []).filter((path) =>
-    standingPaths.some((standingPath) => path.startsWith(standingPath)),
-  );
   return {
     [others]: [
       [...library, ...skipped(paths)],
@@ -96,7 +99,7 @@ const splitLibrary = (parts, args, core) => {
       ],
     ],
     ...(second ? { [second.name]: [[...library, ...second.paths]] } : {}),
-    [standing]: [[...library, ...standingPaths, ...skipped(standingInSecond)]],
+    [standing]: [[...library, ...standingFilter(parts)]],
   };
 };
 
@@ -184,15 +187,28 @@ export function rustTestCommands({ packages }) {
 // their libraries' tests those that `filter` leaves, and all of `rest`. Every command of a job names
 // the same packages and features, so the job compiles once.
 export function macOSTests({ packages }) {
+  const [plain, loopback] = libraryParts;
+  const workspace = ["--workspace", ...features];
+  const onLoopback = [...macOSLoopbackPaths, ...loopback.standingPaths];
   return {
     workspace: {
-      build: ["--workspace", ...features],
-      filter: skipped(macOSLoopbackPaths),
+      build: workspace,
+      filter: skipped([...onLoopback, ...plain.paths]),
       rest: workspaceRest(packages),
+    },
+    control: {
+      build: workspace,
+      filter: [...plain.paths, ...skipped(onLoopback)],
+      rest: [],
     },
     loopback: {
       build: coreWithLoopback,
-      filter: macOSLoopbackPaths,
+      filter: standingFilter(loopback),
+      rest: [],
+    },
+    "loopback-rest": {
+      build: coreWithLoopback,
+      filter: [...macOSLoopbackPaths, ...standingInSecond(loopback)],
       rest: loopbackRest(coreOf(packages)),
     },
   };
@@ -302,23 +318,29 @@ function libraryTests(build, filters) {
 
 // Checks one macOS job's share of the library tests before they run, and keeps the list for `gate`.
 function listMacOSTests(tests, part, file) {
-  const other = macOSParts.find((name) => name !== part);
-  const [whole, run, left] = libraryTests(tests[part].build, [
+  const [whole, ...selected] = libraryTests(tests[part].build, [
     [],
-    tests[part].filter,
-    tests[other].filter,
+    ...macOSParts.map((name) => tests[name].filter),
   ]);
-  console.log(
-    `${whole.length} library tests in this build: ${run.length} run here, ${left.length} are left to the ${other} job`,
+  const parts = Object.fromEntries(
+    macOSParts.map((name, i) => [name, selected[i]]),
   );
-  requireEachTestOnce(whole, { [part]: run, [other]: left });
+  requireEachTestOnce(whole, parts);
+  const run = parts[part];
+  console.log(
+    `${whole.length} library tests in this build: ${run.length} run in ${part}`,
+  );
   writeFileSync(file, JSON.stringify({ whole, run }));
 }
 
 function runMacOSTests(tests, part, file) {
   const { build, filter, rest } = tests[part];
-  // All targets at once compile faster than the libraries first.
-  const compiled = cargoTest([...build, "--no-run"]);
+  // Compile all targets together only on the machines that run them.
+  const compiled = cargoTest([
+    ...build,
+    ...(rest.length ? [] : ["--lib"]),
+    "--no-run",
+  ]);
   if (compiled !== 0) return compiled;
   listMacOSTests(tests, part, file);
   return runAll([
@@ -327,15 +349,22 @@ function runMacOSTests(tests, part, file) {
   ]);
 }
 
-// Refuses library tests that no macOS job runs. Each job can check only its own build: a test that
-// exists in one build alone, in a path left to the other job, shows only when both lists are
-// compared.
+// A test unique to one build can be missed if its filter runs on the other build.
 export function requireEveryMacOSTest(lists) {
-  const run = new Set(Object.values(lists).flatMap((list) => list.run));
+  const run = new Set();
   const problems = [];
   for (const [part, { whole, run: own }] of Object.entries(lists)) {
     if (!whole.length || !own.length)
       problems.push(`no test in the list of the ${part} job`);
+    const built = new Set(whole);
+    for (const name of own) {
+      if (!built.has(name))
+        problems.push(`not built in the ${part} job: ${name}`);
+      if (run.has(name)) problems.push(`run twice on macOS: ${name}`);
+      run.add(name);
+    }
+  }
+  for (const [part, { whole }] of Object.entries(lists)) {
     for (const name of whole)
       if (!run.has(name))
         problems.push(`built in the ${part} job, run in no macOS job: ${name}`);

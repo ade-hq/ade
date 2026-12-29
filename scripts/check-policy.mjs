@@ -1551,9 +1551,17 @@ time node scripts/ci/rust-tests.mjs macos-workspace "$RUNNER_TEMP/macos-tests.js
 time bun run test:rust:desktop-e2e --no-fail-fast || result=1
 exit "$result"`,
   ],
+  "native-macos-control": [
+    "env.MACOS_PART == 'control'",
+    'time node scripts/ci/rust-tests.mjs macos-control "$RUNNER_TEMP/macos-tests.json"',
+  ],
   "native-macos-loopback": [
     "env.MACOS_PART == 'loopback'",
     'time node scripts/ci/rust-tests.mjs macos-loopback "$RUNNER_TEMP/macos-tests.json"',
+  ],
+  "native-macos-loopback-rest": [
+    "env.MACOS_PART == 'loopback-rest'",
+    'time node scripts/ci/rust-tests.mjs macos-loopback-rest "$RUNNER_TEMP/macos-tests.json"',
   ],
 };
 const windowsTests = {
@@ -1622,10 +1630,12 @@ else
 fi
 exit "$result"`;
 // The suites of `bun run test` that rust-tests.mjs runs in the macOS jobs. They share the libraries'
-// tests: `gate` compares the two lists.
+// tests: `gate` compares all four lists.
 const macOSSuites = {
   "macos-workspace": "test:rust",
+  "macos-control": "test:rust",
   "macos-loopback": "test:rust:loopback",
+  "macos-loopback-rest": "test:rust:loopback",
 };
 const suitesIn = (command) =>
   [
@@ -1696,7 +1706,7 @@ function requireMacOSLists(jobs) {
   );
   assert.ok(
     download >= 0 && compare > download,
-    "gate must download the lists of both macOS jobs and compare them",
+    "gate must download the lists of all macOS jobs and compare them",
   );
 }
 
@@ -1900,13 +1910,13 @@ function requireNativeJobs(jobs, wholeTest) {
       );
     }
   }
-  // Each job builds the web assets in a step of its own.
+  // Each Rust suite has two disjoint parts. The UI and desktop suites run once.
   assert.deepEqual(
     Object.values(macOSTests)
       .flatMap(([, command]) => suitesIn(command))
       .sort(),
-    suitesIn(wholeTest).sort(),
-    "the two macOS jobs must run every suite of `bun run test` once",
+    [...suitesIn(wholeTest), "test:rust", "test:rust:loopback"].sort(),
+    "the macOS jobs must run every suite of `bun run test` once",
   );
   requireWindowsUnitTests(jobs, wholeTest);
   requireWindowsComparison(jobs);

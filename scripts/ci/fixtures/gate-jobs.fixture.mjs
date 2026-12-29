@@ -150,7 +150,9 @@ test("a desktop-macos skipped with the desktop jobs leaves the gate green", () =
 for (const job of [
   "native",
   "native-macos",
+  "native-macos-control",
   "native-macos-loopback",
+  "native-macos-loopback-rest",
   "native-windows-core-library",
   "native-windows-loopback",
   "native-windows-loopback-standing",

@@ -109,6 +109,8 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     { id: 53, name: "Windows loopback and desktop unit tests" },
     { id: 54, name: "Windows loopback standing unit tests" },
     { id: 55, name: "Windows core library unit tests" },
+    { id: 56, name: "macOS control library tests" },
+    { id: 57, name: "macOS remaining loopback tests" },
   ];
   const hosted = {
     labels: ["ubuntu-24.04"],
@@ -261,7 +263,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     [
       "a gate run from before macOS had two jobs",
       [gateCheck, ...unitChecks, ...browserChecks, ...nativeChecks.slice(0, 2)],
-      lacks("macOS Clippy and loopback tests"),
+      lacks("macOS control library tests"),
     ],
     [
       "a gate run from before WebKit had six shards",

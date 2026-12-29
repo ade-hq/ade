@@ -47,14 +47,21 @@ const tests = macOSTests({
 });
 
 test("each macOS job builds what its suite in package.json builds, and runs all but the libraries whole", () => {
-  assert.deepEqual(macOSParts, ["workspace", "loopback"]);
+  assert.deepEqual(macOSParts, [
+    "workspace",
+    "control",
+    "loopback",
+    "loopback-rest",
+  ]);
   assert.deepEqual(Object.keys(tests), macOSParts);
   const { scripts } = JSON.parse(
     readFileSync(new URL("../../../package.json", import.meta.url), "utf8"),
   );
   for (const [part, suite] of [
     ["workspace", "test:rust"],
+    ["control", "test:rust"],
     ["loopback", "test:rust:loopback"],
+    ["loopback-rest", "test:rust:loopback"],
   ]) {
     const { build, rest } = tests[part];
     assert.equal(`cargo test --locked ${build.join(" ")}`, scripts[suite]);
@@ -75,7 +82,9 @@ test("each macOS job builds what its suite in package.json builds, and runs all 
     ],
     ["--doc"],
   ]);
-  assert.deepEqual(targets("loopback"), [
+  assert.deepEqual(targets("control"), []);
+  assert.deepEqual(targets("loopback"), []);
+  assert.deepEqual(targets("loopback-rest"), [
     [
       "--bin=ade-core",
       "--test=claude_adapter",
@@ -89,24 +98,41 @@ test("each macOS job builds what its suite in package.json builds, and runs all 
 
 // What libtest does with a filter: the tests with one of the paths, or with `--skip` the others.
 function selected(whole, filter) {
-  const paths = filter.filter((one) => one !== "--skip");
-  const skip = paths.length < filter.length;
+  const paths = [];
+  const excluded = [];
+  for (let i = 0; i < filter.length; i++) {
+    if (filter[i] === "--skip") excluded.push(filter[++i]);
+    else paths.push(filter[i]);
+  }
   return whole.filter(
-    (name) => skip !== paths.some((path) => name.includes(path)),
+    (name) =>
+      (!paths.length || paths.some((path) => name.includes(path))) &&
+      !excluded.some((path) => name.includes(path)),
   );
 }
 
+const plan = "ade_core::ipc::control::tests::account_plan::";
+const ordinary = `${plan}standing::stopped_work::a_letter`;
+const paid = `${plan}paid_sign_in::a_sign_in`;
+const move = `${plan}standing::limit_move::a_move`;
+const restart = `${plan}standing::restart::a_restart`;
 const both = [
   "ade_core::a_later_module::tests::a_test",
   "ade_core::git::tests::a_worktree",
   "ade_core::git::tests::cleanup::a_plan",
   "ade_core::git::tests::cleanup::removal::a_folder",
   "ade_core::ipc::control::tests::a_call",
+  ordinary,
+  paid,
+  move,
+  restart,
 ];
 const loopbackOnly = "ade_core::ipc::websocket::tests::a_hello";
 const built = {
   workspace: [...both, "other::tests::a_test"],
+  control: [...both, "other::tests::a_test"],
   loopback: [...both, loopbackOnly],
+  "loopback-rest": [...both, loopbackOnly],
 };
 const listsOf = (builds) =>
   Object.fromEntries(
@@ -116,13 +142,21 @@ const listsOf = (builds) =>
     ]),
   );
 
-test("the two macOS jobs share the library tests, and a new module runs without the loopback", () => {
+test("the four macOS jobs share the library tests, and a new module runs without the loopback", () => {
   const lists = listsOf(built);
-  assert.deepEqual(lists.loopback.run, [both[2], both[3], loopbackOnly]);
+  assert.deepEqual(lists.loopback.run, [ordinary]);
+  assert.deepEqual(lists["loopback-rest"].run, [
+    both[2],
+    both[3],
+    paid,
+    move,
+    restart,
+    loopbackOnly,
+  ]);
+  assert.deepEqual(lists.control.run, [both[4]]);
   assert.deepEqual(lists.workspace.run, [
     both[0],
     both[1],
-    both[4],
     "other::tests::a_test",
   ]);
   for (const part of macOSParts)
@@ -135,7 +169,15 @@ test("the two macOS jobs share the library tests, and a new module runs without 
         ]),
       ),
     );
-  assert.equal(requireEveryMacOSTest(lists), 7);
+  assert.equal(requireEveryMacOSTest(lists), 11);
+});
+
+test("the gate rejects an overlap even if the union covers every name", () => {
+  const lists = listsOf(built);
+  lists["loopback-rest"].run.push(ordinary);
+  assert.throws(() => requireEveryMacOSTest(lists), {
+    message: `run twice on macOS: ${ordinary}`,
+  });
 });
 
 test("a library test that no macOS job runs is refused by its name", () => {
@@ -184,13 +226,13 @@ function compare(lists) {
   }
 }
 
-test("gate compares the lists of both macOS jobs and refuses a missing one", () => {
+test("gate compares all four macOS lists and refuses a missing one", () => {
   const lists = listsOf(built);
   const whole = compare(lists);
   assert.equal(whole.status, 0, whole.stderr);
   assert.equal(
     whole.stdout,
-    "7 library tests run in the macOS jobs, none is left out\n",
+    "11 library tests run in the macOS jobs, none is left out\n",
   );
   for (const part of macOSParts) {
     const { [part]: _, ...others } = lists;
@@ -205,10 +247,10 @@ test("gate compares the lists of both macOS jobs and refuses a missing one", () 
   assert.equal(none.status, 1);
   assert.match(
     none.stderr,
-    /Missing macOS test lists: ade-macos-tests-workspace, ade-macos-tests-loopback\n/,
+    /Missing macOS test lists: ade-macos-tests-workspace, ade-macos-tests-control, ade-macos-tests-loopback, ade-macos-tests-loopback-rest\n/,
   );
   const lost = structuredClone(lists);
-  lost.loopback.run.pop();
+  lost["loopback-rest"].run.pop();
   const left = compare(lost);
   assert.equal(left.status, 1);
   assert.match(left.stderr, new RegExp(`run in no macOS job: ${loopbackOnly}`));
