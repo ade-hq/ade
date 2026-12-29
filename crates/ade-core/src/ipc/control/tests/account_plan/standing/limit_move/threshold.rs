@@ -1028,6 +1028,372 @@ async fn named_unknown_limit_consent_resumes_with_a_standing_threshold_hold() {
     assert_resume(&last_launch(&core), &pair.first, &role.launch);
 }
 
+#[derive(Clone, Copy)]
+enum ContinuePlan {
+    Listed,
+    All,
+    Legacy,
+}
+
+#[derive(Clone, Copy)]
+enum ContinueAnswer {
+    UnknownCost,
+    NewlyPossible,
+    Unread,
+    Key,
+    KnownNone,
+}
+
+async fn threshold_continue_charges(
+    client: AccountClient,
+    plan_kind: ContinuePlan,
+    answer: ContinueAnswer,
+    confirm: bool,
+) {
+    use crate::ipc::control::tests::account_plan::all_accounts::{person_choice, works_on_all};
+
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
+    service.pty.test_queue_turn_gates();
+    let mut owner = policy_owner(&core).await;
+    let project = core.project("threshold-continue-charges");
+    let reads = Arc::new(AtomicUsize::new(0));
+    let vendor = if client == AccountClient::ClaudeCode {
+        let vendor = with_readings(&mut core);
+        vendor.updated.store(true, Ordering::SeqCst);
+        Some(vendor)
+    } else {
+        let reads = reads.clone();
+        core.launches = fake_codex_with_requests(&core, move |_, method| {
+            if method == "account/rateLimits/read" {
+                reads.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        None
+    };
+    let account = if vendor.is_some() {
+        Account::register(&core, &mut owner, "source", client, false).await
+    } else {
+        let account = Account::create_codex(&mut owner, "source").await;
+        account.catalogue(&["gpt-6.2-sol"]);
+        account
+    };
+    match plan_kind {
+        ContinuePlan::Listed => plan(&core, &project, &[(&account, None)], &[], false),
+        ContinuePlan::All => works_on_all(&core, &project),
+        ContinuePlan::Legacy => {}
+    }
+    let policy_before = policy(&mut owner, Some(&project)).await;
+    ok(&save_policy(
+        &mut owner,
+        Some(&project),
+        &policy_before["revision"],
+        json!({"used_percent":99,"action":"wait_for_reset"}),
+    )
+    .await);
+    let reset = in_an_hour();
+    account.reading(&core, 20, reset);
+    let (started, launch) = if vendor.is_some() {
+        core.launch(&mut owner, &project, &account.id, "continued", "worker")
+            .await
+    } else {
+        let started = start_codex(&mut owner, &project, &account, "continued").await;
+        (started, last_launch(&core))
+    };
+    let terminal = &started["terminal"];
+    if vendor.is_some() {
+        let mut peer = verified_claude(&core, terminal, &launch, false).await;
+        idle(&core, &mut peer, terminal, &launch).await;
+        account.reading(&core, 99, reset);
+        check_gates(&core, &project);
+    } else {
+        write_codex_rollout(&account, &launch);
+        prove_codex(&core, terminal, &launch, false).await;
+        account.reading(&core, 99, reset);
+        codex_notify(&mut owner, terminal, &launch.session).await;
+        for scope in service.pty.test_take_turn_gates() {
+            service.pty.test_enforce_gate_scope(&service, scope);
+        }
+    }
+    wait("the original generation stopped at 99 percent", || {
+        let state = adapter(&core, terminal)?;
+        let gate = &state["binding"]["gate_stop"];
+        (gate["gate"] == "project_threshold"
+            && gate["percent"] == 99
+            && terminal_generation(&core, terminal, 1).is_none())
+        .then_some(())
+    })
+    .await;
+    // The verified session keeps its account. The temporary setup choice is
+    // cleared to model a role that had been running under the project's plan.
+    let role = started["role"]["id"].as_str().unwrap();
+    core.db()
+        .execute(
+            "DELETE FROM role_accounts WHERE role_id = ?1 AND chosen_by = 'person'",
+            [role],
+        )
+        .unwrap();
+    assert_eq!(person_choice(&core, &started), None);
+
+    if matches!(answer, ContinueAnswer::Key) {
+        *vendor.as_ref().unwrap().method.lock().unwrap() = Some("api_key");
+        ok(&owner
+            .req("account.check_sign_in", json!({"account_id":account.id}))
+            .await);
+    } else {
+        if !matches!(answer, ContinueAnswer::KnownNone) {
+            ok(&owner
+                .req(
+                    "account.update",
+                    json!({"account_id":account.id,"overage":"unknown"}),
+                )
+                .await);
+        }
+        if matches!(answer, ContinueAnswer::Unread) {
+            let stale = now() - 60 * MINUTE;
+            account.reading_at(&core, 99, reset, stale);
+        }
+        if let Some(vendor) = &vendor {
+            vendor.says(99, reset);
+            if matches!(answer, ContinueAnswer::NewlyPossible) {
+                vendor
+                    .extra_usage
+                    .lock()
+                    .unwrap()
+                    .insert(account.home.clone(), true);
+                *vendor.charge_windows.lock().unwrap() = Some((99, reset));
+            } else {
+                *vendor.unanswered.lock().unwrap() = Some(account.home.clone());
+            }
+        } else {
+            match answer {
+                ContinueAnswer::UnknownCost | ContinueAnswer::Unread => {
+                    fs::write(account.home.join(TELLS_NO_LIMITS), []).unwrap();
+                }
+                ContinueAnswer::NewlyPossible | ContinueAnswer::KnownNone => {
+                    let possible = matches!(answer, ContinueAnswer::NewlyPossible);
+                    let reply = json!({"rateLimits":{
+                        "limitId":"codex",
+                        "primary":{"usedPercent":99,"windowDurationMins":300,"resetsAt":reset / 1000},
+                        "credits":{"hasCredits":possible,"unlimited":false,
+                                   "balance":if possible { "5" } else { "0" }},
+                    }});
+                    fs::write(account.home.join(CODEX_LIMIT_ANSWER), reply.to_string()).unwrap();
+                }
+                ContinueAnswer::Key => unreachable!(),
+            }
+        }
+    }
+
+    let read_count = || {
+        vendor.as_ref().map_or_else(
+            || reads.load(Ordering::SeqCst),
+            |vendor| vendor.asked_of(&account),
+        )
+    };
+    let before = read_count();
+    let mut args = json!({
+        "role_id":role, "expect_generation":1, "session":"resume",
+        "expect_account_id":account.id,
+        "account_id":account.id,
+    });
+    let pressed = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    if matches!(answer, ContinueAnswer::Key) {
+        assert_eq!(
+            pressed["error"]["details"]["reason"], "billing_unverified",
+            "{pressed}"
+        );
+        assert_no_launch(&core);
+        assert_eq!(person_choice(&core, &started), None);
+        return;
+    }
+    let started_again = if matches!(answer, ContinueAnswer::KnownNone) {
+        let resumed = ok(&pressed);
+        assert_eq!(
+            person_choice(&core, &started),
+            None,
+            "Continue pinned the account"
+        );
+        resumed.clone()
+    } else {
+        assert_eq!(pressed["ok"], false, "no start before consent: {pressed}");
+        let details = &pressed["error"]["details"];
+        assert_eq!(details["account_id"], account.id, "{pressed}");
+        let offer = &details["confirm_unknown_limit"];
+        assert!(offer["offer_id"].is_string(), "{pressed}");
+        assert_eq!(offer["may_charge_extra"], true, "{pressed}");
+        if matches!(answer, ContinueAnswer::Unread) {
+            assert!(offer.get("used_percent").is_none(), "{pressed}");
+        } else {
+            assert_eq!(offer["used_percent"], 99, "{pressed}");
+        }
+        assert_no_launch(&core);
+        assert_eq!(person_choice(&core, &started), None);
+        assert!(read_count() > before, "the core did not ask the vendor");
+        if matches!(answer, ContinueAnswer::NewlyPossible) {
+            let db = store(&core);
+            let row = db.lock().unwrap().account(&account.id).unwrap().unwrap();
+            assert_eq!(json!(row.account.overage), "possible");
+        }
+        if !confirm {
+            return;
+        }
+        args["confirm_unknown_limit"] = json!({
+            "offer_id":offer["offer_id"],"confirm_extra_charge":true,
+        });
+        let confirmed = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+        ok(&confirmed).clone()
+    };
+    assert!(read_count() > before, "the core did not ask the vendor");
+    assert_eq!(started_again["terminal"]["generation"], 2);
+    assert_account(&started_again, &account);
+    let resumed = last_launch(&core);
+    assert_eq!(resumed.session, launch.session);
+    assert_eq!(person_choice(&core, &started), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_claude_asks_after_unknown_cost_at_99() {
+    if has_a_probe() {
+        println!("ADE-1170 running threshold_continue_claude_asks_after_unknown_cost_at_99");
+        threshold_continue_charges(
+            AccountClient::ClaudeCode,
+            ContinuePlan::Listed,
+            ContinueAnswer::UnknownCost,
+            false,
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_claude_asks_after_discovering_extra_charges_at_99() {
+    if has_a_probe() {
+        println!(
+            "ADE-1170 running threshold_continue_claude_asks_after_discovering_extra_charges_at_99"
+        );
+        threshold_continue_charges(
+            AccountClient::ClaudeCode,
+            ContinuePlan::Listed,
+            ContinueAnswer::NewlyPossible,
+            false,
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_asks_after_unknown_cost_at_99() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::UnknownCost,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_asks_after_discovering_extra_charges_at_99() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::NewlyPossible,
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_asks_about_an_unread_limit_with_a_listed_plan() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::Unread,
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_asks_about_an_unread_limit_with_all_accounts() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::All,
+        ContinueAnswer::Unread,
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_asks_about_an_unread_limit_without_a_managed_plan() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Legacy,
+        ContinueAnswer::Unread,
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_refuses_a_key_switch() {
+    threshold_continue_charges(
+        AccountClient::ClaudeCode,
+        ContinuePlan::Listed,
+        ContinueAnswer::Key,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_known_none_resumes_in_one_press_without_saving_a_choice() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::KnownNone,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_expected_account_requires_a_person_and_matches_the_stopped_account() {
+    let (core, mut owner, pair, role, reset) = stopped_for_named_continue().await;
+    pair.second.reading(&core, 20, reset);
+    let (_, launch) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "pm", "pm")
+        .await;
+    let (mut agent, welcome) = core.capability(&launch).await;
+    assert_eq!(welcome["principal"]["kind"], "role");
+    let mut args = json!({
+        "role_id":role.id, "expect_generation":1, "session":"resume",
+        "expect_account_id":pair.first.id,
+    });
+    let refused = agent
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_no_launch(&core);
+    assert!(terminal_generation(&core, &role.terminal, 1).is_none());
+
+    args["expect_account_id"] = json!(pair.second.id);
+    let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_no_launch(&core);
+    assert!(terminal_generation(&core, &role.terminal, 1).is_none());
+    assert_eq!(gate_stop(&core, &role)["gate"], "project_threshold");
+}
+
 async fn named_move_after_gate(exhausted: bool) {
     let core = Core::start_fixture(
         FakeContainment::Cgroup,

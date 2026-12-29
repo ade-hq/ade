@@ -153,6 +153,7 @@ type Setup = FixtureBuild & {
   past?: Partial<Record<Common_AccountClient, Terminals_PastSession[]>>;
   /** Answer the first starts and relaunches, one each; the later ones wait for good. */
   refusals?: Refusal[];
+  unknownLimit?: true;
   /** The previews after the first refusal, when it changes them. */
   after?: Previews;
   /** `hold`: the previews wait for `ADE_NAME_ACCOUNTS`; `refuse`: there are none. */
@@ -617,6 +618,10 @@ function bridge(setup: Setup) {
                   "accounts",
                   "account_plan",
                   "agents",
+                  ...(setup.unknownLimit &&
+                  frame.features.includes("confirm_unknown_limit")
+                    ? ["confirm_unknown_limit"]
+                    : []),
                   ...(setup.usageLimits ? ["usage"] : []),
                   ...(setup.control ? ["control"] : []),
                   ...(setup.models ? ["account_model_catalog"] : []),
@@ -659,6 +664,7 @@ async function open(
         | "automaticPlan"
         | "usageLimits"
         | "limitPolicy"
+        | "unknownLimit"
       >
     > & { withoutSavedModel?: true },
   /** A tab of the project, or the common «Агенты». */
@@ -7897,10 +7903,9 @@ test("@webkit ADE-1170 Continue names the threshold-stopped session account at 3
   await press.click();
   await expect
     .poll(view.relaunches)
-    .toMatchObject([
-      { session: "resume", account_id: own.id, expect_account_id: own.id },
-    ]);
+    .toMatchObject([{ session: "resume", expect_account_id: own.id }]);
   const [sent] = await view.relaunches();
+  expect(sent).not.toHaveProperty("account_id");
   expect(sent).not.toHaveProperty("by_plan");
   expect(sent).not.toHaveProperty("go_on");
   expect(sent).not.toHaveProperty("confirm_full_limit");
@@ -8019,8 +8024,114 @@ test("ADE-1170 Continue checks charges on the threshold-stopped account at 390 @
       role_id: terminal.agent!.role_id,
       expect_generation: terminal.generation,
       session: "resume",
-      account_id: account.id,
       expect_account_id: account.id,
+    },
+  ]);
+});
+
+test("ADE-1170 threshold Continue asks about extra charges from the stopped card at 390 @webkit", async ({
+  page,
+}, info) => {
+  const account = { ...own, overage: "unknown" as const };
+  const stopped = legacyStopped(true);
+  const terminal: Common_Terminal = {
+    ...stopped,
+    agent: {
+      ...stopped.agent,
+      gate_stop: {
+        gate: "project_threshold",
+        limit_percent: 99,
+        percent: 99,
+        window: "five_hour",
+        resets_at: until,
+      },
+    },
+  };
+  const offerId = "019eded1-299a-7f22-a355-976debe51417";
+  const view = await open(
+    page,
+    "ru",
+    390,
+    {
+      limitPolicy: true,
+      unknownLimit: true,
+      terminal,
+      accounts: [account, planned],
+      roles: [savedLegacyRole(terminal)],
+      previews: {
+        new: byPlan.new,
+        resume: {
+          ...preview(account, "resume"),
+          choice: {
+            account_id: account.id,
+            client: account.client,
+            applies: true,
+            reason: "project_threshold_reached",
+            retry_at: null,
+          },
+        },
+      },
+      refusals: [
+        {
+          code: "account_unusable",
+          details: {
+            account_id: account.id,
+            client: account.client,
+            reason: "vendor_limit_unknown",
+            confirm_unknown_limit: {
+              offer_id: offerId,
+              account_name: account.label,
+              may_charge_extra: true,
+              used_percent: 99,
+            },
+          },
+        },
+      ],
+    },
+    "terminals",
+    false,
+  );
+  const card = page
+    .getByRole("tabpanel", { name: /Saved worker/ })
+    .locator(".stopped-role");
+  await card
+    .getByRole("button", { name: view.role.resume, exact: true })
+    .or(card.getByRole("button", { name: view.role.start, exact: true }))
+    .click();
+  const dialog = page.getByRole("dialog", {
+    name: `Аккаунт «${account.label}» использовал 99 % лимита.`,
+  });
+  await expect(
+    dialog.getByText(ru.core.launchAccount.overageStart, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", {
+      name: ru.core.launchAccount.fullLimit.cancel,
+      exact: true,
+    }),
+  ).toBeFocused();
+  await shot(page, {
+    path: info.outputPath("ade-1170-continue-extra-charges-ru-390.png"),
+  });
+  const sent = {
+    role_id: terminal.agent!.role_id,
+    expect_generation: terminal.generation,
+    session: "resume",
+    expect_account_id: account.id,
+  };
+  await expect.poll(view.relaunches).toEqual([sent]);
+  await dialog
+    .getByRole("button", {
+      name: ru.core.launchAccount.fullLimit.resume,
+      exact: true,
+    })
+    .click();
+  await expect.poll(view.relaunches).toEqual([
+    sent,
+    {
+      ...sent,
+      by_plan: false,
+      confirm_unknown_limit: { offer_id: offerId, confirm_extra_charge: true },
     },
   ]);
 });
