@@ -305,42 +305,6 @@ for (const language of ["ru", "en"] as const) {
         await field.scrollIntoViewIfNeeded();
         await expect(field).toBeInViewport({ ratio: 1 });
         await warning.scrollIntoViewIfNeeded();
-        if (language === "ru" && width === 1200) {
-          const boxes = await Promise.all(
-            [form, field, warning].map((item) => item.boundingBox()),
-          );
-          console.log(
-            "ADE1141 " +
-              JSON.stringify({
-                viewport: page.viewportSize(),
-                form: boxes[0],
-                field: boxes[1],
-                warning: boxes[2],
-                scroll: await warning.evaluate((node) => {
-                  let parent = node.parentElement;
-                  while (parent) {
-                    if (
-                      /^(auto|scroll|overlay)$/.test(
-                        getComputedStyle(parent).overflowY,
-                      )
-                    )
-                      break;
-                    parent = parent.parentElement;
-                  }
-                  const scroller = parent ?? document.scrollingElement;
-                  if (!scroller) return null;
-                  return {
-                    tag: scroller.tagName,
-                    name: scroller.className,
-                    box: scroller.getBoundingClientRect().toJSON(),
-                    scrollTop: scroller.scrollTop,
-                    clientHeight: scroller.clientHeight,
-                    scrollHeight: scroller.scrollHeight,
-                  };
-                }),
-              }),
-          );
-        }
         await expect(warning).toBeInViewport({ ratio: 1 });
         await expectAcross(form, warning, field, width);
         await frame(page, info, "start");

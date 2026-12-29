@@ -53,6 +53,10 @@
   align-content: start;
 }
 
+.core-role-form .role-permission-warning {
+  scroll-margin-block: var(--space-2);
+}
+
 .role-checkout-field {
   grid-column: 1 / -1;
 }

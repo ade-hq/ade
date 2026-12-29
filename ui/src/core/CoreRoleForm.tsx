@@ -1006,7 +1006,16 @@ export function CoreRoleForm(props: {
               clientPrompts={clientPrompts()}
               warningId={warningId}
               changeLanguage={setLanguage}
-              changePermission={setPermission}
+              changePermission={(value) => {
+                setPermission(value);
+                if (value === "full")
+                  onSettled(() =>
+                    document.getElementById(warningId)?.scrollIntoView({
+                      block: "nearest",
+                      inline: "nearest",
+                    }),
+                  );
+              }}
             />
           </RoleFieldRow>
           <Show
