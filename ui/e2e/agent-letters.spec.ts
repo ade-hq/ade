@@ -216,8 +216,11 @@ test("ADE-1147 Letters controls and cards fit the window @webkit", async ({
 }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page);
-  for (const width of [390, 1200, 1024, 1440]) {
-    await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
+  for (const width of [390, 1200, 1024, 1440, 800]) {
+    await page.setViewportSize({
+      width,
+      height: width === 390 ? 844 : width === 800 ? 600 : 950,
+    });
     await expect(lettersButton(page)).toBeVisible();
     await expect(lettersButton(page)).toHaveAttribute("aria-pressed", "false");
     await expect(page.locator(".unread-mail-mark")).toHaveCount(0);
