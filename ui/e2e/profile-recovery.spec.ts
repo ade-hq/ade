@@ -1745,6 +1745,36 @@ const qwenGuidance = {
   },
 };
 
+test("model Details opens the source while the model list stays open", async ({
+  page,
+}) => {
+  await fixture(page, { client: "qwen_code" });
+  const { form } = await open(page, "ru", 1200);
+  const name = labels.ru.model;
+  const model = form.getByRole("combobox", { name, exact: true });
+  const list = form.getByRole("listbox", { name, exact: true });
+  const search = form.getByRole("combobox", {
+    name: "Название или версия",
+    exact: true,
+  });
+  const details = form.locator(".model-catalog-details");
+  const summary = details.locator("summary").filter({ hasText: /^Подробнее$/ });
+  const source = details.getByText(qwenGuidance.ru.configured, { exact: true });
+
+  await expect(summary).toBeVisible();
+  await model.press("Enter");
+  await expect(search).toBeFocused();
+  await expect(list).toBeVisible();
+  await expect(
+    list.getByRole("option", { name: originalModel, exact: true }),
+  ).toBeEnabled();
+  await expect(source).toBeHidden();
+
+  await summary.click();
+  await expect(list).toBeVisible();
+  await expect(source).toBeVisible();
+});
+
 async function expectQwenGuidance(
   page: Page,
   backend: ReturnType<typeof fixtureCore>,
