@@ -6,6 +6,8 @@ import { clientEfforts } from "./model-entry";
 import { modelFamily } from "./model-name";
 
 const versionOrder = new Intl.Collator("en", { numeric: true });
+const claudeReleaseId = (id: string) =>
+  id.replace(/^(claude-[a-z]+-\d+(?:-\d{1,2})?)-\d{8}(?=\[1m\]$|$)/, "$1");
 
 export function encodedModelEffort(model: string) {
   const level = clientEfforts.antigravity.find((name) =>
@@ -47,7 +49,13 @@ export function catalogueVersions(
 }
 
 export function compareVersions(left: string, right: string) {
-  return versionOrder.compare(left, right);
+  const leftRelease = claudeReleaseId(left);
+  const rightRelease = claudeReleaseId(right);
+  return (
+    versionOrder.compare(leftRelease, rightRelease) ||
+    Number(right !== rightRelease) - Number(left !== leftRelease) ||
+    versionOrder.compare(left, right)
+  );
 }
 
 export function newerModel(
@@ -65,7 +73,10 @@ export function newerModel(
         (!entry.resolved_id || entry.resolved_id === entry.id) &&
         modelVersionFamily(client, entry.id) === family &&
         (!encoded || encodedModelEffort(entry.id)?.level === encoded.level) &&
-        compareVersions(entry.id, saved) > 0,
+        versionOrder.compare(
+          claudeReleaseId(entry.id),
+          claudeReleaseId(saved),
+        ) > 0,
     )
     .sort((a, b) => compareVersions(b.id, a.id))[0];
 }

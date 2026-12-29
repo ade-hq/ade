@@ -649,6 +649,9 @@ export const en = {
       automaticTitle: "adehq picks automatically",
       automaticHelp:
         "These are adehq’s rules for your connected programs. Each project’s accounts and limits determine what can run.",
+      automaticWithOwnHelp:
+        "These are your general rules. Each project’s rules, accounts and limits determine what can run.",
+      accountModelVersion: "Version depends on the account",
       automaticBack: "Back to automatic selection",
       ownTitle: "Your rules",
       ownHelp:
@@ -693,8 +696,14 @@ export const en = {
         "Keep rules for this program in each list. Use the chosen model for work that has no rule for it.",
       replaceEverywhere: "Replace a model everywhere",
       replaceEverywhereHelp: "Changes this model in every rule at once.",
+      bulkProjectOverrides:
+        "Rules set for individual projects stay as they are.",
       modelToReplace: "Model to replace",
       applyToDraft: "Apply to draft",
+      bulkChanges: (count: number) => `Rules to change (${count})`,
+      bulkGeneral: "General rules",
+      bulkManualModel:
+        "The account has no model list here. Enter an ID from the program. The rules will leave effort unset.",
       bulkUnavailable:
         "Choose a supported model and effort that will leave each list free of duplicates.",
       undoChanges: "Undo changes",

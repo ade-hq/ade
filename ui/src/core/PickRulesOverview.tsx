@@ -2,12 +2,13 @@ import { For, Show, createMemo } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
 import { effortLabel } from "../clients/ModelPicker";
 import { entryName, modelEntry } from "../clients/model-entry";
-import { modelName } from "../clients/model-name";
+import { modelFamily, modelName } from "../clients/model-name";
 import type { Common_AccountClient } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
   isPolicyObject,
   ruleGroups,
+  sameValue,
   type Policy,
   type RuleCatalogs,
   type RuleKindId,
@@ -17,6 +18,7 @@ const text = strings.core.pickPolicy;
 
 export function PickRulesOverview(props: {
   tables: Policy;
+  release: Policy;
   catalogs: RuleCatalogs;
   accounts: () => AccountActions | null;
   onSetModel: (kind: RuleKindId) => void;
@@ -34,6 +36,10 @@ export function PickRulesOverview(props: {
           .map(({ client }) => client),
       ),
   );
+  const ownTable = (kind: RuleKindId) =>
+    !sameValue(props.tables[kind], props.release[kind]);
+  const hasOwnTables = () =>
+    Object.values(ruleGroups).some((kinds) => kinds.some(ownTable));
   const rows = (kind: RuleKindId) => {
     const list = props.tables[kind];
     if (!Array.isArray(list)) return [];
@@ -44,10 +50,25 @@ export function PickRulesOverview(props: {
         if (!connected().has(client)) return [];
         const options = props.catalogs.get(client)?.suggestions()?.options;
         const entry = modelEntry(options?.models ?? [], row.model);
-        const model = entry ? entryName(entry) : modelName(row.model);
+        const family =
+          client === "claude_code" && !ownTable(kind)
+            ? modelFamily(row.model)
+            : undefined;
+        // The release resolves this family on the account chosen for a project.
+        const model =
+          !family && entry?.id === row.model && !entry.resolved_id
+            ? entryName(entry)
+            : modelName(family ?? row.model);
         const effort =
           typeof row.effort === "string" ? effortLabel(row.effort) : undefined;
-        return [{ model, program: strings.accounts.clients[client], effort }];
+        return [
+          {
+            model,
+            program: strings.accounts.clients[client],
+            effort,
+            followsAccount: !!family,
+          },
+        ];
       })
       .slice(0, 2);
   };
@@ -67,7 +88,9 @@ export function PickRulesOverview(props: {
 
   return (
     <div class="pick-rules-overview">
-      <p class="muted">{text.automaticHelp}</p>
+      <p class="muted">
+        {hasOwnTables() ? text.automaticWithOwnHelp : text.automaticHelp}
+      </p>
       <For each={Object.keys(ruleGroups) as (keyof typeof ruleGroups)[]}>
         {(group) => {
           const firstKind = ruleGroups[group][0];
@@ -95,6 +118,9 @@ export function PickRulesOverview(props: {
                       <section>
                         <h5>{text.kinds[kind]}</h5>
                         <p class="muted">{text.kindHelp[kind]}</p>
+                        <Show when={ownTable(kind)}>
+                          <p class="muted">{text.ownList}</p>
+                        </Show>
                         <Show
                           when={rows(kind).length}
                           fallback={missingRule(kind)}
@@ -111,6 +137,12 @@ export function PickRulesOverview(props: {
                                   <dd>
                                     <bdi>{row.model}</bdi>
                                     <span class="muted"> · {row.program}</span>
+                                    <Show when={row.followsAccount}>
+                                      <span class="muted">
+                                        {" · "}
+                                        {text.accountModelVersion}
+                                      </span>
+                                    </Show>
                                     <Show when={row.effort}>
                                       {(effort) => (
                                         <span class="muted"> · {effort()}</span>

@@ -186,6 +186,8 @@ export function ModelPicker(props: {
   const offline = () => source() && catalog()?.status === "offline";
   const tryLater = () =>
     options()?.refresh_throttled && props.live?.refreshNotice() === "tryLater";
+  const showFallback = () =>
+    !source() && catalogLabel() && !catalog()?.set_by_organization;
   const footer = () => (
     <div class="model-catalog-footer">
       <Show when={defaultHint()}>
@@ -194,12 +196,12 @@ export function ModelPicker(props: {
       <div class="model-catalog-status">
         <Show when={!source() || catalog()?.set_by_organization}>
           <span role="status" class="model-catalog-source">
-            <span>{unavailableReason()}</span>
-            <Show
-              when={
-                !source() && catalogLabel() && !catalog()?.set_by_organization
-              }
-            >{`. ${text.fallback}`}</Show>
+            <span>
+              {showFallback()
+                ? unavailableReason().replace(/\.$/, "")
+                : unavailableReason()}
+            </span>
+            <Show when={showFallback()}>{`. ${text.fallback}`}</Show>
           </span>
         </Show>
         <Show
@@ -214,6 +216,7 @@ export function ModelPicker(props: {
               <button
                 type="button"
                 class="model-catalog-refresh"
+                onMouseDown={(event) => event.preventDefault()}
                 aria-disabled={
                   !canRefresh() || props.live?.refreshing() || props.disabled
                     ? "true"
@@ -311,6 +314,11 @@ export function ModelPicker(props: {
     modelVersionFamily(client(), id) ===
       modelVersionFamily(client(), resolved) &&
     !/\d/.test(id.replace("[1m]", ""));
+  const encodedVersion = (id: string) =>
+    client() === "antigravity" ? encodedModelEffort(id) : undefined;
+  const effortOrder = (id: string) =>
+    clientEfforts.antigravity.indexOf(encodedVersion(id)?.level ?? "");
+
   const modelGroups = createMemo(() => {
     const groups = new Map<string | undefined, Common_AccountModelOption[]>();
     for (const entry of models()) {
@@ -326,9 +334,32 @@ export function ModelPicker(props: {
       const aliases = rows.filter((entry) =>
         isFamilyAlias(entry.id, entry.resolved_id),
       );
-      const versions = rows.filter((entry) => !aliases.includes(entry));
-      if (family) versions.sort((a, b) => compareVersions(b.id, a.id));
-      return { family, aliases, versions };
+      const versions = new Map<string, [string, Common_AccountModelOption]>();
+      for (const entry of rows) {
+        if (aliases.includes(entry)) continue;
+        const variant = encodedVersion(entry.id);
+        const version = variant?.base ?? entry.id;
+        const key = variant ? "encoded:" + version : "exact:" + entry.id;
+        const previous = versions.get(key)?.[1];
+        // Keep the saved variant. For a new choice start at the lowest listed effort.
+        if (
+          !previous ||
+          entry.id === chosen() ||
+          (previous.id !== chosen() &&
+            effortOrder(entry.id) < effortOrder(previous.id))
+        )
+          versions.set(key, [version, entry]);
+      }
+      const ordered = [...versions.values()];
+      if (family) ordered.sort(([a], [b]) => compareVersions(b, a));
+      const distinct = new Set(ordered.map(([version]) => version));
+      return {
+        family,
+        aliases,
+        versions: ordered,
+        current: new Set([...distinct].slice(0, 2)),
+        hasEarlier: !!family && distinct.size > 2,
+      };
     });
   });
   const modelOptions = createMemo(() => {
@@ -351,7 +382,7 @@ export function ModelPicker(props: {
         disabled: true,
       });
     }
-    for (const { family, aliases, versions } of modelGroups()) {
+    for (const { family, aliases, versions, current } of modelGroups()) {
       const familyLabel = family && modelName(family);
       const groupHint =
         family === "claude-opus" && source() !== "documented"
@@ -378,36 +409,38 @@ export function ModelPicker(props: {
           hint: priceHint(alias.id, alias.output_micros_per_mtok),
         });
       }
-      for (const [index, entry] of versions.entries()) {
+      for (const [version, entry] of versions) {
         result.push({
           value: listed(entry.id),
-          label: entryName(entry),
+          label: version === entry.id ? entryName(entry) : modelName(version),
           group,
           groupHint,
           hint: priceHint(entry.id, entry.output_micros_per_mtok),
           description: entry.id,
           searchOnly:
-            !!family && index >= 2 && !earlier() && entry.id !== chosen(),
+            !!family &&
+            !current.has(version) &&
+            !earlier() &&
+            entry.id !== chosen(),
         });
       }
     }
     return result;
   });
-  const hasEarlier = () =>
-    modelGroups().some(({ family, versions }) => family && versions.length > 2);
+  const hasEarlier = () => modelGroups().some((group) => group.hasEarlier);
   const encoded = () =>
-    client() === "antigravity" && !editing() && !props.planned
-      ? encodedModelEffort(chosen())
-      : undefined;
+    !editing() && !props.planned ? encodedVersion(chosen()) : undefined;
   const encodedOptions = () => {
     const selected = encoded();
     if (!selected) return [];
-    return models().flatMap((entry) => {
-      const variant = encodedModelEffort(entry.id);
-      return variant && variant.base === selected.base
-        ? [{ value: entry.id, label: effortLabel(variant.level) }]
-        : [];
-    });
+    return models()
+      .flatMap((entry) => {
+        const variant = encodedVersion(entry.id);
+        return variant && variant.base === selected.base
+          ? [{ value: entry.id, label: effortLabel(variant.level) }]
+          : [];
+      })
+      .sort((a, b) => effortOrder(a.value) - effortOrder(b.value));
   };
   const selection = () =>
     editing() ? other : chosen() ? listed(chosen()) : "";
@@ -612,6 +645,7 @@ export function ModelPicker(props: {
                     <Show when={hasEarlier()}>
                       <button
                         class="model-earlier"
+                        onMouseDown={(event) => event.preventDefault()}
                         type="button"
                         aria-label={
                           earlier() ? text.hideEarlier : text.earlierVersions

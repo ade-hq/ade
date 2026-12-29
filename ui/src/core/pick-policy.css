@@ -300,6 +300,14 @@
   gap: var(--space-2);
 }
 
+.pick-bulk-preview {
+  overflow-x: auto;
+}
+
+.pick-bulk-preview > p {
+  margin: 0;
+}
+
 .pick-rules-overview > p,
 .pick-bulk-fields > p {
   margin: 0;

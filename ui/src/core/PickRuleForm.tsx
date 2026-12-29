@@ -189,6 +189,14 @@ function strengthReference(client: string) {
     : { name: modelName("sonnet"), tier: 3 };
 }
 
+function strengthOptions(tier: number) {
+  return [
+    { value: String(tier - 1), label: text.strengthWeaker },
+    { value: String(tier), label: text.strengthSame },
+    { value: String(tier + 1), label: text.strengthStronger },
+  ];
+}
+
 /** Fill known strengths and reject new tiers outside the guided scale. */
 export function prepareRuleStrengths(
   draft: Policy,
@@ -337,14 +345,6 @@ function RuleRow(props: {
   const needsTier = () => Boolean(model()) && tierFor(model()) === undefined;
   const reference = () => strengthReference(client());
   const comparison = () => text.strengthComparison(reference().name);
-  const strengthOptions = () => {
-    const { tier } = reference();
-    return [
-      { value: String(tier - 1), label: text.strengthWeaker },
-      { value: String(tier), label: text.strengthSame },
-      { value: String(tier + 1), label: text.strengthStronger },
-    ];
-  };
   const missingModel = () => props.issue?.field === "model" && !model();
   const sourceId = id + "-source";
   const describe = () => (props.issue ? id + "-issue" : undefined);
@@ -558,7 +558,7 @@ function RuleRow(props: {
                 id={id + "-tier"}
                 label={comparison()}
                 value={String(tier() ?? "")}
-                options={strengthOptions()}
+                options={strengthOptions(reference().tier)}
                 allowEmpty={text.chooseStrength}
                 disabled={controlsLocked()}
                 describedBy={describe()}
@@ -778,46 +778,73 @@ export function createRuleCatalogs(
 }
 
 function RuleBulkEditor(props: {
+  policy: Policy;
   tables: Policy;
+  projects: readonly { id: string; name: string }[];
+  accounts: () => AccountActions | null;
   catalogs: RuleCatalogs;
   disabled: boolean;
-  onChange: (tables: Policy) => void;
+  onChange: (policy: Policy) => void;
 }) {
   const clientId = createUniqueId();
   const sourceId = createUniqueId();
   const modelId = createUniqueId();
+  const tierId = createUniqueId();
   const [mode, setMode] = createSignal<"program" | "replace">();
   const [client, setClient] = createSignal<Common_AccountClient>();
   const [source, setSource] = createSignal("");
   const [model, setModel] = createSignal("");
   const [effort, setEffort] = createSignal("");
+  const [tierChoice, setTierChoice] = createSignal("");
+  const projectRules = () =>
+    isPolicyObject(props.policy.projects) ? props.policy.projects : undefined;
+  const projectTables = (project: unknown) =>
+    isPolicyObject(project) && isPolicyObject(project.kinds)
+      ? project.kinds
+      : undefined;
   const available = (program: Common_AccountClient) =>
     props.catalogs.get(program)?.suggestions()?.options;
-  const programs = () =>
-    clients.filter((program) => available(program)?.models.length);
+  const canEnterId = (program: Common_AccountClient) =>
+    (program === "qwen_code" || program === "open_code2") &&
+    !!props
+      .accounts()
+      ?.list()
+      .some((account) => account.client === program);
   const catalog = () => {
     const program = client();
     return program ? props.catalogs.get(program) : undefined;
   };
   const suggestions = () => catalog()?.suggestions()?.options;
+  const manualTarget = () => {
+    const program = client();
+    return !!program && canEnterId(program) && !suggestions()?.models.length;
+  };
   let unwatch: (() => void) | undefined;
   const stopWatching = () => {
     unwatch?.();
     unwatch = undefined;
   };
+  onCleanup(stopWatching);
   const resetChoice = () => {
     setModel("");
     setEffort("");
     setSource("");
+    setTierChoice("");
   };
-  const sources = () => {
+  const sources = (program: Common_AccountClient | undefined) => {
     const ids = new Set<string>();
-    for (const rows of Object.values(props.tables)) {
-      if (!Array.isArray(rows)) continue;
-      for (const row of rows as unknown[]) {
-        if (!isPolicyObject(row) || row.client !== client()) continue;
-        const id = field(row, "model");
-        if (id) ids.add(id);
+    const tables = [
+      props.tables,
+      ...Object.values(projectRules() ?? {}).map(projectTables),
+    ];
+    for (const table of tables) {
+      for (const rows of Object.values(table ?? {})) {
+        if (!Array.isArray(rows)) continue;
+        for (const row of rows as unknown[]) {
+          if (!isPolicyObject(row) || row.client !== program) continue;
+          const id = field(row, "model");
+          if (id) ids.add(id);
+        }
       }
     }
     return [...ids].map((id) => ({
@@ -826,27 +853,40 @@ function RuleBulkEditor(props: {
       description: id,
     }));
   };
+  const programs = (action: "program" | "replace") =>
+    clients.filter(
+      (program) =>
+        (available(program)?.models.length || canEnterId(program)) &&
+        (action === "program" || sources(program).length),
+    );
   const entries = () =>
     catalogueVersions(suggestions()?.models ?? [], client());
+  const reference = () => strengthReference(client() ?? "");
+  const comparison = () => text.strengthComparison(reference().name);
   const targetTier = () =>
     knownTier(
       client() ?? "",
       modelEntry(entries(), model())?.resolved_id ?? model(),
     );
-  const nextTables = createMemo(() => {
+
+  const nextPolicy = createMemo(() => {
     const program = client();
     const id = model();
-    const tier = targetTier();
+    const action = mode();
+    const from = source();
+    const tier =
+      targetTier() ?? (tierChoice() ? Number(tierChoice()) : undefined);
     if (
-      !mode() ||
+      !action ||
       !program ||
       !modelPattern.test(id) ||
       tier === undefined ||
-      !modelEntry(entries(), id) ||
-      (mode() === "replace" && (!source() || source() === id))
+      (!manualTarget() && !modelEntry(entries(), id)) ||
+      (action === "replace" && (!from || from === id))
     )
       return;
-    const chosenEffort = effort();
+    const usesModelEffort = !!fixedEffort(program, id) || manualTarget();
+    const chosenEffort = usesModelEffort ? "" : effort();
     const supported = modelEfforts(
       entries(),
       id,
@@ -854,61 +894,110 @@ function RuleBulkEditor(props: {
       program,
     );
     if (chosenEffort && !supported.includes(chosenEffort)) return;
-    const next = { ...props.tables };
-    for (const kind of Object.values(ruleGroups).flat()) {
-      const table = next[kind];
-      if (!Array.isArray(table) || !table.every(isPolicyObject)) return;
-      if (mode() === "program") {
-        const retained = table.filter((row: Policy) => row.client === program);
-        next[kind] = retained.length
-          ? retained
-          : [
-              {
-                client: program,
+
+    const changeTables = (tables: Policy, project: boolean) => {
+      const kinds = { ...tables };
+      let count = 0;
+      for (const kind of Object.values(ruleGroups).flat()) {
+        if (project && !Object.hasOwn(tables, kind)) continue;
+        const table = tables[kind];
+        if (!Array.isArray(table) || !table.every(isPolicyObject)) return;
+        if (action === "program") {
+          const retained = table.filter(
+            (row: Policy) => row.client === program,
+          );
+          kinds[kind] = retained.length
+            ? retained
+            : [
+                {
+                  client: program,
+                  model: id,
+                  effort: chosenEffort || null,
+                  tier,
+                },
+              ];
+          continue;
+        }
+        const matches = (row: Policy) =>
+          row.client === program && row.model === from;
+        const replaced = table.filter(matches);
+        if (!replaced.length) continue;
+        if (
+          !usesModelEffort &&
+          !chosenEffort &&
+          replaced.some((row: Policy) => {
+            const level = field(row, "effort");
+            return level && !supported.includes(level);
+          })
+        )
+          return;
+        const rows = table.map((row: Policy) =>
+          matches(row)
+            ? {
+                ...row,
                 model: id,
-                effort: chosenEffort || null,
+                effort: usesModelEffort
+                  ? null
+                  : chosenEffort || field(row, "effort") || null,
                 tier,
-              },
-            ];
-        continue;
+              }
+            : row,
+        );
+        const keys = new Set(
+          rows.map((row: Policy) =>
+            JSON.stringify([row.client, row.model, row.effort]),
+          ),
+        );
+        if (keys.size !== rows.length) return;
+        kinds[kind] = rows;
+        count += replaced.length;
       }
-      const replaced = table.filter(
-        (row: Policy) => row.client === program && row.model === source(),
-      );
-      if (
-        !chosenEffort &&
-        replaced.some((row: Policy) => {
-          const level = field(row, "effort");
-          return level && !supported.includes(level);
-        })
-      )
-        return;
-      const rows = table.map((row: Policy) =>
-        row.client === program && row.model === source()
-          ? {
-              ...row,
-              model: id,
-              effort: chosenEffort || field(row, "effort") || null,
-              tier,
-            }
-          : row,
-      );
-      const keys = new Set(
-        rows.map((row: Policy) =>
-          JSON.stringify([row.client, row.model, row.effort]),
-        ),
-      );
-      if (keys.size !== rows.length) return;
-      next[kind] = rows;
+      return { kinds, count };
+    };
+
+    const general = changeTables(props.tables, false);
+    if (!general) return;
+    const policy: Policy = { ...props.policy, kinds: general.kinds };
+    const projects = projectRules();
+    const changedProjects: { id: string; count: number }[] = [];
+    if (
+      action === "replace" &&
+      props.policy.projects !== undefined &&
+      !projects
+    )
+      return;
+    if (action === "replace" && projects) {
+      const changed = { ...projects };
+      for (const [id, project] of Object.entries(projects)) {
+        if (!isPolicyObject(project)) return;
+        const tables = projectTables(project);
+        if (!tables) {
+          if (Object.hasOwn(project, "kinds")) return;
+          continue;
+        }
+        const result = changeTables(tables, true);
+        if (!result) return;
+        if (!result.count) continue;
+        changed[id] = { ...project, kinds: result.kinds };
+        changedProjects.push({ id, count: result.count });
+      }
+      policy.projects = changed;
     }
-    return next;
+    const count =
+      general.count +
+      changedProjects.reduce((sum, project) => sum + project.count, 0);
+    if (action === "replace" && !count) return;
+    return { policy, count, general: general.count, projects: changedProjects };
   });
+  const projectName = (id: string) =>
+    props.projects.find((project) => project.id === id)?.name ?? id;
+
   return (
     <div class="pick-bulk">
       <div class="pick-bulk-actions">
         <button
           type="button"
-          disabled={props.disabled || !programs().length}
+          disabled={props.disabled || !programs("program").length}
           aria-expanded={mode() === "program" ? "true" : "false"}
           onClick={() => {
             resetChoice();
@@ -920,7 +1009,7 @@ function RuleBulkEditor(props: {
         </button>
         <button
           type="button"
-          disabled={props.disabled || !programs().length}
+          disabled={props.disabled || !programs("replace").length}
           aria-expanded={mode() === "replace" ? "true" : "false"}
           onClick={() => {
             resetChoice();
@@ -943,13 +1032,24 @@ function RuleBulkEditor(props: {
               ? text.oneProgramHelp
               : text.replaceEverywhereHelp}
           </p>
+          <Show
+            when={
+              mode() === "program" &&
+              Object.values(projectRules() ?? {}).some(
+                (project) =>
+                  Object.keys(projectTables(project) ?? {}).length > 0,
+              )
+            }
+          >
+            <p class="muted">{text.bulkProjectOverrides}</p>
+          </Show>
           <div class="single-agent-field">
             <label for={clientId}>{text.client}</label>
             <Dropdown
               id={clientId}
               label={text.client}
               allowEmpty={text.chooseClient}
-              options={programs().map((program) => ({
+              options={programs(mode() ?? "program").map((program) => ({
                 value: program,
                 label: strings.accounts.clients[program],
               }))}
@@ -969,12 +1069,11 @@ function RuleBulkEditor(props: {
                 label={text.modelToReplace}
                 allowEmpty={text.chooseModel}
                 value={source()}
-                options={sources()}
+                options={sources(client())}
                 disabled={props.disabled}
                 onChange={(value) => {
+                  resetChoice();
                   setSource(value);
-                  setModel("");
-                  setEffort("");
                 }}
               />
             </div>
@@ -989,6 +1088,7 @@ function RuleBulkEditor(props: {
                   effort={effort()}
                   disabled={props.disabled}
                   showEffortHint={false}
+                  typedHint={manualTarget() ? text.bulkManualModel : undefined}
                   requiredChoice={{
                     id: modelId,
                     placeholder: text.chooseModel,
@@ -998,6 +1098,7 @@ function RuleBulkEditor(props: {
                         : text.chosenEffort,
                     efforts,
                     onOpen: () => {
+                      stopWatching();
                       unwatch = source.watch();
                     },
                     onClose: stopWatching,
@@ -1005,25 +1106,72 @@ function RuleBulkEditor(props: {
                   onModel={(value) => {
                     setModel(value);
                     setEffort("");
+                    setTierChoice("");
                   }}
                   onEffort={setEffort}
                 />
               </div>
             )}
           </Show>
-          <Show when={model() && !nextTables()}>
+          <Show when={modelPattern.test(model()) && targetTier() === undefined}>
+            <div class="pick-rule-tier-input">
+              <label for={tierId}>{comparison()}</label>
+              <Dropdown
+                id={tierId}
+                label={comparison()}
+                options={strengthOptions(reference().tier)}
+                value={tierChoice()}
+                allowEmpty={text.chooseStrength}
+                disabled={props.disabled}
+                onChange={setTierChoice}
+              />
+            </div>
+          </Show>
+          <Show when={model() && !modelPattern.test(model())}>
+            <p class="muted" role="status">
+              {text.invalidModelId}
+            </p>
+          </Show>
+          <Show
+            when={
+              modelPattern.test(model()) &&
+              (targetTier() !== undefined || tierChoice()) &&
+              !nextPolicy()
+            }
+          >
             <p class="muted" role="status">
               {text.bulkUnavailable}
             </p>
           </Show>
+          <Show when={mode() === "replace" && nextPolicy()}>
+            {(preview) => (
+              <div class="muted pick-bulk-preview" role="status">
+                <p>{text.bulkChanges(preview().count)}</p>
+                <ul>
+                  <Show when={preview().general}>
+                    <li>
+                      {text.bulkGeneral} · {preview().general}
+                    </li>
+                  </Show>
+                  <For each={preview().projects}>
+                    {(project) => (
+                      <li>
+                        <bdi>{projectName(project.id)}</bdi> · {project.count}
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </div>
+            )}
+          </Show>
           <div class="pick-bulk-actions">
             <button
               type="button"
-              disabled={props.disabled || !nextTables()}
+              disabled={props.disabled || !nextPolicy()}
               onClick={() => {
-                const next = nextTables();
+                const next = nextPolicy();
                 if (!next || props.disabled) return;
-                props.onChange(next);
+                props.onChange(next.policy);
                 setMode(undefined);
               }}
             >
@@ -1045,6 +1193,8 @@ function RuleBulkEditor(props: {
 
 export function PickRuleForm(props: {
   policy: Policy;
+  projects: readonly { id: string; name: string }[];
+  accounts: () => AccountActions | null;
   /** The tables of the running release. */
   release?: Policy;
   catalogs: RuleCatalogs;
@@ -1065,10 +1215,13 @@ export function PickRuleForm(props: {
         {(tables) => (
           <>
             <RuleBulkEditor
+              policy={props.policy}
               tables={tables()}
+              projects={props.projects}
+              accounts={props.accounts}
               catalogs={props.catalogs}
               disabled={props.disabled || !!props.manualEditor.activeId()}
-              onChange={(kinds) => props.onChange({ ...props.policy, kinds })}
+              onChange={props.onChange}
             />
             <For each={Object.keys(ruleGroups) as (keyof typeof ruleGroups)[]}>
               {(group) => (

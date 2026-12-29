@@ -602,6 +602,12 @@ export function Dropdown<T extends string>(props: {
         !event.metaKey &&
         !event.altKey
       ) {
+        if (props.search && !props.disabled && !props.busy) {
+          event.preventDefault();
+          setSearch(key);
+          show(first(), true);
+          return;
+        }
         // The list opens on the match and nothing is chosen yet, so a screen
         // reader user hears the option first and Escape keeps the value
         // (the W3C select-only combobox pattern).

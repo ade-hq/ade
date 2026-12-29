@@ -48,6 +48,13 @@ type PolicySnapshot = {
   text?: string;
 };
 
+function overviewTables(snapshot: PolicySnapshot): Policy {
+  const kinds = snapshot.policy.kinds;
+  return isPolicyObject(kinds)
+    ? kinds
+    : (snapshot.release_kinds ?? defaultPolicy.kinds);
+}
+
 function requiredClient(client: OwnerConnection) {
   if (client?.welcome.principal.kind !== "owner")
     throw new Error(text.disconnected);
@@ -698,6 +705,8 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
             {(policy) => (
               <PickRuleForm
                 policy={policy()}
+                projects={props.core.cachedProjects() ?? []}
+                accounts={props.core.accounts}
                 release={base()?.release_kinds}
                 catalogs={catalogs}
                 disabled={locked()}
@@ -1014,7 +1023,8 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
         >
           {(current) => (
             <PickRulesOverview
-              tables={current().release_kinds ?? defaultPolicy.kinds}
+              tables={overviewTables(current())}
+              release={current().release_kinds ?? defaultPolicy.kinds}
               accounts={props.core.accounts}
               catalogs={catalogs}
               onSetModel={openOwnRules}
