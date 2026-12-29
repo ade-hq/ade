@@ -120,6 +120,7 @@ button.agent-letter-task {
 }
 
 .role-views.agent-letter-views > button {
+  justify-content: center;
   border-radius: var(--radius);
 }
 
