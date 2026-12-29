@@ -1555,6 +1555,7 @@ for (const width of projectAccountsWidths) {
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBeLessThanOrEqual(width);
+    await expect(autoMove).toBeEnabled();
     await shot(block, {
       path: info.outputPath(`project-accounts-${width}.png`),
       animations: "disabled",
