@@ -408,6 +408,16 @@ export function ProjectPage(props: {
   };
   const folderTaskRead = () =>
     team.failed() ? "failed" : (team.settled()?.team.tasks ?? null);
+  const letterTaskKeys = createMemo(
+    () =>
+      new Map(
+        team
+          .settled()
+          ?.team.tasks.flatMap((task) =>
+            task.recordId ? [[task.recordId, task.id] as const] : [],
+          ),
+      ),
+  );
   const rolePlaces: RolePlaces | undefined =
     core && !props.project.sandbox
       ? {
@@ -772,6 +782,9 @@ export function ProjectPage(props: {
                 open={terminalsOpen()}
                 sandbox={props.project.sandbox}
                 taskOf={(roleId) => roleTask(team.settled(), roleId)}
+                letterNameOf={(id) => team.settled()?.partyName(id)}
+                letterTaskKey={(id) => letterTaskKeys().get(id)}
+                openLetterTask={links.onTask}
                 places={rolePlaces}
                 single={single()}
                 agentEntry={() => (

@@ -21,7 +21,6 @@ import {
 import { nothingWaits } from "./support/waiting-core";
 
 const tabUrl = `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`;
-const mark = "не прочитал писем: 1";
 const row = `[data-waiting="${workerTerminal}"]`;
 const tab = terminals.find((item) => item.id === workerTerminal)!;
 const queued: Common_Terminal = {
@@ -124,7 +123,7 @@ async function stand(
 test.use({ viewport: { width: 390, height: 844 } });
 
 test(
-  "ADE-930 the roster fallback keeps queued mail for a never-started role without control",
+  "ADE-930 a never-started role without control has no roster badge",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     await page.addInitScript(() =>
@@ -152,33 +151,40 @@ test(
     });
     await page.goto(`/?project=${teamId}&tab=agents`);
     await expect(page.getByText(title, { exact: true })).toBeVisible();
-    await expect(
-      page.getByRole("img", { name: "1 непрочитанное сообщение", exact: true }),
-    ).toHaveText("1 непрочитанное");
+    await expect(page.locator(".unread-mail-mark")).toHaveCount(0);
   },
 );
 
 test(
-  "ADE-930 the lead's mark follows the core's unread wait instead of queued mail",
+  "ADE-930 the lead has no badge before or after an unread wait",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     await stand(page, queued, "unread_wait_routing", "lead");
     await page.goto(tabUrl);
     const header = page.locator(".role-tab-header").filter({ visible: true });
+    const state = header.locator(".role-tab-state");
     await expect(header).toBeVisible();
     await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
 
     await publishTerminal(page, unread);
-    await expect(
-      header.getByRole("img", { name: mark, exact: true }),
-    ).toBeVisible();
+    await expect(state).toHaveAttribute("data-state", "waiting_input");
+    await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
+    await page.getByRole("button", { name: "Меню", exact: true }).click();
+    await page
+      .getByRole("dialog", { name: "Меню", exact: true })
+      .getByRole("link", { name: "Обзор", exact: true })
+      .click();
+    await expect(page.locator(row)).toBeVisible();
+    await page.locator(row).getByRole("button").click();
+    await expect(state).toHaveAttribute("data-state", "waiting_input");
     await publishTerminal(page, queued);
+    await expect(state).toHaveAttribute("data-state", "running");
     await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
   },
 );
 
 test(
-  "ADE-930 a single agent keeps its queued-mail mark and has no unread Overview row",
+  "ADE-930 a single agent has no badge or unread Overview row",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     await stand(page, unread, "unread_wait_routing", "lead", true, soloQueued);
@@ -186,12 +192,8 @@ test(
       `/?project=${singleId}&tab=terminals&terminal=${agentTerminal}`,
     );
     const header = page.locator(".role-tab-header").filter({ visible: true });
-    await expect(
-      header.getByRole("img", {
-        name: "1 непрочитанное сообщение",
-        exact: true,
-      }),
-    ).toHaveText("1 непрочитанное");
+    await expect(header).toBeVisible();
+    await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
 
     await page.goto("/?section=overview");
     await expect(page.locator(row)).toBeVisible();
@@ -223,7 +225,7 @@ async function queuedWithoutControl(
 }
 
 test(
-  "ADE-930 a single agent without role control keeps its queued-mail mark",
+  "ADE-930 a single agent without role control has no badge",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     await queuedWithoutControl(
@@ -232,27 +234,19 @@ test(
       `/?project=${singleId}&tab=terminals&terminal=${agentTerminal}`,
     );
     const header = page.locator(".role-tab-header").filter({ visible: true });
-    await expect(
-      header.getByRole("img", {
-        name: "1 непрочитанное сообщение",
-        exact: true,
-      }),
-    ).toHaveText("1 непрочитанное");
+    await expect(header).toBeVisible();
+    await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
   },
 );
 
 test(
-  "ADE-930 a team role without role control keeps its queued-mail mark",
+  "ADE-930 a team role without role control has no badge",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     await queuedWithoutControl(page, queued, tabUrl);
     const header = page.locator(".role-tab-header").filter({ visible: true });
-    await expect(
-      header.getByRole("img", {
-        name: "1 непрочитанное сообщение",
-        exact: true,
-      }),
-    ).toHaveText("1 непрочитанное");
+    await expect(header).toBeVisible();
+    await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
   },
 );
 
@@ -288,7 +282,7 @@ test(
 );
 
 test(
-  "ADE-930 an idle lead gets only the unread-wait mark after the role list answers",
+  "ADE-930 an idle lead has no badge before or after the role list answers",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     await stand(
@@ -310,9 +304,7 @@ test(
     ).toHaveCount(0);
 
     expect(await heldRoleLists(page, true)).toBeGreaterThan(0);
-    await expect(
-      header.getByRole("img", { name: mark, exact: true }),
-    ).toHaveText(mark);
+    await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
     await expect(
       header.getByText("1 непрочитанное", { exact: true }),
     ).toHaveCount(0);
@@ -320,7 +312,7 @@ test(
 );
 
 test(
-  "ADE-930 a single agent keeps its queued-mail mark while the role list is held",
+  "ADE-930 a single agent has no badge while the role list is held",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     await stand(
@@ -338,21 +330,18 @@ test(
     const header = page.locator(".role-tab-header").filter({ visible: true });
     await expect(header).toBeVisible();
     await expect.poll(() => heldRoleLists(page)).toBeGreaterThan(0);
-    const badge = header.getByRole("img", {
-      name: "1 непрочитанное сообщение",
-      exact: true,
-    });
+    const badge = header.locator(".unread-mail-mark");
     await expect(
       badge,
       "single-agent mark while the role list is held",
-    ).toHaveText("1 непрочитанное");
+    ).toHaveCount(0);
 
     expect(await heldRoleLists(page, true)).toBeGreaterThan(0);
     await header.locator(".role-tab-more").click();
     await expect(
       header.getByRole("button", { name: "Восстановление", exact: true }),
     ).toBeVisible();
-    await expect(badge).toHaveText("1 непрочитанное");
+    await expect(badge).toHaveCount(0);
   },
 );
 
@@ -383,7 +372,7 @@ test(
 );
 
 test(
-  "ADE-930 a stopped PM keeps the queued-mail mark and its old wording",
+  "ADE-930 a stopped PM has no badge on its tab or in Agents",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     await stand(
@@ -398,18 +387,13 @@ test(
     );
     await page.goto(tabUrl);
     const header = page.locator(".role-tab-header").filter({ visible: true });
-    await expect(
-      header.getByRole("img", {
-        name: "1 непрочитанное сообщение",
-        exact: true,
-      }),
-    ).toHaveText("1 непрочитанное");
+    await expect(header).toBeVisible();
+    await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
 
     await page.goto("/?section=agents");
     const row = page.locator(`.agent-row[data-role="${workerRole}"]`);
-    await expect(
-      row.getByRole("img", { name: "1 непрочитанное сообщение", exact: true }),
-    ).toHaveText("1 непрочитанное");
+    await expect(row).toBeVisible();
+    await expect(row.locator(".unread-mail-mark")).toHaveCount(0);
   },
 );
 
@@ -417,7 +401,7 @@ test.describe("compact unread header", () => {
   test.use({ viewport: { width: 800, height: 600 } });
 
   test(
-    "ADE-930 the whole idle state remains readable beside both marks at 800x600",
+    "ADE-930 the whole idle state remains readable beside the deaf mark at 800x600",
     { tag: "@webkit" },
     async ({ page }) => {
       await stand(
@@ -427,14 +411,12 @@ test.describe("compact unread header", () => {
         "lead",
       );
       await page.goto(tabUrl);
-      const unreadMark = page.getByRole("img", { name: mark, exact: true });
       const summary = page
         .getByRole("tabpanel", { name: "Терминалы", exact: true })
         .locator(".terminal-head[data-compact] .role-summary")
-        .filter({ has: unreadMark, visible: true });
-      await expect(
-        summary.getByRole("img", { name: mark, exact: true }),
-      ).toBeVisible();
+        .filter({ visible: true });
+      await expect(summary).toBeVisible();
+      await expect(summary.locator(".unread-mail-mark")).toHaveCount(0);
       await expect(summary.locator(":scope > .deaf-mark")).toBeVisible();
       const state = summary.locator(":scope > .role-tab-state");
       await expect(state).toHaveText("Свободен");
@@ -511,8 +493,8 @@ test(
     await page.goto("/?section=overview");
     await expect(page.locator(row)).toBeVisible();
     await page.locator(row).getByRole("button").click();
-    await expect(
-      page.getByRole("img", { name: mark, exact: true }),
-    ).toBeVisible();
+    const header = page.locator(".role-tab-header").filter({ visible: true });
+    await expect(header).toBeVisible();
+    await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
   },
 );

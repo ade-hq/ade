@@ -58,7 +58,6 @@ import {
 } from "./RoleTabHeader";
 import { ownerStandingMail } from "../waiting/unread";
 import { DeafMark } from "./DeafMark";
-import { UnreadMail } from "./UnreadMail";
 import { useControlActions } from "./ApprovalRows";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { hookStatus } from "./hook-status";
@@ -296,12 +295,6 @@ function RoleRow(props: {
   );
   const named = () => (
     <AgentRowName id={nameId} name={title()}>
-      <UnreadMail
-        shown={props.terminal.unread_mail}
-        count={props.terminal.unread_mail_count}
-        roleId={agent().role_id}
-        terminalState={props.terminal.state}
-      />
       <DeafMark
         shown={props.terminal.deaf}
         terminal={props.terminal}
@@ -604,13 +597,7 @@ function WaitingRow(props: {
           {agentShort(title())}
         </span>
         <span class="agent-row-identity">
-          <AgentRowName id={nameId} name={title()}>
-            <UnreadMail
-              shown={props.role.unread_mail}
-              count={props.role.unread_mail_count}
-              roleId={props.role.id}
-            />
-          </AgentRowName>
+          <AgentRowName id={nameId} name={title()} />
           <Show when={control()}>
             {(current) => (
               <RoleControlLine control={current()} name={title()} />

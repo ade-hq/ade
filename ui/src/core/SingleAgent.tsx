@@ -190,6 +190,12 @@ export function SingleAgent(props: {
     props.controls.setRoleView("dialogue");
     props.onTerminals();
   };
+  const toLetters = () => {
+    const current = roleTab();
+    if (current) props.controls.setChosen(current.id);
+    props.controls.setRoleView("letters");
+    props.onTerminals();
+  };
   /** control.md 6.4: «Открыть вкладку», the agent's screen on «Терминалы». */
   const toScreen = () => {
     const current = roleTab();
@@ -323,6 +329,15 @@ export function SingleAgent(props: {
                     places={props.places}
                     onDialog={toDialog}
                     onScreen={toScreen}
+                    lettersEntry={
+                      <button
+                        type="button"
+                        class="quiet role-tab-letters"
+                        onClick={toLetters}
+                      >
+                        {strings.terminal.letters.title}
+                      </button>
+                    }
                   />
                 )}
               </Show>
