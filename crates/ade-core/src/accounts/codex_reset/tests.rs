@@ -145,6 +145,7 @@ fn reply(ctx: &ProcCtx, result: Value) {
 
 fn open(root: &Path, vendor: &Arc<Mutex<Vendor>>) -> Service {
     let (mut platform, fake) = platform(FakeConfig::new(root)).unwrap();
+    fs::create_dir_all(platform.paths.home()).unwrap();
     let bin = root.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let program = bin.join("codex");
@@ -223,9 +224,21 @@ fn principal(kind: PrincipalKind) -> Principal {
     }
 }
 
+fn offer_description(reply: &Offer) -> String {
+    match reply {
+        Offer::Available(_) => "available".into(),
+        Offer::Pending(_) => "pending".into(),
+        Offer::Unavailable(reason) => format!("unavailable {reason:?}"),
+    }
+}
+
 fn offer(service: &Service, principal: &Principal, account: &str) -> Preview {
-    let Offer::Available(preview) = service.codex_reset_offer(principal, account).unwrap() else {
-        panic!("expected an available reset");
+    let reply = service.codex_reset_offer(principal, account).unwrap();
+    let Offer::Available(preview) = reply else {
+        panic!(
+            "expected an available reset, got {}",
+            offer_description(&reply)
+        );
     };
     preview
 }
@@ -245,10 +258,12 @@ fn codex_reset_requires_a_person_and_admits_once() {
         vendor.lock().unwrap().version = version;
         let service = open(root.path(), &vendor);
         let account = account(&service, root.path(), "version-check");
-        assert!(matches!(
-            service.codex_reset_offer(&owner, &account).unwrap(),
-            Offer::Unavailable(actual) if actual == reason
-        ));
+        let reply = service.codex_reset_offer(&owner, &account).unwrap();
+        assert!(
+            matches!(reply, Offer::Unavailable(actual) if actual == reason),
+            "version {version:?} expected {reason:?}, got {}",
+            offer_description(&reply)
+        );
         assert_eq!(vendor.lock().unwrap().reads, 0);
     }
 
