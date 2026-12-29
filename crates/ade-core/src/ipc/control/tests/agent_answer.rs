@@ -21,6 +21,8 @@ use crate::{
     wire::common::{AuthScheme, Principal, PrincipalKind},
 };
 
+mod held_press;
+
 const FEATURE: &str = "agent_answer";
 const COMMAND: &str = "cd build && touch marker";
 

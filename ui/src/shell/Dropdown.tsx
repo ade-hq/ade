@@ -18,6 +18,7 @@ import type { JSX } from "@solidjs/web";
 import { strings } from "../strings";
 import { ChevronDown } from "./icons";
 import { pointerMoved } from "./pointer-moved";
+import { Saving } from "./Saving";
 import "./dropdown.css";
 
 export interface DropdownOption<T extends string> {
@@ -71,6 +72,11 @@ export function Dropdown<T extends string>(props: {
    * the focus, which a disabled one loses together with its panel's keys.
    */
   busy?: boolean;
+  /**
+   * What was just chosen here is on its way to the core. The field shows it, and goes back to
+   * `value` when this ends; `value` alone would look as if the choice had not been taken.
+   */
+  saving?: boolean;
   describedBy?: string;
   /** The form was sent without a value that this field needs. */
   invalid?: boolean;
@@ -150,9 +156,21 @@ export function Dropdown<T extends string>(props: {
   let typed = "";
   let typedAt = 0;
 
+  const [chosen, setChosen] = createSignal<{ value: T }>();
+  const value = () => {
+    const made = props.saving ? chosen() : undefined;
+    return made ? made.value : props.value;
+  };
+  createEffect(
+    () => chosen() !== undefined && !props.saving,
+    (over) => {
+      if (over) setChosen(undefined);
+    },
+  );
+
   const selectedIndex = createMemo(() => {
     const index = visibleOptions().findIndex(
-      (option) => option.value === props.value,
+      (option) => option.value === value(),
     );
     return props.allowEmpty || props.search ? index : Math.max(0, index);
   });
@@ -166,12 +184,12 @@ export function Dropdown<T extends string>(props: {
     setActiveValue(() => visibleOptions()[index]?.value);
   const selected = () =>
     props.search
-      ? props.options.find((option) => option.value === props.value)
+      ? props.options.find((option) => option.value === value())
       : visibleOptions()[selectedIndex()];
   const emptyLabel = () => (selected() ? undefined : props.allowEmpty);
   const description = () => selected()?.description;
   const controlDescription = () =>
-    (props.describeSelectedOption?.(props.value) ?? true)
+    (props.describeSelectedOption?.(value()) ?? true)
       ? description()
       : undefined;
   const describesWithHint = (option: DropdownOption<T>) =>
@@ -569,7 +587,9 @@ export function Dropdown<T extends string>(props: {
     const option = visibleOptions()[index];
     if (!option || option.disabled || props.busy) return;
     close();
-    if (option.value !== props.value) props.onChange(option.value);
+    if (option.value === props.value) return;
+    setChosen({ value: option.value });
+    props.onChange(option.value);
   };
 
   /** Typing a label's start moves to it, as in a native select. */
@@ -916,6 +936,7 @@ export function Dropdown<T extends string>(props: {
         </span>
         <ChevronDown />
       </button>
+      <Saving now={!!props.saving && chosen() !== undefined} />
       <Show when={description()}>
         {(value) => (
           <span

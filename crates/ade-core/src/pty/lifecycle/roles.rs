@@ -5143,7 +5143,7 @@ impl Manager {
                     if let dialogue_mode::Stop::ModeSwitch { model } = stop
                         && process.in_dialogue()
                     {
-                        if process.managed_busy() {
+                        if process.managed_busy() || process.has_owed_observations() {
                             return Err(refusal);
                         }
                         let adapter = store

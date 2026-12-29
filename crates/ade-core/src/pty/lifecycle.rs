@@ -37,7 +37,7 @@ use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -60,7 +60,7 @@ use crate::{
     store::{
         Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
         OperationProgress, OperationScope, OperationTarget, Store, TerminalRecord, UnitKind,
-        saved_session,
+        saved_session, store_attempt,
     },
     supervisor::{Service, now, project_view},
     wire::{
@@ -92,6 +92,15 @@ const DEFAULT_SIZE: Size = Size {
 };
 const MONITOR_INTERVAL: Duration = Duration::from_millis(50);
 const RECORD_INTERVAL: Duration = Duration::from_secs(10);
+/// How long a tab waits after a failed adapter update, and a timer of the core after a pass that met
+/// a held database, from its end. Where another program holds the database, the work has waited for
+/// it under the core's store lock, and one that tried again at once would keep that lock from
+/// everybody else.
+pub(crate) const REFUSED_PAUSE: Duration = Duration::from_secs(1);
+/// The pause between two tries for the end of a tab doubles up to this one where no other program is
+/// to blame. The tries go on, since a full disk passes too, and a tab whose end is not in the store
+/// stands as running.
+const LONGEST_END_PAUSE: Duration = Duration::from_secs(60);
 const EXIT_DRAIN: Duration = Duration::from_secs(2);
 pub(super) type SharedStore = Arc<Mutex<Store>>;
 
@@ -1163,6 +1172,9 @@ impl Manager {
             payer: Default::default(),
             gate_pending: false.into(),
             returns: Mutex::default(),
+            ending: Mutex::default(),
+            told: Mutex::default(),
+            owed_reports: Mutex::default(),
             sign_in_account,
         });
         row.state = State::Running;
@@ -1297,7 +1309,7 @@ impl Manager {
                         row.updated_at = at;
                         apply_end(
                             &mut generation,
-                            end,
+                            &end,
                             EndReason::SpawnFailed,
                             session.ring.head(),
                             at,
@@ -1520,7 +1532,7 @@ impl Manager {
             } else {
                 EndReason::Closed
             };
-            apply_end(current, end, reason, final_seq, at);
+            apply_end(current, &end, reason, final_seq, at);
             let process = process.expect("the stopped generation is still retained");
             self.remember(&session, current, process);
             changed_generation = Some(current.clone());
@@ -1640,46 +1652,90 @@ impl Manager {
         stop_receipt: Option<(&Receipt, &OperationProgress)>,
     ) -> Result<Option<JsonObject>> {
         let (reason, status, grace) = exit;
-        let end = if let Some(status) = status
-            && session.ring.is_closed()
-            && process.tree.unit().is_ok_and(|unit| unit.proves_empty())
-        {
-            process.control.detach_output();
-            process.writer.stop();
-            End {
-                tree: process.tree.record().ok(),
-                stop: StopReport {
-                    root: status,
-                    forced: false,
-                    unit: UnitState::Empty,
-                },
-            }
-        } else {
-            stop_generation(&process, grace)
-        };
-        self.finalize_stopped(
+        self.finish_generation(
             service,
             store,
             session,
-            process,
-            StoppedGeneration {
-                end,
-                reason,
-                record_drain: false,
+            &process,
+            || {
+                let end = if let Some(status) = status
+                    && session.ring.is_closed()
+                    && process.tree.unit().is_ok_and(|unit| unit.proves_empty())
+                {
+                    process.control.detach_output();
+                    process.writer.stop();
+                    End {
+                        tree: process.tree.record().ok(),
+                        stop: StopReport {
+                            root: status,
+                            forced: false,
+                            unit: UnitState::Empty,
+                        },
+                    }
+                } else {
+                    stop_generation(&process, grace)
+                };
+                StoppedGeneration {
+                    end,
+                    reason,
+                    record_drain: false,
+                }
             },
             stop_receipt,
         )
     }
 
-    fn finalize_stopped(
+    fn finish_generation(
         &self,
         service: &Service,
         store: &Mutex<Store>,
         session: &Session,
-        process: Arc<Running>,
-        stopped: StoppedGeneration,
+        process: &Arc<Running>,
+        stopped: impl FnOnce() -> StoppedGeneration,
         stop_receipt: Option<(&Receipt, &OperationProgress)>,
     ) -> Result<Option<JsonObject>> {
+        let kept = process.ending.lock().expect("PTY end poisoned").take();
+        let mut ending =
+            kept.unwrap_or_else(|| self.end_processes(service, store, session, process, stopped()));
+        #[cfg(test)]
+        if ending.record_drain {
+            super::tests_hook::passes("before replay at orderly stop", &session.id);
+        }
+        let (result, attempt) = store_attempt(|| {
+            if !self.hear_out(service, store, session, process) {
+                return Err(internal());
+            }
+            #[cfg(test)]
+            if ending.record_drain {
+                super::tests_hook::passes("before the atomic orderly end", &session.id);
+            }
+            self.write_end(
+                service,
+                store,
+                session,
+                process.clone(),
+                &mut ending,
+                stop_receipt,
+            )
+        });
+        if result.is_err() {
+            if ending.refused(attempt.held) {
+                service.trace("terminal.end_refused");
+            }
+            *process.ending.lock().expect("PTY end poisoned") = Some(ending);
+        }
+        result
+    }
+
+    /// Ends what the generation runs. This happens once, however often its end has to be written.
+    fn end_processes(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: &Running,
+        stopped: StoppedGeneration,
+    ) -> Ending {
         let StoppedGeneration {
             mut end,
             reason,
@@ -1702,22 +1758,46 @@ impl Manager {
                 .is_ok_and(|state| state.is_some_and(|state| state.profile.current()))
         };
         // Check before taking the monitor lock. Its writers run under the store lock.
-        if opencode_current()
-            && let Some(monitor) = process
-                .opencode
-                .lock()
-                .expect("OpenCode monitor poisoned")
-                .as_ref()
-        {
-            monitor.reconcile_at_exit();
+        if opencode_current() {
+            let mut monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
+            let last_look = monitor
+                .as_mut()
+                .and_then(crate::agents::opencode::monitor::Monitor::reconcile_at_exit);
+            drop(monitor);
+            if let Some(look) = last_look {
+                look.wait();
+            }
         }
-        end_server(&process, &mut end);
+        end_server(process, &mut end);
         service.control_roles.end(
             service,
             &session.id,
             process.generation,
             end.stop.unit.proves_empty(),
         );
+        Ending {
+            end,
+            reason,
+            final_seq,
+            at: now(),
+            record_drain,
+            limited: None,
+            captured: None,
+            again: Instant::now(),
+            pause: None,
+        }
+    }
+
+    fn write_end(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: Arc<Running>,
+        ending: &mut Ending,
+        stop_receipt: Option<(&Receipt, &OperationProgress)>,
+    ) -> Result<Option<JsonObject>> {
+        let (reason, final_seq) = (ending.reason, ending.final_seq);
         let mut store = store.lock().expect("store poisoned");
         let mut row = terminal(&store, &session.id)?;
         let mut generation = store
@@ -1727,14 +1807,14 @@ impl Manager {
         if generation.ended_at.is_some() {
             return Ok(None);
         }
-        let at = now();
-        let record_drain = record_drain && store.role_id(&row.id).map_err(store_failure)?.is_some();
-        let mut captured = None;
+        let at = ending.at;
+        let record_drain =
+            ending.record_drain && store.role_id(&row.id).map_err(store_failure)?.is_some();
         let mut drain_at_limit = false;
         let mut drained_adapter = None;
         // recovery.md: the generation's own verified limit decides reset
         // recovery; the adapter's end below clears it.
-        let mut limited = None;
+        let mut limited = ending.limited;
         if let Some(mut adapter) = store
             .claude_generation(&row.id, process.generation)
             .map_err(store_failure)?
@@ -1757,8 +1837,12 @@ impl Manager {
                 }
                 _ => store.sync_claude_usage(&row.id, &mut adapter, true),
             };
-            if usage.is_err() {
+            if let Err(cause) = usage {
                 service.trace("adapter.usage.drain_failed");
+                // The end is written with its usage once the other program lets the store go.
+                if cause.busy() {
+                    return Err(store_failure(cause));
+                }
                 if !adapter
                     .binding
                     .notes
@@ -1773,12 +1857,23 @@ impl Manager {
                     .sync_claude_usage(&row.id, &mut adapter, true)
                     .map_err(store_failure)?;
             }
-            captured = handovers::capture(service, &store, &row, &adapter)?;
+            if ending.captured.is_none() {
+                ending.captured = Some(handovers::capture(service, &store, &row, &adapter)?);
+            }
+            process
+                .told
+                .lock()
+                .expect("PTY signals poisoned")
+                .tell(&mut adapter);
             if adapter.profile.current() {
+                drain_at_limit |= crate::store::held_limit(&adapter).is_some();
                 adapter.read_turn_end_through(at);
-                limited = store
-                    .limit_at_end(&row.id, &adapter)
-                    .map_err(store_failure)?;
+                if record_drain || ending.limited.is_none() {
+                    limited = store
+                        .limit_at_end(&row.id, &adapter)
+                        .map_err(store_failure)?;
+                    ending.limited = limited;
+                }
                 if adapter.binding.client == AccountClient::Codex {
                     drain_at_limit = limited.is_some()
                         || (drain_at_limit
@@ -1807,7 +1902,7 @@ impl Manager {
             }
         }
         let since = store.task_max_event().map_err(store_failure)?;
-        apply_end(&mut generation, end, reason, final_seq, at);
+        apply_end(&mut generation, &ending.end, reason, final_seq, at);
         let after = crate::supervisor::duty::after_exit(
             &store,
             &generation,
@@ -1840,7 +1935,7 @@ impl Manager {
             Change::EndGeneration(&generation, after),
             Change::PutTerminal(&row),
         ]);
-        if let Some(handover) = &captured {
+        if let Some(Some(handover)) = &ending.captured {
             changes.push(Change::PutHandover(handover));
         }
         if let Some(resets_at) = limited {
@@ -1965,33 +2060,55 @@ impl Manager {
                 scope.spawn(move || {
                     // A watcher can hold the lifecycle fence while waiting for the store.
                     // Start native close on the current generation before waiting for it.
-                    let closing = session.running().map(|process| {
+                    let closing = session.running().and_then(|process| {
+                        if process.ending.lock().expect("PTY end poisoned").is_some() {
+                            return None;
+                        }
                         let end = stop_generation(&process, self.grace);
-                        (process, end)
+                        Some((process, end))
                     });
                     let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
                     if let Some(process) = session.running() {
                         let generation = process.generation;
-                        let end = match closing {
-                            Some((closed, end)) if Arc::ptr_eq(&closed, &process) => end,
-                            // An operation already in flight may have published a successor.
-                            _ => stop_generation(&process, self.grace),
+                        let mut closing = closing;
+                        let mut stopped_generation = || {
+                            let end = match closing.take() {
+                                Some((closed, end)) if Arc::ptr_eq(&closed, &process) => end,
+                                // An operation already in flight may have published a successor.
+                                _ => stop_generation(&process, self.grace),
+                            };
+                            StoppedGeneration {
+                                end,
+                                reason: EndReason::CoreStop,
+                                record_drain: !service.window_close_pending(),
+                            }
                         };
-                        if self
-                            .finalize_stopped(
-                                service,
-                                store,
-                                &session,
-                                process,
-                                StoppedGeneration {
-                                    end,
-                                    reason: EndReason::CoreStop,
-                                    record_drain: !service.window_close_pending(),
-                                },
-                                None,
-                            )
-                            .is_err()
-                        {
+                        let mut write = || {
+                            store_attempt(|| {
+                                self.finish_generation(
+                                    service,
+                                    store,
+                                    &session,
+                                    &process,
+                                    &mut stopped_generation,
+                                    None,
+                                )
+                            })
+                        };
+                        let (mut result, mut attempt) = write();
+                        let deadline = Instant::now() + crate::store::WRITE_RETRY_WINDOW;
+                        while result.is_err() && attempt.held {
+                            let pause = crate::store::WRITE_RETRY_DELAY;
+                            if deadline.saturating_duration_since(Instant::now()) <= pause {
+                                break;
+                            }
+                            std::thread::sleep(pause);
+                            if Instant::now() >= deadline {
+                                break;
+                            }
+                            (result, attempt) = write();
+                        }
+                        if result.is_err() {
                             service.trace("terminal.stop_failed");
                             stopped.store(false, Ordering::Relaxed);
                         }
@@ -2362,9 +2479,35 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 {
                     return None;
                 }
-                if service
+                let owed = process
+                    .ending
+                    .lock()
+                    .expect("PTY end poisoned")
+                    .as_ref()
+                    .map(|ending| ending.again);
+                if let Some(again) = owed {
+                    if Instant::now() >= again
+                        && finish(&service, &store, &session, process, exit.as_ref(), _fence)
+                    {
+                        return None;
+                    }
+                    return Some((
+                        exit,
+                        next_record,
+                        published_title,
+                        next_title,
+                        next_adapter,
+                        limit_tries,
+                    ));
+                }
+                // Its reports come before decisions that depend on the observed state.
+                let heard = service
                     .pty
-                    .try_return_stop(&service, &store, &session, &process)
+                    .write_owed_reports(&service, &store, &session, &process, false);
+                if heard
+                    && service
+                        .pty
+                        .try_return_stop(&service, &store, &session, &process)
                 {
                     return None;
                 }
@@ -2404,6 +2547,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     {
                         agent.permission_asked(&service);
                     }
+                    let mut refused = false;
                     match update_adapter(
                         &service,
                         &store,
@@ -2419,16 +2563,24 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                                 service.pty.usage_committed(&account);
                             }
                         }
-                        Err(_) => service.trace("adapter.update_failed"),
+                        Err(_) => {
+                            refused = true;
+                            service.trace("adapter.update_failed");
+                        }
                     }
                     if process
                         .look_at_processes(&service, &store, &session.id)
                         .is_err()
                     {
+                        refused = true;
                         service.trace("adapter.update_failed");
                     }
                     read_calls(&service, &session.id, &process);
-                    next_adapter = time + Duration::from_millis(250);
+                    next_adapter = if refused {
+                        Instant::now() + REFUSED_PAUSE
+                    } else {
+                        time + Duration::from_millis(250)
+                    };
                 }
                 let poll_exit = true;
                 #[cfg(test)]
@@ -2454,41 +2606,30 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     .expect("OpenCode monitor poisoned")
                     .as_ref()
                     .is_some_and(crate::agents::opencode::monitor::Monitor::failed_locally);
-                if local_failed
+                let over = local_failed
                     || process.writer.unsettled()
                     || exit
                         .as_ref()
-                        .is_some_and(|(deadline, _)| time >= *deadline || session.ring.is_closed())
-                {
-                    // The shutdown worker may have closed this process while this watcher
-                    // was waiting for the store. Let it save the orderly end and drain.
+                        .is_some_and(|(deadline, _)| time >= *deadline || session.ring.is_closed());
+                if over {
+                    // Shutdown owns the orderly end once it has started native close.
                     if service.pty.check_stopping().is_err() {
                         return None;
                     }
-                    let status = exit.map(|(_, status)| status);
-                    let sign_in_account = process.sign_in_account.clone();
-                    let sign_in_status = status.clone();
-                    let finalized = service
-                        .pty
-                        .finalize(
-                            &service,
-                            &store,
-                            &session,
-                            process,
-                            (EndReason::Exited, status, service.pty.grace),
-                            None,
-                        )
-                        .is_ok();
-                    drop(_fence);
-                    if !finalized {
-                        service.trace("terminal.finalize_failed");
-                    } else if let Some(id) = sign_in_account {
-                        service.sign_in_tab_exited(&id, sign_in_status.as_ref());
+                    if finish(&service, &store, &session, process, exit.as_ref(), _fence) {
+                        return None;
                     }
-                    return None;
+                    return Some((
+                        exit,
+                        next_record,
+                        published_title,
+                        next_title,
+                        next_adapter,
+                        limit_tries,
+                    ));
                 }
                 drop(_fence);
-                if adapter_tick && exit.is_none() && !left_by_person {
+                if heard && adapter_tick && exit.is_none() && !left_by_person {
                     service.pty.observe_automatic_move(
                         &service,
                         &store,
@@ -2518,6 +2659,56 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
             ) = next;
         }
     });
+}
+
+/// Writes the end of the watched generation. False while the store refuses it: the watch goes on and
+/// writes it later, or the tab would count as running until the core's next start.
+fn finish(
+    service: &Service,
+    store: &Mutex<Store>,
+    session: &Session,
+    process: Arc<Running>,
+    exit: Option<&(Instant, ExitStatus)>,
+    fence: MutexGuard<'_, ()>,
+) -> bool {
+    let status = exit.map(|(_, status)| status.clone());
+    let sign_in_account = process.sign_in_account.clone();
+    let end = (EndReason::Exited, status.clone(), service.pty.grace);
+    let finalized = service
+        .pty
+        .finalize(service, store, session, process, end, None)
+        .is_ok();
+    drop(fence);
+    if !finalized {
+        service.trace("terminal.finalize_failed");
+    } else if let Some(id) = sign_in_account {
+        service.sign_in_tab_exited(&id, status.as_ref());
+    }
+    finalized
+}
+
+/// What the running program itself has said and the store has not taken yet. The program says each
+/// of it once.
+#[derive(Default)]
+pub(super) struct Told {
+    overloads: Vec<crate::agents::overload::Overload>,
+    limit: Option<(crate::agents::claude::LimitRefusal, i64)>,
+    permission: Option<crate::agents::managed::Permission>,
+}
+
+impl Told {
+    pub(super) fn pending(&self) -> bool {
+        !self.overloads.is_empty() || self.limit.is_some() || self.permission.is_some()
+    }
+
+    fn tell(&self, adapter: &mut crate::claude::Generation) {
+        for overload in &self.overloads {
+            adapter.overloaded(overload.clone());
+        }
+        if let Some((refusal, at)) = &self.limit {
+            adapter.refused_at_limit(refusal.clone(), *at);
+        }
+    }
 }
 
 /// Refresh the generation's adapter state. Returns the account to check the
@@ -2550,6 +2741,11 @@ fn update_adapter(
         }
     }
     let mut store = store.lock().expect("store poisoned");
+    let mut told = process.told.lock().expect("PTY signals poisoned");
+    told.overloads.extend(overloads);
+    told.limit = limit.map(|refusal| (refusal, now())).or(told.limit.take());
+    told.permission = permission.or(told.permission);
+    let permission = told.permission;
     let Some(mut adapter) = store
         .claude_generation(&session.id, process.generation)
         .map_err(store_failure)?
@@ -2603,12 +2799,7 @@ fn update_adapter(
             .map_err(store_failure)?;
     }
     // These come from the running process too.
-    for overload in overloads {
-        adapter.overloaded(overload);
-    }
-    if let Some(refusal) = limit {
-        adapter.refused_at_limit(refusal, now());
-    }
+    told.tell(&mut adapter);
     let ownership_waiting = process.ownership_waits();
     if ownership_waiting
         && !matches!(
@@ -2645,6 +2836,8 @@ fn update_adapter(
             runtime.model_recorded();
         }
     }
+    *told = Told::default();
+    drop(told);
     let reread = (adapter.compaction_reread, adapter.compaction_observed_at);
     let reread_changed = reread != (before.compaction_reread, before.compaction_observed_at);
     if reread_changed {
@@ -2926,6 +3119,37 @@ struct StoppedGeneration {
     record_drain: bool,
 }
 
+/// The end of a generation until the store has it. The processes are gone by then, so a refused
+/// write is repeated from here: the reason and the time stay those of the end itself.
+pub(super) struct Ending {
+    end: End,
+    reason: EndReason,
+    final_seq: u64,
+    at: i64,
+    record_drain: bool,
+    /// Saved before a non-shutdown end clears the adapter's live limit.
+    limited: Option<Option<i64>>,
+    /// Read once: this takes the outgoing agent's note out of its folder.
+    captured: Option<Option<crate::store::HandoverRecord>>,
+    again: Instant,
+    /// The last pause, unless a held store was the reason for it.
+    pause: Option<Duration>,
+}
+
+impl Ending {
+    /// Sets the next try. True for the first one in a row that the store refused although nobody
+    /// holds it.
+    fn refused(&mut self, held: bool) -> bool {
+        let last = self.pause.take();
+        if !held {
+            let longer = last.map_or(REFUSED_PAUSE, |last| (last * 2).min(LONGEST_END_PAUSE));
+            self.pause = Some(longer);
+        }
+        self.again = Instant::now() + self.pause.unwrap_or(REFUSED_PAUSE);
+        !held && last.is_none()
+    }
+}
+
 fn stop_generation(process: &Running, grace: Duration) -> End {
     // Capture live members before close can empty the unit.
     let tree = process.tree.record().ok();
@@ -2985,7 +3209,7 @@ fn unit_kind(containment: &Containment) -> UnitKind {
 
 fn apply_end(
     generation: &mut GenerationRecord,
-    end: End,
+    end: &End,
     reason: EndReason,
     final_seq: u64,
     at: i64,
@@ -2993,10 +3217,10 @@ fn apply_end(
     generation.state = GenerationState::Ended;
     generation.ended_at = Some(at);
     generation.end_reason = Some(reason);
-    generation.exit_status = Some(end.stop.root);
+    generation.exit_status = Some(end.stop.root.clone());
     generation.forced = Some(end.stop.forced);
     generation.final_seq = Some(final_seq);
-    generation.tree = end.tree.or_else(|| generation.tree.take());
+    generation.tree = end.tree.clone().or_else(|| generation.tree.take());
     generation.survivors = if end.stop.unit.proves_empty() {
         Survivors::None
     } else {

@@ -88,6 +88,7 @@ import {
   roleStateLabel,
 } from "./RoleTabHeader";
 import type { RoleTask } from "./CoreRoster";
+import { useRoleRecovery } from "./RoleControl";
 import type { RolePlaces } from "./RolePlace";
 import {
   accountCostHint,
@@ -168,6 +169,7 @@ function StoppedCard(props: {
   buttonRef: (element: HTMLButtonElement) => void;
   startRef: (element: HTMLDivElement) => void;
 }) {
+  const recovery = useRoleRecovery(() => props.terminal.agent?.role_id);
   return (
     <div class="stopped-role">
       <p role="status">{stoppedRoleLabel(props.terminal)}</p>
@@ -181,6 +183,14 @@ function StoppedCard(props: {
             <time datetime={at()}>{text.stoppedRole.at(at())}</time>
           </Show>
         )}
+      </Show>
+      <Show
+        when={
+          props.terminal.exit?.reason === "core_crash" &&
+          recovery()?.state === "idle"
+        }
+      >
+        <p class="stopped-role-note">{text.stoppedRole.unrecordedExit}</p>
       </Show>
       <Show when={endedUnreported(props.terminal.agent)}>
         {(line) => (
