@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -26,7 +26,7 @@ jobs:
           package-manager-cache: false
       - run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^)" = 3135948a76da9d2a00f63591a0d162a98ab5b024
+          test "$(git rev-parse HEAD^^)" = 3135948a76da9d2a00f63591a0d162a98ab5b024
           bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
       - run: bun run build
@@ -37,7 +37,7 @@ jobs:
           ADE_PLAYWRIGHT_CONFIG: ui/ade-1081.playwright.config.ts
         run: |
           set -euo pipefail
-          git diff --exit-code HEAD^ -- ui scripts
+          git diff --exit-code HEAD^^ -- ui scripts
           cat > "$ADE_PLAYWRIGHT_CONFIG" <<'CONFIG'
           import { defineConfig } from "@playwright/test";
           import config from "./playwright.config";
@@ -48,7 +48,7 @@ jobs:
           });
           CONFIG
           bash scripts/browser-e2e.sh --project=webkit --workers=1 --retries=0 --reporter=list \
-            ui/e2e/engines.spec.ts:949 ui/e2e/undated-limit.spec.ts:216 | tee cases.log
+            ui/e2e/engines.spec.ts:948 ui/e2e/undated-limit.spec.ts:215 | tee cases.log
           grep -F 'a row offers to run only a model that is on the disk' cases.log
           grep -F "ADE-1081 the stopped agent's undated wait leaves both project cards" cases.log
           grep -F '2 passed' cases.log
