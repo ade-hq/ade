@@ -2723,9 +2723,15 @@ pub(crate) mod tests_hook {
     pub(crate) struct Gate {
         state: Mutex<(bool, bool)>,
         changed: Condvar,
+        arrival: tokio::sync::Notify,
     }
 
     impl Gate {
+        /// Lets a test race the request's arrival against its reply.
+        pub(crate) async fn arrived(&self) {
+            self.arrival.notified().await;
+        }
+
         /// Waits until a request parked at the gate.
         pub(crate) fn wait_parked(&self) {
             let mut state = self.state.lock().expect("gate poisoned");
@@ -2752,6 +2758,7 @@ pub(crate) mod tests_hook {
             let mut state = self.state.lock().expect("gate poisoned");
             state.0 = true;
             self.changed.notify_all();
+            self.arrival.notify_one();
             while !state.1 {
                 state = self.changed.wait(state).expect("gate poisoned");
             }

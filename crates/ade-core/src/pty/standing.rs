@@ -1376,6 +1376,10 @@ impl Manager {
         self.park("a read")
     }
 
+    pub(crate) fn park_codex_payer_busy(&self) -> Arc<Gate> {
+        self.park("codex payer sqlite busy")
+    }
+
     pub(crate) fn pass_read(&self) {
         self.pass_gate("a read");
     }
