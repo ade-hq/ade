@@ -41,6 +41,8 @@ use crate::{
 };
 
 const POLL: Duration = Duration::from_millis(10);
+const MEMBER_ACCESS: PROCESS_ACCESS_RIGHTS =
+    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
 
 pub(crate) fn supervisor(
     ctx: &Arc<NativeContext>,
@@ -176,8 +178,7 @@ pub(super) struct Tree {
 /// One stop's observations, kept across the grace and kill phases.
 #[derive(Default)]
 struct StopMembers {
-    // A held handle pins its PID. None keeps an unverified PID outstanding even if it
-    // disappears from the list, so a later zero count cannot stand in for its exit.
+    // A held handle pins its PID. None needs another lookup even after the PID leaves the list.
     processes: HashMap<u32, Option<OwnedHandle>>,
 }
 
@@ -185,16 +186,20 @@ impl StopMembers {
     fn poll(&mut self, job: &Job, deadline: Instant) -> bool {
         let complete = if let Ok((pids, complete)) = job.pids(deadline) {
             for pid in pids {
-                let process = self.processes.entry(pid).or_default();
-                if process.is_none() && Instant::now() <= deadline {
-                    *process = open_job_member(job.raw(), pid).ok().flatten();
-                }
+                self.processes.entry(pid).or_default();
             }
             complete
         } else {
             false
         };
-        self.processes.retain(|_, process| {
+        self.processes.retain(|&pid, process| {
+            if process.is_none() && Instant::now() <= deadline {
+                match open_job_member(job.raw(), pid) {
+                    Ok(Some(member)) => *process = Some(member),
+                    Ok(None) => return false,
+                    Err(_) => return true,
+                }
+            }
             process.as_ref().is_none_or(|process| {
                 // SAFETY: the entry owns the process handle through the zero-timeout wait.
                 let result = unsafe { WaitForSingleObject(raw(process), 0) };
@@ -766,16 +771,21 @@ pub(super) fn member_identity(job: HANDLE, pid: u32) -> io::Result<Option<Proces
 /// `pid` from a job's list, opened with query access and checked as `member_identity` says:
 /// None when it has ended, is gone, or is not in `job`.
 fn open_member(job: HANDLE, pid: u32) -> io::Result<Option<OwnedHandle>> {
-    Ok(open_job_member(job, pid)?.filter(|process| !signaled(raw(process))))
+    let process = match open_process(pid, MEMBER_ACCESS) {
+        Err(error) if is_code(&error, ERROR_ACCESS_DENIED) => None,
+        result => result?,
+    };
+    Ok(check_job_member(job, process)?.filter(|process| !signaled(raw(process))))
 }
 
-/// An openable member, including one whose handle has already signaled.
+/// A job member, including one whose handle has signaled. None means gone or outside the job.
 fn open_job_member(job: HANDLE, pid: u32) -> io::Result<Option<OwnedHandle>> {
-    let process = match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
-        Ok(Some(process)) => process,
-        Ok(None) => return Ok(None),
-        Err(error) if is_code(&error, ERROR_ACCESS_DENIED) => return Ok(None),
-        Err(error) => return Err(error),
+    check_job_member(job, open_process(pid, MEMBER_ACCESS)?)
+}
+
+fn check_job_member(job: HANDLE, process: Option<OwnedHandle>) -> io::Result<Option<OwnedHandle>> {
+    let Some(process) = process else {
+        return Ok(None);
     };
     let mut inside = 0;
     // SAFETY: a process handle with query access, ADE's own job handle and an output BOOL.
@@ -918,6 +928,76 @@ mod tests {
     use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 
     use super::*;
+
+    #[test]
+    fn settle_rechecks_a_gone_member_absent_from_the_job() {
+        let job = Job::new().expect("create a job");
+        let mut env = crate::Environment::new();
+        env.set(
+            "SystemRoot",
+            std::env::var_os("SystemRoot").expect("SystemRoot"),
+        );
+        let cmd = spawn::system_file("cmd.exe").expect("the system command interpreter");
+        let spec = LaunchSpec {
+            program: PathBuf::from(OsString::from_wide(&cmd)),
+            args: vec!["/D".into(), "/C".into(), "exit".into(), "0".into()],
+            cwd: std::env::temp_dir(),
+            env,
+            tag: "windows-settle-gone".into(),
+            sandbox: None,
+        };
+        let stdio = [
+            null_device().expect("NUL"),
+            null_device().expect("NUL"),
+            null_device().expect("NUL"),
+        ];
+        let pipes = [raw(&stdio[0]), raw(&stdio[1]), raw(&stdio[2])];
+        let root = spawn::create(&spec, &job, ChildStdio::Pipes(pipes)).expect("start the root");
+        let pid = root.pid;
+        let context = NativeContext {
+            root_override: None,
+            instance_suffix: None,
+            paths_override: None,
+            probe_exe: None,
+            trace: Arc::new(Trace::new(Vec::new(), None)),
+            shared: Mutex::default(),
+        };
+        let host = Host::new(&context).expect("create the process host");
+        let tree = host.adopt(&spec, job, root).expect("adopt the root");
+        let ready_by = Instant::now() + Duration::from_secs(10);
+        assert_eq!(
+            tree.wait(ready_by.saturating_duration_since(Instant::now())),
+            Some(ExitStatus::WindowsCode { code: 0 }),
+            "the root exits and its waiter closes the original handle",
+        );
+        loop {
+            let (pids, complete) = tree.job.pids(ready_by).expect("list the job");
+            if complete
+                && pids.is_empty()
+                && tree.job.active().expect("read the job count") == 0
+                && open_process(pid, PROCESS_SYNCHRONIZE)
+                    .expect("look up the exited root")
+                    .is_none()
+            {
+                break;
+            }
+            let remaining = ready_by.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "setup: job or root PID is still present"
+            );
+            thread::sleep(POLL.min(remaining));
+        }
+
+        let mut members = StopMembers {
+            processes: HashMap::from([(pid, None)]),
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        assert!(
+            tree.settle(deadline, &mut members) && Instant::now() <= deadline,
+            "settle must clear gone PID {pid} from an empty job within grace",
+        );
+    }
 
     /// A pid taken from a job's list counts only while the process behind it is in that job
     /// (1.5.2): this process is not in the test's job, and a child assigned to it is.
