@@ -1612,7 +1612,7 @@ test("@webkit Replace fits a longer Claude name after an explicit model change",
   const model = form.getByRole("combobox", { name: "Модель", exact: true });
   await expect(model).toHaveText("Claude Opus 5.6 (1M)");
   const viewport = page.viewportSize()!;
-  for (const width of [390, 1200, 1440]) {
+  for (const width of [390, 800, 1200, 1440]) {
     await page.setViewportSize({ ...viewport, width });
     await expectModelLabel(model, "Claude Opus 5.6 (1M)");
     await fitsWidth(page, width);

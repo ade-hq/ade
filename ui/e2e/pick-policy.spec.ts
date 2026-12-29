@@ -1887,9 +1887,27 @@ test("model rules show the version, offer family efforts and save a word compari
   await openRuleDetails(row);
   await expect(row.getByText(longLabel, { exact: false })).toBeVisible();
   await capture(page, info, "ade-1141-ru-1200-own-rules", row);
+  const originalSize = page.viewportSize()!;
+  await page.setViewportSize({ ...originalSize, width: 800 });
+  await capture(page, info, "ade-1141-ru-800-own-rules", row);
+  await page.setViewportSize(originalSize);
   await row.locator(".pick-rule-details summary").click();
   await model.click();
   const versions = row.getByRole("listbox", { name: text.model, exact: true });
+  await expect(versions).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(versions).toHaveCount(0);
+  await page.setViewportSize({ width: 800, height: 600 });
+  await model.click();
+  await expect(versions).toBeVisible();
+  await shot(page, {
+    path: info.outputPath("ade-1141-ru-800-models.png"),
+    animations: "disabled",
+  });
+  await page.keyboard.press("Escape");
+  await expect(versions).toHaveCount(0);
+  await page.setViewportSize(originalSize);
+  await model.click();
   await expect(
     versions.getByRole("option", { name: "Claude Opus 5.6", exact: true }),
   ).toBeEnabled();
