@@ -219,6 +219,20 @@ fn under_lock<T>(core: &Core, write: impl FnOnce() -> T) -> T {
     write()
 }
 
+fn set_project_threshold(core: &Core, project_id: &str, used_percent: u8) {
+    let handle = core.service().store_handle().unwrap();
+    let mut store = handle.lock().unwrap();
+    let project = Some(project_id);
+    let saved = store.limit_policy(project).unwrap();
+    let policy = crate::store::limit_policy::LimitPolicy {
+        used_percent,
+        ..saved.effective
+    };
+    store
+        .set_limit_policy(project, saved.revision, Some(policy))
+        .unwrap();
+}
+
 fn plan(
     core: &Core,
     project: &str,
@@ -274,6 +288,19 @@ pub(super) fn approve_claude_copy(core: &Core, project: &str, accounts: &[&Accou
             .unwrap();
     }
     transaction.commit().unwrap();
+}
+
+/// Keep the current action while giving a 99% fixture the vendor's full window.
+fn project_threshold_at_vendor_limit(core: &Core, project: &str) {
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    let mut store = handle.lock().unwrap();
+    let saved = store.limit_policy(Some(project)).unwrap();
+    let mut policy = saved.effective;
+    policy.used_percent = 100;
+    store
+        .set_limit_policy(Some(project), saved.revision, Some(policy))
+        .unwrap();
 }
 
 async fn start(owner: &mut Client, project: &str, key: &str) -> Value {
@@ -361,6 +388,9 @@ const SAYS_NOTHING: &str = "codex-says-nothing";
 
 /// In the account's folder: this Codex ends before it says anything about its limits.
 const TELLS_NO_LIMITS: &str = "codex-tells-no-limits";
+
+/// In the account's folder: this Codex ends before it names the payer.
+const TELLS_NO_PAYER: &str = "codex-tells-no-payer";
 
 /// An override for the stand-in's answer to account/rateLimits/read.
 const CODEX_LIMIT_ANSWER: &str = "codex-limit-answer.json";
@@ -466,6 +496,13 @@ fn fake_codex_with_limit_reply(
                     on_request(&ctx, method);
                     let result = match method {
                         "initialize" => json!({"userAgent":"fixture"}),
+                        "account/read"
+                            if ctx.environment().get(OsStr::new("CODEX_HOME")).is_some_and(
+                                |home| Path::new(home).join(TELLS_NO_PAYER).exists(),
+                            ) =>
+                        {
+                            return;
+                        }
                         "account/read" => codex_account(&ctx),
                         "account/rateLimits/read"
                             if ctx.environment().get(OsStr::new("CODEX_HOME")).is_some_and(
@@ -615,7 +652,7 @@ fn adapter(core: &Core, terminal: &Value) -> Option<Value> {
     Some(serde_json::from_str(&state).unwrap())
 }
 
-async fn wait<T>(message: &str, mut state: impl FnMut() -> Option<T>) -> T {
+async fn wait<T>(message: impl std::fmt::Display, mut state: impl FnMut() -> Option<T>) -> T {
     let until = Instant::now() + BOUND;
     loop {
         if let Some(value) = state() {

@@ -388,9 +388,9 @@ fn read_project(connection: &Connection, project: &str) -> Result<ProjectAccount
     if !exists {
         return Err(StoreError::InvalidData("unknown project"));
     }
-    let (managed, revision, auto_move, legacy_share_percent, legacy_policy) = read_one(
+    let (managed, revision, legacy_share_percent, legacy_policy) = read_one(
         connection,
-        "SELECT plan_mode = 'managed', revision, auto_move, limit_share_percent, legacy_policy
+        "SELECT plan_mode = 'managed', revision, limit_share_percent, legacy_policy
          FROM project_account_settings WHERE project_id = ?1",
         [project],
         |row| {
@@ -398,7 +398,6 @@ fn read_project(connection: &Connection, project: &str) -> Result<ProjectAccount
                 row.get::<_, bool>(0)?,
                 row.get(1)?,
                 row.get(2)?,
-                row.get(3)?,
                 optional_json(row, "legacy_policy")?,
             ))
         },
@@ -434,7 +433,9 @@ fn read_project(connection: &Connection, project: &str) -> Result<ProjectAccount
         revision,
         plan: AccountPlan {
             accounts: takes_all(connection, project)?.then_some(AccountPlanAccounts::All),
-            auto_move,
+            auto_move: super::limit_policy::read(connection, Some(project))?
+                .effective
+                .moves(),
             allowed: read_primary(connection, project)?,
             overflow,
         },
@@ -569,6 +570,7 @@ pub(super) fn replace_in_transaction(
     let saved = read_project(tx, project)?;
     require_revision(expected_revision, saved.revision)?;
     validate(tx, &mut plan, Some(&saved.plan))?;
+    super::limit_policy::put_explicit_action(tx, project, plan.auto_move)?;
     let unchanged = if plan.accounts.is_some() {
         (plan.accounts, plan.auto_move) == (saved.plan.accounts, saved.plan.auto_move)
     } else {

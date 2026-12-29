@@ -10,7 +10,7 @@ use crate::{
     accounts::gate::{Gates, VENDOR_UNKNOWN, allows_paid_work, asked_refusal, can_ask_limits},
     control::approvals::Request as ApprovalRequest,
     ipc::{Caller, receipts},
-    pty::brought_back::waits_for_a_person,
+    pty::{Session, brought_back::waits_for_a_person},
     store::{
         AccountRecord, Change, GenerationState, TerminalRecord,
         tasks::{NewMail, dispatch_queue::QueuedDispatch},
@@ -34,7 +34,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
-    sync::{Arc, Weak},
+    sync::{Arc, Weak, atomic::Ordering},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -83,6 +83,19 @@ pub(crate) async fn watch(service: Weak<Service>) {
 }
 
 impl Manager {
+    #[cfg(test)]
+    pub(crate) fn park_before_dispatch_pass(
+        &self,
+        task: &str,
+    ) -> Arc<crate::pty::tests_hook::Gate> {
+        self.park_restart_of(&format!("{task}/dispatch-before"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn park_after_dispatch_pass(&self, op: &str) -> Arc<crate::pty::tests_hook::Gate> {
+        self.park_restart_of(&format!("{op}/dispatch-after"))
+    }
+
     pub(in crate::pty) fn idle_dispatch_account_allowed(
         &self,
         service: &Service,
@@ -212,6 +225,8 @@ impl Manager {
                 *first = roles::First::default();
             }
             let limit_retry_due = early.is_none() && asked.is_some_and(|asked| asked.at_limit > 0);
+            #[cfg(test)]
+            self.pass_gate(&format!("{}/dispatch-before", entry.view.task_id));
             if let Err(error) =
                 self.resume_dispatch(service, &shared, &entry, first, limit_retry_due)
             {
@@ -279,6 +294,8 @@ impl Manager {
             } else if self.warn_return_stop(service, &shared, &entry).is_err() {
                 service.trace("return_stop.notice_failed");
             }
+            #[cfg(test)]
+            self.pass_gate(&format!("{}/dispatch-after", entry.view.op_id));
         }
     }
 
@@ -301,6 +318,12 @@ impl Manager {
             ),
         )?;
         let approval_request = ApprovalRequest::for_receipt(&receipt.request, None);
+        // A refusal can settle before we need an idle source. A pending approval
+        // still waits for the source checks below.
+        let proof = match service.approvals.queued_proof(service, &approval_request) {
+            Err(error) if error.code != ErrorCode::ApprovalRequired => return Err(error),
+            proof => proof,
+        };
         let stop = {
             let store = shared.lock().expect("store poisoned");
             store
@@ -312,19 +335,19 @@ impl Manager {
                 .transpose()?
         };
         let release = if let Some(((operation, at), role)) = stop
-            && let Ok(Some(proof)) = service.approvals.queued_proof(service, &approval_request)
+            && let Ok(Some(proof)) = &proof
             && service.approvals.approved_for_role_since(
                 service,
-                &proof,
+                proof,
                 &role.project_id,
                 &role.key,
                 at,
             )? {
-            Some((operation, proof))
+            Some(operation)
         } else {
             None
         };
-        let source = |store: &Store, metered: Option<&str>| -> Result<_> {
+        let source = |store: &Store, before_probe: bool, metered: Option<&str>| -> Result<_> {
             let role = roles::live_role(store, &entry.view.target_role_id)?;
             if store
                 .running_move(&role.id)
@@ -361,15 +384,22 @@ impl Manager {
             let task = chain::find(store, &caller, "task.dispatch", &entry.view.task_id)?;
             record::require_open(&task)?;
             if let Some((operation, _)) = store.person_stop(&role.id).map_err(store_failure)?
-                && !release
-                    .as_ref()
-                    .is_some_and(|(released, _)| *released == operation)
+                && release.as_ref() != Some(&operation)
             {
                 return Ok(None);
             }
             super::managed_plan::check_pause(service, store, &entry.principal, project_id)?;
             super::handovers::refuse(store, &role.id)?;
             let binding = if stopping {
+                // Defer a pending gate before asking the vendor. The final lifecycle
+                // fence checks the flag again before stopping the source.
+                if before_probe
+                    && self
+                        .get(&row.id)
+                        .is_some_and(|session| dispatch_gate_pending(&session, row.generation))
+                {
+                    return Ok(None);
+                }
                 self.dispatch_idle_with_refusal(
                     service,
                     store,
@@ -405,7 +435,7 @@ impl Manager {
         };
         let (project_id, key, managed, antigravity_account) = {
             let store = shared.lock().expect("store poisoned");
-            let Some((_, _, role, row, binding, account, _)) = source(&store, None)? else {
+            let Some((_, _, role, row, binding, account, _)) = source(&store, true, None)? else {
                 return Ok(());
             };
             first
@@ -427,10 +457,7 @@ impl Manager {
         if managed {
             crate::claude::managed_package::prepare(service)?;
         }
-        let proof = match &release {
-            Some((_, proof)) => Some(proof.clone()),
-            None => service.approvals.queued_proof(service, &approval_request)?,
-        };
+        let proof = proof?;
         let own_turn = self.role_turn(&project_id, &key);
         let _own_turn = own_turn.lock().expect("role turn poisoned");
         let antigravity = AntigravityPreflight::read(service, antigravity_account)?;
@@ -445,7 +472,7 @@ impl Manager {
                 .as_ref()
                 .and_then(AntigravityPreflight::metered_account);
             let Some((task, caller, role, row, binding, account, stopping)) =
-                source(&store, metered)?
+                source(&store, false, metered)?
             else {
                 return Ok(());
             };
@@ -552,7 +579,7 @@ impl Manager {
         let proof = proof.as_deref();
         let approval = launch.approval_check(&receipt, proof, account, true, Some(brief), payer);
         launch.approval = Some(approval);
-        launch.person_stop_release = release.map(|(operation, _)| operation);
+        launch.person_stop_release = release;
         let _order = operations.lock().expect("role operations poisoned");
         let turn = roles::repository_turn(service, shared, &project_id)?;
         {
@@ -592,6 +619,9 @@ impl Manager {
                 }
                 roles::check_lease(&store, &launch.role, &current, &binding, stopping)?;
                 super::window_close::check_resume_limit(service, &store, &current)?;
+                if stopping && dispatch_gate_pending(&session, current.generation) {
+                    return Ok(());
+                }
                 // Check the chosen account and approval while the source can still keep running.
                 launch.check_idle_dispatch(service, &store, &entry.principal)?;
                 if stopping {
@@ -916,6 +946,12 @@ impl Manager {
         }
         Ok(())
     }
+}
+
+fn dispatch_gate_pending(session: &Session, generation: u64) -> bool {
+    session.running().is_some_and(|process| {
+        process.generation == generation && process.gate_pending.load(Ordering::Acquire)
+    })
 }
 
 /// Who gave the letter and its task, while both still stand.

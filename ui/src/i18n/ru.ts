@@ -1331,6 +1331,8 @@ export const ru: typeof en = {
       chooseFullAccountHint:
         "Выберите аккаунт сами, чтобы всё равно запустить.",
       fullLimit: {
+        used: (name: string, percent: number) =>
+          `Аккаунт «${name}» использовал ${percent} % лимита.`,
         unknown: (name: string) => `Лимиты аккаунта «${name}» неизвестны.`,
         full: (name?: string) =>
           name
@@ -6905,6 +6907,39 @@ export const ru: typeof en = {
   },
   /** S10-c: the accounts screen in «Настройках» (accounts.md). */
   accounts: {
+    limitPolicy: {
+      scope:
+        "На этой отметке adehq сам останавливает агента и не запускает на аккаунте новых. Если аккаунт выбрали вы, агент работает до лимита поставщика.",
+      action: "Что делать",
+      commonValue: (percent: number, moves: boolean) =>
+        `Как у всех проектов (${percentOf(percent)}, ${moves ? "переход" : "ожидание сброса"})`,
+      reload: "Обновить значения",
+      save: "Сохранить",
+      loading: "Загружаем настройки лимита…",
+      saved: "Настройки лимита сохранены.",
+      loadFailed: "Не удалось загрузить настройки лимита.",
+      saveFailed:
+        "Не удалось проверить, сохранилась ли настройка. Обновите значения и попробуйте ещё раз.",
+      refusedAt: (used: number, threshold: number) =>
+        `Аккаунт израсходован на ${percentOf(used)}, порог проекта ${percentOf(threshold)}.`,
+      title: "Когда лимит заканчивается",
+      percent: "Израсходовано, %",
+      move: "Перейти на другую подписку, если есть свободная",
+      waitForReset: "Остановиться и ждать сброса",
+      useCommon: "Как у всех проектов",
+      custom: "Настроить для этого проекта",
+      help: "Считаются и пятичасовой лимит, и недельный. Агент закончит текущий ход, поэтому расход может немного превысить порог.",
+      unmeasured: "Qwen Code и OpenCode работают до лимита поставщика.",
+      openSettings: "Настройки лимита",
+      noAccounts: "Аккаунты проекта не выбраны, переходить некуда",
+      chooseAccounts: "Выбрать аккаунты проекта",
+      continueAfterReset: "После сброса нажмите «Продолжить».",
+      waitingForEvidence: "Агент остановлен. Ждём данные об остатке лимита.",
+      unknownReset: "Агент остановлен. Время сброса неизвестно.",
+      invalidPercent: "Укажите целое число от 1 до 100.",
+      conflict: "Настройка изменилась. Обновите значения перед сохранением.",
+      refused: "Достигнут порог расхода подписки для проекта.",
+    },
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
       checked: (iso: string) => `Доплаты нет. Проверено ${at(iso, "\u00a0")}.`,

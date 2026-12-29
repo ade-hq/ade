@@ -14,6 +14,7 @@ use crate::{
 mod before_stop;
 mod charge_preview;
 mod extra_usage;
+mod threshold;
 
 /// What Claude Code reported in its own scenes at a limit (tests/fixtures/claude/README.md).
 const RECORDED: &str = include_str!("../../../../../../tests/fixtures/claude/recorded-limit.jsonl");
@@ -1414,6 +1415,78 @@ async fn a_move_from_a_limit_waits_for_a_command_and_names_one_that_it_cut() {
         let told = told_to_go_on(&core, !ends);
         assert_eq!(first_message(&next), Some(told.as_str()), "ends: {ends}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_at_its_limit_tells_its_dispatcher_while_its_own_command_runs() {
+    use crate::{
+        agents::waits::OWN_MOVE_BOUND, ipc::control::tests::stop_reasons::Lead,
+        wire::accounts::parse_limit_timestamp,
+    };
+
+    let mut core = looks_often("");
+    let client = ClaudeCode::install(&mut core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
+    let (lead_started, lead_launch) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+        .await;
+    let mut lead = Lead::of(&core, &pair.project, &lead_started, &lead_launch).await;
+    let (started, launch) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let work = lead.gives(&started).await;
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(&core, &terminal, &launch, false).await;
+    let mut role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+
+    stops(&core, &mut role, "turn", |_| {
+        client.runs.store(true, Ordering::Release);
+        wait_blocking("the command", || client.ran.load(Ordering::Acquire));
+    })
+    .await;
+    let reset = in_an_hour();
+    shows_full(&mut role, "turn", reset).await;
+    let since = wait("a dated limit prompt", || {
+        let binding = &adapter(&core, &role.terminal)?["binding"];
+        let date = binding["limit"]["resets_at"].as_str()?;
+        let since = parse_limit_timestamp(binding["state_since"].as_str()?)?;
+        (binding["state"] == "at_limit" && parse_limit_timestamp(date) == Some(reset))
+            .then_some(since)
+    })
+    .await;
+
+    // Let the prompt handler look at the live command. The notice clock advances separately.
+    tokio::time::sleep(LONG_ENOUGH).await;
+    let service = core.service();
+    let terminal = role.terminal["id"].as_str().unwrap();
+    assert!(service.pty.test_work_since(&service, terminal).is_some());
+    stays_where_it_is(&core, &role);
+    let due = since + OWN_MOVE_BOUND;
+    service
+        .pty
+        .test_observe_task_turn(&service, terminal, due - 1);
+    assert!(work.told(&core).is_empty());
+
+    service.pty.test_observe_task_turn(&service, terminal, due);
+    let told = work.told(&core);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(work.ended(&core)["reason"], "at_limit", "{told:?}");
+    assert!(service.pty.test_work_since(&service, terminal).is_some());
+    stays_where_it_is(&core, &role);
+    client.runs.store(false, Ordering::Release);
 }
 
 /// A command holds a ceiling for an hour at most (accounts.md 4.4).

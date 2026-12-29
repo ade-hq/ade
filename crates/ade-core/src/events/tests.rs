@@ -388,7 +388,8 @@ fn committed_subscription_examples_use_the_journal_encoder() {
     ))
     .unwrap();
     let hub = Hub::new(EPOCH.into(), default_limits());
-    let (connection, _) = hub.attach();
+    let (connection, _) = hub.attach_with_features(false, true);
+    hub.enable_account_limit_policy(connection);
     // The creation events reach only a connection that negotiated `create_project`.
     hub.enable_create_project(connection);
     hub.enable_worktree_cleanup(connection);
@@ -405,6 +406,7 @@ fn committed_subscription_examples_use_the_journal_encoder() {
                 Topic::Terminals,
                 Topic::Operations,
                 Topic::Usage,
+                Topic::Accounts,
             ],
             cursor: None,
             project_id: None,

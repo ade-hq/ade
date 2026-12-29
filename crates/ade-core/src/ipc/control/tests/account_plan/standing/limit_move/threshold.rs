@@ -1,0 +1,2015 @@
+use super::*;
+
+async fn policy_owner(core: &Core) -> Client {
+    drop(core.owner().await);
+    let features: Vec<_> = FEATURES
+        .iter()
+        .copied()
+        .chain(["account_limit_policy"])
+        .collect();
+    let (mut owner, _) = core.hello(core.owner_pid, None, &features).await;
+    ok(&owner.req("core.status", json!({})).await);
+    owner
+}
+
+async fn policy(owner: &mut Client, project: Option<&str>) -> Value {
+    let args = project.map_or_else(|| json!({}), |id| json!({"project_id": id}));
+    let response = owner.req("account.limit_policy.get", args).await;
+    assert_eq!(response["ok"], true, "limit policy read: {response}");
+    response["result"].clone()
+}
+
+async fn save_policy(
+    owner: &mut Client,
+    project: Option<&str>,
+    revision: &Value,
+    value: Value,
+) -> Value {
+    let mut args = json!({"expected_revision": revision, "policy": value});
+    if let Some(project) = project {
+        args["project_id"] = json!(project);
+    }
+    owner.req("account.limit_policy.set", args).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inherited_limits_and_explicit_wait_survive_upgrade() {
+    let mut core = looks_often("");
+    drop(core.owner().await);
+    let moving = core.project("moving");
+    let waiting = core.project("waiting");
+    let absent = core.project("absent");
+    let path = core
+        .service()
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("ade.sqlite3");
+    stop_core(&mut core);
+    {
+        let db = Connection::open(path).unwrap();
+        // Re-create the step 46 schema, before project thresholds.
+        db.execute_batch(
+            "DROP TABLE IF EXISTS project_threshold_stops;
+             DROP TABLE IF EXISTS project_limit_policy;
+             DROP TABLE IF EXISTS default_limit_policy;
+             PRAGMA user_version = 46;",
+        )
+        .unwrap();
+        for (id, moves) in [(&moving, true), (&waiting, false)] {
+            db.execute(
+                "INSERT INTO project_account_settings (project_id, auto_move)
+                 VALUES (?1, ?2) ON CONFLICT (project_id) DO UPDATE SET auto_move = excluded.auto_move",
+                params![id, moves],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "DELETE FROM project_account_settings WHERE project_id = ?1",
+            [&absent],
+        )
+        .unwrap();
+    }
+    start_again(&mut core);
+    let mut owner = policy_owner(&core).await;
+    let global = policy(&mut owner, None).await;
+    assert_eq!(
+        global["effective"],
+        json!({"used_percent": 99, "action": "move"})
+    );
+    let updated = json!({"used_percent": 87, "action": "move"});
+    ok(&save_policy(&mut owner, None, &global["revision"], updated.clone()).await);
+    for id in [&moving, &absent] {
+        let inherited = policy(&mut owner, Some(id)).await;
+        assert!(inherited["override"].is_null(), "{inherited}");
+        assert_eq!(inherited["effective"], updated);
+    }
+    let kept = policy(&mut owner, Some(&waiting)).await;
+    assert_eq!(
+        kept["override"],
+        json!({"used_percent": 99, "action": "wait_for_reset"})
+    );
+    assert_eq!(kept["effective"], kept["override"]);
+
+    let custom = json!({"used_percent": 75, "action": "wait_for_reset"});
+    let set = save_policy(&mut owner, Some(&moving), &json!(0), custom.clone()).await;
+    assert_eq!(ok(&set)["effective"], custom);
+    let inherited = save_policy(
+        &mut owner,
+        Some(&moving),
+        &ok(&set)["revision"],
+        Value::Null,
+    )
+    .await;
+    assert_eq!(ok(&inherited)["effective"], updated);
+    let stale = save_policy(&mut owner, Some(&moving), &json!(0), custom).await;
+    assert_eq!(stale["error"]["code"], "conflict", "{stale}");
+    drop(owner);
+    core.restart();
+    let mut owner = policy_owner(&core).await;
+    assert_eq!(
+        policy(&mut owner, Some(&moving)).await["effective"],
+        updated
+    );
+}
+
+fn gate_stop(core: &Core, role: &Role) -> Value {
+    adapter(core, &role.terminal).unwrap()["binding"]["gate_stop"].clone()
+}
+
+async fn threshold_idle(
+    core: &Core,
+    peer: &mut Client,
+    terminal: &Value,
+    launch: &Launch,
+    phase: &str,
+) {
+    report_idle(peer, terminal, launch).await;
+    let message = std::fmt::from_fn(|f| {
+        let stored = adapter(core, terminal).unwrap_or(Value::Null);
+        let binding = &stored["binding"];
+        write!(
+            f,
+            "{phase} idle prompt on generation {} (state {}, verification {}, idle_confirmed_at {}, gate_stop {})",
+            terminal["generation"],
+            binding["state"],
+            binding["session"]["verification"],
+            binding["idle_confirmed_at"],
+            binding["gate_stop"],
+        )
+    });
+    wait(message, || {
+        (!adapter(core, terminal)?["binding"]["idle_confirmed_at"].is_null()).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_threshold_waits_for_the_turn_and_moves_once() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
+    let mut role = worker(&core, &mut owner, &pair, "threshold").await;
+    role.reports(
+        "UserPromptSubmit",
+        json!({"prompt_id": "threshold", "prompt": "Continue"}),
+    )
+    .await;
+    wait("the source is in its turn", || {
+        (role.state(&core) == "running").then_some(())
+    })
+    .await;
+
+    pair.first.reading(&core, 99, in_an_hour());
+    let service = core.service();
+    service
+        .pty
+        .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
+    assert!(terminal_generation(&core, &role.terminal, 1).is_some());
+    assert!(move_states(&core, &role.terminal).is_empty());
+    assert_no_launch(&core);
+
+    role.reports("Stop", json!({"prompt_id": "threshold"}))
+        .await;
+    // The gate can consume the idle report and finish the generation before the next read.
+    report_idle(&mut role.peer, &role.terminal, &role.launch).await;
+    check_gates(&core, &pair.project);
+    wait(
+        "the source account gate to stop generation 1 after the turn",
+        || {
+            (gate_stop(&core, &role)["gate"] == "project_threshold"
+                && terminal_generation(&core, &role.terminal, 1).is_none())
+            .then_some(())
+        },
+    )
+    .await;
+    let next = last_launch(&core);
+    assert_resume(&next, &pair.second, &role.launch);
+    let mut successor = arrives(&core, &role, &next).await;
+    let evidence: String = core
+        .db()
+        .query_row(
+            "SELECT evidence FROM account_moves WHERE terminal_id = ?1",
+            [role.terminal["id"].as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let evidence: Value = serde_json::from_str(&evidence).unwrap();
+    assert_eq!(evidence["signal"], "project_threshold", "{evidence}");
+    assert_eq!(evidence["gate_stop"]["percent"], 99, "{evidence}");
+    assert_no_launch(&core);
+
+    // The successor hits its own limit while the first account still has the same evidence.
+    let current = json!({"id": role.terminal["id"], "generation": 2});
+    threshold_idle(&core, &mut successor, &current, &next, "verified successor").await;
+    pair.second.reading(&core, 99, in_an_hour());
+    check_gates(&core, &pair.project);
+    wait(
+        "the successor stopped without returning to the source",
+        || {
+            (terminal_generation(&core, &current, 2).is_none()
+                && adapter(&core, &current).unwrap()["binding"]["gate_stop"]["gate"]
+                    == "project_threshold")
+                .then_some(())
+        },
+    )
+    .await;
+    assert_eq!(move_states(&core, &current), ["done"]);
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_does_not_move_to_possible_overage_or_restart_above_it() {
+    let mut core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
+    let mut role = worker(&core, &mut owner, &pair, "threshold").await;
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+    ok(&owner
+        .req(
+            "role.recovery.set",
+            json!({
+                "role_id": role.id, "on_reboot": false, "on_reset": true,
+                "on_crash": false, "authority": "ade", "expect_revision": 0
+            }),
+        )
+        .await);
+    under_lock(&core, || {
+        assert_eq!(
+            core.db()
+                .execute(
+                    "UPDATE accounts SET overage = 'possible' WHERE id = ?1",
+                    [&pair.second.id],
+                )
+                .unwrap(),
+            1
+        );
+    });
+    let setting_owner = &mut policy_owner(&core).await;
+    let current = policy(setting_owner, Some(&pair.project)).await;
+    ok(&save_policy(
+        setting_owner,
+        Some(&pair.project),
+        &current["revision"],
+        json!({"used_percent": 100, "action": "move"}),
+    )
+    .await);
+    pair.first.reading(&core, 100, in_an_hour());
+    check_gates(&core, &pair.project);
+    let stopped = wait("the recorded vendor limit stop", || {
+        let stop = gate_stop(&core, &role);
+        (!stop.is_null() && terminal_generation(&core, &role.terminal, 1).is_none()).then_some(stop)
+    })
+    .await;
+    assert_eq!(stopped["gate"], "vendor_limit", "{stopped}");
+    assert_eq!(stopped["percent"], 100, "{stopped}");
+    assert!(move_states(&core, &role.terminal).is_empty());
+    assert_no_launch(&core);
+    wait("the recovery to wait on the exhausted account", || {
+        let waiting: bool = core
+            .db()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM recovery_episodes
+                 WHERE role_id = ?1 AND closed_at IS NULL AND wait_reason = 'limit')",
+                [role.id.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        waiting.then_some(())
+    })
+    .await;
+
+    // The vendor stop remains, but the reading is gone before a later recovery pass.
+    under_lock(&core, || {
+        core.db()
+            .execute(
+                "DELETE FROM account_readings WHERE account_id = ?1",
+                [&pair.first.id],
+            )
+            .unwrap();
+    });
+    drop(role.peer);
+    drop(owner);
+
+    core.restart();
+    drop(policy_owner(&core).await);
+    let service = core.service();
+    under_lock(&core, || {
+        assert_eq!(
+            core.db()
+                .execute(
+                    "UPDATE recovery_episodes SET due_at = 0
+                     WHERE role_id = ?1 AND closed_at IS NULL",
+                    [role.id.as_str()],
+                )
+                .unwrap(),
+            1
+        );
+    });
+    let begun = service.recovery.passes_begun();
+    wait("a completed recovery pass without a fresh reading", || {
+        (service.recovery.passes_begun() >= begun + 2).then_some(())
+    })
+    .await;
+    assert_eq!(
+        adapter(&core, &role.terminal).unwrap()["binding"]["gate_stop"],
+        stopped
+    );
+    assert!(terminal_generation(&core, &role.terminal, 1).is_none());
+    assert!(move_states(&core, &role.terminal).is_empty());
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fractional_weekly_use_crosses_only_at_the_project_threshold() {
+    let core = looks_often("");
+    let mut owner = policy_owner(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let saved = policy(&mut owner, Some(&pair.project)).await;
+    ok(&save_policy(
+        &mut owner,
+        Some(&pair.project),
+        &saved["revision"],
+        json!({"used_percent": 88, "action": "wait_for_reset"}),
+    )
+    .await);
+    let mut role = worker(&core, &mut owner, &pair, "weekly").await;
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+
+    let write = |weekly: f64| {
+        under_lock(&core, || {
+            let at = now();
+            let db = core.db();
+            pair.first.write_reading_to(&db, 12, in_an_hour(), at);
+            let changed = db.execute(
+            "UPDATE account_readings SET reading = json_insert(reading, '$.windows[#]', json(?2))
+             WHERE account_id = ?1",
+            params![pair.first.id, json!({
+                "name": "seven_day", "used_percent": weekly,
+                "resets_at": timestamp(in_an_hour() + 60 * MINUTE),
+                "window_minutes": 10080, "reached": false
+            }).to_string()]
+        ).unwrap();
+            assert_eq!(changed, 1);
+        })
+    };
+    write(87.999);
+    check_gates(&core, &pair.project);
+    assert_no_launch(&core);
+    assert!(gate_stop(&core, &role).is_null());
+    assert!(terminal_generation(&core, &role.terminal, 1).is_some());
+    write(88.125);
+    check_gates(&core, &pair.project);
+    let stop = wait("the weekly threshold stop", || {
+        let stop = gate_stop(&core, &role);
+        (!stop.is_null() && terminal_generation(&core, &role.terminal, 1).is_none()).then_some(stop)
+    })
+    .await;
+    assert_eq!(stop["gate"], "project_threshold", "{stop}");
+    assert_eq!(stop["window"], "seven_day", "{stop}");
+    assert_eq!(stop["percent"], 88, "{stop}");
+    assert!(move_states(&core, &role.terminal).is_empty());
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_working_agent_without_a_pool_stops_at_its_turn_boundary_on_vendor_exhaustion() {
+    let core = looks_often("");
+    let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
+    let mut owner = core.owner().await;
+    let project = core.project("no_pool_at_exhaustion");
+    let account = Account::register(
+        &core,
+        &mut owner,
+        "source",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let reset = in_an_hour();
+    account.reading(&core, 20, reset);
+    let (started, launch) = core
+        .launch(&mut owner, &project, &account.id, "no-pool-full", "worker")
+        .await;
+    let terminal = started["terminal"].clone();
+    let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+    let scope = GateScope::Terminal(terminal["id"].as_str().unwrap().to_owned());
+
+    hook(
+        &mut peer,
+        &terminal,
+        "UserPromptSubmit",
+        json!({
+            "hook_event_name": "UserPromptSubmit", "session_id": launch.session,
+            "prompt_id": "working-at-full", "prompt": "Finish this",
+        }),
+    )
+    .await;
+    wait("the verified source is in its turn", || {
+        (adapter(&core, &terminal)?["binding"]["state"] == "running").then_some(())
+    })
+    .await;
+    account.reading(&core, 100, reset);
+    service.pty.test_enforce_gate_scope(&service, scope.clone());
+    assert!(terminal_generation(&core, &terminal, 1).is_some());
+    assert!(adapter(&core, &terminal).unwrap()["binding"]["gate_stop"].is_null());
+
+    hook(
+        &mut peer,
+        &terminal,
+        "Stop",
+        json!({
+            "hook_event_name": "Stop", "session_id": launch.session,
+            "prompt_id": "working-at-full",
+        }),
+    )
+    .await;
+    report_idle(&mut peer, &terminal, &launch).await;
+    let ended = wait("a vendor stop after an ordinary turn end", || {
+        service.pty.test_enforce_gate_scope(&service, scope.clone());
+        let state = adapter(&core, &terminal)?;
+        (state["binding"]["state"] == "ended" && terminal_generation(&core, &terminal, 1).is_none())
+            .then_some(state)
+    })
+    .await;
+    assert_eq!(ended["ended_in"], "waiting_input", "{ended}");
+    let stop = &ended["binding"]["gate_stop"];
+    assert_eq!(stop["gate"], "vendor_limit", "{stop}");
+    assert_eq!(stop["percent"], 100, "{stop}");
+    assert!(move_states(&core, &terminal).is_empty());
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_empty_project_pool_never_moves_to_an_unselected_subscription() {
+    let core = looks_often("");
+    let mut owner = policy_owner(&core).await;
+    let project = core.project("no_accounts_selected");
+    let first =
+        Account::register(&core, &mut owner, "first", AccountClient::ClaudeCode, false).await;
+    let unselected = Account::register(
+        &core,
+        &mut owner,
+        "unselected",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    first.reading(&core, 20, in_an_hour());
+    unselected.reading(&core, 20, in_an_hour());
+    let pair = Pair {
+        project,
+        first,
+        second: unselected,
+    };
+    let mut role = worker(&core, &mut owner, &pair, "empty-pool").await;
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+    pair.first.reading(&core, 99, in_an_hour());
+    check_gates(&core, &pair.project);
+    wait("an empty pool leaves the role stopped", || {
+        (terminal_generation(&core, &role.terminal, 1).is_none()
+            && gate_stop(&core, &role)["gate"] == "project_threshold")
+            .then_some(())
+    })
+    .await;
+    assert!(move_states(&core, &role.terminal).is_empty());
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_exhausted_window_is_a_vendor_stop_at_a_hundred_percent_threshold() {
+    let core = looks_often("");
+    let mut owner = policy_owner(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let project = Some(pair.project.as_str());
+    let saved = policy(&mut owner, project).await;
+    ok(&save_policy(
+        &mut owner,
+        project,
+        &saved["revision"],
+        json!({"used_percent": 100, "action": "wait_for_reset"}),
+    )
+    .await);
+    let mut role = worker(&core, &mut owner, &pair, "vendor-limit").await;
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+
+    pair.first.reading(&core, 100, in_an_hour());
+    check_gates(&core, &pair.project);
+    let stop = wait("the exhausted window to stop the generation", || {
+        let stop = gate_stop(&core, &role);
+        (!stop.is_null() && terminal_generation(&core, &role.terminal, 1).is_none()).then_some(stop)
+    })
+    .await;
+    assert_eq!(stop["gate"], "vendor_limit", "{stop}");
+    assert_eq!(stop["percent"], 100, "{stop}");
+    assert!(move_states(&core, &role.terminal).is_empty());
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_can_start_at_the_threshold_after_restart_but_a_role_cannot() {
+    let mut core = looks_often("");
+    let mut owner = policy_owner(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let project = Some(pair.project.as_str());
+    let saved = policy(&mut owner, project).await;
+    ok(&save_policy(
+        &mut owner,
+        project,
+        &saved["revision"],
+        json!({"used_percent": 99, "action": "wait_for_reset"}),
+    )
+    .await);
+
+    let mut stopped = worker(&core, &mut owner, &pair, "before-restart").await;
+    idle(&core, &mut stopped.peer, &stopped.terminal, &stopped.launch).await;
+    let reset = in_an_hour();
+    pair.first.reading(&core, 99, reset);
+    check_gates(&core, &pair.project);
+    wait("the threshold stop before restart", || {
+        (terminal_generation(&core, &stopped.terminal, 1).is_none()
+            && gate_stop(&core, &stopped)["gate"] == "project_threshold")
+            .then_some(())
+    })
+    .await;
+    drop(stopped);
+    drop(owner);
+    core.restart();
+
+    let mut owner = policy_owner(&core).await;
+    pair.first.reading(&core, 99, reset);
+    pair.second.reading(&core, 20, reset);
+    let (_, launch) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+        .await;
+    let (mut caller, welcome) = core.capability(&launch).await;
+    assert_eq!(welcome["principal"]["kind"], "role");
+
+    let mut named = worker(&core, &mut owner, &pair, "person-named").await;
+    assert_home(&named.launch, &pair.first);
+    named
+        .reports(
+            "UserPromptSubmit",
+            json!({"prompt_id": "named-turn", "prompt": "Continue"}),
+        )
+        .await;
+    wait("the named generation to enter its turn", || {
+        (named.state(&core) == "running").then_some(())
+    })
+    .await;
+    named
+        .reports("Stop", json!({"prompt_id": "named-turn"}))
+        .await;
+    idle(&core, &mut named.peer, &named.terminal, &named.launch).await;
+    let service = core.service();
+    service
+        .pty
+        .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
+    assert!(terminal_generation(&core, &named.terminal, 1).is_some());
+    assert!(gate_stop(&core, &named).is_null());
+
+    let response = caller
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id": pair.project, "role": {"key": "role-named", "title": "Role named"},
+                "client": "claude_code", "account_id": pair.first.id,
+                "cwd": {"kind": "project"}, "control": {"set": "worker"}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(response["error"]["code"], "account_unusable", "{response}");
+    assert_eq!(
+        response["error"]["details"]["reason"], "project_threshold_reached",
+        "{response}"
+    );
+    assert_no_launch(&core);
+}
+
+fn remember_threshold(
+    db: &Mutex<crate::store::Store>,
+    row: &crate::store::AccountRecord,
+    pair: &Pair,
+    at: i64,
+) -> crate::wire::accounts::AccountGateStop {
+    use crate::accounts::gate::threshold;
+    let remembered = {
+        let store = db.lock().unwrap();
+        let fresh_ms = store.account_reading_fresh_ms;
+        threshold::check(&store, row, &pair.project, at, fresh_ms).and_then(|check| {
+            let Some(check) = check else {
+                return Ok(None);
+            };
+            threshold::remember(&store, row, &pair.project, &check, at, None)?;
+            Ok(Some(check.stop_record()))
+        })
+    };
+    remembered.unwrap().expect("usage at the project threshold")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fresh_room_deletes_the_threshold_hold_even_with_an_unrelated_nonnumeric_window() {
+    use crate::{
+        accounts::gate::threshold,
+        wire::accounts::{AccountLimitWindow, LimitVerdict},
+    };
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let at = now();
+    let stopped = at - 10_000;
+    pair.first.reading_at(&core, 99, stopped + 1_000, stopped);
+    let db = store(&core);
+    let row = db.lock().unwrap().account(&pair.first.id);
+    let mut row = row.unwrap().unwrap();
+    remember_threshold(&db, &row, &pair, stopped);
+    let hold = db
+        .lock()
+        .unwrap()
+        .threshold_stop(&pair.project, &pair.first.id);
+    assert!(hold.unwrap().is_some());
+
+    let mut reading = row.account.limits.clone().unwrap();
+    reading.read_at = timestamp(at);
+    reading.verdict = LimitVerdict::Room;
+    reading.windows[0].used_percent = Some(10.into());
+    reading.windows[0].resets_at = Some(timestamp(at + FIVE_HOURS));
+    reading.windows.push(AccountLimitWindow {
+        name: "spend_limit".into(),
+        model: None,
+        used_percent: None,
+        resets_at: None,
+        window_minutes: None,
+        reached: false,
+    });
+    let saved = db
+        .lock()
+        .unwrap()
+        .save_limit_answer(&mut row, reading, None, at, at);
+    assert!(saved.unwrap());
+    let hold = db
+        .lock()
+        .unwrap()
+        .threshold_stop(&pair.project, &pair.first.id);
+    assert!(hold.unwrap().is_none());
+    let aged_check = {
+        let db = db.lock().unwrap();
+        let fresh_ms = db.account_reading_fresh_ms;
+        threshold::check(&db, &row, &pair.project, at + fresh_ms + 1, fresh_ms)
+    };
+    assert!(
+        aged_check.unwrap().is_none(),
+        "the proved reset must stay relieved after the reading ages"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threshold_stopped_account_has_no_room_at_vendor_exhaustion() {
+    use crate::pty::lifecycle::managed_plan::room_since_stop;
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let stopped = now() - 10_000;
+    pair.first.reading_at(&core, 99, stopped + 1_000, stopped);
+    let db = store(&core);
+    let row = db.lock().unwrap().account(&pair.first.id);
+    let stop = remember_threshold(&db, &row.unwrap().unwrap(), &pair, stopped);
+
+    let at = now() - 1;
+    let room = || {
+        room_since_stop(
+            &db.lock().unwrap(),
+            &pair.project,
+            (("synthetic-terminal", 1), Some(stopped)),
+            &stop,
+            &pair.first.id,
+        )
+    };
+    pair.first.reading_at(&core, 100, at + FIVE_HOURS, at);
+    let exhausted = room();
+    assert!(
+        !exhausted.unwrap(),
+        "vendor exhaustion cannot be presented as room"
+    );
+    pair.first.reading_at(&core, 10, at + FIVE_HOURS, at);
+    let below_threshold = room();
+    assert!(
+        below_threshold.unwrap(),
+        "a fresh reading below the threshold proves room after the reset"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reset_jitter_preserves_named_permission_but_a_five_hour_shift_ends_it() {
+    use crate::accounts::gate::threshold;
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let at = now() - 10_000;
+    let reset = at + FIVE_HOURS;
+    pair.first.reading_at(&core, 99, reset, at);
+    let db = store(&core);
+    let (row, fresh_ms) = {
+        let db = db.lock().unwrap();
+        (db.account(&pair.first.id), db.account_reading_fresh_ms)
+    };
+    let mut row = row.unwrap().unwrap();
+    remember_threshold(&db, &row, &pair, at);
+    let permission = threshold::permission(
+        &db.lock().unwrap(),
+        &row,
+        Some(&pair.project),
+        (at, fresh_ms),
+        false,
+    );
+    let mut permission = permission
+        .unwrap()
+        .expect("the person admitted this window");
+
+    let next = at + 1_000;
+    let mut reading = row.account.limits.clone().unwrap();
+    reading.read_at = timestamp(next);
+    reading.windows[0].resets_at = Some(timestamp(reset + 1_000));
+    let saved = db
+        .lock()
+        .unwrap()
+        .save_limit_answer(&mut row, reading.clone(), None, next, next);
+    saved.unwrap();
+    permission.update(&row, next, fresh_ms);
+    assert!(threshold::running(&row, 99, (next, fresh_ms), Some(&permission)).is_none());
+    assert!(threshold::running(&row, 99, (next, fresh_ms), None).is_some());
+
+    let later = next + 1_000;
+    reading.read_at = timestamp(later);
+    reading.windows[0].used_percent = Some(10.into());
+    let saved = db
+        .lock()
+        .unwrap()
+        .save_limit_answer(&mut row, reading.clone(), None, later, later);
+    saved.unwrap();
+    let hold = threshold::check(&db.lock().unwrap(), &row, &pair.project, later, fresh_ms);
+    assert!(
+        hold.unwrap().is_some(),
+        "a one-second reset change cannot clear the recorded stop"
+    );
+
+    let rollover = later + 1_000;
+    reading.read_at = timestamp(rollover);
+    reading.windows[0].resets_at = Some(timestamp(reset + FIVE_HOURS));
+    reading.windows[0].used_percent = Some(99.into());
+    let saved = db
+        .lock()
+        .unwrap()
+        .save_limit_answer(&mut row, reading, None, rollover, rollover);
+    saved.unwrap();
+    permission.update(&row, rollover, fresh_ms);
+    assert!(threshold::running(&row, 99, (rollover, fresh_ms), Some(&permission)).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_persons_named_account_passes_a_threshold_hold_without_a_fresh_crossing() {
+    use crate::{
+        accounts::gate::{Gates, asked_refusal_with_proof, threshold},
+        wire::usage::UsageNoneWhy,
+    };
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let service = core.service();
+    let stale = now() - service.accounts.limits.fresh_ms - 1_000;
+    let reset = in_an_hour();
+    pair.first.reading_at(&core, 99, reset, stale);
+    let db = store(&core);
+    let row = db.lock().unwrap().account(&pair.first.id);
+    let mut row = row.unwrap().unwrap();
+    row.limit_failure = Some((UsageNoneWhy::ClaudePlanUnsupported, stale));
+    remember_threshold(&db, &row, &pair, stale);
+    let read = |row: &crate::store::AccountRecord, named| {
+        asked_refusal_with_proof(
+            &service,
+            &db.lock().unwrap(),
+            row,
+            Some(&pair.project),
+            now(),
+            Gates::Pressed,
+            (None, named),
+        )
+    };
+    let refusal = read(&row, false);
+    let refusal = refusal.unwrap().expect("the automatic hold");
+    assert_eq!(refusal.details["reason"], "project_threshold_reached");
+    let named_refusal = read(&row, true);
+    assert!(
+        named_refusal.unwrap().is_none(),
+        "the named person passes the threshold"
+    );
+    let permission = threshold::permission(
+        &db.lock().unwrap(),
+        &row,
+        Some(&pair.project),
+        (now(), service.accounts.limits.fresh_ms),
+        false,
+    );
+    assert!(
+        permission.unwrap().is_some(),
+        "the standing window is admitted"
+    );
+
+    pair.first.reading_at(&core, 100, reset, stale);
+    let row = db.lock().unwrap().account(&pair.first.id);
+    let row = row.unwrap().unwrap();
+    for named in [false, true] {
+        let refusal = read(&row, named);
+        let refusal = refusal.unwrap().expect("the vendor window still holds");
+        assert_eq!(refusal.details["reason"], "vendor_limit_reached");
+    }
+}
+
+async fn manual_rollback_fixture() -> (Core, Arc<Vendor>, Client, Pair, Role) {
+    let (core, vendor, mut owner, pair) = with_pair(Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000
+move_confirm_ms = 1000
+",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    ))
+    .await;
+    let reset = in_an_hour();
+    vendor.says(20, reset);
+    pack_git(&core, true);
+    core.service().pty.test_queue_turn_gates();
+    let mut source = worker(&core, &mut owner, &pair, "manual-rollback").await;
+    idle(&core, &mut source.peer, &source.terminal, &source.launch).await;
+    pair.first.reading(&core, 99, reset);
+    (core, vendor, owner, pair, source)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stricter_ceiling_wins_over_the_project_threshold() {
+    use crate::accounts::gate::{Gates, asked_refusal};
+
+    let (core, _vendor, _owner, pair, _source) = manual_rollback_fixture().await;
+    let service = core.service();
+    let db = store(&core);
+    let row = db.lock().unwrap().account(&pair.first.id);
+    let mut row = row.unwrap().unwrap();
+    row.account.limit_ceiling_percent = Some(80);
+    let refusal = asked_refusal(
+        &service,
+        &db.lock().unwrap(),
+        &row,
+        Some(&pair.project),
+        now(),
+        Gates::Pressed,
+    );
+    let refusal = refusal.unwrap().expect("the stricter ceiling still holds");
+    assert_eq!(refusal.details["reason"], "ceiling_reached");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_move_can_roll_back_above_the_threshold() {
+    let (core, _vendor, _owner, pair, source) = manual_rollback_fixture().await;
+    let mut press_owner = core.owner().await;
+    let args = json!({
+        "role_id": source.id, "expect_generation": 1, "session": "resume",
+        "account_id": pair.second.id, "grace_ms": 0,
+    });
+    let press = tokio::spawn(async move {
+        press_owner
+            .mutation("agent.relaunch", args, Uuid::now_v7())
+            .await
+    });
+    let target = last_launch(&core);
+    assert_resume(&target, &pair.second, &source.launch);
+
+    // Without verification of the target, the original session must come back.
+    let back = last_launch(&core);
+    assert_resume(&back, &pair.first, &source.launch);
+    let returned = json!({"id": source.terminal["id"], "generation": 3});
+    let _peer = verified_claude(&core, &returned, &back, true).await;
+    let result = tokio::time::timeout(BOUND, press).await.unwrap().unwrap();
+    assert_eq!(result["ok"], false, "{result}");
+    assert!(terminal_generation(&core, &returned, 3).is_some());
+}
+
+async fn stopped_for_named_continue() -> (Core, Client, Pair, Role, i64) {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = policy_owner(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let project = Some(pair.project.as_str());
+    let saved = policy(&mut owner, project).await;
+    ok(&save_policy(
+        &mut owner,
+        project,
+        &saved["revision"],
+        json!({"used_percent": 99, "action": "wait_for_reset"}),
+    )
+    .await);
+    core.service().pty.test_queue_turn_gates();
+    let mut role = worker(&core, &mut owner, &pair, "named-continue").await;
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+    let reset = in_an_hour();
+    pair.first.reading(&core, 99, reset);
+    check_gates(&core, &pair.project);
+    wait("the named Continue's threshold stop", || {
+        (terminal_generation(&core, &role.terminal, 1).is_none()
+            && gate_stop(&core, &role)["gate"] == "project_threshold")
+            .then_some(())
+    })
+    .await;
+    assert_no_launch(&core);
+    (core, owner, pair, role, reset)
+}
+
+fn named_continue(role: &Role, account: &Account) -> Value {
+    json!({
+        "role_id": role.id, "expect_generation": 1, "session": "resume",
+        "account_id": account.id, "expect_account_id": account.id,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn named_continue_from_a_threshold_stop_asks_before_overage_at_exhaustion() {
+    let (core, mut owner, pair, role, reset) = stopped_for_named_continue().await;
+    crate::ipc::control::tests::account_plan::all_accounts::can_charge(&mut owner, &pair.first)
+        .await;
+    let read = now();
+    pair.first.reading_at(&core, 100, reset, read);
+    let mut args = named_continue(&role, &pair.first);
+
+    let answer = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(answer["ok"], false, "{answer}");
+    let details = &answer["error"]["details"];
+    assert_eq!(details["reason"], "vendor_limit_reached", "{answer}");
+    assert_eq!(details["account_id"], pair.first.id, "{answer}");
+    let warning = json!({"read_at": timestamp(read), "may_charge_extra": true});
+    assert_eq!(details["confirm_full_limit"], warning, "{answer}");
+    assert_no_launch(&core);
+
+    args["confirm_full_limit"] = json!({"read_at": timestamp(read)});
+    let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(
+        answer["error"]["details"]["confirm_full_limit"], warning,
+        "{answer}"
+    );
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn named_unknown_limit_consent_resumes_with_a_standing_threshold_hold() {
+    use crate::supervisor::duty::ASKABLE;
+
+    struct Askable(String);
+    impl Drop for Askable {
+        fn drop(&mut self) {
+            ASKABLE.lock().unwrap().retain(|id| id != &self.0);
+        }
+    }
+
+    let (core, mut owner, pair, role, reset) = stopped_for_named_continue().await;
+    ASKABLE.lock().unwrap().push(pair.first.id.clone());
+    let _askable = Askable(pair.first.id.clone());
+    // The cached reading is older than the stop. It cannot clear the threshold hold.
+    pair.first.reading_at(&core, 20, reset, now() - 60 * MINUTE);
+    let mut args = named_continue(&role, &pair.first);
+    let question = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(question["ok"], false, "{question}");
+    let details = &question["error"]["details"];
+    assert_eq!(details["reason"], "vendor_limit_unknown", "{question}");
+    assert_eq!(details["account_id"], pair.first.id, "{question}");
+    let offer = &details["confirm_unknown_limit"];
+    assert!(offer["offer_id"].is_string(), "{question}");
+    assert_eq!(offer["may_charge_extra"], false, "{question}");
+    assert_no_launch(&core);
+    {
+        let db = store(&core);
+        let db = db.lock().unwrap();
+        let row = db.account(&pair.first.id).unwrap().unwrap();
+        assert!(
+            db.threshold_stop(&pair.project, &pair.first.id)
+                .unwrap()
+                .is_some()
+        );
+        let hold = crate::accounts::gate::threshold::check(
+            &db,
+            &row,
+            &pair.project,
+            now(),
+            db.account_reading_fresh_ms,
+        )
+        .unwrap()
+        .expect("the threshold still holds when the person confirms");
+        assert_eq!(hold.gate.percent, Some(99));
+    }
+
+    args["confirm_unknown_limit"] = json!({
+        "offer_id": offer["offer_id"], "confirm_extra_charge": false,
+    });
+    let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(ok(&answer)["terminal"]["generation"], 2, "{answer}");
+    assert_resume(&last_launch(&core), &pair.first, &role.launch);
+}
+
+#[derive(Clone, Copy)]
+enum ContinuePlan {
+    Listed,
+    All,
+    Legacy,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ContinueAnswer {
+    UnknownCost,
+    NewlyPossible,
+    Unread,
+    Key,
+    CodexKey,
+    CodexOtherProvider,
+    CodexKeyOnYes,
+    CodexSilentPayer,
+    KnownNone,
+    Token,
+    SilentPayer,
+}
+
+async fn threshold_continue_charges(
+    client: AccountClient,
+    plan_kind: ContinuePlan,
+    answer: ContinueAnswer,
+    confirm: bool,
+) {
+    use crate::ipc::control::tests::account_plan::all_accounts::{person_choice, works_on_all};
+
+    let case_began = std::time::Instant::now();
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
+    service.pty.test_queue_turn_gates();
+    let mut owner = policy_owner(&core).await;
+    let project = core.project("threshold-continue-charges");
+    let reads = Arc::new(AtomicUsize::new(0));
+    let codex_statuses = Arc::new(AtomicUsize::new(0));
+    let vendor = if client == AccountClient::ClaudeCode {
+        let vendor = with_readings(&mut core);
+        vendor.updated.store(true, Ordering::SeqCst);
+        Some(vendor)
+    } else {
+        let reads = reads.clone();
+        let statuses = codex_statuses.clone();
+        core.launches = fake_codex_with_requests(&core, move |_, method| match method {
+            "account/rateLimits/read" => {
+                reads.fetch_add(1, Ordering::SeqCst);
+            }
+            "account/read" => {
+                statuses.fetch_add(1, Ordering::SeqCst);
+            }
+            _ => {}
+        });
+        None
+    };
+    let account = if vendor.is_some() {
+        Account::register(&core, &mut owner, "source", client, false).await
+    } else {
+        let account = Account::create_codex(&mut owner, "source").await;
+        account.catalogue(&["gpt-6.2-sol"]);
+        account
+    };
+    if matches!(
+        answer,
+        ContinueAnswer::CodexKey
+            | ContinueAnswer::CodexKeyOnYes
+            | ContinueAnswer::CodexOtherProvider
+            | ContinueAnswer::CodexSilentPayer
+    ) {
+        let subscription = owner
+            .req("account.check_sign_in", json!({"account_id":account.id}))
+            .await;
+        assert_eq!(
+            ok(&subscription)["account"]["sign_in"]["method"],
+            "chatgpt",
+            "{subscription}"
+        );
+    }
+    match plan_kind {
+        ContinuePlan::Listed => plan(&core, &project, &[(&account, None)], &[], false),
+        ContinuePlan::All => works_on_all(&core, &project),
+        ContinuePlan::Legacy => {}
+    }
+    let policy_before = policy(&mut owner, Some(&project)).await;
+    ok(&save_policy(
+        &mut owner,
+        Some(&project),
+        &policy_before["revision"],
+        json!({"used_percent":99,"action":"wait_for_reset"}),
+    )
+    .await);
+    let reset = in_an_hour();
+    account.reading(&core, 20, reset);
+    let (started, launch) = if vendor.is_some() {
+        core.launch(&mut owner, &project, &account.id, "continued", "worker")
+            .await
+    } else {
+        let started = start_codex(&mut owner, &project, &account, "continued").await;
+        (started, last_launch(&core))
+    };
+    let terminal = &started["terminal"];
+    if vendor.is_some() {
+        let mut peer = verified_claude(&core, terminal, &launch, false).await;
+        idle(&core, &mut peer, terminal, &launch).await;
+        account.reading(&core, 99, reset);
+        check_gates(&core, &project);
+    } else {
+        write_codex_rollout(&account, &launch);
+        prove_codex(&core, terminal, &launch, false).await;
+        account.reading(&core, 99, reset);
+        codex_notify(&mut owner, terminal, &launch.session).await;
+        for scope in service.pty.test_take_turn_gates() {
+            service.pty.test_enforce_gate_scope(&service, scope);
+        }
+    }
+    wait("the original generation stopped at 99 percent", || {
+        let state = adapter(&core, terminal)?;
+        let gate = &state["binding"]["gate_stop"];
+        (gate["gate"] == "project_threshold"
+            && gate["percent"] == 99
+            && terminal_generation(&core, terminal, 1).is_none())
+        .then_some(())
+    })
+    .await;
+    // The verified session keeps its account. The temporary setup choice is
+    // cleared to model a role that had been running under the project's plan.
+    let role = started["role"]["id"].as_str().unwrap();
+    core.db()
+        .execute(
+            "DELETE FROM role_accounts WHERE role_id = ?1 AND chosen_by = 'person'",
+            [role],
+        )
+        .unwrap();
+    assert_eq!(person_choice(&core, &started), None);
+
+    if matches!(answer, ContinueAnswer::Key) {
+        *vendor.as_ref().unwrap().method.lock().unwrap() = Some("api_key");
+        ok(&owner
+            .req("account.check_sign_in", json!({"account_id":account.id}))
+            .await);
+    } else {
+        if !matches!(
+            answer,
+            ContinueAnswer::KnownNone
+                | ContinueAnswer::CodexKey
+                | ContinueAnswer::CodexOtherProvider
+        ) {
+            ok(&owner
+                .req(
+                    "account.update",
+                    json!({"account_id":account.id,"overage":"unknown"}),
+                )
+                .await);
+        }
+        if matches!(answer, ContinueAnswer::Unread) {
+            let stale = now() - 60 * MINUTE;
+            account.reading_at(&core, 99, reset, stale);
+        }
+        if let Some(vendor) = &vendor {
+            vendor.says(99, reset);
+            match answer {
+                ContinueAnswer::Token => {
+                    let settings = json!({"env":{"CLAUDE_CODE_OAUTH_TOKEN":"fixture"}});
+                    fs::write(account.home.join("settings.json"), settings.to_string()).unwrap();
+                    *vendor.method.lock().unwrap() = Some("oauth_token");
+                }
+                ContinueAnswer::SilentPayer => *vendor.method.lock().unwrap() = Some("silent"),
+                _ => {}
+            }
+            if matches!(
+                answer,
+                ContinueAnswer::NewlyPossible | ContinueAnswer::Token
+            ) {
+                vendor
+                    .extra_usage
+                    .lock()
+                    .unwrap()
+                    .insert(account.home.clone(), true);
+                *vendor.charge_windows.lock().unwrap() = Some((99, reset));
+            } else {
+                *vendor.unanswered.lock().unwrap() = Some(account.home.clone());
+            }
+        } else {
+            match answer {
+                ContinueAnswer::CodexKey => {
+                    fs::write(account.home.join(SIGNED_IN_WITH), "apiKey").unwrap();
+                }
+                ContinueAnswer::CodexOtherProvider => {
+                    fs::write(account.home.join(SIGNED_IN_WITH), ANOTHER_PROVIDER).unwrap();
+                }
+                ContinueAnswer::CodexSilentPayer => {
+                    fs::write(account.home.join(TELLS_NO_PAYER), []).unwrap();
+                }
+                _ => {}
+            }
+            match answer {
+                ContinueAnswer::UnknownCost | ContinueAnswer::Unread => {
+                    fs::write(account.home.join(TELLS_NO_LIMITS), []).unwrap();
+                }
+                ContinueAnswer::NewlyPossible
+                | ContinueAnswer::KnownNone
+                | ContinueAnswer::CodexKey
+                | ContinueAnswer::CodexOtherProvider
+                | ContinueAnswer::CodexKeyOnYes
+                | ContinueAnswer::CodexSilentPayer => {
+                    let possible = matches!(
+                        answer,
+                        ContinueAnswer::NewlyPossible
+                            | ContinueAnswer::CodexKeyOnYes
+                            | ContinueAnswer::CodexSilentPayer
+                    );
+                    let reply = json!({"rateLimits":{
+                        "limitId":"codex",
+                        "primary":{"usedPercent":99,"windowDurationMins":300,"resetsAt":reset / 1000},
+                        "credits":{"hasCredits":possible,"unlimited":false,
+                                   "balance":if possible { "5" } else { "0" }},
+                    }});
+                    fs::write(account.home.join(CODEX_LIMIT_ANSWER), reply.to_string()).unwrap();
+                }
+                ContinueAnswer::Key | ContinueAnswer::Token | ContinueAnswer::SilentPayer => {
+                    unreachable!()
+                }
+            }
+        }
+    }
+
+    let read_count = || {
+        vendor.as_ref().map_or_else(
+            || reads.load(Ordering::SeqCst),
+            |vendor| vendor.asked_of(&account),
+        )
+    };
+    let status_count = || {
+        vendor.as_ref().map_or_else(
+            || codex_statuses.load(Ordering::SeqCst),
+            |vendor| vendor.status_after.lock().unwrap().len(),
+        )
+    };
+    let assert_codex_payer_refused = |response: &Value, silence: bool| {
+        assert_eq!(
+            response["ok"], false,
+            "the stopped session launched: {response}"
+        );
+        let error = &response["error"];
+        let details = &error["details"];
+        assert_eq!(details["account_id"], account.id, "{response}");
+        let (code, reason) = if silence {
+            ("conflict", "sign_in_unanswered")
+        } else {
+            ("account_unusable", "billing_unverified")
+        };
+        assert_eq!(details["reason"], reason, "{response}");
+        assert_eq!(error["code"], code, "{response}");
+        assert_eq!(error["retryable"], silence, "{response}");
+        assert!(details.get("confirm_unknown_limit").is_none(), "{response}");
+        assert!(details.get("confirm_full_limit").is_none(), "{response}");
+        assert_no_launch(&core);
+        let latest_generation: i64 = core
+            .db()
+            .query_row(
+                "SELECT MAX(n) FROM generations WHERE terminal_id = ?1",
+                [terminal["id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(latest_generation, 1);
+        assert_eq!(person_choice(&core, &started), None);
+        let db = store(&core);
+        let row = db.lock().unwrap().account(&account.id).unwrap().unwrap();
+        assert_eq!(
+            service.accounts.proofs.names_a_key(&row),
+            matches!(
+                answer,
+                ContinueAnswer::CodexKey | ContinueAnswer::CodexKeyOnYes
+            )
+        );
+    };
+    let before = read_count();
+    let statuses = status_count();
+    let mut args = json!({
+        "role_id":role, "expect_generation":1, "session":"resume",
+        "expect_account_id":account.id,
+    });
+    let press_began = std::time::Instant::now();
+    let pressed = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    if vendor.is_some() {
+        println!(
+            "ADE-1170 Claude Continue {answer:?} press_ms={} case_ms={} status_calls={} quota_calls={}",
+            press_began.elapsed().as_millis(),
+            case_began.elapsed().as_millis(),
+            status_count() - statuses,
+            read_count() - before,
+        );
+    }
+    if matches!(answer, ContinueAnswer::Key) {
+        assert_eq!(
+            pressed["error"]["details"]["reason"], "billing_unverified",
+            "{pressed}"
+        );
+        assert!(
+            pressed["error"]["details"]
+                .get("confirm_unknown_limit")
+                .is_none(),
+            "{pressed}"
+        );
+        assert_no_launch(&core);
+        assert_eq!(person_choice(&core, &started), None);
+        return;
+    }
+    if matches!(
+        answer,
+        ContinueAnswer::CodexKey
+            | ContinueAnswer::CodexOtherProvider
+            | ContinueAnswer::CodexSilentPayer
+    ) {
+        assert_codex_payer_refused(&pressed, matches!(answer, ContinueAnswer::CodexSilentPayer));
+        assert_eq!(
+            status_count() - statuses,
+            1,
+            "payer checks on the first press"
+        );
+        assert_eq!(
+            read_count(),
+            before,
+            "quota was asked before proving the payer"
+        );
+        return;
+    }
+    if matches!(answer, ContinueAnswer::SilentPayer) {
+        assert_eq!(pressed["ok"], false, "{pressed}");
+        assert_eq!(pressed["error"]["code"], "conflict", "{pressed}");
+        assert_eq!(
+            pressed["error"]["details"]["reason"], "sign_in_unanswered",
+            "{pressed}"
+        );
+        assert_eq!(pressed["error"]["retryable"], true, "{pressed}");
+        assert!(
+            pressed["error"]["details"]
+                .get("confirm_unknown_limit")
+                .is_none(),
+            "{pressed}"
+        );
+        assert_no_launch(&core);
+        assert!(terminal_generation(&core, terminal, 1).is_none());
+        assert_eq!(person_choice(&core, &started), None);
+        assert!(status_count() > statuses, "the core did not ask who pays");
+        assert_eq!(
+            read_count(),
+            before,
+            "the core asked quota before proving the payer"
+        );
+        return;
+    }
+    let started_again = if matches!(answer, ContinueAnswer::KnownNone) {
+        let resumed = ok(&pressed);
+        assert_eq!(
+            person_choice(&core, &started),
+            None,
+            "Continue pinned the account"
+        );
+        resumed.clone()
+    } else {
+        assert_eq!(pressed["ok"], false, "no start before consent: {pressed}");
+        let details = &pressed["error"]["details"];
+        assert_eq!(details["account_id"], account.id, "{pressed}");
+        let offer = &details["confirm_unknown_limit"];
+        assert!(offer["offer_id"].is_string(), "{pressed}");
+        assert_eq!(offer["may_charge_extra"], true, "{pressed}");
+        if matches!(answer, ContinueAnswer::Unread)
+            || client == AccountClient::Codex && matches!(answer, ContinueAnswer::UnknownCost)
+        {
+            assert!(offer.get("used_percent").is_none(), "{pressed}");
+        } else {
+            assert_eq!(offer["used_percent"], 99, "{pressed}");
+        }
+        assert_no_launch(&core);
+        assert_eq!(person_choice(&core, &started), None);
+        assert!(read_count() > before, "the core did not ask the vendor");
+        if matches!(answer, ContinueAnswer::NewlyPossible) {
+            let db = store(&core);
+            let row = db.lock().unwrap().account(&account.id).unwrap().unwrap();
+            assert_eq!(json!(row.account.overage), "possible");
+        }
+        if !confirm {
+            return;
+        }
+        args["confirm_unknown_limit"] = json!({
+            "offer_id":offer["offer_id"],"confirm_extra_charge":true,
+        });
+        if matches!(answer, ContinueAnswer::CodexKeyOnYes) {
+            // The offer was for the subscription. Only the client knows who pays now.
+            fs::write(account.home.join(SIGNED_IN_WITH), "apiKey").unwrap();
+        }
+        let confirm_statuses = status_count();
+        let reads = read_count();
+        let press_began = std::time::Instant::now();
+        let confirmed = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+        if vendor.is_some() {
+            println!(
+                "ADE-1170 Claude Continue {answer:?} confirm_ms={} case_ms={} status_calls={} quota_calls={}",
+                press_began.elapsed().as_millis(),
+                case_began.elapsed().as_millis(),
+                status_count() - confirm_statuses,
+                read_count() - reads,
+            );
+        }
+        if matches!(answer, ContinueAnswer::CodexKeyOnYes) {
+            assert_codex_payer_refused(&confirmed, false);
+            assert_eq!(
+                confirm_statuses - statuses,
+                1,
+                "payer checks before the offer"
+            );
+            assert_eq!(status_count() - confirm_statuses, 1, "payer checks on yes");
+            assert_eq!(read_count(), reads, "quota was asked after the switch");
+            return;
+        }
+        if matches!(answer, ContinueAnswer::Token) {
+            assert!(
+                confirm_statuses > statuses,
+                "the core did not check the payer before offering"
+            );
+            assert!(
+                status_count() > confirm_statuses,
+                "the core did not recheck the payer on yes"
+            );
+        }
+        ok(&confirmed).clone()
+    };
+    assert!(read_count() > before, "the core did not ask the vendor");
+    assert_eq!(started_again["terminal"]["generation"], 2);
+    assert_account(&started_again, &account);
+    let resumed = last_launch(&core);
+    assert_eq!(resumed.session, launch.session);
+    assert_eq!(person_choice(&core, &started), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_claude_asks_after_unknown_cost_at_99() {
+    if has_a_probe() {
+        println!("ADE-1170 running threshold_continue_claude_asks_after_unknown_cost_at_99");
+        threshold_continue_charges(
+            AccountClient::ClaudeCode,
+            ContinuePlan::Listed,
+            ContinueAnswer::UnknownCost,
+            false,
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_claude_asks_after_discovering_extra_charges_at_99() {
+    if has_a_probe() {
+        println!(
+            "ADE-1170 running threshold_continue_claude_asks_after_discovering_extra_charges_at_99"
+        );
+        threshold_continue_charges(
+            AccountClient::ClaudeCode,
+            ContinuePlan::Listed,
+            ContinueAnswer::NewlyPossible,
+            false,
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_asks_after_unknown_cost_at_99() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::UnknownCost,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_asks_after_discovering_extra_charges_at_99() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::NewlyPossible,
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_asks_about_an_unread_limit_with_a_listed_plan() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::Unread,
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_asks_about_an_unread_limit_with_all_accounts() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::All,
+        ContinueAnswer::Unread,
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_asks_about_an_unread_limit_without_a_managed_plan() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Legacy,
+        ContinueAnswer::Unread,
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_refuses_a_key_switch() {
+    threshold_continue_charges(
+        AccountClient::ClaudeCode,
+        ContinuePlan::Listed,
+        ContinueAnswer::Key,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_refuses_a_key_switch_before_the_offer() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::CodexKey,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_refuses_a_key_switch_on_yes() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::CodexKeyOnYes,
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_refuses_another_provider_before_quota() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::CodexOtherProvider,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_refuses_a_silent_payer_before_quota() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::CodexSilentPayer,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_known_none_resumes_in_one_press_without_saving_a_choice() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::KnownNone,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_claude_token_in_settings_asks_by_its_cost() {
+    if has_a_probe() {
+        println!("ADE-1170 running threshold_continue_claude_token_in_settings_asks_by_its_cost");
+        threshold_continue_charges(
+            AccountClient::ClaudeCode,
+            ContinuePlan::Listed,
+            ContinueAnswer::Token,
+            true,
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_claude_silent_payer_refuses_without_an_offer() {
+    println!("ADE-1170 running threshold_continue_claude_silent_payer_refuses_without_an_offer");
+    threshold_continue_charges(
+        AccountClient::ClaudeCode,
+        ContinuePlan::Listed,
+        ContinueAnswer::SilentPayer,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_expected_account_requires_a_person_and_matches_the_stopped_account() {
+    let (core, mut owner, pair, role, reset) = stopped_for_named_continue().await;
+    pair.second.reading(&core, 20, reset);
+    let (_, launch) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "pm", "pm")
+        .await;
+    let (mut agent, welcome) = core.capability(&launch).await;
+    assert_eq!(welcome["principal"]["kind"], "role");
+    let mut args = json!({
+        "role_id":role.id, "expect_generation":1, "session":"resume",
+        "expect_account_id":pair.first.id,
+    });
+    let refused = agent
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_no_launch(&core);
+    assert!(terminal_generation(&core, &role.terminal, 1).is_none());
+
+    args["expect_account_id"] = json!(pair.second.id);
+    let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_no_launch(&core);
+    assert!(terminal_generation(&core, &role.terminal, 1).is_none());
+    assert_eq!(gate_stop(&core, &role)["gate"], "project_threshold");
+}
+
+async fn named_move_after_gate(exhausted: bool) {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    core.service().pty.test_park_periodic_gate_checks();
+    let (core, vendor, mut owner, pair) = with_pair(core).await;
+    let reset = in_an_hour();
+    vendor.says(20, reset);
+    pack_git(&core, true);
+    set_project_threshold(&core, &pair.project, if exhausted { 100 } else { 99 });
+    let mut role = worker(&core, &mut owner, &pair, "named-move-after-gate").await;
+    if exhausted {
+        stops(&core, &mut role, "vendor-prompt", |_| {}).await;
+        shows_full(&mut role, "vendor-prompt", reset).await;
+        is_proved(&core, &role).await;
+    }
+    pair.first
+        .reading(&core, if exhausted { 100 } else { 99 }, reset);
+    report_idle(&mut role.peer, &role.terminal, &role.launch).await;
+    let service = core.service();
+    let scope = GateScope::Terminal(role.terminal["id"].as_str().unwrap().into());
+    let stop = wait("generation one ended at the gate", || {
+        service.pty.test_enforce_gate_scope(&service, scope.clone());
+        let state = adapter(&core, &role.terminal)?;
+        (state["binding"]["state"] == "ended"
+            && terminal_generation(&core, &role.terminal, 1).is_none())
+        .then(|| state["binding"]["gate_stop"].clone())
+    })
+    .await;
+    let gate = if exhausted {
+        "vendor_limit"
+    } else {
+        "project_threshold"
+    };
+    assert_eq!(stop["gate"], gate, "{stop}");
+    use std::io::Write as _;
+    writeln!(
+        std::io::stderr(),
+        "ADE1170 gate generation=1 saved_pool=true kind={gate}"
+    )
+    .unwrap();
+    assert!(move_states(&core, &role.terminal).is_empty());
+    assert_no_launch(&core);
+
+    let args = json!({
+        "role_id": role.id, "expect_generation": 1, "session": "resume",
+        "account_id": pair.second.id,
+    });
+    let press =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let next = last_launch(&core);
+    assert_resume(&next, &pair.second, &role.launch);
+    let _peer = arrives(&core, &role, &next).await;
+    let reply = tokio::time::timeout(BOUND, press).await.unwrap().unwrap();
+    let result = ok(&reply);
+    assert_eq!(
+        result["role"]["session"]["id"], role.launch.session,
+        "{reply}"
+    );
+    let moved = &result["move"];
+    assert_eq!(moved["trigger"], "relaunch", "{reply}");
+    assert_eq!(moved["state"], "done", "{reply}");
+    assert_eq!(moved["outcome"], "moved", "{reply}");
+    assert_eq!(moved["from_account_id"], pair.first.id, "{reply}");
+    assert_eq!(moved["to_account_id"], pair.second.id, "{reply}");
+    let departures: i64 = core
+        .db()
+        .query_row(
+            "SELECT count(*) FROM account_departures WHERE role_key = ?1",
+            [role.id.as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    if exhausted {
+        assert_eq!(
+            moved["evidence"]["signal"], "claude_stop_failure_rate_limit",
+            "{reply}"
+        );
+        assert_eq!(departures, 1);
+        assert_eq!(departure_reset(&core, &pair.first), reset);
+    } else {
+        assert!(moved["evidence"].is_null(), "{reply}");
+        assert_eq!(departures, 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_move_after_a_saved_pool_vendor_stop_keeps_the_prompt_proof() {
+    if has_a_probe() {
+        named_move_after_gate(true).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_move_after_a_project_threshold_stop_records_no_vendor_proof() {
+    if has_a_probe() {
+        named_move_after_gate(false).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switching_a_threshold_stopped_dialogue_asks_before_resuming_its_own_account() {
+    use crate::{
+        ipc::control::tests::account_plan::team_dialogue::dialogue_package,
+        wire::agents::AdapterNote,
+    };
+
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
+    service.pty.test_queue_turn_gates();
+    let vendor = with_readings(&mut core);
+    vendor.updated.store(true, Ordering::SeqCst);
+    let mut owner = policy_owner(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let policy_before = policy(&mut owner, Some(&pair.project)).await;
+    ok(&save_policy(
+        &mut owner,
+        Some(&pair.project),
+        &policy_before["revision"],
+        json!({"used_percent":99, "action":"wait_for_reset"}),
+    )
+    .await);
+    let reset = in_an_hour();
+    vendor.says(20, reset);
+    pair.first.reading(&core, 20, reset);
+    let windows = ade_platform::host_os() == ade_platform::HostOs::Windows;
+    let (started, original) = if windows {
+        core.launch(&mut owner, &pair.project, &pair.first.id, "mode", "worker")
+            .await
+    } else {
+        let (program, version) = dialogue_package(&core)
+            .await
+            .expect("the managed Claude package fixture");
+        let (send, launches) = mpsc::channel();
+        core.machine.register_program(
+            program,
+            Arc::new(move |ctx: ProcCtx, args| {
+                if args == ["--version"] {
+                    ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
+                        .unwrap();
+                    return;
+                }
+                let session = args
+                    .windows(2)
+                    .find(|pair| pair[0] == "--session-id")
+                    .expect("managed start names its new session")[1]
+                    .clone();
+                let init = protocol_line(&ctx, &mut Vec::new()).expect("managed initialization");
+                let ready = json!({"type":"control_response","response":{"subtype":"success",
+                    "request_id":init["request_id"],"response":{"session_state":"idle"}}});
+                ctx.write_out(format!("{ready}\n").as_bytes()).unwrap();
+                send.send(Launch {
+                    pid: ctx.pid(),
+                    env: ctx.environment().clone(),
+                    session,
+                    args,
+                    input_bytes: Default::default(),
+                })
+                .unwrap();
+                while let Ok(Event::Input(_) | Event::Tick | Event::Resize(_)) =
+                    ctx.next_event(true, BOUND)
+                {}
+            }),
+        );
+        let started = owner
+            .mutation(
+                "agent.start",
+                json!({
+                    "project_id":pair.project, "client":"claude_code", "managed":true,
+                    "account_id":pair.first.id, "role":{"key":"mode","title":"Mode"},
+                    "cwd":{"kind":"project"}, "control":{"set":"worker"},
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        let started = ok(&started).clone();
+        let launch = launches
+            .recv_timeout(BOUND)
+            .expect("managed Claude started");
+        assert!(launch.args.iter().any(|arg| arg == "--print"));
+        (started, launch)
+    };
+    let terminal = &started["terminal"];
+    let id = terminal["id"].as_str().unwrap();
+    let role = started["role"]["id"].as_str().unwrap();
+    assert_account(&started, &pair.first);
+    let mut peer = verified_claude(&core, terminal, &original, false).await;
+    idle(&core, &mut peer, terminal, &original).await;
+    pair.first.reading(&core, 99, reset);
+    check_gates(&core, &pair.project);
+    let stopped = wait("the generation to stop at the project threshold", || {
+        let state = adapter(&core, terminal)?;
+        let binding = &state["binding"];
+        (binding["gate_stop"]["gate"] == "project_threshold"
+            && binding["state"] == "ended"
+            && terminal_generation(&core, terminal, 1).is_none())
+        .then(|| binding["gate_stop"].clone())
+    })
+    .await;
+    assert_eq!(stopped["percent"], 99, "{stopped}");
+    assert_eq!(stopped["resets_at"], timestamp(reset), "{stopped}");
+
+    let handle = store(&core);
+    if windows {
+        // Windows can continue a saved Dialogue in Terminal but has no managed Claude package.
+        // Model that saved mode on the verified, stopped generation from the real gate above.
+        let mut db = handle.lock().unwrap();
+        let mut generation = db.claude_generation(id, 1).unwrap().unwrap();
+        generation.binding.notes.push(AdapterNote::ManagedDialogue);
+        db.save_claude(id, &generation).unwrap();
+    }
+    assert!(
+        adapter(&core, terminal).unwrap()["binding"]["notes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("managed_dialogue"))
+    );
+    // Clear the explicit setup choice and make a different account the default and first in plan.
+    core.db()
+        .execute(
+            "DELETE FROM role_accounts WHERE role_id = ?1 AND chosen_by = 'person'",
+            [role],
+        )
+        .unwrap();
+    ok(&owner
+        .req("account.set_default", json!({"account_id":pair.second.id}))
+        .await);
+    let accounts = [(&pair.second, None), (&pair.first, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let saved_choice = || {
+        handle
+            .lock()
+            .unwrap()
+            .role_account(role, AccountClient::ClaudeCode)
+            .unwrap()
+    };
+    assert_eq!(saved_choice(), None);
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":pair.first.id, "overage":"possible"}),
+        )
+        .await);
+    vendor.says(99, reset);
+    vendor
+        .extra_usage
+        .lock()
+        .unwrap()
+        .insert(pair.first.home.clone(), true);
+    *vendor.charge_windows.lock().unwrap() = Some((99, reset));
+
+    let request = json!({
+        "role_id":role, "expect_generation":1, "session":"resume",
+        "managed":false, "expect_account_id":pair.first.id,
+    });
+    let generation = || {
+        core.db()
+            .query_row(
+                "SELECT MAX(n) FROM generations WHERE terminal_id = ?1",
+                [id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    let statuses = || vendor.status_after.lock().unwrap().len();
+    let reads = vendor.asked_of(&pair.first);
+    let mut first_offer = None;
+    for _ in 0..2 {
+        let before = statuses();
+        let pressed = owner
+            .mutation("agent.relaunch", request.clone(), Uuid::now_v7())
+            .await;
+        assert_eq!(pressed["error"]["code"], "account_unusable", "{pressed}");
+        assert_eq!(pressed["error"]["admitted"], false, "{pressed}");
+        let details = &pressed["error"]["details"];
+        assert_eq!(details["account_id"], pair.first.id, "{pressed}");
+        assert_eq!(details["reason"], "vendor_limit_unknown", "{pressed}");
+        assert!(details.get("confirm_full_limit").is_none(), "{pressed}");
+        let offer = &details["confirm_unknown_limit"];
+        assert_eq!(offer["may_charge_extra"], true, "{pressed}");
+        assert_eq!(offer["used_percent"], 99, "{pressed}");
+        let offer = offer["offer_id"].as_str().expect("a charge offer");
+        assert_no_launch(&core);
+        assert_eq!(generation(), 1);
+        assert_eq!(saved_choice(), None);
+        assert!(statuses() > before, "the press must check the source payer");
+        if let Some(cancelled) = first_offer.replace(offer.to_owned()) {
+            assert_ne!(offer, cancelled, "a new press issues a new offer");
+        }
+        // Cancelling the first page question sends no confirmation.
+    }
+    if !windows {
+        assert!(
+            vendor.asked_of(&pair.first) > reads,
+            "the press must read the source quota"
+        );
+    }
+
+    let mut confirmed = request;
+    confirmed["confirm_unknown_limit"] = json!({
+        "offer_id":first_offer.unwrap(), "confirm_extra_charge":true,
+    });
+    let before = statuses();
+    let answer = owner
+        .mutation("agent.relaunch", confirmed, Uuid::now_v7())
+        .await;
+    let resumed = ok(&answer);
+    assert!(statuses() > before, "yes must recheck the source payer");
+    assert_eq!(resumed["terminal"]["id"], terminal["id"]);
+    assert_eq!(resumed["terminal"]["generation"], 2);
+    assert_account(resumed, &pair.first);
+    assert!(
+        !resumed["terminal"]["agent"]["notes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("managed_dialogue"))
+    );
+    let next = last_launch(&core);
+    assert_resume(&next, &pair.first, &original);
+    assert!(!next.args.iter().any(|arg| arg == "--print"));
+    let _peer = verified_claude(&core, &resumed["terminal"], &next, true).await;
+    assert_eq!(generation(), 2);
+    assert_eq!(saved_choice(), None);
+    assert_no_launch(&core);
+    println!("ADE-1170 stopped alternate mode, saved mode fixture on Windows: {windows}");
+}

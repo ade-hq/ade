@@ -453,6 +453,7 @@ export function ProjectAccounts(props: {
       id="project-account-plan"
       class="project-accounts settings-section"
       aria-labelledby={heading}
+      tabindex={-1}
     >
       <h4 id={heading}>{text.title}</h4>
       <p class="muted">{settingText("project_accounts", "description")}</p>
@@ -558,36 +559,38 @@ export function ProjectAccounts(props: {
             </>
           )}
         </Show>
-        <div class="settings-row">
-          <span class="settings-row-text">
-            <span id={moveLabelId}>{text.autoMove}</span>
-            <span id={moveNoteId} class="muted">
-              {text.autoMoveNote}
+        <Show when={!props.actions.limitPolicy?.available()}>
+          <div class="settings-row">
+            <span class="settings-row-text">
+              <span id={moveLabelId}>{text.autoMove}</span>
+              <span id={moveNoteId} class="muted">
+                {text.autoMoveNote}
+              </span>
             </span>
-          </span>
-          <input
-            type="checkbox"
-            role="switch"
-            checked={saved()?.auto_move ?? false}
-            disabled={
-              !saved() ||
-              Boolean(draft()) ||
-              !verified() ||
-              stale() ||
-              Boolean(loadError()) ||
-              action.running()
-            }
-            onChange={(event) => {
-              const settings = saved();
-              const enabled = event.currentTarget.checked;
-              // Display the persisted setting until the core replies.
-              event.currentTarget.checked = settings?.auto_move ?? false;
-              if (settings) void setAutoMove(settings, enabled);
-            }}
-            aria-labelledby={moveLabelId}
-            aria-describedby={moveNoteId}
-          />
-        </div>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={saved()?.auto_move ?? false}
+              disabled={
+                !saved() ||
+                Boolean(draft()) ||
+                !verified() ||
+                stale() ||
+                Boolean(loadError()) ||
+                action.running()
+              }
+              onChange={(event) => {
+                const settings = saved();
+                const enabled = event.currentTarget.checked;
+                // Display the persisted setting until the core replies.
+                event.currentTarget.checked = settings?.auto_move ?? false;
+                if (settings) void setAutoMove(settings, enabled);
+              }}
+              aria-labelledby={moveLabelId}
+              aria-describedby={moveNoteId}
+            />
+          </div>
+        </Show>
       </div>
       <Show when={!verified() && !loadError() && saved() && !draft()}>
         <p class="muted" role="status">

@@ -111,6 +111,7 @@ wire_enum!(ErrorCode {
     NoMoveTarget,
     MeteredTarget,
     MoveNotSupported,
+    PaceResetUnknown,
     ProjectionNeedsConfirm,
     ProjectionFailed,
     RoleRunning,

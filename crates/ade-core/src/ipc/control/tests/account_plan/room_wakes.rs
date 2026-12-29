@@ -369,7 +369,9 @@ async fn ade_945_review_a_new_project_inherits_a_template_with_a_removed_account
         .req("account.plan.get", json!({"project_id":new_project}))
         .await;
     assert_eq!(ok(&inherited)["mode"], "managed");
-    assert_eq!(ok(&inherited)["plan"], template);
+    let mut expected = template;
+    expected["auto_move"] = json!(true);
+    assert_eq!(ok(&inherited)["plan"], expected);
     assert_eq!(ok(&inherited)["limits"][0]["unavailable"], "removed");
 }
 

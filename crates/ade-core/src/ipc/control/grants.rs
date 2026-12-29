@@ -1740,6 +1740,7 @@ pub(super) mod tests {
                 || crate::wire::agents::OPS.contains(&op)
                 || matches!(op, "agent.refused_start.get" | "agent.refused_start.dismiss")
                 || crate::wire::accounts::OPS.contains(&op)
+                || op == crate::wire::accounts::PACE_SET // Negotiated phone grant, core IPC §14.4.
                 || op == "account.model_options_refresh" // Negotiated phone grant, core IPC §14.3.
                 || crate::wire::projects::CREATE_OPS.contains(&op)
                 || crate::wire::usage::OPS.contains(&op)

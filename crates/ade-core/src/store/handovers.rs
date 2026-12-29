@@ -66,6 +66,8 @@ pub struct HandoverRequestRecord {
     /// The exact hold the person's handover is allowed to release after verification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) person_stop_release: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) gate_stop: Option<crate::wire::accounts::AccountGateStop>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +100,7 @@ impl HandoverRequestRecord {
             explicit_account: false,
             account_from: None,
             person_stop_release: None,
+            gate_stop: None,
             sandbox: None,
             sandbox_saved: None,
             profile: None,
@@ -194,6 +197,7 @@ impl HandoverRecord {
                 account_id: self.request.to.account_id.clone(),
                 profile: self.request.profile,
             },
+            gate_stop: self.request.gate_stop.clone(),
             note: self.note.clone(),
             parts: self.parts.clone(),
             pack_sha256: self.pack_sha256.clone(),

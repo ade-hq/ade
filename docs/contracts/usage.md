@@ -192,7 +192,7 @@ The account is slowed now when `reasons` is not empty. The core derives the reas
 
 `room_percent` counts to the bound in force. With `slowed` that is the lowest of the start bound (98 by default, or the saved `limit_room_percent`, [pick.md](pick.md#the-two-bounds-of-room)), the stop that `reserve_pct` and `new_worker_room_pct` leave, and the ceiling. The move bound is not shown: an account can have room for new agents and none for a move. With `full` it is the lower of the vendor's 100% and the ceiling. It never goes below 0, and it is omitted without a percent or a current window. At 0 a start can still be possible, because a saved bound and `new_worker_room_pct` hold only above it. So the screen says that there is no room only for a window whose reason stops every start (`no_room`, `reserve_reached`, `new_worker_room`) or whose use has reached the ceiling or the vendor's own limit, which `full` leaves without a reason. Project shares stay on their own lines (2.5).
 
-The row shows a chip while the account is slowed now or runs at `full`. The detail has the room beside each window, one line per reason and the switch with its two choices. Before a choice of `full` it says what changes, what stays and when it ends. The switch shows a new value only after the core's answer.
+The row shows a chip while the account is slowed now or runs at `full`. The row has the two choices beside its pace status. The detail shows the room beside each window and one line per reason. Before a choice of `full` it says what changes, what stays and when it ends. The switch shows a new value only after the core's answer.
 
 | Place | Russian | English |
 | --- | --- | --- |

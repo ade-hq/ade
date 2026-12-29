@@ -169,6 +169,7 @@ struct Look<'a> {
     task: &'a str,
     asked: &'a Asked,
     wait: Option<Waits>,
+    deciding_limit_move: bool,
     /// When this generation got the assignment.
     started: Millis,
     /// The time of this look.
@@ -233,6 +234,9 @@ impl Look<'_> {
             return Ok(Some(stop));
         }
         if self.usage_limit() {
+            if self.deciding_limit_move {
+                return Ok(None);
+            }
             // The person has written to it after the reset: the turn that follows decides.
             let answered = self
                 .asked
@@ -295,11 +299,12 @@ impl Look<'_> {
 
     fn at_limit(&self, store: &Store) -> Result<Stop, StoreError> {
         let binding = &self.adapter.binding;
-        let own_move = if store.moves_by_itself(self.project)? {
-            OWN_MOVE_BOUND
-        } else {
-            0
-        };
+        let own_move =
+            if waits::can_try_move(store, self.project, self.terminal, self.adapter.generation)? {
+                OWN_MOVE_BOUND
+            } else {
+                0
+            };
         // Claude Code can go on by itself in a terminal, but it does not say whether it will.
         let by_core = matches!(
             binding.client,
@@ -571,6 +576,7 @@ pub(crate) fn observe(
             task: &task.summary.id,
             asked: &asked,
             wait,
+            deciding_limit_move: service.pty.gate_moves(terminal),
             started,
             at,
             state_since,

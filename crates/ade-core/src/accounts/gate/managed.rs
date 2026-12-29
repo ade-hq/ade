@@ -65,7 +65,7 @@ pub(crate) fn project(
     } else {
         None
     };
-    evaluate(
+    let mut result = evaluate(
         row,
         entry,
         at,
@@ -74,7 +74,11 @@ pub(crate) fn project(
         &mut |from, others_from| {
             store.account_usage_weights(&row.account.id, project, (from, others_from), weight)
         },
-    )
+    )?;
+    if let Some(check) = super::threshold::check(store, row, project, at, fresh_ms)? {
+        super::threshold::insert(&mut result.gates, check);
+    }
+    Ok(result)
 }
 
 pub(crate) fn evaluate(
@@ -120,13 +124,15 @@ pub(crate) fn evaluate(
         limits.push(projection(LimitGateKind::Ceiling, Some(limit), value, None));
     }
     let capabilities = &account.client.definition().capabilities;
-    let mut vendor = vendor_limit(
-        reading,
-        &current.current,
-        incomplete,
-        at,
-        capabilities.limit_probe.is_some(),
-    );
+    let mut vendor = super::threshold::exhausted(row, at, fresh_ms).unwrap_or_else(|| {
+        vendor_limit(
+            reading,
+            &current.current,
+            incomplete,
+            at,
+            capabilities.limit_probe.is_some(),
+        )
+    });
     if vendor.state == LimitGateState::Unknown && !capabilities.plan_may_choose {
         // ADE never knows what is left there: a reading comes only from a role that runs, and
         // covers one provider. The start was asked for, so the unknown is no reason to refuse it.

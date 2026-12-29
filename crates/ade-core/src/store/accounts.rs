@@ -393,16 +393,7 @@ impl Store {
         id: &str,
         reading: &AccountLimitReading,
     ) -> Result<Option<Millis>, StoreError> {
-        let sample = parse_limit_timestamp(&reading.read_at);
-        if matches!(
-            reading.source,
-            LimitSource::ClaudeStatusline | LimitSource::QwenQuotaError
-        ) {
-            return Ok(sample);
-        }
-        Ok(sample
-            .zip(self.limits_asked_at(id)?)
-            .map(|(sample, asked)| sample.min(asked)))
+        Ok(limit_evidence_time(reading, self.limits_asked_at(id)?))
     }
 
     /// When the core last stored what a reading gave, which is later than the reading's own time.
@@ -456,6 +447,29 @@ impl Store {
         Ok(stands.contains(&true))
     }
 
+    pub(crate) fn account_paces(&self) -> crate::pick::pace::Marks {
+        self.profile_paths
+            .as_ref()
+            .map_or_else(Default::default, |paths| {
+                crate::pick::pace::Marks::read(&paths.dirs().config)
+            })
+    }
+
+    pub(crate) fn discard_account_pace(&self, id: &str) {
+        if let Some(paths) = &self.profile_paths {
+            let _ = self.account_paces().remove(paths.as_ref(), id);
+        }
+    }
+
+    fn clear_ended_account_pace(&self, row: &AccountRecord, at: Millis) {
+        if let Some(paths) = &self.profile_paths {
+            let mut marks = self.account_paces();
+            if marks.invalidated(row, at) {
+                let _ = marks.remove(paths.as_ref(), &row.account.id);
+            }
+        }
+    }
+
     fn save_limit_state(
         &mut self,
         row: &mut AccountRecord,
@@ -506,6 +520,7 @@ impl Store {
                 None => Ok(false),
             };
         }
+        self.clear_ended_account_pace(row, at);
         let observation = match program {
             Some(Some(answer)) => Some(answer),
             Some(None) => row
@@ -572,6 +587,15 @@ impl Store {
         } else {
             tx.execute("DELETE FROM account_readings WHERE account_id = ?1", [id])?;
         }
+        if let Some(reading) = &reading {
+            super::limit_policy::clear_relieved_account_stops(
+                &tx,
+                id,
+                reading,
+                limit_evidence_time(reading, asked_at),
+                (at, self.account_reading_fresh_ms),
+            )?;
+        }
         let mut evidence = row.charges.evidence.clone();
         evidence.program = observation;
         if changed {
@@ -583,6 +607,7 @@ impl Store {
         }
         row.account.limits = reading;
         row.limit_failure = failure.map(|why| (why, at));
+        self.clear_ended_account_pace(row, at);
         row.charges.evidence = evidence;
         row.charges.contradicted = contradicted;
         row.charges
@@ -610,9 +635,26 @@ impl Store {
         );
         row.charges
             .reconcile(&mut row.account, at, self.account_reading_fresh_ms);
+        let rebound = sign_in.state == crate::wire::accounts::SignInState::SignedIn
+            && (row.account.sign_in.identity.is_some()
+                && row.account.sign_in.identity != sign_in.identity
+                || row.account.sign_in.method.is_some()
+                    && row.account.sign_in.method != sign_in.method);
         row.account.sign_in = sign_in;
         row.touch(at);
-        put(&self.connection, row)?;
+        if rebound {
+            let tx = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            put(&tx, row)?;
+            super::limit_policy::clear_account_stops(&tx, &row.account.id)?;
+            tx.commit()?;
+        } else {
+            put(&self.connection, row)?;
+        }
+        if rebound || crate::pick::pace::signed_out(row, at) {
+            self.discard_account_pace(&row.account.id);
+        }
         Ok(true)
     }
 
@@ -958,12 +1000,8 @@ impl Store {
         &self,
         project: &str,
     ) -> Result<AccountProjectSettings, StoreError> {
-        let (auto_move, limit_share_percent) = read_one(
-            &self.connection,
-            "SELECT auto_move, limit_share_percent FROM project_account_settings WHERE project_id = ?1",
-            [project],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?.unwrap_or_default();
+        let limit_share_percent = self.project_share_percent(project)?;
+        let auto_move = self.limit_policy(Some(project))?.effective.moves();
         let allowed = account_plan::read_primary(&self.connection, project)?
             .into_iter()
             .map(|entry| entry.account)
@@ -1091,6 +1129,7 @@ pub(super) fn replace_project_accounts(
     if changed == 0 {
         return Err(StoreError::ManagedAccountPlan);
     }
+    super::limit_policy::put_explicit_action(connection, project, settings.auto_move)?;
     account_plan::replace_primary(
         connection,
         project,
@@ -1213,6 +1252,17 @@ fn account(row: &Row<'_>, fresh_ms: i64) -> Result<AccountRecord, StoreError> {
     Ok(record)
 }
 
+fn limit_evidence_time(reading: &AccountLimitReading, asked: Option<Millis>) -> Option<Millis> {
+    let sample = parse_limit_timestamp(&reading.read_at);
+    if matches!(
+        reading.source,
+        LimitSource::ClaudeStatusline | LimitSource::QwenQuotaError
+    ) {
+        return sample;
+    }
+    sample.zip(asked).map(|(sample, asked)| sample.min(asked))
+}
+
 pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), StoreError> {
     let account = &row.account;
     connection.execute(
@@ -1253,6 +1303,9 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
             to_json(&row.charges.evidence)?,
         ],
     )?;
+    if row.removed_at.is_some() || row.profile_retired {
+        super::limit_policy::clear_account_stops(connection, &row.account.id)?;
+    }
     Ok(())
 }
 

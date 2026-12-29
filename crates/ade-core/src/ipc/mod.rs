@@ -385,12 +385,14 @@ struct Features {
     accounts: bool,
     confirm_full_limit: bool,
     confirm_unknown_limit: bool,
+    account_pace: bool,
     account_model_catalog: bool,
     account_model_catalog_passive: bool,
     account_profile_recovery: bool,
     account_profile_status: bool,
     account_plan: bool,
     account_plan_all: bool,
+    account_limit_policy: bool,
     claude_copy_approval: bool,
     create_project: bool,
     usage: bool,
@@ -420,6 +422,7 @@ impl Features {
             accounts: has(crate::wire::accounts::FEATURE),
             confirm_full_limit: has(crate::wire::accounts::CONFIRM_FULL_LIMIT_FEATURE),
             confirm_unknown_limit: has(crate::wire::accounts::CONFIRM_UNKNOWN_LIMIT_FEATURE),
+            account_pace: has(crate::wire::accounts::PACE_FEATURE),
             account_model_catalog: has(crate::wire::accounts::FEATURE)
                 && has(crate::wire::accounts::MODEL_CATALOG_FEATURE),
             account_model_catalog_passive: has(crate::wire::accounts::PASSIVE_CATALOG_FEATURE),
@@ -429,6 +432,7 @@ impl Features {
                 && has(crate::wire::accounts::PROFILE_STATUS_FEATURE),
             account_plan: has(crate::wire::accounts::PLAN_FEATURE),
             account_plan_all: has(crate::wire::accounts::PLAN_ALL_FEATURE),
+            account_limit_policy: has(crate::accounts::limit_policy::FEATURE),
             claude_copy_approval: has(crate::wire::accounts::CLAUDE_COPY_APPROVAL_FEATURE),
             create_project: has(crate::wire::projects::CREATE_FEATURE),
             usage: has(crate::wire::usage::FEATURE),
@@ -465,12 +469,14 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         accounts,
         confirm_full_limit: _,
         confirm_unknown_limit: _,
+        account_pace,
         account_model_catalog,
         account_model_catalog_passive: _,
         account_profile_recovery: _,
         account_profile_status: _,
         account_plan: _,
         account_plan_all: _,
+        account_limit_policy,
         claude_copy_approval: _,
         create_project,
         usage,
@@ -551,7 +557,17 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
             )
             .chain(usage_ops)
             // The account grant describes authority; dispatch also checks the negotiated feature.
-            .chain(account_ops)
+            .chain(account_ops.iter().filter(|op| {
+                account_limit_policy
+                    || !matches!(
+                        **op,
+                        crate::accounts::limit_policy::GET | crate::accounts::limit_policy::SET
+                    )
+            }))
+            .chain(
+                (account_pace && principal.kind == PrincipalKind::Phone)
+                    .then_some(&crate::wire::accounts::PACE_SET),
+            )
             .chain(
                 (account_model_catalog && principal.kind == PrincipalKind::Phone)
                     .then_some(&crate::wire::accounts::MODEL_CATALOG_REFRESH),
@@ -615,6 +631,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let accounts = requested.accounts && extension_caller;
     let confirm_full_limit = requested.confirm_full_limit && agents && accounts && owner;
     let confirm_unknown_limit = requested.confirm_unknown_limit && agents && accounts && owner;
+    let account_pace = requested.account_pace && accounts && owner;
     let account_model_catalog = requested.account_model_catalog && accounts && owner;
     let account_model_catalog_passive =
         requested.account_model_catalog_passive && account_model_catalog;
@@ -625,6 +642,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
         && principal.via == AuthScheme::Peer;
     let account_plan = requested.account_plan && accounts && owner;
     let account_plan_all = requested.account_plan_all && account_plan;
+    let account_limit_policy = requested.account_limit_policy && accounts && owner;
     let claude_copy_approval = requested.claude_copy_approval && account_plan;
     // The owner and paired phones need `agents` and `accounts` to create projects (projects.md 2).
     let create_project =
@@ -701,8 +719,10 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 account_profile_recovery
                     .then(|| crate::wire::accounts::PROFILE_RECOVERY_FEATURE.to_owned()),
             )
+            .chain(account_pace.then(|| crate::wire::accounts::PACE_FEATURE.to_owned()))
             .chain(account_plan.then(|| crate::wire::accounts::PLAN_FEATURE.to_owned()))
             .chain(account_plan_all.then(|| crate::wire::accounts::PLAN_ALL_FEATURE.to_owned()))
+            .chain(account_limit_policy.then(|| crate::accounts::limit_policy::FEATURE.to_owned()))
             .chain(
                 claude_copy_approval
                     .then(|| crate::wire::accounts::CLAUDE_COPY_APPROVAL_FEATURE.to_owned()),
@@ -759,12 +779,14 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 accounts,
                 confirm_full_limit,
                 confirm_unknown_limit,
+                account_pace,
                 account_model_catalog,
                 account_model_catalog_passive,
                 account_profile_recovery,
                 account_profile_status,
                 account_plan,
                 account_plan_all,
+                account_limit_policy,
                 claude_copy_approval,
                 create_project,
                 usage,
@@ -802,6 +824,7 @@ pub(crate) fn granted(principal: &Principal, op: &str) -> bool {
         PrincipalKind::Phone => {
             PHONE_OPS.contains(&op)
                 || crate::wire::accounts::OPS.contains(&op)
+                || op == crate::wire::accounts::PACE_SET
                 || op == crate::wire::accounts::MODEL_CATALOG_REFRESH
                 || crate::wire::agents::OPS.contains(&op)
                 || crate::wire::agents::REFUSED_START_OPS.contains(&op)
@@ -1027,6 +1050,9 @@ pub(crate) async fn connection(
         .attach_with_features(features.agents, features.accounts);
     if features.account_profile_recovery {
         service.hub.enable_profile_recovery(id);
+    }
+    if features.account_limit_policy {
+        service.hub.enable_account_limit_policy(id);
     }
     if features.window_close {
         service.hub.enable_window_close(id);
@@ -1299,4 +1325,37 @@ fn service_failure(service: &Service, id: crate::events::ConnectionId) {
 
 fn parse(text: &str) -> Result<Value, Fault> {
     serde_json::from_str(text).map_err(|_| Fault::BadFrame("syntax"))
+}
+
+#[cfg(test)]
+mod limit_policy_grant_tests {
+    use super::*;
+
+    #[test]
+    fn paired_phone_advertises_limit_policy_only_when_negotiated() {
+        use crate::accounts::limit_policy::{GET, SET};
+
+        let phone = Principal {
+            kind: PrincipalKind::Phone,
+            ..owner_principal(AuthScheme::PhoneSession)
+        };
+        let operations = |account_limit_policy| {
+            grants(
+                &phone,
+                Features {
+                    accounts: true,
+                    account_limit_policy,
+                    ..Features::default()
+                },
+            )
+            .remove(0)
+            .ops
+        };
+        let old = operations(false);
+        assert!(old.iter().any(|op| op == "account.list"));
+        assert!(!old.iter().any(|op| op == GET || op == SET));
+        let current = operations(true);
+        assert!(current.iter().any(|op| op == GET));
+        assert!(current.iter().any(|op| op == SET));
+    }
 }

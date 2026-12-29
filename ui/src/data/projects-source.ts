@@ -738,6 +738,14 @@ export interface AccountActions {
   shownConnection(): unknown;
   /** Changes when the core observes a client version. */
   catalogueVersions?(): unknown;
+  limitPolicy?: {
+    available(): boolean;
+    stamp(projectId?: string): number;
+    get(projectId?: string): Promise<Result<"account.limit_policy.get">>;
+    set(
+      args: Args<"account.limit_policy.set">,
+    ): Promise<Result<"account.limit_policy.set">>;
+  };
   planAvailable(): boolean;
   /** Whether the core knows a project on all connected subscriptions. */
   planAllAvailable(): boolean;

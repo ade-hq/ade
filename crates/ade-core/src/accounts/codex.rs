@@ -116,8 +116,28 @@ pub(super) fn sign_in_at(
     timeout: Duration,
     at: i64,
 ) -> Option<AccountSignIn> {
-    let status: AccountStatus =
-        serde_json::from_value(probe(platform, row, cwd, timeout, ACCOUNT_READ, None)?).ok()?;
+    read_sign_in(platform, row, cwd, ProbeWait::Vendor(timeout), at)
+}
+
+pub(super) fn sign_in_until(
+    platform: &Platform,
+    row: &AccountRecord,
+    cwd: &Path,
+    until: Instant,
+    at: i64,
+) -> Option<AccountSignIn> {
+    read_sign_in(platform, row, cwd, ProbeWait::Press(until), at)
+}
+
+fn read_sign_in(
+    platform: &Platform,
+    row: &AccountRecord,
+    cwd: &Path,
+    wait: ProbeWait,
+    at: i64,
+) -> Option<AccountSignIn> {
+    let answer = probe_waiting(platform, row, cwd, wait, ACCOUNT_READ, None)?;
+    let status: AccountStatus = serde_json::from_value(answer).ok()?;
     let checked_at = Some(timestamp(at));
     if status.account.is_null() {
         // Another provider can work without an OpenAI account. This is an answer even
@@ -302,6 +322,12 @@ enum SendMark<'a> {
     Flushed(&'a AtomicBool),
 }
 
+#[derive(Clone, Copy)]
+enum ProbeWait {
+    Vendor(Duration),
+    Press(Instant),
+}
+
 fn probe(
     platform: &Platform,
     row: &AccountRecord,
@@ -310,6 +336,29 @@ fn probe(
     request: &str,
     sent: Option<SendMark<'_>>,
 ) -> Option<Value> {
+    probe_waiting(
+        platform,
+        row,
+        cwd,
+        ProbeWait::Vendor(timeout),
+        request,
+        sent,
+    )
+}
+
+fn probe_waiting(
+    platform: &Platform,
+    row: &AccountRecord,
+    cwd: &Path,
+    wait: ProbeWait,
+    request: &str,
+    sent: Option<SendMark<'_>>,
+) -> Option<Value> {
+    if let ProbeWait::Press(until) = wait
+        && Instant::now() >= until
+    {
+        return None;
+    }
     if row.account.client != AccountClient::Codex {
         return None;
     }
@@ -325,9 +374,13 @@ fn probe(
         tag: format!("account.codex_probe:{}", uuid::Uuid::now_v7()),
         sandbox: None,
     };
-    let until = Instant::now() + timeout;
+    let until = match wait {
+        ProbeWait::Vendor(timeout) => Instant::now() + timeout,
+        ProbeWait::Press(until) => until,
+    };
     home_binding::check(platform.paths.as_ref(), row).ok()?;
-    let result = ask(platform, &spec, request, until, sent);
+    let bound_cleanup = matches!(wait, ProbeWait::Press(_));
+    let result = ask(platform, &spec, request, until, sent, bound_cleanup);
     home_binding::check(platform.paths.as_ref(), row).ok()?;
     result
 }
@@ -349,6 +402,7 @@ pub(crate) fn read_settings(
         &format!("{request}\n"),
         Instant::now() + timeout,
         None,
+        false,
     )?
     .as_object_mut()?
     .remove("config")
@@ -362,8 +416,12 @@ fn ask(
     request: &str,
     until: Instant,
     sent: Option<SendMark<'_>>,
+    bound_cleanup: bool,
 ) -> Option<Value> {
     let spec = crate::clients::start::expand(platform, spec).ok()?;
+    if bound_cleanup && Instant::now() >= until {
+        return None;
+    }
     let mut child = platform
         .processes
         .spawn_piped(
@@ -380,7 +438,12 @@ fn ask(
         .take()
         .zip(child.stdout.take())
         .and_then(|(input, output)| exchange_recording(input, output, request, until, sent));
-    let _ = child.tree.stop(Signal::Terminate, STOP_GRACE);
+    let grace = if bound_cleanup {
+        STOP_GRACE.min(until.saturating_duration_since(Instant::now()))
+    } else {
+        STOP_GRACE
+    };
+    let _ = child.tree.stop(Signal::Terminate, grace);
     result
 }
 

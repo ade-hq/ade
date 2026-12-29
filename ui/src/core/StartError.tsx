@@ -3,6 +3,7 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { accountErrorText } from "../accounts/errors";
+import { projectLimitPolicyHref } from "../accounts/LimitPolicySettings";
 import { ExtraChargesDialog } from "../accounts/ExtraCharges";
 import { moveChargeCheck } from "../accounts/extra-charges";
 import {
@@ -12,6 +13,7 @@ import {
 } from "../accounts/unmeasured";
 import type { AccountActions } from "../data/projects-source";
 import { requireFreshEnter } from "../shell/press";
+import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import type { ErrorTexts } from "./errors";
 import {
@@ -284,8 +286,26 @@ export function StartError(props: {
       ? accountName(props.controls.accounts(), account_id)
       : undefined;
   };
+  const limitPolicyHref = () => {
+    const { reason, project_id } = details(props.error);
+    if (
+      reason !== "project_threshold_reached" ||
+      !props.controls.accounts()?.limitPolicy?.available()
+    )
+      return undefined;
+    return projectLimitPolicyHref(
+      typeof project_id === "string" ? project_id : props.controls.projectId(),
+    );
+  };
   const remedy = () => (
     <>
+      <Show when={limitPolicyHref()}>
+        {(href) => (
+          <a href={href()} onClick={(event) => followInApp(event, href())}>
+            {strings.accounts.limitPolicy.openSettings}
+          </a>
+        )}
+      </Show>
       <Show when={copyTarget() ? accountPicker() : undefined}>
         {(open) => (
           <button

@@ -3,6 +3,7 @@
 import type { JSX } from "@solidjs/web";
 import { Show, createMemo, createUniqueId } from "solid-js";
 import { AccountPlanEditor } from "../accounts/AccountPlanEditor";
+import { LimitPolicySettings } from "../accounts/LimitPolicySettings";
 import { ProjectAccounts } from "../accounts/ProjectAccounts";
 import { ProjectCatalogue } from "../catalogue/ProjectCatalogue";
 import { ProjectCleanupSettings } from "../core/CleanupSettings";
@@ -214,23 +215,29 @@ export function SettingsTab(props: {
         }
       >
         {(actions) => (
-          // A core without the plan keeps the form it knows.
-          <Show
-            when={actions().planAvailable()}
-            fallback={
-              <ProjectAccounts
-                core={props.core!}
-                actions={actions()}
-                projectId={props.project.id}
-              />
-            }
-          >
-            <AccountPlanEditor
+          <>
+            <LimitPolicySettings
               core={props.core!}
               actions={actions()}
               projectId={props.project.id}
             />
-          </Show>
+            <Show
+              when={actions().planAvailable()}
+              fallback={
+                <ProjectAccounts
+                  core={props.core!}
+                  actions={actions()}
+                  projectId={props.project.id}
+                />
+              }
+            >
+              <AccountPlanEditor
+                core={props.core!}
+                actions={actions()}
+                projectId={props.project.id}
+              />
+            </Show>
+          </>
         )}
       </Show>
       <Show when={!props.project.sandbox && control()}>

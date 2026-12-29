@@ -36,7 +36,6 @@ import {
   leaving,
   moved,
   outsideBefore,
-  pickable,
   planOf,
   rowOrder,
   samePlan,
@@ -110,6 +109,14 @@ export function PercentField(props: {
   );
 }
 
+function planSaveConflict(error: unknown): boolean {
+  return (
+    error instanceof CoreError &&
+    (error.code === "conflict" ||
+      error.payload.details.reason === "project_threshold_settings")
+  );
+}
+
 interface Draft {
   revision: number;
   choice: AccountChoice;
@@ -154,6 +161,7 @@ export function AccountPlanEditor(props: {
 
   const projectId = () => props.projectId;
   const accounts = () => props.actions.list();
+  const policyAvailable = () => props.actions.limitPolicy?.available() ?? false;
   const accountById = (id: string) => accounts().find((row) => row.id === id);
   const read = () => (projectId() ? text : text.forNew);
   /** A refusal without words of its own says nothing beside the line that the read repeats. */
@@ -186,9 +194,11 @@ export function AccountPlanEditor(props: {
   const dirty = () => !!draft()?.changed;
   const choice = () => {
     const edited = draft();
-    return edited && (edited.changed || edited.revision === saved()?.revision)
-      ? edited.choice
-      : base();
+    if (!edited || (!edited.changed && edited.revision !== saved()?.revision))
+      return base();
+    return policyAvailable() && projectId()
+      ? { ...edited.choice, autoMove: saved()?.plan?.auto_move ?? false }
+      : edited.choice;
   };
   /** Before any choice was made: the page says how it is now. */
   const now = () => legacy() && !dirty();
@@ -211,14 +221,13 @@ export function AccountPlanEditor(props: {
       !!value &&
       value.mode !== "legacy" &&
       value.revision !== edited.revision &&
-      samePlan(edited.choice, base(), accounts())
+      samePlan(choice(), base(), accounts())
     );
   };
   const conflict = () =>
     !arrived() &&
     ((dirty() && saved()?.revision !== draft()?.revision) ||
-      (action.error() instanceof CoreError &&
-        (action.error() as CoreError).code === "conflict"));
+      planSaveConflict(action.error()));
   const nobody = () =>
     dirty() && !choice().all && chosenIds(choice(), accounts()).length === 0;
   const locked = () =>
@@ -752,16 +761,6 @@ export function AccountPlanEditor(props: {
   const moveHint = () => {
     if (!choice().autoMove) return words.moveOff;
     if (paused()) return null;
-    if (!projectId()) {
-      const listed = accountsOf(choice(), accounts());
-      const open = listed.filter(
-        (account) => pickable(account) && !heldUntil(account.id),
-      );
-      if (open.length > 1) return words.moveHint;
-      return listed.some(lastNoWithoutCurrentAnswer)
-        ? words.nowhereWithDatedAnswer
-        : words.nowhere;
-    }
     const rows = automaticAccounts();
     if (!rows) return null;
     const open = automaticCount(rows);
@@ -896,6 +895,7 @@ export function AccountPlanEditor(props: {
               when={
                 projectId() &&
                 !dirty() &&
+                !policyAvailable() &&
                 projectPlanHasNoAccounts(value(), accounts())
               }
             >
@@ -1005,30 +1005,40 @@ export function AccountPlanEditor(props: {
                   </For>
                 </div>
               </Show>
-              <label class="settings-switch">
-                <span class="settings-switch-text">
-                  <span>{words.move}</span>
-                  <Show when={dirty() && choice().autoMove && !movesNow()}>
-                    <span class="muted">{words.moveUnsaved}</span>
-                  </Show>
-                  <Show when={moveCheck()?.line ?? moveHint()}>
-                    {(hint) => <span class="muted">{hint()}</span>}
-                  </Show>
-                  <Show when={choice().autoMove && staysWithClient()}>
-                    <span class="muted">{text.staysWithClient}</span>
-                  </Show>
-                </span>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={choice().autoMove}
-                  disabled={locked()}
-                  onChange={({ currentTarget }) => {
-                    const autoMove = currentTarget.checked;
-                    edit((held) => ({ ...held, autoMove }));
-                  }}
-                />
-              </label>
+              <Show when={projectId() && !policyAvailable()}>
+                <label class="settings-switch">
+                  <span class="settings-switch-text">
+                    <span>{words.move}</span>
+                    <Show when={dirty() && choice().autoMove && !movesNow()}>
+                      <span class="muted">{words.moveUnsaved}</span>
+                    </Show>
+                    <Show when={moveCheck()?.line ?? moveHint()}>
+                      {(hint) => <span class="muted">{hint()}</span>}
+                    </Show>
+                    <Show when={choice().autoMove && staysWithClient()}>
+                      <span class="muted">{text.staysWithClient}</span>
+                    </Show>
+                  </span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={choice().autoMove}
+                    disabled={locked()}
+                    onChange={({ currentTarget }) => {
+                      const autoMove = currentTarget.checked;
+                      edit((held) => ({ ...held, autoMove }));
+                    }}
+                  />
+                </label>
+              </Show>
+              <Show when={projectId() && policyAvailable() && !moveCheck()}>
+                <Show when={moveHint()}>
+                  {(hint) => <p class="muted">{hint()}</p>}
+                </Show>
+                <Show when={choice().autoMove && staysWithClient()}>
+                  <p class="muted">{text.staysWithClient}</p>
+                </Show>
+              </Show>
               <Show when={few() || checkCharges() || moveCheck()}>
                 <div
                   class={
@@ -1038,6 +1048,13 @@ export function AccountPlanEditor(props: {
                   }
                 >
                   <Show when={few()}>{(line) => <p>{line()}</p>}</Show>
+                  <Show
+                    when={
+                      Boolean(projectId()) && policyAvailable() && moveCheck()
+                    }
+                  >
+                    {(check) => <p>{check().line}</p>}
+                  </Show>
                   <Show when={checkCharges() || moveCheck()}>
                     <Show when={!few() && !moveCheck()}>
                       <span class="account-choice-check-title">

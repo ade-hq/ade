@@ -3,7 +3,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ade_platform::Environment;
@@ -108,6 +108,9 @@ fn plain_refusal() -> crate::wire::common::Error<ErrorCode> {
 
 /// Why a route is given up for an account whose client gives no numbers.
 const NO_NUMBERS: &str = "reading_unknown";
+
+const CLAUDE_PLAN_METHOD: &str = "claude.ai";
+
 /// In the details of a skip: the client on the account did not answer in time.
 const UNANSWERED: &str = "unanswered";
 /// The client was asked for its status alone, and no later step for the account asks at all: whether
@@ -682,7 +685,7 @@ impl Service {
         }
         if asks != Asks::Nothing && request.client == AccountClient::Codex {
             let refusal = may_spend(id, request.confirm_spend);
-            match self.live_codex_sign_in(&row, request.cwd) {
+            match self.live_codex_sign_in(&row, request.cwd, None) {
                 Some(live) if live.state == SignInState::SignedIn => match live.method.as_deref() {
                     Some("chatgpt") => {}
                     Some(_) => return Err(by_key(refusal)),
@@ -904,6 +907,57 @@ impl Service {
         self.payer_checked(row, cwd, billing, Whose::AgentsOwn)
     }
 
+    /// The payer of a threshold-stopped Claude session, before the separate charge question.
+    pub(crate) fn check_pressed_own_claude_payer(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+        until: Instant,
+    ) -> std::result::Result<(), RouteFailure> {
+        let unverified = || RouteFailure::GiveUp(RecoveryEndReason::BillingRoute);
+        let whose = Whose::AgentsOwn;
+        if row.account.has_no_plan() {
+            return Err(unverified());
+        }
+        self.route_shown(row, cwd, &mut env.clone(), CodexBilling::New, whose)
+            .map_err(|_| unverified())?;
+        let live = self
+            .claude_status_for_press(row, cwd, until)
+            .map_err(|()| unverified())?
+            .ok_or(RouteFailure::Wait("sign_in_check"))?;
+        self.payer_from_sign_in(row, cwd, env, whose, (&live, CLAUDE_PLAN_METHOD))
+            .map(drop)
+    }
+
+    /// Prove the Codex payer on the stopped session's account before the gate checks charges.
+    pub(crate) fn check_pressed_own_codex_payer(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+        until: Instant,
+    ) -> std::result::Result<(), RouteFailure> {
+        // Check the static route without pre-judging the charge question on this press.
+        let mut route = row.clone();
+        route.account.overage = AccountOverage::None;
+        let billing = BillingCheck {
+            env,
+            codex_openai_thread: true,
+        };
+        if !self.move_billing_verified(&route, cwd, billing) {
+            return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
+        }
+        let live = self
+            .live_codex_sign_in(row, cwd, Some(until))
+            .ok_or(RouteFailure::Wait("sign_in_check"))?;
+        if live.state == SignInState::Unknown {
+            return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
+        }
+        self.payer_from_sign_in(row, cwd, env, Whose::AgentsOwn, (&live, "chatgpt"))
+            .map(drop)
+    }
+
     pub(crate) fn check_own_codex_payer(
         &self,
         row: &AccountRecord,
@@ -1083,21 +1137,32 @@ impl Service {
                 .map(|()| false);
         }
         self.route_stands(row, cwd, env, whose, codex)?;
-        if let Some((live, method)) = self.live_sign_in(row, cwd, start)? {
-            match live.state {
-                SignInState::SignedIn if live.method.as_deref() == Some(method) => return Ok(true),
-                _ if whose == Whose::AgentsOwn
-                    && names_a_token(row, &live)
-                    && self.token_in_settings(row, cwd, env) => {}
-                // No answer from the client: ask again at the next check.
-                SignInState::Unknown => return Err(RouteFailure::Wait("sign_in_check")),
-                SignInState::SignedIn => {
-                    return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
-                }
-                _ => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
-            }
+        match self.live_sign_in(row, cwd, start)? {
+            Some((live, method)) => self.payer_from_sign_in(row, cwd, env, whose, (&live, method)),
+            None => Ok(false),
         }
-        Ok(false)
+    }
+
+    fn payer_from_sign_in(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+        whose: Whose,
+        (live, method): (&AccountSignIn, &str),
+    ) -> std::result::Result<bool, RouteFailure> {
+        match live.state {
+            SignInState::SignedIn if live.method.as_deref() == Some(method) => Ok(true),
+            _ if whose == Whose::AgentsOwn
+                && names_a_token(row, live)
+                && self.token_in_settings(row, cwd, env) =>
+            {
+                Ok(false)
+            }
+            SignInState::Unknown => Err(RouteFailure::Wait("sign_in_check")),
+            SignInState::SignedIn => Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute)),
+            _ => Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
+        }
     }
 
     /// Who is signed in now, before a start that an agent asked for (accounts.md 4.4). Nothing is refused
@@ -1190,9 +1255,21 @@ impl Service {
     }
 
     /// What Codex names now. A key is remembered as one of Claude Code is.
-    fn live_codex_sign_in(&self, row: &AccountRecord, cwd: &Path) -> Option<AccountSignIn> {
+    fn live_codex_sign_in(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        press_deadline: Option<Instant>,
+    ) -> Option<AccountSignIn> {
         let timeout = self.accounts.vendor_timeout;
-        let live = super::codex::sign_in_at(&self.platform, row, cwd, timeout, now())?;
+        let at = now();
+        let live = match press_deadline {
+            Some(until) => {
+                let until = until.min(Instant::now() + timeout);
+                super::codex::sign_in_until(&self.platform, row, cwd, until, at)
+            }
+            None => super::codex::sign_in_at(&self.platform, row, cwd, timeout, at),
+        }?;
         if live.state != SignInState::Unknown {
             self.client_told(row, &live, None);
         }
@@ -1209,7 +1286,7 @@ impl Service {
     ) -> std::result::Result<Option<(AccountSignIn, &'static str)>, RouteFailure> {
         Ok(match row.account.client {
             AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
-                Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
+                Ok(Live::SignIn(live)) => Some((live, CLAUDE_PLAN_METHOD)),
                 Ok(Live::Nobody) => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
                 // The client has answered, so nobody waits for it.
                 Ok(Live::NoNumbers) => {
@@ -1228,7 +1305,7 @@ impl Service {
                 }
             },
             AccountClient::Codex => Some((
-                self.live_codex_sign_in(row, cwd)
+                self.live_codex_sign_in(row, cwd, None)
                     .unwrap_or_else(|| AccountSignIn {
                         state: SignInState::Unknown,
                         ..row.account.sign_in.clone()

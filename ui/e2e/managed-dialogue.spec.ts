@@ -38,6 +38,8 @@ type StoppedLimit = {
   resetsAt: string;
   savedRefusal: boolean;
   startAccount?: Common_Account;
+  thresholdOfferIds?: readonly [string, string];
+  fallbackSession?: "new" | "resume";
 };
 
 /** A message that waits at a limit until 18:40 today: the answer to its first withdrawal can get lost, or it went out. */
@@ -121,6 +123,8 @@ function bridge({
   let current: Result<"dialogue.turn">["current"] = null;
   let approval: Result<"dialogue.turn">["approval"] = null;
   const relaunches: Args<"agent.relaunch">[] = [];
+  const thresholdCalls: string[] = [];
+  let thresholdOffers = 0;
   const permissionReplies: string[] = [];
   let managedReply: number | undefined;
   let verifyTerminalFallback = false;
@@ -177,6 +181,7 @@ function bridge({
   Object.assign(window, {
     isTauri: true,
     ADE_MANAGED_RELAUNCHES: relaunches,
+    ADE_THRESHOLD_MODE_CALLS: () => thresholdCalls,
     ADE_MANAGED_PERMISSION_REPLIES: permissionReplies,
     ADE_REFUSE_TERMINAL_RELAUNCH() {
       refuseTerminalRelaunch = true;
@@ -199,6 +204,7 @@ function bridge({
         state: "running",
         agent: {
           ...terminal.agent,
+          ...(stoppedLimit?.thresholdOfferIds ? { gate_stop: undefined } : {}),
           state: "waiting_input",
           idle_confirmed_at: null,
           session: {
@@ -264,13 +270,22 @@ function bridge({
         },
       });
     },
-    ADE_MANAGED_REFUSE(reason: "package_unavailable" | "client_version") {
+    ADE_MANAGED_REFUSE(
+      reason: "package_unavailable" | "client_version",
+      terminalResumeSupported?: boolean,
+    ) {
       if (managedReply === undefined) throw new Error("Missing managed launch");
       verifyTerminalFallback = reason === "client_version";
       failure(
         managedReply,
         reason === "client_version" ? "unsupported" : "unavailable",
-        { what: "managed_dialogue", reason },
+        {
+          what: "managed_dialogue",
+          reason,
+          ...(terminalResumeSupported !== undefined && {
+            terminal_resume_supported: terminalResumeSupported,
+          }),
+        },
       );
       managedReply = undefined;
     },
@@ -316,7 +331,18 @@ function bridge({
         agent: {
           ...terminal.agent,
           state: "ended",
-          ...(stoppedLimit
+          ...(stoppedLimit?.thresholdOfferIds
+            ? {
+                gate_stop: {
+                  gate: "project_threshold",
+                  limit_percent: 99,
+                  percent: 99,
+                  window: "five_hour",
+                  resets_at: stoppedLimit.resetsAt,
+                } as const,
+              }
+            : {}),
+          ...(stoppedLimit && !stoppedLimit.thresholdOfferIds
             ? {
                 limit: {
                   kind: "usage_limit",
@@ -386,8 +412,15 @@ function bridge({
             features: [
               "agents",
               "accounts",
-              ...(unknownLimit ? ["confirm_unknown_limit"] : []),
-              ...(stoppedLimit ? ["confirm_full_limit"] : []),
+              ...(unknownLimit || stoppedLimit?.thresholdOfferIds
+                ? ["confirm_unknown_limit"]
+                : []),
+              ...(stoppedLimit?.thresholdOfferIds
+                ? ["account_limit_policy"]
+                : []),
+              ...(stoppedLimit && !stoppedLimit.thresholdOfferIds
+                ? ["confirm_full_limit"]
+                : []),
               ...(stoppedLimit?.startAccount ? ["account_plan"] : []),
             ],
             limits,
@@ -421,6 +454,19 @@ function bridge({
           case "account.list":
             reply(frame.id, { accounts: listedAccounts });
             break;
+          case "account.read_limits": {
+            if (!stoppedLimit?.thresholdOfferIds) {
+              failure(frame.id, "unsupported");
+              break;
+            }
+            const args = frame.args as Args<"account.read_limits">;
+            thresholdCalls.push(`limits:${args.account_id}`);
+            reply(frame.id, {
+              account_id: args.account_id,
+              reading: null,
+            } satisfies Result<"account.read_limits">);
+            break;
+          }
           case "account.plan.get": {
             const destination = stoppedLimit?.startAccount;
             if (!destination) {
@@ -551,7 +597,77 @@ function bridge({
           case "agent.relaunch": {
             const args = frame.args as Args<"agent.relaunch">;
             relaunches.push(args);
-            if (stoppedLimit) {
+            let freshFallback: Common_Account | undefined;
+            if (
+              stoppedLimit?.fallbackSession &&
+              terminal.state === "exited" &&
+              args.managed !== false
+            ) {
+              managedReply = frame.id;
+              break;
+            }
+            if (
+              stoppedLimit?.fallbackSession === "new" &&
+              terminal.state === "exited"
+            ) {
+              if (
+                args.session !== "new" ||
+                args.managed !== false ||
+                args.expect_account_id !== undefined ||
+                args.account_id !== undefined ||
+                !stoppedLimit.startAccount
+              ) {
+                failure(frame.id, "invalid_argument");
+                break;
+              }
+              freshFallback = stoppedLimit.startAccount;
+            } else if (
+              stoppedLimit?.thresholdOfferIds &&
+              terminal.state === "exited"
+            ) {
+              if (
+                args.role_id !== terminal.agent?.role_id ||
+                args.expect_generation !== terminal.generation ||
+                args.session !== "resume" ||
+                args.managed !== false ||
+                args.expect_account_id !== stoppedLimit.account.id ||
+                args.account_id !== undefined ||
+                args.wait_ms !== undefined ||
+                args.confirm_full_limit !== undefined
+              ) {
+                failure(frame.id, "invalid_argument");
+                break;
+              }
+              const { confirm_unknown_limit: confirm } = args;
+              if (!confirm) {
+                const offerId =
+                  stoppedLimit.thresholdOfferIds[thresholdOffers++];
+                if (!offerId)
+                  throw new Error("An extra charge question was requested");
+                thresholdCalls.push("offer");
+                failure(frame.id, "account_unusable", {
+                  account_id: stoppedLimit.account.id,
+                  client: "claude_code",
+                  reason: "vendor_limit_unknown",
+                  confirm_unknown_limit: {
+                    account_name: stoppedLimit.account.label,
+                    offer_id: offerId,
+                    may_charge_extra: true,
+                    used_percent: 99,
+                  },
+                });
+                break;
+              }
+              if (
+                confirm.offer_id !==
+                  stoppedLimit.thresholdOfferIds[thresholdOffers - 1] ||
+                confirm.confirm_extra_charge !== true
+              ) {
+                failure(frame.id, "invalid_argument");
+                break;
+              }
+              thresholdCalls.push("yes");
+            } else if (stoppedLimit && !stoppedLimit.thresholdOfferIds) {
               if (!args.confirm_full_limit) {
                 failure(frame.id, "account_unusable", {
                   account_id: stoppedLimit.account.id,
@@ -648,23 +764,39 @@ function bridge({
               break;
             }
             if (!terminal.agent) throw new Error("Missing Claude tab fixture");
+            const fallback = freshFallback;
             updateTerminal({
               ...terminal,
               generation: terminal.generation + 1,
               state: "running",
+              ...(fallback && {
+                accounts: terminal.accounts?.map((binding) => ({
+                  ...binding,
+                  account_id: fallback.id,
+                })),
+              }),
               agent: {
                 ...terminal.agent,
+                ...(fallback && {
+                  gate_stop: undefined,
+                  session_mode: "new" as const,
+                }),
                 state: "running",
                 notes: terminal.agent.notes.filter(
                   (note) => note !== "managed_dialogue",
                 ),
-                session: verifyTerminalFallback
+                session: fallback
                   ? {
                       ...terminal.agent.session,
-                      verification: "pending",
-                      resumable: false,
+                      id: "9da1fa11-fa47-4c59-abd5-7e52f8763837",
                     }
-                  : terminal.agent.session,
+                  : verifyTerminalFallback
+                    ? {
+                        ...terminal.agent.session,
+                        verification: "pending",
+                        resumable: false,
+                      }
+                    : terminal.agent.session,
               },
             });
             verifyTerminalFallback = false;
@@ -1368,6 +1500,7 @@ type SwitchFixture = {
     sent?: string,
   ): void;
   ADE_SWITCH_STATUS_READS(): number;
+  ADE_THRESHOLD_MODE_CALLS(): string[];
   ADE_SWITCH_STATUS(): Result<"dialogue.turn"> | undefined;
   ADE_SWITCH_DEFER_REPLY(admit?: boolean): void;
   ADE_SWITCH_TERMINAL(): Common_Terminal;
@@ -1401,6 +1534,10 @@ function switchFixture(page: Page) {
       page.evaluate(
         () => (window as unknown as SwitchFixture).ADE_MANAGED_RELAUNCHES,
       ),
+    thresholdCalls: () =>
+      page.evaluate(() =>
+        (window as unknown as SwitchFixture).ADE_THRESHOLD_MODE_CALLS(),
+      ),
     defer: (admit = false) =>
       page.evaluate(
         (admitted) =>
@@ -1431,6 +1568,298 @@ function switchFixture(page: Page) {
       ),
   };
 }
+
+async function openThresholdModeSwitch(
+  page: Page,
+  width: number,
+  fallbackSession?: "new" | "resume",
+) {
+  const readAt = "2026-12-16T04:00:00Z";
+  const thresholdOfferIds = [
+    "019eded1-299a-7f22-a355-976debe51417",
+    "019eded1-299a-7f22-a355-976debe51418",
+  ] as const;
+  const limit = {
+    account: {
+      ...accounts[0]!,
+      overage: "possible",
+      is_default: false,
+      extra_charges: {
+        source: "claude_usage",
+        last_known: {
+          source: "claude_usage",
+          checked_at: "2026-12-16T03:54:00Z",
+          overage: "possible",
+        },
+      },
+    },
+    startAccount: { ...accounts[1]!, overage: "none", is_default: true },
+    readAt,
+    resetsAt: "2026-12-16T09:00:00Z",
+    savedRefusal: false,
+    thresholdOfferIds,
+    ...(fallbackSession ? { fallbackSession } : {}),
+  } satisfies StoppedLimit;
+  await page.clock.setFixedTime(new Date(readAt));
+  await open(
+    page,
+    width,
+    "ru",
+    false,
+    false,
+    [],
+    false,
+    false,
+    undefined,
+    limit,
+  );
+  await expect(
+    page.getByRole("textbox", { name: "Сообщение агенту" }),
+  ).toBeVisible();
+  return { limit, fixture: switchFixture(page) };
+}
+
+test("ADE-1170 stopped Dialogue names its account and asks before continuing in Terminal", async ({
+  page,
+}, info) => {
+  const { limit, fixture } = await openThresholdModeSwitch(page, 390);
+  await fixture.stop();
+  await fixture.defer();
+  const source = await fixture.terminal();
+  expect(source.agent?.gate_stop).toMatchObject({
+    gate: "project_threshold",
+    percent: 99,
+  });
+  expect(source.accounts?.[0]?.account_id).toBe(limit.account.id);
+  expect(limit.startAccount.id).not.toBe(limit.account.id);
+
+  const alternate = page
+    .locator(".role-tab-header .role-tab-start-actions")
+    .getByRole("button", {
+      name: ru.terminal.dialogue.mode.continueTerminal,
+      exact: true,
+    });
+  const launchWords = ru.core.launchAccount;
+  await expect(alternate).toBeEnabled();
+  await expect(alternate).toHaveAccessibleDescription(
+    new RegExp(launchWords.overagePossible(limit.account.label)),
+  );
+  await expect(alternate).not.toHaveAccessibleDescription(
+    new RegExp(limit.startAccount.label),
+  );
+
+  const dialog = page.getByRole("dialog", {
+    name: `Аккаунт «${limit.account.label}» использовал 99 % лимита.`,
+  });
+  const cancel = dialog.getByRole("button", {
+    name: launchWords.fullLimit.cancel,
+    exact: true,
+  });
+  const request = {
+    role_id: source.agent?.role_id,
+    expect_generation: source.generation,
+    session: "resume",
+    managed: false,
+    expect_account_id: limit.account.id,
+  };
+  const callsBefore = (await fixture.thresholdCalls()).length;
+  const pressCalls = () =>
+    fixture.thresholdCalls().then((calls) => calls.slice(callsBefore));
+  const read = `limits:${limit.account.id}`;
+
+  await alternate.click();
+  await expect.poll(fixture.relaunches).toEqual([request]);
+  await expect.poll(pressCalls).toEqual([read, "offer"]);
+  await expect(dialog).toHaveCount(1);
+  await expect(
+    dialog.getByText(launchWords.overageStart, { exact: true }),
+  ).toBeVisible();
+  await expect(cancel).toBeFocused();
+  await shot(page, {
+    path: info.outputPath("ade-1170-join-mode-charge-question-ru-390.png"),
+    animations: "disabled",
+  });
+  await cancel.click();
+  await expect(dialog).toBeHidden();
+  await expect(alternate).toBeEnabled();
+  expect(await fixture.relaunches()).toEqual([request]);
+  expect(await fixture.terminal()).toEqual(source);
+
+  await alternate.click();
+  await expect.poll(fixture.relaunches).toEqual([request, request]);
+  await expect.poll(pressCalls).toEqual([read, "offer", read, "offer"]);
+  await expect(dialog).toHaveCount(1);
+  await expect(cancel).toBeFocused();
+  expect(await fixture.terminal()).toEqual(source);
+  await dialog
+    .getByRole("button", { name: launchWords.fullLimit.resume, exact: true })
+    .click();
+  const confirmed = {
+    ...request,
+    by_plan: false,
+    confirm_unknown_limit: {
+      offer_id: limit.thresholdOfferIds[1],
+      confirm_extra_charge: true,
+    },
+  };
+  const requests = [request, request, confirmed];
+  await expect.poll(fixture.relaunches).toEqual(requests);
+  await expect.poll(pressCalls).toEqual([read, "offer", read, "offer", "yes"]);
+  await fixture.complete();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".role-view-terminal")).toBeVisible();
+  const verifying = page.getByText(ru.terminal.dialogue.mode.verifying, {
+    exact: true,
+  });
+  await expect(verifying).toBeVisible();
+  await fixture.verify();
+  await expect(verifying).toBeHidden();
+  const successor = await fixture.terminal();
+  expect(successor).toMatchObject({
+    id: source.id,
+    generation: source.generation + 1,
+    accounts: source.accounts,
+    agent: {
+      session: { id: source.agent?.session.id, verification: "verified" },
+    },
+  });
+  expect(successor.agent?.notes).not.toContain("managed_dialogue");
+  expect(await fixture.relaunches()).toEqual(requests);
+  await shot(page, {
+    path: info.outputPath("ade-1170-join-mode-resumed-ru-390.png"),
+    animations: "disabled",
+  });
+});
+
+test("ADE-1170 a running Dialogue switch keeps the account out of its request", async ({
+  page,
+}) => {
+  const { fixture } = await openThresholdModeSwitch(page, 1200);
+  const source = await fixture.terminal();
+  await expect.poll(fixture.reads).toBeGreaterThan(0);
+  await fixture.activity("running");
+  const header = page.locator(".dialogue-head");
+  await header
+    .getByRole("button", {
+      name: ru.terminal.dialogue.mode.back,
+      exact: true,
+    })
+    .click();
+  await expect(
+    header.getByRole("button", { name: ru.terminal.dialogue.mode.cancel }),
+  ).toBeVisible();
+  expect(await fixture.relaunches()).toEqual([]);
+  await fixture.activity("waiting_input");
+  await expect(page.locator(".role-view-terminal")).toBeVisible();
+  const [request] = await fixture.relaunches();
+  expect(await fixture.relaunches()).toEqual([
+    {
+      role_id: source.agent?.role_id,
+      expect_generation: source.generation,
+      session: "resume",
+      managed: false,
+      wait_ms: expect.any(Number),
+    },
+  ]);
+  expect(request?.wait_ms).toBeGreaterThan(0);
+  expect(request?.wait_ms).toBeLessThanOrEqual(5000);
+});
+
+test("ADE-1170 a refused threshold Dialogue names its source only when the terminal fallback resumes", async ({
+  page,
+  context,
+}) => {
+  for (const session of ["new", "resume"] as const) {
+    const scene = session === "new" ? page : await context.newPage();
+    const { limit, fixture } = await openThresholdModeSwitch(
+      scene,
+      390,
+      session,
+    );
+    await fixture.stop();
+    const source = await fixture.terminal();
+    const header = scene.locator(".role-tab-header");
+    const actions = header.locator(".role-tab-start-actions");
+    const primary = actions.getByRole("button", {
+      name: ru.terminal.role.resume,
+      exact: true,
+    });
+    const alternate = actions.getByRole("button", {
+      name: ru.terminal.dialogue.mode.continueTerminal,
+      exact: true,
+    });
+    const sourceCost = new RegExp(
+      ru.core.launchAccount.overagePossible(limit.account.label),
+    );
+    await expect(primary).toHaveAccessibleDescription(sourceCost);
+    await expect(alternate).toHaveAccessibleDescription(sourceCost);
+    await primary.click();
+    const request = {
+      role_id: source.agent?.role_id,
+      expect_generation: source.generation,
+      session: "resume",
+      expect_account_id: limit.account.id,
+    };
+    await expect.poll(fixture.relaunches).toEqual([request]);
+    await scene.evaluate(
+      (canResume) =>
+        (
+          window as unknown as {
+            ADE_MANAGED_REFUSE(
+              reason: "client_version",
+              terminalResumeSupported: boolean,
+            ): void;
+          }
+        ).ADE_MANAGED_REFUSE("client_version", canResume),
+      session === "resume",
+    );
+
+    // The refusal leaves one Terminal fallback. There are no two payer descriptions to compare.
+    await expect(alternate).toHaveCount(0);
+    const words = ru.terminal.dialogue.composer;
+    const fallback = header.locator(".managed-notice").getByRole("button", {
+      name: session === "resume" ? words.runInTerminal : words.newInTerminal,
+      exact: true,
+    });
+    await expect(fallback).toBeEnabled();
+    await fallback.click();
+
+    if (session === "new") {
+      await expect.poll(fixture.relaunches).toEqual([
+        request,
+        {
+          role_id: request.role_id,
+          expect_generation: request.expect_generation,
+          session: "new",
+          managed: false,
+        },
+      ]);
+      await expect(scene.locator(".role-view-terminal")).toBeVisible();
+      const successor = await fixture.terminal();
+      expect(successor.generation).toBe(source.generation + 1);
+      expect(successor.accounts?.[0]?.account_id).toBe(limit.startAccount.id);
+      expect(successor.agent?.session.id).not.toBe(source.agent?.session.id);
+    } else {
+      await expect
+        .poll(fixture.relaunches)
+        .toEqual([request, { ...request, managed: false }]);
+      const dialog = scene.getByRole("dialog", {
+        name: `Аккаунт «${limit.account.label}» использовал 99 % лимита.`,
+      });
+      await expect(
+        dialog.getByText(ru.core.launchAccount.overageStart, { exact: true }),
+      ).toBeVisible();
+      await dialog
+        .getByRole("button", {
+          name: ru.core.launchAccount.fullLimit.cancel,
+          exact: true,
+        })
+        .click();
+      await expect(dialog).toBeHidden();
+      expect(await fixture.terminal()).toEqual(source);
+    }
+  }
+});
 
 test("ADE-1171 waits in the page and can cancel before sending", async ({
   page,

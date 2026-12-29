@@ -33,6 +33,7 @@ pub(super) struct Vendor {
     /// Accounts for which a case replays the full captured reply with the charge switch set.
     extra_usage: Mutex<HashMap<PathBuf, bool>>,
     charge_reading_age: std::sync::atomic::AtomicI64,
+    charge_windows: Mutex<Option<(u64, i64)>>,
     five_hour: Mutex<Option<(u8, i64)>>,
     given_at: Mutex<Option<i64>>,
     /// The folder of each question.
@@ -144,7 +145,10 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                     let charges = double.extra_usage.lock().unwrap().get(&folder).copied();
                     if let Some(enabled) = charges {
                         let age = double.charge_reading_age.load(Ordering::SeqCst);
-                        let limits = claude_answers::Limits::recorded(now() - age);
+                        let mut limits = claude_answers::Limits::recorded(now() - age);
+                        if let Some(window) = *double.charge_windows.lock().unwrap() {
+                            limits.five_hour = window;
+                        }
                         let (reply, kept) =
                             super::extra_usage::recorded_claude_reply(limits, json!(enabled));
                         claude_answers::keep(&ctx, kept);

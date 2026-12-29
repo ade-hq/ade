@@ -175,6 +175,7 @@ impl Call {
                 | Request::AccountGeneratorPreview(_)
                 | Request::AccountGeneratorLayer(_)
                 | Request::AccountCheckSignIn(_)
+                | Request::AccountPaceSet(_)
                 | Request::AccountReadLimits(_)
                 | Request::AccountSignIn(_)
                 | Request::AccountInstall(_)
@@ -317,6 +318,10 @@ impl Service {
             || (crate::wire::accounts::PROFILE_RECOVERY_OPS.contains(&op.as_str())
                 && !features.account_profile_recovery)
             || (crate::wire::accounts::PLAN_OPS.contains(&op.as_str()) && !features.account_plan)
+            || (matches!(
+                op.as_str(),
+                crate::accounts::limit_policy::GET | crate::accounts::limit_policy::SET
+            ) && !features.account_limit_policy)
             || (op == crate::wire::tasks::DIFF_OP && !features.task_diff)
             || (op == crate::wire::tasks::NOT_DONE_OP && !features.not_done)
             || (crate::wire::strictness::OPS.contains(&op.as_str()) && !features.strictness)
@@ -454,6 +459,9 @@ impl Service {
             let refusal = grants::denied(principal.set, &call.trace.op, "capability_required");
             // The hook forwarder uses the core.status reply to confirm its report was processed.
             let result = match &call.decoded {
+                Ok(Request::AccountPaceSet(_)) => {
+                    Err(grants::denied(principal.set, &call.trace.op, "owner_only"))
+                }
                 Ok(Request::AdapterCompactionContext(request)) if call.control => {
                     if binding.admits_generation(&request.args.terminal_id, request.args.generation)
                     {
@@ -725,6 +733,9 @@ impl Service {
                 }
                 if !call.features.late_waits.refused_starts {
                     refused_starts::strip_result(&mut result);
+                }
+                if !call.features.account_limit_policy {
+                    crate::wire::accounts::strip_limit_policy(&mut result);
                 }
                 if !call.features.worktree_cleanup {
                     crate::wire::worktrees::strip_pins(&mut result);
@@ -1469,6 +1480,20 @@ impl Service {
                     object(self.check_sign_in(id, Some(principal))?)
                 }
             }
+            Request::AccountPaceSet(request) => {
+                if !matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone) {
+                    return Err(grants::denied(caller.seat(), op, "owner_only"));
+                }
+                if !call.features.account_pace {
+                    return Err(error(
+                        ErrorCode::UnknownOp,
+                        "Unknown operation",
+                        false,
+                        json!({"op": op}),
+                    ));
+                }
+                object(self.set_account_pace(principal, &request.args)?)
+            }
             Request::AccountReadLimits(call) => {
                 let result = self.read_account_limits(&call.args.account_id)?;
                 self.pty.check_gates(
@@ -2102,6 +2127,12 @@ fn dispatch_module(
             .list_accounts(&store.lock().expect("store poisoned"), call.args.client)
             .map(object)
             .map_err(|_| internal()),
+        Request::AccountLimitPolicyGet(call) => {
+            service.limit_policy_get(&store.lock().expect("store poisoned"), &call.args)
+        }
+        Request::AccountLimitPolicySet(call) => {
+            service.limit_policy_set(store, principal, &call.args)
+        }
         Request::AccountPlanGet(call) => service.account_plan_editor(
             &store.lock().expect("store poisoned"),
             call.args.project_id.as_deref(),
@@ -2111,7 +2142,10 @@ fn dispatch_module(
                 &mut store.lock().expect("store poisoned"),
                 principal,
                 &call.args,
-                features.features.account_plan_all,
+                (
+                    features.features.account_plan_all,
+                    features.features.account_limit_policy,
+                ),
             )?;
             if let Some(project) = &call.args.project_id {
                 service
@@ -2152,6 +2186,7 @@ fn dispatch_module(
                 &mut store.lock().expect("store poisoned"),
                 principal,
                 &call.args,
+                features.features.account_limit_policy,
             )
             .map(|result| {
                 service.pty.check_gates(

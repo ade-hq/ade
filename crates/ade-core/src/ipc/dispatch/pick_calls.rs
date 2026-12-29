@@ -1168,6 +1168,7 @@ mod tests {
             unavailable,
             vendor_off: false,
             ceiling: None,
+            full_until: None,
             hold_until: None,
             starts: Vec::new(),
             reading: Some(AccountLimitReading {

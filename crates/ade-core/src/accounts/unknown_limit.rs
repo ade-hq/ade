@@ -38,6 +38,7 @@ struct Offer {
     client: AccountClient,
     terms: [u8; 32],
     may_charge: bool,
+    threshold_continue: bool,
     stop: Option<gate::UnansweredStop>,
     expires: Instant,
     operation: Option<Uuid>,
@@ -55,6 +56,7 @@ struct Scope {
 pub(crate) struct Press {
     account: Uuid,
     terms: Option<[u8; 32]>,
+    pub(crate) threshold_continue: bool,
     /// The stop at a limit after which no answer had come when the question was put.
     pub(crate) stop: Option<gate::UnansweredStop>,
 }
@@ -139,9 +141,11 @@ impl Offers {
         args: &impl Serialize,
         mut cause: Error<ErrorCode>,
     ) -> Error<ErrorCode> {
-        if cause.details.remove(FIELD).is_none() || !person(receipt) {
+        let Some(question) = cause.details.remove(FIELD).filter(|_| person(receipt)) else {
             return cause;
-        }
+        };
+        let threshold_continue = question["threshold_continue"].as_bool().unwrap_or(false);
+        let used_percent = question["used_percent"].as_u64();
         let Some(account) = cause.details.get("account_id").and_then(Value::as_str) else {
             return cause;
         };
@@ -185,6 +189,7 @@ impl Offers {
                     client: row.account.client,
                     terms,
                     may_charge,
+                    threshold_continue,
                     stop,
                     expires: at + OFFER_LIFETIME,
                     operation: None,
@@ -194,14 +199,15 @@ impl Offers {
         cause
             .details
             .insert("client".into(), json!(row.account.client));
-        cause.details.insert(
-            FIELD.into(),
-            json!({
-                "offer_id": issued,
-                "account_name": row.account.label,
-                "may_charge_extra": may_charge,
-            }),
-        );
+        let mut offer = json!({
+            "offer_id": issued,
+            "account_name": row.account.label,
+            "may_charge_extra": may_charge,
+        });
+        if let Some(percent) = used_percent {
+            offer["used_percent"] = json!(percent);
+        }
+        cause.details.insert(FIELD.into(), offer);
         cause
     }
 
@@ -243,27 +249,32 @@ impl Offers {
             return Err(invalid("/args/expect_account_id"));
         }
         let client = args.get("client").cloned();
+        let expected_only = args.get("account_id").is_none_or(Value::is_null);
         let scope = Scope::of(receipt, args, account).ok_or_else(internal)?;
         let operation = receipt.request.op_id;
         let mut offers = self.0.lock().expect("limit offers poisoned");
-        let (terms, stop) = offers
-            .get_mut(&confirmation.offer_id)
-            .filter(|offer| {
-                offer.expires > Instant::now()
-                    && offer.scope == scope
-                    && offer.operation.is_none_or(|op| op == operation)
-                    && offer.may_charge == confirmation.confirm_extra_charge
-                    && client.is_none_or(|client| client == json!(offer.client))
-            })
-            .map(|offer| {
-                offer.operation = Some(operation);
-                (offer.terms, offer.stop)
-            })
-            .unzip();
+        let offer = offers.get_mut(&confirmation.offer_id).filter(|offer| {
+            offer.expires > Instant::now()
+                && offer.scope == scope
+                && offer.operation.is_none_or(|op| op == operation)
+                && offer.may_charge == confirmation.confirm_extra_charge
+                && (!offer.threshold_continue || expected_only)
+                && client.is_none_or(|client| client == json!(offer.client))
+        });
+        if let Some(offer) = offer {
+            offer.operation = Some(operation);
+            return Ok(Press {
+                account,
+                terms: Some(offer.terms),
+                threshold_continue: offer.threshold_continue,
+                stop: offer.stop,
+            });
+        }
         Ok(Press {
             account,
-            terms,
-            stop: stop.flatten(),
+            terms: None,
+            threshold_continue: false,
+            stop: None,
         })
     }
 }

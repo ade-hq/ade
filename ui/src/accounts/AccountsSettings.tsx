@@ -35,6 +35,7 @@ import { settingText } from "../core/settings-registry";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
 import { AccountPlanEditor } from "./AccountPlanEditor";
+import { LimitPolicySettings } from "./LimitPolicySettings";
 import { accountSettingsId } from "./AccountPlanStatus";
 import { createRemovalImpact } from "./removal-impact";
 import { AccountImport } from "./AccountImport";
@@ -226,6 +227,7 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
         </p>
       </div>
       <p class="muted">{text.lead}</p>
+      <LimitPolicySettings core={props.core} actions={props.actions} />
       <Show when={props.actions.planAvailable()}>
         <AccountPlanEditor core={props.core} actions={props.actions} />
       </Show>

@@ -49,7 +49,7 @@ use crate::{
     supervisor::timestamp,
     wire::{
         accounts::{
-            AccountBinding, AccountKind, PaidElsewhere, ResolveArgs, ResolvedBy,
+            AccountBinding, AccountGateStop, AccountKind, PaidElsewhere, ResolveArgs, ResolvedBy,
             parse_limit_timestamp,
         },
         agents::{
@@ -112,6 +112,8 @@ pub(super) struct RoleLaunch {
     pub(super) gated: bool,
     /// Who asked for it (`LaunchOptions::gates`).
     gates: Gates,
+    person_named_account: bool,
+    threshold_continue: Option<(AccountGateStop, bool)>,
     /// The evidence of zero credits before this agent's own question.
     codex_stop: Option<Arc<crate::accounts::restore_proof::CodexStopProof>>,
     /// A move's rollback resumes the binding the move began with, which the
@@ -329,6 +331,8 @@ struct AccountCheck {
     gates: Gates,
     codex_stop: Option<Arc<crate::accounts::restore_proof::CodexStopProof>>,
     by_person: bool,
+    person_named_account: bool,
+    threshold_continue: Option<(AccountGateStop, bool)>,
     /// The dispatch that the start answers was queued before its billing terms were known.
     queued: bool,
     rollback: bool,
@@ -339,7 +343,7 @@ impl AccountCheck {
     /// The limits, the holds and the payer of the account as they stand now. The time of the full
     /// reading that the person has confirmed, if they did.
     fn judge(
-        self,
+        &self,
         service: &Service,
         store: &Store,
         account: &crate::store::AccountRecord,
@@ -347,6 +351,7 @@ impl AccountCheck {
         recovery: Option<&recovery::Admission>,
         replaces_running: bool,
     ) -> Result<Option<i64>> {
+        let owner_named = self.person_named_account && recovery.is_none();
         if !self.gated {
             return Ok(None);
         }
@@ -367,13 +372,18 @@ impl AccountCheck {
             && !self.rollback
             && recovery.is_none()
         {
-            return gate::check_person_start(
+            if let Some((stop, unread)) = &self.threshold_continue {
+                return gate::check_threshold_continue(
+                    service, store, account, project, self.gates, stop, *unread,
+                );
+            }
+            return gate::check_person_start_with_account(
                 service,
                 store,
                 account,
                 project,
                 self.gates,
-                non_metered,
+                (non_metered, owner_named),
             );
         }
         // A move's rollback returns to work that was already running there.
@@ -396,11 +406,11 @@ impl AccountCheck {
                         project,
                         at,
                         self.gates,
-                        self.codex_stop.as_deref(),
+                        (self.codex_stop.as_deref(), owner_named),
                     )
                 } else {
                     let fresh_ms = service.accounts.limits.fresh_ms;
-                    gate::start_refusal(store, account, project, at, fresh_ms)
+                    gate::start_refusal_for(store, account, project, at, fresh_ms, owner_named)
                 }
                 .map_err(store_failure)?
             }
@@ -416,6 +426,11 @@ impl RoleLaunch {
             gates: self.gates,
             codex_stop: self.codex_stop.clone(),
             by_person: self.by_person || asks.is_some_and(is_person),
+            person_named_account: self.person_named_account && asks.is_some_and(is_person),
+            threshold_continue: self
+                .threshold_continue
+                .clone()
+                .filter(|_| asks.is_some_and(is_person)),
             queued: (self.task_start.as_ref()).is_some_and(TaskStart::by_the_queue),
             rollback: self.rollback,
             non_metered: self.non_metered
@@ -610,7 +625,7 @@ impl RoleLaunch {
                 self.row.project_id.as_deref(),
                 now(),
                 Gates::of(principal).without_full_confirmation(),
-                self.codex_stop.as_deref(),
+                (self.codex_stop.as_deref(), false),
             )
             .map_err(store_failure)?
             {
@@ -2759,10 +2774,14 @@ impl Manager {
                 resume,
                 gated: true,
                 gates_judged: false,
-                limit_check: antigravity
-                    .as_ref()
-                    .map(AntigravityPreflight::launch_read)
-                    .or(Some(limit_check)),
+                limit_check: Some(gate::StartLimitCheck {
+                    person_named_account: is_person(&receipt.request.principal)
+                        .then_some(args.account_id.as_deref())
+                        .flatten(),
+                    ..antigravity
+                        .as_ref()
+                        .map_or(limit_check, AntigravityPreflight::launch_read)
+                }),
                 gates: (account_pick.as_ref()).map_or(gates, |pick| pick.gates(gates)),
                 codex_rights: None,
             },
@@ -3240,12 +3259,28 @@ impl Manager {
             Ok::<_, Failure>(read)
         };
         let store_handle = store;
-        let press = {
+        let (press, person_named_account, threshold_stop) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
-            if !dialogue_resume && promotion.is_none() && route::concerns(&store, args)? {
+            let threshold_stop = if promotion.is_none() {
+                route::threshold_continue(&store, args, &receipt.request.principal)?
+            } else {
+                None
+            };
+            let person_named_account = if threshold_stop.is_some() {
+                args.expect_account_id.as_deref()
+            } else if promotion.is_none() {
+                let choice = store.role_choice(&args.role_id).map_err(store_failure)?;
+                route::person_named_relaunch(args, &receipt.request.principal, choice.as_ref())
+            } else {
+                None
+            };
+            let press = if promotion.is_none()
+                && (threshold_stop.is_some()
+                    || (!dialogue_resume && route::concerns(&store, args)?))
+            {
                 // The route asks vendors, so what no account changes is refused before it.
                 let (role, row, _, pristine) =
                     relaunchable(service, &store, receipt, args, approval_id)?;
@@ -3257,11 +3292,19 @@ impl Manager {
                     // Keep the caller's arguments so relaunchable can check the evidence again.
                     None
                 } else {
-                    route::Press::relaunch(service, &store, receipt, args, gates)?
+                    route::Press::relaunch_with_threshold(
+                        service,
+                        &store,
+                        receipt,
+                        args,
+                        gates,
+                        threshold_stop.clone(),
+                    )?
                 }
             } else {
                 None
-            }
+            };
+            (press, person_named_account, threshold_stop)
         };
         let named = args.account_id.is_some()
             && args.confirm_full_limit.is_none()
@@ -3276,6 +3319,7 @@ impl Manager {
         } else {
             None
         };
+        let original_args = args;
         let routed;
         let args = if let Some(route) = &route {
             route::shown(args.expect_account_id.as_deref(), Some(&route.account_id))?;
@@ -3314,6 +3358,12 @@ impl Manager {
             let read = basis(&store, &role, &row)?;
             if let Some(before) = seen.take() {
                 before.stands(&read)?;
+            }
+            if threshold_stop.is_some()
+                && route::threshold_continue(&store, original_args, &receipt.request.principal)?
+                    != threshold_stop
+            {
+                return Err(super::managed_plan::changed());
             }
             *seen = Some(read);
             let resume = if role.local.is_some() {
@@ -3657,10 +3707,13 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
-                limit_check: antigravity
-                    .as_ref()
-                    .map(|preflight| preflight.launch_read())
-                    .or(Some(limit_check)),
+                limit_check: Some(gate::StartLimitCheck {
+                    person_named_account,
+                    threshold_stop: threshold_stop.as_ref(),
+                    ..antigravity
+                        .as_ref()
+                        .map_or(limit_check, |preflight| preflight.launch_read())
+                }),
                 // The agent still stands, and the next look tries again.
                 gates: if core && args.go_on.is_some() {
                     Gates::StrictHandover
@@ -3964,6 +4017,7 @@ impl Manager {
                             &account.account_id,
                             Some(&project),
                             gates,
+                            launch.threshold_continue.is_some(),
                         )?;
                     }
                     check_resume(store, &launch)?;
@@ -4502,6 +4556,8 @@ impl Manager {
             rollback,
             // `account_check` has them.
             gates: _,
+            person_named_account: _,
+            threshold_continue: _,
             codex_stop: _,
             non_metered: _,
             named_antigravity_pin: _,
@@ -4539,6 +4595,7 @@ impl Manager {
         let save_sandbox;
         let mode;
         let unless_banned;
+        let mut threshold_permission = None;
         // A relaunch, a move and a handover have kept their choice where they were admitted.
         let admits = !admitted && handover.is_none();
         // The copy of a long conversation takes its time, and nobody waits for the store meanwhile.
@@ -4599,6 +4656,7 @@ impl Manager {
                         .recheck(service, &record, &plan.spec.program)
                         .map_err(|cause| cause.error(&record.account.id))?;
                 }
+                let owner_named = account_check.person_named_account && recovery.is_none();
                 let confirmed = account_check.judge(
                     service,
                     &store,
@@ -4607,6 +4665,21 @@ impl Manager {
                     recovery.as_ref(),
                     replaces_running,
                 )?;
+                if owner_named {
+                    threshold_permission = gate::threshold::permission(
+                        &store,
+                        &record,
+                        Some(&role.project_id),
+                        (now(), service.accounts.limits.fresh_ms),
+                        confirmed.is_some(),
+                    )
+                    .map_err(store_failure)?;
+                    if let (Some(permission), Some((stop, _))) =
+                        (&mut threshold_permission, &account_check.threshold_continue)
+                    {
+                        permission.retain_stop_window(stop, now());
+                    }
+                }
                 if confirmed.is_some() {
                     plan.generation.vendor_quota_confirmed_at = confirmed;
                 }
@@ -5072,6 +5145,7 @@ impl Manager {
                 generation,
                 spec,
                 role: Some(plan),
+                threshold_permission,
                 sandbox: mode,
                 trust_project,
                 sign_in_account: None,
@@ -5945,6 +6019,8 @@ fn plan_launch(
         record.remove("resolved_by");
     }
     let codex_stop = codex_stop.proof(&account.account_id);
+    let person_named_account =
+        limit_check.person_named_account == Some(account.account_id.as_str());
     let account =
         (scenario.is_none() && !unregistered && role.local.is_none()).then_some(AccountBinding {
             account_id: account.account_id,
@@ -5975,6 +6051,11 @@ fn plan_launch(
         replaces_running: false,
         gated: options.gated,
         gates: options.gates,
+        person_named_account,
+        threshold_continue: limit_check
+            .threshold_stop
+            .cloned()
+            .map(|stop| (stop, limit_check.fresh.is_none())),
         codex_stop,
         rollback: false,
         non_metered: false,

@@ -1,6 +1,8 @@
 {
   "$comment": "Conformance cases for docs/contracts/core-ipc.md, family events. Each case must validate against its ref and the base envelope (section 2.10).",
   "cases": [
+    {"name": "notify that the common subscription limit policy changed", "ref": "events.schema.json#/$defs/account_limit_policy_updated", "message": {"t": "evt", "sub": 1, "ev": 53, "name": "account.limit_policy.updated", "data": {"project_id": null, "revision": 3}}},
+    {"name": "notify that a project subscription limit policy changed", "ref": "events.schema.json#/$defs/account_limit_policy_updated", "message": {"t": "evt", "sub": 1, "ev": 53, "name": "account.limit_policy.updated", "data": {"project_id": "01a254bc-f780-7000-8000-5eed00000001", "revision": 1}}},
     {"name": "project.branches.updated with the catalogue revision", "ref": "events.schema.json#/$defs/project_branches_updated",
      "message": { "t": "evt", "sub": 1, "ev": 52, "name": "project.branches.updated", "data": { "project_id": "01a254bc-f780-7001-8001-5eed00000001", "revision": 2 } }},
     {"name": "project.ci.updated with a CI result", "ref": "events.schema.json#/$defs/project_ci_updated",

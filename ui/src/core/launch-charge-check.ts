@@ -5,6 +5,7 @@ import {
   signedInByToken,
 } from "../accounts/extra-charges";
 import type { AccountActions } from "../data/projects-source";
+import type { CoreClient } from "../ipc/client";
 import type {
   Common_Account,
   Common_AccountClient,
@@ -81,6 +82,43 @@ export function previewChargeAccounts(preview: LaunchPreview) {
   ];
 }
 
+function needsChargeRead(account: Common_Account, now: number) {
+  const age = now - checkedAt(account);
+  if (account.overage === "possible") {
+    return account.extra_charges?.source !== "person" && age > CHARGE_FRESH_MS;
+  }
+  return (
+    !(now - Date.parse(account.limits?.read_at ?? "") <= CHARGE_FRESH_MS) ||
+    (account.overage === "unknown" && !(age <= CHARGE_FRESH_MS)) ||
+    age > CHARGE_FRESH_MS
+  );
+}
+
+/** A named Continue checks the account it will actually use. */
+export function namedPressChargeAccount(account: Common_Account | undefined) {
+  return account &&
+    account.overage !== "none" &&
+    canRead(account) &&
+    needsChargeRead(account, Date.now())
+    ? account
+    : undefined;
+}
+
+export async function readNamedPressCharges(client: CoreClient, id: string) {
+  const waiting = new AbortController();
+  const timer = setTimeout(() => waiting.abort(), PRESS_WAIT_MS);
+  try {
+    await client.request("account.read_limits", { account_id: id }, undefined, {
+      read: true,
+      signal: waiting.signal,
+    });
+  } catch {
+    // After an unanswered check, the core still judges the relaunch.
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** A hint for the button only. The core chooses the account, checks its gates and owns the wait. */
 export function pressChargeAccount(
   preview: LaunchPreview | undefined,
@@ -112,16 +150,7 @@ export function pressChargeAccount(
     const account = accounts?.find(({ id }) => id === skip.account_id);
     if (!account || (client && account.client !== client) || !canRead(account))
       continue;
-    const age = now - checkedAt(account);
-    if (account.overage === "possible") {
-      if (account.extra_charges?.source !== "person" && age > CHARGE_FRESH_MS)
-        return account;
-    } else if (
-      !(now - Date.parse(account.limits?.read_at ?? "") <= CHARGE_FRESH_MS) ||
-      (account.overage === "unknown" && !(age <= CHARGE_FRESH_MS)) ||
-      age > CHARGE_FRESH_MS
-    )
-      return account;
+    if (needsChargeRead(account, now)) return account;
   }
 }
 

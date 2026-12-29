@@ -86,6 +86,7 @@ import {
   TerminalDialogueButton,
   accountLimitLabel,
   roleStateLabel,
+  stoppedThresholdAccount,
 } from "./RoleTabHeader";
 import type { RoleTask } from "./CoreRoster";
 import type { RolePlaces } from "./RolePlace";
@@ -98,6 +99,10 @@ import {
   fullLimitRefusal,
   useFullLimitConfirmation,
 } from "./FullLimitConfirmation";
+import {
+  namedPressChargeAccount,
+  readNamedPressCharges,
+} from "./launch-charge-check";
 import { createResolutionRetry, type ShownResolution } from "./legacy-launch";
 import { startInPlace, type GivesPlace } from "./sent-role";
 import { StartError } from "./StartError";
@@ -127,6 +132,7 @@ type ModeSession = {
 };
 
 type ModeSwitch = ModeSession & {
+  thresholdAccount?: string;
   client: CoreClient;
   managed: boolean;
   running: boolean;
@@ -622,14 +628,17 @@ export function createProjectTerminals(
             } else {
               const arrival = modeArrival();
               const fallbackSession = session ?? launch.args.session;
-              relaunch(
-                { ...launch.args, session: fallbackSession, managed: false },
-                roster,
-                ({ terminal: result }) => {
-                  verifyTerminalFallback(tab, fallbackSession, result);
-                  if (sameModeView(arrival)) setRoleView("terminal");
-                },
-              );
+              const fallback = {
+                ...launch.args,
+                session: fallbackSession,
+                managed: false,
+              };
+              if (launch.args.session === "resume" && fallbackSession === "new")
+                delete fallback.expect_account_id;
+              relaunch(fallback, roster, ({ terminal: result }) => {
+                verifyTerminalFallback(tab, fallbackSession, result);
+                if (sameModeView(arrival)) setRoleView("terminal");
+              });
             }
           }
         : undefined,
@@ -840,10 +849,24 @@ export function createProjectTerminals(
     track: (opId: string) => void,
     dismissed: () => void,
     keepFullAccountUnpinned = false,
-    abandoned?: () => boolean,
+    {
+      abandoned,
+      checkChargesFor,
+    }: { abandoned?: () => boolean; checkChargesFor?: string } = {},
   ): Promise<Result<K> | undefined> {
     const project = projectId();
     const here = consentRoute();
+    if (checkChargesFor) {
+      await readNamedPressCharges(connected, checkChargesFor);
+      if (
+        abandoned?.() ||
+        !here() ||
+        !mounted ||
+        client() !== connected ||
+        projectId() !== project
+      )
+        return;
+    }
     let sent = args;
     for (;;) {
       const operation = prepareOperation(op, sent);
@@ -905,6 +928,7 @@ export function createProjectTerminals(
         );
         if (
           !accepted ||
+          abandoned?.() ||
           !here() ||
           !mounted ||
           client() !== connected ||
@@ -959,7 +983,10 @@ export function createProjectTerminals(
     roster?: true,
     resolution?: ShownResolution,
     keepFullAccountUnpinned = false,
-    mode?: ModeRelaunch,
+    {
+      mode,
+      checkChargesFor,
+    }: { mode?: ModeRelaunch; checkChargesFor?: string } = {},
   ) {
     const connected = client();
     if (!connected || busy()) return;
@@ -1021,7 +1048,7 @@ export function createProjectTerminals(
               track,
               focus.dismiss,
               keepFullAccountUnpinned,
-              abandonedModeLaunch,
+              { abandoned: abandonedModeLaunch, checkChargesFor },
             ),
           ).catch(async (error: unknown) => {
             if (abandonedModeLaunch()) return;
@@ -1076,6 +1103,7 @@ export function createProjectTerminals(
     roster?: true,
     onSuccess?: (result: Result<"agent.relaunch">) => void,
     resolution?: ShownResolution,
+    checkChargesFor?: string,
   ) {
     mutateRole(
       "agent.relaunch",
@@ -1086,6 +1114,8 @@ export function createProjectTerminals(
       undefined,
       roster,
       resolution,
+      false,
+      { checkChargesFor },
     );
   }
 
@@ -1104,7 +1134,17 @@ export function createProjectTerminals(
       undefined,
       undefined,
       false,
-      mode,
+      {
+        mode,
+        checkChargesFor: args.expect_account_id
+          ? namedPressChargeAccount(
+              core
+                .accounts()
+                ?.list()
+                .find((account) => account.id === args.expect_account_id),
+            )?.id
+          : undefined,
+      },
     );
   }
 
@@ -2108,6 +2148,11 @@ export function ProjectTerminals(props: {
       session,
       managed,
       running: tab.state === "running",
+      thresholdAccount: stoppedThresholdAccount(
+        tab,
+        props.controls,
+        props.sandbox,
+      ),
       arrival: props.controls.modeArrival(),
       phase: "waiting",
     });
@@ -2125,6 +2170,8 @@ export function ProjectTerminals(props: {
     tab?.id === intent.terminalId &&
     tab.generation === intent.generation &&
     tab.agent?.session.id === intent.session &&
+    stoppedThresholdAccount(tab, props.controls, props.sandbox) ===
+      intent.thresholdAccount &&
     (tab.state === "running") === intent.running &&
     (!intent.running || dialogueShown()) &&
     modeOptions().includes(intent.managed);
@@ -2215,6 +2262,9 @@ export function ProjectTerminals(props: {
           expect_generation: intent.generation,
           session: "resume",
           managed: intent.managed,
+          ...(intent.thresholdAccount && {
+            expect_account_id: intent.thresholdAccount,
+          }),
           ...(intent.running ? { wait_ms: MODE_SWITCH_WAIT_MS } : {}),
         },
         ({ terminal: result }, managed, arrival) =>

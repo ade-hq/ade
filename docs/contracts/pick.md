@@ -91,6 +91,8 @@ and cannot be reduced in the lifetime of a dispatched task by a retry. R4 reads 
 kind, risk and needs. A caller without them can use its own classifier and submit explicit
 values, with the task's review purpose always determining a review.
 
+The project threshold is a hard gate alongside the other account and project gates. Compare unrounded observed use with the configured percentage. A 98% start safeguard and the 90% move bound still apply where required. A lower project threshold holds earlier. Changes in the threshold or action invalidate a choice based on an older limit policy. Full pace does not waive the threshold.
+
 ### The two bounds of room
 
 How full a window may be depends on what the account is chosen for. A new start may use more of it
@@ -188,12 +190,12 @@ file, an unknown `pace`, a missing or invalid `until` and an account ADE does no
 `slowed`, and none of them blocks a start. The next write keeps the entries that are valid and in
 force and drops the rest.
 
-**Open.** Four cases are not decided, and the code that stores and ends `full` waits for them:
-
-1. The moment of the mark: which reading counts when one arrives while the person sets the value.
-2. A later reading that has the weekly window without a reset time.
-3. An account whose sign-in expires while `full` is in force.
-4. An early reset of a Codex week, up to the first reading that shows it.
+The mark uses the newest accepted reading for that account and sign-in when the write commits
+after the refresh. A later reading without an authoritative weekly reset leaves the stored end as
+it was and does not qualify any unknown limit. A confirmed expired or ended sign-in, or a replaced
+account binding, ends the mark. For a Codex reset before the stored end, the mark ends when accepted
+vendor evidence shows a reset more than 12 hours away in either direction, or when the stored end
+arrives. Until one of those happens, the old end holds.
 
 ### The agent's own model and effort
 
@@ -917,7 +919,7 @@ returns the answer in `active`, the account of the generation that runs now:
 | Field | Value |
 | --- | --- |
 | `active.chosen_by` | `person`: the account is the person's choice for the role. `plan`: it is not, and the plan chose it for a launch of the current stay. Omitted when neither holds, and by an older core. |
-| `active.slowed_from` | With `plan` only: `slowed_from` of the newest decision of the current stay, in the form of the refusal's details, `until` as a timestamp. Omitted when that decision has none or its row has passed its retention. |
+| `active.slowed_from` | With `plan` only: `slowed_from` of the newest decision of the current stay, in the form of the refusal's details, `until` as a timestamp. Omitted when that decision has none or its row has passed its retention. The preview also omits it when current evidence no longer shows that slowdown for the candidate, by the same bounds as the choice. |
 
 **An old record never explains the agent that runs now.** The current stay is the unbroken run of
 the role's launches, up to the current one, on the account it runs on. A launch on another account,

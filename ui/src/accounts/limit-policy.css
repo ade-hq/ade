@@ -1,0 +1,50 @@
+.limit-policy {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.limit-policy :is(h4, p) {
+  margin: 0;
+}
+
+.limit-policy :is(.ov-button, a) {
+  justify-self: start;
+}
+
+.limit-policy .settings-group {
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+}
+
+.limit-policy .check {
+  flex-wrap: nowrap;
+}
+
+.limit-policy .check input {
+  flex: none;
+}
+
+.limit-policy .settings-group > [role="radiogroup"] > span {
+  display: block;
+  padding-block: var(--space-3);
+}
+
+.limit-policy-field {
+  padding-block: var(--space-3);
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.limit-policy-field input {
+  padding-inline: var(--space-2);
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  min-block-size: var(--touch-target);
+}
+
+.limit-policy-percent {
+  inline-size: 6ch;
+}

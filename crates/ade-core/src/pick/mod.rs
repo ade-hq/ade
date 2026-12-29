@@ -5,6 +5,7 @@
 
 mod bans;
 mod evaluate;
+pub(crate) mod pace;
 mod policy;
 mod room;
 #[cfg(test)]
@@ -19,7 +20,8 @@ pub use evaluate::{
 };
 pub(crate) use evaluate::{
     CAPACITY_BLOCK_MS, CLIENT_NOT_IN_TABLE, ForNewWorkers, HOSTED_MODELS, NO_ACCOUNT_IN_PLAN,
-    NO_ELIGIBLE_OPTION, OVERLOADED, evaluate_with_account_check, may_be_one_model,
+    NO_ELIGIBLE_OPTION, OVERLOADED, current_slowdown, evaluate_with_account_check,
+    may_be_one_model,
 };
 pub use policy::{
     AccountRule, ActivePolicy, ClaudeReserve, ENGINE_VERSION, Effort, Kind, MAX_POLICY_BYTES,

@@ -27,11 +27,11 @@ struct Accounts {
 
 impl Accounts {
     async fn closed(third: Third) -> Self {
-        Self::closed_with(third, (12_000, 30_000)).await
+        Self::closed_with(third, (12_000, 30_000), false).await
     }
 
     /// `times`: how long a client may take, and how soon it is asked again.
-    async fn closed_with(third: Third, times: (u32, u32)) -> Self {
+    async fn closed_with(third: Third, times: (u32, u32), park_periodic_checks: bool) -> Self {
         let core = Core::start_fixture(
             FakeContainment::Cgroup,
             &format!(
@@ -41,6 +41,9 @@ impl Accounts {
             ),
             Some(SAFE_CLAUDE_MANAGED_SETTINGS),
         );
+        if park_periodic_checks {
+            core.service().pty.test_park_periodic_gate_checks();
+        }
         core.service().pty.test_queue_turn_gates();
         let questions: Arc<Mutex<Vec<(PathBuf, Instant)>>> = Arc::default();
         let heard = questions.clone();
@@ -250,8 +253,10 @@ async fn two_silent_accounts_hold_neither_the_window_nor_the_third_one() {
 /// start asks again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_during_the_questions_leaves_the_agents_for_the_next_start() {
-    let mut scene = Accounts::closed_with(Third::HasRoom, (6_000, 1)).await;
-    scene.core.restart();
+    let mut scene = Accounts::closed_with(Third::HasRoom, (6_000, 1), true).await;
+    scene
+        .core
+        .restart_with(|service| service.pty.test_park_periodic_gate_checks());
     let _page = ready(&scene.core).await;
     scene.launches.recv_timeout(BOUND).unwrap();
     wait("both questions", || {
@@ -261,7 +266,9 @@ async fn a_stop_during_the_questions_leaves_the_agents_for_the_next_start() {
     for account in &scene.accounts[..2] {
         fs::remove_file(account.home.join(SAYS_NOTHING)).unwrap();
     }
-    scene.core.restart();
+    scene
+        .core
+        .restart_with(|service| service.pty.test_park_periodic_gate_checks());
     let _page = ready(&scene.core).await;
     let mut back = Vec::new();
     while back.len() < 2 {

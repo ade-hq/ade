@@ -18,7 +18,10 @@ use crate::{
     pty::standing::by_core,
     store::Change,
     wire::{
-        accounts::{AccountBinding, Payer, ResolvedBy, parse_limit_timestamp},
+        accounts::{
+            AccountBinding, AccountGateStop, LimitGateKind, Payer, ResolvedBy,
+            parse_limit_timestamp,
+        },
         agents::{AdapterSessionMode, RelaunchArgs},
         common::Principal,
         projects::ProjectOrigin,
@@ -26,7 +29,7 @@ use crate::{
 };
 
 /// The evaluator's reason for an account without room.
-const NO_ROOM: &str = "no_room";
+pub(super) const NO_ROOM: &str = "no_room";
 
 /// What a launch does to a choice of the person: the role's account (accounts.md 3.4) or its client
 /// (pick.md, "The client a person chose").
@@ -100,7 +103,8 @@ struct Source {
 
 pub(in crate::pty::lifecycle) struct Press {
     role: AdapterRole,
-    plan: EffectiveAccountPlan,
+    plan: Option<EffectiveAccountPlan>,
+    threshold_stop: Option<AccountGateStop>,
     choice: Option<(AccountClient, String)>,
     cwd: PathBuf,
     /// The client and the model the request names stay, and the plan picks the account.
@@ -126,6 +130,7 @@ pub(in crate::pty::lifecycle) struct Press {
     gates: Gates,
     /// The session account named in the person's limit confirmation.
     confirmed_account: Option<String>,
+    person_named_account: Option<String>,
     asker: Asker,
     /// An agent asked for the start and no person: the client says first who pays.
     unpressed: bool,
@@ -159,6 +164,90 @@ pub(in crate::pty::lifecycle) fn shown(
         )),
         _ => Ok(()),
     }
+}
+
+/// A person's resume can name a saved choice by confirming its identity.
+pub(in crate::pty::lifecycle) fn person_named_relaunch<'a>(
+    args: &'a RelaunchArgs,
+    principal: &Principal,
+    saved: Option<&(AccountClient, String)>,
+) -> Option<&'a str> {
+    if !is_person(principal)
+        || args.by_plan
+        || args.go_on.is_some()
+        || args.recovery_revision.is_some()
+        || args.handover.is_some()
+        || args.local.is_some()
+    {
+        return None;
+    }
+    args.account_id.as_deref().or_else(|| {
+        let expected = args.expect_account_id.as_deref()?;
+        let (client, account) = saved?;
+        (args.session == AdapterSessionMode::Resume
+            && expected == account.as_str()
+            && args.client.is_none_or(|wanted| wanted == *client))
+        .then_some(expected)
+    })
+}
+
+/// An expected account alone names the account only for this stopped conversation.
+pub(in crate::pty::lifecycle) fn threshold_continue(
+    store: &Store,
+    args: &RelaunchArgs,
+    principal: &Principal,
+) -> Result<Option<AccountGateStop>> {
+    if !is_person(principal)
+        || args.session != AdapterSessionMode::Resume
+        || args.account_id.is_some()
+        || args.by_plan
+        || args.go_on.is_some()
+        || args.recovery_revision.is_some()
+        || args.handover.is_some()
+        || args.local.is_some()
+    {
+        return Ok(None);
+    }
+    let Some(expected) = args.expect_account_id.as_deref() else {
+        return Ok(None);
+    };
+    let role = roles::live_role(store, &args.role_id)?;
+    let row = roles::role_terminal(store, &role)?;
+    if row.generation != args.expect_generation
+        || row.state != crate::wire::terminals::State::Exited
+    {
+        return Ok(None);
+    }
+    let Some(generation) = store
+        .claude_generation(&row.id, row.generation)
+        .map_err(store_failure)?
+    else {
+        return Ok(None);
+    };
+    let Some(stop) = generation
+        .binding
+        .gate_stop
+        .filter(|stop| stop.gate == LimitGateKind::ProjectThreshold)
+    else {
+        return Ok(None);
+    };
+    let binding = roles::verified_binding(&role)?;
+    if binding.client != generation.binding.session.client
+        || binding.verification != generation.binding.session.verification
+        || binding.id != generation.binding.session.id
+        || args.client.is_some_and(|client| client != binding.client)
+    {
+        return Ok(None);
+    }
+    let account = store
+        .claude_account(&row.id, row.generation)
+        .map_err(store_failure)?
+        .filter(|account| account.client == binding.client);
+    let source = roles::roles_approval::resume_source(store, &row, binding)?;
+    shown(Some(expected), source.as_deref())?;
+    Ok(account
+        .filter(|account| account.account_id == expected)
+        .map(|_| stop))
 }
 
 /// Whether a press on this role is routed: its project has a plan, or the request asks for one.
@@ -450,6 +539,17 @@ impl Press {
         args: &RelaunchArgs,
         gates: Gates,
     ) -> Result<Option<Self>> {
+        Self::relaunch_with_threshold(service, store, receipt, args, gates, None)
+    }
+
+    pub fn relaunch_with_threshold(
+        service: &Service,
+        store: &Store,
+        receipt: &Receipt,
+        args: &RelaunchArgs,
+        gates: Gates,
+        threshold_stop: Option<AccountGateStop>,
+    ) -> Result<Option<Self>> {
         if args.by_plan && args.account_id.is_some() {
             return Err(super::super::invalid("/args/by_plan"));
         }
@@ -460,21 +560,25 @@ impl Press {
         } else {
             read(store, &role.project_id)?
         };
-        let Some(plan) = plan else {
+        if plan.is_none() && threshold_stop.is_none() {
             return if args.by_plan {
                 Err(no_plan())
             } else {
                 Ok(None)
             };
-        };
+        }
         if args.account_id.is_some() {
             return Ok(None);
         }
         let request = &receipt.request;
         let asked = Asked::by(store, &request.principal, request.op_id, &role)?;
         let mut press = Self::of(service, store, role, plan)?;
+        press.threshold_stop = threshold_stop;
         press.asked = Some(asked);
         press.by_person = super::is_person(&request.principal);
+        press.person_named_account =
+            person_named_relaunch(args, &request.principal, press.choice.as_ref())
+                .map(str::to_owned);
         press.requested_plan_resume = press.by_person && args.session == AdapterSessionMode::Resume;
         press.asks = Some(request.principal.clone());
         press.gates = gates;
@@ -527,7 +631,7 @@ impl Press {
         service: &Service,
         store: &Store,
         role: AdapterRole,
-        plan: EffectiveAccountPlan,
+        plan: Option<EffectiveAccountPlan>,
     ) -> Result<Self> {
         let terminal = stored_role_terminal(store, Some(&role))?;
         let cwd = stored_launch_cwd(
@@ -553,6 +657,7 @@ impl Press {
             full,
             role,
             plan,
+            threshold_stop: None,
             client: None,
             model: None,
             effort: None,
@@ -565,9 +670,14 @@ impl Press {
             asked: None,
             gates: Gates::Pressed,
             confirmed_account: None,
+            person_named_account: None,
             asker: Asker::Person,
             unpressed: false,
         })
+    }
+
+    fn plan(&self) -> &EffectiveAccountPlan {
+        self.plan.as_ref().expect("a plan for a routed choice")
     }
 
     /// A model named without a client is a model of the role's own client. A new session that names
@@ -614,6 +724,20 @@ impl Press {
         rejected: &BTreeSet<String>,
         pressed: &mut PressedCharges,
     ) -> Result<Route> {
+        if self.threshold_stop.is_some() {
+            let source = self.source.as_ref().ok_or_else(changed)?;
+            self.own_account_by_plan(service, db, source, false, pressed)?;
+            return Ok(Route {
+                account_id: source.account_id.clone(),
+                client: source.client,
+                pick: None,
+                non_metered: true,
+                asked: false,
+                charge_read: pressed.read(&source.account_id),
+                open: false,
+                own_antigravity: None,
+            });
+        }
         let confirmed = self
             .source
             .as_ref()
@@ -711,7 +835,13 @@ impl Press {
                 (true, checked)
             }
             Some(source) if source.account_id == account_id => {
-                let prior_read = pressed.gate_read(&account_id);
+                let prior_read = StartLimitCheck {
+                    person_named_account: self
+                        .person_named_account
+                        .as_deref()
+                        .filter(|id| *id == account_id.as_str()),
+                    ..pressed.gate_read(&account_id)
+                };
                 let checked = self.own_account(service, db, source, preview, prior_read);
                 (true, checked)
             }
@@ -802,7 +932,11 @@ impl Press {
         pressed: &mut PressedCharges,
     ) -> Result<()> {
         let id = source.account_id.as_str();
-        if gate::managed::entry(&self.plan.plan, id).is_none() {
+        if self
+            .plan
+            .as_ref()
+            .is_some_and(|plan| gate::managed::entry(&plan.plan, id).is_none())
+        {
             return Err(unusable(id, "outside_plan"));
         }
         let asks = self.unpressed && !preview;
@@ -810,7 +944,7 @@ impl Press {
         let confirming = self.gates.confirmation_pointer().is_some();
         let key = |row: &AccountRecord| {
             row.account.payer() == Payer::Key
-                || if confirming {
+                || if confirming || self.threshold_stop.is_some() {
                     gate::full_limit_key(service, row)
                 } else {
                     !asks && service.accounts.proofs.names_a_key(row)
@@ -839,17 +973,48 @@ impl Press {
             window_close::check_pressed_resume_limit(service, &store, &source.row, self.gates)?;
             let read_due = !preview
                 && !confirming
-                && charge_read_gates(service, &store, &row, project)?.is_some_and(|unknown| {
-                    unknown
-                        || service.start_verdict(&row) == LimitVerdict::Unknown
-                        || service.extra_charges_need_reading(&row)
-                });
+                && if self.threshold_stop.is_some() {
+                    gate::can_ask_limits(&row)
+                } else {
+                    charge_read_gates(service, &store, &row, project)?.is_some_and(|unknown| {
+                        unknown
+                            || service.start_verdict(&row) == LimitVerdict::Unknown
+                            || service.extra_charges_need_reading(&row)
+                    })
+                };
             let refresh_full = (confirming || offers(&store, &row)?)
                 && gate::refresh_full_before_press(service, &row, now());
             (row, read_due, refresh_full)
         };
         let mut asked_by_agent = false;
-        if self.asker == Asker::Person && pressed.may_ask(id) {
+        if self.threshold_stop.is_some() {
+            let client = row.account.client;
+            if matches!(client, AccountClient::ClaudeCode | AccountClient::Codex) {
+                let env = billing_environment(service, client)?;
+                let payer = pressed.wait.with_time(|until| {
+                    if client == AccountClient::ClaudeCode {
+                        service.check_pressed_own_claude_payer(&row, &self.cwd, &env, until)
+                    } else {
+                        service.check_pressed_own_codex_payer(&row, &self.cwd, &env, until)
+                    }
+                });
+                match payer {
+                    Ok(()) => {}
+                    Err(accounts::moves::RouteFailure::Wait(_)) => {
+                        return Err(payer_unanswered(id));
+                    }
+                    Err(accounts::moves::RouteFailure::GiveUp(_)) => {
+                        return Err(unusable(id, "billing_unverified"));
+                    }
+                }
+            } else if !super::charge_route_verified(service, row, &self.cwd)? {
+                return Err(unusable(id, "billing_unverified"));
+            }
+            if pressed.may_ask(id) && (read_due || refresh_full) {
+                // A panel read or a cached sample cannot answer what this press will cost.
+                pressed.read_limits_after(service, id.into(), Some(now()));
+            }
+        } else if self.asker == Asker::Person && pressed.may_ask(id) {
             if refresh_full {
                 pressed.read_limits(service, id.into());
             } else if read_due {
@@ -877,6 +1042,25 @@ impl Press {
         }
         if row.account.client == AccountClient::Antigravity {
             billing_route::antigravity_settings(service, &row).map_err(|cause| cause.error(id))?;
+        }
+        if let Some(stop) = &self.threshold_stop {
+            let checked = self.own_account(
+                service,
+                db,
+                source,
+                preview,
+                StartLimitCheck {
+                    person_named_account: Some(id),
+                    threshold_stop: Some(stop),
+                    ..prior_read
+                },
+            )?;
+            // The vendor gate checks exhaustion. The automatic start reserve does
+            // not apply to a person continuing on the named account.
+            if checked && !pressed.read(id) {
+                pressed.note_gate_read(id);
+            }
+            return Ok(());
         }
         let mut checked = false;
         if confirming || can_offer {
@@ -1053,7 +1237,7 @@ impl Press {
         service: &Service,
         db: &SharedStore,
     ) -> Result<Option<(AccountClient, String)>> {
-        let plan = &self.plan.plan;
+        let plan = &self.plan().plan;
         if plan.accounts.is_none() {
             return Ok(None);
         }
@@ -1098,7 +1282,7 @@ impl Press {
             let mut cold = super::PressedCharges::cold_antigravity(
                 service,
                 &db.lock().expect("store poisoned"),
-                &self.plan.plan,
+                &self.plan().plan,
                 bound,
             )?;
             // The original session can resume with its proof alone. A new session still
@@ -1137,7 +1321,7 @@ impl Press {
                     super::refuse_ambiguous_full(
                         service,
                         &store,
-                        (&self.role.project_id, &self.plan.plan),
+                        (&self.role.project_id, &self.plan().plan),
                         (kind, self.client),
                         &account_id,
                         self.gates,
@@ -1197,6 +1381,15 @@ impl Press {
                     }
                     own_charge_check = cause.details.get(CHARGE_CHECK).cloned();
                     own = no_room_there(&source.account_id, &cause);
+                    if let Some(own) = &mut own
+                        && own.reason == PROJECT_THRESHOLD
+                        && let Err(reserve) = self.own_room(service, db, source, true)
+                    {
+                        let reserve = no_room_there(&source.account_id, &reserve).ok_or(reserve)?;
+                        if reserve.until == own.until {
+                            own.reason = reserve.reason;
+                        }
+                    }
                     if !preview && gate::has_limit_offer(&cause) {
                         own_confirmation = Some((source.client, cause));
                     }
@@ -1215,7 +1408,7 @@ impl Press {
             .or(self.client);
         if let Some(client) = client {
             let store = db.lock().expect("store poisoned");
-            for (id, _) in gate::managed::entries(&self.plan.plan) {
+            for (id, _) in gate::managed::entries(&self.plan().plan) {
                 let account = store.account(id).map_err(store_failure)?;
                 if account.is_none_or(|row| row.account.client != client) {
                     excluded.insert(id.into());
@@ -1234,7 +1427,7 @@ impl Press {
             let pick = match choose_with(
                 service,
                 db,
-                self.plan.clone(),
+                self.plan().clone(),
                 request.clone(),
                 review.clone(),
                 &self.cwd,
@@ -1393,7 +1586,7 @@ impl Press {
 /// The session's own account, when it is the lack of room that keeps the session from it.
 fn no_room_there(account: &str, cause: &super::super::Failure) -> Option<OwnAccount> {
     let reason = cause.details.get("reason")?.as_str()?;
-    matches!(reason, NO_ROOM | "vendor_limit_reached").then(|| OwnAccount {
+    matches!(reason, NO_ROOM | "vendor_limit_reached" | PROJECT_THRESHOLD).then(|| OwnAccount {
         id: account.into(),
         reason: reason.into(),
         until: until_of(&cause.details).and_then(|until| parse_limit_timestamp(&until)),
@@ -1519,7 +1712,7 @@ pub(super) fn preview_launch(
         }
         roles::role_project_record(&store, &role.project_id)?;
         let plan = read(&store, &role.project_id)?.ok_or_else(no_plan)?;
-        let mut press = Press::of(service, &store, role, plan)?;
+        let mut press = Press::of(service, &store, role, Some(plan))?;
         if args.session == AdapterSessionMode::Resume {
             if !press.goes_on(&store)? {
                 return Err(roles::not_resumable("missing_account"));
@@ -1610,7 +1803,7 @@ pub(super) fn preview_launch(
     let mut answer = crate::ipc::object(json!({
         "outcome": null, "active": null, "limits": [], "skipped": skipped,
         "next": next, "reason": reason, "retry_at": retry_at,
-        "auto_move": press.plan.plan.auto_move,
+        "auto_move": press.plan().plan.auto_move,
         "choice": choice,
     }));
     answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));

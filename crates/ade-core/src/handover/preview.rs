@@ -545,9 +545,10 @@ impl Snapshot {
                 (gate::GateKind::OverflowMaximum, LimitGateState::At) => {
                     resume.reasons.push(Reason::OverflowMaximumExceeded)
                 }
-                (gate::GateKind::VendorLimit, LimitGateState::At)
-                    if !resume.reasons.contains(&Reason::ReadingFull) =>
-                {
+                (
+                    gate::GateKind::VendorLimit | gate::GateKind::ProjectThreshold,
+                    LimitGateState::At,
+                ) if !resume.reasons.contains(&Reason::ReadingFull) => {
                     resume.reasons.push(Reason::ReadingFull)
                 }
                 (_, LimitGateState::Unknown) if !resume.deferred.contains(&Deferred::GateRead) => {

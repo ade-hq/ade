@@ -19,6 +19,7 @@ async fn a_limit_stopped_agent_goes_on_when_proved_off_has_room_again() {
     let core = core(50);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    set_project_threshold(&core, &pair.project, 100);
     read(&core, &pair.second, 100);
     let waiting = agent(&core, &mut owner, (&pair.project, &pair.first), "waiting").await;
     at_its_limit(&core, &pair.project, &pair.first, &[&waiting]).await;
@@ -37,6 +38,7 @@ async fn proved_off_and_new_room_do_not_raise_the_agent_a_person_stopped() {
     let core = core(50);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    set_project_threshold(&core, &pair.project, 100);
     read(&core, &pair.second, 100);
     let on = (pair.project.as_str(), &pair.first);
     let stopped = agent(&core, &mut owner, on, "stopped").await;

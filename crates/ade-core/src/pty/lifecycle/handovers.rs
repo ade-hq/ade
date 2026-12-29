@@ -561,7 +561,12 @@ impl Manager {
                 (ManagedSource::Ended, None) => check_respawn(&current, args.generation)?,
                 _ => return Err(stale()),
             }
-            let row = unattended_record(&args, id, &terminal.id, snapshot, pack_dir);
+            let mut row = unattended_record(&args, id, &terminal.id, snapshot, pack_dir);
+            if matches!(args.source, ManagedSource::Gate) {
+                row.request.gate_stop = source.binding.gate_stop.filter(|stop| {
+                    stop.gate == crate::wire::accounts::LimitGateKind::ProjectThreshold
+                });
+            }
             let flow = Flow {
                 service,
                 store,

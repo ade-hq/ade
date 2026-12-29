@@ -1,6 +1,7 @@
 {
   "$comment": "Conformance cases for docs/contracts/core-ipc.md, family events. Each case must fail its ref (section 2.10).",
   "cases": [
+    {"name": "reject a subscription limit policy event without a scope", "ref": "events.schema.json#/$defs/account_limit_policy_updated", "why": "a common policy explicitly names a null project_id", "message": {"t": "evt", "sub": 1, "ev": 53, "name": "account.limit_policy.updated", "data": {"revision": 1}}},
     {"name": "project.added without ev", "ref": "events.schema.json#/$defs/project_upserted", "why": "subscription events carry ev",
      "message": { "t": "evt", "sub": 1, "name": "project.added", "data": { "project": { "id": "01a254bc-f780-7001-8001-5eed00000001", "key": "demo", "name": "demo", "path": "/home/user/project/demo", "canonical_path": "/home/user/project/demo", "common_dir": "/home/user/project/demo/.git", "default_branch": "main", "state": "ok", "summary": { "worktrees": { "total": 3, "sibling": 1, "external": 1, "missing": 0, "possible_survivors": 0 }, "terminals": { "running": 1 } }, "added_at": "2026-12-08T08:20:00.000Z" } } }},
     {"name": "events.lagged with ev", "ref": "events.schema.json#/$defs/events_lagged", "why": "notices carry no ev",

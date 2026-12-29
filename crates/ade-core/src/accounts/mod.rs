@@ -26,6 +26,7 @@ pub(crate) mod icons;
 pub(crate) mod import;
 pub(crate) mod install;
 mod launch;
+pub(crate) mod limit_policy;
 pub(crate) mod model_catalog;
 mod models;
 #[cfg(test)]
@@ -38,6 +39,7 @@ pub(crate) use models::{model_id, valid_effort};
 pub(crate) use profile_recovery::ProfileRoleChoice;
 pub(crate) mod limits;
 pub(crate) mod moves;
+mod pace;
 pub(crate) mod probe;
 mod projection;
 pub(crate) mod qwen_console;
@@ -362,6 +364,7 @@ impl Service {
         store: &mut Store,
         principal: &Principal,
         settings: &AccountProjectSettings,
+        knows_limit_policy: bool,
     ) -> Result<AccountProjectResult> {
         validate_project(store, &settings.project_id)?;
         if store
@@ -378,6 +381,7 @@ impl Service {
         let saved = store
             .project_accounts(&settings.project_id)
             .map_err(store_error)?;
+        let changes_action = settings.auto_move != saved.auto_move;
         let mut settings = settings.clone();
         let mut seen = std::collections::HashSet::new();
         for (index, entry) in settings.allowed.iter_mut().enumerate() {
@@ -405,6 +409,9 @@ impl Service {
             }
             entry.client = Some(account.client);
         }
+        if knows_limit_policy && changes_action {
+            return Err(limit_policy::legacy_switch("/args/auto_move"));
+        }
         if settings != saved {
             let _pass = self
                 .lan
@@ -414,10 +421,16 @@ impl Service {
             store
                 .replace_project_accounts(&settings)
                 .map_err(store_error)?;
-            crate::supervisor::duty::look_again_waiting(store, |_, episode| {
-                episode.project_id == settings.project_id
-            })
-            .map_err(store_error)?;
+            if changes_action {
+                let project = settings.project_id.as_str();
+                let policy = store.limit_policy(Some(project)).map_err(store_error)?;
+                self.limit_policy_changed(store, Some(project), &policy, &[project]);
+            } else {
+                crate::supervisor::duty::look_again_waiting(store, |_, episode| {
+                    episode.project_id == settings.project_id
+                })
+                .map_err(store_error)?;
+            }
             self.hub.publish(
                 SubscriptionData::AccountProjectUpdated {
                     settings: settings.clone(),
@@ -1095,6 +1108,7 @@ impl Service {
                 Change::ClearAccountPreferences(id),
             ],
         )?;
+        store.discard_account_pace(id);
         self.usage.visible.forget_account(id);
         self.accounts.model_catalogs.remove(id);
         let paths = self.platform.paths.as_ref();

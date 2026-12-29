@@ -138,7 +138,7 @@ fn reduced_pin_requires_approval_and_preserves_native_plan_edits() {
     assert_eq!(standing["accounts"], json!([]));
     assert_eq!(standing["policy_clients"], json!(["claude_code"]));
     assert_eq!(pin["plan"]["managed"], false);
-    assert_eq!(pin["plan"]["auto_move"], false);
+    assert_eq!(pin["plan"]["auto_move"], true);
     let implementation = pin["plan"]["candidates"]
         .as_array()
         .unwrap()
@@ -180,9 +180,45 @@ fn reduced_pin_requires_approval_and_preserves_native_plan_edits() {
         first["result"]
     );
 
+    // A common change reaches the imported project until its first native edit.
+    let mut modern = core.connect();
+    greeting["features"] = json!(["accounts", "account_plan", "account_limit_policy"]);
+    core.write(&mut *modern, &greeting);
+    assert_eq!(core.read(&mut *modern)["t"], "welcome");
+    let mut policy = |id, op, args| {
+        let reply = core.request(&mut *modern, id, op, args);
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["result"].clone()
+    };
+    let inherited = policy(1, "account.limit_policy.get", get.clone());
+    assert_eq!(inherited.get("override"), Some(&Value::Null));
+    assert_eq!(inherited["effective"]["action"], "move");
+    let common = policy(2, "account.limit_policy.get", json!({}));
+    let waiting = policy(
+        3,
+        "account.limit_policy.set",
+        json!({
+            "expected_revision":common["revision"],
+            "policy":{"used_percent":99,"action":"wait_for_reset"}
+        }),
+    );
+    assert_eq!(
+        send("account.plan.get", get.clone())["result"]["plan"]["auto_move"],
+        false
+    );
+    policy(
+        4,
+        "account.limit_policy.set",
+        json!({
+            "expected_revision":waiting["revision"], "policy":common["effective"]
+        }),
+    );
+    let first = send("account.plan.get", get.clone());
+    assert_eq!(first["result"]["plan"]["auto_move"], true);
+
     let stale = send("account.import.preview", args.clone());
     let mut edited = first["result"]["plan"].clone();
-    edited["auto_move"] = json!(true);
+    edited["auto_move"] = json!(false);
     edited["allowed"][0]["limit_share_percent"] = json!(27);
     edited["allowed"][0]["five_hour_share_percent"] = json!(8);
     edited["allowed"][0]["spend_cap"] =
@@ -234,7 +270,7 @@ fn reduced_pin_requires_approval_and_preserves_native_plan_edits() {
     );
     fs::write(&source_path, source).unwrap();
     let reorder = send("account.import.preview", args.clone());
-    assert_eq!(reorder["result"]["pins"][0]["plan"]["auto_move"], true);
+    assert_eq!(reorder["result"]["pins"][0]["plan"]["auto_move"], false);
     assert_eq!(
         send("account.import.confirm", confirm(&reorder))["result"]["pins"],
         1

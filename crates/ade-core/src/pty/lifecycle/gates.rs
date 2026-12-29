@@ -15,7 +15,7 @@ use crate::{
         moves::{metered_refusal, unchecked},
     },
     agents::turn_end::holds_until,
-    claude::Generation,
+    claude::{Generation, VendorPromptAtStop},
     notifications::Stopped,
     pty::same_codex_binding,
     store::AccountRecord,
@@ -101,6 +101,8 @@ struct Clock {
     /// When each watched account's next check is due, in ms.
     due: HashMap<String, i64>,
     running: bool,
+    #[cfg(test)]
+    parked: bool,
 }
 
 /// The move that follows a stop of a gate, or a later try of it, for as long as this is held.
@@ -368,13 +370,15 @@ enum TurnCost {
 /// Every bound here is a part of a subscription. One that is set in money belongs on the other side,
 /// and so does the vendor's own limit, where no turn can run.
 fn allows_a_turn(checks: &[gate::Check]) -> bool {
-    use gate::GateKind::{Ceiling, FiveHourShare, OverflowMaximum, ProjectShare, VendorLimit};
+    use gate::GateKind::{
+        Ceiling, FiveHourShare, OverflowMaximum, ProjectShare, ProjectThreshold, VendorLimit,
+    };
     checks
         .iter()
         .filter(|check| check.gate.state == LimitGateState::At)
         .all(|check| match check.kind {
             Ceiling | ProjectShare | FiveHourShare | OverflowMaximum => true,
-            VendorLimit => false,
+            ProjectThreshold | VendorLimit => false,
         })
 }
 
@@ -401,6 +405,24 @@ fn turn_cost(
     }
 }
 
+fn vendor_prompt_at_stop(
+    adapter: &Generation,
+    process: &Running,
+    last_write: Option<i64>,
+) -> Option<VendorPromptAtStop> {
+    if adapter.binding.client != AccountClient::ClaudeCode || !adapter.profile.current() {
+        return None;
+    }
+    let prompt = super::moves::prompt_key(adapter, process, now())?;
+    if prompt.input != last_write || !process.writer.check_handover_idle(last_write, false) {
+        return None;
+    }
+    Some(VendorPromptAtStop {
+        session_id: adapter.binding.session.id.clone()?,
+        resets_at: adapter.binding.limit.as_ref()?.resets_at.clone()?,
+    })
+}
+
 impl Manager {
     /// Watch the gates of the account a new role generation runs on: its
     /// first periodic check comes one reading interval after the start.
@@ -423,6 +445,10 @@ impl Manager {
         let at = now().saturating_add(service.accounts.limits.min_interval_ms);
         let clock = &self.gate_clock;
         let mut state = clock.state.lock().expect("gate clock poisoned");
+        #[cfg(test)]
+        if state.parked {
+            return;
+        }
         let due = state.due.entry(account).or_insert(at);
         *due = (*due).min(at);
         if !state.running {
@@ -463,15 +489,16 @@ impl Manager {
         self.gates_due(account, now());
     }
 
-    /// One periodic check of an account's gates: the limits are read through
-    /// the cached path, so the per-account minimum interval holds. Returns
-    /// when the next check is due, or `None` when no role runs on the account.
+    /// One periodic check of an account's gates. Any read keeps the
+    /// per-account minimum interval. Returns when the next check is due,
+    /// or `None` when no role runs on the account.
     fn check_account(&self, service: &Arc<Service>, account: &str) -> Option<i64> {
         let store = service.store_handle()?;
-        let gated = {
+        let (gated, read) = {
             let store = store.lock().expect("store poisoned");
             let mut running = false;
             let mut gated = false;
+            let mut read = false;
             for session in self.all() {
                 let Some(process) = session.running() else {
                     continue;
@@ -485,27 +512,50 @@ impl Manager {
                     }
                 };
                 running = true;
-                gated |= super::managed_plan::read(&store, &target.project)
-                    .is_ok_and(|plan| plan.is_some())
-                    || match store.account(account) {
-                        Ok(Some(row)) => gate::checks(
-                            &store,
-                            &row,
-                            Some(&target.project),
-                            now(),
-                            service.accounts.limits.fresh_ms,
-                        )
-                        .is_ok_and(|checks| !checks.is_empty()),
-                        _ => false,
-                    };
+                let managed = super::managed_plan::read(&store, &target.project)
+                    .is_ok_and(|plan| plan.is_some());
+                let Ok(Some(row)) = store.account(account) else {
+                    gated |= managed;
+                    read |= managed;
+                    continue;
+                };
+                let threshold =
+                    gate::threshold::applies(&store, &row, &target.project).unwrap_or(false);
+                let other_gates = managed
+                    || gate::checks(
+                        &store,
+                        &row,
+                        Some(&target.project),
+                        now(),
+                        service.accounts.limits.fresh_ms,
+                    )
+                    .is_ok_and(|checks| {
+                        checks
+                            .iter()
+                            .any(|check| check.kind != LimitGateKind::ProjectThreshold)
+                    });
+                gated |= other_gates || threshold;
+                // Idle clients already get questions at dispatch and resume. Only a
+                // running turn needs a fresh reading for the project threshold alone.
+                read |= other_gates
+                    || threshold
+                        && store
+                            .claude_generation(&session.id, target.generation)
+                            .is_ok_and(|adapter| {
+                                adapter.is_some_and(|adapter| {
+                                    adapter.binding.state == AdapterState::Running
+                                })
+                            });
             }
             if !running {
                 return None;
             }
-            gated
+            (gated, read)
         };
-        if gated {
+        if read {
             let _ = service.read_account_limits(account);
+        }
+        if gated {
             self.enforce_gates(service, GateScope::Account(account.to_owned()));
         }
         let interval = service.accounts.limits.min_interval_ms;
@@ -544,6 +594,17 @@ impl Manager {
         if spawned.is_err() {
             service.trace("account.gate_check_failed");
         }
+    }
+
+    /// Select before launching any role in a fixture that counts another caller's reads.
+    #[cfg(test)]
+    pub(crate) fn test_park_periodic_gate_checks(&self) {
+        let mut state = self.gate_clock.state.lock().expect("gate clock poisoned");
+        assert!(
+            !state.running && state.due.is_empty(),
+            "the account gate clock has already started"
+        );
+        state.parked = true;
     }
 
     #[cfg(test)]
@@ -784,15 +845,37 @@ impl Manager {
                 process.show_command_wait(None);
                 return Ok(());
             }
+            let at = now();
+            let fresh_ms = service.accounts.limits.fresh_ms;
+            let mut threshold_permission = session
+                .threshold_permission
+                .lock()
+                .expect("PTY threshold permission poisoned");
+            let mut permission = threshold_permission
+                .as_mut()
+                .filter(|(generation, _)| *generation == target.generation)
+                .map(|(_, permission)| permission);
+            if let (Some(row), Some(permission)) = (&account, permission.as_deref_mut()) {
+                permission.update(row, at, fresh_ms);
+            }
+            let permission = permission.as_deref();
             let mut checks = if let Some(row) = &account {
-                gate::checks(
-                    &store,
-                    row,
-                    Some(&target.project),
-                    now(),
-                    service.accounts.limits.fresh_ms,
-                )
-                .map_err(store_failure)?
+                let mut checks = gate::checks(&store, row, Some(&target.project), at, fresh_ms)
+                    .map_err(store_failure)?;
+                if !checks
+                    .iter()
+                    .any(|check| check.kind == LimitGateKind::VendorLimit)
+                    && gate::threshold::applies(&store, row, &target.project)
+                        .map_err(store_failure)?
+                    && let Some(gate) = gate::threshold::exhausted(row, at, fresh_ms)
+                {
+                    checks.push(gate::Check {
+                        kind: LimitGateKind::VendorLimit,
+                        limit: 100,
+                        gate,
+                    });
+                }
+                checks
             } else {
                 Vec::new()
             };
@@ -813,6 +896,96 @@ impl Manager {
             {
                 checks.retain(|check| check.kind != LimitGateKind::VendorLimit);
             }
+            checks.retain_mut(|check| {
+                if check.kind != LimitGateKind::ProjectThreshold {
+                    return true;
+                }
+                let Some(live) = account.as_ref().and_then(|row| {
+                    gate::threshold::running(row, check.limit, (at, fresh_ms), permission)
+                }) else {
+                    return false;
+                };
+                *check = live;
+                true
+            });
+            let adapter = store
+                .claude_generation(&session.id, target.generation)
+                .map_err(store_failure)?;
+            let vendor_prompt = adapter
+                .as_ref()
+                .is_some_and(|adapter| super::moves::prompt_key(adapter, &process, at).is_some());
+            if target.client == AccountClient::Codex
+                && adapter.as_ref().is_some_and(|adapter| {
+                    crate::pty::unread::pristine(&process, adapter).is_some()
+                })
+            {
+                // The resumed Codex has never begun a turn. A person's next press still checks
+                // the vendor limit and its payer before it can start anything.
+                checks.retain(|check| check.kind != LimitGateKind::VendorLimit);
+            }
+            if checks
+                .iter()
+                .any(|check| check.kind == LimitGateKind::VendorLimit)
+            {
+                let has_saved_pool = match &plan {
+                    Some(plan) => {
+                        plan.plan.accounts.is_some()
+                            || !plan.plan.allowed.is_empty()
+                            || !plan.plan.overflow.is_empty()
+                    }
+                    None => super::managed_plan::read_for_move(&store, &target.project)?.is_some(),
+                };
+                if plan.is_none()
+                    && target.client == AccountClient::ClaudeCode
+                    && vendor_prompt
+                    && store
+                        .moves_from_limit_prompt(&target.project)
+                        .map_err(store_failure)?
+                {
+                    // The legacy list already owns a verified native prompt. Its live move
+                    // checks the target before stopping and records the prompt as the trigger.
+                    checks.retain(|check| check.kind != LimitGateKind::VendorLimit);
+                } else if !has_saved_pool {
+                    let in_turn = adapter.as_ref().is_some_and(|adapter| {
+                        matches!(
+                            adapter.binding.state,
+                            AdapterState::Running | AdapterState::WaitingApproval
+                        )
+                    });
+                    let ended_at = adapter.as_ref().and_then(|adapter| {
+                        match (target.client, adapter.binding.state) {
+                            (_, AdapterState::AtLimit) => None,
+                            (AccountClient::Codex, _) => process
+                                .turn_ended(last_write, &adapter.binding.session)
+                                .then(|| process.turn_ended_at(last_write))
+                                .flatten(),
+                            _ => adapter.turn.reported_end(),
+                        }
+                    });
+                    // A reading learned after the turn ended cannot stop a tab already idle.
+                    // The rest of the gate still checks the turn and fences the latest input.
+                    let exhausted_at_turn_end = if let Some(end) = ended_at {
+                        store
+                            .limits_stored_at(&target.account)
+                            .map_err(store_failure)?
+                            .is_some_and(|stored| stored <= end)
+                    } else {
+                        false
+                    };
+                    if !in_turn && !exhausted_at_turn_end {
+                        checks.retain(|check| check.kind != LimitGateKind::VendorLimit);
+                    }
+                }
+            }
+            if vendor_prompt {
+                // The verified prompt is already a vendor stop. Its existing handler owns the
+                // move and the response to the person even if the last numeric reading was lower.
+                checks.retain(|check| check.kind != LimitGateKind::ProjectThreshold);
+            }
+            let threshold = checks
+                .iter()
+                .find(|check| check.kind == LimitGateKind::ProjectThreshold)
+                .cloned();
             if checks.is_empty() && plan.is_none() {
                 process.end_command_wait();
                 return Ok(());
@@ -831,9 +1004,6 @@ impl Manager {
                             .and_then(gate::Check::reason)
                             .unwrap_or_default()
                     };
-                    let adapter = store
-                        .claude_generation(&session.id, target.generation)
-                        .map_err(store_failure)?;
                     let turn_ended = match target.client {
                         AccountClient::ClaudeCode => adapter.as_ref().is_some_and(|adapter| {
                             crate::pty::rest::stands(adapter, &process.writer, last_write)
@@ -873,6 +1043,15 @@ impl Manager {
                     held = command
                         .filter(|_| holds)
                         .and_then(|since| process.command_holds(since, now()));
+                    let vendor_prompt = at_rest
+                        .filter(|_| {
+                            !removed
+                                && held.is_none()
+                                && check
+                                    .as_ref()
+                                    .is_some_and(|check| check.kind == LimitGateKind::VendorLimit)
+                        })
+                        .and_then(|adapter| vendor_prompt_at_stop(adapter, &process, last_write));
                     if !turn_ended {
                         Decision::Pending(reason)
                     } else if let Some(quiet_at) = quiet_at {
@@ -887,11 +1066,23 @@ impl Manager {
                     } else {
                         // The role header shows the reason the core recorded.
                         if let Some(mut adapter) = adapter {
+                            adapter.vendor_prompt_at_stop = vendor_prompt;
                             adapter.cut = crate::agents::continuation::Cut {
                                 turn: false,
                                 command: command.is_some(),
                             };
                             if let Some(check) = &check {
+                                if let (Some(row), Some(threshold)) = (&account, &threshold) {
+                                    gate::threshold::remember(
+                                        &store,
+                                        row,
+                                        &target.project,
+                                        threshold,
+                                        at,
+                                        permission,
+                                    )
+                                    .map_err(store_failure)?;
+                                }
                                 let stop = check.stop_record();
                                 if target.client == AccountClient::ClaudeCode
                                     && stop.gate == LimitGateKind::VendorLimit
@@ -913,10 +1104,19 @@ impl Manager {
                                 .adapter_dirty
                                 .store(true, std::sync::atomic::Ordering::Release);
                         }
+                        let move_plan = match check.as_ref().map(|check| check.kind) {
+                            Some(LimitGateKind::ProjectThreshold) => {
+                                super::managed_plan::read_for_move(&store, &target.project)?
+                            }
+                            Some(LimitGateKind::VendorLimit) if plan.is_none() => {
+                                super::managed_plan::read_for_move(&store, &target.project)?
+                            }
+                            _ => plan,
+                        };
                         Decision::Stop(
                             check,
                             account.map(|row| row.account.label),
-                            plan.is_some_and(|plan| plan.plan.auto_move),
+                            move_plan.is_some_and(|plan| plan.plan.auto_move),
                             command.map(|_| match (removed, cost) {
                                 (true, _) | (_, TurnCost::Free) => Cut::Ended,
                                 (_, TurnCost::Paid) => Cut::EndedAtCost,
@@ -996,7 +1196,12 @@ impl Manager {
                 if let Some(agent) = &process.agent {
                     let label = label.as_deref();
                     let why = check.map_or(Stopped::Removed(label), |check| {
-                        Stopped::Gate(check.kind, check.limit, label.unwrap_or_default())
+                        let percent = if check.kind == LimitGateKind::ProjectThreshold {
+                            check.gate.percent.unwrap_or(check.limit)
+                        } else {
+                            check.limit
+                        };
+                        Stopped::Gate(check.kind, percent, label.unwrap_or_default())
                     });
                     let with_command = cut.map(|cut| match cut {
                         Cut::Ended => Stopped::WithCommand(&why),
@@ -1444,8 +1649,8 @@ impl Manager {
         after_stop(service, &store, terminal, none_free).unwrap_or_default()
     }
 
-    /// Whether the core is moving this agent now after a stop of a gate, or looks for an account
-    /// for it once more.
+    /// Whether the core is deciding a prompt move, moving after a gate stop,
+    /// or looking for an account once more.
     pub(crate) fn gate_moves(&self, terminal: &str) -> bool {
         self.gate_clock
             .moving

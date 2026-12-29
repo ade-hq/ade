@@ -1327,6 +1327,8 @@ export const en = {
       chooseFullAccountHint: "To start anyway, choose an account yourself.",
       fullLimit: {
         unknown: (name: string) => `The limits of “${name}” are unknown.`,
+        used: (name: string, percent: number) =>
+          `“${name}” has used ${percent}% of its limit.`,
         full: (name?: string) =>
           name
             ? `The last reading showed the account “${name}” at its limit.`
@@ -6866,6 +6868,40 @@ export const en = {
   },
   /** S10-c: the accounts screen in Settings (accounts.md). */
   accounts: {
+    limitPolicy: {
+      scope:
+        "At this threshold, adehq stops the agent and won’t start new agents on the account. If you chose the account yourself, the agent keeps working until it reaches the provider’s limit.",
+      action: "What to do",
+      commonValue: (percent: number, moves: boolean) =>
+        `Use the common setting (${percentOf(percent)}, ${moves ? "switch" : "wait for reset"})`,
+      reload: "Reload values",
+      save: "Save",
+      loading: "Loading limit settings…",
+      saved: "Limit settings saved.",
+      loadFailed: "Could not load limit settings.",
+      saveFailed:
+        "Could not verify whether the setting was saved. Reload the values and try again.",
+      refusedAt: (used: number, threshold: number) =>
+        `The account has used ${percentOf(used)}. The project threshold is ${percentOf(threshold)}.`,
+      title: "When usage reaches the limit",
+      percent: "Used (%)",
+      move: "Switch to another subscription if one has room",
+      waitForReset: "Stop and wait for reset",
+      useCommon: "Use the common setting",
+      custom: "Set for this project",
+      help: "Both the five-hour and the weekly limit count. The agent finishes its current turn, so use can go slightly over.",
+      unmeasured: "Qwen Code and OpenCode run until the provider’s limit.",
+      openSettings: "Limit settings",
+      noAccounts: "No project accounts selected. There is nowhere to switch.",
+      chooseAccounts: "Choose project accounts",
+      continueAfterReset: "After the reset, choose Continue.",
+      waitingForEvidence:
+        "Agent stopped. Waiting for an updated usage reading.",
+      unknownReset: "Agent stopped. The reset time is unknown.",
+      invalidPercent: "Enter a whole number from 1 to 100.",
+      conflict: "The setting changed. Reload the values before saving.",
+      refused: "The project’s subscription usage threshold has been reached.",
+    },
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
       checked: (iso: string) => `No extra charges. Checked ${at(iso)}.`,

@@ -62,6 +62,13 @@ function unusableText(
 ): string | undefined {
   if (code !== "account_unusable" || typeof details.reason !== "string")
     return undefined;
+  if (details.reason === "project_threshold_reached") {
+    const words = strings.accounts.limitPolicy;
+    const { percent, limit_percent } = details;
+    return typeof percent === "number" && typeof limit_percent === "number"
+      ? words.refusedAt(percent, limit_percent)
+      : words.refused;
+  }
   const said = text.unusable[details.reason];
   if (details.reason === "vendor_limit_unknown")
     return `${said} ${text.limitAdvice.unknown}`;

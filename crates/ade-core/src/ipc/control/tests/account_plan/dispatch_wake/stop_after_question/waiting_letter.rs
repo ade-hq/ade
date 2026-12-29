@@ -93,10 +93,34 @@ impl Letter {
     }
 }
 
+/// A periodic answer showing room after the stop would rightly let the letter through.
+async fn count_letter_questions() -> (Scene, Value) {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        &format!("recovery_tick_ms = 600000\nvendor_command_timeout_ms = 12000\n{QUICK}"),
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
+    service.pty.test_queue_turn_gates();
+    let (program, launches) = Program::start(&core, Failure::NoNetwork);
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    let project = team.project.clone();
+    let role = start_codex(&mut team.owner, &project, &account, "idle").await;
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&account, &launch);
+    prove_codex(&core, &role["terminal"], &launch, false).await;
+    can_go_on(&core, &role).await;
+    let (idle, _) = team.resume(&role, &launches).await;
+    let scene = Scene::stopped(core, (program, launches), team, (account, worker, first)).await;
+    (scene, idle)
+}
+
 /// Codex says nothing, so the room is unknown. Its later answer lets the letter go.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_letter_for_an_idle_agent_waits_until_codex_shows_room() {
-    let (mut scene, idle, _) = Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK).await;
+    let (mut scene, idle) = count_letter_questions().await;
     scene.program.fail(&scene.account);
     let asked = scene.program.questions();
     let letter = Letter::given(&scene.core, &mut scene.team, idle).await;
@@ -120,7 +144,7 @@ async fn a_letter_for_an_idle_agent_waits_until_codex_shows_room() {
 /// The core asks again by itself: after a minute, after five, and then after each fifteen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_letter_asks_again_after_one_five_and_fifteen_minutes() {
-    let (mut scene, idle, _) = Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK).await;
+    let (mut scene, idle) = count_letter_questions().await;
     scene.program.fail(&scene.account);
     let before = scene.program.questions();
     let _letter = Letter::given(&scene.core, &mut scene.team, idle).await;
@@ -148,7 +172,7 @@ async fn a_waiting_letter_asks_again_after_one_five_and_fifteen_minutes() {
 /// Its own later question brings the room, and no reading by somebody else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_letter_goes_in_once_its_own_question_shows_room() {
-    let (mut scene, idle, _) = Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK).await;
+    let (mut scene, idle) = count_letter_questions().await;
     scene.says(100);
     let letter = Letter::given(&scene.core, &mut scene.team, idle).await;
     let owner = &mut scene.team.owner;
@@ -163,6 +187,65 @@ async fn a_waiting_letter_goes_in_once_its_own_question_shows_room() {
         .expect("the letter waits on");
     let owner = &mut scene.team.owner;
     letter.went_in(&scene.core, owner, &launch).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pending_gate_leaves_the_same_queued_letter_to_go_in_once() {
+    struct OpenOnDrop(std::sync::Arc<crate::pty::tests_hook::Gate>);
+    impl Drop for OpenOnDrop {
+        fn drop(&mut self) {
+            self.0.open();
+        }
+    }
+
+    let (mut scene, idle) = Scene::beside_an_idle_agent(Failure::NoNetwork).await;
+    scene.says(20);
+    let args = scene.team.assignment(&idle, "For the idle agent").await;
+    let service = scene.core.service();
+    let task = args["task_id"].as_str().unwrap();
+    let before = OpenOnDrop(service.pty.park_before_dispatch_pass(task));
+    let letter = Letter::sent(&scene.core, args, idle, &mut scene.team.owner).await;
+    assert!(
+        before.0.parks_within(BOUND),
+        "the letter did not reach its first pass"
+    );
+
+    let owner = &mut scene.team.owner;
+    let queued = letter.entry(owner, |_| true).await;
+    assert_eq!(queued["state"], "queued", "{queued}");
+    assert!(queued["assignment_id"].is_null(), "{queued}");
+    let op = queued["op_id"].as_str().unwrap();
+    let after = OpenOnDrop(service.pty.park_after_dispatch_pass(op));
+    let terminal = letter.idle["terminal"]["id"].as_str().unwrap();
+    {
+        // Keep an automatic sweep from changing the bit during this source recheck.
+        let operations = service.pty.project_role_operations(&scene.team.project);
+        let _order = operations.lock().expect("role operations poisoned");
+        service.pty.test_ceiling(terminal, true);
+        before.0.open();
+        let finished = after.0.parks_within(BOUND);
+        service.pty.test_ceiling(terminal, false);
+        assert!(finished, "the pending gate pass did not finish for {op}");
+    }
+
+    let held = letter.entry(owner, |_| true).await;
+    assert_eq!(held["op_id"], op, "{held}");
+    assert_eq!(
+        held["state"], "queued",
+        "the pending gate lost the letter: {held}"
+    );
+    assert!(held["assignment_id"].is_null(), "{held}");
+    began_nothing(&scene.core, letter.begun, &held);
+    still_runs(&scene.core, &letter.idle, &held);
+
+    after.0.open();
+    let launch = scene
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the letter waits on");
+    letter.went_in(&scene.core, owner, &launch).await;
+    let admitted = letter.entry(owner, |_| false).await;
+    assert_eq!(admitted["op_id"], op, "{admitted}");
 }
 
 /// The stop itself names its reset, and Codex says nothing.
@@ -183,7 +266,7 @@ async fn a_waiting_letter_names_the_reset_of_the_stop() {
 /// An agent has given the letter. It is not lost to the target either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_letter_of_an_agent_waits_as_a_persons_does() {
-    let (mut scene, idle, _) = Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK).await;
+    let (mut scene, idle) = count_letter_questions().await;
     scene.program.fail(&scene.account);
     let args = scene.team.assignment(&idle, "From the lead").await;
     let (mut lead, _) = scene.core.capability(&scene.team.lead_launch).await;
@@ -373,7 +456,17 @@ async fn beside_a_hand_in(consent: bool) -> (Scene, Letter) {
     } else {
         QUICK
     };
-    let (core, program, launches, mut team) = Scene::ready_with(Failure::NoNetwork, settings).await;
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        &format!("recovery_tick_ms = 600000\nvendor_command_timeout_ms = 12000\n{settings}"),
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    if !consent {
+        core.service().pty.test_park_periodic_gate_checks();
+    }
+    core.service().pty.test_queue_turn_gates();
+    let (program, launches) = Program::start(&core, Failure::NoNetwork);
+    let mut team = Team::start(&core).await;
     let (account, worker, first) = team.codex(&core, &launches).await;
     let project = team.project.clone();
     let role = start_codex(&mut team.owner, &project, &account, "second").await;

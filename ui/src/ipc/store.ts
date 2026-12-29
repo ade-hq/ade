@@ -184,6 +184,18 @@ export function createCoreStore(
   const clientAccountRevisions = new Map<Common_AccountClient, number>();
   const [accountResolveChanges, setAccountResolveChanges] = createSignal(0);
   let projectAccountRevisions = new Map<string, number>();
+  const [limitPolicyChanges, setLimitPolicyChanges] = createSignal<
+    ReadonlyMap<string | null, number>
+  >(new Map());
+  const limitPolicyStamp = (projectId?: string) => {
+    accountResolveChanges();
+    const changes = limitPolicyChanges();
+    return Math.max(
+      accountSnapshotRevision,
+      changes.get(null) ?? 0,
+      changes.get(projectId ?? null) ?? 0,
+    );
+  };
   const [projectAccountChanges, setProjectAccountChanges] = createSignal<
     ReadonlyMap<string, number>
   >(projectAccountRevisions);
@@ -238,6 +250,7 @@ export function createCoreStore(
     heldProjectChanges.clear();
     setHeldWork([]);
     setProjectAccountChanges(projectAccountRevisions);
+    setLimitPolicyChanges(new Map());
     setMoveEnds(new Map());
     // A snapshot starts the picture over: a new core instance, or a journal that no longer reaches
     // back. An install record seen before it may have missed its end, so views read it again.
@@ -368,6 +381,14 @@ export function createCoreStore(
           ),
         );
         setProjectionChanges((count) => count + 1);
+        break;
+      }
+      case "account.limit_policy.updated": {
+        const data = event.data;
+        if (data)
+          setLimitPolicyChanges((changes) =>
+            new Map(changes).set(data.project_id, ++accountRevision),
+          );
         break;
       }
       case "account.project.updated":
@@ -748,9 +769,11 @@ export function createCoreStore(
     dialogueResync,
     dialogueSnapshots,
     projectAccountChanges,
+    limitPolicyStamp,
     projectAccountReadStamp(projectId: string): number {
       return Math.max(
         accountReadRevision,
+        limitPolicyStamp(projectId),
         projectAccountRevisions.get(projectId) ?? 0,
       );
     },
@@ -764,6 +787,7 @@ export function createCoreStore(
         accountSnapshotRevision,
         clientAccountRevisions.get(client) ?? 0,
         projectId ? (projectAccountRevisions.get(projectId) ?? 0) : 0,
+        projectId ? limitPolicyStamp(projectId) : 0,
       );
     },
     moveEnds,

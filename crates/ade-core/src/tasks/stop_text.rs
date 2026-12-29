@@ -261,6 +261,9 @@ impl StopText<'_> {
                     Some(LimitGateKind::ProjectShare | LimitGateKind::FiveHourShare) => {
                         "the project used up its limit on the account"
                     }
+                    Some(LimitGateKind::ProjectThreshold) => {
+                        "the account reached the project's subscription usage threshold"
+                    }
                     Some(LimitGateKind::OverflowMaximum) => {
                         "its overflow account is over the maximum set in the project's plan"
                     }

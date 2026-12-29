@@ -9,6 +9,7 @@ async fn a_reopened_window_restores_proved_off_claude_at_ninety_nine_percent() {
     let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let project = core.project("team");
+    set_project_threshold(&core, &project, 100);
     let account =
         Account::register(&core, &mut owner, "work", AccountClient::ClaudeCode, false).await;
     let worker = rests(&core, &mut owner, &project, &account, "worker").await;

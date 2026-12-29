@@ -548,6 +548,7 @@ impl LaunchPlan {
                 },
                 generation,
                 vendor_gate_stopped_at: None,
+                vendor_prompt_at_stop: None,
                 vendor_quota_confirmed_at: None,
                 vendor_quota_turn: None,
                 failback_plan: None,

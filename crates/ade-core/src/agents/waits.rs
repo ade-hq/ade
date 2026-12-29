@@ -93,6 +93,17 @@ struct Moves {
     automatic: bool,
 }
 
+/// Delay a limit notice when the saved plan's prompt handler will classify the stop.
+pub(crate) fn can_try_move(
+    store: &Store,
+    project: &str,
+    terminal: &str,
+    generation: u64,
+) -> Result<bool, StoreError> {
+    let bound = store.claude_account(terminal, generation)?.is_some();
+    Ok(bound && store.moves_from_limit_prompt(project)?)
+}
+
 /// Whether the role's recovery waits for a person or a hold, or gave up on a person at this
 /// generation.
 fn left_to_a_person(store: &Store, role: &str, generation: u64) -> Result<bool, StoreError> {
@@ -157,7 +168,7 @@ pub(crate) fn read_with_mail(
         running: store.running_move(&tab.binding.role_id)?.is_some(),
         automatic: match tab.project {
             Some(project) if tab.binding.state == AdapterState::AtLimit => {
-                store.moves_by_itself(project)?
+                can_try_move(store, project, tab.id, tab.generation)?
             }
             _ => false,
         },

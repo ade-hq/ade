@@ -224,6 +224,13 @@ fn default_move_confirm_ms() -> u64 {
     MOVE_CONFIRM_MS
 }
 
+/// A verified native prompt observed under the input fence before a vendor gate stop.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct VendorPromptAtStop {
+    pub(crate) session_id: String,
+    pub(crate) resets_at: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Generation {
     pub binding: AdapterBinding,
@@ -231,6 +238,8 @@ pub struct Generation {
     /// The most recent vendor-limit stop, from the client or the core, even after this generation ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) vendor_gate_stopped_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) vendor_prompt_at_stop: Option<VendorPromptAtStop>,
     /// The full sample a person confirmed for this launch. Another session's status line cannot revoke it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) vendor_quota_confirmed_at: Option<i64>,
@@ -431,6 +440,7 @@ impl Generation {
             binding,
             generation,
             vendor_gate_stopped_at: None,
+            vendor_prompt_at_stop: None,
             vendor_quota_confirmed_at: None,
             vendor_quota_turn: None,
             failback_plan: None,
