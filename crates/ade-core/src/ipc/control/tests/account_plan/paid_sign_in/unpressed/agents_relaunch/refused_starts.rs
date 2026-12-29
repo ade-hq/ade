@@ -85,6 +85,42 @@ impl Scene {
         }
     }
 
+    async fn limit_witness(&mut self) -> (Value, Launch, Client) {
+        // Another session on the same account reaches the limit. Keep the target worker idle
+        // for relaunch and keep the witness out of the project whose tabs the assertions read.
+        let core = &self.case.core;
+        let account = &self.case.own.id;
+        let project = core.project("limit-witness");
+        let (witness, launch) = core
+            .launch(&mut self.case.owner, &project, account, "witness", "worker")
+            .await;
+        let terminal = &witness["terminal"];
+        let peer = verified_claude(core, terminal, &launch, false).await;
+        let terms = json!({"account_id":account, "overage":"possible"});
+        ok(&self.case.owner.req("account.update", terms).await);
+
+        (terminal.clone(), launch, peer)
+    }
+
+    async fn record_undated_stop(&self, (tab, launch, mut peer): (Value, Launch, Client)) {
+        let core = &self.case.core;
+        let account = &self.case.own.id;
+        let terminal = &tab;
+        let submitted = json!({"hook_event_name":"UserPromptSubmit", "session_id":launch.session,
+            "prompt":"Work"});
+        hook(&mut peer, terminal, "UserPromptSubmit", submitted).await;
+        let failure = json!({"hook_event_name":"StopFailure", "session_id":launch.session,
+            "error":"rate_limit"});
+        hook(&mut peer, terminal, "StopFailure", failure).await;
+        wait("an undated vendor stop on the named account", || {
+            let handle = store(core);
+            let store = handle.lock().unwrap();
+            let stop = store.newest_limit_stop(account, None, now()).unwrap()?;
+            (stop.resets_at.is_none() && stop.is_of(terminal["id"].as_str().unwrap())).then_some(())
+        })
+        .await;
+    }
+
     async fn asks(&mut self, asked: Asked) -> Value {
         match asked {
             Asked::Start => {
@@ -102,10 +138,22 @@ impl Scene {
 
     /// The limit refuses what the PM asks for.
     async fn refused(&mut self, asked: Asked, limit: Limit, reset: i64) {
-        let answer = if asked == Asked::Promotion {
-            let (case, pm) = (&mut self.case, &mut self.pm);
-            let (_, op_id, mut request) = asked_for(case, pm, &self.worker, Asks::Promotion).await;
-            self.stands_at(limit, reset);
+        let witness = if limit == Limit::Unknown {
+            Some(self.limit_witness().await)
+        } else {
+            None
+        };
+        // Approval covers the current terms. Only the limit changes after it.
+        let promotion = if asked == Asked::Promotion {
+            Some(asked_for(&mut self.case, &mut self.pm, &self.worker, Asks::Promotion).await)
+        } else {
+            None
+        };
+        self.stands_at(limit, reset);
+        if let Some(witness) = witness {
+            self.record_undated_stop(witness).await;
+        }
+        let answer = if let Some((_, op_id, mut request)) = promotion {
             self.pm.id += 1;
             request["t"] = json!("req");
             request["id"] = json!(self.pm.id);
@@ -113,7 +161,6 @@ impl Scene {
             self.pm.send(&request).await;
             self.pm.read().await
         } else {
-            self.stands_at(limit, reset);
             self.asks(asked).await
         };
         println!("ADE1138 {asked:?}, {limit:?}: {answer}");
