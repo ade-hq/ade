@@ -78,7 +78,7 @@ async fn person_stop_precedes_the_full_plan_when_a_lead_starts_for_a_task() {
     full_plan(&scene);
 
     let args = json!({"project_id":scene.case.project,
-        "role":{"key":"worker"}, "by_plan":true,
+        "role":{"key":"worker"}, "by_plan":true, "cwd":{"kind":"project"},
         "task":{"task_id":id, "purpose":"work", "note":"Summarize the notes."}});
     let reply = scene.pm.mutation("agent.start", args, Uuid::now_v7()).await;
     assert_eq!(
