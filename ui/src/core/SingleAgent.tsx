@@ -348,9 +348,11 @@ export function SingleAgent(props: {
                 <StartError
                   controls={props.controls}
                   error={error()}
-                  // The closed move window said it in these words.
+                  // The closed window said it in these words.
                   texts={
-                    props.controls.moveRefusal() ? moveErrorText : adoptionText
+                    props.controls.refusedWindow()
+                      ? moveErrorText
+                      : adoptionText
                   }
                 />
               </div>

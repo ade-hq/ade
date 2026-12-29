@@ -5707,6 +5707,56 @@ test.describe("the client a person chose", () => {
       });
     },
   );
+
+  // ADE-1125: the client's window stands over the page, so a refusal is said inside it.
+  test(
+    "ADE-1125 a refused client choice says why inside its window",
+    {
+      tag: "@webkit",
+      annotation: [
+        {
+          type: "why-widths",
+          description: "the window is placed by the width, and frames of both",
+        },
+      ],
+    },
+    async ({ context }, info) => {
+      for (const width of [390, 1440]) {
+        const page = await context.newPage();
+        await addLateAnswers(page);
+        await refuseFromLoad(page, ["role.set_profile"]);
+        await open(page, "ru", width, waits("claude_code"));
+        const { panel, field, atLimit } = setting(page, "ru");
+        await atLimit.click();
+        await field.click();
+        await page
+          .getByRole("option", {
+            name: catalogs.ru.terminal.single.clientByPlan,
+            exact: true,
+          })
+          .click();
+        // The words the late answers refuse with.
+        const refused = { hasText: "the read failed" };
+        const said = page.getByRole("alert").filter(refused);
+        await expect(panel.getByRole("alert").filter(refused)).toBeInViewport({
+          ratio: 1,
+        });
+        await expect(said).toHaveCount(1);
+        await fits(page, width);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await shot(page, {
+          path: info.outputPath(`ade-1125-client-ru-${width}.png`),
+          animations: "disabled",
+        });
+        // Once the window is closed the page says it.
+        await field.press("Escape");
+        await expect(panel).toHaveCount(0);
+        await expect(said).toHaveCount(1);
+        await expect(said).toBeVisible();
+        await page.close();
+      }
+    },
+  );
 });
 
 // ADE-643 (handover.md 5.1): the launch order names one account of a client and never goes on to

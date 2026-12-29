@@ -261,6 +261,9 @@ function movedOn({ element, dialogs }: StartPlace): boolean {
   );
 }
 
+/** A window of a role's header other than the replacement form. */
+type WindowForm = "move" | "setting";
+
 export function createProjectTerminals(
   core: CoreActions,
   projectId: () => string,
@@ -593,26 +596,36 @@ export function createProjectTerminals(
   const operationError = () =>
     managedRefusal() || goOnRefusal() ? null : action.error();
   /**
-   * ADE-643, ADE-746: the last press of each open form, the replacement and the move, with its
-   * role. The form stands over the page, on a phone over all of it, and shows the refusal itself.
-   * A single agent has two headers at once, on «Обзор» and on «Терминалы»: `header` is the one
-   * whose form it is.
+   * ADE-643, ADE-746: the last press in each kind of open window of a role's header, with its role:
+   * the replacement form, the move window, and a window that saves a setting at once. The window
+   * stands over the page, on a phone over all of it, and shows the refusal itself. A single agent
+   * has two headers at once, on «Обзор» and on «Терминалы»: `header` is the one whose window it is.
    */
   const [pressedForms, setPressedForms] = createSignal<
     readonly {
       header: string;
       roleId: string;
-      form: "replace" | "move";
+      form: "replace" | WindowForm;
     }[]
   >([]);
-  const [moveRefused, setMoveRefused] = createSignal<{ error: unknown }>();
-  /** Why the last move was refused, until another operation ends. */
-  const moveRefusal = () => {
-    const refused = moveRefused();
-    return refused && action.error() === refused.error
-      ? refused.error
-      : undefined;
+  const [windowRefused, setWindowRefused] = createSignal<{
+    error: unknown;
+    form: WindowForm;
+  }>();
+  /**
+   * The refusal of the move or of a setting, and the kind of window that asked, until another
+   * operation ends.
+   */
+  const refusedWindow = () => {
+    const refused = windowRefused();
+    return refused && action.error() === refused.error ? refused : undefined;
   };
+  /** `work`, whose refusal the window of `form` says. */
+  const askedIn = <T,>(form: WindowForm, work: Promise<T>) =>
+    work.catch((error: unknown) => {
+      setWindowRefused({ error, form });
+      throw error;
+    });
   // Without a connection the same terminal stays chosen, and the form waits.
   createEffect(
     () => terminal()?.id,
@@ -1094,7 +1107,7 @@ export function createProjectTerminals(
           .attempt(connected)
           .catch((error: unknown) => {
             refusal = error;
-            setMoveRefused({ error });
+            setWindowRefused({ error, form: "move" });
             throw error;
           });
         setMoved(result.move);
@@ -1150,13 +1163,13 @@ export function createProjectTerminals(
     pressedForms,
     setPressedForms,
     replaceDraft,
-    moveRefusal,
+    refusedWindow,
     /**
-     * The same for the page, which shows no refusal that an open form shows: the move window shows
-     * the move's alone, and the replacement form any other.
+     * The same for the page, which shows no refusal that an open window shows: the move window and
+     * a setting's window show their own alone, and the replacement form any other.
      */
     pageError() {
-      const form = moveRefusal() ? "move" : "replace";
+      const form = refusedWindow()?.form ?? "replace";
       return pressedForms().some((pressed) => pressed.form === form)
         ? null
         : operationError();
@@ -1272,7 +1285,13 @@ export function createProjectTerminals(
       setActivity("changingRole");
       void action.run(
         () =>
-          connected.request("role.set_sandbox", { role_id: roleId, sandbox }),
+          askedIn(
+            "setting",
+            connected.request("role.set_sandbox", {
+              role_id: roleId,
+              sandbox,
+            }),
+          ),
         "shown",
       );
     },
@@ -1318,10 +1337,13 @@ export function createProjectTerminals(
       clearRosterAttempt();
       setActivity("changingRole");
       void action.run(async () => {
-        const { role } = await connected.request("role.set_profile", {
-          role_id: roleId,
-          ...patch,
-        });
+        const { role } = await askedIn(
+          "setting",
+          connected.request("role.set_profile", {
+            role_id: roleId,
+            ...patch,
+          }),
+        );
         setListedRoles((listed) =>
           listed.map((each) => (each.id === role.id ? role : each)),
         );
