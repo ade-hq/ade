@@ -59,6 +59,8 @@ import "./strictness.css";
 const text = strings.overview.strictness;
 const said = strings.control.waiting.strictness;
 
+const pickerText = text.branchPicker;
+
 /** The project's steps as last read; read again as they change. */
 export function createStrictness(
   projectId: Accessor<string>,
@@ -137,18 +139,28 @@ export function StrictnessCard(props: {
   const away = useAway();
   const core = useCore();
   const client = () => core?.terminalClient();
-  const branchesId = createUniqueId();
+  const allId = createUniqueId();
   const fieldId = createUniqueId();
   const hintId = createUniqueId();
   const rowId = createUniqueId();
   const [expanded, setExpanded] = createSignal(false);
+  const [adding, setAdding] = createSignal(false);
   /** A branch that was named and has no step yet. */
   const [added, setAdded] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   const answer = createAnswerView(error, busy);
   let field: HTMLInputElement | undefined;
-  const focusField = () => document.getElementById(fieldId)?.focus();
+  let addButton: HTMLButtonElement | undefined;
+  const focusAdd = () => addButton?.focus();
+  const openAdd = () => {
+    setAdding(true);
+    onSettled(() => document.getElementById(fieldId)?.focus());
+  };
+  const closeAdd = () => {
+    setAdding(false);
+    onSettled(focusAdd);
+  };
 
   const shown = () => props.strictness.shown();
   const facts = (): StepFacts => ({
@@ -212,14 +224,14 @@ export function StrictnessCard(props: {
       );
       if (branch !== undefined && added() === branch) setAdded(undefined);
       // The row of the branch has left, and the focus with it.
-      if (branch !== undefined && !step) onSettled(focusField);
+      if (branch !== undefined && !step) onSettled(focusAdd);
     } catch (cause) {
       if (branch !== undefined && added() !== branch && isBranchGone(cause)) {
         // The reading takes the line of the branch away. The refusal stands
         // only where the line stays.
         await props.strictness.read();
         onSettled(() => {
-          if (document.activeElement === document.body) focusField();
+          if (document.activeElement === document.body) focusAdd();
         });
       }
       setError({ cause });
@@ -237,10 +249,11 @@ export function StrictnessCard(props: {
     else if (added() === branch) {
       setError(null);
       setAdded(undefined);
-      onSettled(focusField);
+      onSettled(focusAdd);
     } else void save(branchControl(branch), null, branch);
   };
   const addBranch = (name: string) => {
+    setAdding(false);
     setError(null);
     if (!branches().some(({ branch }) => branch === name)) setAdded(name);
     onSettled(() => document.getElementById(dropdownId(name))?.focus());
@@ -274,6 +287,40 @@ export function StrictnessCard(props: {
       props.terminals,
     );
 
+  const projectPicker = (label: string, id?: string) => (
+    <Dropdown<StepChoice>
+      class="ov-strictness-steps"
+      id={id}
+      label={label}
+      value={project()?.step ?? ""}
+      options={stepOptions(project()?.step, facts())}
+      disabled={away()}
+      busy={busy()}
+      onChange={(choice) => choose(choice)}
+      note={
+        needsMaker(facts())
+          ? () => (
+              <p class="ov-strictness-note">
+                <AddMakerLink />
+              </p>
+            )
+          : undefined
+      }
+    />
+  );
+  const checks = (held: Common_Strictness) => {
+    const copy = pickerText;
+    if (props.alone) return copy.alone;
+    const { step, own } = held;
+    const review = step !== "draft" && own?.review !== "none";
+    const ci = step !== "draft" && step !== "fast" && own?.ci !== "skip";
+    let merge = copy.team;
+    if (!review && !ci) merge = copy.draft;
+    else if (!ci) merge = copy.fast;
+    else if (!review) merge = copy.ci;
+    return `${merge} ${copy.instructions}`;
+  };
+
   return (
     <RowBlock
       area="strictness"
@@ -284,29 +331,11 @@ export function StrictnessCard(props: {
         return read ? strictnessSummary(read, props.alone) : noValue;
       })()}
       expanded={expanded()}
-      onToggle={() => setExpanded((open) => !open)}
-      end={
-        <Show when={shown()}>
-          <Dropdown<StepChoice>
-            class="ov-strictness-steps"
-            label={text.title}
-            value={project()?.step ?? ""}
-            options={stepOptions(project()?.step, facts())}
-            disabled={away()}
-            busy={busy()}
-            onChange={(choice) => choose(choice)}
-            note={
-              needsMaker(facts())
-                ? () => (
-                    <p class="ov-strictness-note">
-                      <AddMakerLink />
-                    </p>
-                  )
-                : undefined
-            }
-          />
-        </Show>
-      }
+      onToggle={() => {
+        if (expanded()) setAdding(false);
+        setExpanded(!expanded());
+      }}
+      end={<Show when={shown()}>{projectPicker(text.title)}</Show>}
       outside={
         <>
           {/* Over an older reading too: it can be out of date. While the core
@@ -376,10 +405,162 @@ export function StrictnessCard(props: {
         <Show when={away()}>
           <p class="muted">{text.away}</p>
         </Show>
+        <section class="ov-strictness-branches" aria-label={text.branches}>
+          <div class="settings-row">
+            <label class="settings-row-text" for={allId}>
+              {pickerText.all}
+            </label>
+            {projectPicker(pickerText.all, allId)}
+          </div>
+          <For each={branches()} keyed={(row) => row.branch}>
+            {(row) => (
+              <>
+                <div class="settings-row">
+                  <span class="settings-row-text">
+                    <span
+                      class="ov-strictness-branch"
+                      id={`${dropdownId(row().branch)}-name`}
+                      translate="no"
+                    >
+                      {row().branch}
+                    </span>
+                    <Show
+                      when={(() => {
+                        const place = row().place;
+                        return place && whoChose(place.strictness);
+                      })()}
+                    >
+                      {(who) => <span class="muted">{who()}</span>}
+                    </Show>
+                    <Show when={row().place?.strictness}>
+                      {(held) => <span class="muted">{checks(held())}</span>}
+                    </Show>
+                  </span>
+                  <Dropdown<StepChoice>
+                    class="ov-strictness-steps"
+                    id={dropdownId(row().branch)}
+                    label={text.title}
+                    labelledBy={`${dropdownId(row().branch)}-name`}
+                    value={row().place?.strictness.step ?? ""}
+                    options={stepOptions(
+                      row().place?.strictness.step,
+                      facts(),
+                      { step: project()?.step },
+                    )}
+                    disabled={away()}
+                    busy={busy()}
+                    onChange={(choice) => choose(choice, row().branch)}
+                  />
+                  <button
+                    type="button"
+                    class="ov-button quiet"
+                    aria-label={`${pickerText.remove}: ${row().branch}`}
+                    disabled={away() || busy()}
+                    onClick={() => choose("project", row().branch)}
+                  >
+                    {pickerText.remove}
+                  </button>
+                </div>
+                {refusal(branchControl(row().branch), row().branch)}
+              </>
+            )}
+          </For>
+          <Show
+            when={adding()}
+            fallback={
+              <button
+                type="button"
+                class="ov-button quiet"
+                ref={(element) => (addButton = element)}
+                disabled={busy() || away()}
+                onClick={openAdd}
+              >
+                {pickerText.add}
+              </button>
+            }
+          >
+            <div
+              class="ov-strictness-add"
+              onKeyDown={(event) => {
+                if (
+                  event.key !== "Escape" ||
+                  event.defaultPrevented ||
+                  event.isComposing
+                )
+                  return;
+                event.preventDefault();
+                event.stopPropagation();
+                closeAdd();
+              }}
+            >
+              <Show
+                when={offersProjectBranches(client())}
+                fallback={
+                  <form
+                    class="settings-row settings-field"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      add();
+                    }}
+                  >
+                    <span class="settings-row-text">
+                      <label for={fieldId}>{text.addLabel}</label>
+                      <span id={hintId} class="muted">
+                        {text.addHint}
+                      </span>
+                    </span>
+                    <span class="settings-field-control">
+                      <input
+                        id={fieldId}
+                        ref={(element) => (field = element)}
+                        translate="no"
+                        autocomplete="off"
+                        autocapitalize="none"
+                        spellcheck={false}
+                        aria-describedby={hintId}
+                      />
+                      <button
+                        type="submit"
+                        class="ov-button"
+                        disabled={busy() || away()}
+                      >
+                        {text.add}
+                      </button>
+                    </span>
+                  </form>
+                }
+              >
+                <div class="settings-row settings-field">
+                  <span class="settings-row-text">
+                    <label for={fieldId}>{text.addLabel}</label>
+                    <span id={hintId} class="muted">
+                      {text.addHint}
+                    </span>
+                  </span>
+                  <span class="settings-field-control">
+                    <BranchPicker
+                      id={fieldId}
+                      label={text.addLabel}
+                      describedBy={hintId}
+                      client={client()}
+                      projectId={props.projectId}
+                      disabled={busy() || away()}
+                      onPick={(branch) => addBranch(branch.name)}
+                    />
+                  </span>
+                </div>
+              </Show>
+              <button type="button" class="ov-button quiet" onClick={closeAdd}>
+                {strings.team.confirm.cancel}
+              </button>
+            </div>
+          </Show>
+        </section>
         <Show when={project()} fallback={<p>{text.notChosenText}</p>}>
           {(held) => (
             <>
               <p>{describeStep(held().step, facts(), "long")}</p>
+              <p class="muted">{checks(held())}</p>
               <Show when={chosenBy(held())}>
                 {(who) => <p class="muted">{who()}</p>}
               </Show>
@@ -406,112 +587,6 @@ export function StrictnessCard(props: {
             </p>
           )}
         </Show>
-        <section class="ov-strictness-branches" aria-labelledby={branchesId}>
-          <h4 id={branchesId}>{text.branches}</h4>
-          <Show
-            when={branches().length}
-            fallback={<p class="muted">{text.noBranches}</p>}
-          >
-            <For each={branches()} keyed={(row) => row.branch}>
-              {(row) => (
-                <>
-                  <div class="settings-row">
-                    <span class="settings-row-text">
-                      <span
-                        class="ov-strictness-branch"
-                        id={`${dropdownId(row().branch)}-name`}
-                        translate="no"
-                      >
-                        {row().branch}
-                      </span>
-                      <Show
-                        when={(() => {
-                          const place = row().place;
-                          return place && whoChose(place.strictness);
-                        })()}
-                      >
-                        {(who) => <span class="muted">{who()}</span>}
-                      </Show>
-                    </span>
-                    <Dropdown<StepChoice>
-                      class="ov-strictness-steps"
-                      id={dropdownId(row().branch)}
-                      label={text.title}
-                      labelledBy={`${dropdownId(row().branch)}-name`}
-                      value={row().place?.strictness.step ?? ""}
-                      options={stepOptions(
-                        row().place?.strictness.step,
-                        facts(),
-                        { step: project()?.step },
-                      )}
-                      disabled={away()}
-                      busy={busy()}
-                      onChange={(choice) => choose(choice, row().branch)}
-                    />
-                  </div>
-                  {refusal(branchControl(row().branch), row().branch)}
-                </>
-              )}
-            </For>
-          </Show>
-          <Show
-            when={offersProjectBranches(client())}
-            fallback={
-              <form
-                class="settings-row settings-field"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  add();
-                }}
-              >
-                <span class="settings-row-text">
-                  <label for={fieldId}>{text.addLabel}</label>
-                  <span id={hintId} class="muted">
-                    {text.addHint}
-                  </span>
-                </span>
-                <span class="settings-field-control">
-                  <input
-                    id={fieldId}
-                    ref={(element) => (field = element)}
-                    translate="no"
-                    autocomplete="off"
-                    autocapitalize="none"
-                    spellcheck={false}
-                    aria-describedby={hintId}
-                  />
-                  <button
-                    type="submit"
-                    class="ov-button"
-                    disabled={busy() || away()}
-                  >
-                    {text.add}
-                  </button>
-                </span>
-              </form>
-            }
-          >
-            <div class="settings-row settings-field">
-              <span class="settings-row-text">
-                <label for={fieldId}>{text.addLabel}</label>
-                <span id={hintId} class="muted">
-                  {text.addHint}
-                </span>
-              </span>
-              <span class="settings-field-control">
-                <BranchPicker
-                  id={fieldId}
-                  label={text.addLabel}
-                  describedBy={hintId}
-                  client={client()}
-                  projectId={props.projectId}
-                  disabled={busy() || away()}
-                  onPick={(branch) => addBranch(branch.name)}
-                />
-              </span>
-            </div>
-          </Show>
-        </section>
       </Show>
     </RowBlock>
   );
