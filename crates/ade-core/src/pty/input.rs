@@ -31,7 +31,7 @@ pub(super) struct Writer {
     state: Mutex<Queue>,
     ready: Condvar,
     limit: usize,
-    /// When input last reached the terminal. The core's own answers are no input.
+    /// When a key, mouse button or other input that can affect the program last reached it.
     last_write: AtomicI64,
     wait_changed: Arc<tokio::sync::Notify>,
 }
@@ -54,18 +54,36 @@ struct Queue {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct OwnerInput {
+    /// Every input request, including reports, advances the physical write fence.
     pub position: u64,
+    pub person_position: u64,
     pub submissions: u64,
     pub submitted: Option<([u8; 32], i64)>,
 }
 
 impl Queue {
-    fn owner_input(&mut self, data: &[u8]) {
+    fn owner_input(&mut self, data: &[u8]) -> bool {
         self.owner.position += 1;
-        self.owner.submitted = None;
-        if self.line.typed(data) {
+        let input = self.line.input(data);
+        if input.typed {
             self.typed = Some(crate::supervisor::now());
         }
+        // Escape can dismiss a question without adding a draft. It cannot complete an earlier
+        // submission or make a line that still stands safe to discard.
+        if input.escape && !self.line.stands() {
+            self.owner.submitted = None;
+        } else {
+            self.account_input(&input.bytes);
+        }
+        input.activity
+    }
+
+    fn account_input(&mut self, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        self.owner.person_position += 1;
+        self.owner.submitted = None;
         // Escape and Enter together make a new line, not a message.
         if presses_enter(data) {
             self.entered = Some(crate::supervisor::now());
@@ -100,11 +118,19 @@ pub(super) struct Reservation<'a> {
 }
 
 impl Reservation<'_> {
-    pub fn submit(mut self, data: Vec<u8>) -> std::result::Result<InputCompletion, Failure> {
+    pub fn submit(self, data: Vec<u8>) -> std::result::Result<InputCompletion, Failure> {
+        self.submit_with_activity(data)
+            .map(|(completion, _)| completion)
+    }
+
+    pub fn submit_with_activity(
+        mut self,
+        data: Vec<u8>,
+    ) -> std::result::Result<(InputCompletion, bool), Failure> {
         debug_assert_eq!(data.len(), self.len);
         self.spent = true;
         let (response, receiver) = oneshot::channel();
-        {
+        let activity = {
             let mut queue = self.writer.state.lock().expect("PTY input poisoned");
             if let Some(error) = queue.end.clone() {
                 queue.bytes -= self.len;
@@ -114,15 +140,16 @@ impl Reservation<'_> {
                 queue.bytes -= self.len;
                 return Err(handover_conflict());
             }
-            queue.owner_input(&data);
+            let activity = queue.owner_input(&data);
             queue.input.push_back(Item {
                 data,
                 response: Some(response),
-                answer: false,
+                activity,
             });
-        }
+            activity
+        };
         self.writer.ready.notify_one();
-        Ok(receiver)
+        Ok((receiver, activity))
     }
 }
 
@@ -137,8 +164,7 @@ impl Drop for Reservation<'_> {
 struct Item {
     data: Vec<u8>,
     response: Option<oneshot::Sender<Result>>,
-    /// The core's own answer to the client.
-    answer: bool,
+    activity: bool,
 }
 
 impl Writer {
@@ -162,7 +188,7 @@ impl Writer {
     }
 
     /// Reserves queue capacity for `len` bytes of input. The bytes are queued with
-    /// `Reservation::submit`; a reservation dropped instead gives the capacity back.
+    /// `Reservation::submit_with_activity`; a dropped reservation gives the capacity back.
     pub fn reserve_input(&self, len: usize) -> std::result::Result<Reservation<'_>, Failure> {
         let mut queue = self.state.lock().expect("PTY input poisoned");
         if queue.handover_hold {
@@ -235,7 +261,7 @@ impl Writer {
         queue.priority.push_back(Item {
             data,
             response: None,
-            answer,
+            activity: !answer,
         });
         self.ready.notify_one();
         Ok(())
@@ -279,7 +305,7 @@ impl Writer {
         self.state.lock().expect("PTY input poisoned").entered
     }
 
-    /// When the person last pressed a key (`Line::typed`).
+    /// When the person last typed, as classified by `Line::input`.
     pub fn typed(&self) -> Option<i64> {
         self.state.lock().expect("PTY input poisoned").typed
     }
@@ -384,7 +410,7 @@ impl Writer {
                 let Some(item) = item else { return };
                 item
             };
-            let last_write = (!item.answer).then_some(&self.last_write);
+            let last_write = item.activity.then_some(&self.last_write);
             let result = write(input, &item.data, last_write);
             if let Err(cause) = &result {
                 if cause.details.contains_key("unsettled") {

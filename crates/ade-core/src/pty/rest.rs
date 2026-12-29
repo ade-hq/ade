@@ -211,4 +211,24 @@ mod tests {
         assert!(writer.resting_since(writer.last_write()));
         writer.stop();
     }
+    #[test]
+    fn a_key_written_after_the_idle_check_fences_the_return_stop() {
+        let (writer, tab) = writer();
+        let seen = writer.owner_input().position;
+        assert!(writer.resting_since(None));
+        let completion = writer
+            .reserve_input(1)
+            .unwrap()
+            .submit(b"x".to_vec())
+            .unwrap();
+        assert_eq!(completion.blocking_recv().unwrap().unwrap(), 1);
+        assert!(writer.resting_since(writer.last_write()));
+        assert_eq!(writer.owner_input().position, seen + 1);
+        assert!(
+            !writer.stop_after_return(seen),
+            "a newer key must fence the stop"
+        );
+        tab.holds(b"x");
+        writer.stop();
+    }
 }
