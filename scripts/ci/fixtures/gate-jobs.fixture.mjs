@@ -186,16 +186,22 @@ test("no prerequisites can be omitted from the aggregate", () => {
 
 // The aggregate sees both browsers as one result, and a row that is gone would
 // leave that result green.
-test("the phone suite has one job per browser", () => {
+test("the phone suite has two distinct parts per browser", () => {
   const { strategy, steps } = workflow.jobs.phone;
   assert.equal(strategy["fail-fast"], false);
   assert.deepEqual(
-    strategy.matrix.include.map(({ engine }) => engine),
-    ["chromium", "webkit"],
+    strategy.matrix.include.map(({ engine, part }) => [engine, part]),
+    [
+      ["chromium", 1],
+      ["chromium", 2],
+      ["webkit", 1],
+      ["webkit", 2],
+    ],
   );
   const suite = steps.find(({ run }) => run?.includes("bun run e2e:phone"));
   assert.equal(suite.env.PHONE_ENGINE, "${{ matrix.engine }}");
-  assert.match(suite.run, /^bun run e2e:phone "\$PHONE_ENGINE"$/m);
+  assert.equal(suite.env.PHONE_PART, "${{ matrix.part }}");
+  assert.match(suite.run, /^bun run e2e:phone "\$PHONE_ENGINE" "\$PHONE_PART"$/m);
 });
 
 test("branch gates use four queues and main has a separate group", () => {
