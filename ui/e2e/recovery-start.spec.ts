@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { shot } from "./support/core-build";
 import {
   accounts,
   addControlCore,
@@ -135,6 +136,32 @@ async function openStoppedRole(
     account,
   });
   await releaseAnswers(page);
+}
+
+for (const view of ["managed", "dialogue"] as const) {
+  test(`ADE-1090 RU 390 ${view} header frame @webkit`, async ({
+    page,
+  }, info) => {
+    await openStoppedRole(page, true, unreadable, {
+      managed: view === "managed",
+      width: 390,
+      language: "ru",
+    });
+    const head = page.locator(".project-terminals > .terminal-head");
+    if (view === "dialogue") await head.locator(".role-tab-dialog").click();
+    await expect(page.locator(".role-view-dialogue")).toBeVisible();
+    await expect(
+      head.locator(".role-tab-lead").getByRole("button", {
+        name: newStart,
+        exact: true,
+      }),
+    ).toBeEnabled();
+    await page.evaluate(() => document.fonts.ready);
+    await shot(head, {
+      path: info.outputPath(`ade-1090-r3-ru-390-${view}-header.png`),
+      animations: "disabled",
+    });
+  });
 }
 
 const relaunches = async (page: Page) =>
