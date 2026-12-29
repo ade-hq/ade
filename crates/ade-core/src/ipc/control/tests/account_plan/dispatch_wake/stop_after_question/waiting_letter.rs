@@ -522,7 +522,7 @@ async fn a_limit_held_letter_waits_through_a_manual_rollback_and_goes_in_once() 
     after(before_stop).await;
     claude_stops(&core, &mut other_peer, &other["terminal"], &other_launch).await;
 
-    let (lead, lead_launch) = core
+    let (lead, _) = core
         .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
         .await;
     let created = owner
@@ -540,8 +540,7 @@ async fn a_limit_held_letter_waits_through_a_manual_rollback_and_goes_in_once() 
     );
     let args = json!({"task_id":task,"purpose":"work","note":BRIEF,
         "to":{"kind":"role","role_id":idle_role["role"]["id"]}});
-    let (mut sender, _) = core.capability(&lead_launch).await;
-    let letter = Letter::sent(&core, args, idle_role.clone(), &mut sender).await;
+    let letter = Letter::sent(&core, args, idle_role.clone(), &mut owner).await;
     letter
         .waits((&core, &mut owner), &pair.first, "vendor_limit_unknown")
         .await;
