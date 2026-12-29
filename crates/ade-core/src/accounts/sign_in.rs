@@ -500,7 +500,6 @@ impl Service {
                     row.limit_failure,
                     Some((UsageNoneWhy::ClaudePlanUnsupported, _))
                 );
-        let limit_terms = crate::tasks::ended::limit_account_terms(&row);
         let silent = sign_in.state == SignInState::Unknown
             && (!replied || client == AccountClient::ClaudeCode);
         let claude_login = client == AccountClient::ClaudeCode
@@ -558,7 +557,7 @@ impl Service {
             *keep = inspection;
         }
         Ok(Some(AccountResult {
-            account: self.publish_account_with_limit_answer(&store, row, limit_terms),
+            account: self.publish_account_after_limit_answer(&store, row),
         }))
     }
 

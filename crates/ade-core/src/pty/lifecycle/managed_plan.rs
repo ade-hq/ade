@@ -716,6 +716,7 @@ struct AccountModels {
     models: Vec<ModelSupport>,
     blocker: Option<&'static str>,
     pending_version: bool,
+    named_codex_key: bool,
 }
 
 struct ModelSupport {
@@ -1117,6 +1118,19 @@ impl Criteria {
         Ok(refused)
     }
 
+    fn prefer_named_codex_keys(&self, snapshot: &mut Snapshot) {
+        for account in &mut snapshot.accounts {
+            if account.unavailable == Some("metered")
+                && self
+                    .models
+                    .iter()
+                    .any(|row| row.id == account.id && row.named_codex_key)
+            {
+                account.unavailable = Some("billing_unverified");
+            }
+        }
+    }
+
     /// The decision by a list that is not the project's saved one.
     fn drafted(
         &self,
@@ -1126,6 +1140,7 @@ impl Criteria {
     ) -> Result<Decision> {
         let mut snapshot = Snapshot::for_draft(store, inputs, &self.plan).map_err(store_failure)?;
         self.waive(store, &mut snapshot, true)?;
+        self.prefer_named_codex_keys(&mut snapshot);
         Ok(self.decide(policy, &snapshot))
     }
 
@@ -1179,6 +1194,7 @@ impl Criteria {
         }
         self.admit_own_token(store, &mut snapshot)?;
         self.admit_named_plan(store, &mut snapshot)?;
+        self.prefer_named_codex_keys(&mut snapshot);
         if let Some(at) = admitted_at
             && let Some(account) = snapshot
                 .accounts
@@ -2657,7 +2673,7 @@ fn choose_with(
                 };
                 if !open {
                     if let Some(billing) = billing {
-                        record_move_billing(&store, decision, billing);
+                        record_move_billing(service, &store, decision, billing);
                     }
                     if let Some(wait) = recovery_wait
                         && matches!(
@@ -2722,7 +2738,12 @@ fn find_charge_target<T>(
 }
 
 /// Save the billing facts under the same store lock that supplied the decision.
-fn record_move_billing(store: &Store, decision: &Decision, billing: &mut MoveBilling) {
+fn record_move_billing(
+    service: &Service,
+    store: &Store,
+    decision: &Decision,
+    billing: &mut MoveBilling,
+) {
     let accounts: BTreeSet<_> = decision
         .candidates
         .iter()
@@ -2736,15 +2757,23 @@ fn record_move_billing(store: &Store, decision: &Decision, billing: &mut MoveBil
         })
         .collect();
     for id in accounts {
-        if let Some(why) = move_skip_billing(store, id) {
+        if let Some(why) = move_skip_billing(service, store, id) {
             billing.insert(id.into(), why);
         }
     }
 }
 
-pub(super) fn move_skip_billing(store: &Store, id: &str) -> Option<MoveSkipBilling> {
-    let account = store.account(id).ok().flatten()?.account;
-    if account.kind == AccountKind::ApiKey || account.payer() == Payer::Key {
+pub(super) fn move_skip_billing(
+    service: &Service,
+    store: &Store,
+    id: &str,
+) -> Option<MoveSkipBilling> {
+    let row = store.account(id).ok().flatten()?;
+    let account = &row.account;
+    if account.kind == AccountKind::ApiKey
+        || account.payer() == Payer::Key
+        || account.client == AccountClient::Codex && service.accounts.proofs.names_a_key(&row)
+    {
         Some(MoveSkipBilling::Key(account.client))
     } else if account.kind == AccountKind::Subscription {
         match account.overage {
@@ -3176,6 +3205,8 @@ fn prepare(
             }
         }
         models.push(AccountModels {
+            named_codex_key: client == AccountClient::Codex
+                && service.accounts.proofs.names_a_key(&row),
             id: row.account.id,
             models: account_models,
             blocker: agy_blocker.or(unread),
