@@ -18,6 +18,14 @@ import { dropAnswers } from "./kept-answers";
 const text = strings.terminal.dialogue.composer;
 type Action = Args<"dialogue.turn">["action"];
 type TurnStatus = Result<"dialogue.turn">;
+export type ManagedActivity = {
+  client: CoreClient | undefined;
+  terminalId: string;
+  generation: number;
+  session: string;
+  status: TurnStatus | undefined;
+  sending: boolean;
+};
 type Attempt = { id: string; text: string; scope: string };
 /** A message asked back from the queue whose text has not come yet. */
 type Taking = { id: string; scope: string; claim?: string };
@@ -36,11 +44,26 @@ export function ManagedComposer(props: {
   terminalId: string;
   /** A start of the stopped agent was asked for and is on its way. */
   starting: boolean;
+  onActivity?: (activity: ManagedActivity | undefined) => void;
 }) {
   const key = `ade.managed-draft.${props.terminalId}`;
   const fieldId = createUniqueId();
   const [draft, setDraft] = createSignal<Draft>(readDraft(key));
-  const [view, setView] = createSignal<TurnStatus>();
+  const [observed, setObserved] = createSignal<{
+    status: TurnStatus;
+    client: CoreClient;
+    generation: number;
+    session: string;
+  }>();
+  const view = () => {
+    const reading = observed();
+    return reading &&
+      reading.client === props.client() &&
+      reading.generation === props.terminal.generation &&
+      reading.session === scope()
+      ? reading.status
+      : undefined;
+  };
   const waiting = createMemo(() => {
     const rows = view()?.waiting ?? [];
     return [
@@ -57,6 +80,18 @@ export function ManagedComposer(props: {
   let field: HTMLTextAreaElement | undefined;
   const scope = () =>
     props.terminal.agent?.session.id ?? String(props.terminal.generation);
+  createEffect(
+    () => ({
+      client: props.client(),
+      terminalId: props.terminalId,
+      generation: props.terminal.generation,
+      session: scope(),
+      status: view(),
+      sending: sending(),
+    }),
+    (activity) => props.onActivity?.(activity),
+  );
+  onCleanup(() => props.onActivity?.(undefined));
   const attempt = () => draft().attempt;
   const taking = () => {
     const asked = draft().taking;
@@ -86,10 +121,12 @@ export function ManagedComposer(props: {
 
   function observe(
     result: TurnStatus,
+    client: CoreClient,
+    generation: number,
     readScope: string,
     requestedId?: string,
   ) {
-    setView(result);
+    setObserved({ status: result, client, generation, session: readScope });
     dropAnswers(props.terminal, result.approval);
     const pending = attempt();
     if (!pending || pending.scope !== readScope || pending.id !== requestedId)
@@ -123,16 +160,11 @@ export function ManagedComposer(props: {
     );
   }
 
-  let read: number | undefined;
   createEffect(
-    () => [props.client(), props.terminal.generation] as const,
-    ([connected, generation]) => {
-      // The next connection to the same core corrects what the last one said.
-      if (!connected || generation !== read) {
-        setView(undefined);
-        setChecked(undefined);
-      }
-      read = generation;
+    () => [props.client(), props.terminal.generation, scope()] as const,
+    ([connected, generation, readScope]) => {
+      setObserved(undefined);
+      setChecked(undefined);
       if (!connected) return;
       const polling = new AbortController();
       let disposed = false;
@@ -150,7 +182,6 @@ export function ManagedComposer(props: {
         }
         const pending = attempt();
         const requested = serial;
-        const readScope = scope();
         try {
           const result = await request(
             {
@@ -162,7 +193,7 @@ export function ManagedComposer(props: {
             polling.signal,
           );
           if (!disposed && requested === serial && !sending())
-            observe(result, readScope, pending?.id);
+            observe(result, connected, generation, readScope, pending?.id);
         } catch (error) {
           if (
             !disposed &&
@@ -170,7 +201,7 @@ export function ManagedComposer(props: {
             !sending() &&
             !notConnected(error)
           ) {
-            setView(undefined);
+            setObserved(undefined);
             setChecked(undefined);
           }
         } finally {
@@ -202,9 +233,15 @@ export function ManagedComposer(props: {
       const result = await request(action, connected, generation);
       if (result.withdrawn && taking()?.id === result.withdrawn.id)
         putBack(result.withdrawn.text);
-      if (scope() === readScope && generation === props.terminal.generation)
+      if (
+        props.client() === connected &&
+        scope() === readScope &&
+        generation === props.terminal.generation
+      )
         observe(
           result,
+          connected,
+          generation,
           readScope,
           action.kind === "submit" ? action.id : undefined,
         );

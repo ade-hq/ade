@@ -74,6 +74,8 @@ export type ActionId =
   | "role.open"
   | "role.terminal"
   | "role.dialogue"
+  | "role.modeTerminal"
+  | "role.modeDialogue"
   | "role.start"
   | "role.stop"
   | "role.resume"
@@ -95,6 +97,8 @@ export type ActionId =
 export type RoleActionId = Extract<
   ActionId,
   | "role.dialogue"
+  | "role.modeTerminal"
+  | "role.modeDialogue"
   | "role.terminal"
   | "role.start"
   | "role.stop"

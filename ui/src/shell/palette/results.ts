@@ -483,6 +483,8 @@ function mainActions(ctx: ActionContext, noun: Target): Row[] {
     return [
       ...pick("role.dialogue", noun),
       ...pick(running ? "role.stop" : "role.start", noun),
+      ...pick("role.modeTerminal", noun),
+      ...pick("role.modeDialogue", noun),
       ...pick("role.restart", noun),
       ...pick("role.changeModel", noun),
       ...pick("role.replace", noun),

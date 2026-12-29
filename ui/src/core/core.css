@@ -1590,6 +1590,11 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   --role-lead-width: var(--touch-target);
 }
 
+.terminal-head[data-compact]
+  .role-tab-actions:has(.role-tab-start-actions > .dialogue-mode-buttons) {
+  --role-lead-width: minmax(0, 8rem);
+}
+
 .terminal-head[data-compact] .role-tab-lead .role-action-short-icon {
   display: block;
 }
@@ -1753,8 +1758,50 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   text-underline-offset: 0.2em;
 }
 
+.role-tab-start-actions:has(> .dialogue-mode-buttons) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+/* The wider header still uses the usual button padding for the two start actions. */
+.terminal-head
+  .role-tab-lead
+  .role-tab-start-actions:has(> .dialogue-mode-buttons)
+  button {
+  padding-inline: var(--space-4);
+}
+
+@container role-head (max-width: 36rem) {
+  .terminal-head
+    .role-tab-header:has(.role-tab-start-actions > .dialogue-mode-buttons)
+    > .role-tab-row {
+    flex-wrap: wrap;
+  }
+
+  .terminal-head
+    .role-tab-header:has(.role-tab-start-actions > .dialogue-mode-buttons)
+    .role-tab-actions {
+    display: flex;
+    flex-basis: 100%;
+    justify-content: flex-start;
+    min-inline-size: 0;
+  }
+
+  .terminal-head .role-tab-lead:has(.dialogue-mode-buttons) {
+    max-inline-size: 100%;
+  }
+
+  .role-tab-start-actions:has(> .dialogue-mode-buttons),
+  .refused-start-actions:has(.dialogue-mode-buttons),
+  .refused-start-actions > :has(.dialogue-mode-buttons) {
+    max-inline-size: 100%;
+  }
+}
+
 /* ADE-183: «Запустить» with its icon, as the project header's. */
-.role-tab-lead > .role-tab-action > button,
+.role-tab-lead .role-tab-action > button,
 .stopped-role .role-tab-action > button,
 .refused-start-actions .role-tab-action > button {
   display: inline-flex;

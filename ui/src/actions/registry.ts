@@ -4,6 +4,7 @@
 // never reused.
 import type { ClientIconId } from "../clients/marks";
 import { replacementLabel } from "../core/handover";
+import { dialogueModeLabel, dialogueModes } from "../dialogue/mode-switch";
 import { strings } from "../strings";
 import { agentPrograms, agents } from "../terminal/agents";
 import type {
@@ -717,6 +718,32 @@ export const actionRegistry: readonly ActionEntry[] = [
     surfaces: everywhere,
     ops: [],
   } satisfies ActionEntry<"role">,
+  roleEntry({
+    id: "role.modeTerminal",
+    label: (target, ctx) => {
+      const tab = roleOf(ctx, target.roleId)?.terminal;
+      return tab
+        ? dialogueModeLabel(tab, false)
+        : strings.terminal.dialogue.mode.back;
+    },
+    stepLabel: () => strings.terminal.dialogue.mode.back,
+    keywords: () => [...text.keywords.terminal, ...text.keywords.resume],
+    effect: "run",
+    keep: (role) =>
+      !role.sandbox && dialogueModes(role.terminal).includes(false),
+    own: busyOnly,
+    ops: ["agent.relaunch"],
+  }),
+  roleEntry({
+    id: "role.modeDialogue",
+    label: () => strings.terminal.dialogue.mode.continueDialogue,
+    keywords: () => [...text.keywords.dialogue, ...text.keywords.resume],
+    effect: "run",
+    keep: (role) =>
+      !role.sandbox && dialogueModes(role.terminal).includes(true),
+    own: busyOnly,
+    ops: ["agent.relaunch"],
+  }),
   {
     id: "role.start",
     group: "agent",

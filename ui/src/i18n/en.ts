@@ -2745,9 +2745,21 @@ export const en = {
       error: "Attach again to load terminal output.",
     },
     dialogue: {
+      mode: {
+        back: "Back to terminal",
+        continueTerminal: "Continue in terminal",
+        continueDialogue: "Continue in Dialogue",
+        wait: "Switches when the agent finishes its turn",
+        queue: "Queued messages go out first, then the terminal opens.",
+        held: "Messages held by the limit stay in Dialogue. They won’t be sent to the terminal.",
+        cancel: "Cancel switch",
+        verifying: "Checking that the same session opened",
+      },
       composer: {
         enable: "Write in Dialogue",
         enableHint:
+          "A chat with an input field replaces the terminal. You can go back to the terminal at any time.",
+        enableRoleHint:
           "Team messages wake the agent when it is running and idle. Idle compaction does not work in this mode.",
         versionMismatch:
           "This Claude Code version has not been verified for Dialogue yet. For now, you can write to the agent in the terminal.",
