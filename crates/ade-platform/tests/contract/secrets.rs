@@ -646,6 +646,104 @@ pub mod windows {
         );
     }
 
+    pub fn windows_secret_concurrent_fixture_writes(env: &Env) {
+        use std::sync::Barrier;
+        use std::thread;
+        use windows_sys::Win32::System::Com::CoCreateGuid;
+        use windows_sys::core::GUID;
+
+        const THREADS: usize = 8;
+        const ROUNDS: usize = 32;
+        const FIXTURES: usize = THREADS * ROUNDS;
+        const MODE: Interaction = Interaction::NotAllowed;
+
+        let mut guid = GUID::default();
+        // SAFETY: guid is writable storage for the Windows-generated fixture ID.
+        assert_eq!(unsafe { CoCreateGuid(&mut guid) }, 0, "create fixture ID");
+        let run_id = format!(
+            "{:08x}{:04x}{:04x}{:016x}",
+            guid.data1,
+            guid.data2,
+            guid.data3,
+            u64::from_be_bytes(guid.data4)
+        );
+        let fixtures: Vec<_> = (0..FIXTURES)
+            .map(|index| {
+                let key = key(env, &format!("{run_id}:{index}"));
+                (key, value(&index.to_le_bytes()))
+            })
+            .collect();
+
+        let store = env.platform.secrets.as_ref();
+        for (key, _) in &fixtures {
+            match store.get(key, MODE) {
+                Ok(None) => {}
+                Err(PlatformError::SecretStore {
+                    state: SecretStoreState::Unavailable { .. },
+                }) => {
+                    println!("DID NOTHING {}: Windows has no credential set", env.name);
+                    return;
+                }
+                _ => panic!("could not confirm the synthetic fixture target is absent"),
+            }
+        }
+
+        let other = native("windows_secret_concurrent_fixture_writes_other");
+        let stores = [store, other.platform.secrets.as_ref()];
+        let start_round = Barrier::new(THREADS);
+        let label = format!("{}x", "\u{10000}".repeat(127));
+        let (writes, reads, deletes) = thread::scope(|scope| {
+            let start_round = &start_round;
+            let label = &label;
+            let mut workers = Vec::with_capacity(THREADS);
+            let (batches, _) = fixtures.as_chunks::<ROUNDS>();
+            for (index, batch) in batches.iter().enumerate() {
+                let store = stores[index % stores.len()];
+                workers.push(scope.spawn(move || {
+                    let mut writes = 0;
+                    let mut reads = 0;
+                    let mut deletes = 0;
+                    for (key, expected) in batch {
+                        start_round.wait();
+                        writes += usize::from(store.set(key, label, expected, MODE).is_ok());
+                        reads += usize::from(matches!(
+                            store.get(key, MODE),
+                            Ok(Some(stored)) if stored.expose() == expected.expose()
+                        ));
+                        deletes += usize::from(matches!(store.delete(key, MODE), Ok(true)));
+                    }
+                    (writes, reads, deletes)
+                }));
+            }
+
+            let mut counts = (0, 0, 0);
+            for worker in workers {
+                let (writes, reads, deletes) = worker.join().expect("join fixture worker");
+                counts.0 += writes;
+                counts.1 += reads;
+                counts.2 += deletes;
+            }
+            counts
+        });
+
+        let mut unconfirmed_absence = 0;
+        for (key, _) in &fixtures {
+            if !matches!(store.get(key, MODE), Ok(None)) {
+                unconfirmed_absence += 1;
+                let _ = store.delete(key, MODE);
+            }
+        }
+        assert!(
+            (writes, reads, deletes, unconfirmed_absence) == (FIXTURES, FIXTURES, FIXTURES, 0),
+            "synthetic fixtures: wrote {writes}/{FIXTURES}, matched {reads}/{FIXTURES}, \
+             deleted {deletes}/{FIXTURES}, absence unconfirmed for {unconfirmed_absence}"
+        );
+        println!(
+            "RAN {}: verified concurrent mutations of {FIXTURES} fixtures",
+            env.name
+        );
+    }
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum ProbeReadback {
         Matched,
