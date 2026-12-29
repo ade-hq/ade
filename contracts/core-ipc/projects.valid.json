@@ -1,6 +1,14 @@
 {
   "$comment": "Conformance cases for docs/contracts/core-ipc.md, family projects. Each case must validate against its ref and the base envelope (section 2.10).",
   "cases": [
+    {"name": "project.agents.stop_all request", "ref": "projects.schema.json#/$defs/agents_stop_all_request",
+     "message": {"t":"req","id":70,"op":"project.agents.stop_all","op_id":"01a254bc-f780-7001-8001-5eed00000004","args":{"project_id":"01a254bc-f780-7001-8001-5eed00000001"}}},
+    {"name": "project.agents.stop_all reports remaining work and a failed role", "ref": "projects.schema.json#/$defs/agents_stop_all_response",
+     "message": {"t":"res","id":70,"ok":true,"ev":90,"result":{"held_projects":[{"project_id":"01a254bc-f780-7001-8001-5eed00000001","role_ids":["01a254bc-f780-7001-8001-5eed00000002"]}],"failures":[{"role_id":"01a254bc-f780-7001-8001-5eed00000003","error":{"code":"conflict","message":"The generation changed","retryable":false,"admitted":false,"details":{"reason":"generation_mismatch","current_generation":2}}}]}}},
+    {"name": "project.agents.start_all request", "ref": "projects.schema.json#/$defs/agents_start_all_request",
+     "message": {"t":"req","id":71,"op":"project.agents.start_all","op_id":"01a254bc-f780-7001-8001-5eed00000005","args":{"project_id":"01a254bc-f780-7001-8001-5eed00000001"}}},
+    {"name": "project.agents.start_all reports remaining work and a failed role", "ref": "projects.schema.json#/$defs/agents_start_all_response",
+     "message": {"t":"res","id":71,"ok":true,"ev":91,"result":{"held_projects":[{"project_id":"01a254bc-f780-7001-8001-5eed00000001","role_ids":["01a254bc-f780-7001-8001-5eed00000002"]}],"failures":[{"role_id":"01a254bc-f780-7001-8001-5eed00000002","error":{"code":"not_ready","message":"The conversation needs permission to move","retryable":false,"admitted":false,"details":{"reason":"claude_copy_approval","account_id":"01a254bc-f780-7001-8001-5eed00000006"}}}]}}},
     {"name": "project.branches opens the catalogue", "ref": "projects.schema.json#/$defs/branches_request",
      "message": { "t": "req", "id": 10, "op": "project.branches", "args": { "project_id": "01a254bc-f780-7001-8001-5eed00000001", "refresh": "open", "search": "main" } }},
     {"name": "project.branches returns local rows while a remote is checking", "ref": "projects.schema.json#/$defs/branches_response",

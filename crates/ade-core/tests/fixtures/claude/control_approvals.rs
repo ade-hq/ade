@@ -81,17 +81,19 @@ fn enable_natural_exit(fixture: &Fixture) {
 fn finish_generation(fixture: &mut Fixture, started: &Value) {
     let terminal = &started["terminal"];
     let mut connection = connect_control(fixture, json!({"scheme":"peer"}));
-    let attached = ok(fixture.core.request(
+    let attached = ok(move_by_hand::mv_request(
+        &fixture.core,
         &mut *connection,
         30,
         "terminal.attach",
         json!({"terminal_id":terminal["id"], "mode":"control"}),
     ));
     assert_eq!(
-        fixture.core.read(&mut *connection)["name"],
+        move_by_hand::mv_frame(&fixture.core, &mut *connection)["name"],
         "stream.snapshot"
     );
-    ok(fixture.core.request(
+    ok(move_by_hand::mv_request(
+        &fixture.core,
         &mut *connection,
         31,
         "terminal.input",

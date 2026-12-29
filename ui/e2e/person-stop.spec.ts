@@ -53,6 +53,16 @@ const team = [
   const tab = terminals[position]!;
   const role: Common_AdapterRole = {
     ...roles[1]!,
+    control: {
+      ...roles[1]!.control!,
+      launch: {
+        generation: tab.generation,
+        state: "brief_running",
+        evidence: "UserPromptSubmit",
+        spawned_at: tab.created_at,
+        at: roles[1]!.updated_at,
+      },
+    },
     id,
     title,
     key: title.toLowerCase(),
@@ -126,6 +136,7 @@ async function addPersonStopCore(page: Page) {
         agent: { ...member.terminal.agent!, state },
       };
       fixture.ADE_CONTROL_TERMINAL(terminal);
+      member.role = role;
       fixture.ADE_CONTROL_ROLE(role);
       return { role, terminal };
     }
@@ -138,7 +149,7 @@ async function addPersonStopCore(page: Page) {
         const reviewer = team[1]!;
         queue(reviewer);
         // Model the held-queue invalidation. No terminal or launch changed.
-        fixture.ADE_CONTROL_ROLE({ ...reviewer.role, state: "ended" });
+        fixture.ADE_CONTROL_ROLE(reviewer.role);
       },
     };
 

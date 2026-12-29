@@ -595,6 +595,16 @@ async fn a_persons_start_releases_held_work_once_after_verified_rollback() {
     let stopped = saved_stop(&core, &work).expect("the person's stop");
     held(&mut owner, &work.task, id).await;
 
+    struct VerificationPause(Arc<crate::pty::tests_hook::Gate>);
+
+    impl Drop for VerificationPause {
+        fn drop(&mut self) {
+            self.0.open();
+        }
+    }
+
+    let terminal_id = work.worker["terminal"]["id"].as_str().unwrap();
+    let verification = VerificationPause(core.service().pty.park_check_of(terminal_id));
     let mut person = core.owner().await;
     let args = resume(&work.worker, &pair.second.id);
     let pressed = tokio::spawn(async move {
@@ -609,7 +619,17 @@ async fn a_persons_start_releases_held_work_once_after_verified_rollback() {
     assert_home(&target, &pair.second);
     assert_eq!(target.session, work.launch.session);
     assert_eq!(saved_stop(&core, &work).as_deref(), Some(stopped.as_str()));
-    assert!(core.machine.crash(target.pid));
+    assert!(
+        verification.0.parks_within(BOUND),
+        "the target did not reach verification"
+    );
+    let tree = crate::pty::tests_hook::tree(&core.service().pty, terminal_id);
+    assert_eq!(tree.identity().pid, target.pid);
+    assert!(core.machine.identity_of(target.pid).is_some());
+    tree.signal(ade_platform::Signal::Kill)
+        .expect("kill the target generation");
+    assert!(core.machine.identity_of(target.pid).is_none());
+    drop(verification);
     let rollback = core
         .launches
         .recv_timeout(BOUND)

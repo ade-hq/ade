@@ -13,9 +13,9 @@ use crate::{
     wire::{
         JsonObject,
         agents::{AdapterRole, AdapterSessionMode, RelaunchArgs, StopArgs},
+        projects::{AgentFailure, AgentsBatchResult, HeldProject},
     },
 };
-use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -177,7 +177,10 @@ impl Manager {
                 .and_then(|child| self.relaunch_role(service, shared, &child, &args, None))
             };
             if let Err(error) = result {
-                failures.push(json!({"role_id": role.id, "error": error}));
+                failures.push(AgentFailure {
+                    role_id: role.id,
+                    error,
+                });
             }
         }
         let mut store = shared.lock().expect("store poisoned");
@@ -190,9 +193,15 @@ impl Manager {
         let held_projects = if role_ids.is_empty() {
             Vec::new()
         } else {
-            vec![json!({"project_id": project, "role_ids": role_ids})]
+            vec![HeldProject {
+                project_id: project.to_owned(),
+                role_ids,
+            }]
         };
-        let result = object(json!({"held_projects": held_projects, "failures": failures}));
+        let result = object(AgentsBatchResult {
+            held_projects,
+            failures,
+        });
         settle(
             &mut store,
             receipt,

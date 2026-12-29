@@ -483,7 +483,13 @@ impl Fixture {
 }
 
 /// A request on `stream`, answered after the events that precede its response.
-fn mv_request(core: &Core, stream: &mut dyn IpcStream, id: u32, op: &str, args: Value) -> Value {
+pub(super) fn mv_request(
+    core: &Core,
+    stream: &mut dyn IpcStream,
+    id: u32,
+    op: &str,
+    args: Value,
+) -> Value {
     core.write(
         stream,
         &json!({"t": "req", "id": id, "op": op, "args": args}),
@@ -497,7 +503,7 @@ fn mv_request(core: &Core, stream: &mut dyn IpcStream, id: u32, op: &str, args: 
 }
 
 /// The next JSON frame of a stream; the tab's output chunks (binary) are skipped.
-fn mv_frame(core: &Core, stream: &mut dyn IpcStream) -> Value {
+pub(super) fn mv_frame(core: &Core, stream: &mut dyn IpcStream) -> Value {
     core.runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
