@@ -131,6 +131,16 @@ export function AccountNow(props: {
     const left = availability.lowestRemaining;
     return (left === null ? undefined : limitWord(left)) ?? text.screen.canWork;
   };
+  const statusWords = () =>
+    status()
+      .split(/(\s+)/u)
+      .map((word) =>
+        word.includes("-") ? (
+          <span class="limits-status-word">{word}</span>
+        ) : (
+          word
+        ),
+      );
   const adjustment = () => {
     if (props.availability.blocked) return undefined;
     const restriction = reason();
@@ -158,7 +168,7 @@ export function AccountNow(props: {
               : (quotaStatusTone() ?? "ok")
         }
       >
-        {status()}
+        {statusWords()}
       </strong>
       <Show when={!props.availability.exhausted && next()}>
         {(time) => <span class="muted">{text.screen.until(time())}</span>}

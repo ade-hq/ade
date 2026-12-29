@@ -3689,11 +3689,10 @@ for (const [width, locale] of [
         await expect(gemini.locator(".usage-window-name")).toContainText(
           "Gemini",
         );
-        await expect(gemini.locator(".usage-window-text")).toHaveText(
+        await expect(gemini.locator("time")).toHaveText(
           ru ? "22 дек., 00:00" : "Dec 22, 00:00",
         );
-        const reset = (id: string) =>
-          summary(id).locator(".usage-window-text").first();
+        const reset = (id: string) => summary(id).locator("time").first();
         await expect(reset(paceUnknown)).toHaveText(
           ru ? "сброс не позже 25 дек., 11:02" : "resets by Dec 25, 11:02",
         );
@@ -3718,9 +3717,7 @@ for (const [width, locale] of [
         await expect(gemini.locator(".usage-window-name")).toContainText(
           "Gemini",
         );
-        await expect(gemini.locator(".usage-window-text")).toHaveText(
-          "22 дек., 00:00",
-        );
+        await expect(gemini.locator("time")).toHaveText("22 дек., 00:00");
         await expect(
           cells(paceUnknown).getByText("сброс не позже 25 дек., 11:02", {
             exact: true,
@@ -3883,7 +3880,16 @@ test.describe("the limits of an OpenCode account at 390px", () => {
       });
       const row = ({ account_id }: { account_id: string }) =>
         page.locator(`[data-account="${account_id}"]`);
-      for (const unknown of [waiting, none, unread, claude])
+      const keyRow = row(none);
+      await expect(keyRow.locator("[data-account-status]")).toHaveText(
+        "Оплата по ключу",
+      );
+      for (const period of ["week", "five_hour"])
+        await expect(
+          keyRow.locator(`[data-period="${period}"] .limits-period-windows`),
+        ).toHaveText("нет");
+      await expect(keyRow).not.toContainText("Лимит неизвестен");
+      for (const unknown of [waiting, unread, claude])
         await expect(row(unknown)).toContainText("Лимит неизвестен");
       await expect(row(none)).not.toContainText(second);
       await expect(row(shown).locator(".usage-percent")).toHaveCount(0);

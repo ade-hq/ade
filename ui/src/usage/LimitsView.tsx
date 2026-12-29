@@ -301,7 +301,7 @@ function AccountDetail(props: {
   watch: LimitsWatch;
   windows: readonly LimitWindow[];
   availability: AccountAvailability;
-  amount: Common_UsageMatrixAmount | undefined;
+  spend: Common_UsageMatrixAmount | "pending" | undefined;
 }) {
   const [allProjects, setAllProjects] = createSignal(false);
   let projects: HTMLUListElement | undefined;
@@ -354,7 +354,7 @@ function AccountDetail(props: {
     summaryDetails().length ||
     limitReasons(props.account).length ||
     observationFields(props.account).length ||
-    props.amount ||
+    props.spend ||
     qwen() ||
     readsManually() ||
     incompleteReading(props.account) ||
@@ -444,18 +444,29 @@ function AccountDetail(props: {
         <p class="muted">{text.incomplete}</p>
       </Show>
       <AccountObservations account={props.account} />
-      <Show when={props.amount}>
-        {(amount) => (
-          <div class="usage-account-spend">
-            <h3>{text.periodSpend}</h3>
-            <strong>
-              {strings.overview.spend.tokens(amount().counted_tokens)}
-            </strong>
-            <span class="muted" data-account-price>
-              {periodPrice(amount())}
-            </span>
-          </div>
-        )}
+      <Show when={props.spend}>
+        <div class="usage-account-spend">
+          <h3>{text.periodSpend}</h3>
+          <Show
+            when={props.spend !== "pending" && props.spend}
+            fallback={
+              <span class="muted" role="status">
+                {strings.usage.loading}
+              </span>
+            }
+          >
+            {(amount) => (
+              <>
+                <strong>
+                  {strings.overview.spend.tokens(amount().counted_tokens)}
+                </strong>
+                <span class="muted" data-account-price>
+                  {periodPrice(amount())}
+                </span>
+              </>
+            )}
+          </Show>
+        </div>
       </Show>
       <Show when={props.account.ceiling}>
         {(ceiling) => (
@@ -666,7 +677,7 @@ function WindowDetails(props: {
   );
 }
 
-type AccountLedger = ReadonlyMap<string, Common_UsageMatrixAmount>;
+type AccountLedger = ReadonlyMap<string, Common_UsageMatrixAmount> | "pending";
 type ResetAction = (account: LimitsAccount) => JSX.Element;
 
 interface RowProps {
@@ -750,7 +761,11 @@ function AccountRowContent(props: RowProps & { wide?: boolean }) {
       watch={props.watch}
       windows={windows()}
       availability={availability()}
-      amount={props.ledger?.get(props.account.account_id)}
+      spend={
+        props.ledger === "pending"
+          ? "pending"
+          : props.ledger?.get(props.account.account_id)
+      }
     />
   );
   const disclosure = () => <AccountDisclosure {...props} />;
@@ -1050,7 +1065,10 @@ export function LimitsView(props: {
       );
   });
   const ledger = createMemo<AccountLedger | undefined>(() => {
-    const matrix = spend.problem() ? undefined : spend.result()?.matrix;
+    if (spend.problem()) return undefined;
+    const result = spend.result();
+    if (!result) return spend.pending() ? "pending" : undefined;
+    const matrix = result.matrix;
     if (!matrix) return undefined;
     const amounts = new Map<string, Common_UsageMatrixAmount>();
     for (const column of matrix.columns) {
