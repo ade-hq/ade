@@ -1,8 +1,7 @@
 // A team role in «Писать в диалоге»: the start form offers the mode for Claude
 // Code only, a restart keeps it, an approval names it, the dialogue signs what a
-// role sent, and unread mail shows on every role, the ones that nothing can wake
-// included. Captured in Russian and English at the four
-// widths.
+// role sent, and unread mail does not add a badge to a role or roster.
+// Captured in Russian and English at the four widths.
 import {
   expect,
   test,
@@ -362,11 +361,10 @@ for (const language of ["ru", "en"] as const) {
           },
         );
         await expect(page.getByText(text.mailTurn)).toBeVisible();
+        await expect(page.locator(".role-tab-header")).toBeVisible();
         await expect(
-          page
-            .locator(".role-tab-header")
-            .getByRole("img", { name: text.unread }),
-        ).toBeVisible();
+          page.locator(".role-tab-header .unread-mail-mark"),
+        ).toHaveCount(0);
         await frame(page, info, "tab", "mail-wakes");
       });
 
@@ -435,43 +433,44 @@ for (const language of ["ru", "en"] as const) {
         await frame(page, info, "approval", "dialogue");
       });
 
-      test("mail shows on roles that nothing wakes", async ({ page }, info) => {
+      test("roles that nothing wakes have no mail badge", async ({
+        page,
+      }, info) => {
         await open(
           page,
           language,
           `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
           team(language, { ...stopped, unread_mail: true }, [], true, "lead"),
         );
+        await expect(page.locator(".role-tab-header")).toBeVisible();
         await expect(
-          page
-            .locator(".role-tab-header")
-            .getByRole("img", { name: text.unread }),
-        ).toBeVisible();
+          page.locator(".role-tab-header .unread-mail-mark"),
+        ).toHaveCount(0);
         await frame(page, info, "tab", "mail-stopped");
 
         await page.goto(`/?project=${teamId}&tab=agents`);
         const panel = page.getByRole("tabpanel", { name: text.agents });
         await expect(
-          panel
-            .locator('[data-state="never_started"]')
-            .getByRole("img", { name: text.unread }),
+          panel.locator('[data-state="never_started"]'),
         ).toBeVisible();
-        await expect(panel.getByRole("img", { name: text.unread })).toHaveCount(
-          2,
-        );
+        await expect(panel.locator(".unread-mail-mark")).toHaveCount(0);
         await frame(page, info, "agents", "mail-unwakeable");
 
         await page.goto("/?section=agents");
-        await expect(page.getByRole("img", { name: text.unread })).toHaveCount(
-          2,
-        );
+        await expect(
+          page.locator('.agent-row[data-role="' + workerRole + '"]'),
+        ).toBeVisible();
+        await expect(
+          page.locator('.agent-row[data-role="' + leadRole + '"]'),
+        ).toBeVisible();
+        await expect(page.locator(".unread-mail-mark")).toHaveCount(0);
         await frame(page, info, "all-agents", "mail-unwakeable");
       });
     });
   }
 }
 
-// ADE-453: the mark says how many messages wait; an older core sends no number.
+// Keep the counted and older-core payloads that used to render the badge.
 const otherTerminal = "01a254bc-f780-7002-8002-5eed00000453";
 
 for (const language of ["ru", "en"] as const) {
@@ -484,10 +483,8 @@ for (const language of ["ru", "en"] as const) {
       });
 
       for (const count of [1, 2, 21, undefined] as const) {
-        const [words, name] = count
-          ? text.counted[count]
-          : [text.unread, text.unread];
-        test(`${String(count ?? "no number")}: the words stand by the role's name`, async ({
+        const name = count ? text.counted[count][1] : text.unread;
+        test(`${String(count ?? "no number")}: role names fit without a badge`, async ({
           page,
         }, info) => {
           const mail = { unread_mail: true, unread_mail_count: count };
@@ -537,30 +534,29 @@ for (const language of ["ru", "en"] as const) {
               animations: "disabled",
             });
           };
-          /** The mark by a name, both whole and inside their row. */
           const whole = async (row: Locator, title: Locator) => {
-            const mark = row.getByRole("img", { name, exact: true });
-            await expect(mark).toHaveText(words);
+            await expect(row.locator(".unread-mail-mark")).toHaveCount(0);
+            await expect(
+              row.getByRole("img", { name, exact: true }),
+            ).toHaveCount(0);
             await expect(title).toBeVisible();
-            const cut = await row.evaluate((element) => {
-              const mark = element.querySelector(".unread-mail-mark")!;
-              const box = element.getBoundingClientRect();
-              const { left, right } = mark.getBoundingClientRect();
-              return (
-                mark.scrollWidth > mark.clientWidth + 1 ||
-                left < box.left - 1 ||
-                right > box.right + 1
-              );
+            const within = await title.evaluate((element) => {
+              const box = element
+                .closest(".terminal-tab, .agent-row")!
+                .getBoundingClientRect();
+              const { left, right } = element.getBoundingClientRect();
+              return left >= box.left - 1 && right <= box.right + 1;
             });
-            expect(cut).toBe(false);
-            // The name keeps room for its words beside or over the mark.
+            expect(within).toBe(true);
             expect((await title.boundingBox())!.width).toBeGreaterThan(72);
           };
 
           const header = page.locator(".role-tab-header");
+          await expect(header).toBeVisible();
+          await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
           await expect(
             header.getByRole("img", { name, exact: true }),
-          ).toHaveText(words);
+          ).toHaveCount(0);
           await frame("header");
 
           await page.goto(
@@ -575,7 +571,9 @@ for (const language of ["ru", "en"] as const) {
 
           await page.goto(`/?project=${teamId}&tab=agents`);
           const panel = page.getByRole("tabpanel", { name: text.agents });
-          const rows = panel.locator(".agent-row:has(.unread-mail-mark)");
+          const rows = panel.locator(
+            '.agent-row[data-role-key="lead"], .agent-row[data-role-key="dev-2"]',
+          );
           await expect(rows).toHaveCount(2);
           for (const row of await rows.all())
             await whole(row, row.locator(".agent-row-name"));
@@ -594,7 +592,13 @@ for (const language of ["ru", "en"] as const) {
           await frame("agents");
 
           await page.goto("/?section=agents");
-          const all = page.locator(".agent-row:has(.unread-mail-mark)");
+          const all = page.locator(
+            '.agent-row[data-role="' +
+              leadRole +
+              '"], .agent-row[data-role="' +
+              workerRole +
+              '"]',
+          );
           await expect(all).toHaveCount(2);
           for (const row of await all.all())
             await whole(row, row.locator(".agent-row-name"));

@@ -162,6 +162,9 @@ export function ProjectPage(props: {
       () => projectId,
       createReplaceDraft(projectId),
     );
+  createEffect(single, (single) => {
+    if (single) terminals?.leaveLetters();
+  });
   /** What stands in the forms that start an agent. */
   const keptForms = createKeptForms(projectId);
   const [chosenSingleClient, setSingleClient] = createClientPick(
@@ -303,6 +306,11 @@ export function ProjectPage(props: {
     if (!terminals) return;
     terminals.setChosen(id);
     if (view) terminals.setRoleView(view);
+    else terminals.leaveLetters();
+    tabs.select("terminals");
+  };
+  const openTerminalsFromStart = () => {
+    terminals?.leaveLetters();
     tabs.select("terminals");
   };
   // ADE-486: a task, its roles' terminals and its folder lead to each other.
@@ -408,6 +416,16 @@ export function ProjectPage(props: {
   };
   const folderTaskRead = () =>
     team.failed() ? "failed" : (team.settled()?.team.tasks ?? null);
+  const letterTaskKeys = createMemo(
+    () =>
+      new Map(
+        team
+          .settled()
+          ?.team.tasks.flatMap((task) =>
+            task.recordId ? [[task.recordId, task.id] as const] : [],
+          ),
+      ),
+  );
   const rolePlaces: RolePlaces | undefined =
     core && !props.project.sandbox
       ? {
@@ -756,8 +774,8 @@ export function ProjectPage(props: {
                   open={
                     props.active && tabs.selected() === "agents" && rolesOpen()
                   }
-                  onTerminals={() => tabs.select("terminals")}
-                  onStarted={() => tabs.select("terminals")}
+                  onTerminals={openTerminalsFromStart}
+                  onStarted={openTerminalsFromStart}
                   draft={startDrafts.agents}
                 />
               </Show>
@@ -772,6 +790,9 @@ export function ProjectPage(props: {
                 open={terminalsOpen()}
                 sandbox={props.project.sandbox}
                 taskOf={(roleId) => roleTask(team.settled(), roleId)}
+                letterNameOf={(id) => team.settled()?.partyName(id)}
+                letterTaskKey={(id) => letterTaskKeys().get(id)}
+                openLetterTask={links.onTask}
                 places={rolePlaces}
                 single={single()}
                 agentEntry={() => (

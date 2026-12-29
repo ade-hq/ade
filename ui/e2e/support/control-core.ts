@@ -586,6 +586,11 @@ export type WaitingFixture = {
   holdAnswer?: boolean;
   /** The messages of tasks, newest first; without them a thread is empty. */
   thread?: Common_TaskMail[];
+  roleMail?: {
+    pageSize: number;
+    holdBefore?: string;
+    updates: Common_TaskMail[];
+  };
   /**
    * `settle` also puts the other role's answer into the thread, which shows
    * that a task was read again. Without it the question only closes, as at the
@@ -620,7 +625,7 @@ export type WholeInput = {
 
 /** What a test does in the page's core, as another window or the core would. */
 type WaitingAction =
-  "answer" | "ask" | "next" | "recover" | "release" | "settle";
+  "answer" | "ask" | "mail" | "next" | "recover" | "release" | "settle";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
 type TerminalProbe = (
   terminal: Common_Terminal,
@@ -1301,7 +1306,33 @@ function controlBridge(setup: BridgeSetup) {
         );
         return () => (settled ? reply(id, settled) : refuse(id, "not_found"));
       }
-      case "mail.list":
+      case "mail.list": {
+        const holder = args.holder as
+          { kind?: string; role_id?: string } | undefined;
+        if (waiting.roleMail && holder?.kind === "role") {
+          requests.push({ op, args });
+          const before =
+            typeof args.before === "string" ? args.before : undefined;
+          const limit = Math.min(Number(args.limit), waiting.roleMail.pageSize);
+          const matching = ofProject(waiting.thread ?? []).filter(
+            ({ id, from, to }) =>
+              (!before || id < before) &&
+              ((from.kind === "role" && from.role_id === holder.role_id) ||
+                (to.kind === "role" && to.role_id === holder.role_id)),
+          );
+          const messages = matching.slice(0, limit);
+          const send = () =>
+            reply(id, {
+              messages,
+              next: matching.length > limit ? messages.at(-1)?.id : null,
+            });
+          if (before && before === waiting.roleMail.holdBefore) {
+            delete waiting.roleMail.holdBefore;
+            waiting.held = send;
+            return () => undefined;
+          }
+          return send;
+        }
         return () =>
           reply(id, {
             messages: args.to_owner
@@ -1317,6 +1348,7 @@ function controlBridge(setup: BridgeSetup) {
                   ),
             next: null,
           });
+      }
       case "dialogue.turn": {
         const action = args.action as {
           kind: string;
@@ -1431,6 +1463,14 @@ function controlBridge(setup: BridgeSetup) {
       // The core lists the newest first.
       waiting.questions = [mail, ...waiting.questions];
       publish("mail.updated", { message: mail });
+    } else if (action === "mail") {
+      const message = waiting?.roleMail?.updates.find((item) => item.id === id);
+      if (!waiting || !message || !waiting.thread) return;
+      waiting.thread = [
+        message,
+        ...waiting.thread.filter((item) => item.id !== id),
+      ].sort((a, b) => b.id.localeCompare(a.id));
+      publish("mail.updated", { message });
     } else if (action === "settle") {
       // Another role answered or read what had gone up to the owner. The core
       // publishes that message, and nothing from or to the owner.
@@ -1714,6 +1754,11 @@ function controlBridge(setup: BridgeSetup) {
       !(op === "settings.set" && args.id === "new_roles_permission")
     )
       return refuse(id, "permission_denied", { op, reason: "owner_only" });
+    if (
+      waiting?.roleMail &&
+      ["event.wait", "mail.inbox", "mail.ack"].includes(op)
+    )
+      requests.push({ op, args });
     const listed = answerWaiting(id, op, args);
     if (listed) return listed();
     if (

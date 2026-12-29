@@ -1,0 +1,187 @@
+.agent-letters {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.agent-letters :is(h3, p) {
+  margin: 0;
+}
+
+.agent-letters h3 {
+  font-size: var(--text-lg);
+}
+
+.agent-letter-list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-letter {
+  display: grid;
+  min-inline-size: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+}
+
+.agent-letter[data-service] {
+  background: var(--surface);
+}
+
+.agent-letter-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.agent-letter-parties {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.agent-letter-heading time {
+  flex: none;
+  white-space: nowrap;
+}
+
+.agent-letter-details {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  min-inline-size: 0;
+}
+
+.agent-letter-details span {
+  padding-block: var(--space-1);
+}
+
+.agent-letter-details,
+.agent-letter-heading time {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+button.agent-letter-task {
+  min-inline-size: 0;
+  min-block-size: 2rem;
+  max-inline-size: 100%;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  border-radius: var(--space-1);
+  background: transparent;
+  color: var(--accent-text);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-letter-body {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.agent-letter-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.agent-letter-action button[aria-disabled="true"] {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.role-views.agent-letter-views {
+  display: flex;
+  flex-wrap: wrap;
+  justify-self: end;
+  max-inline-size: 100%;
+  border-radius: var(--radius);
+}
+
+.role-views.agent-letter-views > button {
+  justify-content: center;
+  border-radius: var(--radius);
+}
+
+.terminal-panel > .role-view[hidden] {
+  display: none;
+}
+
+.terminal-head .role-tab-actions:has(> .role-tab-letters) {
+  grid-template-columns: var(--role-lead-width) var(--touch-target) auto var(
+      --touch-target
+    );
+}
+
+.terminal-head
+  .role-tab-actions:has(> .role-tab-letters):not(:has(> .role-tab-dialog)) {
+  grid-template-columns: var(--role-lead-width) 0 auto var(--touch-target);
+}
+
+.terminal-head .role-tab-actions > .role-tab-letters {
+  grid-area: 1 / 3;
+  padding-inline: var(--space-2);
+}
+
+.terminal-head .role-tab-actions:has(> .role-tab-letters) > .role-tab-more {
+  grid-area: 1 / 4;
+}
+
+@media (min-width: 70rem) {
+  .terminal-head:has(> .agent-letter-views) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+  }
+
+  .terminal-head:has(> .agent-letter-views) > .terminal-tabs-row {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 43.99rem) {
+  .agent-letters {
+    padding: var(--space-3);
+  }
+
+  /* Leave room to bring the switch up while the first letters load. */
+  .agent-letters:has(> p[role="status"]) {
+    min-block-size: calc(
+      100dvh - var(--app-header-block-size, 3.5rem) -
+        var(--project-head-block-size, 0px)
+    );
+  }
+
+  .agent-letter {
+    padding: var(--space-2);
+  }
+
+  .role-views.agent-letter-views {
+    justify-self: stretch;
+  }
+
+  .role-views.agent-letter-views > button {
+    flex: 1 1 auto;
+    padding-inline: var(--space-2);
+  }
+}

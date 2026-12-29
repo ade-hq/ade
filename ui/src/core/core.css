@@ -893,8 +893,7 @@
   gap: var(--space-1);
 }
 
-.terminal-head[data-compact]
-  .role-summary:has(> :is(.unread-mail-mark, .deaf-mark)) {
+.terminal-head[data-compact] .role-summary:has(> .deaf-mark) {
   --summary-start: calc(var(--touch-target) + var(--space-1));
   flex-wrap: wrap;
   row-gap: 0;
@@ -903,15 +902,13 @@
 
 /* What goes to a second line begins under the mark, not under the button, and
    keeps its distance from the line above and from the card's edge. */
-.terminal-head[data-compact]
-  .role-summary:has(> :is(.unread-mail-mark, .deaf-mark))
-  > .role-details {
+.terminal-head[data-compact] .role-summary:has(> .deaf-mark) > .role-details {
   margin-inline-start: calc(-1 * var(--summary-start));
 }
 
 .terminal-head[data-compact]
-  .role-summary:has(> :is(.unread-mail-mark, .deaf-mark))
-  > :is(.unread-mail-mark, .deaf-mark, .role-tab-state) {
+  .role-summary:has(> .deaf-mark)
+  > :is(.deaf-mark, .role-tab-state) {
   margin-block: 0.375rem;
 }
 
@@ -2165,17 +2162,4 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 .ov-agent-read {
   margin: 0;
   font-size: var(--text-xs);
-}
-
-/* A role's unread mail in words, a chip like the state's in its header. */
-.unread-mail-mark {
-  flex: none;
-  max-inline-size: 100%;
-  padding: 0.125rem 0.5rem;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--accent-text) 14%, transparent);
-  color: var(--accent-text);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  line-height: 1.35;
 }

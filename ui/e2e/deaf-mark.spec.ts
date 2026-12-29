@@ -165,9 +165,8 @@ test(
     // Nobody of the team could be told, so the core gives the wait to the person.
     await publishTerminal(page, mine);
     await expect(attention(page)).toBeVisible();
-    await expect(letter).toBeVisible();
-    // The letter says it and more, and a nested row has room for one of them.
-    await expect(mark(page)).toHaveCount(0);
+    await expect(letter).toHaveCount(0);
+    await expectMark(page, "amber");
     // The page's own way to the tab: a reload would bring the first state back.
     await page.locator(".roster-branch .agent-row").click();
     await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
@@ -339,8 +338,9 @@ test(
         await expect(line.locator(".roster-task-key")).toBeVisible();
       } else await whole(line.locator(".deaf-mark"));
       await publishTerminal(page, { ...mine, title, title_user: title });
-      await whole(line.locator(".unread-mail-mark"));
-      await expect(line.locator(".deaf-mark")).toBeHidden();
+      await expect(line.locator(".unread-mail-mark")).toHaveCount(0);
+      await whole(line.locator(".deaf-mark"));
+      await expectMark(page, "amber");
     }
   },
 );

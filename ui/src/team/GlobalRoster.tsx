@@ -41,7 +41,6 @@ import {
 } from "../core/ProjectTerminals";
 import { DeafMark } from "../core/DeafMark";
 import { roleStateLabel } from "../core/RoleTabHeader";
-import { UnreadMail } from "../core/UnreadMail";
 import { globalRosterModel, roleModel } from "../core/roster-model";
 import { createWaitingLaunch } from "../core/waiting-launch";
 import {
@@ -118,8 +117,6 @@ function RosterRow(props: {
   task: RoleTask | null | undefined;
   /** What the agent does without a task: the demo's activity. */
   activity: string;
-  unreadMail?: boolean;
-  unreadMailCount?: number;
   /** The tab of a role that has one, for its hook status. */
   terminal?: Common_Terminal;
 }) {
@@ -148,12 +145,6 @@ function RosterRow(props: {
         {agentShort(props.name)}
       </span>
       <AgentRowName id={nameId} name={props.name}>
-        <UnreadMail
-          shown={props.unreadMail}
-          count={props.unreadMailCount}
-          roleId={props.roleId}
-          terminalState={props.terminal?.state}
-        />
         <DeafMark
           shown={props.terminal?.deaf}
           terminal={props.terminal}
@@ -441,8 +432,6 @@ function CoreTabRow(props: {
             : roleStateLabel(props.terminal, recovery(), now())
         }
         progress={progress()}
-        unreadMail={props.terminal.unread_mail}
-        unreadMailCount={props.terminal.unread_mail_count}
         terminal={props.terminal}
         task={props.task}
         activity=""
@@ -519,8 +508,6 @@ function CoreWaitingRow(props: {
         onCard={onCard()}
         accountMissing={false}
         state={live.waiting}
-        unreadMail={props.role.unread_mail}
-        unreadMailCount={props.role.unread_mail_count}
         task={props.task}
         activity=""
       />

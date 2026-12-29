@@ -119,7 +119,6 @@ import {
 } from "../waiting/agent-wait";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import { DeafMark, useDeafFor } from "./DeafMark";
-import { UnreadMail } from "./UnreadMail";
 import { followMove } from "./move-follow";
 import {
   atMoveLimit,
@@ -497,6 +496,7 @@ type RoleTabHeaderProps = {
   folded?: boolean;
   compact?: boolean;
   backToTerminal?: boolean;
+  lettersEntry?: JSX.Element;
   launchers?: JSX.Element;
   /**
    * ADE-266 B2: the short state of the notice the role's Dialogue blocks
@@ -3381,13 +3381,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
         >
           {title()}
         </h5>
-        {/* The agent's own region says it has mail, folded or not. */}
-        <UnreadMail
-          shown={props.terminal.unread_mail}
-          count={props.terminal.unread_mail_count}
-          roleId={agent().role_id}
-          terminalState={props.terminal.state}
-        />
         <DeafMark shown={deaf()} terminal={props.terminal} task={props.task} />
         {/* The sandbox's stand-in shows the mark of the client it plays. */}
         <ClientName client={agent().client}>
@@ -3542,12 +3535,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
               {details()}
               {roleNotes()}
             </MoreMenu>
-            <UnreadMail
-              shown={props.terminal.unread_mail}
-              count={props.terminal.unread_mail_count}
-              roleId={agent().role_id}
-              terminalState={props.terminal.state}
-            />
             <DeafMark
               shown={deaf()}
               terminal={props.terminal}
@@ -3597,6 +3584,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
               />
             )}
           </Show>
+          {props.lettersEntry}
           <button
             type="button"
             class="icon-button role-tab-more"
