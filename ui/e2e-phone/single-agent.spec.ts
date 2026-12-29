@@ -213,9 +213,8 @@ test("the agent works, then waits for you, with this run's tokens", async ({
   await expect(roleHeader(agent).getByText(/^1\s234$/)).toBeVisible();
 });
 
-// ADE-701: the page is published apart from the apps, so it can be older than
-// the app it opens. Its rule for the unread mark was still that of a dot, and it
-// squeezed the words of the app's mark out over the state.
+// ADE-701: an older pairing page still ships its unread-dot rule.
+// The app shows its own controls and the state beside them.
 test("an older page's styles do not reach the app, and draw the pairing again", async ({
   page,
   request,
@@ -281,9 +280,9 @@ PhoneStream.prototype.receive_frame = async function (limit) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("tab", { name: "Терминалы", exact: true }).click();
   const header = roleHeader(page.locator(".project-terminals"));
-  await expect(
-    header.getByRole("img", { name: "1 непрочитанное сообщение", exact: true }),
-  ).toHaveText("1 непрочитанное");
+  await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
+  const letters = page.getByRole("button", { name: "Письма", exact: true });
+  await expect(letters).toBeVisible();
   await expect(header.locator(".role-tab-state")).toHaveText("Свободен");
   // The page's fonts are off with its styles: the app has to bring its own.
   const faces = await page.evaluate(async () => {
@@ -309,14 +308,13 @@ PhoneStream.prototype.receive_frame = async function (limit) {
     animations: "disabled",
   });
   expect(olderPages, "the page came with the older rule").toBe(1);
-  const { spill, gap } = await header.evaluate((element) => {
-    const mark = element.querySelector(".unread-mail-mark")!;
+  const { spill, gap } = await letters.evaluate((button) => {
     const range = document.createRange();
-    range.selectNodeContents(mark);
+    range.selectNodeContents(button);
     const words = range.getBoundingClientRect();
-    const plate = mark.getBoundingClientRect();
-    const state = element
-      .querySelector(".role-tab-state")!
+    const plate = button.getBoundingClientRect();
+    const state = document
+      .querySelector(".project-terminals .role-tab-state")!
       .getBoundingClientRect();
     return {
       spill: Math.max(
@@ -333,8 +331,8 @@ PhoneStream.prototype.receive_frame = async function (limit) {
       ),
     };
   });
-  expect(spill, "the words stay inside their mark").toBeLessThanOrEqual(0.5);
-  expect(gap, "the mark and the state stand apart").toBeGreaterThanOrEqual(0);
+  expect(spill, "the words stay inside their button").toBeLessThanOrEqual(0.5);
+  expect(gap, "the button and the state stand apart").toBeGreaterThanOrEqual(0);
   // A second request would leave the app without styles until its answer.
   expect(appStyles, "the app's styles are requested once").toHaveLength(1);
 

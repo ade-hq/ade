@@ -6322,9 +6322,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
     await expect(header.getByText("Ожидает остановки")).toBeVisible();
-    await expect(
-      header.getByRole("img", { name: "Непрочитанные сообщения" }),
-    ).toBeVisible();
+    await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
     if (width !== 390) {
       await expect(
         page.getByRole("navigation", { name: "Проекты" }),
@@ -6366,8 +6364,9 @@ for (const width of [390, 1024, 1200, 1440]) {
 
     await page.goto("/?section=agents");
     await expect(
-      page.getByRole("img", { name: "Непрочитанные сообщения" }),
+      page.locator('.agent-row[data-role="' + terminal.agent!.role_id + '"]'),
     ).toBeVisible();
+    await expect(page.locator(".unread-mail-mark")).toHaveCount(0);
     await shot(page, {
       path: info.outputPath(`agents-unread-${width}.png`),
       animations: "disabled",

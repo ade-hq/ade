@@ -2532,6 +2532,62 @@ export const ru: typeof en = {
     screenReader: "Экранный диктор в терминале",
     attach: "Подключить",
     detach: "Отключить",
+    letters: {
+      title: "Письма",
+      to: "кому",
+      loading: "Загружаем письма…",
+      empty: "Писем пока нет.",
+      unavailable: "В этой версии adehq письма недоступны.",
+      failed: "Не удалось загрузить письма.",
+      watchFailed: "Новые письма могут не появиться.",
+      older: "Показать предыдущие",
+      delivery: {
+        queued: "Ждёт агента",
+        delivered: "Доставлено",
+        acked: "Доставлено",
+        failed: "Не доставлено",
+      },
+      notice: {
+        generic: "Служебное сообщение adehq.",
+        review: (key?: string) =>
+          key ? `Ревью ${key}.` : "Изменения в ревью.",
+        reviewApproved: (key?: string) =>
+          key ? `Ревью ${key}: одобрено.` : "Ревью одобрено.",
+        reviewChanges: (key?: string) =>
+          key ? `Ревью ${key}: нужны правки.` : "По итогам ревью нужны правки.",
+        dispatch: (key?: string) =>
+          key ? `Изменилось поручение по ${key}.` : "Поручение изменилось.",
+        dispatchAdmitted: (key?: string) =>
+          key
+            ? `Поручение по ${key} принято к запуску.`
+            : "Поручение принято к запуску.",
+        dispatchRefused: (key?: string) =>
+          key ? `Поручение по ${key} отклонено.` : "Поручение отклонено.",
+        dispatchWithdrawn: (key?: string) =>
+          key ? `Поручение по ${key} отозвано.` : "Поручение отозвано.",
+        dispatchSuperseded: (key?: string) =>
+          key ? `Поручение по ${key} заменено.` : "Поручение заменено.",
+        events: {
+          dispatched: "Задача поручена.",
+          hand_in: "Работа сдана.",
+          withdrawn: "Работа отозвана.",
+          worker_stopped: "Агент остановился.",
+          worker_started: "Агент запущен.",
+          worker_warning: "Агенту нужно внимание.",
+          unanswered: "Вопрос ждёт ответа.",
+          unread: "Письма ждут агента.",
+          answered: "На вопрос ответили.",
+          ci_final: "Проверки закончились.",
+          ci_stalled: "Проверки застряли.",
+          reassigned: "У задачи сменился исполнитель.",
+          closed: "Задача закрыта.",
+          mail_failed: "Не удалось доставить письмо.",
+          recovered: "Агент восстановился.",
+          recovery_failed: "Агент не смог восстановиться.",
+          strictness_changed: "Правила ревью изменились.",
+        },
+      },
+    },
     stoppedRole: {
       stopped: "Агент остановлен",
       at: (iso: string) => `Агент остановлен в ${clock.format(new Date(iso))}`,

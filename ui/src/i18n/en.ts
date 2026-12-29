@@ -2531,6 +2531,68 @@ export const en = {
     screenReader: "Terminal screen reader",
     attach: "Attach",
     detach: "Detach",
+    letters: {
+      title: "Letters",
+      to: "to",
+      loading: "Loading letters…",
+      empty: "No letters yet.",
+      unavailable: "Letters are unavailable in this version of adehq.",
+      failed: "Could not load letters.",
+      watchFailed: "New letters may not show up.",
+      older: "Show earlier letters",
+      delivery: {
+        queued: "Waiting for the agent",
+        delivered: "Delivered",
+        acked: "Delivered",
+        failed: "Not delivered",
+      },
+      notice: {
+        generic: "adehq service message.",
+        review: (key?: string) =>
+          key ? `Review of ${key}.` : "Review update.",
+        reviewApproved: (key?: string) =>
+          key ? `Review of ${key}: approved.` : "Review approved.",
+        reviewChanges: (key?: string) =>
+          key ? `Review of ${key}: changes requested.` : "Changes requested.",
+        dispatch: (key?: string) =>
+          key ? `Assignment update for ${key}.` : "Assignment update.",
+        dispatchAdmitted: (key?: string) =>
+          key
+            ? `The assignment for ${key} was accepted.`
+            : "The assignment was accepted.",
+        dispatchRefused: (key?: string) =>
+          key
+            ? `The assignment for ${key} was declined.`
+            : "The assignment was declined.",
+        dispatchWithdrawn: (key?: string) =>
+          key
+            ? `The assignment for ${key} was withdrawn.`
+            : "The assignment was withdrawn.",
+        dispatchSuperseded: (key?: string) =>
+          key
+            ? `The assignment for ${key} was replaced.`
+            : "The assignment was replaced.",
+        events: {
+          dispatched: "Task assigned.",
+          hand_in: "Work handed in.",
+          withdrawn: "Work withdrawn.",
+          worker_stopped: "The agent stopped.",
+          worker_started: "The agent started.",
+          worker_warning: "The agent needs attention.",
+          unanswered: "A question is waiting for an answer.",
+          unread: "Letters are waiting for the agent.",
+          answered: "A question was answered.",
+          ci_final: "Checks finished.",
+          ci_stalled: "Checks stalled.",
+          reassigned: "Task reassigned.",
+          closed: "Task closed.",
+          mail_failed: "A letter could not be delivered.",
+          recovered: "The agent recovered.",
+          recovery_failed: "The agent could not recover.",
+          strictness_changed: "The review rules changed.",
+        },
+      },
+    },
     stoppedRole: {
       stopped: "Agent stopped",
       at: (iso: string) => `Agent stopped at ${clock.format(new Date(iso))}`,
