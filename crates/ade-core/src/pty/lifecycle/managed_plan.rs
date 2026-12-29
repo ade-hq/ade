@@ -3335,7 +3335,7 @@ fn load(service: &Service, store: &Store) -> Result<pick::ActivePolicy> {
 }
 
 /// The owner, at the computer or on their paired phone.
-pub(super) fn is_person(principal: &Principal) -> bool {
+pub(crate) fn is_person(principal: &Principal) -> bool {
     matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
 }
 

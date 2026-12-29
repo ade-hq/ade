@@ -7,6 +7,11 @@ mod claude_key;
 mod claude_question;
 pub(crate) mod claude_usage;
 pub mod codex;
+#[allow(
+    dead_code,
+    reason = "The reset service awaits its approved IPC and schema join"
+)]
+mod codex_reset;
 pub(crate) mod departure;
 mod detection;
 pub(crate) mod display_limits;

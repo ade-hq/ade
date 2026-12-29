@@ -34,6 +34,7 @@ mod project_run;
 mod reader;
 mod recovery;
 pub(crate) mod refused_starts;
+pub(crate) mod reset_attempts;
 mod restoration;
 pub(crate) mod search;
 mod slow;

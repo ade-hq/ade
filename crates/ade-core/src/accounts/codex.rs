@@ -18,9 +18,10 @@ use serde::Deserialize;
 use serde_json::{Number, Value, json};
 
 use super::{detection, home_binding, launch::apply_environment, probe::STOP_GRACE};
+pub(crate) mod reset;
 use crate::{
     store::AccountRecord,
-    supervisor::timestamp,
+    supervisor::{now, timestamp},
     wire::accounts::{
         AccountClient, AccountLimitWindow, AccountSignIn, CodexCredits, CodexResetGrants,
         SignInSource, SignInState,
@@ -73,6 +74,8 @@ struct Identity {
 struct RateLimits {
     rate_limits: Bucket,
     rate_limits_by_limit_id: Option<BTreeMap<String, Bucket>>,
+    account_id: Option<Value>,
+    ordinary_usage_allowed: Option<Value>,
     rate_limit_reset_credits: Option<Value>,
 }
 
@@ -84,6 +87,7 @@ struct Bucket {
     secondary: Option<Window>,
     rate_limit_reached_type: Option<String>,
     credits: Option<Value>,
+    plan_type: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -147,6 +151,10 @@ pub(super) struct Reading {
     pub windows: Vec<AccountLimitWindow>,
     pub credits: Option<CodexCredits>,
     pub reset_grants: Option<CodexResetGrants>,
+    pub reset_inventory: Option<reset::Inventory>,
+    pub usage_account_id: Option<String>,
+    pub ordinary_usage_allowed: Option<bool>,
+    pub plan_type: Option<String>,
 }
 
 /// Read what Codex reports. The caller owns caching and the room verdict.
@@ -175,7 +183,7 @@ pub(super) fn read_report(
         row.canonical.as_path(),
         timeout,
         LIMITS_READ,
-        Some(sent),
+        Some(SendMark::Flushed(sent)),
     );
     let unanswered = answer.is_none() && sent.load(Ordering::Relaxed);
     (answer.and_then(parse_limits), unanswered)
@@ -183,11 +191,36 @@ pub(super) fn read_report(
 
 fn parse_limits(value: Value) -> Option<Reading> {
     let result: RateLimits = serde_json::from_value(value).ok()?;
+    let usage_account_id = result
+        .account_id
+        .as_ref()
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(str::to_owned);
+    let ordinary_usage_allowed = result
+        .ordinary_usage_allowed
+        .as_ref()
+        .and_then(Value::as_bool);
+    let plan_type = result
+        .rate_limits_by_limit_id
+        .as_ref()
+        .and_then(|buckets| buckets.get("codex"))
+        .and_then(|bucket| bucket.plan_type.as_ref())
+        .or(result.rate_limits.plan_type.as_ref())
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let credits = result.rate_limits.credits.as_ref().and_then(credits);
     let reset_grants = result
         .rate_limit_reset_credits
         .as_ref()
         .and_then(reset_grants);
+    let reset_inventory = result
+        .rate_limit_reset_credits
+        .as_ref()
+        .zip(reset_grants.as_ref())
+        .map(|(value, summary)| {
+            reset::Inventory::read(value, summary.available_count, now().div_euclid(1000))
+        });
     let mut buckets = result.rate_limits_by_limit_id.unwrap_or_default();
     buckets
         .entry(result.rate_limits.limit_id.clone())
@@ -224,6 +257,10 @@ fn parse_limits(value: Value) -> Option<Reading> {
         windows,
         credits,
         reset_grants,
+        reset_inventory,
+        usage_account_id,
+        ordinary_usage_allowed,
+        plan_type,
     })
 }
 
@@ -259,13 +296,19 @@ fn reset_grants(value: &Value) -> Option<CodexResetGrants> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum SendMark<'a> {
+    Begun(&'a AtomicBool),
+    Flushed(&'a AtomicBool),
+}
+
 fn probe(
     platform: &Platform,
     row: &AccountRecord,
     cwd: &Path,
     timeout: Duration,
-    request: &'static str,
-    sent: Option<&AtomicBool>,
+    request: &str,
+    sent: Option<SendMark<'_>>,
 ) -> Option<Value> {
     if row.account.client != AccountClient::Codex {
         return None;
@@ -318,7 +361,7 @@ fn ask(
     spec: &LaunchSpec,
     request: &str,
     until: Instant,
-    sent: Option<&AtomicBool>,
+    sent: Option<SendMark<'_>>,
 ) -> Option<Value> {
     let spec = crate::clients::start::expand(platform, spec).ok()?;
     let mut child = platform
@@ -356,7 +399,7 @@ fn exchange_recording(
     output: Box<dyn Read + Send>,
     request: &str,
     until: Instant,
-    sent: Option<&AtomicBool>,
+    sent: Option<SendMark<'_>>,
 ) -> Option<Value> {
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
@@ -387,9 +430,12 @@ fn exchange_recording(
     input.flush().ok()?;
     receive()?;
     input.write_all(INITIALIZED.as_bytes()).ok()?;
+    if let Some(SendMark::Begun(sent)) = sent {
+        sent.store(true, Ordering::Relaxed);
+    }
     input.write_all(request.as_bytes()).ok()?;
     input.flush().ok()?;
-    if let Some(sent) = sent {
+    if let Some(SendMark::Flushed(sent)) = sent {
         sent.store(true, Ordering::Relaxed);
     }
     receive()
