@@ -203,10 +203,6 @@
 }
 
 @media (min-width: 70rem) {
-  .role-views {
-    display: none;
-  }
-
   /* ADE-266: the dialogue is a side panel of one width that nothing
      opening in the terminal changes; the terminal keeps the rest. */
   .role-view[data-role] {

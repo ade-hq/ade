@@ -144,6 +144,19 @@ button.agent-letter-task {
   padding-inline: var(--space-2);
 }
 
+.terminal-head[data-compact] .role-tab-actions > .role-tab-letters {
+  padding-inline: var(--space-1);
+}
+
+/* Two lines of launch status fit within the existing compact action row. */
+.terminal-head[data-compact]
+  .role-tab-row:has(> .role-tab-actions > .role-tab-letters)
+  > .role-summary
+  > .role-tab-state[data-launch="unverified"] {
+  line-height: 1rem;
+  white-space: normal;
+}
+
 .terminal-head .role-tab-actions:has(> .role-tab-letters) > .role-tab-more {
   grid-area: 1 / 4;
 }

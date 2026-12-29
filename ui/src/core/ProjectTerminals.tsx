@@ -1717,12 +1717,16 @@ export function ProjectTerminals(props: {
   const roleId = () => terminal()?.agent?.role_id;
   const hasLetters = () => !props.single && !props.sandbox && Boolean(roleId());
   const lettersShown = () => hasLetters() && selectedView() === "letters";
-  const regularViews = () =>
-    (isRole() || detectedDialogueAvailable()) &&
-    !managed() &&
-    !props.sandbox &&
-    !compact() &&
-    client();
+  const regularViews = createMemo(
+    () =>
+      !wide() &&
+      !lettersShown() &&
+      (isRole() || detectedDialogueAvailable()) &&
+      !managed() &&
+      !props.sandbox &&
+      !compact() &&
+      Boolean(client()),
+  );
   const terminalShown = () =>
     !lettersShown() &&
     !managed() &&
@@ -2105,13 +2109,7 @@ export function ProjectTerminals(props: {
                 : showDialogue
             }
             lettersEntry={
-              <Show
-                when={
-                  hasLetters() &&
-                  !lettersShown() &&
-                  !(regularViews() && !wide())
-                }
-              >
+              <Show when={hasLetters() && !lettersShown() && !regularViews()}>
                 <button
                   type="button"
                   class="quiet role-tab-letters"
@@ -2496,7 +2494,7 @@ export function ProjectTerminals(props: {
             />
           )}
         </Show>
-        <Show when={regularViews() && !lettersShown()}>{views(false)}</Show>
+        <Show when={regularViews()}>{views(false)}</Show>
         <Show when={props.open && lettersShown() && roleId()} keyed>
           {(id) => (
             <AgentLettersSection
