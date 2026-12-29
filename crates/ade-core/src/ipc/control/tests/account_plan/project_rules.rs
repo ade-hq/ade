@@ -2,6 +2,7 @@
 use super::{failed_answers::agy, role_profile::start_args, unknown_cost, *};
 
 async fn rules_owner(core: &Core) -> Client {
+    drop(core.owner().await);
     let features = [FEATURES, &["pick_rules"]].concat();
     core.hello(core.owner_pid, None, &features).await.0
 }

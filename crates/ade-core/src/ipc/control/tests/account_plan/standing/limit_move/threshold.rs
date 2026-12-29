@@ -136,7 +136,10 @@ async fn usage_threshold_waits_for_the_turn_and_moves_once() {
     .await;
 
     pair.first.reading(&core, 99, in_an_hour());
-    check_gates(&core, &pair.project);
+    let service = core.service();
+    service
+        .pty
+        .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
     assert!(terminal_generation(&core, &role.terminal, 1).is_some());
     assert!(move_states(&core, &role.terminal).is_empty());
     assert_no_launch(&core);
@@ -145,6 +148,15 @@ async fn usage_threshold_waits_for_the_turn_and_moves_once() {
         .await;
     idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
     check_gates(&core, &pair.project);
+    wait(
+        "the source account gate to stop generation 1 after the turn",
+        || {
+            (!gate_stop(&core, &role).is_null()
+                && terminal_generation(&core, &role.terminal, 1).is_none())
+            .then_some(())
+        },
+    )
+    .await;
     let next = last_launch(&core);
     assert_resume(&next, &pair.second, &role.launch);
     let mut successor = arrives(&core, &role, &next).await;
@@ -326,7 +338,7 @@ async fn an_empty_project_pool_never_moves_to_an_unselected_subscription() {
         first,
         second: unselected,
     };
-    let mut role = worker(&core, &mut owner, &pair, "empty_pool").await;
+    let mut role = worker(&core, &mut owner, &pair, "empty-pool").await;
     idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
     pair.first.reading(&core, 99, in_an_hour());
     check_gates(&core, &pair.project);
