@@ -3977,7 +3977,6 @@ impl Manager {
         let wait_ms = args.wait_ms.unwrap_or(0);
         let pause_payer = if wait_ms > 0
             && is_person(&receipt.request.principal)
-            && moved_to.is_none()
             && let Some(history) = &attempt.codex_history
             && let Some(account) = launch
                 .account
