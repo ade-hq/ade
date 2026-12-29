@@ -1,0 +1,102 @@
+name: ADE-1095 and ADE-1104 Windows payer cases
+on:
+  push:
+    branches: [real/ade-1095-win]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  payer:
+    name: Payer reads and pauses (${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [native, loopback]
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the delivery tree
+        run: |
+          test "$(git rev-parse HEAD^)" = 077b334c24ec91d64c796a30c46d6b07a15f6f57
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/ade-1095-win.yml
+          node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Put the files of the Windows tests on drive D
+        id: windows-test-temp
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run all 24 payer cases once
+        run: |
+          set -euo pipefail
+          features=sandbox
+          if [[ "${{ matrix.mode }}" == loopback ]]; then features=test-loopback,sandbox; fi
+          cases=(
+            the_codex_preview_omits_the_payer_for_a_pending_session_with_a_draft
+            a_waiting_codex_replacement_keeps_the_agent_when_its_payer_changes
+            a_waiting_codex_replacement_starts_once_when_its_payer_is_unchanged
+            a_waiting_codex_replacement_starts_when_the_plan_takes_over_from_a_key
+            a_stop_wins_during_a_waiting_codex_replacements_payer_read
+            a_managed_codex_limit_offer_names_the_payer_after_its_rollout_returns
+            the_managed_codex_preview_names_an_unknown_payer_when_the_account_home_is_gone
+            the_pristine_codex_preview_and_offer_name_the_same_foreign_payer
+            the_adopted_codex_preview_and_offer_name_the_same_foreign_payer
+            the_pristine_codex_preview_and_offer_omit_the_verified_subscription_payer
+            the_adopted_codex_preview_and_offer_omit_the_verified_subscription_payer
+            the_pristine_codex_preview_and_offer_report_an_unreadable_payer
+            the_adopted_codex_preview_and_offer_report_an_unreadable_payer
+            the_codex_preview_keeps_quiet_before_a_fresh_session_is_verified
+            the_codex_preview_names_an_unknown_payer_when_the_agents_directory_is_gone
+            an_unreadable_shared_codex_database_names_an_unknown_payer_in_both_previews
+            an_unreadable_shared_codex_database_names_an_unknown_payer_in_the_limit_offer
+            a_waiting_codex_replacement_keeps_the_agent_when_its_shared_payer_becomes_unreadable
+            a_waiting_codex_replacement_starts_once_when_its_payer_stays_unknown
+            a_briefly_busy_shared_codex_database_still_names_the_provider
+            a_sustained_busy_shared_codex_database_names_an_unknown_payer_without_launching
+            a_resumable_codex_preview_names_the_key_without_its_rollout
+            a_waiting_codex_replacement_refuses_plan_to_key_without_its_rollout
+            unrelated_codex_rollouts_leave_a_missing_payer_line_quiet
+          )
+          test "${#cases[@]}" -eq 24
+          cargo test --locked -p ade-core --features "$features" --lib -- "${cases[@]}" 2>&1 | tee payer.log
+          for name in "${cases[@]}"; do
+            test "$(grep -Fc "::$name ... ok" payer.log)" = 1
+          done
+          grep -F 'test result: ok. 24 passed; 0 failed; 0 ignored;' payer.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: payer-${{ matrix.mode }}
+          path: payer.log
+          if-no-files-found: warn
