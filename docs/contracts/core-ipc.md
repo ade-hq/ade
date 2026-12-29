@@ -245,6 +245,8 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `limit_goes_on` lets an owner window or a paired phone with `agents` and `accounts` receive `terminal.limit_goes_on` in a snapshot or update. For a role stopped at its subscription limit, `false` means the person has to start it and `true` means the core can try by itself. The field is absent while the core has yet to determine the answer and for connections without the feature. `terminal.limit_room` goes with it under the same feature: present and `true` only where `limit_goes_on` is `false` and room on that account was asked for after the stop ([accounts.md](accounts.md) 5.3). Where `limit_goes_on` is `false`, the tab says with it that the limit has reset, and without it, once the reset that the stop named is over, that only this time has passed. Both lines ask the person to start the agent.
 
+`refused_starts` requires `agents` and `accounts`. The local owner and paired phones with the ordinary launch grant can negotiate it on connections without a project-bound principal. It adds `Terminal.refused_starts`, the no-tab roster fallback `AdapterRole.refused_starts`, `Waits.reason = "start_refused"` and the operations in adapters.md 8.1. Scope the projection and actions to the verified person and project, independently of the feature bit. Without the feature the new operations return `unknown_op`. With the feature, role.added, role.updated and results containing a role project its live no-tab refusal. Omitting the projection leaves all existing waits and request results intact.
+
 `restore_limit_unknown` requires `window_close`. It adds the value `limit_unknown` to `RestoreEntry.state` and the field `restore_pending` to `core.status` (4.10). A connection without it gets `waiting_limit` with `resets_at: null` for such an agent. Event: adehq was updated, and a phone still has the page of the version before open, which has no words for the new value.
 
 ### 2.8 Operation ids: admission, idempotency, expiry
@@ -1897,6 +1899,8 @@ The feature name is `agents` (2.7). A core sends nothing of this section, and di
 | Operation | Family | Class | Target | Idempotency | Args / result `$defs` (common) |
 | --- | --- | --- | --- | --- | --- |
 | `agent.start` | agents | write | project | `op_id` | `adapter_start_args` / `adapter_start_result` |
+| `agent.refused_start.get` | refused_starts | read | refusal, local owner and eligible paired phone only | none needed | `refused_start_args` / `{start: refused_start_intent}` |
+| `agent.refused_start.dismiss` | refused_starts | write | refusal, local owner and eligible paired phone only | by value, no `op_id` | `refused_start_args` / `{}` |
 | `agent.relaunch` | agents | write | role | `op_id` | `adapter_relaunch_args` / `adapter_relaunch_result` |
 | `agent.stop` | agents | write | role | `op_id` | `adapter_stop_args` / `adapter_stop_result` |
 | `agent.usage` | agents | read | project, role or none | none needed | `adapter_usage_args` / `adapter_usage_result` |
@@ -1921,6 +1925,8 @@ On `agent.relaunch`, omitted `model` and `effort` keep the role's saved settings
 - `Project.agent_mode` (`AdapterAgentMode`): `single` or `team` (adapters.md 9).
 - `AdapterRole`: the role entity.
 - Topic `roles` (`AdapterTopic`): `role.added` and `role.updated` with `adapter_role_data`, `role.removed` with `adapter_role_removed_data`. Agent state changes publish `terminal.updated` and `role.updated`, coalesced to at most four per second per role (7.1). `terminal.dialogue_updated` (`dialogue_updated_data`, topic `terminals`) tells that a role tab's session file grew (adapters.md 13.4); it carries a size and no text.
+
+Refusal changes publish the normal `terminal.updated` for each affected display tab, or `role.updated` for a roster-only target. `terminal.added` and `terminal.updated` share the existing `terminal_upserted` body. `role.added` and `role.updated` both use `adapter_role_data`. Apply the same per-connection projection to both names of each pair, to list and read replies, to initial and resync snapshots, to live delivery and journal replay, and to any other reply or event that embeds a `Terminal` or `AdapterRole`. A page without `refused_starts` receives the existing names and payloads with `refused_starts` and the derived `start_refused` wait omitted. It still receives any pre-existing primary wait. This also applies to older pages that negotiated every earlier feature.
 
 ### 13.3 Errors
 

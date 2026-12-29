@@ -23,17 +23,19 @@ pub(crate) struct LateWaits {
     pub unread_routing: bool,
     pub try_failed: bool,
     pub limit_goes_on: bool,
+    pub refused_starts: bool,
 }
 
 impl LateWaits {
     pub fn all(self) -> bool {
-        self.unread && self.try_failed && self.limit_goes_on
+        self.unread && self.try_failed && self.limit_goes_on && self.refused_starts
     }
 
     fn knows(self, reason: WaitReason) -> bool {
         match reason {
             WaitReason::Unread => self.unread,
             WaitReason::TryFailed => self.try_failed,
+            WaitReason::StartRefused => self.refused_starts,
             _ => true,
         }
     }
@@ -68,7 +70,8 @@ wire_enum!(WaitReason {
     ResumedIdle,
     LimitReset,
     Unread,
-    TryFailed
+    TryFailed,
+    StartRefused
 });
 
 wire_enum!(RestartObstacle {
@@ -163,6 +166,8 @@ pub enum AccountReturnReason {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Terminal {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused_starts: Vec<super::agents::RefusedStart>,
     pub id: Uuid7,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub project_id: Option<Uuid7>,
@@ -240,6 +245,28 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    pub(crate) fn sync_refused_start_wait(&mut self) {
+        if self
+            .waits
+            .as_ref()
+            .is_some_and(|wait| wait.reason != WaitReason::StartRefused)
+        {
+            return;
+        }
+        self.waits = self
+            .refused_starts
+            .iter()
+            .find(|line| line.needs_person)
+            .map(|line| Waits {
+                id: line.refusal_id.clone(),
+                reason: WaitReason::StartRefused,
+                since: line.at.clone(),
+                obstacle: None,
+                paid_elsewhere: None,
+                by_room: false,
+            });
+    }
+
     pub(crate) fn stopped_at_vendor_limit(&self) -> bool {
         matches!(self.state, State::Exited | State::Lost)
             && self
@@ -323,6 +350,9 @@ impl Terminal {
         }
         if !agents || !window_close {
             self.restore_limit = None;
+        }
+        if !agents || !accounts || !late.refused_starts {
+            self.refused_starts.clear();
         }
         self.waits = (self.waits.take()).filter(|wait| late.knows(wait.reason));
         if !accounts {

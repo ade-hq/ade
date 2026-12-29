@@ -173,6 +173,7 @@
       }
     },
     "terminal_upserted": {
+      "description": "Both terminal event names use the same refusal projection as terminal reads and subscription snapshots.",
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": {
         "name": { "enum": ["terminal.added", "terminal.updated"] },
@@ -229,6 +230,7 @@
       }
     },
     "role_added": {
+      "description": "Uses the same refusal projection as role reads and subscription snapshots.",
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": {
         "name": { "const": "role.added" },
@@ -236,6 +238,7 @@
       }
     },
     "role_updated": {
+      "description": "Uses the same refusal projection as role reads and subscription snapshots.",
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": {
         "name": { "const": "role.updated" },

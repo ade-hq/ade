@@ -296,6 +296,7 @@ pub(crate) fn terminal(
         .clone()
         .unwrap_or_else(|| format!("{} {}", basename(&row.shell.program), basename(&row.cwd)));
     Ok(Terminal {
+        refused_starts: Vec::new(),
         accounts: None,
         account_move_blocked: None,
         limit_move: None,

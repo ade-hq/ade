@@ -85,6 +85,7 @@ pub(super) struct RoleLaunch {
     pub(super) task: Option<String>,
     pub(super) task_cause: crate::wire::tasks::TaskEventDataCause,
     pub(super) task_start: Option<TaskStart>,
+    refusal_id: Option<String>,
     pub(super) approval: Option<LaunchApproval>,
     pub(super) person_stop_release: Option<String>,
     pub(super) sandbox: SandboxMode,
@@ -2243,6 +2244,7 @@ impl Manager {
                 _ => None,
             };
             let role = existing.unwrap_or_else(|| AdapterRole {
+                refused_starts: Vec::new(),
                 local: None,
                 sandbox: None,
                 sandbox_by: None,
@@ -2542,6 +2544,14 @@ impl Manager {
                 location.cwd.as_path(),
             )?;
         }
+        if let Some(id) = &args.refusal_id {
+            let store = store.lock().expect("store poisoned");
+            crate::ipc::dispatch::refused_starts::check_admission(
+                &store,
+                id,
+                args.task.as_ref().map(|task| task.task_id.as_str()),
+            )?;
+        }
         let mut task_start = args
             .task
             .as_ref()
@@ -2776,6 +2786,7 @@ impl Manager {
         }
         launch.task_start = task_start;
         launch.person_stop_release = person_stop_release;
+        launch.refusal_id.clone_from(&args.refusal_id);
         launch.save_profile = args.profile;
         launch.new_profile = new_profile;
         launch.sandbox_override = args.sandbox;
@@ -4348,6 +4359,7 @@ impl Manager {
             task,
             task_cause,
             task_start,
+            refusal_id,
             approval,
             person_stop_release,
             sandbox,
@@ -4644,6 +4656,7 @@ impl Manager {
                 Change::PutGeneration(&generation),
             ];
             let saved_role = move_preferences.map(|(model, effort)| AdapterRole {
+                refused_starts: Vec::new(),
                 model,
                 effort,
                 ..role.clone()
@@ -4712,6 +4725,13 @@ impl Manager {
                 changes.extend(told.as_ref().map(Change::PutMail));
             }
             let since = store.task_max_event().map_err(store_failure)?;
+            if let Some(id) = &refusal_id {
+                crate::ipc::dispatch::refused_starts::check_admission(
+                    &store,
+                    id,
+                    task_start.as_ref().map(|task| task.args.task_id.as_str()),
+                )?;
+            }
             let task_change = if let Some(start) = &task_start {
                 let mut task = crate::tasks::chain::find(
                     &store,
@@ -5769,6 +5789,7 @@ fn plan_launch(
         task: location.task,
         task_cause: crate::wire::tasks::TaskEventDataCause::Restart,
         task_start: None,
+        refusal_id: None,
         approval: None,
         person_stop_release: None,
         saves_account: true,
@@ -6705,6 +6726,7 @@ mod tests {
             bound_at: None,
         };
         let role = AdapterRole {
+            refused_starts: Vec::new(),
             local: None,
             session: Some(session.clone()),
             ..serde_json::from_value(json!({

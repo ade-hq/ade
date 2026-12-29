@@ -1628,6 +1628,14 @@ impl Manager {
                     .map(|language| language.delivery),
             });
         }
+        if terminal.state != State::Closed
+            && let Some(agent) = &terminal.agent
+        {
+            let automatic = terminal.limit_goes_on == Some(true);
+            terminal.refused_starts =
+                store.visible_refusals(&agent.binding.role_id, automatic, now())?;
+            terminal.sync_refused_start_wait();
+        }
         Ok(terminal)
     }
 
@@ -2191,7 +2199,12 @@ impl Manager {
         Ok((session, process))
     }
 
-    fn load_view(&self, service: &Service, store: &Store, row: TerminalRecord) -> Result<Terminal> {
+    pub(crate) fn load_view(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: TerminalRecord,
+    ) -> Result<Terminal> {
         let generations = store.generations(Some(&row.id)).map_err(store_failure)?;
         self.view(service, store, row, &generations)
             .map_err(store_failure)
@@ -2305,23 +2318,33 @@ impl Manager {
     }
 
     pub(crate) fn publish_role_mail(&self, service: &Service, store: &Store, role: &str) {
+        self.publish_role_change(service, store, role, false);
+    }
+
+    pub(crate) fn publish_refusal(&self, service: &Service, store: &Store, role: &str) {
+        self.publish_role_change(service, store, role, true);
+    }
+
+    fn publish_role_change(&self, service: &Service, store: &Store, role: &str, refusal: bool) {
         let Ok(Some(mut role)) = store.role(role) else {
             return;
         };
-        if let Some(terminal) = &role.terminal_id {
-            if let Ok(Some(row)) = store.terminal(terminal)
-                && row.closed_at.is_none()
-            {
-                let _ = self.publish_updated(service, store, row);
-            }
-        } else {
-            // A role that never started has no tab to carry the mark.
-            self.live_role_view(store, &mut role);
-            let project = Some(role.project_id.clone());
-            service
-                .hub
-                .publish(SubscriptionData::RoleUpdated { role }, project);
+        if let Some(terminal) = &role.terminal_id
+            && let Ok(Some(row)) = store.terminal(terminal)
+            && row.closed_at.is_none()
+        {
+            let _ = self.publish_updated(service, store, row);
+            return;
         }
+        // Preserve the old behavior for mail on a role with a closed tab.
+        if role.terminal_id.is_some() && !refusal {
+            return;
+        }
+        self.live_role_view(store, &mut role);
+        let project = Some(role.project_id.clone());
+        service
+            .hub
+            .publish(SubscriptionData::RoleUpdated { role }, project);
     }
 
     pub(crate) fn publish_updated(

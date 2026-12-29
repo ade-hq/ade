@@ -1738,6 +1738,7 @@ pub(super) mod tests {
                     | "mail.inbox"
             ) && (crate::ipc::PHONE_OPS.contains(&op)
                 || crate::wire::agents::OPS.contains(&op)
+                || matches!(op, "agent.refused_start.get" | "agent.refused_start.dismiss")
                 || crate::wire::accounts::OPS.contains(&op)
                 || op == "account.model_options_refresh" // Negotiated phone grant, core IPC §14.3.
                 || crate::wire::projects::CREATE_OPS.contains(&op)

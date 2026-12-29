@@ -27,6 +27,7 @@ pub(crate) enum Asks {
     /// The one try after a reset failed. Only a tab that does not run waits with it, so no notice is
     /// raised: the list of what waits has the same words.
     TryFailed,
+    StartRefused,
     /// A role or a session does not read what happened to its tasks (tasks.md 3.6).
     Unread,
     /// An idle agent has a letter that nothing wakes it for (waiting.md 2, `unread`).
@@ -48,6 +49,7 @@ impl From<WaitReason> for Asks {
             WaitReason::LimitReset => Self::LimitReset,
             WaitReason::Unread => Self::IdleUnread,
             WaitReason::TryFailed => Self::TryFailed,
+            WaitReason::StartRefused => Self::StartRefused,
         }
     }
 }
@@ -92,6 +94,13 @@ impl Asks {
     /// What the notice says, and the words of its link.
     pub(super) fn words(self, language: Language) -> (&'static str, &'static str) {
         match (self, language) {
+            (Self::StartRefused, Language::English) => (
+                "An agent’s start was refused. It waits for you.",
+                "Open in Overview",
+            ),
+            (Self::StartRefused, Language::Russian) => {
+                ("Запуск агента отклонён. Он ждёт вас.", "Открыть в «Обзоре»")
+            }
             (Self::Question, Language::English) => ("Asks you a question", "Open the question"),
             (Self::Question, Language::Russian) => ("Задаёт вам вопрос", "Открыть вопрос"),
             (Self::Proposal, Language::English) => {
@@ -208,6 +217,7 @@ impl Asks {
             Self::LimitRoom => "notifications.owner_limit_reset",
             Self::LimitRefused => "notifications.owner_limit_reset",
             Self::TryFailed => "notifications.owner_try_failed",
+            Self::StartRefused => "notifications.owner_start_refused",
             Self::Unread => "notifications.owner_unread",
             Self::IdleUnread => "notifications.owner_idle_unread",
             Self::TurnEnded => "notifications.turn_ended",
@@ -238,6 +248,9 @@ impl Notifications {
         who: (&str, &str),
         terminal: &str,
     ) {
+        if wait.reason == WaitReason::StartRefused {
+            return;
+        }
         let link = service.remote.wait_link(terminal, &wait.id);
         let address = remote::wait_address(terminal, &wait.id);
         self.tell(service, Asks::of(wait), who, link, address);

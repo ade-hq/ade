@@ -642,6 +642,8 @@ type TeamProbe = (change: TeamChange) => void;
 
 export type ControlSetup = {
   unreadWait?: "unread_wait" | "unread_wait_routing";
+  /** Whether the core offers the refusal lines in terminal and role reads. */
+  refusedStarts?: boolean;
   branchPicker?: {
     offered?: boolean;
     manualRead?: boolean;
@@ -1154,6 +1156,7 @@ function controlBridge(setup: BridgeSetup) {
       : []),
     ...(setup.unknownLimit ? ["confirm_unknown_limit"] : []),
     ...(setup.unreadWait ? ["unread_wait"] : []),
+    ...(setup.refusedStarts ? ["refused_starts"] : []),
     ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
     ...(setup.ownerPages || waiting ? ["owner_pages"] : []),
@@ -2480,7 +2483,9 @@ export async function addControlCore(page: Page, setup: ControlSetup) {
     projects: setup.waiting?.projects ?? [teamProject, singleProject],
     terminals: setup.waiting?.terminals ?? setup.terminals ?? terminals,
     roles: setup.roles ?? roles,
-    phoneOps,
+    phoneOps: setup.refusedStarts
+      ? [...phoneOps, "agent.refused_start.get", "agent.refused_start.dismiss"]
+      : phoneOps,
     accounts: (setup.accounts ?? accounts).map((item) => {
       const overage = setup.overage?.[item.id];
       const limits = setup.limits?.[item.id];

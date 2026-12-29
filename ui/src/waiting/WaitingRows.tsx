@@ -1,3 +1,4 @@
+import { refusedStartText } from "../core/RefusedStartRows";
 import { followInApp } from "../shell/section-list";
 // The rows of «Ждёт вас» over all projects. A proposal, a question and a
 // permission request of a role's dialogue open in place and are answered
@@ -52,7 +53,12 @@ import {
 import { NoticeMark } from "./NoticeMark";
 import type { ClaudeCopyApproval, LostProvider } from "./project-reads";
 import { raisedToOwner, saysHowLong, type UnreadCase } from "./raised";
-import { answeredInDialogue, waitsSince, type Waiting } from "./waiting";
+import {
+  answeredInDialogue,
+  waitsSince,
+  type RefusedWaitingRow,
+  type Waiting,
+} from "./waiting";
 import "./waiting.css";
 
 const text = strings.waiting;
@@ -214,6 +220,30 @@ function LinkRow(props: {
         </span>
       </button>
     </li>
+  );
+}
+
+export function RefusedRow(props: {
+  row: RefusedWaitingRow;
+  project: string;
+  open: WaitingOpeners;
+}) {
+  return (
+    <LinkRow
+      id={props.row.id}
+      icon={<TerminalIcon />}
+      title={refusedStartText(props.row.line, false)}
+      where={[props.project, props.row.line.new_role?.title ?? props.row.title]}
+      action={strings.refusedStart.open}
+      at={props.row.line.at}
+      wide
+      whole
+      onOpen={() => {
+        const { projectId, terminalId } = props.row;
+        if (terminalId) props.open.terminal(projectId, terminalId);
+        else props.open.project(projectId);
+      }}
+    />
   );
 }
 

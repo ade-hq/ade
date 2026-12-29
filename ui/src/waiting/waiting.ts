@@ -25,6 +25,7 @@ import { singleAgentMode, type ProjectsSource } from "../data/projects-source";
 import { prepareOperation, type CoreClient } from "../ipc/client";
 import type {
   Common_ControlApproval,
+  Common_RefusedStart,
   Common_TaskActor,
   Common_TaskMail,
   Common_TaskSummary,
@@ -64,6 +65,7 @@ export const waitingKinds = [
   "questions",
   "unread",
   "permissions",
+  "refused",
   "approvals",
   "moves",
   "copyApproval",
@@ -157,6 +159,14 @@ export const waitsSince = {
   merges: (row: Common_TaskSummary) => row.updated_at,
   ci: (row: Common_TaskSummary) => row.ci_standing?.since ?? row.updated_at,
 };
+
+export interface RefusedWaitingRow {
+  id: string;
+  projectId: string;
+  terminalId?: string;
+  title: string;
+  line: Common_RefusedStart;
+}
 
 export function createWaiting(source: ProjectsSource) {
   const { core } = source;
@@ -338,6 +348,39 @@ export function createWaiting(source: ProjectsSource) {
         );
       }, waitsSince.unread),
     ),
+    refused: createMemo((): WaitingRows<RefusedWaitingRow> => {
+      const rows: RefusedWaitingRow[] = [];
+      for (const project of projects()) {
+        for (const terminal of core?.terminals(project.id) ?? []) {
+          for (const line of terminal.refused_starts ?? []) {
+            if (line.needs_person)
+              rows.push({
+                id: line.refusal_id,
+                projectId: project.id,
+                terminalId: terminal.id,
+                title: terminal.title,
+                line,
+              });
+          }
+        }
+        for (const role of core?.liveRoles?.(project.id) ?? []) {
+          for (const line of role.refused_starts ?? []) {
+            if (line.needs_person)
+              rows.push({
+                id: line.refusal_id,
+                projectId: project.id,
+                title: shownRoleTitle(role),
+                line,
+              });
+          }
+        }
+      }
+      return {
+        rows: oldestFirst(rows, ({ line }) => line.at),
+        loading: false,
+        failed: [],
+      };
+    }),
     permissions: createMemo(() => {
       const list = tabs(
         (tab) => Boolean(agentWait(tab)),

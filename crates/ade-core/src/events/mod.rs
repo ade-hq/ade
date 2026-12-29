@@ -893,19 +893,22 @@ impl Outbox {
                 terminal.filter_features((agents, accounts, window_close, late_waits));
                 Some(SubscriptionData::TerminalUpdated { terminal })
             }
-            SubscriptionData::RoleAdded { role }
-                if (!control || !self.local_owner) && role.control.is_some() =>
+            SubscriptionData::RoleAdded { role } | SubscriptionData::RoleUpdated { role }
+                if (!control || !self.local_owner) && role.control.is_some()
+                    || !late_waits.refused_starts && !role.refused_starts.is_empty() =>
             {
                 let mut role = role.clone();
                 role.filter_control(control, self.local_owner);
-                Some(SubscriptionData::RoleAdded { role })
-            }
-            SubscriptionData::RoleUpdated { role }
-                if (!control || !self.local_owner) && role.control.is_some() =>
-            {
-                let mut role = role.clone();
-                role.filter_control(control, self.local_owner);
-                Some(SubscriptionData::RoleUpdated { role })
+                if !late_waits.refused_starts {
+                    role.refused_starts.clear();
+                }
+                Some(
+                    if matches!(&entry.data, SubscriptionData::RoleAdded { .. }) {
+                        SubscriptionData::RoleAdded { role }
+                    } else {
+                        SubscriptionData::RoleUpdated { role }
+                    },
+                )
             }
             SubscriptionData::WorktreeAdded { worktree } if !worktree_cleanup => {
                 let mut worktree = worktree.clone();
@@ -918,7 +921,11 @@ impl Outbox {
                 Some(SubscriptionData::WorktreeUpdated { worktree })
             }
             SubscriptionData::OperationUpdated { operation }
-                if !accounts || !control || !self.local_owner || !worktree_cleanup =>
+                if !accounts
+                    || !control
+                    || !self.local_owner
+                    || !worktree_cleanup
+                    || !late_waits.refused_starts =>
             {
                 let mut operation = operation.clone();
                 if !worktree_cleanup {
@@ -926,6 +933,12 @@ impl Outbox {
                 }
                 if !accounts {
                     crate::wire::accounts::strip_receipt_bindings(&mut operation);
+                }
+                if !late_waits.refused_starts
+                    && let crate::wire::common::OperationOutcome::Succeeded { result } =
+                        &mut operation.outcome
+                {
+                    crate::ipc::dispatch::refused_starts::strip_result(result);
                 }
                 crate::wire::control::filter_operation(&mut operation, control, self.local_owner);
                 Some(SubscriptionData::OperationUpdated { operation })

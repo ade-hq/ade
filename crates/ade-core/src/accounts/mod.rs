@@ -1057,6 +1057,7 @@ impl Service {
             ));
         }
         let projects = store.account_affected_projects(id).map_err(store_error)?;
+        let refusal_anchors = store.refusal_anchors_for_account(id).map_err(store_error)?;
         let limit_tabs = self
             .pty
             .limit_tabs_for_account(&store, id)
@@ -1109,6 +1110,9 @@ impl Service {
                 .publish(SubscriptionData::AccountProjectUpdated { settings }, None);
         }
         self.pty.refresh_limit_tabs(self, &store, &limit_tabs);
+        for role in refusal_anchors {
+            self.pty.publish_refusal(self, &store, &role);
+        }
         Ok(result)
     }
 

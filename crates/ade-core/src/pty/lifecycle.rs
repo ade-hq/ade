@@ -1172,6 +1172,17 @@ impl Manager {
             let mut store = store.lock().expect("store poisoned");
             // Rename can run while the shell is spawning.
             row.title_user = terminal(&store, &row.id)?.title_user;
+            let refusal_anchor = role.as_ref().and_then(|plan| {
+                let role = store
+                    .role(&plan.generation.binding.role_id)
+                    .ok()
+                    .flatten()?;
+                store
+                    .refusal_anchor(&role.project_id, &role.key)
+                    .ok()
+                    .flatten()
+                    .filter(|anchor| anchor != &role.id)
+            });
             let settled = if let Some(commit) = &mut handover {
                 if let Some(control) = &mut commit.role.control {
                     control.launch = launch_view;
@@ -1179,7 +1190,15 @@ impl Manager {
                 self.record_handover(service, &mut store, receipt, &row, &generation, commit)
             } else {
                 let role_plan = &role;
-                let view = self.view_with_generation(service, &store, row.clone(), &generation)?;
+                let mut view =
+                    self.view_with_generation(service, &store, row.clone(), &generation)?;
+                view.refused_starts.retain(|line| {
+                    line.new_role.is_some()
+                        || line
+                            .generation
+                            .is_some_and(|generation| generation >= row.generation)
+                });
+                view.sync_refused_start_wait();
                 let mut changes = vec![
                     Change::PutGeneration(&generation),
                     Change::PutTerminal(&row),
@@ -1311,6 +1330,9 @@ impl Manager {
                 );
             }
             self.publish_updated(service, &store, row.clone())?;
+            if let Some(anchor) = refusal_anchor {
+                self.publish_refusal(service, &store, &anchor);
+            }
             if let Some(plan) = &role {
                 if let Some(project) = row.project_id.as_deref()
                     && crate::project_run::pickup(service, &mut store, project).is_err()

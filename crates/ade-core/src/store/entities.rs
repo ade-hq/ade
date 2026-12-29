@@ -41,15 +41,23 @@ impl Store {
         id: &str,
         include_removed: bool,
     ) -> Result<Option<AdapterRole>, StoreError> {
+        self.role_row(id, include_removed)?
+            .map(|role| self.project_role(role))
+            .transpose()
+    }
+
+    pub(crate) fn role_row(
+        &self,
+        id: &str,
+        include_removed: bool,
+    ) -> Result<Option<AdapterRole>, StoreError> {
         read_one(
             &self.connection,
             "SELECT r.*, t.id AS terminal_id FROM roles r
              LEFT JOIN terminals t ON t.role_id = r.id WHERE r.id = ?1 AND (?2 OR r.removed_at IS NULL)",
             params![id, include_removed],
             role,
-        )?
-        .map(|role| self.project_role(role))
-        .transpose()
+        )
     }
 
     pub(crate) fn role_profile(&self, role: &str) -> Result<Option<RoleProfile>, StoreError> {
@@ -83,6 +91,18 @@ impl Store {
             && (!lease.active || role.terminal_id.as_ref() != Some(&lease.terminal))
         {
             session.resumable = false;
+        }
+        if role.removed_at.is_none() {
+            let tab = role
+                .terminal_id
+                .as_deref()
+                .map(|id| self.terminal(id))
+                .transpose()?
+                .flatten();
+            if tab.is_none_or(|tab| tab.closed_at.is_some()) {
+                role.refused_starts =
+                    self.visible_refusals(&role.id, false, crate::supervisor::now())?;
+            }
         }
         Ok(role)
     }
@@ -715,6 +735,7 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
     let key: String = row.get("key")?;
     let set = optional_text(row, "seat")?.unwrap_or_else(|| ControlSet::for_owner_key(&key));
     Ok(AdapterRole {
+        refused_starts: Vec::new(),
         local: optional_json(row, "local")?,
         sandbox: Some(from_text(row, "sandbox")?),
         sandbox_by: optional_json(row, "sandbox_by")?,

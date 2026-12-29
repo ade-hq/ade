@@ -452,6 +452,7 @@ impl Features {
                 unread_routing: has(crate::wire::terminals::UNREAD_WAIT_ROUTING_FEATURE),
                 try_failed: has(crate::wire::terminals::TRY_FAILED_WAIT_FEATURE),
                 limit_goes_on: has(crate::wire::terminals::LIMIT_GOES_ON_FEATURE),
+                refused_starts: has(crate::wire::agents::REFUSED_STARTS_FEATURE),
             },
         }
     }
@@ -560,6 +561,12 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
                     .iter()
                     .filter(|op| agent_answer || !crate::wire::agents::ANSWER_OPS.contains(op)),
             )
+            .chain(
+                (features.late_waits.refused_starts && principal.kind == PrincipalKind::Phone)
+                    .then_some(crate::wire::agents::REFUSED_START_OPS)
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(create_ops)
             .chain(task_ops.iter().filter(|op| {
                 task_phone_op(op)
@@ -647,6 +654,11 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             && owner,
         try_failed: requested.late_waits.try_failed && agents && owner,
         limit_goes_on: requested.late_waits.limit_goes_on && agents && accounts && owner,
+        refused_starts: requested.late_waits.refused_starts
+            && agents
+            && accounts
+            && owner
+            && principal.project_id.is_none(),
     };
     let control = requested.control
         && agents
@@ -732,6 +744,11 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                     .limit_goes_on
                     .then(|| crate::wire::terminals::LIMIT_GOES_ON_FEATURE.to_owned()),
             )
+            .chain(
+                late_waits
+                    .refused_starts
+                    .then(|| crate::wire::agents::REFUSED_STARTS_FEATURE.to_owned()),
+            )
             .collect(),
         limits: service.limits.clone(),
         principal: principal.clone(),
@@ -787,6 +804,7 @@ pub(crate) fn granted(principal: &Principal, op: &str) -> bool {
                 || crate::wire::accounts::OPS.contains(&op)
                 || op == crate::wire::accounts::MODEL_CATALOG_REFRESH
                 || crate::wire::agents::OPS.contains(&op)
+                || crate::wire::agents::REFUSED_START_OPS.contains(&op)
                 || crate::wire::projects::CREATE_OPS.contains(&op)
                 || crate::wire::usage::OPS.contains(&op)
                 || (task_phone_op(op) && crate::wire::tasks::OPS.contains(&op))

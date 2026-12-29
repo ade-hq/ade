@@ -996,6 +996,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 .transpose()
                 .map_err(|failure| Self::failed(step, plain(failure)))?;
             let role = AdapterRole {
+                refused_starts: Vec::new(),
                 local,
                 sandbox: None,
                 sandbox_by: None,
@@ -1109,6 +1110,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 .find(|role| role.key == wanted.key)
                 .and_then(|role| role.account_id.clone());
             let start = StartArgs {
+                refusal_id: None,
                 local: wanted.local.clone(),
                 sandbox: None,
                 profile: None,

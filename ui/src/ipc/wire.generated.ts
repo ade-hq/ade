@@ -621,6 +621,18 @@ export type Wire = {
       result: Common_adapter_start_result;
       idempotent: true;
     };
+    "agent.refused_start.get": {
+      args: Common_refused_start_args;
+      result: {
+        start: Common_refused_start_intent;
+      };
+      idempotent: false;
+    };
+    "agent.refused_start.dismiss": {
+      args: Common_refused_start_args;
+      result: Record<string, never>;
+      idempotent: false;
+    };
     "agent.relaunch": {
       args: Common_adapter_relaunch_args;
       result: Common_adapter_relaunch_result;
@@ -1977,6 +1989,7 @@ export type Common_Terminal = {
     session_id?: Common_AdapterVendorSessionId;
   };
   account_move_blocked?: Common_AccountMoveBlocked;
+  refused_starts?: Common_RefusedStarts;
   limit_move?: {
     from_account_id: Common_Uuid7;
     resets_at: Common_Timestamp;
@@ -2374,6 +2387,7 @@ export type Remote_Offer = {
 export type Remote_Secret = string;
 
 export type Common_adapter_start_args = {
+  refusal_id?: Common_Uuid7;
   local?: Common_LocalDestination;
   sandbox?: Common_SandboxMode;
   profile?: Common_RoleProfileInput;
@@ -2410,6 +2424,27 @@ export type Common_adapter_start_result = {
   assignment_id?: Common_Uuid7;
   role: Common_AdapterRole;
   terminal: Common_Terminal;
+};
+
+export type Common_refused_start_args = {
+  refusal_id: Common_Uuid7;
+};
+
+export type Common_refused_start_intent = {
+  refusal_id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  role: Common_RefusedStartRole;
+  sandbox?: Common_SandboxMode;
+  managed?: boolean;
+  client: Common_AccountClient;
+  account_id: Common_Uuid7;
+  cwd: Common_AdapterCwd;
+  model?: Common_AdapterModel;
+  effort?: Common_AdapterEffort;
+  control?: Common_ControlStart;
+  size?: Common_SizeArgs;
+  prompt?: Common_AdapterPrompt;
+  task?: Common_refused_start_task;
 };
 
 export type Common_adapter_relaunch_args = {
@@ -4572,6 +4607,8 @@ export type Common_AccountMoveBlocked = {
   created_at: Common_Timestamp;
 };
 
+export type Common_RefusedStarts = Common_RefusedStart[];
+
 export type Common_AccountMoveSkipReason =
   | "home"
   | "signed_out"
@@ -4936,6 +4973,7 @@ export type Common_AdapterRole = {
   model: Common_AdapterModel | null;
   effort: Common_AdapterEffort | null;
   worktree_id: Common_Uuid7 | null;
+  refused_starts?: Common_RefusedStarts;
   terminal_id: Common_Uuid7 | null;
   session: Common_AdapterSession | null;
   history: Common_AdapterSession[];
@@ -4950,6 +4988,18 @@ export type Common_AdapterRole = {
   recovery?: Common_RoleRecovery;
   unread_mail?: boolean;
   unread_mail_count?: number;
+};
+
+export type Common_RefusedStartRole = {
+  key: Common_Slug;
+  title: string;
+};
+
+export type Common_refused_start_task = {
+  task_id: Common_Uuid7;
+  purpose: "lead" | "work" | "review";
+  note?: Common_TaskText;
+  continues?: Common_TaskContinues;
 };
 
 export type Common_AdapterSessionMode = "new" | "resume";
@@ -7415,6 +7465,24 @@ export type Common_AccountMoveSkip = {
   asked?: "no_room" | "no_answer";
 };
 
+export type Common_RefusedStart = {
+  refusal_id: Common_Uuid7;
+  asker: {
+    role_id: Common_Uuid7;
+    title: string;
+  };
+  action: "start" | "relaunch" | "lead";
+  reason: "vendor_limit_reached" | "vendor_limit_unknown";
+  account_id: Common_Uuid7;
+  account_label: string;
+  generation: number | null;
+  at: Common_Timestamp;
+  resets_at: Common_Timestamp | null;
+  new_role?: Common_RefusedStartRole;
+  can_start: boolean;
+  needs_person: boolean;
+};
+
 export type Common_RestartObstacle =
   | "off"
   | "other_authority"
@@ -9528,6 +9596,12 @@ export type Common_UnknownLimitOffer = {
   account_name: string;
   may_charge_extra: boolean;
   paid_elsewhere?: Common_PaidElsewhere;
+};
+
+export type Common_RefusedStartWait = {
+  id: Common_Uuid7;
+  reason: "start_refused";
+  since: Common_Timestamp;
 };
 
 export type Common_ControlReceiptRequester =

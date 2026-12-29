@@ -1758,7 +1758,8 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 /* ADE-183: «Запустить» with its icon, as the project header's. */
 .role-tab-lead > .role-tab-action > button,
-.stopped-role .role-tab-action > button {
+.stopped-role .role-tab-action > button,
+.refused-start-actions .role-tab-action > button {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);

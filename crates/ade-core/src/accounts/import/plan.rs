@@ -1205,6 +1205,7 @@ impl Roles<'_, '_> {
         let project_id = view.project_id.clone().expect("matched project");
         let at = timestamp(self.at);
         let mut row = existing.cloned().unwrap_or_else(|| AdapterRole {
+            refused_starts: Vec::new(),
             legacy_title: None,
             local: None,
             sandbox: None,

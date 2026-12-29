@@ -345,6 +345,11 @@ impl Notifications {
         self.desktop_notice(format!("{label}: {text}"));
     }
 
+    pub(crate) fn refused_start(&self, service: &Service) {
+        let (text, _) = Asks::StartRefused.words(Language::chosen(service));
+        self.desktop_notice(text.into());
+    }
+
     fn desktop_notice(&self, text: String) {
         const TITLE: &str = "adehq";
         if !self.status().channels.desktop {

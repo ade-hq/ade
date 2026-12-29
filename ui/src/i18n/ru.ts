@@ -2023,6 +2023,26 @@ export const ru: typeof en = {
       ultracode: "Ultracode",
     },
   },
+  refusedStart: {
+    start: (who: string) => `«${who}» просит запустить этого агента`,
+    relaunch: (who: string) => `«${who}» просит перезапустить этого агента`,
+    lead: (who: string) => `«${who}» просит сделать этого агента лидом`,
+    newRole: (role: string) => `Этот агент просит запустить «${role}»`,
+    until: (account: string, reset: string) =>
+      `, но лимит аккаунта «${account}» кончился. Сбросится ${moment(reset)}.`,
+    undated: (account: string) =>
+      `, но лимит аккаунта «${account}» кончился, когда сбросится, неизвестно.`,
+    unknown: (account: string) =>
+      `, но узнать лимит аккаунта «${account}» не удалось.`,
+    byPerson: "Можно запустить самому.",
+    running: "Пока работает прежний.",
+    ready: "Лимит сбросился, агента можно запустить.",
+    readyNewRole: (role: string) =>
+      `Лимит сбросился, можно запустить «${role}».`,
+    gotIt: "Понятно",
+    open: "Открыть агента",
+    actionError: "Не удалось обновить отказ в запуске.",
+  },
   terminal: {
     changingRole: "Меняем сессию агента…",
     startingRole: "Запускаем агента…",
@@ -3017,6 +3037,7 @@ export const ru: typeof en = {
           : `Письмо ждёт: агент на лимите ${program}, время сброса неизвестно.`,
     },
     kinds: {
+      refused: "Отклонённые запуски",
       proposals: "Предложения",
       questions: "Вопросы",
       unread: "Не читают сообщения",

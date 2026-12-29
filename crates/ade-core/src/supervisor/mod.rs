@@ -1439,6 +1439,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 blocks.pass(&mut clients, &service, |service| {
                     crate::pty::lifecycle::managed_plan::follow_holds(service);
                     crate::pty::lifecycle::managed_plan::follow_ends(service);
+                    crate::ipc::dispatch::refused_starts::refresh(service);
                 });
                 duties.pass(&mut clients, &service, duty::tick);
             }

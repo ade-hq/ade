@@ -152,6 +152,8 @@ requests! {
     AccountProjectionResolve(Call<accounts::ProjectionResolveArgs>) => "account.projection.resolve", "accounts", "projection_resolve_request";
     AgentStart(Box<IdempotentCall<agents::StartArgs>>) => "agent.start", "agents", "start_request";
     AgentRelaunch(IdempotentCall<agents::RelaunchArgs>) => "agent.relaunch", "agents", "relaunch_request";
+    AgentRefusedStartGet(Call<agents::RefusalIdArgs>) => "agent.refused_start.get", "agents", "refused_start_get_request";
+    AgentRefusedStartDismiss(Call<agents::RefusalIdArgs>) => "agent.refused_start.dismiss", "agents", "refused_start_dismiss_request";
     AgentStop(IdempotentCall<agents::StopArgs>) => "agent.stop", "agents", "stop_request";
     AgentUsage(Call<agents::UsageArgs>) => "agent.usage", "agents", "usage_request";
     AgentLocalModels(Call<agents::LocalModelsArgs>) => "agent.local_models", "agents", "local_models_request";

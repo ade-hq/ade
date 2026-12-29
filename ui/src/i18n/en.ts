@@ -2026,6 +2026,26 @@ export const en = {
       ultracode: "Ultracode",
     },
   },
+  refusedStart: {
+    start: (who: string) => `"${who}" asked to start this agent`,
+    relaunch: (who: string) => `"${who}" asked to restart this agent`,
+    lead: (who: string) => `"${who}" asked to make this agent the lead`,
+    newRole: (role: string) => `This agent asked to start "${role}"`,
+    until: (account: string, reset: string) =>
+      `, but the account "${account}" has reached its limit. It resets ${moment(reset)}.`,
+    undated: (account: string) =>
+      `, but the account "${account}" has reached its limit, and the reset time is unknown.`,
+    unknown: (account: string) =>
+      `, but adehq could not check the limit of the account "${account}".`,
+    byPerson: "You can start it yourself.",
+    running: "The current one keeps working.",
+    ready: "The limit has reset, you can start the agent.",
+    readyNewRole: (role: string) =>
+      `The limit has reset, you can start "${role}".`,
+    gotIt: "Got it",
+    open: "Open the agent",
+    actionError: "Could not update the refused start.",
+  },
   terminal: {
     changingRole: "Updating the agent session…",
     startingRole: "Starting the agent…",
@@ -3032,6 +3052,7 @@ export const en = {
           : `The letter is waiting: the agent is at its ${program} limit and the reset time is unknown.`,
     },
     kinds: {
+      refused: "Refused starts",
       proposals: "Proposals",
       questions: "Questions",
       unread: "Not reading messages",

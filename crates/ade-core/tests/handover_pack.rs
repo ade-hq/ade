@@ -114,6 +114,7 @@ impl Fixture {
             ..from.clone()
         };
         let role = AdapterRole {
+            refused_starts: Vec::new(),
             legacy_title: None,
             local: None,
             sandbox: None,

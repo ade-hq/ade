@@ -46,6 +46,7 @@ impl Basis {
         let session = role.session.as_ref();
         let session = session.map(|session| (session.client, session.id.clone()));
         let role = AdapterRole {
+            refused_starts: Vec::new(),
             session: None,
             history: Vec::new(),
             state: AdapterRoleState::NeverStarted,
