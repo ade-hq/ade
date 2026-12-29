@@ -1,8 +1,3 @@
-// «Лимиты»: every account's windows as its vendor reports them
-// (docs/contracts/usage.md 2 and 6.2). One line per account on a phone, five
-// before «Ещё N»; a table on a wide window. A row opens in place, one at a
-// time, with every window, where the reading came from, the ceiling and the
-// projects that draw on the account.
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   For,
@@ -13,12 +8,10 @@ import {
   onSettled,
   useContext,
 } from "solid-js";
-import { dynamic } from "@solidjs/web";
-import { accountSettingsId } from "../accounts/AccountPlanStatus";
+import type { JSX } from "@solidjs/web";
 import { currencyDigits } from "../accounts/spend-amount";
-import { ClientMark } from "../clients/ClientMark";
-import { ChevronRight } from "../shell/icons";
-import { followInApp, settingsHref } from "../shell/section-list";
+import { ChevronDown, ChevronRight } from "../shell/icons";
+import { followInApp } from "../shell/section-list";
 import { language, strings } from "../strings";
 import type {
   Common_AccountSpendCap,
@@ -29,8 +22,6 @@ import {
   Coverage,
   More,
   ScopeBar,
-  StaleChip,
-  WindowValue,
   createTableWidth,
   firstRows,
   focusRow,
@@ -44,17 +35,33 @@ import {
 } from "./SpendMatrix";
 import { SpendPeriods } from "./SpendPeriods";
 import { MonthCoverage } from "./SpendView";
-import { limitRenewalLine, visibleLimitReason } from "./renewal-copy";
-import { ReadTime } from "./ReadTime";
+import { Forecast } from "./Forecast";
+import {
+  accountAvailability,
+  isModelLimit,
+  isSummaryWindow,
+  limitPeriods,
+  limitReasons,
+  shownWindows,
+  type AccountAvailability,
+} from "./limit-row";
+import {
+  AccountNow,
+  AvailabilitySummary,
+  LimitPeriodCell,
+  accountHref,
+} from "./LimitRowParts";
+import { LimitWindowValue } from "./LimitWindowValue";
+import { visibleLimitReason } from "./renewal-copy";
 import { needsSignIn, readBar } from "./refresh";
 import {
   clientName,
-  hasLimitWindows,
   paceText,
   readingText,
   roomText,
   shareText,
   windowName,
+  type LimitWindow,
 } from "./texts";
 import {
   UsageSourceContext,
@@ -62,6 +69,8 @@ import {
   type LimitsResult,
   type LimitsWatch,
 } from "./usage-source";
+
+import "./limits-page.css";
 
 const text = strings.usage.limits;
 
@@ -80,12 +89,20 @@ function QwenConsoleAction(props: { account: LimitsAccount; hint?: boolean }) {
   const desktop = isTauri();
   const [opening, setOpening] = createSignal(false);
   const [problem, setProblem] = createSignal<string>();
+  const why = () => {
+    const { reading, qwen_console_why } = props.account;
+    return (
+      qwen_console_why ??
+      (reading.state === "none" && reading.why.startsWith("qwen_console_")
+        ? reading.why
+        : undefined)
+    );
+  };
   const hint = () => {
     if (!desktop) return text.qwenPhone;
-    const { reading, qwen_console_why } = props.account;
-    const why =
-      qwen_console_why ?? (reading.state === "none" ? reading.why : undefined);
-    return why === "qwen_console_unavailable" ? text.qwenRetry : text.qwenHint;
+    return why() === "qwen_console_unavailable"
+      ? text.qwenRetry
+      : text.qwenHint;
   };
   async function open() {
     setOpening(true);
@@ -105,9 +122,7 @@ function QwenConsoleAction(props: { account: LimitsAccount; hint?: boolean }) {
   }
   return (
     <div class="usage-qwen">
-      <Show when={props.account.qwen_console_why}>
-        {(why) => <span>{text.why[why()]}</span>}
-      </Show>
+      <Show when={why()}>{(reason) => <span>{text.why[reason()]}</span>}</Show>
       <Show when={props.hint}>
         <span class="muted">{hint()}</span>
       </Show>
@@ -126,48 +141,6 @@ function QwenConsoleAction(props: { account: LimitsAccount; hint?: boolean }) {
         </Show>
       </Show>
     </div>
-  );
-}
-
-/** A refused folder is named in place of its numbers, so nothing there is old. */
-function AccountStale(props: { account: LimitsAccount; watch: LimitsWatch }) {
-  const href = () =>
-    `${settingsHref("accounts")}#${accountSettingsId(props.account.account_id)}`;
-  return (
-    <Show when={!props.account.home}>
-      <Show
-        when={props.watch.result()?.visible_refresh}
-        fallback={<StaleChip reading={props.account.reading} />}
-      >
-        <Show when={limitRenewalLine(props.account)}>
-          {(line) => <span role="status">{line()}</span>}
-        </Show>
-        <Show
-          when={
-            props.account.renewal?.state === "failed" &&
-            (props.account.renewal.why === "signed_out" ||
-              props.account.renewal.why === "claude_auth_unverified")
-          }
-        >
-          <a href={href()} onClick={(event) => followInApp(event, href())}>
-            {strings.accounts.signInButton}
-          </a>
-        </Show>
-      </Show>
-    </Show>
-  );
-}
-
-/** Why the account is slowed down now; nothing from a core without the pace. */
-const slowdowns = (account: LimitsAccount) => account.pace?.reasons ?? [];
-
-function SlowedChip(props: { account: LimitsAccount }) {
-  return (
-    <Show when={slowdowns(props.account).length > 0}>
-      <span class="usage-chip" data-slowed>
-        {text.pace.slowed}
-      </span>
-    </Show>
   );
 }
 
@@ -206,46 +179,47 @@ function limitStatus(account: LimitsAccount, visibleRefresh?: boolean) {
   return result;
 }
 
-function AccountObservations(props: { account: LimitsAccount }) {
+function observationFields(account: LimitsAccount) {
   const labels = text.observations;
-  const fields = () => {
-    const account = props.account;
-    if (needsSignIn(account)) return [];
-    const grant = account.api_grant;
-    if (account.kind !== "subscription" && !grant) {
-      return [{ label: labels.budget, value: labels.noData }];
-    }
-    if (account.home) return [];
-    if (showApiBudget(account) && grant) {
-      return [
-        { label: labels.remaining, value: usd(grant.remaining_usd) },
-        { label: labels.spent, value: usd(grant.spent_usd) },
-        {
-          label: labels.grantExpiry,
-          value: grant.expires_at
-            ? observationTime(grant.expires_at)
-            : undefined,
-        },
-        { label: labels.spendPace, value: usd(grant.spend_usd_per_day) },
-      ].filter((field) => field.value !== undefined);
-    }
-    const credits = account.codex_credits;
-    const resets = account.codex_reset_grants;
-    const resetExpiry = resets?.earliest_reported_expires_at;
+  if (needsSignIn(account)) return [];
+  const grant = account.api_grant;
+  if (account.home) return [];
+  if (showApiBudget(account) && grant) {
     return [
+      { label: labels.remaining, value: usd(grant.remaining_usd) },
+      { label: labels.spent, value: usd(grant.spent_usd) },
       {
-        label: labels.codexCredits,
-        value: credits?.unlimited
-          ? labels.unlimited
-          : creditBalance(credits?.balance),
+        label: labels.grantExpiry,
+        value: grant.expires_at ? observationTime(grant.expires_at) : undefined,
       },
-      { label: labels.fullResets, value: decimal(resets?.available_count) },
-      {
-        label: labels.resetExpiry,
-        value: resetExpiry ? observationTime(resetExpiry) : undefined,
-      },
+      { label: labels.spendPace, value: usd(grant.spend_usd_per_day) },
     ].filter((field) => field.value !== undefined);
-  };
+  }
+  const credits = account.codex_credits;
+  const resets = account.codex_reset_grants;
+  const resetExpiry = resets?.available_count
+    ? resets.earliest_reported_expires_at
+    : undefined;
+  return [
+    {
+      label: labels.codexCredits,
+      value: credits?.unlimited
+        ? labels.unlimited
+        : creditBalance(credits?.balance),
+    },
+    {
+      label: labels.fullResets,
+      value: positiveDecimal(resets?.available_count),
+    },
+    {
+      label: labels.resetExpiry,
+      value: resetExpiry ? observationTime(resetExpiry) : undefined,
+    },
+  ].filter((field) => field.value !== undefined);
+}
+
+function AccountObservations(props: { account: LimitsAccount }) {
+  const fields = () => observationFields(props.account);
   return (
     <Show when={fields().length}>
       <dl class="usage-observations">
@@ -270,10 +244,14 @@ function decimal(value: number | undefined): string | undefined {
       );
 }
 
+function positiveDecimal(value: number | undefined): string | undefined {
+  return value !== undefined && value > 0 ? decimal(value) : undefined;
+}
+
 function creditBalance(value: number | undefined): string | undefined {
   return value !== undefined && value > 0 && value < 0.005
     ? `< ${decimal(0.01)}`
-    : decimal(value);
+    : positiveDecimal(value);
 }
 
 function usd(value: number | undefined): string | undefined {
@@ -300,24 +278,6 @@ function observationTime(value: string): string {
   }).format(date);
 }
 
-function grantUpdate(account: LimitsAccount): string | undefined {
-  const grant = account.api_grant;
-  return showApiBudget(account) && grant
-    ? text.observations.recorded(observationTime(grant.observed_at))
-    : undefined;
-}
-
-function canExpand(account: LimitsAccount): boolean {
-  const { reading } = account;
-  return (
-    account.kind === "subscription" ||
-    ("windows" in reading && reading.windows.length > 0) ||
-    // The second sentence of this reason is in the opened row on a phone.
-    (reading.state === "none" && reading.why === "opencode_no_windows") ||
-    account.projects.length > 0
-  );
-}
-
 export function budgetText(cap: Common_AccountSpendCap): string {
   const digits = currencyDigits(cap.currency);
   const format = new Intl.NumberFormat(language(), {
@@ -336,40 +296,75 @@ export function budgetText(cap: Common_AccountSpendCap): string {
   return text.budget.cap(price, text.budget.period[cap.period]);
 }
 
-function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
+function AccountDetail(props: {
+  account: LimitsAccount;
+  watch: LimitsWatch;
+  windows: readonly LimitWindow[];
+  availability: AccountAvailability;
+  amount: Common_UsageMatrixAmount | undefined;
+}) {
   const [allProjects, setAllProjects] = createSignal(false);
-  const [pressedRead, setPressedRead] = createSignal(false);
   let projects: HTMLUListElement | undefined;
   const reading = () => props.account.reading;
-  // The last numbers belong to the former folder, so a refused one shows none.
-  const windows = () => {
+  const legacy = () => !props.watch.result()?.visible_refresh;
+  const why = () => {
     const current = reading();
-    return "windows" in current &&
-      !props.account.home &&
-      !needsSignIn(props.account)
-      ? current
+    return props.account.home ||
+      (!props.availability.signIn &&
+        ((legacy() && !("windows" in current)) ||
+          (current.state === "none" && current.why === "opencode_no_windows")))
+      ? limitStatus(props.account, !legacy())
       : null;
   };
-  const why = () =>
-    needsSignIn(props.account)
-      ? null
-      : limitStatus(props.account, props.watch.result()?.visible_refresh);
+  const source = () => {
+    const current = reading();
+    if (!props.windows.length || !("windows" in current)) return undefined;
+    const label = text.sources[current.source];
+    return label === clientName(props.account.client) ? undefined : label;
+  };
+  const models = () => props.windows.filter(isModelLimit);
+  const inSummary = (window: LimitWindow) =>
+    props.account.kind !== "api_key" && isSummaryWindow(window);
+  const otherWindows = () =>
+    props.windows.filter(
+      (window) => !inSummary(window) && !isModelLimit(window),
+    );
+  const summaryDetails = () =>
+    props.windows.filter(
+      (window) =>
+        inSummary(window) &&
+        (Boolean(window.forecast) || roomText(window, props.account)),
+    );
+  const qwen = () => {
+    const current = reading();
+    return "windows" in current && current.source === "qwen_console";
+  };
+  const readsManually = () =>
+    legacy() &&
+    !qwen() &&
+    !needsQwenConsole(props.account) &&
+    !(showApiBudget(props.account) && readBar(props.account));
+  const hasDetails = () =>
+    why() ||
+    source() ||
+    props.account.ceiling ||
+    props.account.projects.length ||
+    models().length ||
+    otherWindows().length ||
+    summaryDetails().length ||
+    limitReasons(props.account).length ||
+    observationFields(props.account).length ||
+    props.amount ||
+    qwen() ||
+    readsManually() ||
+    incompleteReading(props.account) ||
+    props.windows.length;
   const shown = () =>
     allProjects()
       ? props.account.projects
       : props.account.projects.slice(0, detailProjects);
   const hidden = () => props.account.projects.length - shown().length;
-  const busy = () => props.watch.reading(props.account.account_id);
-  const manualRead = () => busy() && pressedRead();
-  createEffect(busy, (reading) => {
-    if (!reading) setPressedRead(false);
-  });
-  const bar = () => readBar(props.account);
-  const accountHref = () =>
-    `${settingsHref("accounts")}#${accountSettingsId(props.account.account_id)}`;
-  const qwen = () => windows()?.source === "qwen_console";
-  const metered = () =>
-    props.account.metered ?? props.account.kind !== "subscription";
+  const href = () => accountHref(props.account);
   const hasCap = () =>
     props.account.projects.some((project) => project.spend_cap);
   const hasShareLimit = () =>
@@ -378,9 +373,12 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
     );
   return (
     <div class="usage-detail usage-account-detail">
-      <p class="usage-detail-name" translate="no">
+      <p class="usage-detail-name visually-hidden" translate="no">
         {props.account.label}
       </p>
+      <Show when={!hasDetails()}>
+        <p class="muted">{text.screen.noDetails}</p>
+      </Show>
       <Show when={why()}>
         {(said) => (
           <div>
@@ -393,83 +391,71 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
       </Show>
       <Show when={props.account.home}>
         <p>
-          <a
-            href={accountHref()}
-            onClick={(event) => followInApp(event, accountHref())}
-          >
+          <a href={href()} onClick={(event) => followInApp(event, href())}>
             {text.openAccount}
           </a>
         </p>
       </Show>
-      <Show when={windows()}>
-        {(current) => (
-          <>
-            <ul class="usage-windows">
-              <For each={current().windows} keyed={(window) => window.name}>
-                {(window) => (
-                  <li data-window={window().name}>
-                    <span
-                      class="usage-window-name"
-                      data-scoped={
-                        window().name.startsWith("seven_day_scoped.")
-                          ? ""
-                          : undefined
-                      }
-                      title={window().model}
-                    >
-                      {windowName(window(), current().windows)}
-                    </span>
-                    <div>
-                      <WindowValue
-                        window={window()}
-                        muted={
-                          !props.watch.result()?.visible_refresh &&
-                          current().state === "stale"
-                        }
-                        detail
-                        paced={slowdowns(props.account).some(
-                          ({ reason, window: name }) =>
-                            reason === "weekly_pace" && name === window().name,
-                        )}
-                        room={roomText(window(), props.account)}
-                      />
-                    </div>
-                  </li>
-                )}
-              </For>
-            </ul>
-            <Show when={slowdowns(props.account).length > 0}>
-              <ul class="usage-slowdowns">
-                <For each={slowdowns(props.account)}>
-                  {(reason) => (
-                    <li data-slowdown={reason.reason}>
-                      {paceText(reason, current().windows)}
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </Show>
-            <p class="usage-facts">
-              <span>{text.source(text.sources[current().source])}</span>{" "}
-              <Show when={!props.watch.result()?.visible_refresh}>
-                <span>
-                  {current().no_new_data
-                    ? text.noNewData(current().read_at)
-                    : text.readAt(current().read_at)}
-                </span>{" "}
-              </Show>
-              <Show when={!props.watch.result()?.visible_refresh}>
-                <AccountStale account={props.account} watch={props.watch} />
-              </Show>
-            </p>
-            <Show when={current().completeness === "incomplete"}>
-              <p class="muted">{text.incomplete}</p>
-            </Show>
-          </>
-        )}
+      <Show when={source()}>
+        {(label) => <p class="muted">{text.source(label())}</p>}
       </Show>
-      <Show when={grantUpdate(props.account)}>
-        {(update) => <p class="muted">{update()}</p>}
+      <Show when={summaryDetails().length}>
+        <WindowDetails
+          heading={text.screen.forecast}
+          windows={summaryDetails()}
+          account={props.account}
+          availability={props.availability}
+          showValues={false}
+          allWindows={props.windows}
+        />
+      </Show>
+      <Show when={otherWindows().length}>
+        <WindowDetails
+          heading={text.columns.other}
+          windows={otherWindows()}
+          account={props.account}
+          availability={props.availability}
+          showValues
+          allWindows={props.windows}
+        />
+      </Show>
+      <Show when={models().length}>
+        <WindowDetails
+          heading={text.screen.models}
+          windows={models()}
+          account={props.account}
+          availability={props.availability}
+          showValues
+          allWindows={props.windows}
+        />
+      </Show>
+      <Show when={limitReasons(props.account).length}>
+        <ul class="usage-slowdowns">
+          <For each={limitReasons(props.account)}>
+            {(reason) => (
+              <li data-slowdown={reason.reason}>
+                {paceText(reason, props.windows)}
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+      <Show when={incompleteReading(props.account)}>
+        <p class="muted">{text.incomplete}</p>
+      </Show>
+      <AccountObservations account={props.account} />
+      <Show when={props.amount}>
+        {(amount) => (
+          <div class="usage-account-spend">
+            <h3>{text.periodSpend}</h3>
+            <strong>
+              {strings.overview.spend.tokens(amount().counted_tokens)}
+            </strong>
+            <span class="muted" data-account-price>
+              {periodPrice(amount())}
+            </span>
+          </div>
+        )}
       </Show>
       <Show when={props.account.ceiling}>
         {(ceiling) => (
@@ -477,30 +463,6 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
             {shareText("ceiling", ceiling(), props.account)}
           </p>
         )}
-      </Show>
-      <Show when={metered() && props.account.kind === "subscription"}>
-        <div class="usage-budget">
-          <Show
-            when={hasCap()}
-            fallback={
-              <p class="muted">{text.budget.balanceAndCycleUnavailable}</p>
-            }
-          >
-            <dl>
-              <div>
-                <dt>{text.budget.balance}</dt>
-                <dd class="muted">{text.budget.unavailable}</dd>
-              </div>
-              <div>
-                <dt>{text.budget.cycle}</dt>
-                <dd class="muted">{text.budget.unavailable}</dd>
-              </div>
-            </dl>
-          </Show>
-          <Show when={!hasCap()}>
-            <p class="muted">{text.budget.noCaps}</p>
-          </Show>
-        </div>
       </Show>
       <Show when={props.account.projects.length > 0}>
         <div class="usage-projects">
@@ -554,101 +516,167 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
       <Show when={hasCap()}>
         <p class="muted">{text.budget.informational}</p>
       </Show>
-      <Show when={props.account.kind === "subscription" || hasCap()}>
+      <Show when={props.windows.length}>
         <p class="muted usage-note">{text.note}</p>
-      </Show>
-      <Show when={props.watch.readFailed(props.account.account_id)}>
-        <p role="alert">{text.readFailed}</p>
       </Show>
       <Show when={qwen()}>
         <QwenConsoleAction account={props.account} />
       </Show>
-      <Show
-        when={
-          !props.watch.result()?.visible_refresh &&
-          !qwen() &&
-          !needsQwenConsole(props.account) &&
-          !(showApiBudget(props.account) && bar())
-        }
-      >
-        <div class="usage-read">
-          <button
-            type="button"
-            class="ov-button"
-            aria-label={
-              manualRead() ? text.reading : text.readLabel(props.account.label)
-            }
-            aria-describedby={bar() ? "usage-read-bar" : undefined}
-            aria-disabled={busy() ? "true" : undefined}
-            aria-busy={manualRead() ? "true" : undefined}
-            disabled={bar() !== null}
-            onClick={() => {
-              if (busy()) return;
-              props.watch.read(props.account.account_id);
-              setPressedRead(true);
-            }}
-          >
-            <span class="usage-read-label" aria-hidden="true">
-              <span data-inactive={manualRead() ? "" : undefined}>
-                {text.read}
-              </span>
-              <span data-inactive={manualRead() ? undefined : ""}>
-                {text.reading}
-              </span>
-            </span>
-          </button>
-          <span class="visually-hidden" role="status">
-            {manualRead() ? text.reading : ""}
-          </span>
-          <Show when={bar()}>
-            {(why) => (
-              <span class="muted" id="usage-read-bar">
-                {text.readBar[why()]}
-              </span>
-            )}
-          </Show>
-        </div>
+      <Show when={readsManually()}>
+        <LegacyRead account={props.account} watch={props.watch} />
       </Show>
     </div>
   );
 }
+
+/** The older core still uses its manual read in the opened row. */
+function LegacyRead(props: { account: LimitsAccount; watch: LimitsWatch }) {
+  const [pressedRead, setPressedRead] = createSignal(false);
+  const busy = () => props.watch.reading(props.account.account_id);
+  const manualRead = () => busy() && pressedRead();
+  const bar = () => readBar(props.account);
+  const descriptionId = () => `limits-read-${props.account.account_id}`;
+  createEffect(busy, (reading) => {
+    if (!reading) setPressedRead(false);
+  });
+  return (
+    <>
+      <Show when={props.watch.readFailed(props.account.account_id)}>
+        <p role="alert">{text.readFailed}</p>
+      </Show>
+      <div class="usage-read">
+        <button
+          type="button"
+          class="ov-button"
+          aria-label={
+            manualRead() ? text.reading : text.readLabel(props.account.label)
+          }
+          aria-describedby={bar() ? descriptionId() : undefined}
+          aria-disabled={busy() ? "true" : undefined}
+          aria-busy={manualRead() ? "true" : undefined}
+          disabled={bar() !== null}
+          onClick={() => {
+            if (busy()) return;
+            props.watch.read(props.account.account_id);
+            setPressedRead(true);
+          }}
+        >
+          <span class="usage-read-label" aria-hidden="true">
+            <span data-inactive={manualRead() ? "" : undefined}>
+              {text.read}
+            </span>
+            <span data-inactive={manualRead() ? undefined : ""}>
+              {text.reading}
+            </span>
+          </span>
+        </button>
+        <span class="visually-hidden" role="status">
+          {manualRead() ? text.reading : ""}
+        </span>
+        <Show when={bar()}>
+          {(why) => (
+            <span class="muted" id={descriptionId()}>
+              {text.readBar[why()]}
+            </span>
+          )}
+        </Show>
+      </div>
+    </>
+  );
+}
+
+function incompleteReading(account: LimitsAccount): boolean {
+  const { reading } = account;
+  return "completeness" in reading && reading.completeness === "incomplete";
+}
+
+function WindowDetails(props: {
+  heading: string;
+  windows: readonly LimitWindow[];
+  allWindows: readonly LimitWindow[];
+  account: LimitsAccount;
+  availability: AccountAvailability;
+  showValues: boolean;
+}) {
+  return (
+    <section class="limits-detail-section">
+      <h3>{props.heading}</h3>
+      <ul class="usage-windows">
+        <For each={props.windows} keyed={(window) => window.name}>
+          {(window) => {
+            const unavailable = () =>
+              isModelLimit(window()) && props.availability.blocked;
+            const paced = () =>
+              limitReasons(props.account).some(
+                (reason) =>
+                  reason.reason === "weekly_pace" &&
+                  reason.window === window().name,
+              );
+            return (
+              <li data-window={window().name}>
+                <span class="usage-window-name">
+                  {windowName(window(), props.allWindows)}
+                </span>
+                <Show
+                  when={!unavailable()}
+                  fallback={
+                    <span class="muted">
+                      {props.availability.until
+                        ? text.screen.modelUnavailableUntil(
+                            strings.usage.moment(props.availability.until),
+                          )
+                        : text.screen.modelUnavailable}
+                    </span>
+                  }
+                >
+                  <div>
+                    <Show when={props.showValues}>
+                      <LimitWindowValue
+                        window={window()}
+                        muted={
+                          props.availability.blocked &&
+                          !props.availability.windowsStopped.has(window().name)
+                        }
+                      />
+                    </Show>
+                    <Show when={roomText(window(), props.account)}>
+                      {(room) => (
+                        <span class="usage-window-room" data-room>
+                          {room()}
+                        </span>
+                      )}
+                    </Show>
+                    <Show when={!paced() && window().forecast}>
+                      {(forecast) => (
+                        <Forecast
+                          forecast={forecast()}
+                          resetsAt={window().resets_at}
+                          noEstimateText={text.screen.noData}
+                        />
+                      )}
+                    </Show>
+                  </div>
+                </Show>
+              </li>
+            );
+          }}
+        </For>
+      </ul>
+    </section>
+  );
+}
+
+type AccountLedger = ReadonlyMap<string, Common_UsageMatrixAmount>;
+type ResetAction = (account: LimitsAccount) => JSX.Element;
 
 interface RowProps {
   account: LimitsAccount;
   watch: LimitsWatch;
   ledger: AccountLedger | undefined;
+  asOf: string;
+  resetAction?: ResetAction;
   open: boolean;
   onToggle: () => void;
-}
-
-type AccountLedger = ReadonlyMap<string, Common_UsageMatrixAmount>;
-
-function AccountSpend(props: {
-  id: string;
-  ledger: AccountLedger | undefined;
-}) {
-  const amount = () => props.ledger?.get(props.id);
-  return (
-    <div class="usage-account-spend">
-      <Show when={props.ledger} fallback={<span aria-hidden="true">—</span>}>
-        <Show
-          when={amount()}
-          fallback={<span class="muted">{text.noRecordedSpend}</span>}
-        >
-          {(spent) => (
-            <>
-              <strong>
-                {strings.overview.spend.tokens(spent().counted_tokens)}
-              </strong>
-              <span class="muted" data-account-price>
-                {periodPrice(spent())}
-              </span>
-            </>
-          )}
-        </Show>
-      </Show>
-    </div>
-  );
 }
 
 function periodPrice(spent: Common_UsageMatrixAmount): string {
@@ -661,185 +689,114 @@ function periodPrice(spent: Common_UsageMatrixAmount): string {
     : labels.priced(amount);
 }
 
-/** The summary and detail read the same windows, keyed by their wire names. */
-function AccountLimits(
-  props: Pick<RowProps, "account" | "watch" | "open"> & {
-    showStatusDetail?: boolean;
-  },
-) {
-  const reading = () => props.account.reading;
-  const signedOut = () => needsSignIn(props.account);
-  const incomplete = () => {
-    const current = reading();
-    return "completeness" in current && current.completeness === "incomplete";
-  };
-  const status = () => {
-    if (signedOut())
-      return readingText(
-        { state: "none", why: "signed_out" },
-        props.account.client,
-      );
-    const current = reading();
-    if (
-      !props.open &&
-      current.state === "none" &&
-      current.why === "agy_no_windows" &&
-      canExpand(props.account) &&
-      readBar(props.account) === null
-    )
-      return {
-        text: props.watch.result()?.visible_refresh
-          ? visibleLimitReason("agy_no_windows")
-          : text.agyOpenForRefresh,
-        detail: null,
-      };
-    return limitStatus(props.account, props.watch.result()?.visible_refresh);
-  };
-  const statusDetail = () => {
-    const current = reading();
-    return props.showStatusDetail &&
-      current.state === "none" &&
-      current.why === "opencode_no_windows"
-      ? status()?.detail
-      : null;
-  };
-  const windows = () => {
-    const current = reading();
-    return signedOut() || props.account.home || !("windows" in current)
-      ? []
-      : current.windows;
-  };
-  const refreshing = () =>
-    props.watch.reading(props.account.account_id) &&
-    !props.account.home &&
-    !hasLimitWindows(reading());
-  const href = () =>
-    settingsHref("accounts") +
-    "#" +
-    accountSettingsId(props.account.account_id);
+function AccountIdentity(props: { account: LimitsAccount }) {
   return (
-    <div class="usage-account-limits">
-      <Show when={status()}>
-        {(said) => (
-          <p class="usage-limit-text" data-account-status>
-            {refreshing() ? text.reading : said().text}
-            <Show when={statusDetail()}>{(detail) => <> {detail()}</>}</Show>
-          </p>
-        )}
-      </Show>
-      <Show
-        when={signedOut()}
-        fallback={
-          <>
-            <Show when={!props.open && windows().length > 0}>
-              <ul class="usage-summary-windows">
-                <For each={windows()} keyed={(window) => window.name}>
-                  {(window) => (
-                    <li class="usage-window-cell" data-window={window().name}>
-                      <span class="usage-window-name">
-                        {windowName(window(), windows())}
-                      </span>
-                      <WindowValue
-                        window={window()}
-                        muted={
-                          !props.watch.result()?.visible_refresh &&
-                          reading().state === "stale"
-                        }
-                        summary
-                      />
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </Show>
-            <Show when={needsQwenConsole(props.account)}>
-              <QwenConsoleAction account={props.account} hint />
-            </Show>
-            <div class="usage-account-notes muted">
-              <AccountStale account={props.account} watch={props.watch} />
-              <Show when={props.watch.readFailed(props.account.account_id)}>
-                <span>{text.readFailed}</span>
-              </Show>
-              <Show when={incomplete()}>
-                <span>{text.incomplete}</span>
-              </Show>
-              <Show
-                when={
-                  !props.watch.result()?.visible_refresh &&
-                  !props.open &&
-                  windows().length > 0
-                }
-              >
-                <span class="usage-summary-read">
-                  <ReadTime account={props.account} format={text.readAt} />
-                </span>
-              </Show>
-            </div>
-          </>
-        }
-      >
-        <a
-          class="ov-button"
-          href={href()}
-          onClick={(event) => followInApp(event, href())}
-        >
-          {strings.accounts.signInButton}
-        </a>
-      </Show>
+    <div class="limits-identity">
+      <span class="usage-name" title={props.account.label} translate="no">
+        {props.account.label}
+      </span>
+      <span class="limits-client">{clientName(props.account.client)}</span>
     </div>
   );
 }
 
-function AccountIdentity(props: Omit<RowProps, "ledger" | "watch">) {
-  const expandable = () => canExpand(props.account);
-  const Control = dynamic(() => (expandable() ? "button" : "div"));
+function AccountDisclosure(props: RowProps) {
   return (
-    <Control
-      type={expandable() ? "button" : undefined}
-      tabindex={expandable() ? undefined : -1}
-      class="usage-open"
+    <button
+      type="button"
+      class="limits-disclosure"
       data-usage-row
-      aria-expanded={expandable() ? (props.open ? "true" : "false") : undefined}
-      title={props.account.label}
-      onClick={expandable() ? props.onToggle : undefined}
+      aria-label={props.account.label}
+      aria-expanded={props.open ? "true" : "false"}
+      onClick={props.onToggle}
     >
-      <ClientMark client={props.account.client} />
-      <span class="usage-name" translate="no">
-        {props.account.label}
-      </span>
-      <span class="visually-hidden">{clientName(props.account.client)}</span>
-    </Control>
+      <ChevronDown />
+    </button>
   );
 }
 
-function AccountLine(props: RowProps) {
+function AccountRowContent(props: RowProps & { wide?: boolean }) {
+  const windows = createMemo(() => shownWindows(props.account));
+  const availability = createMemo(() => accountAvailability(props.account));
   props.watch.showAccounts?.(() => [props.account.account_id]);
-  return (
+  const now = () => (
+    <div class="limits-account-now">
+      <AccountNow
+        account={props.account}
+        availability={availability()}
+        windows={windows()}
+        asOf={props.asOf}
+      />
+      <Show when={needsQwenConsole(props.account)}>
+        <QwenConsoleAction account={props.account} hint />
+      </Show>
+      <Show when={props.resetAction}>
+        {(action) => action()(props.account)}
+      </Show>
+    </div>
+  );
+  const period = (value: (typeof limitPeriods)[number]) => (
+    <LimitPeriodCell
+      account={props.account}
+      availability={availability()}
+      windows={windows()}
+      period={value}
+      showLabel={!props.wide}
+    />
+  );
+  const detail = () => (
+    <AccountDetail
+      account={props.account}
+      watch={props.watch}
+      windows={windows()}
+      availability={availability()}
+      amount={props.ledger?.get(props.account.account_id)}
+    />
+  );
+  const disclosure = () => <AccountDisclosure {...props} />;
+  return props.wide ? (
+    <>
+      <tr
+        class="usage-line"
+        data-account={props.account.account_id}
+        data-state={props.account.reading.state}
+        data-expandable
+        data-open={props.open ? "" : undefined}
+        onClick={(event) => {
+          if (!(
+            event.target instanceof Element && event.target.closest("button, a")
+          ))
+            props.onToggle();
+        }}
+      >
+        <th scope="row">
+          <AccountIdentity account={props.account} />
+        </th>
+        <td>{now()}</td>
+        <td>{period("week")}</td>
+        <td>{period("five_hour")}</td>
+        <td class="limits-disclosure-cell">{disclosure()}</td>
+      </tr>
+      <Show when={props.open}>
+        <tr class="usage-detail-line">
+          <td colspan="5">{detail()}</td>
+        </tr>
+      </Show>
+    </>
+  ) : (
     <li
       class="usage-item usage-account-summary"
       data-account={props.account.account_id}
+      data-open={props.open ? "" : undefined}
     >
-      <div class="usage-account-identity">
-        <AccountIdentity
-          account={props.account}
-          open={props.open}
-          onToggle={props.onToggle}
-        />
-        <SlowedChip account={props.account} />
+      <div class="limits-mobile-row">
+        <AccountIdentity account={props.account} />
+        {disclosure()}
+        {now()}
+        {period("week")}
+        {period("five_hour")}
       </div>
-      <AccountSpend id={props.account.account_id} ledger={props.ledger} />
-      <AccountLimits
-        account={props.account}
-        watch={props.watch}
-        open={props.open}
-      />
-      <AccountObservations account={props.account} />
-      <Show when={!canExpand(props.account) && grantUpdate(props.account)}>
-        {(update) => <p class="muted usage-grant-update">{update()}</p>}
-      </Show>
-      <Show when={canExpand(props.account) && props.open}>
-        <AccountDetail account={props.account} watch={props.watch} />
-      </Show>
+      <Show when={props.open}>{detail()}</Show>
     </li>
   );
 }
@@ -854,8 +811,10 @@ function AccountLines(
   return (
     <For each={props.accounts} keyed={(account) => account.account_id}>
       {(account) => (
-        <AccountLine
+        <AccountRowContent
           account={account()}
+          asOf={props.asOf}
+          resetAction={props.resetAction}
           ledger={props.ledger}
           watch={props.watch}
           open={props.open === account().account_id}
@@ -871,6 +830,8 @@ function AccountList(props: {
   scoped: boolean;
   order: AccountOrder;
   ledger: AccountLedger | undefined;
+  asOf: string;
+  resetAction?: ResetAction;
   watch: LimitsWatch;
   open: string | null;
   onToggle: (id: string) => void;
@@ -897,27 +858,17 @@ function AccountList(props: {
       <Show when={props.scoped && own().length === 0}>
         <p class="muted">{text.noneInProject}</p>
       </Show>
-      <For
-        each={groupsOf(shown(), props.scoped, props.order)}
-        keyed={(group) => group.id}
-      >
-        {(group) => (
-          <>
-            <Show when={group().title}>
-              {(title) => <h3 class="usage-group-line">{title()}</h3>}
-            </Show>
-            <ul aria-label={group().title ?? text.listLabel}>
-              <AccountLines
-                accounts={group().accounts}
-                watch={props.watch}
-                ledger={props.ledger}
-                open={props.open}
-                onToggle={props.onToggle}
-              />
-            </ul>
-          </>
-        )}
-      </For>
+      <ul aria-label={text.listLabel}>
+        <AccountLines
+          accounts={shown()}
+          asOf={props.asOf}
+          resetAction={props.resetAction}
+          watch={props.watch}
+          ledger={props.ledger}
+          open={props.open}
+          onToggle={props.onToggle}
+        />
+      </ul>
       <Show when={hidden() > 0}>
         <More
           name="accounts"
@@ -946,6 +897,8 @@ function AccountList(props: {
         <ul aria-label={text.othersTitle}>
           <AccountLines
             accounts={rest()}
+            asOf={props.asOf}
+            resetAction={props.resetAction}
             watch={props.watch}
             ledger={props.ledger}
             open={props.open}
@@ -957,65 +910,8 @@ function AccountList(props: {
   );
 }
 
-function AccountCells(props: RowProps) {
-  props.watch.showAccounts?.(() => [props.account.account_id]);
-  const expandable = () => canExpand(props.account);
-  return (
-    <>
-      <tr
-        class="usage-line"
-        data-account={props.account.account_id}
-        data-state={props.account.reading.state}
-        data-expandable={expandable() ? "" : undefined}
-        data-open={expandable() && props.open ? "" : undefined}
-        onClick={(event) => {
-          const target = event.target;
-          if (
-            !expandable() ||
-            (target instanceof Element && target.closest("button, a"))
-          )
-            return;
-          props.onToggle();
-        }}
-      >
-        <th scope="row">
-          <AccountIdentity
-            account={props.account}
-            open={props.open}
-            onToggle={props.onToggle}
-          />
-          <SlowedChip account={props.account} />
-          <AccountObservations account={props.account} />
-          <Show when={!expandable() && grantUpdate(props.account)}>
-            {(update) => <p class="muted usage-grant-update">{update()}</p>}
-          </Show>
-        </th>
-        <td>
-          <AccountSpend id={props.account.account_id} ledger={props.ledger} />
-        </td>
-        <td>
-          <AccountLimits
-            account={props.account}
-            watch={props.watch}
-            open={props.open}
-            showStatusDetail
-          />
-        </td>
-      </tr>
-      <Show when={expandable() && props.open}>
-        <tr class="usage-detail-line">
-          <td colspan="3">
-            <AccountDetail account={props.account} watch={props.watch} />
-          </td>
-        </tr>
-      </Show>
-    </>
-  );
-}
-
 interface Group {
   id: string;
-  title: string | null;
   rank: number;
   other: boolean;
   accounts: LimitsAccount[];
@@ -1050,11 +946,6 @@ function groupsOf(
         rank,
         accounts: [],
         other: scoped && place === "others",
-        title: scoped
-          ? place === "others"
-            ? text.othersTitle
-            : null
-          : clientName(account.client),
       };
       groups.set(id, group);
     }
@@ -1070,6 +961,8 @@ function AccountTable(props: {
   scoped: boolean;
   order: AccountOrder;
   ledger: AccountLedger | undefined;
+  asOf: string;
+  resetAction?: ResetAction;
   watch: LimitsWatch;
   open: string | null;
   onToggle: (id: string) => void;
@@ -1084,33 +977,33 @@ function AccountTable(props: {
           <th scope="col" data-column="account">
             {text.columns.account}
           </th>
-          <th scope="col" data-column="spend">
-            {text.periodSpend}
-          </th>
-          <th scope="col">{text.liveForecast}</th>
+          <th scope="col">{text.screen.now}</th>
+          <For each={limitPeriods}>
+            {(period) => <th scope="col">{text.screen[period]}</th>}
+          </For>
+          <td aria-hidden="true" class="limits-disclosure-cell" />
         </tr>
       </thead>
       <For each={groups()} keyed={(group) => group.id}>
         {(group) => (
           <tbody>
-            {/* ADE-183: a section label, not a row: no mark, so a client's
-                group does not read as one of its accounts. */}
-            <Show when={group().title}>
-              {(title) => (
-                <tr class="usage-group-line">
-                  <th colspan="3" scope="rowgroup">
-                    {title()}
-                  </th>
-                </tr>
-              )}
+            <Show when={group().other}>
+              <tr class="usage-group-line">
+                <th colspan="5" scope="rowgroup">
+                  {text.othersTitle}
+                </th>
+              </tr>
             </Show>
             <For
               each={group().accounts}
               keyed={(account) => account.account_id}
             >
               {(account) => (
-                <AccountCells
+                <AccountRowContent
+                  wide
                   account={account()}
+                  asOf={props.asOf}
+                  resetAction={props.resetAction}
                   ledger={props.ledger}
                   watch={props.watch}
                   open={props.open === account().account_id}
@@ -1130,6 +1023,8 @@ export function LimitsView(props: {
   place: UsagePlace;
   /** The scope's project name; null outside a scope. */
   scopeName: string | null;
+  /** An account action, supplied by the reset feature when available. */
+  resetAction?: ResetAction;
   onChange: (next: Partial<UsagePlace>) => void;
 }) {
   const source = useContext(UsageSourceContext);
@@ -1176,6 +1071,8 @@ export function LimitsView(props: {
     setOpen((current) => (current === id ? null : id));
   const list = (result: LimitsResult) => ({
     accounts: result.accounts,
+    asOf: result.as_of,
+    resetAction: props.resetAction,
     scoped: props.place.scope !== null,
     ledger: ledger(),
     order: order(),
@@ -1194,31 +1091,12 @@ export function LimitsView(props: {
         <h2 id="section-title" tabindex="-1">
           {props.title}
         </h2>
-        <Show when={!watch.problem() && watch.result()}>
-          {(result) => (
-            <span class="muted usage-updated">
-              {text.updated(result().as_of)}
-            </span>
-          )}
-        </Show>
         <Show when={props.scopeName}>
           {(name) => (
             <ScopeBar section="limits" name={name()} place={props.place} />
           )}
         </Show>
       </div>
-      <SpendPeriods
-        place={props.place}
-        months={months()}
-        onChange={props.onChange}
-      />
-      <p class="muted usage-spend-scope-note">{text.countedThroughAde}</p>
-      <Show when={props.place.month}>
-        <p class="muted">{text.currentWithMonth}</p>
-      </Show>
-      <h3 class="usage-summary-title usage-accounts-heading">
-        {text.accountsTitle}
-      </h3>
       <Answer watch={watch}>
         {(result) => (
           <Show
@@ -1230,6 +1108,13 @@ export function LimitsView(props: {
               </p>
             }
           >
+            <AvailabilitySummary
+              accounts={
+                props.place.scope === null
+                  ? result().accounts
+                  : result().accounts.filter(({ place }) => place !== "other")
+              }
+            />
             <Show when={wide()} fallback={<AccountList {...list(result())} />}>
               <AccountTable {...list(result())} />
             </Show>
@@ -1238,6 +1123,15 @@ export function LimitsView(props: {
       </Answer>
       <div class="usage-period-ledger">
         <h3 class="usage-summary-title">{strings.usage.matrix.title}</h3>
+        <SpendPeriods
+          place={props.place}
+          months={months()}
+          onChange={props.onChange}
+        />
+        <p class="muted">{text.countedThroughAde}</p>
+        <Show when={props.place.month}>
+          <p class="muted">{text.currentWithMonth}</p>
+        </Show>
         <Answer watch={spend}>
           {(result) => (
             <>

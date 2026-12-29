@@ -54,6 +54,7 @@ export function Forecast(props: {
   resetsAt?: string | null;
   unreportedPercent?: boolean;
   summary?: boolean;
+  noEstimateText?: string;
 }) {
   const visibleNote = (forecast: Common_UsageForecast) => {
     if (forecast.verdict === "not_enough_data")
@@ -89,7 +90,10 @@ export function Forecast(props: {
             <span class="usage-forecast-full">
               {props.unreportedPercent
                 ? strings.usage.limits.noPercent
-                : verdict(forecast(), props.resetsAt)}
+                : forecast().verdict === "not_enough_data" &&
+                    props.noEstimateText
+                  ? props.noEstimateText
+                  : verdict(forecast(), props.resetsAt)}
             </span>
             <Show when={props.summary && !props.unreportedPercent}>
               <span class="usage-forecast-short">

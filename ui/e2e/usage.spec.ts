@@ -92,7 +92,7 @@ const pressed = (page: Page, group: string) =>
 const visibleNames = (page: Page) =>
   page
     .locator(
-      ".usage-item > .usage-row .usage-name, .usage-account-identity .usage-name",
+      ".usage-item > .usage-row .usage-name, .limits-mobile-row .usage-name",
     )
     .evaluateAll((names) =>
       names.map((name) => {
@@ -392,11 +392,10 @@ const readings: {
 }[] = [
   {
     label: "claude-1",
-    row: /сброс /,
+    row: /\d{2}:\d{2}/,
     detail: [
       "процент не сообщается",
       "Источник: строка состояния Claude Code",
-      /Прочитано \S/,
       /Потолок adehq 80\s%: израсходовано 62\s%/,
       "в списке проекта, работает сейчас, расход за 30 д",
       /Предел проекта 50\s%: израсходовано 34\s%/,
@@ -408,7 +407,7 @@ const readings: {
   },
   {
     label: "claude-2",
-    row: /сброс /,
+    row: /\d{2}:\d{2}/,
     detail: [
       /не позже /,
       "Прочитаны не все лимиты",
@@ -424,19 +423,22 @@ const readings: {
   },
   {
     label: "claude-4",
-    row: "Проверка приостановлена. Запустите сессию или обновите Claude Code.",
-    detail: [/Потолок adehq 0\s%: роли на этом аккаунте не запускаются/],
+    row: "Новые агенты не запускаются",
+    detail: [
+      "Проверка приостановлена. Запустите сессию или обновите Claude Code.",
+      /Потолок adehq 0\s%: роли на этом аккаунте не запускаются/,
+    ],
     bars: "none",
   },
   {
     label: "claude-5",
-    row: "Без запущенной сессии лимитов нет. Запустите сессию.",
+    row: "Лимит неизвестен",
+    detail: ["Без запущенной сессии лимитов нет. Запустите сессию."],
     bars: "none",
   },
   {
     label: "claude-6",
-    row: "устарело",
-    detail: [/лимит сброшен .+, новых данных нет/],
+    row: /12\s%/,
     bars: "some",
   },
   {
@@ -448,26 +450,27 @@ const readings: {
     ],
     bars: "none",
   },
-  { label: "codex-1", row: /сброс /, bars: "some" },
-  { label: "codex-2", row: /сброс /, bars: "some" },
+  { label: "codex-1", row: /\d{2}:\d{2}/, bars: "some" },
+  { label: "codex-2", row: /\d{2}:\d{2}/, bars: "some" },
   {
     label: "codex-3",
-    row: /Проверка .+ через Codex: лимиты не получены/,
+    row: "Лимит неизвестен",
     detail: [
+      /Проверка .+ через Codex: лимиты не получены/,
       "adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было лимитов",
     ],
     bars: "none",
   },
   {
     label: "codex-4",
-    row: "Ожидается первое чтение лимитов",
+    row: "Лимит неизвестен",
+    detail: ["Ожидается первое чтение лимитов"],
     bars: "none",
   },
   {
     label: "codex-5",
-    row: "исчерпан",
+    row: "Кончился до",
     detail: [
-      /лимит сброшен не позже .+, новых данных нет/,
       /Потолок adehq 90\s%: лимит исчерпан, до /,
       /Предел проекта 30\s% исчерпан: израсходовано 41\s%/,
     ],
@@ -475,12 +478,13 @@ const readings: {
   },
   {
     label: "qwen-1",
-    row: "Qwen Code сообщает лимит, только когда квота исчерпана",
+    row: "Лимит неизвестен",
+    detail: ["Qwen Code сообщает лимит, только когда квота исчерпана"],
     bars: "none",
   },
   {
     label: "qwen-2",
-    row: "Квота исчерпана, время сброса неизвестно",
+    row: "Квота исчерпана",
     detail: [
       "Источник: ошибка квоты Qwen Code",
       /Потолок adehq 95\s%: квота исчерпана, время сброса неизвестно/,
@@ -488,10 +492,10 @@ const readings: {
     ],
     bars: "none",
   },
-  { label: "gemini-1", row: /сброс /, bars: "some" },
+  { label: "gemini-1", row: /\d{2}:\d{2}/, bars: "some" },
   {
     label: "gemini-2",
-    row: "Лимитов нет. Проверьте установку agy и вход. Откройте аккаунт и нажмите «Обновить».",
+    row: "Лимит неизвестен",
     detail: [
       /Проверка .+ через agy usage: лимиты не получены/,
       "Antigravity не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный. adehq не может определить причину точнее.",
@@ -527,9 +531,21 @@ for (const viewport of sizes) {
       for (const { label, row, detail, bars } of readings) {
         const line = accountRow(page, label);
         await expect(line, label).toContainText(row);
+        await expect(line, label).not.toContainText(/Прочитано|устарело/);
+        if (label === "claude-6")
+          await expect(line, label).toContainText(
+            /лимит сброшен .+, новых данных нет/,
+          );
+        if (label === "codex-5")
+          await expect(line, label).toContainText(
+            /лимит сброшен не позже .+, новых данных нет/,
+          );
         await opener(line).click();
         const opened = page.locator(".usage-account-detail");
         await expect(opened).toHaveCount(1);
+        await expect(opened, label).not.toContainText(/Прочитано|устарело/);
+        if (label === "qwen-2")
+          await expect(opened).toContainText("время сброса неизвестно");
         for (const said of detail ?? [])
           await expect(opened, label).toContainText(said);
         const read = opened.getByRole("button", {
@@ -547,7 +563,7 @@ for (const viewport of sizes) {
           await expect(opened.locator(".ov-bar"), label).toHaveCount(0);
           await expect(opened, label).not.toContainText(/сейчас \d/);
           await expect(line.locator(".usage-percent"), label).toHaveCount(0);
-        } else await expect(opened.locator(".ov-bar").first()).toBeVisible();
+        } else await expect(line.locator(".ov-bar").first()).toBeVisible();
         for (const basis of await opened
           .locator("[data-basis]")
           .evaluateAll((items) =>
@@ -887,16 +903,13 @@ test("«Лимиты»: four client groups and all their accounts in one view at
   await page.setViewportSize({ width: 1440, height: 2195 });
   await open(page, "section=limits");
   const table = page.locator(".usage-limits-table");
-  const labels = table.locator(".usage-group-line th");
-  await expect(labels).toHaveText([
-    "Claude Code",
-    "Codex",
-    "Qwen Code",
-    "Antigravity",
-  ]);
   const rows = table.locator("[data-account]");
   await expect(rows).toHaveCount(readings.length);
-  for (const item of [...(await labels.all()), ...(await rows.all())])
+  await expect(table.locator(".usage-group-line")).toHaveCount(0);
+  expect([
+    ...new Set(await rows.locator(".limits-client").allTextContents()),
+  ]).toEqual(["Claude Code", "Codex", "Qwen Code", "Antigravity"]);
+  for (const item of await rows.all())
     await expect(item).toBeInViewport({ ratio: 1 });
   await capture(page, info, "limits-groups");
 });
@@ -1964,12 +1977,16 @@ for (const viewport of sizes) {
           },
         ],
       });
-      await expect(row).toContainText("Месяц");
-      await expect(row).toContainText(/осталось 57\s?%/);
+      await expect(row).not.toContainText("Месяц");
       await opener(row).click();
-      await expect(page.locator(".usage-account-detail")).toContainText(
-        "Прочитано",
+      const detail = page.locator(".usage-account-detail");
+      await expect(detail.locator('[data-window="month"]')).toContainText(
+        "Месяц",
       );
+      await expect(
+        detail.locator('[data-window="month"] .usage-percent'),
+      ).toHaveText(/57\s?%/);
+      await expect(detail).not.toContainText("Прочитано");
       await capture(page, info, "ade-176-qwen-month");
     });
 
@@ -2023,7 +2040,7 @@ for (const viewport of sizes) {
           .poll(() => asked(page, "usage.limits.watch"))
           .toEqual([{ account_ids: [codexId] }]);
         expect(await asked(page, "account.read_limits")).toEqual([]);
-        await expect(row).toContainText(/осталось 73\s?%/);
+        await expect(row.locator(".usage-percent")).toHaveText(/73\s?%/);
         await expect(row.getByText("устарело", { exact: true })).toHaveCount(0);
         await opener(row).click();
         await expect(
@@ -2043,6 +2060,12 @@ for (const viewport of sizes) {
           });
         };
         const failure = row.getByText(/Не удаётся узнать лимит/);
+        await update({ ...read, renewal: { state: "working" } });
+        await expect(failure).toHaveCount(0);
+        await expect(row).not.toContainText(
+          "Не спрашиваем, пока агент работает",
+        );
+        await expect(row.locator(".usage-percent")).toHaveText(/73\s?%/);
         await update({
           ...read,
           renewal: { state: "failed", since: now, why: "codex_no_windows" },
@@ -2051,7 +2074,7 @@ for (const viewport of sizes) {
         await expect(row).toContainText(
           "Codex не вернул данные о лимитах. Проверьте вход в Codex.",
         );
-        await expect(row).toContainText(/осталось 73\s?%/);
+        await expect(row.locator(".usage-percent")).toHaveText(/73\s?%/);
         await update({
           ...read,
           reading: {
@@ -2063,7 +2086,7 @@ for (const viewport of sizes) {
             })),
           },
         });
-        await expect(row).toContainText(/осталось 70\s?%/);
+        await expect(row.locator(".usage-percent")).toHaveText(/70\s?%/);
         await expect(failure).toHaveCount(0);
         await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
         await expect
@@ -2106,13 +2129,15 @@ for (const viewport of sizes) {
     }) => {
       await openCore(page, "section=limits");
       const codex = page.locator(`[data-account="${codexId}"]`);
-      // What the read left is on screen, so every request of opening is out.
-      await expect(codex).toContainText(
+      // The old core's reason and retry stay available in the opened row.
+      await expect(codex).toContainText("Лимит неизвестен");
+      await opener(codex).click();
+      const detail = page.locator(".usage-account-detail");
+      await expect(detail).toContainText(
         "Codex не вернул данные о лимитах. Проверьте вход в Codex и нажмите «Обновить».",
       );
-      await expect(page.locator(`[data-account="${qwenId}"]`)).toContainText(
-        "Qwen Code сообщает лимит, только когда квота исчерпана",
-      );
+      const qwen = page.locator(`[data-account="${qwenId}"]`);
+      await expect(qwen).toContainText("Лимит неизвестен");
       expect(await asked(page, "account.read_limits")).toEqual([
         { account_id: codexId },
       ]);
@@ -2124,16 +2149,16 @@ for (const viewport of sizes) {
         .toBe(known + 1);
       expect(await asked(page, "account.read_limits")).toHaveLength(1);
 
-      await opener(codex).click();
       await page
         .getByRole("button", { name: "Обновить лимиты: Codex рабочий" })
         .click();
       await expect
         .poll(() => asked(page, "account.read_limits"))
         .toEqual([{ account_id: codexId }, { account_id: codexId }]);
-      await opener(page.locator(`[data-account="${qwenId}"]`)).click();
-      await expect(page.locator(".usage-account-detail")).toContainText(
-        "Qwen рабочий",
+      await opener(qwen).click();
+      await expect(detail).toContainText("Qwen рабочий");
+      await expect(detail).toContainText(
+        "Qwen Code сообщает лимит, только когда квота исчерпана",
       );
       const read = page.getByRole("button", {
         name: "Обновить лимиты: Qwen рабочий",
@@ -2144,7 +2169,7 @@ for (const viewport of sizes) {
       );
     });
 
-    test("idle read reasons appear in the Limits rows", async ({
+    test("old-core read reasons appear in the expanded Limits rows", async ({
       page,
     }, info) => {
       const reasons = [
@@ -2192,7 +2217,8 @@ for (const viewport of sizes) {
       await expect(page.locator("[data-account]")).toHaveCount(cases.length);
       for (const { fixture, expected } of cases) {
         const line = page.locator(`[data-account="${fixture.account_id}"]`);
-        await expect(line).toContainText(expected);
+        await expect(line).toContainText("Лимит неизвестен");
+        await expect(line).not.toContainText(expected);
         await expect(line.locator(".ov-bar")).toHaveCount(0);
         await opener(line).click();
         const detail = page.locator(".usage-account-detail");
@@ -2572,7 +2598,7 @@ for (const viewport of forecastSizes) {
   test.describe(`limit forecasts and calendar usage at ${String(viewport.width)}px`, () => {
     test.use({ viewport });
 
-    test("captures partial project spend and the subscription balance note", async ({
+    test("captures partial project spend and omits an unreported balance", async ({
       page,
     }, info) => {
       const fixture = overviewFixture();
@@ -2614,13 +2640,15 @@ for (const viewport of forecastSizes) {
       await expectColumns(page);
       const codex = page.locator(`[data-account="${codexId}"]`);
       await opener(codex).click();
-      const budget = page.locator(".usage-account-detail .usage-budget");
-      await expect(budget.locator("dl")).toHaveCount(0);
-      await expect(budget).toContainText(
+      const detail = page.locator(".usage-account-detail");
+      await expect(
+        detail.locator(".usage-observations, .usage-budget"),
+      ).toHaveCount(0);
+      await expect(detail).not.toContainText(
         "Провайдер не сообщает баланс и расчётный период.",
       );
-      await expectWholeForecastWords(budget);
-      await captureAt(budget, info, "limits-subscription-balance");
+      await expectWholeForecastWords(detail);
+      await captureAt(detail, info, "limits-subscription-balance");
     });
 
     test("captures the demo forecast details, project card and calendar period", async ({
@@ -2662,15 +2690,12 @@ for (const viewport of forecastSizes) {
       await expect(
         detail.getByText("Пропуск между замерами", { exact: true }),
       ).toBeVisible();
-      await expect(detail.locator(".usage-budget")).toContainText(
-        "Баланс у провайдера",
-      );
-      await expect(detail.locator(".usage-budget")).toContainText(
-        "Расчётный период",
-      );
       await expect(
-        detail.getByText("недоступен (провайдер не сообщает)", { exact: true }),
-      ).toHaveCount(2);
+        detail.locator(".usage-observations, .usage-budget"),
+      ).toHaveCount(0);
+      await expect(detail).not.toContainText(
+        /Баланс у провайдера|Расчётный период|недоступен \(провайдер не сообщает\)/,
+      );
       await expect(detail.locator("[data-spend-cap]")).toContainText(
         /Бюджет.+25,00.+последние 7 дней/,
       );
@@ -3045,93 +3070,58 @@ for (const viewport of forecastSizes) {
         const api = row(parityApiId);
         const unknownApi = row(unknownApiId);
         const signedOut = row(unknownCodexId);
-        await expect(claude).toContainText(labels.week);
-        await expect(claude).toContainText(shortDate(parityWeekEnd));
-        await expect(observation(codex, labels.credits)).toHaveText(
-          /635[.,]71$/u,
+        await expect(api.locator("[data-account-status]")).toHaveText(
+          locale === "ru" ? "Оплата по ключу" : "Paid by API key",
         );
-        await expect(observation(codex, labels.resets)).toHaveText("1");
-        await expect(observation(codex, labels.resetExpiry)).toHaveText(
-          shortDate("2026-12-26T06:16:39.000Z"),
+        for (const period of ["week", "five_hour"])
+          await expect(
+            api.locator(`[data-period="${period}"] .limits-period-windows`),
+          ).toHaveText(locale === "ru" ? "нет" : "none");
+        await expect(api).not.toContainText(
+          locale === "ru" ? "Лимит неизвестен" : "Limit unknown",
         );
-        await expect(observation(api, labels.remaining)).toHaveText(
-          money(15.85),
-        );
-        await expect(observation(api, labels.spent)).toHaveText(
-          money(184.14397),
-        );
-        await expect(observation(api, labels.grantExpiry)).toHaveText(
-          shortDate("2026-12-19T00:00:00.000Z"),
-        );
-        await expect(observation(api, labels.pace)).toHaveText(money(8.66));
-        await expect(api.locator(".usage-observation")).toHaveCount(4);
-        await expect(api).toContainText(`${labels.updated} 13:24`);
-        for (const staticRow of [api, unknownApi]) {
-          await expect(staticRow.getByRole("button")).toHaveCount(0);
-          await opener(staticRow).click();
-          await expect(page.locator(".usage-account-detail")).toHaveCount(0);
-        }
-        await expect(observation(unknownApi, labels.budget)).toHaveText(
-          labels.noData,
-        );
-        await expect(unknownApi.locator(".usage-observation")).toHaveCount(1);
-        await expect(unknownApi).not.toContainText(
-          /запустите сессию|start a session/iu,
-        );
-        await expect(signedOut).toContainText(labels.signedOut);
-        await expect(signedOut.locator(".usage-observations")).toHaveCount(0);
+        await expect(api.locator(".ov-bar")).toHaveCount(0);
 
+        await expect(claude.locator("[data-model-summary]")).toHaveCount(0);
+        await expect(signedOut).toContainText(labels.signedOut);
+        await expect(
+          page.locator("[data-account] .usage-observations"),
+        ).toHaveCount(0);
+        for (const item of [claude, codex, api, unknownApi, signedOut])
+          await expect(opener(item)).toHaveAttribute("aria-expanded", "false");
+        const rows = page.locator("[data-account]");
+        await expect(rows).toHaveCount(5);
+        for (const [index, id] of [
+          parityClaudeId,
+          parityApiId,
+          unknownApiId,
+          codexId,
+          unknownCodexId,
+        ].entries())
+          await expect(rows.nth(index)).toHaveAttribute("data-account", id);
+        const table = page.locator(".usage-limits-table");
         if (viewport.width === 390) {
-          const list = page.locator(".usage-list");
-          await expect(list.locator("h3.usage-group-line")).toHaveText([
-            "Claude Code",
-            "Codex",
-          ]);
-          const groups = list.locator(":scope > ul");
-          await expect(groups.nth(0).locator("[data-account]")).toHaveCount(3);
           await expect(
-            groups.nth(0).locator(`[data-account="${parityApiId}"]`),
-          ).toHaveCount(1);
-          await expect(groups.nth(1).locator("[data-account]")).toHaveCount(2);
-          await expect(
-            groups.nth(1).locator(`[data-account="${codexId}"]`),
-          ).toHaveCount(1);
-          const status = signedOut.locator(".usage-limit-text");
-          await expect(status).toHaveCSS("white-space", "normal");
-          await expect(status).toHaveCSS("text-overflow", "clip");
-          await expectWholeForecastWords(page.locator(".usage-limit-text"));
+            page.locator(".usage-list > ul > [data-account]"),
+          ).toHaveCount(5);
+          await expectWholeForecastWords(
+            signedOut.locator("[data-account-status]"),
+          );
         } else {
-          const table = page.locator(".usage-limits-table");
-          await expect(table.locator(".usage-group-line th")).toHaveText([
-            "Claude Code",
-            "Codex",
-          ]);
-          const rows = table.locator("[data-account]");
-          await expect(rows.nth(0)).toHaveAttribute(
-            "data-account",
-            parityClaudeId,
+          const headers = table.getByRole("columnheader");
+          await expect(headers).toHaveText(
+            locale === "ru"
+              ? ["Аккаунт", "Сейчас", "Неделя, осталось", "5 часов, осталось"]
+              : ["Account", "Now", "Week remaining", "5 hours remaining"],
           );
-          await expect(rows.nth(1)).toHaveAttribute(
-            "data-account",
-            parityApiId,
-          );
-          await expect(rows.nth(2)).toHaveAttribute(
-            "data-account",
-            unknownApiId,
-          );
-          await expect(rows.nth(3)).toHaveAttribute("data-account", codexId);
-          await expect(table.getByRole("columnheader")).toHaveCount(3);
           await expect(
             table.getByRole("columnheader", { name: labels.other }),
           ).toHaveCount(0);
           await expect(
             table.getByRole("columnheader", { name: labels.projects }),
           ).toHaveCount(0);
-          await expect(claude.getByRole("cell").first()).toHaveText(
-            labels.noRecordedSpend,
-          );
+          await expect(table.locator('[data-column="spend"]')).toHaveCount(0);
         }
-        await expectWholeForecastWords(page.locator(".usage-observations"));
         await capture(page, info, `parity-${locale}-rows`);
 
         const detail = page.locator(".usage-account-detail");
@@ -3139,20 +3129,49 @@ for (const viewport of forecastSizes) {
         await expect(
           detail.locator('[data-window="seven_day_scoped.1"]'),
         ).toContainText(labels.week);
+        await expect(
+          detail.locator('[data-window="seven_day_scoped.1"] time'),
+        ).toHaveText(shortDate(parityWeekEnd));
         await expectWholeForecastWords(detail.locator(".usage-window-name"));
         await captureAt(detail, info, `parity-${locale}-claude`);
         await opener(codex).click();
-        await expect(detail.locator(".usage-observations")).toHaveCount(0);
+        await expect(observation(detail, labels.credits)).toHaveText(
+          /635[.,]71$/u,
+        );
+        await expect(observation(detail, labels.resets)).toHaveText("1");
+        await expect(observation(detail, labels.resetExpiry)).toHaveText(
+          shortDate("2026-12-26T06:16:39.000Z"),
+        );
+        await expectWholeForecastWords(detail.locator(".usage-observations"));
         await captureAt(detail, info, `parity-${locale}-codex`);
+        await opener(api).click();
+        await expect(observation(detail, labels.remaining)).toHaveText(
+          money(15.85),
+        );
+        await expect(observation(detail, labels.spent)).toHaveText(
+          money(184.14397),
+        );
+        await expect(observation(detail, labels.grantExpiry)).toHaveText(
+          shortDate("2026-12-19T00:00:00.000Z"),
+        );
+        await expect(observation(detail, labels.pace)).toHaveText(money(8.66));
+        await expect(detail.locator(".usage-observation")).toHaveCount(4);
+        await expect(detail).not.toContainText(labels.updated);
+        await expectWholeForecastWords(detail.locator(".usage-observations"));
+        await opener(unknownApi).click();
+        await expect(detail.locator(".usage-observation")).toHaveCount(0);
+        await expect(detail).not.toContainText(
+          /запустите сессию|start a session/iu,
+        );
+        await opener(unknownApi).click();
         await addParityBudgets(page, [parityApiId, unknownApiId]);
         await opener(api).click();
         await expect(detail.locator("[data-spend-cap]")).toContainText(
           money(25),
         );
-        await expect(detail).toContainText(`${labels.updated} 13:24`);
-        await expect(
-          detail.locator(".usage-observations, .usage-budget"),
-        ).toHaveCount(0);
+        await expect(detail).not.toContainText(labels.updated);
+        await expect(detail.locator(".usage-observation")).toHaveCount(4);
+        await expect(detail.locator(".usage-budget")).toHaveCount(0);
         await expect(detail.getByRole("button")).toHaveCount(0);
         await expect(detail).not.toContainText(
           /запустите сессию|start a session/iu,
@@ -3231,23 +3250,20 @@ for (const viewport of forecastSizes) {
           await openParity(page, locale, accounts);
           const codex = page.locator(`[data-account="${codexId}"]`);
           const api = page.locator(`[data-account="${parityApiId}"]`);
-          await expect(observation(codex, labels.credits)).toHaveText(
+          const detail = page.locator(".usage-account-detail");
+          await opener(codex).click();
+          await expect(observation(detail, labels.credits)).toHaveText(
             locale === "ru" ? "< 0,01" : "< 0.01",
           );
-          await expect(observation(codex, labels.resetExpiry)).toHaveText(
+          await expect(observation(detail, labels.resetExpiry)).toHaveText(
             /2027.*06:16/u,
           );
-          await expect(observation(api, labels.grantExpiry)).toHaveText(
+          await opener(api).click();
+          await expect(observation(detail, labels.grantExpiry)).toHaveText(
             /2027.*00:00/u,
           );
-          await expect(api).toContainText(
-            new RegExp(`${labels.updated} .*2025.*13:24`, "u"),
-          );
-          await addParityBudgets(page, [parityApiId]);
-          await opener(api).click();
-          await expect(page.locator(".usage-account-detail")).toContainText(
-            new RegExp(`${labels.updated} .*2025.*13:24`, "u"),
-          );
+          await expect(api).not.toContainText(labels.updated);
+          await expect(detail).not.toContainText(labels.updated);
         });
       }
     }
@@ -3440,8 +3456,10 @@ function paceAccounts(): LimitsRow[] {
 /** What each opened account says, by the words of usage.md 2.8. */
 const paceWords = {
   ru: (day: (value: string) => string) => ({
-    chip: "Замедлен",
-    forecast: "Прогноз: мало данных",
+    stopped: "Новые агенты не запускаются",
+    forecast: "Нет данных",
+    otherModel: /adehq сначала выбирает другую модель/,
+    someModels: /На некоторых моделях новые агенты не запускаются/,
     accounts: {
       [paceLong]: {
         rooms: ["Новым агентам места нет", "Новым агентам осталось < 1 %"],
@@ -3484,8 +3502,10 @@ const paceWords = {
     },
   }),
   en: (day: (value: string) => string) => ({
-    chip: "Slowed down",
-    forecast: "Forecast: not enough data",
+    stopped: "New agents do not start",
+    forecast: "No data",
+    otherModel: /adehq tries another model first/,
+    someModels: /New agents do not start on some models/,
     accounts: {
       [paceLong]: {
         rooms: ["No room for new agents", "< 1% left for new agents"],
@@ -3538,7 +3558,7 @@ const cutPace = (page: Page) =>
         .filter((item) => {
           const box = item.getBoundingClientRect();
           const text = item.parentElement
-            ?.querySelector(":scope > .usage-limit-text")
+            ?.querySelector(":scope > [data-account-status]")
             ?.getBoundingClientRect();
           return (
             item.scrollWidth > item.clientWidth + 1 ||
@@ -3576,32 +3596,37 @@ for (const viewport of forecastSizes) {
         await expect(page.locator("[data-account]")).toHaveCount(8);
 
         const row = (id: string) => page.locator(`[data-account="${id}"]`);
-        const chips = page.locator("[data-slowed]");
-        await expect(chips).toHaveText(Array(5).fill(words.chip) as string[]);
+        const statuses = page.locator("[data-account-status]");
+        await expect(statuses.filter({ hasText: words.stopped })).toHaveCount(
+          3,
+        );
+        for (const id of [paceLong, paceKept, paceUnknown])
+          await expect(row(id).locator("[data-account-status]")).toHaveText(
+            words.stopped,
+          );
+        const adjustments = page.locator("[data-slowed]");
+        await expect(adjustments).toHaveText([
+          words.otherModel,
+          words.someModels,
+        ]);
         for (const id of [paceFree, paceKey, paceOlder])
           await expect(row(id).locator("[data-slowed]")).toHaveCount(0);
         await expect.poll(() => cutPace(page)).toEqual([]);
-        await expectWholeForecastWords(chips);
+        await expectWholeForecastWords(statuses);
+        await expectWholeForecastWords(adjustments);
         const left = async (item: Locator) =>
           Math.round((await item.boundingBox())!.x);
-        if (narrow) {
-          // The chip leaves the first quota bar in line with the others.
-          const bar = (id: string) =>
-            left(row(id).locator(".usage-summary-windows .ov-bar").first());
-          expect(await bar(paceKept)).toBe(await bar(paceFree));
-          // The chip shares the line of the account name.
-          const [text, chip] = await Promise.all(
-            [".usage-account-identity .usage-name", "[data-slowed]"].map(
-              (part) => row(paceKept).locator(part).boundingBox(),
-            ),
-          );
-          const middle = chip!.y + chip!.height / 2;
-          expect(text!.y).toBeLessThan(middle);
-          expect(text!.y + text!.height).toBeGreaterThan(middle);
-        } else
-          expect(await left(row(paceKept).locator("[data-slowed]"))).toBe(
-            await left(row(paceKept).locator(".usage-name")),
-          );
+        const bar = (id: string) =>
+          left(row(id).locator('[data-period="week"] .ov-bar').first());
+        expect(await bar(paceKept)).toBe(await bar(paceFree));
+        expect(await left(row(paceKept).locator("[data-account-status]"))).toBe(
+          await left(row(paceFree).locator("[data-account-status]")),
+        );
+        const [status, until] = await Promise.all([
+          row(paceKept).locator("[data-account-status]").boundingBox(),
+          row(paceKept).locator(".limits-now > .muted").first().boundingBox(),
+        ]);
+        expect(until!.y).toBeGreaterThanOrEqual(status!.y + status!.height);
         const shotName = (name: string) => `pace-${name}-${locale}`;
         await capture(page, info, shotName("rows"));
 
@@ -3638,8 +3663,7 @@ for (const viewport of forecastSizes) {
   });
 }
 
-// ADE-549: a row names the limit and keeps its reset whole. The «Замедлен»
-// chip stays near the account name.
+// ADE-549: a row names the group and keeps its reset underneath its bar.
 for (const [width, locale] of [
   [390, "ru"],
   [1440, "ru"],
@@ -3658,8 +3682,7 @@ for (const [width, locale] of [
       await openParity(page, locale, paceAccounts());
       const row = (id: string) => page.locator(`[data-account="${id}"]`);
       if (width === 390) {
-        const summary = (id: string) =>
-          row(id).locator(".usage-summary-windows");
+        const summary = (id: string) => row(id).locator(".limits-period");
         const gemini = summary(paceGroup).locator(
           '[data-window="Gemini Models.weekly"]',
         );
@@ -3667,7 +3690,7 @@ for (const [width, locale] of [
           "Gemini",
         );
         await expect(gemini.locator(".usage-window-text")).toHaveText(
-          ru ? "сброс 22 дек., 00:00" : "resets Dec 22, 00:00",
+          ru ? "22 дек., 00:00" : "Dec 22, 00:00",
         );
         const reset = (id: string) =>
           summary(id).locator(".usage-window-text").first();
@@ -3689,14 +3712,14 @@ for (const [width, locale] of [
         await row(paceUnknown).scrollIntoViewIfNeeded();
       } else {
         const cells = (id: string) =>
-          row(id).locator(".usage-summary-windows .usage-window-cell");
+          row(id).locator(".limits-period .usage-window-cell");
         const gemini = cells(paceGroup).filter({ hasText: "Gemini" });
         await expect(gemini).toHaveCount(1);
         await expect(gemini.locator(".usage-window-name")).toContainText(
           "Gemini",
         );
         await expect(gemini.locator(".usage-window-text")).toHaveText(
-          "сброс 22 дек., 00:00",
+          "22 дек., 00:00",
         );
         await expect(
           cells(paceUnknown).getByText("сброс не позже 25 дек., 11:02", {
@@ -3860,28 +3883,41 @@ test.describe("the limits of an OpenCode account at 390px", () => {
       });
       const row = ({ account_id }: { account_id: string }) =>
         page.locator(`[data-account="${account_id}"]`);
-      await expect(row(waiting)).toContainText(
-        "Лимиты появятся после запуска агента",
-      );
-      await expect(row(none)).toContainText(noLimits);
+      for (const unknown of [waiting, none, unread, claude])
+        await expect(row(unknown)).toContainText("Лимит неизвестен");
       await expect(row(none)).not.toContainText(second);
-      await expect(row(shown)).toContainText(/осталось 75\s?%/);
-      await expect(row(unread)).toContainText(
-        "Не удалось прочитать лимиты OpenCode",
-      );
-      await expect(row(claude)).toContainText(
-        "Ожидается первое чтение лимитов",
-      );
+      await expect(row(shown).locator(".usage-percent")).toHaveCount(0);
+      await opener(row(shown)).click();
+      await expect(
+        page.locator(".usage-account-detail .usage-percent"),
+      ).toHaveText(/75\s?%/);
+      for (const [account, reason] of [
+        [waiting, "Лимиты появятся после запуска агента"],
+        [none, noLimits],
+        [unread, "Не удалось прочитать лимиты OpenCode"],
+        [claude, "Ожидается первое чтение лимитов"],
+      ] as const) {
+        await opener(row(account)).click();
+        await expect(page.locator(".usage-account-detail")).toContainText(
+          reason,
+        );
+      }
+      await opener(row(claude)).click();
       const reads = async () =>
         (await asked(page, "account.read_limits")).map(
           (args) => args.account_id,
         );
       await expect.poll(async () => (await reads()).length).toBe(4);
       await capture(page, info, "ade-849-states");
-      // At 1440 both sentences fit the table's cell, so both stand there.
       await page.setViewportSize({ width: 1440, height: 900 });
-      await expect(row(none)).toContainText(`${noLimits} ${second}`);
+      await expect(row(none)).not.toContainText(second);
+      await opener(row(none)).click();
+      await expect(page.locator(".usage-account-detail")).toContainText(
+        noLimits,
+      );
+      await expect(page.locator(".usage-account-detail")).toContainText(second);
       await capture(page, info, "ade-849-states");
+      await opener(row(none)).click();
       await page.setViewportSize({ width: 800, height: 900 });
       await capture(page, info, "ade-849-states");
       await page.setViewportSize({ width: 390, height: 844 });
@@ -3928,16 +3964,22 @@ test.describe("the limits of an OpenCode account at 390px", () => {
         state: "none",
         why: "opencode_no_windows",
       });
-      await expect(row(waiting)).toContainText(noLimits);
-      await stored(waiting.account_id, windows);
-      await expect(row(waiting)).toContainText(/осталось 75\s?%/);
-      // The server stops answering: the last windows stay with their time.
-      await stored(waiting.account_id, { ...windows, no_new_data: true });
       await opener(row(waiting)).click();
       await expect(page.locator(".usage-account-detail")).toContainText(
-        "новых данных нет",
+        noLimits,
       );
-      await expect(row(waiting)).toContainText(/осталось 75\s?%/);
+      await stored(waiting.account_id, windows);
+      await expect(
+        page.locator(".usage-account-detail .usage-percent"),
+      ).toHaveText(/75\s?%/);
+      // The server stops answering. The last window stays in the detail.
+      await stored(waiting.account_id, { ...windows, no_new_data: true });
+      await expect(page.locator(".usage-account-detail")).not.toContainText(
+        "Прочитано",
+      );
+      await expect(
+        page.locator(".usage-account-detail .usage-percent"),
+      ).toHaveText(/75\s?%/);
       expect(await reads()).toHaveLength(5);
 
       // The project's card says the first sentence alone.
@@ -4836,10 +4878,10 @@ test.describe("ADE-938 limit reads", () => {
       await expect(button).toHaveAccessibleName("Обновить лимиты: Codex 2");
       await expect(button).toHaveAttribute("aria-disabled", "true");
       const meter = page.locator(
-        `[data-account="${codexId}"] [data-window="seven_day"] .usage-window-value`,
+        `[data-account="${codexId}"] [data-window="seven_day"] .limits-window-value`,
       );
       const left = meter.locator(".usage-percent");
-      await expect(left).toHaveText(/^осталось 25\s%$/);
+      await expect(left).toHaveText(/^25\s%$/);
       await expect(left).toBeVisible();
     },
   );
@@ -5520,12 +5562,11 @@ test("ADE-947 applies the selected period to both tables without rereading limit
     .toEqual([{ period: "7d", by: "project", matrix: true, limit: 1000 }]);
   await expect(page.locator(".usage-limits-table")).toBeVisible();
   const account = page.locator('[data-account="' + codexId + '"]');
-  const amount = account.locator(".usage-account-spend");
+  await opener(account).click();
+  const amount = page.locator(".usage-account-detail .usage-account-spend");
   const matrix = page.locator(".usage-matrix");
-  const window = account.locator(
-    '.usage-summary-windows [data-window="seven_day"]',
-  );
-  await expect(amount).toHaveText(/1,2\sтыс\. токенов/);
+  const window = account.locator('.limits-period [data-window="seven_day"]');
+  await expect(amount).toContainText(/1,2\sтыс\. токенов/);
   await expect(matrix.locator("tfoot")).toContainText(/2,5\sтыс\./);
   await expect(window).toBeVisible();
   const original = await window.elementHandle();
@@ -5556,7 +5597,7 @@ test("ADE-947 applies the selected period to both tables without rereading limit
     matrix.locator("tfoot"),
     "late spend cannot replace the matrix total",
   ).toContainText("112");
-  await expect(window).toHaveText(/осталось 25\s%/);
+  await expect(window.locator(".usage-percent")).toHaveText(/25\s%/);
   expect(
     await window.evaluate((shown, previous) => shown === previous, original),
   ).toBe(true);
@@ -5663,8 +5704,15 @@ test.describe("ADE-947 account summary at 390", () => {
       spend: limitsLedger([...withSpend].reverse(), 1234),
     });
     const chips = page.locator("[data-slowed]:visible");
-    await expect(chips).toHaveCount(5);
-    await expect(chips).toHaveText(Array<string>(5).fill("Замедлен"));
+    await expect(chips).toHaveText([
+      /adehq сначала выбирает другую модель/,
+      /На некоторых моделях новые агенты не запускаются/,
+    ]);
+    await expect(
+      page
+        .locator("[data-account-status]")
+        .filter({ hasText: "Новые агенты не запускаются" }),
+    ).toHaveCount(3);
     await expect(
       page.locator('[data-account] [data-usage-row][aria-expanded="true"]'),
     ).toHaveCount(0);
@@ -5672,9 +5720,12 @@ test.describe("ADE-947 account summary at 390", () => {
     await expect(
       unsigned.getByRole("link", { name: "Войти", exact: true }),
     ).toBeVisible();
-    await expect(unsigned).toContainText(
-      "Записей о расходе за этот период нет",
-    );
+    await expect(unsigned.locator(".usage-account-spend")).toHaveCount(0);
+    await opener(unsigned).click();
+    await expect(
+      page.locator(".usage-account-detail .usage-account-spend"),
+    ).toHaveCount(0);
+    await opener(unsigned).click();
     await expect(unsigned).not.toContainText("Окон нет");
     await expect(unsigned.locator(".usage-observations")).toHaveCount(0);
     await expect(page.locator("[data-account]")).toHaveCount(8);
@@ -5770,7 +5821,7 @@ test.describe("ADE-947 first phone screen with quota windows", () => {
         await expectLimitsCoreReady(page);
         for (const i of [0, 1, 2])
           await expect(rows.nth(i).locator(".usage-window-cell")).toHaveCount(
-            windowCount,
+            2,
           );
         await expect(rows.nth(0)).toBeInViewport({ ratio: 1 });
         await expect(rows.nth(1)).toBeInViewport({ ratio: 1 });
@@ -5803,6 +5854,11 @@ test.describe("ADE-947 first phone screen with quota windows", () => {
         const fullName = await first.locator(".usage-name").textContent();
         await opener(first).click();
         await expect(first.locator(".usage-detail-name")).toHaveText(fullName!);
+        await expect(
+          first.locator(
+            '.usage-account-detail [data-window="seven_day_scoped.1"]',
+          ),
+        ).toHaveCount(windowCount - 2);
         if (windowCount === 2) {
           await page.setViewportSize({ width: 1200, height: 900 });
           await expectAlignedNames(
@@ -5854,7 +5910,7 @@ test("ADE-947 keeps long matrix headings compact and readable by keyboard @webki
   await expect(heading).toHaveAttribute("aria-sort", "descending");
 });
 
-test("ADE-947 tells the phone user where to refresh Antigravity limits @webkit", async ({
+test("ADE-947 keeps the old-core Antigravity refresh in the opened row @webkit", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -5862,11 +5918,240 @@ test("ADE-947 tells the phone user where to refresh Antigravity limits @webkit",
   await fold(page, "accounts").click();
   const line = accountRow(page, "gemini-2");
   await expect(line.locator("[data-account-status]")).toHaveText(
-    "Лимитов нет. Проверьте установку agy и вход. Откройте аккаунт и нажмите «Обновить».",
+    "Можно работать",
   );
+  await expect(line).toContainText("Лимит неизвестен");
+  await expect(line).not.toContainText("Обновить");
   await expect(opener(line)).toHaveAttribute("aria-expanded", "false");
   await opener(line).click();
+  await expect(line.locator(".usage-account-detail")).toContainText(
+    "Лимитов нет. Проверьте установку agy и вход.",
+  );
   await expect(
     line.getByRole("button", { name: "Обновить лимиты: gemini-2" }),
   ).toBeEnabled();
+});
+
+test.describe(() => {
+  test.use({ timezoneId: "UTC" });
+  test(
+    "ADE-1146 Limits rows, details and empty state @webkit",
+    {
+      annotation: {
+        type: "why-widths",
+        description:
+          "The phone places the periods below the account. The desktop aligns both periods and the status in four columns.",
+      },
+    },
+    async ({ page }, info) => {
+      const availableAt = "2026-12-29T10:00:00.000Z";
+      const firstReset = "2026-12-30T00:00:00.000Z";
+      const laterReset = "2026-12-31T08:00:00.000Z";
+      const quotaWindow = (
+        name: string,
+        kind: "week" | "five_hour",
+        usedPercent: number,
+        reset = laterReset,
+      ): Common_UsageLimitWindow => ({
+        name,
+        class: kind,
+        used_percent: usedPercent,
+        reached: usedPercent === 100,
+        resets_at: reset,
+        window_minutes: kind === "week" ? 10080 : 300,
+        ends_at: reset,
+        ends_by: "reset",
+        state: "current",
+      });
+      const row = (
+        index: number,
+        label: string,
+        windows: Common_UsageLimitWindow[],
+      ) =>
+        ({
+          ...limits.accounts[0]!,
+          client: "claude_code",
+          sign_in: "signed_in",
+          label,
+          account_id: `01a254bc-f780-7004-8004-13300000110${index}`,
+          projects: [],
+          reading: {
+            state: "fresh",
+            source: "claude_usage_control",
+            read_at: availableAt,
+            completeness: "complete",
+            headline: windows[0]?.name ?? null,
+            windows,
+          },
+        }) satisfies LimitsRow;
+      const blocked = row(
+        1,
+        "Основной аккаунт Claude для разработки и проверки большого проекта",
+        [
+          quotaWindow("seven_day", "week", 100),
+          { ...quotaWindow("seven_day_scoped.1", "week", 1), model: "Fable" },
+        ],
+      );
+      const stopped = {
+        ...row(2, "Запасной аккаунт Claude для автоматических проверок", [
+          quotaWindow("seven_day", "week", 99, firstReset),
+          quotaWindow("five_hour", "five_hour", 0),
+        ]),
+        pace: {
+          mode: "slowed",
+          reasons: [
+            {
+              reason: "new_worker_room",
+              window: "seven_day",
+              used_percent: 99,
+              until: firstReset,
+            },
+          ],
+        },
+      } satisfies LimitsRow;
+      const ready = row(3, "Отдельный аккаунт Claude для ревью изменений", [
+        quotaWindow("seven_day", "week", 45),
+        { ...quotaWindow("seven_day_scoped.1", "week", 85), model: "Fable" },
+      ]);
+      const unknown = {
+        ...row(4, "Аккаунт Claude без показаний", []),
+        reading: { state: "none", why: "no_reading" },
+      } satisfies LimitsRow;
+      const almost = row(6, "Аккаунт Claude с двумя лимитами", [
+        quotaWindow("seven_day", "week", 84),
+        quotaWindow("five_hour", "five_hour", 90, firstReset),
+      ]);
+
+      const grouped = {
+        ...row(5, "Аккаунт для моделей с отдельными лимитами", [
+          quotaWindow("Gemini Models.weekly", "week", 41),
+          quotaWindow("Claude and GPT models.weekly", "week", 7),
+          quotaWindow("Gemini Models.short", "five_hour", 8, firstReset),
+          quotaWindow(
+            "Claude and GPT models.short",
+            "five_hour",
+            13,
+            firstReset,
+          ),
+        ]),
+        client: "antigravity",
+      } satisfies LimitsRow;
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.clock.setFixedTime(new Date(availableAt));
+      await page.addInitScript(() =>
+        localStorage.setItem("ade.ui.language.v1", "ru"),
+      );
+      await openCore(page, "section=limits", {
+        limits: {
+          ...limits,
+          as_of: availableAt,
+          visible_refresh: true,
+          accounts: [blocked, stopped, ready, almost, grouped, unknown],
+        },
+      });
+      const accountRow = (account: LimitsRow) =>
+        page.locator(`[data-account="${account.account_id}"]`);
+      const list = page.locator('[data-usage="limits"] > .usage-answer');
+      for (const width of [390, 1200, 1024, 1440]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await expectColumns(page);
+        const first = accountRow(blocked);
+        const week = first.locator('[data-period="week"]');
+        await expect(list.locator("[data-account]")).toHaveCount(6);
+        await expect(list.locator(".limits-overview")).toContainText("4 из 6");
+        await expect(list.locator(".limits-overview time")).toHaveAttribute(
+          "datetime",
+          firstReset,
+        );
+        await expect(first.locator(".usage-name")).toHaveText(blocked.label);
+        await expect(
+          first.locator('[data-period="five_hour"] .limits-period-windows'),
+        ).toHaveText("нет");
+        await expect(week.locator(".usage-percent")).toHaveText("0 %");
+        await expect(week.locator(".ov-bar-fill")).toHaveCSS("width", "0px");
+        await expect(week.locator("time")).toHaveAttribute(
+          "datetime",
+          laterReset,
+        );
+        await expect(first.locator("[data-model-summary]")).toHaveCount(0);
+        await expect(
+          accountRow(stopped).locator(
+            '[data-period="five_hour"] .limits-window-value',
+          ),
+        ).toHaveAttribute("data-muted", "");
+        await expect(
+          accountRow(ready).locator("[data-model-summary]"),
+        ).toContainText(/Fable.*15\s%.*Мало/u);
+        await expect(
+          accountRow(unknown).locator("[data-account-status]"),
+        ).toHaveText("Можно работать");
+        await expect(
+          accountRow(unknown).locator('[data-period="five_hour"]'),
+        ).toContainText("Нет данных");
+        await expect(accountRow(unknown).locator(".ov-bar")).toHaveCount(0);
+        const almostRow = accountRow(almost);
+        const now = almostRow.locator("[data-account-status]");
+        await expect(now).toHaveText("Почти кончился");
+        await expect(now).toHaveAttribute("data-tone", "danger");
+        await expect(
+          almostRow.locator('[data-period="five_hour"] .limits-window-number'),
+        ).toHaveText(/10\s%\s*Почти кончился/);
+        await expect(
+          almostRow.locator('[data-period="week"] .limits-window-number'),
+        ).toHaveText(/16\s%\s*Мало/);
+
+        for (const period of ["week", "five_hour"])
+          await expect(
+            accountRow(grouped).locator(
+              `[data-period="${period}"] .usage-window-name`,
+            ),
+          ).toHaveText(["Gemini", "Claude и GPT"]);
+        await expectWholeForecastWords(
+          list.locator(".limits-now, .limits-period"),
+        );
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await captureAt(
+          list.locator(".limits-overview"),
+          info,
+          "ade-1146-ru-closed",
+        );
+
+        await opener(first).click();
+        await expect(opener(first)).toHaveAttribute("aria-expanded", "true");
+        const detail = list.locator(".usage-account-detail");
+        const fable = detail.locator('[data-window="seven_day_scoped.1"]');
+        await expect(fable).toContainText("Недоступна до 31 дек., 08:00");
+        await expect(fable.locator(".ov-bar")).toHaveCount(0);
+        await expect(week.locator(".usage-percent")).toHaveText("0 %");
+        await captureAt(detail, info, "ade-1146-ru-expanded");
+        await opener(first).click();
+      }
+
+      await page.evaluate(() => {
+        const bridge = (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE;
+        bridge.replaceLimits([], false);
+      });
+      await emit(page, "usage", "usage.limits.updated", {
+        account_id: blocked.account_id,
+      });
+      await expect(list.locator(".section-empty-title")).toHaveText(
+        "Аккаунтов нет",
+      );
+      await expect(
+        list.locator("[data-account], .limits-overview"),
+      ).toHaveCount(0);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await captureAt(
+        list.locator(".section-empty"),
+        info,
+        "ade-1146-ru-empty",
+      );
+    },
+  );
 });

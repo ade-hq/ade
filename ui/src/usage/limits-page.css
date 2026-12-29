@@ -1,0 +1,317 @@
+.section-page[data-section="limits"]:has([data-usage="limits"]) {
+  max-inline-size: none;
+}
+
+.usage[data-usage="limits"] {
+  gap: var(--space-4);
+}
+
+[data-usage="limits"] > .usage-answer {
+  gap: var(--space-4);
+}
+
+.limits-overview,
+.usage-limits-table,
+[data-usage="limits"] .usage-list {
+  min-inline-size: 0;
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.limits-overview {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  margin: 0;
+}
+
+.limits-overview > div {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  padding: var(--space-3);
+}
+
+.limits-overview > div + div {
+  border-inline-start: 1px solid var(--glass-edge);
+}
+
+.limits-overview dt {
+  grid-row: 2;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+}
+
+.limits-overview dd {
+  grid-row: 1;
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.limits-overview dd[data-ready] {
+  color: var(--ok);
+}
+
+.usage-limits-table {
+  overflow: hidden;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.usage-limits-table thead {
+  background: var(--surface-raised);
+}
+
+.usage-limits-table thead [data-column="account"] {
+  inline-size: 23%;
+}
+
+.usage-limits-table :is(th, td) {
+  padding: var(--space-3) var(--space-2);
+  vertical-align: top;
+  overflow-wrap: normal;
+}
+
+.usage-limits-table :is(th, td):first-child {
+  padding-inline-start: var(--space-3);
+}
+
+.usage-limits-table .limits-disclosure-cell {
+  inline-size: calc(var(--touch-target) + var(--space-1));
+  padding: 0;
+}
+
+.usage-limits-table tbody:last-child > tr:last-child > *,
+[data-usage="limits"] .usage-list > ul:last-child > li:last-child {
+  border-block-end: 0;
+}
+
+.usage-limits-table [data-open] > *,
+[data-usage="limits"] [data-open] > .limits-mobile-row {
+  background: var(--surface-raised);
+}
+
+.limits-identity {
+  display: grid;
+  align-content: start;
+  gap: 0 var(--space-1);
+  min-inline-size: 0;
+}
+
+.limits-identity .usage-name {
+  font-size: var(--text-sm);
+}
+
+.limits-client,
+.limits-now > :not(strong),
+.limits-period,
+.limits-account-now .usage-qwen {
+  font-size: var(--text-xs);
+}
+
+.limits-client,
+.limits-period-name,
+.limits-period-windows > .muted,
+.limits-renewal {
+  color: var(--text-muted);
+}
+
+.limits-account-now,
+.limits-now,
+.limits-period,
+.limits-period-windows,
+.limits-window-value {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.limits-now strong {
+  font-weight: 650;
+}
+
+.limits-now > .ov-link {
+  justify-self: start;
+}
+
+.limits-now [data-tone="ok"],
+.limits-window-value[data-tone="ok"] {
+  color: var(--ok);
+}
+
+.limits-now [data-tone="warn"],
+.limits-window-value[data-tone="warn"],
+.limits-renewal[data-blocked] {
+  color: var(--warn);
+}
+
+.limits-now [data-tone="danger"],
+.limits-window-value[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.limits-period-name {
+  font-weight: 600;
+}
+
+.limits-period-windows {
+  gap: var(--space-2);
+}
+
+.limits-period-windows .usage-window-cell {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+[data-usage="limits"] .usage-window-name {
+  overflow: hidden;
+  overflow-wrap: normal;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+}
+
+.limits-window-number,
+.limits-model-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-1);
+}
+
+.limits-window-number {
+  font-variant-numeric: tabular-nums;
+}
+
+.limits-window-value .ov-bar {
+  min-inline-size: 0;
+}
+
+[data-usage="limits"] .limits-window-value .ov-bar[data-empty] {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+[data-usage="limits"] .limits-window-value .ov-bar .ov-bar-fill {
+  background: currentColor;
+}
+
+.limits-window-value[data-muted] {
+  color: var(--text-muted);
+}
+
+.limits-disclosure {
+  display: grid;
+  place-items: center;
+  inline-size: var(--touch-target);
+  min-block-size: var(--touch-target);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.limits-disclosure:focus-visible {
+  outline-offset: -2px;
+}
+
+.limits-disclosure[aria-expanded="true"] > svg {
+  transform: rotate(180deg);
+}
+
+[data-usage="limits"] .usage-account-detail {
+  min-inline-size: 0;
+  max-inline-size: none;
+  padding: var(--space-3);
+}
+
+.usage-limits-table .usage-detail-line > td {
+  padding: 0;
+}
+
+.limits-detail-section {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.limits-detail-section h3 {
+  padding-block-end: var(--space-1);
+  border-block-end: 1px solid var(--glass-edge);
+}
+
+.limits-detail-section .usage-windows > li {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+}
+
+.limits-detail-section .limits-window-value {
+  max-inline-size: 24rem;
+}
+
+.usage-account-spend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+}
+
+[data-usage="limits"] .usage-list {
+  padding: 0;
+}
+
+.limits-mobile-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-3);
+}
+
+.limits-mobile-row .limits-identity {
+  grid-area: 1 / 1 / 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-self: center;
+  align-items: baseline;
+  margin-inline-end: var(--touch-target);
+}
+
+.limits-mobile-row .usage-name {
+  max-inline-size: 100%;
+}
+
+.limits-mobile-row .limits-disclosure {
+  grid-area: 1 / 2;
+  justify-self: end;
+  margin-block: calc(-1 * var(--space-2));
+}
+
+.limits-mobile-row .limits-account-now {
+  grid-column: 1 / -1;
+}
+
+[data-usage="limits"] .usage-list > :is(.usage-group, p) {
+  margin: var(--space-2) var(--space-3);
+}
+
+[data-usage="limits"] .usage-list > .usage-fold {
+  inline-size: calc(100% - 2 * var(--space-3));
+  margin-inline: var(--space-3);
+}
+
+@media (max-width: 43.99rem) {
+  .section-page[data-section="limits"] {
+    padding-inline: var(--space-3);
+  }
+}
+
+[data-usage="limits"] [data-open] .limits-identity .usage-name {
+  white-space: normal;
+}

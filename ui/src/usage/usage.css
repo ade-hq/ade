@@ -29,12 +29,6 @@
   min-inline-size: 0;
 }
 
-.usage-updated {
-  margin-inline-start: auto;
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-}
-
 .usage-scope {
   display: flex;
   flex: 1 1 14rem;
@@ -103,13 +97,6 @@
 
 .usage-choice button {
   padding-inline: 0.625rem;
-}
-
-/* Beside the title comes the project; the read time keeps the line's end. */
-@media (min-width: 44rem) {
-  .usage-updated {
-    order: 1;
-  }
 }
 
 @media (max-width: 43.99rem) {
@@ -509,55 +496,14 @@
   overflow-wrap: normal;
 }
 
-.usage-grant-update {
-  margin: 0;
-  padding: 0 var(--space-3) var(--space-2);
-  font-size: var(--text-xs);
-}
-
-.usage-window {
-  display: grid;
-  gap: 0.125rem;
-  min-inline-size: 0;
-}
-
-.usage-window-value {
-  display: grid;
-  grid-template-columns: minmax(2rem, 1fr) auto;
-  align-items: center;
-  gap: var(--space-2);
-  max-inline-size: 16rem;
-}
-
-.usage-window[data-muted] .usage-window-value {
-  opacity: 0.6;
-}
-
 :is(.usage-window-text, .usage-window-room) {
   color: var(--text-muted);
   font-size: var(--text-xs);
 }
 
-.usage-window-reached {
-  color: var(--danger);
-}
-
 .usage-slowdowns {
   display: grid;
   gap: var(--space-1);
-}
-
-/* Under the name, from the edge of its letters: past the mark, the mark's
-   margin in a button and the gap. */
-.usage-table th > .usage-chip[data-slowed] {
-  display: inline-block;
-  margin-inline-start: calc(1.25rem + var(--space-1) + var(--space-2));
-}
-
-.usage-facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 var(--space-3);
 }
 
 .usage-projects,
@@ -688,94 +634,16 @@
   inline-size: 44%;
 }
 
-.usage-limits-table thead [data-column="account"] {
-  inline-size: 24%;
-}
-
-.usage-limits-table thead [data-column="spend"] {
-  inline-size: 22%;
-}
-
-.usage-limits-table .usage-line > * {
-  vertical-align: top;
-}
-
 .usage-summary-title {
   margin-block-start: var(--space-2);
   font-size: var(--text-md);
 }
 
-.usage-account-summary {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-2);
-  padding: var(--space-2);
-}
-
-.usage-account-identity {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
-}
-
-.usage-account-summary .usage-open {
-  inline-size: auto;
-  max-inline-size: 100%;
-}
-
-.usage-account-limits .usage-limit-text {
-  overflow-wrap: anywhere;
-}
-
-.usage-period-ledger,
-.usage-account-spend,
-.usage-account-limits {
+.usage-period-ledger {
   display: grid;
   align-content: start;
   gap: 0.25rem;
   min-inline-size: 0;
-}
-
-.usage-account-spend {
-  min-block-size: 2.6em;
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-account-limits > .ov-button {
-  justify-self: start;
-  min-block-size: var(--touch-target);
-  color: var(--text);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.usage-summary-windows {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
-  gap: var(--space-2);
-}
-
-.usage-summary-windows .usage-window-cell {
-  align-content: start;
-  min-inline-size: 0;
-  padding: var(--space-2);
-  border: 1px solid var(--glass-edge);
-  border-radius: 0.5rem;
-}
-
-.usage-account-notes {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 var(--space-2);
-  font-size: var(--text-xs);
-}
-
-.usage-account-notes:empty {
-  display: none;
 }
 
 .ov-link.usage-spend-details {
@@ -785,108 +653,6 @@
 
 .usage-spend-details > .icon {
   flex: none;
-}
-
-@media (max-width: 43.99rem) {
-  .usage-accounts-heading {
-    display: none;
-  }
-
-  .usage-spend-scope-note {
-    order: 1;
-  }
-
-  .usage-account-summary {
-    row-gap: var(--space-1);
-  }
-
-  .usage-account-identity {
-    flex-wrap: nowrap;
-  }
-
-  .usage-account-spend {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--space-1) var(--space-2);
-    min-block-size: 0;
-  }
-
-  .usage-summary-windows {
-    container: usage-summary / inline-size;
-    grid-template-columns: minmax(0, 1fr);
-    gap: calc(var(--space-1) / 2);
-  }
-
-  .usage-summary-windows .usage-window-cell {
-    padding-block: var(--space-1);
-  }
-
-  .usage-summary-windows .usage-window-value {
-    grid-template-columns: minmax(0, 1fr) auto;
-    max-inline-size: none;
-  }
-
-  .usage-summary-windows .usage-percent {
-    white-space: nowrap;
-  }
-
-  .usage-summary-windows .usage-forecast {
-    display: block;
-    margin-block-start: 0;
-  }
-
-  .usage-summary-windows :is(.usage-window-name, .usage-forecast) {
-    overflow-wrap: normal;
-  }
-
-  .usage-summary-read,
-  .usage-forecast[data-summary] .usage-forecast-context,
-  .usage-forecast[data-summary]:has(.usage-forecast-short)
-    .usage-forecast-full {
-    display: none;
-  }
-
-  .usage-forecast[data-summary] .usage-forecast-short {
-    display: inline;
-  }
-}
-
-/* Keep two lines per window when there is room at the current text size. */
-@container usage-summary (min-width: 18em) {
-  .usage-summary-windows .usage-window-cell {
-    grid-template-columns: minmax(min-content, 3fr) minmax(min-content, 2fr);
-    column-gap: var(--space-2);
-    align-items: center;
-    padding-block: calc(var(--space-1) / 2);
-  }
-
-  .usage-summary-windows .usage-window {
-    display: contents;
-  }
-
-  .usage-summary-windows .usage-window-name {
-    grid-area: 1 / 1;
-  }
-
-  .usage-summary-windows .usage-window-value {
-    grid-area: 1 / 2;
-    grid-template-columns: minmax(2rem, 1fr) auto;
-  }
-
-  .usage-summary-windows .usage-window-text {
-    grid-area: 2 / 1 / auto / -1;
-  }
-
-  .usage-summary-windows
-    .usage-window-cell:has(.usage-forecast)
-    .usage-window-text {
-    grid-column-end: 2;
-  }
-
-  .usage-summary-windows .usage-forecast {
-    grid-area: 2 / 2;
-  }
 }
 
 .usage-spend-table thead th:nth-child(1) {
@@ -949,15 +715,6 @@
   border-radius: 0.5rem;
   background: transparent;
   text-align: start;
-}
-
-[data-usage="limits"] .usage-open > .client-mark {
-  margin-inline-end: var(--space-1);
-}
-
-.usage-window-cell {
-  display: grid;
-  overflow-wrap: normal;
 }
 
 .usage-detail-line > td {
