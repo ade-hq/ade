@@ -30,25 +30,40 @@ if [[ ${GITHUB_ACTIONS:-} == true && ! -S /run/user/$(id -u)/bus ]]; then
   bash scripts/ci/hosted-setup.sh user-bus
 fi
 
+# ADE-1161: CI runs each browser in two parts of about equal measured time. Without a
+# part, every group runs. check-policy pins everything from here to the end.
+part=all
+if [[ $# -gt 1 ]]; then
+  if [[ $# -ne 2 || ($2 != 1 && $2 != 2) ]]; then
+    echo "Usage: bash scripts/phone-e2e.sh [chromium|webkit [1|2]]" >&2
+    exit 2
+  fi
+  part=$2
+fi
 projects=(chromium webkit)
 if [[ $# -gt 0 ]]; then
   projects=("$1")
 fi
+phone_group() {
+  if [[ $part == all || $part == "$1" ]]; then
+    node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "${@:2}"
+  fi
+}
 for project in "${projects[@]}"; do
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build"
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core"
+  phone_group 1
+  phone_group 2 "$core"
   # ADE-57: the accounts screen on a core of its own with synthetic client homes.
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" accounts
+  phone_group 1 "$core" accounts
   # ADE-72: one size owner per terminal when a phone and a desktop show it together.
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" size-owner
+  phone_group 1 "$core" size-owner
   # ADE-65: single-agent mode, the same homes and one Claude Code account.
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" single-agent
+  phone_group 2 "$core" single-agent
   # ADE-167: approvals on a core with role control, in a delegated scope of the user manager.
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" control
+  phone_group 1 "$core" control
   # ADE-309: real role CLI, verdict on the paired phone and Team screenshots.
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" owner-pages
+  phone_group 2 "$core" owner-pages
   # ADE-676: a page that comes back, over a link that the test slows down and cuts.
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" return
+  phone_group 2 "$core" return
   # ADE-748: two windows of one browser, which hold one connection between them.
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" windows
+  phone_group 2 "$core" windows
 done

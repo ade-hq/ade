@@ -2248,6 +2248,166 @@ function checkDesktopCoreGate(file, jobs) {
   );
 }
 
+// ADE-1161: `gate` sees the four phone jobs as one result, so a row, a part or a group that is
+// gone or runs twice leaves it green. Both parts of each engine are fixed here, and so are the
+// groups that scripts/phone-e2e.sh gives to each part.
+const phoneRows = [
+  ["chromium", "Chromium", 14, 16],
+  ["webkit", "WebKit", 18, 20],
+].flatMap(([engine, name, step, job]) =>
+  [1, 2].map((part) => ({
+    engine,
+    name: `${name} ${part}/2`,
+    part,
+    "step-minutes": step,
+    "job-minutes": job,
+  })),
+);
+// The script from the part argument to its end, comments left out. The nine groups stand in the
+// order a whole run takes them; the first word after `phone_group` is the part.
+const phoneScript = `part=all
+if [[ $# -gt 1 ]]; then
+if [[ $# -ne 2 || ($2 != 1 && $2 != 2) ]]; then
+echo "Usage: bash scripts/phone-e2e.sh [chromium|webkit [1|2]]" >&2
+exit 2
+fi
+part=$2
+fi
+projects=(chromium webkit)
+if [[ $# -gt 0 ]]; then
+projects=("$1")
+fi
+phone_group() {
+if [[ $part == all || $part == "$1" ]]; then
+node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "\${@:2}"
+fi
+}
+for project in "\${projects[@]}"; do
+phone_group 1
+phone_group 2 "$core"
+phone_group 1 "$core" accounts
+phone_group 1 "$core" size-owner
+phone_group 2 "$core" single-agent
+phone_group 1 "$core" control
+phone_group 2 "$core" owner-pages
+phone_group 2 "$core" return
+phone_group 2 "$core" windows
+done`;
+
+function requirePhoneParts(jobs, script) {
+  const { phone, gate } = jobs;
+  assert.ok(gate?.needs?.includes("phone"), "gate must need the phone jobs");
+  assert.deepEqual(
+    gate.steps.find(({ run }) => run === "node scripts/ci/gate-results.mjs")
+      ?.env?.GATE_JOB_RESULTS,
+    "${{ toJSON(needs) }}",
+    "gate must judge the result of the phone jobs",
+  );
+  assert.deepEqual(
+    phone?.strategy,
+    { "fail-fast": false, matrix: { include: phoneRows } },
+    "the phone jobs must be exactly two parts of each engine, with their limits",
+  );
+  assert.equal(
+    phone.name,
+    "Build phone wasm and run phone e2e (${{ matrix.name }})",
+    "the phone jobs must be named by their engine and part",
+  );
+  assert.equal(phone["timeout-minutes"], "${{ matrix.job-minutes }}");
+  assert.ok(
+    !phone["continue-on-error"] &&
+      phone.steps.every((step) => !step["continue-on-error"]),
+    "a failed phone part must fail its job",
+  );
+  assert.deepEqual(
+    phone.steps.filter((step) =>
+      /\be2e:phone\b|phone-e2e/.test(step.run ?? ""),
+    ),
+    [
+      {
+        name: "Build phone wasm and run phone e2e through a local relay",
+        "timeout-minutes": "${{ matrix.step-minutes }}",
+        shell: "bash",
+        env: {
+          PHONE_ENGINE: "${{ matrix.engine }}",
+          PHONE_PART: "${{ matrix.part }}",
+        },
+        run: 'export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"\nbun run e2e:phone "$PHONE_ENGINE" "$PHONE_PART"\n',
+      },
+    ],
+    "every phone job must run its own engine and part",
+  );
+  assert.deepEqual(
+    phone.steps
+      .filter((step) => step.uses?.startsWith("actions/upload-artifact@"))
+      .map((step) => step.with.name),
+    ["screenshots", "traces"].map(
+      (kind) =>
+        `ade-phone-\${{ matrix.engine }}-part-\${{ matrix.part }}-${kind}-attempt-\${{ github.run_attempt }}`,
+    ),
+    "phone artifacts must be distinct by engine, part and attempt",
+  );
+  const lines = script
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+  const start = lines.indexOf("part=all");
+  assert.equal(
+    lines.slice(start).join("\n"),
+    phoneScript,
+    "scripts/phone-e2e.sh must run each phone group once, in its own part and in order",
+  );
+  const before = lines.slice(0, start);
+  assert.ok(
+    start > 0 &&
+      before.includes("set -euo pipefail") &&
+      !before.some((line) => /^(?:set \+|exit\b)|run\.mjs/.test(line)),
+    "scripts/phone-e2e.sh must stop at a failed group and run none before its parts",
+  );
+}
+
+function checkPhoneParts(file, jobs) {
+  const script = read("scripts/phone-e2e.sh");
+  try {
+    assert.equal(
+      JSON.parse(read("package.json")).scripts["e2e:phone"],
+      "bash scripts/phone-e2e.sh",
+      "e2e:phone must pass the engine and part to scripts/phone-e2e.sh",
+    );
+    requirePhoneParts(jobs, script);
+  } catch (error) {
+    fail(file, error.message);
+    return;
+  }
+  const rows = ({ phone }) => phone.strategy.matrix.include;
+  const exactRows = /exactly two parts of each engine/;
+  for (const [change, message] of [
+    [(changed) => rows(changed).pop(), exactRows],
+    [(changed) => rows(changed).push(rows(changed)[0]), exactRows],
+    [(changed) => (rows(changed)[1].part = 1), exactRows],
+    [({ phone }) => (phone["continue-on-error"] = true), /must fail its job/],
+    [
+      ({ gate }) => (gate.needs = gate.needs.filter((id) => id !== "phone")),
+      /gate must need the phone jobs/,
+    ],
+  ]) {
+    const changed = structuredClone(jobs);
+    change(changed);
+    assert.throws(() => requirePhoneParts(changed, script), message);
+  }
+  const accounts = 'phone_group 1 "$core" accounts';
+  for (const edited of [
+    script.replace(accounts, ""),
+    script.replace(accounts, `${accounts}\n  ${accounts}`),
+    script.replace(accounts, 'phone_group 2 "$core" accounts'),
+    script.replace(accounts, `${accounts} || true`),
+  ])
+    assert.throws(
+      () => requirePhoneParts(jobs, edited),
+      /must run each phone group once/,
+    );
+}
+
 function checkLanePolicy(file, workflow, jobs) {
   const quick = file === ".github/workflows/quick.yml";
   checkUnitSuites(file, jobs, quick ? "quick" : "gate");
@@ -2259,6 +2419,7 @@ function checkLanePolicy(file, workflow, jobs) {
   if (!quick) {
     checkBrowserShardGate(file, jobs);
     checkDesktopCoreGate(file, jobs);
+    checkPhoneParts(file, jobs);
     checkNativeJobs(file, jobs);
     const choices = workflow.on?.workflow_dispatch?.inputs?.job?.options;
     if (JSON.stringify(choices) !== JSON.stringify(diagnosticJobs))
