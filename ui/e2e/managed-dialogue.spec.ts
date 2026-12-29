@@ -100,6 +100,8 @@ function bridge({
   const relaunches: Args<"agent.relaunch">[] = [];
   const permissionReplies: string[] = [];
   let managedReply: number | undefined;
+  let refuseTerminalRelaunch = false;
+  let statusReads = 0;
   let queue = [...waiting];
   const removed = (id: string) =>
     localStorage.getItem(`fixture-removed-${id}`) === "yes";
@@ -146,6 +148,30 @@ function bridge({
     isTauri: true,
     ADE_MANAGED_RELAUNCHES: relaunches,
     ADE_MANAGED_PERMISSION_REPLIES: permissionReplies,
+    ADE_REFUSE_TERMINAL_RELAUNCH() {
+      refuseTerminalRelaunch = true;
+    },
+    ADE_SWITCH_STATUS_READS: () => statusReads,
+    ADE_SWITCH_ACTIVITY(state: "running" | "waiting_input", sent?: string) {
+      if (!terminal.agent) throw new Error("Missing Claude tab fixture");
+      if (sent) queue = queue.filter((message) => message.id !== sent);
+      current =
+        state === "running"
+          ? {
+              id: "01a254bc-f780-7000-8000-5eed00000011",
+              state: "running",
+              mail: false,
+            }
+          : null;
+      updateTerminal({
+        ...terminal,
+        agent: {
+          ...terminal.agent,
+          state,
+          idle_confirmed_at: state === "waiting_input" ? at : null,
+        },
+      });
+    },
     ADE_MANAGED_REFUSE(reason: "package_unavailable" | "client_version") {
       if (managedReply === undefined) throw new Error("Missing managed launch");
       failure(
@@ -309,6 +335,11 @@ function bridge({
               managedReply = frame.id;
               break;
             }
+            if (refuseTerminalRelaunch) {
+              refuseTerminalRelaunch = false;
+              failure(frame.id, "not_resumable", { reason: "client_too_old" });
+              break;
+            }
             if (!terminal.agent) throw new Error("Missing Claude tab fixture");
             updateTerminal({
               ...terminal,
@@ -327,6 +358,7 @@ function bridge({
           }
           case "dialogue.turn": {
             const { action } = frame.args as Args<"dialogue.turn">;
+            if (action.kind === "status") statusReads += 1;
             // Two windows share the core's removals, but keep their own last view.
             queue = queue.filter((item) => !removed(item.id));
             if (action.kind === "forget_waiting") {
@@ -536,6 +568,220 @@ async function open(
     `/?project=${project.id}&tab=terminals&terminal=${terminal.id}`,
   );
 }
+
+test("ADE-1171 a managed Dialogue offers a return to the terminal in its header", async ({
+  page,
+}) => {
+  await open(page, 1200, "en");
+  const header = page.locator(".dialogue-head");
+  await expect(header.getByRole("heading", { name: "Dialogue" })).toBeVisible();
+  await expect(
+    page.getByRole("textbox", { name: "Message to agent" }),
+  ).toBeVisible();
+  await switchFixture(page).activity("waiting_input");
+  const back = header.getByRole("button", {
+    name: "Back to terminal",
+    exact: true,
+  });
+  await expect(back, "a running managed Dialogue has a way back").toBeVisible();
+  await back.click();
+
+  const source = terminals.find(({ id }) => id === workerTerminal);
+  if (!source?.agent) throw new Error("Missing Claude tab fixture");
+  const account = source.accounts?.find(
+    ({ client }) => client === "claude_code",
+  );
+  expect(
+    account,
+    "the fixture has a live Claude account binding",
+  ).toBeDefined();
+  const relaunches = () =>
+    page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            ADE_MANAGED_RELAUNCHES: Args<"agent.relaunch">[];
+          }
+        ).ADE_MANAGED_RELAUNCHES,
+    );
+  await expect.poll(relaunches).toEqual([
+    expect.objectContaining({
+      role_id: source.agent.role_id,
+      expect_generation: source.generation,
+      session: "resume",
+      managed: false,
+    }),
+  ]);
+  await expect(page.locator(".role-view-terminal")).toBeVisible();
+});
+
+test("ADE-1171 a stopped managed Dialogue offers both modes on a narrow screen", async ({
+  page,
+}) => {
+  await open(page, 390, "ru");
+  await expect(
+    page.getByRole("textbox", { name: "Сообщение агенту" }),
+  ).toBeVisible();
+  await page.evaluate(() =>
+    (window as unknown as { ADE_MANAGED_EXIT: () => void }).ADE_MANAGED_EXIT(),
+  );
+  const header = page.locator(".dialogue-head");
+  await expect(
+    header.getByRole("button", { name: "Продолжить в терминале", exact: true }),
+    "the stopped Dialogue has a terminal resume action",
+  ).toBeVisible();
+  await expect(
+    header.getByRole("button", { name: "Продолжить в диалоге", exact: true }),
+  ).toBeVisible();
+});
+
+function switchFixture(page: Page) {
+  return {
+    activity: (state: "running" | "waiting_input", sent?: string) =>
+      page.evaluate(
+        ({ state, sent }) =>
+          (
+            window as unknown as {
+              ADE_SWITCH_ACTIVITY: (
+                state: "running" | "waiting_input",
+                sent?: string,
+              ) => void;
+            }
+          ).ADE_SWITCH_ACTIVITY(state, sent),
+        { state, sent },
+      ),
+    reads: () =>
+      page.evaluate(() =>
+        (
+          window as unknown as { ADE_SWITCH_STATUS_READS: () => number }
+        ).ADE_SWITCH_STATUS_READS(),
+      ),
+    relaunches: () =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              ADE_MANAGED_RELAUNCHES: Args<"agent.relaunch">[];
+            }
+          ).ADE_MANAGED_RELAUNCHES,
+      ),
+  };
+}
+
+test("ADE-1171 waits in the page and can cancel before sending", async ({
+  page,
+}) => {
+  await open(page, 1200, "en");
+  const fixture = switchFixture(page);
+  await expect.poll(fixture.reads).toBeGreaterThan(0);
+  await fixture.activity("running");
+  const header = page.locator(".dialogue-head");
+  const back = header.getByRole("button", {
+    name: "Back to terminal",
+    exact: true,
+  });
+  await back.click();
+  await expect(header.getByRole("status")).toHaveText(
+    "Switches when the agent finishes its turn",
+  );
+  const before = await fixture.reads();
+  await expect.poll(fixture.reads).toBeGreaterThan(before);
+  expect(
+    await fixture.relaunches(),
+    "working agent must receive no relaunch",
+  ).toEqual([]);
+
+  await header
+    .getByRole("button", { name: "Cancel switch", exact: true })
+    .click();
+  await fixture.activity("waiting_input");
+  const afterCancel = await fixture.reads();
+  await expect.poll(fixture.reads).toBeGreaterThan(afterCancel);
+  expect(
+    await fixture.relaunches(),
+    "cancelled switch must stay cancelled after idle",
+  ).toEqual([]);
+
+  await fixture.activity("running");
+  await back.click();
+  await expect(header.getByRole("status")).toHaveText(
+    "Switches when the agent finishes its turn",
+  );
+  expect(await fixture.relaunches()).toEqual([]);
+  await fixture.activity("waiting_input");
+  await expect(page.locator(".role-view-terminal")).toBeVisible();
+  const requests = await fixture.relaunches();
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({ session: "resume", managed: false });
+  expect(requests[0]?.wait_ms).toBeGreaterThan(0);
+  expect(requests[0]?.wait_ms).toBeLessThanOrEqual(5000);
+});
+
+test("ADE-1171 drains sendable messages in Dialogue before switching", async ({
+  page,
+}) => {
+  const id = "01a254bc-f780-7000-8000-5eed00000009";
+  await open(page, 1200, "en", false, false, [
+    { id, text: "Check the fixtures." },
+  ]);
+  const fixture = switchFixture(page);
+  await expect.poll(fixture.reads).toBeGreaterThan(0);
+  await fixture.activity("waiting_input");
+  const header = page.locator(".dialogue-head");
+  await expect(
+    header.getByText("Queued messages go out first, then the terminal opens.", {
+      exact: true,
+    }),
+    "the queue policy is visible before the press",
+  ).toBeVisible();
+  await header
+    .getByRole("button", { name: "Back to terminal", exact: true })
+    .click();
+  const queued = await fixture.reads();
+  await expect.poll(fixture.reads).toBeGreaterThan(queued);
+  expect(await fixture.relaunches(), "a sendable message still waits").toEqual(
+    [],
+  );
+
+  await fixture.activity("running", id);
+  const working = await fixture.reads();
+  await expect.poll(fixture.reads).toBeGreaterThan(working);
+  expect(
+    await fixture.relaunches(),
+    "the formerly queued turn is still running",
+  ).toEqual([]);
+
+  await fixture.activity("waiting_input");
+  await expect(page.locator(".role-view-terminal")).toBeVisible();
+  const requests = await fixture.relaunches();
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({ session: "resume", managed: false });
+  expect(requests[0]?.wait_ms).toBeGreaterThan(0);
+  expect(requests[0]?.wait_ms).toBeLessThanOrEqual(5000);
+});
+
+test("ADE-1171 a refused terminal resume leaves the Dialogue and a retry", async ({
+  page,
+}) => {
+  await open(page, 390, "en");
+  const field = page.getByRole("textbox", { name: "Message to agent" });
+  await field.fill("Keep this draft.");
+  await page.evaluate(() =>
+    (
+      window as unknown as {
+        ADE_REFUSE_TERMINAL_RELAUNCH: () => void;
+      }
+    ).ADE_REFUSE_TERMINAL_RELAUNCH(),
+  );
+  const back = page
+    .locator(".dialogue-head")
+    .getByRole("button", { name: "Back to terminal", exact: true });
+  await back.click();
+  await expect(field).toHaveValue("Keep this draft.");
+  await expect(back).toBeEnabled();
+  await back.click();
+  await expect(page.locator(".role-view-terminal")).toBeVisible();
+});
 
 for (const locale of ["ru", "en"] as const) {
   for (const width of [390, 1024, 1200, 1440]) {
