@@ -3127,10 +3127,12 @@ test(
     await expect(search).toBeFocused();
     await expect(old).toHaveCount(0);
     await row.getByRole("button", { name: "Earlier versions" }).click();
+    await expect(search).toBeFocused();
     await expect(old).toBeVisible();
     await expect(model).toHaveAttribute("aria-expanded", "true");
     await search.click();
     await row.getByRole("button", { name: "Hide earlier versions" }).click();
+    await expect(search).toBeFocused();
     await expect(old).toHaveCount(0);
     await expect(model).toHaveAttribute("aria-expanded", "true");
 
