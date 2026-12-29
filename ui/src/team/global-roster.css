@@ -400,3 +400,48 @@
     background: transparent;
   }
 }
+
+/* In the card layout the link and the action share the first grid row.
+   The cost and any lasting refusal keep their own space below it. */
+@container (36rem <= width < 52rem) {
+  .global-roster .roster-item:has(> .global-roster-relaunch) {
+    position: relative;
+    padding-block-end: 0;
+  }
+
+  .global-roster .roster-item:has(> .global-roster-relaunch) > .agent-row {
+    grid-area: 1 / 1;
+    grid-template-columns: auto minmax(0, 1fr) 6.25rem auto;
+    grid-template-areas:
+      "mark name . open"
+      "mark details . open";
+  }
+
+  .global-roster-relaunch,
+  .global-roster-relaunch > .role-tab-action {
+    display: contents;
+  }
+
+  .global-roster-relaunch > .role-tab-action > button {
+    grid-area: 1 / 1;
+    align-self: center;
+    justify-self: end;
+    margin-inline-end: calc(var(--space-4) + 1.25rem + var(--space-3) + 1px);
+    max-inline-size: 6.25rem;
+    z-index: 1;
+  }
+}
+
+@container (52rem <= width < 65rem) {
+  .global-roster :is(.roster-columns, .roster-item) {
+    --roster-action-width: 5.5rem;
+  }
+
+  .global-roster :is(.roster-columns, .agent-row) {
+    grid-template-columns:
+      2.5rem minmax(0, 1.1fr) minmax(8.75rem, 1fr)
+      minmax(var(--roster-account-width, 0px), 1.2fr)
+      minmax(7rem, 1fr) minmax(5rem, 0.7fr)
+      var(--roster-action-width) var(--roster-arrow-width);
+  }
+}
