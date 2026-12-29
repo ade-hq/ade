@@ -711,7 +711,9 @@ pub mod windows {
             results = std::thread::scope(|scope| {
                 let start_round = &start_round;
                 let threads: Vec<_> = fixtures
-                    .chunks_exact(ROUNDS)
+                    .as_chunks::<ROUNDS>()
+                    .0
+                    .iter()
                     .map(|batch| {
                         scope.spawn(move || {
                             batch
