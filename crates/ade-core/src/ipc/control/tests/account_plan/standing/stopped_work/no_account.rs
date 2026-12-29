@@ -1567,9 +1567,19 @@ async fn the_limit_tab_distinguishes_a_successor_retry_from_a_manual_start() {
         "another account can take the agent even with recovery off"
     );
     plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    let tab = tokio::time::timeout(BOUND, async {
+        loop {
+            let tab = tab_after_limit(&mut window, &pair, &worker).await;
+            if !tab["limit_goes_on"].is_null() {
+                return tab;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the tab decides after the successor leaves the plan");
     assert_eq!(
-        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
-        false,
+        tab["limit_goes_on"], false,
         "without an automatic move or recovery the agent stays stopped"
     );
     assert!(
