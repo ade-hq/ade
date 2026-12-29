@@ -983,11 +983,13 @@ async fn named_move_after_gate(exhausted: bool) {
         shows_full(&mut role, "vendor-prompt", reset).await;
         is_proved(&core, &role).await;
     }
-    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
     pair.first
         .reading(&core, if exhausted { 100 } else { 99 }, reset);
-    check_gates(&core, &pair.project);
+    report_idle(&mut role.peer, &role.terminal, &role.launch).await;
+    let service = core.service();
+    let scope = GateScope::Terminal(role.terminal["id"].as_str().unwrap().into());
     let stop = wait("generation one ended at the gate", || {
+        service.pty.test_enforce_gate_scope(&service, scope.clone());
         let state = adapter(&core, &role.terminal)?;
         (state["binding"]["state"] == "ended"
             && terminal_generation(&core, &role.terminal, 1).is_none())
