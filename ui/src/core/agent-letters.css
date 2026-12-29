@@ -163,6 +163,14 @@ button.agent-letter-task {
     padding: var(--space-3);
   }
 
+  /* Leave room to bring the switch up while the first letters load. */
+  .agent-letters:has(> p[role="status"]) {
+    min-block-size: calc(
+      100dvh - var(--app-header-block-size, 3.5rem) -
+        var(--project-head-block-size, 0px)
+    );
+  }
+
   .agent-letter {
     padding: var(--space-2);
   }

@@ -253,9 +253,16 @@ test("ADE-1147 Letters controls and cards fit the window @webkit", async ({
           cards.every((card) => card.scrollWidth <= card.clientWidth + 1),
         ),
     ).toBe(true);
+    if (width === 390) {
+      await expect(view(page).getByText(sent, { exact: true })).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(group).toBeInViewport({ ratio: 1 });
+    }
     await shot(page, {
       path: info.outputPath("ade-1147-ru-letters-" + width + ".png"),
       animations: "disabled",
+      fullPage: false,
     });
     await group.getByRole("button", { name: "Терминал", exact: true }).click();
     await expect(view(page)).toHaveCount(0);

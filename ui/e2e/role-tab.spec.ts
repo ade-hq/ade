@@ -1272,6 +1272,7 @@ for (const width of [390, 1024, 1200, 1440]) {
           [
             ru ? "Остановить" : "Stop",
             dialogue,
+            ...(width >= 1200 ? [ru ? "Письма" : "Letters"] : []),
             ru ? "Ещё действия" : "More actions",
             ...launchers,
           ],

@@ -162,13 +162,23 @@ test(
     await stand(page, queued, "unread_wait_routing", "lead");
     await page.goto(tabUrl);
     const header = page.locator(".role-tab-header").filter({ visible: true });
+    const state = header.locator(".role-tab-state");
     await expect(header).toBeVisible();
     await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
 
     await publishTerminal(page, unread);
-    await expect(page.locator(row)).toBeVisible();
+    await expect(state).toHaveAttribute("data-state", "waiting_input");
     await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
+    await page.getByRole("button", { name: "Меню", exact: true }).click();
+    await page
+      .getByRole("dialog", { name: "Меню", exact: true })
+      .getByRole("link", { name: "Обзор", exact: true })
+      .click();
+    await expect(page.locator(row)).toBeVisible();
+    await page.locator(row).getByRole("button").click();
+    await expect(state).toHaveAttribute("data-state", "waiting_input");
     await publishTerminal(page, queued);
+    await expect(state).toHaveAttribute("data-state", "running");
     await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
   },
 );

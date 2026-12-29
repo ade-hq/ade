@@ -1738,6 +1738,7 @@ export function ProjectTerminals(props: {
       if (missed) props.controls.clearStartedAgent();
     },
   );
+  let lettersViews: HTMLDivElement | undefined;
   let lettersHeading: HTMLHeadingElement | undefined;
   let dialogueRegion: HTMLDivElement | undefined;
   let screenRegion: HTMLDivElement | undefined;
@@ -1769,7 +1770,16 @@ export function ProjectTerminals(props: {
   const showLetters = () => {
     setTerminalToFocus(undefined);
     setView("letters");
-    onSettled(() => focusQuietly(lettersHeading, { preventScroll: true }));
+    onSettled(() => {
+      if (!props.open || !lettersShown()) return;
+      if (window.matchMedia(PHONE_QUERY).matches) {
+        revealQuietly(lettersViews, {
+          block: "start",
+          inline: "nearest",
+        });
+      }
+      focusQuietly(lettersHeading, { preventScroll: true });
+    });
   };
   const views = (forLetters: boolean) => {
     const choices = (): readonly RoleView[] => {
@@ -1781,6 +1791,9 @@ export function ProjectTerminals(props: {
       <div
         class={forLetters ? "role-views agent-letter-views" : "role-views"}
         role="group"
+        ref={(element) => {
+          if (forLetters) lettersViews = element;
+        }}
         aria-label={
           handStartedDialogue()
             ? text.dialogue.standaloneViews
