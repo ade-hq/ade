@@ -64,7 +64,7 @@ impl Attempt {
                     cwd: args.cwd.clone().unwrap_or(AdapterCwd::Project),
                     model: args.model.clone(),
                     effort: args.effort.clone(),
-                    size: args.size.clone(),
+                    size: args.size,
                     control: args.control.clone(),
                 },
                 args.prompt.clone(),

@@ -4074,7 +4074,6 @@ export function RoleTabHeader(props: {
         controls={props.controls}
         lines={props.terminal.refused_starts}
         running={props.terminal.state === "running"}
-        start={stopped() && !startReason() ? pressStart : undefined}
       />
       {props.launchers}
     </section>

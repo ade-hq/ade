@@ -72,7 +72,7 @@ export function RefusedStartRows(props: {
           }
         }
         return (
-          <div class="refused-start-row" data-refusal={line().refusal_id}>
+          <div class="role-tab-limit" data-refusal={line().refusal_id}>
             <p role="status">
               {refusedStartText(
                 line(),

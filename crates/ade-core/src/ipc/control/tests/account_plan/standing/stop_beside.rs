@@ -122,11 +122,38 @@ async fn a_recovery_takes_no_other_account_on_room_from_before_a_stop() {
     let (mut core, vendor, mut owner, pair, role, other) = before_a_restart(true).await;
     let _other = stops_after_room(&core, &pair.second, other).await;
     five_hour(&core, &pair.first, (100, now() + FIVE_HOURS), now());
+    let first = vendor.asked_of(&pair.first);
     let asked = vendor.asked_of(&pair.second);
     drop(owner);
     core.restart();
     owner = core.owner().await;
-    starts_nothing(&core, || {}, || vendor.asked_of(&pair.second) > asked).await;
+    let until = Instant::now() + BOUND;
+    let diagnose = || {
+        if Instant::now() < until {
+            return;
+        }
+        eprintln!(
+            "get_usage before and after restart: {} {first} -> {}, {} {asked} -> {}",
+            pair.first.id,
+            vendor.asked_of(&pair.first),
+            pair.second.id,
+            vendor.asked_of(&pair.second),
+        );
+        let db = store(&core);
+        let Ok(db) = db.try_lock() else {
+            eprintln!("recovery store busy");
+            return;
+        };
+        match db.episode_of(role.id.as_str().unwrap(), 1) {
+            Ok(Some(row)) => eprintln!(
+                "recovery state={:?} wait={:?} reason={:?} attempts={} account={:?}",
+                row.state, row.wait_reason, row.reason, row.attempts, row.account_id,
+            ),
+            Ok(None) => eprintln!("no recovery episode for generation 1"),
+            Err(error) => eprintln!("cannot read recovery episode: {error:?}"),
+        }
+    };
+    starts_nothing(&core, diagnose, || vendor.asked_of(&pair.second) > asked).await;
     drop((owner, role));
 }
 

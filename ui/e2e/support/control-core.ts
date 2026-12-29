@@ -2447,7 +2447,9 @@ export async function addControlCore(page: Page, setup: ControlSetup) {
     projects: setup.waiting?.projects ?? [teamProject, singleProject],
     terminals: setup.waiting?.terminals ?? setup.terminals ?? terminals,
     roles: setup.roles ?? roles,
-    phoneOps,
+    phoneOps: setup.refusedStarts
+      ? [...phoneOps, "agent.refused_start.get", "agent.refused_start.dismiss"]
+      : phoneOps,
     accounts: (setup.accounts ?? accounts).map((item) => {
       const overage = setup.overage?.[item.id];
       const limits = setup.limits?.[item.id];

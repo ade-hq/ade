@@ -405,6 +405,12 @@ fn response(example: &Example) -> Value {
             round_trip::<Success<accounts::ProjectionResolveResult>>(example)
         }
         "agents.schema.json#/$defs/start_response" => round_trip::<agents::StartResponse>(example),
+        "agents.schema.json#/$defs/refused_start_get_response" => {
+            round_trip::<Success<ade_core::wire::JsonObject>>(example)
+        }
+        "agents.schema.json#/$defs/refused_start_dismiss_response" => {
+            round_trip::<Success<EmptyArgs>>(example)
+        }
         "agents.schema.json#/$defs/relaunch_response" => {
             round_trip::<agents::RelaunchResponse>(example)
         }

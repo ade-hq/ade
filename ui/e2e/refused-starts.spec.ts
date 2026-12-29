@@ -25,6 +25,8 @@ import {
   workerRole,
   workerTerminal,
 } from "./support/control-core";
+import { repeatEnterOn } from "./support/held-enter";
+import { addLateAnswers, sentTimes } from "./support/late-answer";
 import { nothingWaits } from "./support/waiting-core";
 
 const account =
@@ -356,3 +358,71 @@ for (const language of ["ru", "en"] as const)
       },
     );
   }
+
+for (const width of [390, 1440] as const)
+  test(
+    `refusal notices leave one Start in the stopped card and one for a new role, RU ${width}px`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "The shared notice and both placements of Start must fit the narrow tab and the desktop tab beside its columns.",
+      },
+    },
+    async ({ page, context }, info) => {
+      const text = labels.ru;
+      const line = refusedStart("ru");
+      const startButton = { name: text.start, exact: true };
+      await addLateAnswers(page);
+      await open(page, "ru", width, tab(text, line, true));
+      const row = refusalRow(page);
+      const message = row.locator("p[role=status]");
+      const terminal = page.locator(".project-terminals");
+      const start = terminal.getByRole("button", startButton);
+      await expect(start).toHaveCount(1);
+      await expect(
+        terminal.locator(".stopped-role").getByRole("button", startButton),
+      ).toBeEnabled();
+      await expect(row).toHaveClass("role-tab-limit");
+      await expect(message).toHaveText(withReset(text.stopped + text.reset));
+      await frame(
+        page,
+        info,
+        row,
+        message,
+        width,
+        `notice-stopped-ru-${width}`,
+      );
+      await expect(start).toBeInViewport({ ratio: 1 });
+
+      await repeatEnterOn(page, start);
+      expect(await sentTimes(page, "agent.relaunch")).toBe(0);
+      await start.click();
+      await expect.poll(() => sentTimes(page, "agent.relaunch")).toBe(1);
+
+      const asker = await context.newPage();
+      const prospective: Common_RefusedStart = {
+        ...line,
+        asker: { role_id: workerRole, title: text.worker },
+        generation: null,
+        new_role: { key: "editor", title: text.newRole },
+      };
+      await open(asker, "ru", width, tab(text, prospective, false));
+      const newRole = refusalRow(asker);
+      const newMessage = newRole.locator("p[role=status]");
+      await expect(newRole).toHaveClass("role-tab-limit");
+      await expect(newMessage).toHaveText(
+        withReset(text.prospective + text.reset),
+      );
+      await expect(newRole.getByRole("button", startButton)).toBeEnabled();
+      await frame(
+        asker,
+        info,
+        newRole,
+        newMessage,
+        width,
+        `notice-new-role-ru-${width}`,
+      );
+    },
+  );
