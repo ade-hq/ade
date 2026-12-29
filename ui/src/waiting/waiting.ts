@@ -221,7 +221,7 @@ export function createWaiting(source: ProjectsSource) {
         const next: typeof open = new Map();
         const copyApproval =
           claudeAccounts &&
-          (client?.welcome.features.includes("account_plan") ?? false);
+          (client?.welcome.features.includes("claude_copy_approval") ?? false);
         for (const { id, single } of client ? projects : []) {
           const kept = open.get(id);
           if (kept?.single === single && kept.copyApproval === copyApproval) {

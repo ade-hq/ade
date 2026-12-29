@@ -166,6 +166,7 @@ function bridge(setup: Setup) {
         : [],
   };
   if (setup.scenario === "copy") {
+    features.push("claude_copy_approval");
     const pair = setup.accounts.slice(0, 2);
     plan = {
       ...plan,
@@ -998,7 +999,7 @@ test("@chromium @nightly-webkit ADE-945 a reopened removal check can answer whil
 });
 
 for (const width of [390, 1440]) {
-  test(`@chromium @webkit ADE-1133 copy approval links to the project plan at ${width}`, async ({
+  test(`ADE-1133 copy approval links to the project plan at ${width}`, async ({
     page,
   }, info) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });

@@ -2,7 +2,6 @@
 // from `project.list`/`worktree.list` state, kept live by one
 // `events.subscribe` (core-ipc.md 7.4), and the core's actions on them.
 import { createMemo, createSignal, untrack } from "solid-js";
-import { readProjectPlan, planSaved } from "./project-plan-read";
 import { shownRoleTitle } from "../team/role-titles";
 import { showLocalIcons } from "../clients/marks";
 import { nameAccounts } from "../core/comes-back";
@@ -911,24 +910,17 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       untrack(shown)?.welcome.features.includes("account_plan") ?? false,
     planAllAvailable: () =>
       untrack(shown)?.welcome.features.includes("account_plan_all") ?? false,
-    getPlan: async (projectId, joined) =>
-      joined && projectId
-        ? readProjectPlan(live(), projectId, joined)
-        : ask("account.plan.get", projectId ? { project_id: projectId } : {}),
-    savePlan: async (args) => {
-      const connected = live();
-      const result = await connected.request("account.plan.set", args);
-      planSaved(connected);
-      return result;
-    },
+    getPlan: (projectId) =>
+      ask("account.plan.get", projectId ? { project_id: projectId } : {}),
+    savePlan: (args) => ask("account.plan.set", args),
     previewPlan: (args) => ask("account.plan.preview", args),
     pageReads: {
       from: asked,
-      getPlan: (projectId) =>
+      getPlan: (project_id) =>
         pageRead((connected) =>
           connected.request(
             "account.plan.get",
-            projectId ? { project_id: projectId } : {},
+            project_id ? { project_id } : {},
           ),
         ),
       previewPlan: (args) =>

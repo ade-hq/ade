@@ -3,7 +3,7 @@
 // tasks at the step `merge` with what `merge.check` says of each. The topics
 // `owner_pages` and `tasks` say when to read again.
 import { createSignal, type Accessor } from "solid-js";
-import { readProjectPlan } from "../data/project-plan-read";
+import { createPacer, LIMITS_MS } from "../usage/refresh";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type {
   Common_StrictnessPlace,
@@ -375,12 +375,12 @@ export function openProjectReads(
     putChecks(next);
   }
 
-  const copyApproval: Reader<ClaudeCopyApproval> | null = offers.copyApproval
+  const copyReader: Reader<ClaudeCopyApproval> | null = offers.copyApproval
     ? createReader(
         queues.lists,
         async () => {
-          const answer = await readProjectPlan(client, projectId, () => {
-            void copyApproval?.refresh();
+          const answer = await client.request("account.plan.get", {
+            project_id: projectId,
           });
           const scope = answer.claude_copy_accounts;
           if (
@@ -402,6 +402,20 @@ export function openProjectReads(
         before?.copyApproval?.latest().rows,
       )
     : null;
+  function pacedCopyReader(
+    reader: Reader<ClaudeCopyApproval>,
+  ): Reader<ClaudeCopyApproval> {
+    const pacer = createPacer(LIMITS_MS, reader.refresh);
+    return {
+      ...reader,
+      refresh: pacer.poke,
+      close() {
+        pacer.stop();
+        reader.close();
+      },
+    };
+  }
+  const copyApproval = copyReader && pacedCopyReader(copyReader);
   const readers = [
     proposals,
     questions,

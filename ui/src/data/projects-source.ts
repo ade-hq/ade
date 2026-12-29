@@ -728,10 +728,7 @@ export interface AccountActions {
   planAvailable(): boolean;
   /** Whether the core knows a project on all connected subscriptions. */
   planAllAvailable(): boolean;
-  getPlan(
-    projectId?: string,
-    joined?: () => void,
-  ): Promise<Result<"account.plan.get">>;
+  getPlan(projectId?: string): Promise<Result<"account.plan.get">>;
   savePlan(args: Args<"account.plan.set">): Promise<Result<"account.plan.set">>;
   previewPlan(
     args: Args<"account.plan.preview">,

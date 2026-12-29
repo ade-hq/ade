@@ -30,6 +30,7 @@ pub(crate) const CONFIRM_UNKNOWN_LIMIT_FEATURE: &str = "confirm_unknown_limit";
 pub(crate) const PLAN_FEATURE: &str = "account_plan";
 /// `accounts: "all"` in a plan. A window offers it only where the core names it.
 pub(crate) const PLAN_ALL_FEATURE: &str = "account_plan_all";
+pub(crate) const CLAUDE_COPY_APPROVAL_FEATURE: &str = "claude_copy_approval";
 const PLAN_GET: &str = "account.plan.get";
 const PLAN_SET: &str = "account.plan.set";
 const PLAN_PREVIEW: &str = "account.plan.preview";

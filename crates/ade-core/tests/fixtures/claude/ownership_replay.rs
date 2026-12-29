@@ -943,7 +943,26 @@ fn a_later_confirmed_turn_allows_a_second_move_without_confirming_the_first_mess
         }));
     }
     let copied = json!({"terminal":setup.fixture.mv_tab(&tab)});
-    setup.fixture.mv_idle(&copied);
+    // Typed input suppresses idle notifications for five seconds. Keep
+    // reporting idle across that guard, then allow the normal response time.
+    let deadline = Instant::now() + Duration::from_secs(5) + BOUND;
+    loop {
+        setup.fixture.mv_report(
+            &tab,
+            generation,
+            Some("Notification"),
+            json!({"hook_event_name":"Notification","notification_type":"idle_prompt","session_id":NEW_ID}),
+        );
+        let row = setup.fixture.mv_tab(&tab);
+        if !row["agent"]["idle_confirmed_at"].is_null() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no confirmed idle after the later prompt: {row}"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
     assert!(uncertain(&setup.fixture.mv_tab(&tab)));
     setup.fixture.mv_at_limit(&copied);
     let (third, home) = setup.fixture.mv_account("claude-third", "none");

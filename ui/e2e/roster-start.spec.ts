@@ -2343,7 +2343,7 @@ test(
 );
 
 for (const width of [390, 1440]) {
-  test(`@chromium @webkit ADE-1133 the stopped agent names whose permission it needs at ${width}`, async ({
+  test(`ADE-1133 the stopped agent names whose permission it needs at ${width}`, async ({
     page,
   }, info) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });

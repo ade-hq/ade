@@ -3807,7 +3807,7 @@ for (const [engine, name, address, shown] of [
 }
 
 for (const width of [390, 1440]) {
-  test(`@chromium @webkit ADE-1133 only a Claude continuation changing accounts discloses the copy at ${width}`, async ({
+  test(`ADE-1133 only a Claude continuation changing accounts discloses the copy at ${width}`, async ({
     page,
   }, info) => {
     await start(page, width, { managedClaude: true, terminals: [idle] });
@@ -3832,7 +3832,7 @@ for (const width of [390, 1440]) {
       "Проверьте, получил ли Claude сообщение в копии разговора.",
     ],
   ] as const) {
-    test(`@chromium @webkit ADE-1133 the role tab shows ${note} at ${width}`, async ({
+    test(`ADE-1133 the role tab shows ${note} at ${width}`, async ({
       page,
     }, info) => {
       await start(page, width, {

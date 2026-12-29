@@ -408,9 +408,7 @@ export function AccountPlanEditor(props: {
         () => undefined,
       );
     try {
-      const value = await actions.getPlan(project, () => {
-        void pacer.poke();
-      });
+      const value = await actions.getPlan(project);
       const settings =
         value.mode === "legacy" && project
           ? await actions.getProject(project).then(
