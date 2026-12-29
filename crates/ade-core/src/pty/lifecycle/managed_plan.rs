@@ -129,6 +129,23 @@ pub(super) fn read(store: &Store, project: &str) -> Result<Option<EffectiveAccou
     )
 }
 
+/// A threshold move may also use the project's explicitly saved legacy list.
+pub(super) fn read_for_move(store: &Store, project: &str) -> Result<Option<EffectiveAccountPlan>> {
+    let plan = store
+        .effective_account_plan(project)
+        .map_err(store_failure)?;
+    Ok((!plan.plan.allowed.is_empty() || !plan.plan.overflow.is_empty()).then_some(plan))
+}
+
+fn still_saved(store: &Store, project: &str, expected: &EffectiveAccountPlan) -> Result<bool> {
+    let current = if expected.source == AccountPlanSource::Legacy {
+        read_for_move(store, project)?
+    } else {
+        read(store, project)?
+    };
+    Ok(current.as_ref() == Some(expected))
+}
+
 /// Whether the account that the stopped agent has left still keeps it down.
 pub(super) fn source_blocked(
     service: &Service,
@@ -137,7 +154,7 @@ pub(super) fn source_blocked(
     account: &str,
     stop: (&str, u64),
 ) -> Result<bool> {
-    let Some(plan) = read(store, project)?.filter(|plan| plan.plan.auto_move) else {
+    let Some(plan) = read_for_move(store, project)?.filter(|plan| plan.plan.auto_move) else {
         return Ok(false);
     };
     let Some(row) = store.account(account).map_err(store_failure)? else {
@@ -149,7 +166,7 @@ pub(super) fn source_blocked(
     {
         return Ok(true);
     }
-    if stop_stands(store, project, stop, &row)? {
+    if stop_stands(store, project, stop, &row, service.accounts.limits.fresh_ms)? {
         return Ok(true);
     }
     let fresh_ms = service.accounts.limits.fresh_ms;
@@ -164,6 +181,7 @@ fn stop_stands(
     project: &str,
     (terminal, generation): (&str, u64),
     row: &AccountRecord,
+    fresh_ms: i64,
 ) -> Result<bool> {
     let adapter = store
         .claude_generation(terminal, generation)
@@ -171,6 +189,11 @@ fn stop_stands(
     let Some(stop) = adapter.and_then(|adapter| adapter.binding.gate_stop) else {
         return Ok(false);
     };
+    if stop.gate == gate::GateKind::ProjectThreshold {
+        return gate::threshold::check(store, row, project, now(), fresh_ms)
+            .map(|check| check.is_some())
+            .map_err(store_failure);
+    }
     let reset = stop.resets_at.as_deref().and_then(parse_limit_timestamp);
     if reset.is_none_or(|reset| reset <= now()) {
         return Ok(false);
@@ -209,6 +232,16 @@ pub(crate) fn room_since_stop(
     let asked = store.limit_evidence_at(account, reading)?;
     if asked.zip(ended).is_none_or(|(asked, ended)| asked <= ended) {
         return Ok(false);
+    }
+    if stop.gate == gate::GateKind::ProjectThreshold {
+        return Ok(gate::threshold::check(
+            store,
+            &row,
+            project,
+            now(),
+            crate::accounts::extra_usage::DEFAULT_FRESH_MS,
+        )?
+        .is_none());
     }
     Ok(since_stop(store, project, stopped, stop, &row)? == SinceStop::Room)
 }
@@ -830,7 +863,19 @@ impl Criteria {
     }
 
     fn account_blocker(&self, candidate: &Candidate) -> Option<&'static str> {
-        let id = candidate.account_id.as_deref()?;
+        self.account_model_blocker(
+            candidate.account_id.as_deref()?,
+            &candidate.tuple,
+            candidate.launch_effort,
+        )
+    }
+
+    fn account_model_blocker(
+        &self,
+        id: &str,
+        tuple: &pick::Tuple,
+        effort: Option<Effort>,
+    ) -> Option<&'static str> {
         if self.excluded.contains(id) {
             return Some(EXCLUDED);
         }
@@ -838,14 +883,10 @@ impl Criteria {
         if let Some(reason) = account.blocker {
             return Some(reason);
         }
-        let Some(model) = account
-            .models
-            .iter()
-            .find(|model| model.id == candidate.tuple.model)
-        else {
+        let Some(model) = account.models.iter().find(|model| model.id == tuple.model) else {
             return Some("account_model_unavailable");
         };
-        if let Some(level) = candidate.launch_effort
+        if let Some(level) = effort
             && !model.efforts.contains(&level)
         {
             return Some("account_effort_unavailable");
@@ -1293,7 +1334,7 @@ impl Pick {
         inputs: Inputs,
     ) -> Result<AccountRecord> {
         let project = &self.criteria.request.project_id;
-        if read(store, project)?.as_ref() != Some(&self.criteria.plan) {
+        if !still_saved(store, project, &self.criteria.plan)? {
             return Err(changed());
         }
         let policy = load(service, store)?;
@@ -1728,7 +1769,8 @@ fn skips_from_candidates(
                 "vendor_limit_reached"
                 | "share_reached"
                 | "ceiling_reached"
-                | "overflow_maximum_exceeded",
+                | "overflow_maximum_exceeded"
+                | "project_threshold_reached",
             ) => MoveSkipReason::ReadingFull,
             Some(
                 "vendor_limit_unknown"
@@ -1904,6 +1946,7 @@ pub(super) fn wait_for_account(
                 signal,
                 detail: detail.into(),
                 reading: None,
+                gate_stop: None,
             }
         }
     };
@@ -2360,6 +2403,7 @@ fn recovery_limit_wait(store: &Store, decision: &Decision) -> Result<Option<Reco
                         | "share_reached"
                         | "ceiling_reached"
                         | "overflow_maximum_exceeded"
+                        | "project_threshold_reached"
                 ))
     };
     let mut waits = Vec::new();
@@ -2490,7 +2534,7 @@ fn choose_with(
         if let Some(account) = &proven {
             criteria.proven = Proven::of(service, &store, account.clone())?;
         }
-        if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
+        if !still_saved(&store, &criteria.request.project_id, &criteria.plan)? {
             return Err(changed());
         }
         let inputs = criteria.inputs_now(&store)?;
@@ -3744,7 +3788,7 @@ pub(crate) fn preview(
                     && let Some(id) = &stay.decision
                 {
                     let decision = store.pick_decision(id).map_err(store_failure)?;
-                    came_from = decision.and_then(|decision| decision.slowed_from);
+                    came_from = decision.filter(|decision| decision.slowed_from.is_some());
                 }
             }
             outcome = switch_outcome(&store, role, &row.id, &stay)?;
@@ -3955,12 +3999,32 @@ pub(crate) fn preview(
         skipped.push(skip);
     }
 
+    let current_slowdown = if let Some(record) = &came_from {
+        let snapshot =
+            Snapshot::for_draft(&store, inputs, &criteria.plan).map_err(store_failure)?;
+        // The successor scan excludes the running account for its own question.
+        pick::current_slowdown(
+            &policy,
+            &snapshot,
+            record,
+            &criteria.claude_catalogues,
+            &|id, tuple, effort| {
+                if Some(id) == active_id {
+                    None
+                } else {
+                    criteria.account_model_blocker(id, tuple, effort)
+                }
+            },
+        )
+    } else {
+        None
+    };
     let active = active.map(|row| {
         let mut active = json!({"account_id": row.account_id, "client": row.client});
         if let Some(by) = chosen_by {
             active["chosen_by"] = json!(by);
         }
-        if let Some(slowed) = &came_from {
+        if let Some(slowed) = &current_slowdown {
             active[SLOWED_FROM] = slowed_from(slowed);
         }
         active

@@ -6,6 +6,50 @@ use serde_json::Value;
 
 use super::common::{Error, Timestamp, Uuid7};
 
+/// Remove projections introduced by the opt-in policy feature for older clients.
+pub(crate) fn strip_limit_policy(result: &mut super::JsonObject) {
+    use serde_json::Value;
+
+    let threshold = |value: &Value, key: &str| {
+        value.get(key).and_then(Value::as_str) == Some("project_threshold")
+    };
+    if result
+        .get("gate_stop")
+        .is_some_and(|stop| threshold(stop, "gate"))
+    {
+        result.remove("gate_stop");
+    }
+    if result
+        .get("evidence")
+        .is_some_and(|evidence| threshold(evidence, "signal"))
+    {
+        result.insert("evidence".into(), Value::Null);
+    }
+    if result.get("reason").and_then(Value::as_str) == Some("gate_stop")
+        && result.get("gate").and_then(Value::as_str) == Some("project_threshold")
+    {
+        result.remove("gate");
+    }
+    if let Some(gates) = result.get_mut("gates").and_then(Value::as_array_mut) {
+        gates.retain(|gate| !threshold(gate, "kind"));
+    }
+    for value in result.values_mut() {
+        strip_limit_policy_value(value);
+    }
+}
+
+fn strip_limit_policy_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => strip_limit_policy(object),
+        serde_json::Value::Array(values) => {
+            for value in values {
+                strip_limit_policy_value(value);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn strip_terminal_bindings(result: &mut super::JsonObject) {
     if let Some(Value::Object(terminal)) = result.get_mut("terminal") {
         terminal.remove("accounts");
@@ -27,6 +71,8 @@ pub use super::agents::AccountClient;
 pub const FEATURE: &str = "accounts";
 pub(crate) const CONFIRM_FULL_LIMIT_FEATURE: &str = "confirm_full_limit";
 pub(crate) const CONFIRM_UNKNOWN_LIMIT_FEATURE: &str = "confirm_unknown_limit";
+pub(crate) const PACE_FEATURE: &str = "account_pace";
+pub(crate) const PACE_SET: &str = "account.pace.set";
 pub(crate) const PLAN_FEATURE: &str = "account_plan";
 /// `accounts: "all"` in a plan. A window offers it only where the core names it.
 pub(crate) const PLAN_ALL_FEATURE: &str = "account_plan_all";
@@ -67,6 +113,8 @@ pub(crate) const OPS: &[&str] = &[
     PLAN_GET,
     PLAN_SET,
     PLAN_PREVIEW,
+    crate::accounts::limit_policy::GET,
+    crate::accounts::limit_policy::SET,
     "account.move",
     "account.move.get",
     "account.move.preview",
@@ -214,7 +262,8 @@ wire_enum!(MoveSignal {
     QwenQuotaExhausted,
     AccountHeld,
     ModelOverloaded,
-    Slowed
+    Slowed,
+    ProjectThreshold
 });
 wire_enum!(MoveTrigger {
     Manual,
@@ -340,7 +389,8 @@ wire_enum!(LimitGateKind {
     ProjectShare,
     FiveHourShare,
     OverflowMaximum,
-    VendorLimit
+    VendorLimit,
+    ProjectThreshold
 });
 
 /// The gate that stopped a role's generation at the end of its turn, as the
@@ -725,6 +775,8 @@ pub struct AccountMoveEvidence {
     pub signal: MoveSignal,
     pub detail: String,
     pub reading: Option<AccountLimitReading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_stop: Option<AccountGateStop>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1202,6 +1254,20 @@ pub enum SettingsReason {
 pub struct ReadLimitsResult {
     pub account_id: Uuid7,
     pub reading: Option<AccountLimitReading>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaceSetArgs {
+    pub account_id: Uuid7,
+    pub pace: super::usage::UsagePaceMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaceSetResult {
+    pub pace: super::usage::UsagePaceMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -151,6 +151,13 @@ impl Service {
         if args.plan.is_none() && args.claude_copy_accounts.is_none() {
             return Err(invalid("/args/plan", "required"));
         }
+        let current = store.project_account_plan(project).map_err(store_error)?;
+        if let Some(plan) = &args.plan
+            && current.revision == args.revision
+            && plan.auto_move != current.plan.auto_move
+        {
+            return Err(super::limit_policy::legacy_switch("/args/plan/auto_move"));
+        }
         let saved = store
             .replace_account_plan_with_copy_accounts(
                 project,

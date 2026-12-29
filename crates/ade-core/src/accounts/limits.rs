@@ -1175,12 +1175,13 @@ fn claude_windows(rate_limits: &serde_json::Map<String, Value>) -> (Vec<AccountL
             .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
             .map(|reset| timestamp(reset.timestamp_millis()));
         complete &= !body.contains_key("resets_at") || resets_at.is_some();
+        let window_minutes = (name == "seven_day" && resets_at.is_some()).then_some(10_080);
         windows.push(AccountLimitWindow {
             name: name.into(),
             model: None,
             used_percent,
             resets_at,
-            window_minutes: None,
+            window_minutes,
             reached,
         });
     }

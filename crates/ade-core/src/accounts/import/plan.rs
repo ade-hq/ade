@@ -749,7 +749,7 @@ impl Pins<'_, '_> {
             candidates: self.by_kind(project, &draft, saved.revision, policy, plan)?,
         });
         if choice.apply && pin.issue.is_none() {
-            if managed && draft == saved.plan {
+            if managed && draft == saved.plan && choice.auto_move.is_none() {
                 pin.disposition = "unchanged".into();
             } else {
                 pin.disposition = "update".into();
@@ -757,6 +757,7 @@ impl Pins<'_, '_> {
                     project_id: project.into(),
                     revision: saved.revision,
                     plan: draft,
+                    save_switch: choice.auto_move.is_some(),
                 });
             }
         }
@@ -785,6 +786,7 @@ impl Pins<'_, '_> {
             fresh_ms: self.service.accounts.limits.fresh_ms,
         };
         let mut labels = HashMap::new();
+        let marks = self.store.account_paces();
         for (id, entry) in managed::entries(draft) {
             let Some(record) = plan
                 .accounts
@@ -819,6 +821,7 @@ impl Pins<'_, '_> {
                 unavailable: None,
                 vendor_off: record.vendor_off(plan.at).is_some(),
                 ceiling: account.limit_ceiling_percent,
+                full_until: marks.until(record, plan.at),
                 hold_until: None,
                 reading: account.limits.clone(),
                 gates: limits.gates,

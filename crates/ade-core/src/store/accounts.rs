@@ -456,6 +456,29 @@ impl Store {
         Ok(stands.contains(&true))
     }
 
+    pub(crate) fn account_paces(&self) -> crate::pick::pace::Marks {
+        self.profile_paths
+            .as_ref()
+            .map_or_else(Default::default, |paths| {
+                crate::pick::pace::Marks::read(&paths.dirs().config)
+            })
+    }
+
+    pub(crate) fn discard_account_pace(&self, id: &str) {
+        if let Some(paths) = &self.profile_paths {
+            let _ = self.account_paces().remove(paths.as_ref(), id);
+        }
+    }
+
+    fn clear_ended_account_pace(&self, row: &AccountRecord, at: Millis) {
+        if let Some(paths) = &self.profile_paths {
+            let mut marks = self.account_paces();
+            if marks.invalidated(row, at) {
+                let _ = marks.remove(paths.as_ref(), &row.account.id);
+            }
+        }
+    }
+
     fn save_limit_state(
         &mut self,
         row: &mut AccountRecord,
@@ -506,6 +529,7 @@ impl Store {
                 None => Ok(false),
             };
         }
+        self.clear_ended_account_pace(row, at);
         let observation = match program {
             Some(Some(answer)) => Some(answer),
             Some(None) => row
@@ -583,6 +607,7 @@ impl Store {
         }
         row.account.limits = reading;
         row.limit_failure = failure.map(|why| (why, at));
+        self.clear_ended_account_pace(row, at);
         row.charges.evidence = evidence;
         row.charges.contradicted = contradicted;
         row.charges
@@ -610,9 +635,17 @@ impl Store {
         );
         row.charges
             .reconcile(&mut row.account, at, self.account_reading_fresh_ms);
+        let rebound = sign_in.state == crate::wire::accounts::SignInState::SignedIn
+            && (row.account.sign_in.identity.is_some()
+                && row.account.sign_in.identity != sign_in.identity
+                || row.account.sign_in.method.is_some()
+                    && row.account.sign_in.method != sign_in.method);
         row.account.sign_in = sign_in;
         row.touch(at);
         put(&self.connection, row)?;
+        if rebound || crate::pick::pace::signed_out(row, at) {
+            self.discard_account_pace(&row.account.id);
+        }
         Ok(true)
     }
 
@@ -958,12 +991,8 @@ impl Store {
         &self,
         project: &str,
     ) -> Result<AccountProjectSettings, StoreError> {
-        let (auto_move, limit_share_percent) = read_one(
-            &self.connection,
-            "SELECT auto_move, limit_share_percent FROM project_account_settings WHERE project_id = ?1",
-            [project],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?.unwrap_or_default();
+        let limit_share_percent = self.project_share_percent(project)?;
+        let auto_move = self.limit_policy(Some(project))?.effective.moves();
         let allowed = account_plan::read_primary(&self.connection, project)?
             .into_iter()
             .map(|entry| entry.account)
@@ -1091,6 +1120,7 @@ pub(super) fn replace_project_accounts(
     if changed == 0 {
         return Err(StoreError::ManagedAccountPlan);
     }
+    super::limit_policy::put_explicit_action(connection, project, settings.auto_move)?;
     account_plan::replace_primary(
         connection,
         project,

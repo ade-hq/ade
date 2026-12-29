@@ -65,7 +65,7 @@ pub(crate) fn project(
     } else {
         None
     };
-    evaluate(
+    let mut result = evaluate(
         row,
         entry,
         at,
@@ -74,7 +74,11 @@ pub(crate) fn project(
         &mut |from, others_from| {
             store.account_usage_weights(&row.account.id, project, (from, others_from), weight)
         },
-    )
+    )?;
+    if let Some(check) = super::threshold::check(store, row, project, at, fresh_ms)? {
+        super::threshold::insert(&mut result.gates, check);
+    }
+    Ok(result)
 }
 
 pub(crate) fn evaluate(

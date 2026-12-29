@@ -2163,6 +2163,17 @@ Until the first such answer the rows are the names of Claude Code's documentatio
 
 Opening a stale refreshable list starts refresh automatically. While it runs, show “Refreshing…” / «Обновляем…» in the action slot, keep same-account rows selectable, and suppress duplicate refreshes. Keep the previous timestamp until a verified refresh changes it. A list kept for want of a network has a line of its own for that. A stale list after another failure keeps its earlier timestamp and the refresh action. After a pressed refresh that fails, «Не удалось обновить список моделей» / “Could not refresh the model list” stands beside the action, which does not move, until the next press or a refresh that succeeds; a refresh on opening shows none. The two never stand together: the line about the network takes its place. If no list exists, show an empty-list status and leave Default and custom text available. Announce refresh results in a status region and preserve the model draft and keyboard focus. Changing the account clears the previous rows and ignores late replies. A saved model that disappeared stays visible as the current selection. The vendor still accepts or refuses the selected launch ID.
 
+### 14.4 Account pace
+
+The protocol-1 feature `account_pace` requires `accounts` and is available to the
+local owner and paired devices. The paired-device grants name the operation only
+when negotiated. An owner or paired device with `accounts` alone gets `unknown_op`.
+No delegated role, named session, CLI or approval grants this write.
+
+| Operation | Family | Class | Target | Idempotency | Args / result |
+| --- | --- | --- | --- | --- | --- |
+| `account.pace.set` | accounts | write | account | by value | `pace_set_request` / `pace_set_response` in `accounts.schema.json` |
+
 ## 15. S5a additions: feature `create_project` (ADE-99)
 
 Task ADE-99, 2026-12-11. `docs/contracts/projects.md` gives the meaning of everything below; this section names what changes in this contract. As in section 13, the wrappers, definitions, events and conformance examples come with the core card (projects.md 11, S5a-1a), together with the Rust types.

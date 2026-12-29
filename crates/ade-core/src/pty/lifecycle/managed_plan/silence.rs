@@ -361,6 +361,7 @@ pub(in crate::pty::lifecycle) fn end(
             signal: MoveSignal::Slowed,
             detail: detail.into(),
             reading: None,
+            gate_stop: None,
         },
         skipped,
         created_at: timestamp(at),

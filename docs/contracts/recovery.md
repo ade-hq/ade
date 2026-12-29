@@ -129,6 +129,8 @@ Former Russian wording, accepted when reading old records.
 
 A role that is still running at its limit has no qualifying end, so it has no episode. The next section is its rule.
 
+A project threshold stop can survive a restart before any replay of an unfinished move. Keep its evidence for the project and account. A fresh complete reading in the current windows is required to release it after reset or after an applicable increase in the setting. After a move, the same stale reading cannot send the role back to its old account. Existing reset permissions still decide whether recovery can act automatically. Replay of an interrupted move is specified by ADE-1167.
+
 ## A role that stands at its limit (ADE-484)
 
 The process is alive and a used-up limit cut its turn. Where the project moves its agents, it can go on with another account before the reset (accounts.md 5.1 to 5.3). If it still stands after the reset and the person allowed it, the core gives it the same line in a dialogue and restarts it with that line in a terminal. Otherwise it offers the restart in a terminal, and says why it did not do it itself.

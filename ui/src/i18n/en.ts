@@ -6665,6 +6665,26 @@ export const en = {
   },
   /** S10-c: the accounts screen in Settings (accounts.md). */
   accounts: {
+    limitPolicy: {
+      title: "When usage reaches the limit",
+      percent: "Used (%)",
+      move: "Switch to another subscription if one has room",
+      waitForReset: "Stop and wait for reset",
+      useCommon: "Use the common setting",
+      custom: "Set for this project",
+      help: "Both the five-hour and the weekly limit count. The agent finishes its current turn, so use can go slightly over.",
+      unmeasured: "Qwen Code and OpenCode run until the provider’s limit.",
+      openSettings: "Limit settings",
+      noAccounts: "No project accounts selected. There is nowhere to switch.",
+      chooseAccounts: "Choose project accounts",
+      continueAfterReset: "After the reset, choose Continue.",
+      waitingForEvidence:
+        "Agent stopped. Waiting for an updated usage reading.",
+      unknownReset: "Agent stopped. The reset time is unknown.",
+      invalidPercent: "Enter a whole number from 1 to 100.",
+      conflict: "The setting changed. Reload the values before saving.",
+      refused: "The project’s subscription usage threshold has been reached.",
+    },
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
       checked: (iso: string) => `No extra charges. Checked ${at(iso)}.`,

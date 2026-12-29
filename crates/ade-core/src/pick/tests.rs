@@ -129,6 +129,7 @@ fn account(id: &str, client: AccountClient, pool: Pool) -> PlanAccount {
         unavailable: None,
         vendor_off: false,
         ceiling: None,
+        full_until: None,
         hold_until: None,
         starts: Vec::new(),
         reading: Some(reading(client, NOW, 10.0, 10.0)),

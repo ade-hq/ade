@@ -762,6 +762,16 @@ Where the gates are shown:
 
 Team shares (vision 35) use the same mechanism. A team share is a third gate in the list each start and each running generation checks, after the ceiling and the project share. It uses the share formula with the usage of the shared project's members on the member's account. Team shares are not in ADE-75.
 
+#### Project subscription threshold (ADE-1170)
+
+The global default is 99% used and switch. A project inherits the current global pair or saves both an integer percentage from 1 to 100 and an action, switch or wait for reset. The setting is separate from the new-project account template and additional-charge consent.
+
+A measured subscription reaches the threshold when unrounded use in any current vendor window is at or above the configured percentage. Show the observed percentage rounded down and capped at 100. Keep the deciding window and reset when known. The five-hour and weekly windows both count, as do other supported current windows. A fresh crossing stops a running generation at its verified turn boundary under the existing quiet and input fences. A vendor prompt without measured use follows its own rules. Qwen Code and OpenCode retain their vendor-limit behavior.
+
+The tighter applicable bound governs admission. At exactly 100% a measured threshold crossing takes precedence over the vendor-limit continuation prompt. The threshold cannot grant permission to spend. A 99% project threshold leaves the 98% start reserve where applicable and the independent automatic move bound in effect.
+
+Only the project's saved account pool is searched. It must yield an eligible subscription with verified billing and no additional charge. With an empty pool the role stops and the settings can lead to the account selection. Reset return uses the role's existing permissions. When a person must resume a role, tell them to choose Continue after reset. A reset time, a repeated or incomplete sample, or process restart alone does not reopen a recorded threshold stop.
+
 ### 4.5 The Qwen quota reading on the accounts screen
 
 A Qwen account whose stored reading has `source: qwen_quota_error` (4.1) shows two things on the accounts screen:
@@ -992,7 +1002,7 @@ Conventions are core-ipc 4.1's (class, target, idempotency). Op names follow cor
 | `account.create` | write | none | `op_id` | 2.4 |
 | `account.update` | write | account | by value | 1.3, 1.4, 2.5 |
 | `account.set_default` | write | account | by value | 1.6 |
-| `account.pace.set` | write | account | by value | [pick.md](pick.md#the-pace-of-an-account) |
+| `account.pace.set` | write | account | by value | `account_pace`, [pick.md](pick.md#the-pace-of-an-account) |
 | `account.remove` | write | account | `op_id` | 2.6 |
 | `account.check_sign_in` | write (stores the result; with `same_account` also the folder) | account | by value | 1.3, 1.5 |
 | `account.sign_in` | write | account | `op_id` | 1.8 |
@@ -1015,6 +1025,10 @@ Conventions are core-ipc 4.1's (class, target, idempotency). Op names follow cor
 | `account.own_skills.set` | write | none | by value; `back` swaps the two versions, so it is never repeated by itself | 2.8 |
 
 `account.move` returns at admission with the move in `waiting_turn_end`; progress comes as `account.move.updated` events and `account.move.get`. Its `op_id` receipt is the admission; the move's own outcome is in the move record, which outlives the receipt (section 7).
+
+The optional owner and paired-phone feature `account_limit_policy` requires `accounts`. Omit `project_id` in `account.limit_policy.get` and `account.limit_policy.set` for the common setting. Both return `revision`, `default_revision`, `override` and `effective`. A pair has `used_percent` and `action` (`move` or `wait_for_reset`). The common view returns its pair twice. A project view resolves the common pair when `override` is null.
+
+A save takes `expected_revision` for its scope and `policy`. Project `policy: null` resumes inheritance. A common save requires a pair. A stale scope revision gives a conflict with the current revision. Publish `account.limit_policy.updated` on the accounts topic after a change, with `project_id` (null for common) and `revision`. On a common change, refetch inherited project views. A client without the feature still receives terminal state and a generic limit stop. Omit the new optional stop, task gate and plan-gate element for that client and send a threshold relaunch with null move evidence.
 
 ### 6.3 Events
 
@@ -1060,6 +1074,8 @@ New `invalid_argument` reasons: `account_variable` (3.2), `owner_setup` (1.8), `
 - `duplicate_account`: `account.project.set` lists the same account more than once (`/args/allowed/{index}/account_id`, 3.4).
 - `conflict` with `details.state`: `client_installed` (`account.install` for a client detection already finds: `program`) `install_running` (`install_id`) and `install_elevated` (the core runs as root), 2.7; and `unsupported` (`details.what: "account.install"`) where the offer is not made.
 - `client_mismatch`: `account.project.set` supplies a client that differs from the account's client (`/args/allowed/{index}/client`, 3.4).
+
+A threshold refusal uses `account_unusable` and reason `project_threshold_reached`. The refused setting is identified by `project_id` and `settings: "account_limit_policy"` where a project is known. The gate carries the observed `percent`, configured `limit_percent`, window and known reset. An empty account selection is indicated by `accounts_selected: false`. A successful threshold move keeps the `relaunch` trigger and has `project_threshold` evidence with a `gate_stop` projection. A same-role handover can carry the same `gate_stop` in its history.
 
 ## 7. Store additions
 

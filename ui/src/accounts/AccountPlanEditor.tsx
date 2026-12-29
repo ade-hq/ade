@@ -36,7 +36,6 @@ import {
   leaving,
   moved,
   outsideBefore,
-  pickable,
   planOf,
   rowOrder,
   samePlan,
@@ -752,16 +751,6 @@ export function AccountPlanEditor(props: {
   const moveHint = () => {
     if (!choice().autoMove) return words.moveOff;
     if (paused()) return null;
-    if (!projectId()) {
-      const listed = accountsOf(choice(), accounts());
-      const open = listed.filter(
-        (account) => pickable(account) && !heldUntil(account.id),
-      );
-      if (open.length > 1) return words.moveHint;
-      return listed.some(lastNoWithoutCurrentAnswer)
-        ? words.nowhereWithDatedAnswer
-        : words.nowhere;
-    }
     const rows = automaticAccounts();
     if (!rows) return null;
     const open = automaticCount(rows);
@@ -1005,30 +994,32 @@ export function AccountPlanEditor(props: {
                   </For>
                 </div>
               </Show>
-              <label class="settings-switch">
-                <span class="settings-switch-text">
-                  <span>{words.move}</span>
-                  <Show when={dirty() && choice().autoMove && !movesNow()}>
-                    <span class="muted">{words.moveUnsaved}</span>
-                  </Show>
-                  <Show when={moveCheck()?.line ?? moveHint()}>
-                    {(hint) => <span class="muted">{hint()}</span>}
-                  </Show>
-                  <Show when={choice().autoMove && staysWithClient()}>
-                    <span class="muted">{text.staysWithClient}</span>
-                  </Show>
-                </span>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={choice().autoMove}
-                  disabled={locked()}
-                  onChange={({ currentTarget }) => {
-                    const autoMove = currentTarget.checked;
-                    edit((held) => ({ ...held, autoMove }));
-                  }}
-                />
-              </label>
+              <Show when={projectId()}>
+                <label class="settings-switch">
+                  <span class="settings-switch-text">
+                    <span>{words.move}</span>
+                    <Show when={dirty() && choice().autoMove && !movesNow()}>
+                      <span class="muted">{words.moveUnsaved}</span>
+                    </Show>
+                    <Show when={moveCheck()?.line ?? moveHint()}>
+                      {(hint) => <span class="muted">{hint()}</span>}
+                    </Show>
+                    <Show when={choice().autoMove && staysWithClient()}>
+                      <span class="muted">{text.staysWithClient}</span>
+                    </Show>
+                  </span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={choice().autoMove}
+                    disabled={locked()}
+                    onChange={({ currentTarget }) => {
+                      const autoMove = currentTarget.checked;
+                      edit((held) => ({ ...held, autoMove }));
+                    }}
+                  />
+                </label>
+              </Show>
               <Show when={few() || checkCharges() || moveCheck()}>
                 <div
                   class={

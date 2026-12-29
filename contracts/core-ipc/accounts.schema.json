@@ -3,6 +3,32 @@
   "$id": "https://ade.invalid/core-ipc/v1/accounts.schema.json",
   "title": "Accounts registry operations (optional accounts feature)",
   "$defs": {
+    "limit_policy_get_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "account.limit_policy.get" },
+        "args": { "$ref": "common.schema.json#/$defs/account_plan_get_args" },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "limit_policy_set_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "account.limit_policy.set" },
+        "args": { "$ref": "common.schema.json#/$defs/limit_policy_set_args" },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "limit_policy_get_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "common.schema.json#/$defs/limit_policy_result" } }
+    },
+    "limit_policy_set_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "common.schema.json#/$defs/limit_policy_result" } }
+    },
     "plan_get_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {
@@ -1913,6 +1939,47 @@
       "properties": {
         "result": {
           "$ref": "common.schema.json#/$defs/account_check_sign_in_result"
+        }
+      }
+    },
+    "pace_set_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "account.pace.set" },
+        "args": {
+          "type": "object",
+          "required": ["account_id", "pace"],
+          "properties": {
+            "account_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "pace": { "enum": ["slowed", "full"] }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "pace_set_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["pace"],
+              "properties": { "pace": { "const": "slowed" } },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["pace", "until"],
+              "properties": {
+                "pace": { "const": "full" },
+                "until": { "$ref": "common.schema.json#/$defs/Timestamp" }
+              },
+              "additionalProperties": false
+            }
+          ]
         }
       }
     },

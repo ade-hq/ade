@@ -25,7 +25,7 @@ use crate::{
 pub const POLICY_FILE: &str = "pick-policy.json";
 pub const MAX_POLICY_BYTES: usize = 256 * 1024;
 /// Raise it when the same policy and snapshot can give another pick.
-pub const ENGINE_VERSION: u32 = 5;
+pub const ENGINE_VERSION: u32 = 6;
 
 /// The version of the owner's file, which holds only what they changed. A whole policy is
 /// version 1.

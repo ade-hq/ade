@@ -3181,6 +3181,7 @@
         "confirm": { "type": "boolean" },
         "from": { "$ref": "#/$defs/AdapterHandoverFrom" },
         "to": { "$ref": "#/$defs/AdapterHandoverTo" },
+        "gate_stop": { "$ref": "#/$defs/AccountGateStop" },
         "note": { "$ref": "#/$defs/AdapterHandoverNote" },
         "parts": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AdapterHandoverPart" } },
         "pack_sha256": { "oneOf": [{ "$ref": "#/$defs/Sha256Hex" }, { "type": "null" }] },
@@ -4211,7 +4212,7 @@
       "type": "object",
       "required": ["kind", "limit_percent", "gate", "vendor_percent"],
       "properties": {
-        "kind": { "enum": ["ceiling", "project_share", "five_hour_share", "overflow_maximum", "vendor_limit"] },
+        "kind": { "enum": ["ceiling", "project_share", "five_hour_share", "overflow_maximum", "vendor_limit", "project_threshold"] },
         "limit_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
         "gate": { "$ref": "#/$defs/AccountLimitGate" },
         "vendor_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 }
@@ -4223,7 +4224,7 @@
       "required": ["account_id", "gates"],
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
-        "gates": { "type": "array", "maxItems": 4, "items": { "$ref": "#/$defs/AccountPlanGate" } },
+        "gates": { "type": "array", "maxItems": 5, "items": { "$ref": "#/$defs/AccountPlanGate" } },
         "unavailable": { "enum": ["removed", "signed_out", "expired", "metered"] }
       }
     },
@@ -4232,7 +4233,7 @@
       "type": "object",
       "required": ["gate", "limit_percent", "percent", "window", "resets_at"],
       "properties": {
-        "gate": { "enum": ["ceiling", "project_share", "five_hour_share", "overflow_maximum", "vendor_limit"] },
+        "gate": { "enum": ["ceiling", "project_share", "five_hour_share", "overflow_maximum", "vendor_limit", "project_threshold"] },
         "limit_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
         "percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
         "window": { "type": ["string", "null"], "maxLength": 64 },
@@ -4449,6 +4450,38 @@
       "required": ["account_id", "client", "model", "transition"],
       "additionalProperties": false
     },
+    "LimitPolicy": {
+      "type": "object",
+      "required": ["used_percent", "action"],
+      "additionalProperties": false,
+      "properties": {
+        "used_percent": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "action": { "enum": ["move", "wait_for_reset"] }
+      }
+    },
+    "limit_policy_set_args": {
+      "type": "object",
+      "required": ["expected_revision", "policy"],
+      "additionalProperties": false,
+      "properties": {
+        "project_id": { "$ref": "#/$defs/Uuid7" },
+        "expected_revision": { "type": "integer", "minimum": 0 },
+        "policy": { "oneOf": [{ "$ref": "#/$defs/LimitPolicy" }, { "type": "null" }] }
+      },
+      "if": { "not": { "required": ["project_id"] } },
+      "then": { "properties": { "policy": { "$ref": "#/$defs/LimitPolicy" } } }
+    },
+    "limit_policy_result": {
+      "type": "object",
+      "required": ["revision", "default_revision", "override", "effective"],
+      "additionalProperties": false,
+      "properties": {
+        "revision": { "type": "integer", "minimum": 0 },
+        "default_revision": { "type": "integer", "minimum": 0 },
+        "override": { "oneOf": [{ "$ref": "#/$defs/LimitPolicy" }, { "type": "null" }] },
+        "effective": { "$ref": "#/$defs/LimitPolicy" }
+      }
+    },
     "account_plan_get_args": {
       "type": "object",
       "properties": {
@@ -4633,8 +4666,9 @@
       "type": "object",
       "required": ["signal", "detail", "reading"],
       "properties": {
-        "signal": { "enum": ["claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted", "account_held", "model_overloaded", "slowed"] },
+        "signal": { "enum": ["claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted", "account_held", "model_overloaded", "slowed", "project_threshold"] },
         "detail": { "type": "string", "maxLength": 512 },
+        "gate_stop": { "$ref": "#/$defs/AccountGateStop" },
         "reading": { "oneOf": [{ "$ref": "#/$defs/AccountLimitReading" }, { "type": "null" }] }
       }
     },
@@ -4753,7 +4787,7 @@
       "description": "Error codes the accounts feature adds (accounts.md 6.4). A core sends them only on a connection that negotiated the accounts feature (core-ipc 2.7, 2.9).",
       "enum": [
         "no_account", "account_unusable", "home_not_a_directory", "home_taken", "client_not_installed", "single_account_client", "move_in_progress",
-        "no_move_target", "metered_target", "move_not_supported", "projection_needs_confirm", "projection_failed"
+        "no_move_target", "metered_target", "move_not_supported", "pace_reset_unknown", "projection_needs_confirm", "projection_failed"
       ]
     },
     "AccountTopic": { "description": "Event topic the accounts feature adds (accounts.md 6.3).", "const": "accounts" },
@@ -6209,7 +6243,7 @@
       "since": { "description": "quiet only: the last sign of work; the window counts its minutes from here.", "$ref": "#/$defs/Timestamp" },
       "wait": { "description": "The id of the tab's wait it stands on (waiting.md 1).", "type": "string", "maxLength": 200 },
       "until": { "description": "at_limit and gate_stop: the reset of the limit or the bound. no_account: the first known time that can bring an account, which is the end of a hold, an overload or a kept reserve, or the reset that the recovery waits for. Absent when no time is known, and once that hold or overload is over.", "$ref": "#/$defs/Timestamp" },
-      "gate": { "description": "gate_stop only: the bound that adehq stopped the agent at (accounts.md 4.4).", "enum": ["ceiling", "project_share", "five_hour_share", "overflow_maximum"] },
+      "gate": { "description": "gate_stop only: the bound that adehq stopped the agent at (accounts.md 4.4).", "enum": ["ceiling", "project_share", "five_hour_share", "overflow_maximum", "project_threshold"] },
       "goes_on": { "description": "at_limit, gate_stop, no_account and exited: adehq goes on with the agent without anybody. At at_limit no window and no notice promises it. Absent when nobody goes on with it.", "type": "boolean" },
       "wait_over": { "description": "no_account: a hold or an overload that kept an account away is over, no other end is known, and nobody goes on with the agent, so a new start can help. at_limit: the reset at until was due, nothing proves that it came, and the agent did not go on. Absent otherwise, also where the accounts are only used up.", "type": "boolean" },
       "try_failed": { "description": "at_limit, gate_stop, no_account and limit_reset: the one try after an announced reset did not start and nothing says when another can be made, so a person has to start the agent; goes_on and until are absent. Absent otherwise.", "type": "boolean" },

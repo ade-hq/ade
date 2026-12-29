@@ -14,6 +14,7 @@ use crate::{
 mod before_stop;
 mod charge_preview;
 mod extra_usage;
+mod threshold;
 
 /// What Claude Code reported in its own scenes at a limit (tests/fixtures/claude/README.md).
 const RECORDED: &str = include_str!("../../../../../../tests/fixtures/claude/recorded-limit.jsonl");

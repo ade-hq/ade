@@ -166,3 +166,253 @@ async fn every_preview_without_an_account_says_that_slowing_down_is_why() {
     }
     assert_no_launch(&core);
 }
+
+fn pace_file(core: &Core) -> PathBuf {
+    core.service()
+        .platform
+        .paths
+        .dirs()
+        .config
+        .join("account-pace.json")
+}
+
+/// A stored full choice at a future weekly reset. The five-hour window is still current.
+fn mark_claude_full(core: &Core, account: &Account, until: i64) {
+    let path = pace_file(core);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        path,
+        json!({account.id.clone(): {
+            "pace": "full", "window": "seven_day",
+            "until": timestamp(until), "set_at": timestamp(now()),
+        }})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn full_pace_is_used_by_limits_and_the_next_pick_but_never_lifts_a_vendor_stop() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (first, second) = (&pair.first, &pair.second);
+    let (short, week) = (now() + HOUR, now() + 72 * HOUR);
+    nearly_used(&core, first, 99, short);
+    core.db()
+        .execute(
+            "UPDATE account_readings SET reading = json_insert(reading, '$.windows[#]', json(?2))
+             WHERE account_id = ?1",
+            params![
+                first.id,
+                json!({"name":"seven_day", "used_percent":40, "reached":false,
+                       "window_minutes":10_080, "resets_at":timestamp(week)})
+                .to_string()
+            ],
+        )
+        .unwrap();
+
+    let mut picker = directory_test_picker(&core).await;
+    let args = json!({"project_id":pair.project, "target":"new_agent"});
+    let next = |reply: &Value| ok(reply)["next"]["account_id"].clone();
+    let before = picker.req("account.plan.preview", args.clone()).await;
+    assert_eq!(next(&before), second.id);
+    mark_claude_full(&core, first, week);
+    let limits = owner.req("usage.limits", json!({})).await;
+    let shown = ok(&limits)["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["account_id"] == first.id)
+        .unwrap();
+    assert_eq!(shown["pace"]["mode"], "full", "{shown}");
+    assert_eq!(shown["pace"]["until"], timestamp(week));
+    assert_eq!(shown["pace"]["reasons"], json!([]));
+    let full = picker.req("account.plan.preview", args.clone()).await;
+    assert_eq!(next(&full), first.id, "{full}");
+
+    // A retained move-bound verdict cannot qualify an incomplete full-pace reading.
+    core.db()
+        .execute(
+            "UPDATE account_readings SET reading=json_set(reading, '$.incomplete', json('true'))
+             WHERE account_id=?1",
+            [&first.id],
+        )
+        .unwrap();
+    let incomplete = picker.req("account.plan.preview", args.clone()).await;
+    assert_eq!(next(&incomplete), second.id, "{incomplete}");
+
+    // A fresh reading with the same weekly reset still says the vendor is at its limit.
+    core.db()
+        .execute(
+            "UPDATE account_readings SET reading=json_set(reading,
+                '$.incomplete', json('false'),
+                '$.windows[0].used_percent', 100, '$.windows[0].reached', json('true'))
+             WHERE account_id=?1",
+            [&first.id],
+        )
+        .unwrap();
+    let stopped = picker.req("account.plan.preview", args).await;
+    assert_eq!(next(&stopped), second.id, "{stopped}");
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preview_drops_a_slowdown_that_ended_before_its_recorded_reset() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let until = now() + HOUR;
+    nearly_used(&core, &pair.first, 98, until);
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.second).await;
+    let why = slowed(&pair.first, 98, until);
+    assert_active(
+        &shown(&core, &pair, &role.started).await,
+        &pair.second,
+        "plan",
+        Some(&why),
+    );
+
+    pair.first.reading(&core, 40, until);
+    assert_active(
+        &shown(&core, &pair, &role.started).await,
+        &pair.second,
+        "plan",
+        None,
+    );
+    role.assert_untouched(&core, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pace_set_by_value_keeps_its_week_over_a_restart() {
+    let mut core = Core::start(FakeContainment::Cgroup);
+    let week = (now() / 1000 + 72 * 3600) * 1000;
+    let launches = fake_codex_with_limit_reply(
+        &core,
+        "0.177.0",
+        |_, _| {},
+        |_, _| {},
+        move || {
+            json!({"rateLimits":{"limitId":"codex",
+                "primary":{"usedPercent":20,"windowDurationMins":300,"resetsAt":week/1000-71*3600},
+                "secondary":{"usedPercent":40,"windowDurationMins":10080,"resetsAt":week/1000}
+            }})
+        },
+    );
+    let mut owner = core.owner().await;
+    let account = Account::register(&core, &mut owner, "weekly", AccountClient::Codex, false).await;
+    let auth = owner
+        .req("account.check_sign_in", json!({"account_id":account.id}))
+        .await;
+    assert_eq!(ok(&auth)["account"]["sign_in"]["state"], "signed_in");
+    let features: Vec<_> = FEATURES.iter().copied().chain(["account_pace"]).collect();
+    let (mut pace, welcome) = core.hello(core.owner_pid, None, &features).await;
+    let full = json!({"account_id":account.id,"pace":"full"});
+    let saved = pace.req("account.pace.set", full.clone()).await;
+    assert_eq!(ok(&saved)["pace"], "full", "{saved}");
+    assert_eq!(ok(&saved)["until"], timestamp(week));
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("account_pace"))
+    );
+    let bytes = fs::read(pace_file(&core)).unwrap();
+    let repeated = pace.req("account.pace.set", full).await;
+    assert_eq!(ok(&repeated), ok(&saved));
+    assert_eq!(fs::read(pace_file(&core)).unwrap(), bytes);
+    let old = owner
+        .req(
+            "account.pace.set",
+            json!({"account_id":account.id,"pace":"slowed"}),
+        )
+        .await;
+    assert_eq!(old["error"]["code"], "unknown_op", "{old}");
+    assert!(launches.try_recv().is_err());
+
+    drop((pace, owner));
+    core.restart();
+    let mut owner = core.owner().await;
+    let limits = owner.req("usage.limits", json!({})).await;
+    let row = ok(&limits)["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["account_id"] == account.id)
+        .unwrap();
+    assert_eq!(row["pace"]["until"], timestamp(week));
+    let (mut pace, _) = core.hello(core.owner_pid, None, &features).await;
+    let slow = pace
+        .req(
+            "account.pace.set",
+            json!({"account_id":account.id,"pace":"slowed"}),
+        )
+        .await;
+    assert_eq!(ok(&slow), &json!({"pace":"slowed"}));
+    let entries: Value = serde_json::from_slice(&fs::read(pace_file(&core)).unwrap()).unwrap();
+    assert!(entries.get(&account.id).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_qualified_week_shift_removes_the_mark_across_incomplete_reads() {
+    let mut core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let codex = fake_codex(&core);
+    let account =
+        Account::register(&core, &mut owner, "shifted", AccountClient::Codex, false).await;
+    let at = now();
+    let spell = |reset: Option<i64>, incomplete, stamp| {
+        serde_json::from_value::<crate::wire::accounts::AccountLimitReading>(json!({
+            "source":"codex_app_server", "read_at":timestamp(stamp), "verdict":"room",
+            "incomplete":incomplete, "windows":[{
+                "name":"codex.secondary", "window_minutes":10080, "used_percent":30,
+                "reached":false, "resets_at":reset.map(timestamp),
+            }]
+        }))
+        .unwrap()
+    };
+    let end = at + 72 * HOUR;
+    let path = pace_file(&core);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        json!({account.id.clone(): {
+            "pace":"full", "window":"codex.secondary",
+            "until":timestamp(end), "set_at":timestamp(at),
+        }})
+        .to_string(),
+    )
+    .unwrap();
+
+    let accept = |reading, stamp| {
+        let handle = core.service().store_handle().unwrap();
+        let mut store = handle.lock().unwrap();
+        let mut row = store.account(&account.id).unwrap().unwrap();
+        assert!(
+            store
+                .save_account_limits(&mut row, Some(reading), stamp)
+                .unwrap()
+        );
+    };
+    accept(spell(Some(end - 12 * HOUR), false, at + 1), at + 1);
+    accept(spell(Some(end + 13 * HOUR), true, at + 2), at + 2);
+    let entries = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+    assert!(entries().get(&account.id).is_some());
+    accept(spell(Some(end + 13 * HOUR), false, at + 3), at + 3);
+    assert!(entries().get(&account.id).is_none());
+    accept(spell(None, true, at + 4), at + 4);
+    assert!(codex.try_recv().is_err());
+    drop(owner);
+    core.restart();
+
+    let mut owner = core.owner().await;
+    let limits = owner.req("usage.limits", json!({})).await;
+    let row = ok(&limits)["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["account_id"] == account.id)
+        .unwrap();
+    assert_eq!(row["pace"]["mode"], "slowed");
+    assert!(row["pace"].get("until").is_none());
+}

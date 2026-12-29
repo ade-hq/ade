@@ -1309,6 +1309,60 @@
       }
     },
     {
+      "name": "unknown account pace",
+      "ref": "accounts.schema.json#/$defs/pace_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.pace.set",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "pace": "sometimes"
+        }
+      }
+    },
+    {
+      "name": "account pace takes no operation id",
+      "ref": "accounts.schema.json#/$defs/pace_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.pace.set",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "pace": "full"
+        },
+        "op_id": "019c0000-0000-7000-8000-000000000001"
+      }
+    },
+    {
+      "name": "full account pace requires the weekly end",
+      "ref": "accounts.schema.json#/$defs/pace_set_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "pace": "full"
+        }
+      }
+    },
+    {
+      "name": "slowed account pace has no weekly end",
+      "ref": "accounts.schema.json#/$defs/pace_set_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "pace": "slowed",
+          "until": "2026-12-31T12:00:00.000Z"
+        }
+      }
+    },
+    {
       "name": "account read limits with an operation id",
       "ref": "accounts.schema.json#/$defs/read_limits_request",
       "message": {

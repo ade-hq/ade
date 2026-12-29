@@ -346,6 +346,17 @@ impl AccountCheck {
         recovery: Option<&recovery::Admission>,
         replaces_running: bool,
     ) -> Result<Option<i64>> {
+        if let Some(refusal) = gate::threshold::refusal(
+            store,
+            account,
+            Some(role_project),
+            now(),
+            service.accounts.limits.fresh_ms,
+        )
+        .map_err(store_failure)?
+        {
+            return Err(refusal);
+        }
         if !self.gated {
             return Ok(None);
         }

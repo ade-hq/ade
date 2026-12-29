@@ -845,6 +845,16 @@ export type Wire = {
       };
       idempotent: false;
     };
+    "account.limit_policy.get": {
+      args: Common_account_plan_get_args;
+      result: Common_limit_policy_result;
+      idempotent: false;
+    };
+    "account.limit_policy.set": {
+      args: Common_limit_policy_set_args;
+      result: Common_limit_policy_result;
+      idempotent: false;
+    };
     "account.plan.get": {
       args: Common_account_plan_get_args;
       result: Common_account_plan_result;
@@ -1008,6 +1018,21 @@ export type Wire = {
     "account.check_sign_in": {
       args: Common_account_check_sign_in_args;
       result: Common_account_check_sign_in_result;
+      idempotent: false;
+    };
+    "account.pace.set": {
+      args: {
+        account_id: Common_Uuid7;
+        pace: "slowed" | "full";
+      };
+      result:
+        | {
+            pace: "slowed";
+          }
+        | {
+            pace: "full";
+            until: Common_Timestamp;
+          };
       idempotent: false;
     };
     "account.read_limits": {
@@ -2709,6 +2734,19 @@ export type Common_account_plan_get_args = {
   project_id?: Common_Uuid7;
 };
 
+export type Common_limit_policy_result = {
+  revision: number;
+  default_revision: number;
+  override: Common_LimitPolicy | null;
+  effective: Common_LimitPolicy;
+};
+
+export type Common_limit_policy_set_args = {
+  project_id?: Common_Uuid7;
+  expected_revision: number;
+  policy: Common_LimitPolicy | null;
+};
+
 export type Common_account_plan_result = {
   revision: number;
   mode: "legacy" | "managed" | "template";
@@ -4371,6 +4409,7 @@ export type Events_subscription_event =
   | Events_account_removed
   | Events_account_client_version_updated
   | Events_account_project_updated
+  | Events_account_limit_policy_updated
   | Events_account_move_updated
   | Events_account_install_updated
   | Events_account_move_blocked
@@ -5021,6 +5060,7 @@ export type Common_AdapterHandover = {
   confirm: boolean;
   from: Common_AdapterHandoverFrom;
   to: Common_AdapterHandoverTo;
+  gate_stop?: Common_AccountGateStop;
   note: Common_AdapterHandoverNote;
   parts: Common_AdapterHandoverPart[];
   pack_sha256: Common_Sha256Hex | null;
@@ -5269,6 +5309,11 @@ export type Common_AdapterHandoverConfirmOther = {
   handover_id: Common_Uuid7;
   action: "rebuild" | "cancel";
   pack_sha256?: Common_Sha256Hex;
+};
+
+export type Common_LimitPolicy = {
+  used_percent: number;
+  action: "move" | "wait_for_reset";
 };
 
 export type Common_AccountPlan = {
@@ -7260,6 +7305,14 @@ export type Events_account_project_updated = Envelope_sub_event_base & {
   data?: Common_account_project_data;
 };
 
+export type Events_account_limit_policy_updated = Envelope_sub_event_base & {
+  name?: "account.limit_policy.updated";
+  data?: {
+    project_id: Common_Uuid7 | null;
+    revision: number;
+  };
+};
+
 export type Events_account_move_updated = Envelope_sub_event_base & {
   name?: "account.move.updated";
   data?: Common_account_move_data;
@@ -7425,7 +7478,8 @@ export type Common_AccountGateStop = {
     | "project_share"
     | "five_hour_share"
     | "overflow_maximum"
-    | "vendor_limit";
+    | "vendor_limit"
+    | "project_threshold";
   limit_percent: number;
   percent: number | null;
   window: string | null;
@@ -7447,8 +7501,10 @@ export type Common_AccountMoveEvidence = {
     | "qwen_quota_exhausted"
     | "account_held"
     | "model_overloaded"
-    | "slowed";
+    | "slowed"
+    | "project_threshold";
   detail: string;
+  gate_stop?: Common_AccountGateStop;
   reading: Common_AccountLimitReading | null;
 };
 
@@ -7842,7 +7898,8 @@ export type Common_AccountPlanGate = {
     | "project_share"
     | "five_hour_share"
     | "overflow_maximum"
-    | "vendor_limit";
+    | "vendor_limit"
+    | "project_threshold";
   limit_percent: number | null;
   gate: Common_AccountLimitGate;
   vendor_percent: number | null;
@@ -8697,7 +8754,12 @@ export type Common_TaskWorkerEnded = {
   since?: Common_Timestamp;
   wait?: string;
   until?: Common_Timestamp;
-  gate?: "ceiling" | "project_share" | "five_hour_share" | "overflow_maximum";
+  gate?:
+    | "ceiling"
+    | "project_share"
+    | "five_hour_share"
+    | "overflow_maximum"
+    | "project_threshold";
   goes_on?: boolean;
   wait_over?: boolean;
   try_failed?: boolean;
@@ -9372,6 +9434,7 @@ export type Common_AccountErrorCode =
   | "no_move_target"
   | "metered_target"
   | "move_not_supported"
+  | "pace_reset_unknown"
   | "projection_needs_confirm"
   | "projection_failed";
 

@@ -280,6 +280,21 @@
         "data": { "$ref": "common.schema.json#/$defs/account_project_data" }
       }
     },
+    "account_limit_policy_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "account.limit_policy.updated" },
+        "data": {
+          "type": "object",
+          "required": ["project_id", "revision"],
+          "additionalProperties": false,
+          "properties": {
+            "project_id": { "oneOf": [{ "$ref": "common.schema.json#/$defs/Uuid7" }, { "type": "null" }] },
+            "revision": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
     "account_move_updated": {
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": {
@@ -457,6 +472,7 @@
         { "$ref": "#/$defs/account_removed" },
         { "$ref": "#/$defs/account_client_version_updated" },
         { "$ref": "#/$defs/account_project_updated" },
+        { "$ref": "#/$defs/account_limit_policy_updated" },
         { "$ref": "#/$defs/account_move_updated" },
         { "$ref": "#/$defs/account_install_updated" },
         { "$ref": "#/$defs/account_move_blocked" },

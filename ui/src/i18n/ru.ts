@@ -6710,6 +6710,25 @@ export const ru: typeof en = {
   },
   /** S10-c: the accounts screen in «Настройках» (accounts.md). */
   accounts: {
+    limitPolicy: {
+      title: "Когда лимит заканчивается",
+      percent: "Израсходовано, %",
+      move: "Перейти на другую подписку, если есть свободная",
+      waitForReset: "Остановиться и ждать сброса",
+      useCommon: "Как у всех проектов",
+      custom: "Настроить для этого проекта",
+      help: "Считаются и пятичасовой лимит, и недельный. Агент закончит текущий ход, поэтому расход может немного превысить порог.",
+      unmeasured: "Qwen Code и OpenCode работают до лимита поставщика.",
+      openSettings: "Настройки лимита",
+      noAccounts: "Аккаунты проекта не выбраны, переходить некуда",
+      chooseAccounts: "Выбрать аккаунты проекта",
+      continueAfterReset: "После сброса нажмите «Продолжить».",
+      waitingForEvidence: "Агент остановлен. Ждём данные об остатке лимита.",
+      unknownReset: "Агент остановлен. Время сброса неизвестно.",
+      invalidPercent: "Укажите целое число от 1 до 100.",
+      conflict: "Настройка изменилась. Обновите значения перед сохранением.",
+      refused: "Достигнут порог расхода подписки для проекта.",
+    },
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
       checked: (iso: string) => `Доплаты нет. Проверено ${at(iso, "\u00a0")}.`,

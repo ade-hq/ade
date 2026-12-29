@@ -368,13 +368,15 @@ enum TurnCost {
 /// Every bound here is a part of a subscription. One that is set in money belongs on the other side,
 /// and so does the vendor's own limit, where no turn can run.
 fn allows_a_turn(checks: &[gate::Check]) -> bool {
-    use gate::GateKind::{Ceiling, FiveHourShare, OverflowMaximum, ProjectShare, VendorLimit};
+    use gate::GateKind::{
+        Ceiling, FiveHourShare, OverflowMaximum, ProjectShare, ProjectThreshold, VendorLimit,
+    };
     checks
         .iter()
         .filter(|check| check.gate.state == LimitGateState::At)
         .all(|check| match check.kind {
             Ceiling | ProjectShare | FiveHourShare | OverflowMaximum => true,
-            VendorLimit => false,
+            ProjectThreshold | VendorLimit => false,
         })
 }
 
@@ -488,14 +490,17 @@ impl Manager {
                 gated |= super::managed_plan::read(&store, &target.project)
                     .is_ok_and(|plan| plan.is_some())
                     || match store.account(account) {
-                        Ok(Some(row)) => gate::checks(
-                            &store,
-                            &row,
-                            Some(&target.project),
-                            now(),
-                            service.accounts.limits.fresh_ms,
-                        )
-                        .is_ok_and(|checks| !checks.is_empty()),
+                        Ok(Some(row)) => {
+                            gate::threshold::applies(&store, &row, &target.project).unwrap_or(false)
+                                || gate::checks(
+                                    &store,
+                                    &row,
+                                    Some(&target.project),
+                                    now(),
+                                    service.accounts.limits.fresh_ms,
+                                )
+                                .is_ok_and(|checks| !checks.is_empty())
+                        }
                         _ => false,
                     };
             }
@@ -802,6 +807,21 @@ impl Manager {
             {
                 checks.retain(|check| check.kind != LimitGateKind::VendorLimit);
             }
+            checks.retain(|check| {
+                check.kind != LimitGateKind::ProjectThreshold
+                    || account.as_ref().is_some_and(|row| {
+                        gate::threshold::live(
+                            row,
+                            check.limit,
+                            now(),
+                            service.accounts.limits.fresh_ms,
+                        )
+                    })
+            });
+            let threshold = checks
+                .iter()
+                .find(|check| check.kind == LimitGateKind::ProjectThreshold)
+                .cloned();
             if checks.is_empty() && plan.is_none() {
                 process.end_command_wait();
                 return Ok(());
@@ -835,6 +855,11 @@ impl Manager {
                         }),
                         _ => false,
                     };
+                    let turn_ended = turn_ended
+                        || threshold.is_some()
+                            && adapter.as_ref().is_some_and(|adapter| {
+                                super::moves::prompt_key(adapter, &process, now()).is_some()
+                            });
                     // A turn that runs keeps the tab busy: the stop waits until
                     // it has had neither input nor output for the quiet period.
                     let quiet_at = last_write
@@ -881,6 +906,16 @@ impl Manager {
                                 command: command.is_some(),
                             };
                             if let Some(check) = &check {
+                                if let (Some(row), Some(threshold)) = (&account, &threshold) {
+                                    gate::threshold::remember(
+                                        &store,
+                                        row,
+                                        &target.project,
+                                        threshold,
+                                        now(),
+                                    )
+                                    .map_err(store_failure)?;
+                                }
                                 let stop = check.stop_record();
                                 if target.client == AccountClient::ClaudeCode
                                     && stop.gate == LimitGateKind::VendorLimit
@@ -902,10 +937,18 @@ impl Manager {
                                 .adapter_dirty
                                 .store(true, std::sync::atomic::Ordering::Release);
                         }
+                        let move_plan = if check
+                            .as_ref()
+                            .is_some_and(|check| check.kind == LimitGateKind::ProjectThreshold)
+                        {
+                            super::managed_plan::read_for_move(&store, &target.project)?
+                        } else {
+                            plan
+                        };
                         Decision::Stop(
                             check,
                             account.map(|row| row.account.label),
-                            plan.is_some_and(|plan| plan.plan.auto_move),
+                            move_plan.is_some_and(|plan| plan.plan.auto_move),
                             command.map(|_| match (removed, cost) {
                                 (true, _) | (_, TurnCost::Free) => Cut::Ended,
                                 (_, TurnCost::Paid) => Cut::EndedAtCost,
@@ -985,7 +1028,12 @@ impl Manager {
                 if let Some(agent) = &process.agent {
                     let label = label.as_deref();
                     let why = check.map_or(Stopped::Removed(label), |check| {
-                        Stopped::Gate(check.kind, check.limit, label.unwrap_or_default())
+                        let percent = if check.kind == LimitGateKind::ProjectThreshold {
+                            check.gate.percent.unwrap_or(check.limit)
+                        } else {
+                            check.limit
+                        };
+                        Stopped::Gate(check.kind, percent, label.unwrap_or_default())
                     });
                     let with_command = cut.map(|cut| match cut {
                         Cut::Ended => Stopped::WithCommand(&why),

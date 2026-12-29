@@ -360,6 +360,9 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/check_sign_in_response" => {
             round_trip::<Success<accounts::AccountResult>>(example)
         }
+        "accounts.schema.json#/$defs/pace_set_response" => {
+            round_trip::<Success<accounts::PaceSetResult>>(example)
+        }
         "accounts.schema.json#/$defs/read_limits_response" => {
             round_trip::<Success<accounts::ReadLimitsResult>>(example)
         }

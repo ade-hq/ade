@@ -31,6 +31,7 @@ pub(crate) struct PinWrite {
     pub project_id: String,
     pub revision: i64,
     pub plan: super::account_plan::AccountPlan,
+    pub save_switch: bool,
 }
 
 pub(crate) struct RoleWrite {
@@ -242,6 +243,9 @@ pub(crate) fn apply(
             pin.revision,
             pin.plan.clone(),
         )?;
+        if pin.save_switch {
+            super::limit_policy::save_imported_action(connection, &pin.project_id)?;
+        }
     }
     for role in roles {
         let row = &role.row;

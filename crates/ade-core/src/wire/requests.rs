@@ -129,6 +129,7 @@ requests! {
     AccountSetDefault(Call<accounts::AccountIdArgs>) => "account.set_default", "accounts", "set_default_request";
     AccountRemove(IdempotentCall<accounts::AccountIdArgs>) => "account.remove", "accounts", "remove_request";
     AccountCheckSignIn(Call<accounts::CheckSignInArgs>) => "account.check_sign_in", "accounts", "check_sign_in_request";
+    AccountPaceSet(Call<accounts::PaceSetArgs>) => "account.pace.set", "accounts", "pace_set_request";
     AccountReadLimits(Call<accounts::AccountIdArgs>) => "account.read_limits", "accounts", "read_limits_request";
     AccountQwenConsoleReport(Call<accounts::QwenConsoleArgs>) => "account.qwen_console_report", "accounts", "qwen_console_report_request";
     AccountSignIn(IdempotentCall<accounts::AccountIdArgs>) => "account.sign_in", "accounts", "sign_in_request";
@@ -137,6 +138,8 @@ requests! {
     AccountResolve(Call<accounts::ResolveArgs>) => "account.resolve", "accounts", "resolve_request";
     AccountProjectGet(Call<accounts::AccountProjectGetArgs>) => "account.project.get", "accounts", "project_get_request";
     AccountProjectSet(Call<accounts::AccountProjectSettings>) => "account.project.set", "accounts", "project_set_request";
+    AccountLimitPolicyGet(Call<crate::accounts::limit_policy::GetArgs>) => "account.limit_policy.get", "accounts", "limit_policy_get_request";
+    AccountLimitPolicySet(Call<crate::accounts::limit_policy::SetArgs>) => "account.limit_policy.set", "accounts", "limit_policy_set_request";
     AccountPlanGet(Call<accounts::AccountPlanGetArgs>) => "account.plan.get", "accounts", "plan_get_request";
     AccountPlanSet(Call<accounts::AccountPlanSetArgs>) => "account.plan.set", "accounts", "plan_set_request";
     AccountPlanPreview(Call<accounts::AccountPlanPreviewArgs>) => "account.plan.preview", "accounts", "plan_preview_request";

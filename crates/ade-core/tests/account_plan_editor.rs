@@ -191,7 +191,7 @@ fn editor_keeps_project_and_template_revisions_independent() {
 
     let project = send("account.plan.get", json!({"project_id": PROJECT}));
     assert_eq!(project["result"]["mode"], "legacy");
-    assert_eq!(project["result"]["plan"]["auto_move"], false);
+    assert_eq!(project["result"]["plan"]["auto_move"], true);
     let args = json!({
         "project_id": PROJECT,
         "revision": project["result"]["revision"],

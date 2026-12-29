@@ -433,6 +433,8 @@ Look: ade task show SHOP-12, ade dialogue reviewer-2
 
 `attempt` counts, per purpose, the earlier assignments that ended `returned` or `reviewed`, plus one. Withdrawn ones, failed starts and those another agent took over do not count.
 
+A worker stopped at the project subscription threshold uses the existing `gate_stop` reason with gate `project_threshold`. This reason describes why the worker stopped. A later return still requires existing permissions and current evidence of room.
+
 ### 2.6 Closing, reopening and finished workers
 
 A task closes with one of four outcomes:

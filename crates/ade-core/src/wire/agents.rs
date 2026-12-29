@@ -1752,6 +1752,8 @@ pub struct AdapterHandover {
     pub confirm: bool,
     pub from: AdapterHandoverFrom,
     pub to: AdapterHandoverTo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_stop: Option<crate::wire::accounts::AccountGateStop>,
     pub note: AdapterHandoverNote,
     pub parts: Vec<AdapterHandoverPart>,
     pub pack_sha256: Option<String>,

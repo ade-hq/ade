@@ -73,6 +73,7 @@ struct Subscription {
     agents: bool,
     accounts: bool,
     account_profile_recovery: bool,
+    account_limit_policy: bool,
     window_close: bool,
     late_waits: LateWaits,
     create_project: bool,
@@ -120,6 +121,11 @@ impl Subscription {
                 || !matches!(&entry.data,
                     SubscriptionData::OperationUpdated { operation } if crate::wire::accounts::PROFILE_RECOVERY_OPS.contains(&operation.op.as_str())
                 ))
+            && (self.account_limit_policy
+                || !matches!(
+                    &entry.data,
+                    SubscriptionData::AccountLimitPolicyUpdated { .. }
+                ))
             && (self.agents
                 || !matches!(&entry.data,
                     SubscriptionData::OperationUpdated { operation } if crate::wire::agents::OPS.contains(&operation.op.as_str())
@@ -144,6 +150,7 @@ impl Subscription {
 
 #[derive(Default)]
 struct Outbox {
+    account_limit_policy: bool,
     agents: bool,
     accounts: bool,
     account_profile_recovery: bool,
@@ -284,6 +291,12 @@ impl Hub {
     pub(crate) fn enable_profile_recovery(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.account_profile_recovery = true;
+        }
+    }
+
+    pub(crate) fn enable_account_limit_policy(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.account_limit_policy = true;
         }
     }
 
@@ -615,6 +628,7 @@ impl Hub {
             | AccountClientVersionUpdated { .. }
             | AccountRemoved { .. }
             | AccountProjectUpdated { .. }
+            | AccountLimitPolicyUpdated { .. }
             | AccountInstallUpdated { .. }
             | AccountMoveUpdated { .. }
             | AccountMoveBlocked { .. }
@@ -757,6 +771,7 @@ impl Hub {
             agents: outbox.agents,
             accounts: outbox.accounts,
             account_profile_recovery: outbox.account_profile_recovery,
+            account_limit_policy: outbox.account_limit_policy,
             window_close: outbox.window_close,
             late_waits: outbox.late_waits,
             create_project: outbox.create_project,
@@ -854,6 +869,7 @@ impl Outbox {
             control,
             owner_pages,
             worktree_cleanup,
+            account_limit_policy,
             ..
         } = *subscription;
         let visible = match &entry.data {
@@ -945,12 +961,29 @@ impl Outbox {
             }
             _ => None,
         };
-        let text = encode(&Frame {
+        let frame = Frame {
             t: EventTag::Evt,
             sub,
             ev: entry.ev,
             event: visible.as_ref().unwrap_or(&entry.data),
-        });
+        };
+        let text = if account_limit_policy
+            || !matches!(
+                entry.topic,
+                Topic::Accounts
+                    | Topic::Terminals
+                    | Topic::Tasks
+                    | Topic::Operations
+                    | Topic::Roles
+            ) {
+            encode(&frame)
+        } else {
+            let mut value = serde_json::to_value(&frame).expect("wire event serializes");
+            if let Some(object) = value.as_object_mut() {
+                crate::wire::accounts::strip_limit_policy(object);
+            }
+            encode(&value)
+        };
         if text.len() as u64 > limits.max_frame_bytes {
             self.lag(sub, epoch, limits);
             return;

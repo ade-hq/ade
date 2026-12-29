@@ -506,6 +506,13 @@ impl Service {
         let claude_login = client == AccountClient::ClaudeCode
             && after == After::SignIn
             && sign_in.state == SignInState::SignedIn;
+        let prior_sign_in = &row.account.sign_in;
+        let pace_binding_changed = rebinds
+            || claude_login
+            || tab_ended && client == AccountClient::Codex && changed
+            || sign_in.state == SignInState::SignedIn
+                && (prior_sign_in.identity.is_some() && prior_sign_in.identity != sign_in.identity
+                    || prior_sign_in.method.is_some() && prior_sign_in.method != sign_in.method);
         row.charges
             .observe_sign_in(&row.account, &sign_in, silent, rebinds || claude_login);
         row.account.sign_in = sign_in;
@@ -551,6 +558,9 @@ impl Service {
         store
             .change_accounts(&[Change::PutAccount(&row)])
             .map_err(store_error)?;
+        if pace_binding_changed || crate::pick::pace::signed_out(&row, at) {
+            store.discard_account_pace(&row.account.id);
+        }
         if changed {
             self.accounts.model_catalogs.unbind_api(&row.account.id);
         }

@@ -98,6 +98,7 @@ fn limit_prompt_evidence(
             signal,
             detail,
             reading,
+            gate_stop: None,
         },
         until,
     )
@@ -786,16 +787,6 @@ impl Manager {
                 return nobody("account.updated_try_no_role");
             };
             let role = live_role(&db, &id)?;
-            let Some(plan) =
-                managed_plan::read(&db, &role.project_id)?.filter(|plan| plan.plan.auto_move)
-            else {
-                return nobody("account.updated_try_plan_does_not_move");
-            };
-            if let ManagedBoundary::Failback { checked_return, .. } = &boundary
-                && plan.revision() != checked_return.revision
-            {
-                return Ok(false);
-            }
             let Some(adapter) = db
                 .claude_generation(terminal_id, generation)
                 .map_err(store_failure)?
@@ -824,6 +815,23 @@ impl Manager {
             else {
                 return nobody("account.updated_try_no_account");
             };
+            let at_threshold = at_limit
+                && adapter.binding.gate_stop.as_ref().is_some_and(|stop| {
+                    stop.gate == crate::wire::accounts::LimitGateKind::ProjectThreshold
+                });
+            let plan = if at_threshold {
+                managed_plan::read_for_move(&db, &role.project_id)?
+            } else {
+                managed_plan::read(&db, &role.project_id)?
+            };
+            let Some(plan) = plan.filter(|plan| plan.plan.auto_move) else {
+                return nobody("account.updated_try_plan_does_not_move");
+            };
+            if let ManagedBoundary::Failback { checked_return, .. } = &boundary
+                && plan.revision() != checked_return.revision
+            {
+                return Ok(false);
+            }
             let session = self.session(&row)?;
             (row, role, adapter, source, plan, session)
         };
@@ -863,7 +871,7 @@ impl Manager {
         let (asked, mut request) = {
             let db = store.lock().expect("store poisoned");
             let from = source.account_id.as_str();
-            let request = match &boundary {
+            let mut request = match &boundary {
                 ManagedBoundary::Gate(_) => managed_plan::successor(&db, &role, kind, from)?,
                 ManagedBoundary::Failback { checked_return, .. } => {
                     let to = (checked_return.account.as_str(), checked_return.left);
@@ -875,6 +883,11 @@ impl Manager {
                     request
                 }
             };
+            if plan.source == crate::store::account_plan::AccountPlanSource::Legacy
+                && let crate::pick::Intent::Successor(successor) = &mut request.intent
+            {
+                successor.client = Some(binding.client);
+            }
             let asked = managed_plan::history::Asked::core(&db, &role)?;
             (asked, request)
         };
@@ -1266,7 +1279,20 @@ impl Manager {
                 from_account_id: source.account_id.clone(),
                 to_account_id: candidate.clone(),
                 trigger: MoveTrigger::Relaunch,
-                evidence: None,
+                evidence: adapter
+                    .binding
+                    .gate_stop
+                    .as_ref()
+                    .filter(|stop| {
+                        at_limit
+                            && stop.gate == crate::wire::accounts::LimitGateKind::ProjectThreshold
+                    })
+                    .map(|stop| AccountMoveEvidence {
+                        signal: MoveSignal::ProjectThreshold,
+                        detail: "The project reached its subscription usage threshold".into(),
+                        reading: None,
+                        gate_stop: Some(stop.clone()),
+                    }),
                 vendor_session_id: id.into(),
                 // An agent that its gate has stopped has nothing left to stop.
                 state: if at_limit {
@@ -1812,6 +1838,28 @@ impl Manager {
                 None,
             )?)
         } else {
+            let defer_to_threshold = || -> Result<bool> {
+                let db = store.lock().expect("store poisoned");
+                let Some(row) = db.account(&source.account_id).map_err(store_failure)? else {
+                    return Ok(false);
+                };
+                let fresh_ms = service.accounts.limits.fresh_ms;
+                let at = now();
+                let stands =
+                    crate::accounts::gate::threshold::check(&db, &row, &project.id, at, fresh_ms)
+                        .map_err(store_failure)?
+                        .is_some_and(|check| {
+                            crate::accounts::gate::threshold::live(&row, check.limit, at, fresh_ms)
+                        });
+                drop(db);
+                if stands {
+                    self.check_gates(service, crate::pty::GateScope::Terminal(terminal_id.into()));
+                }
+                Ok(stands)
+            };
+            if automatic.is_some() && defer_to_threshold()? {
+                return Err(unsupported("project_threshold_reached"));
+            }
             let settings = store
                 .lock()
                 .expect("store poisoned")
@@ -1839,6 +1887,9 @@ impl Manager {
                 codex_limit_reset(reading.as_ref(), at, service.accounts.limits.fresh_ms)
                     .map_err(unsupported)
                     .inspect_err(trace_unverified)?;
+                if automatic.is_some() && defer_to_threshold()? {
+                    return Err(unsupported("project_threshold_reached"));
+                }
             }
             let env = billing_environment(service, role.client)?;
             let billing = BillingCheck {
@@ -2226,6 +2277,7 @@ impl Manager {
                     signal,
                     detail: "The window restore stopped at this account's limit".into(),
                     reading,
+                    gate_stop: None,
                 }
             } else if client == AccountClient::Codex {
                 limit_until =
@@ -2237,6 +2289,7 @@ impl Manager {
                         "Codex ended the turn at a usage limit; the account reading corroborates it"
                             .into(),
                     reading,
+                    gate_stop: None,
                 }
             } else {
                 let (evidence, until) = limit_prompt_evidence(resets, reading);
@@ -3774,7 +3827,12 @@ impl Run {
             bindings.retain(|existing| existing.client != binding.client);
             bindings.push(binding.clone());
             let until = if self.record.client == AccountClient::Codex
-                || self.plan_pick.is_some() && self.record.evidence.is_none()
+                || self.plan_pick.is_some()
+                    && self
+                        .record
+                        .evidence
+                        .as_ref()
+                        .is_none_or(|evidence| evidence.signal == MoveSignal::ProjectThreshold)
             {
                 self.limit_until
             } else {

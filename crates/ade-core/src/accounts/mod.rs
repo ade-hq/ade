@@ -26,6 +26,7 @@ pub(crate) mod icons;
 pub(crate) mod import;
 pub(crate) mod install;
 mod launch;
+pub(crate) mod limit_policy;
 pub(crate) mod model_catalog;
 mod models;
 #[cfg(test)]
@@ -38,6 +39,7 @@ pub(crate) use models::{model_id, valid_effort};
 pub(crate) use profile_recovery::ProfileRoleChoice;
 pub(crate) mod limits;
 pub(crate) mod moves;
+mod pace;
 pub(crate) mod probe;
 mod projection;
 pub(crate) mod qwen_console;
@@ -378,6 +380,9 @@ impl Service {
         let saved = store
             .project_accounts(&settings.project_id)
             .map_err(store_error)?;
+        if settings.auto_move != saved.auto_move {
+            return Err(limit_policy::legacy_switch("/args/auto_move"));
+        }
         let mut settings = settings.clone();
         let mut seen = std::collections::HashSet::new();
         for (index, entry) in settings.allowed.iter_mut().enumerate() {
@@ -1095,6 +1100,7 @@ impl Service {
                 Change::ClearAccountPreferences(id),
             ],
         )?;
+        store.discard_account_pace(id);
         self.usage.visible.forget_account(id);
         self.accounts.model_catalogs.remove(id);
         let paths = self.platform.paths.as_ref();
