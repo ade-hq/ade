@@ -3,7 +3,7 @@
 // (`core.build`) come from this one value, so the «Ядро adehq осталось от
 // другой сборки» banner stays out of every screenshot. `core-build.spec.ts`
 // builds its own mismatched pair: testing the banner is its job.
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 /** The one build both sides of a fixture report. */
 export const FIXTURE_BUILD = "0.1.0";
@@ -26,6 +26,18 @@ export function fixtureBuild(): FixtureBuild {
   };
 }
 
+const heldPress =
+  "89b a question opened during a press checks charges before confirming";
+test.afterEach(async ({ page }, info) => {
+  if (info.title !== heldPress || info.status === "passed") return;
+  const history = await page.evaluate(
+    () => (window as Window & { ade1148?: unknown[] }).ade1148,
+  );
+  const body = JSON.stringify(history ?? []);
+  console.log("ADE1148 " + body);
+  await info.attach("press-history", { body, contentType: "application/json" });
+});
+
 /**
  * Installs a fake desktop bridge in the page before the app loads. The
  * bridge function receives the setup with the fixture's build added; it
@@ -37,6 +49,50 @@ export async function addCoreBridge<Setup extends FixtureBuild>(
   bridge: (setup: Setup) => void,
   setup: Omit<Setup, keyof FixtureBuild>,
 ) {
+  if (test.info().title === heldPress)
+    await page.addInitScript(() => {
+      const trace: unknown[] = [];
+      (window as Window & { ade1148?: unknown[] }).ade1148 = trace;
+      const keys = new WeakMap<Element, number>();
+      let counter = 0;
+      const mark = (el: Element | null) => {
+        if (!el) return null;
+        if (!keys.has(el)) keys.set(el, ++counter);
+        return [keys.get(el), el.tagName, el.className];
+      };
+      for (const type of [
+        "pointerdown",
+        "pointerup",
+        "pointercancel",
+        "click",
+        "focusin",
+      ]) {
+        window.addEventListener(
+          type,
+          (event) => {
+            const e = event as MouseEvent;
+            const target = e.target instanceof Element ? e.target : null;
+            const yes = document.querySelector<HTMLButtonElement>(
+              ".core-confirm button.danger",
+            );
+            const box = yes?.getBoundingClientRect();
+            trace.push({
+              at: performance.now(),
+              type,
+              trusted: e.isTrusted,
+              target: mark(target),
+              button: mark(target?.closest("button") ?? null),
+              yes: mark(yes),
+              disabled: yes?.disabled,
+              x: e.clientX,
+              y: e.clientY,
+              box: box && [box.x, box.y, box.width, box.height],
+            });
+          },
+          true,
+        );
+      }
+    });
   // The page receives the setup as plain data, so the bridge takes it as
   // an object; the fixture's build is added to it here.
   const complete: object = { ...setup, ...fixtureBuild() };

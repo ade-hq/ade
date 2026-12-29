@@ -767,15 +767,19 @@ function createRoleTab(props: RoleTabHeaderProps) {
       });
     };
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
-    if (
-      props.controls.busy() ||
-      checkingPayer() ||
-      readConfirmationAccount() !== confirmationAccount() ||
-      readPlanAccount() !== confirmPlanAccount() ||
-      readConfirmCost() !== confirmCost()
-    )
-      return;
+    const trace = (exit: string) =>
+      (window as Window & { ade1148?: unknown[] }).ade1148?.push({
+        at: performance.now(),
+        confirm: exit,
+      });
+    if (props.controls.busy()) return trace("busy");
+    if (checkingPayer()) return trace("checking");
+    if (readConfirmationAccount() !== confirmationAccount())
+      return trace("account");
+    if (readPlanAccount() !== confirmPlanAccount()) return trace("plan");
+    if (readConfirmCost() !== confirmCost()) return trace("cost");
     if (action.here?.() === false) {
+      trace("route");
       setPending(undefined);
       return;
     }
@@ -785,6 +789,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
       now.expect_generation !== action.target.expect_generation
     ) {
       setPending(undefined);
+      trace("target");
       // The question stood in the open window, and its answer is said there.
       setRestarted(optionsOpen() ? "window" : "page");
       return;
@@ -793,6 +798,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
     const planAccount = confirmPlanAccount();
     if (action.checksCharges?.()) setConfirmedCharge(true);
     else setPending(undefined);
+    trace("run");
     action.run(action.target, named, planAccount);
   };
   const agent = () => props.terminal.agent!;
