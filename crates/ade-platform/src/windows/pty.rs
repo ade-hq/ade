@@ -23,11 +23,11 @@ use super::pipes::{ConsolePipes, console_pipes};
 use super::process::{Host, ProcessHandle, StopStatus, StopTree, Tree};
 use super::spawn::{self, ChildStdio};
 use super::win::{Event, is_code, last_error, millis, raw};
-use crate::api::process::{KILL_WAIT, WINDOWS_HANGUP_GRACE};
+use crate::api::process::WINDOWS_HANGUP_GRACE;
 use crate::{
-    CLOSE_EXTRA, Delivery, ExitStatus, INPUT_CLOSE_BOUND, LaunchSpec, NativeContext, OutputEnd,
-    PlatformError, PtyChild, PtyControl, PtyInput, PtyOutput, PtySize, PtySystem, RESIZE_BOUND,
-    SPAWN_BOUND, Settled, Signal, Stage, StopReport, TerminalState,
+    CLOSE_EXTRA, Delivery, INPUT_CLOSE_BOUND, LaunchSpec, NativeContext, OutputEnd, PlatformError,
+    PtyChild, PtyControl, PtyInput, PtyOutput, PtySize, PtySystem, RESIZE_BOUND, SPAWN_BOUND,
+    Settled, Signal, Stage, StopReport, TerminalState,
 };
 
 const DRAIN_BOUND: Duration = Duration::from_secs(1);
@@ -906,7 +906,7 @@ impl ControlThread {
         self.tree.emit(Stage::CloseBegin);
         self.tree.emit(Stage::Hangup);
         self.start_closer();
-        let report = self.stop_tree(grace);
+        let report = self.tree.stop_job(grace);
 
         let Self {
             tree,
@@ -933,21 +933,6 @@ impl ControlThread {
         }
         tree.emit(Stage::CloseEnd { ok: report.is_ok() });
         shared.stopped.finish(report);
-    }
-
-    /// Steps 2 and 3 of 1.4.3: grace for the root and the job, then the kill.
-    fn stop_tree(&self, grace: Duration) -> Result<StopReport, PlatformError> {
-        let mut forced = false;
-        if !self.tree.settle(Instant::now() + grace) {
-            forced = true;
-            self.tree.kill()?;
-            self.tree.settle(Instant::now() + KILL_WAIT);
-        }
-        Ok(StopReport {
-            root: self.tree.status().unwrap_or(ExitStatus::Unknown),
-            forced,
-            unit: self.tree.unit(),
-        })
     }
 
     /// The pseudoconsole keeps its output open after the child exits; once the root has ended,

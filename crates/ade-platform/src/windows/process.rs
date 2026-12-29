@@ -1,7 +1,7 @@
 //! Windows process trees and survivors (contract 1.5): one job per tree, a waiter thread per root
 //! that owns the process handle, and identity by pid plus creation time.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE,
+    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -121,8 +121,7 @@ impl Host {
                         ExitStatus::Unknown
                     }
                 };
-                // Close our reference first: the job counts an ended process until the last
-                // handle to it is gone (1.5.1, "Unit empty").
+                // Release our reference before publishing exit so it cannot delay job accounting.
                 drop(process);
                 trace.emit(&tag, Some(pid), Stage::Exit(status.clone()));
                 exit.record(status);
@@ -174,6 +173,38 @@ pub(super) struct Tree {
     exit: Arc<Exit>,
 }
 
+/// One stop's observations, kept across the grace and kill phases.
+#[derive(Default)]
+struct StopMembers {
+    // A held handle pins its PID. None keeps an unverified PID outstanding even if it
+    // disappears from the list, so a later zero count cannot stand in for its exit.
+    processes: HashMap<u32, Option<OwnedHandle>>,
+}
+
+impl StopMembers {
+    fn poll(&mut self, job: &Job, deadline: Instant) -> bool {
+        let complete = if let Ok((pids, complete)) = job.pids(deadline) {
+            for pid in pids {
+                let process = self.processes.entry(pid).or_default();
+                if process.is_none() && Instant::now() <= deadline {
+                    *process = open_job_member(job.raw(), pid).ok().flatten();
+                }
+            }
+            complete
+        } else {
+            false
+        };
+        self.processes.retain(|_, process| {
+            process.as_ref().is_none_or(|process| {
+                // SAFETY: the entry owns the process handle through the zero-timeout wait.
+                let result = unsafe { WaitForSingleObject(raw(process), 0) };
+                result != WAIT_OBJECT_0
+            })
+        });
+        complete
+    }
+}
+
 impl Tree {
     pub(super) fn emit(&self, stage: Stage) {
         self.trace.emit(&self.tag, Some(self.identity.pid), stage);
@@ -205,17 +236,21 @@ impl Tree {
             .map_err(|e| PlatformError::io("terminate the job", e))
     }
 
-    /// True once the root's status is recorded and the job counts no process, polled until
-    /// `deadline`.
-    pub(super) fn settle(&self, deadline: Instant) -> bool {
+    /// Proves the root, accounting and every observed member have settled within this phase.
+    fn settle(&self, deadline: Instant, members: &mut StopMembers) -> bool {
         loop {
-            if self.status().is_some() && matches!(self.job.active(), Ok(0)) {
+            // Read the count before collecting again, so accepting zero includes a list
+            // sampled after that count.
+            let empty = matches!(self.job.active(), Ok(0));
+            let complete = members.poll(&self.job, deadline);
+            if empty && complete && members.processes.is_empty() && self.status().is_some() {
                 return true;
             }
-            if Instant::now() >= deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return false;
             }
-            thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
+            thread::sleep(POLL.min(remaining));
         }
     }
 
@@ -315,19 +350,42 @@ impl Tree {
         }
     }
 
-    /// The piped stop of 1.6: nothing is sent first; up to `grace` for the root to end and the
-    /// job to empty, then the job is killed and given `KILL_WAIT`.
-    fn stop_piped(&self, grace: Duration) -> Result<StopReport, PlatformError> {
-        let mut forced = false;
-        if !self.settle(Instant::now() + grace) {
-            forced = true;
+    /// The shared job stop for piped children and PTYs. A PTY starts its console closer first.
+    pub(super) fn stop_job(&self, grace: Duration) -> Result<StopReport, PlatformError> {
+        let mut members = StopMembers::default();
+        let grace_deadline = Instant::now() + grace;
+        // Zero grace still makes one immediate check, so an already settled tree needs no kill.
+        let graceful = self.settle(grace_deadline, &mut members)
+            && (grace.is_zero() || Instant::now() <= grace_deadline);
+        let forced = !graceful;
+        let settled = if forced {
+            let deadline = Instant::now() + KILL_WAIT;
+            // TerminateJobObject can remove members from the list before their handles signal.
+            let pre_kill_list_complete = members.poll(&self.job, deadline);
             self.kill()?;
-            self.settle(Instant::now() + KILL_WAIT);
-        }
+            self.settle(deadline, &mut members)
+                && pre_kill_list_complete
+                && Instant::now() <= deadline
+        } else {
+            true
+        };
+        // Drop remaining references before the standalone unit check. It can still diagnose
+        // live members, but its accounting-only Empty cannot override the stop proof.
+        drop(members);
+        let unit = if settled {
+            UnitState::Empty
+        } else {
+            match self.unit() {
+                UnitState::Empty => UnitState::Unknown {
+                    reason: "the stop could not prove every job member had exited",
+                },
+                unit => unit,
+            }
+        };
         Ok(StopReport {
             root: self.status().unwrap_or(ExitStatus::Unknown),
             forced,
-            unit: self.unit(),
+            unit,
         })
     }
 
@@ -416,7 +474,7 @@ impl StopTree for PipedStop {
         if let Some(report) = &*done {
             return Ok(report.clone());
         }
-        let report = self.tree.stop_piped(grace)?;
+        let report = self.tree.stop_job(grace)?;
         *done = Some(report.clone());
         Ok(report)
     }
@@ -708,6 +766,11 @@ pub(super) fn member_identity(job: HANDLE, pid: u32) -> io::Result<Option<Proces
 /// `pid` from a job's list, opened with query access and checked as `member_identity` says:
 /// None when it has ended, is gone, or is not in `job`.
 fn open_member(job: HANDLE, pid: u32) -> io::Result<Option<OwnedHandle>> {
+    Ok(open_job_member(job, pid)?.filter(|process| !signaled(raw(process))))
+}
+
+/// An openable member, including one whose handle has already signaled.
+fn open_job_member(job: HANDLE, pid: u32) -> io::Result<Option<OwnedHandle>> {
     let process = match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
         Ok(Some(process)) => process,
         Ok(None) => return Ok(None),
@@ -717,10 +780,7 @@ fn open_member(job: HANDLE, pid: u32) -> io::Result<Option<OwnedHandle>> {
     let mut inside = 0;
     // SAFETY: a process handle with query access, ADE's own job handle and an output BOOL.
     check(unsafe { IsProcessInJob(raw(&process), job, &mut inside) })?;
-    if inside == 0 || signaled(raw(&process)) {
-        return Ok(None);
-    }
-    Ok(Some(process))
+    Ok((inside != 0).then_some(process))
 }
 
 #[cfg(test)]
