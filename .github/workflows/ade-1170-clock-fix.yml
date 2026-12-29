@@ -1,0 +1,67 @@
+name: ADE-1170 Continue press times (fix)
+
+on:
+  push:
+    branches: [real/ade-1170-clock-fix]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Continue press times (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: fix
+            mode: native
+            features: sandbox
+          - arm: fix
+            mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "c4033529753ddbfa5ec6ef140bb5e5de6fae3aa6"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/ade-1170-clock-fix.yml
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Measure Claude payer and quota checks
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          prefix=ipc::control::tests::account_plan::standing::limit_move::threshold::threshold_continue_
+          names=("$prefix")
+          expected=12
+          result=0
+          cargo test --locked -p ade-core --lib --features "$FEATURES" -- "${names[@]}" --show-output 2>&1 | tee continue.log || result=$?
+          grep -Fx "running $expected tests" continue.log
+          grep -Fq "ADE-1170 Claude Continue Token press_ms=" continue.log
+          grep -Fq "ADE-1170 Claude Continue SilentPayer press_ms=" continue.log
+          exit "$result"
