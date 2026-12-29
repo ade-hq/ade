@@ -1,0 +1,69 @@
+name: ADE-1131 Codex reset dates
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1131-dates]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Check both resets (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: dated
+            mode: native
+            features: sandbox
+            revision: 1e6387caf6cd4d5458a2bd899b6a09d332811fb0
+            tree: 1431c7a221ec9e2feb435a1131ea14b830af2bda
+          - arm: dated
+            mode: loopback
+            features: test-loopback,sandbox
+            revision: 1e6387caf6cd4d5458a2bd899b6a09d332811fb0
+            tree: 1431c7a221ec9e2feb435a1131ea14b830af2bda
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+          test "$(git rev-parse HEAD^{tree})" = "${{ matrix.tree }}"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: A reset after the answer releases the stop, one before it leaves the question open
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          suite=ipc::control::tests::account_plan::dispatch_wake::stop_after_question
+          released=a_stop_ends_with_the_reset_that_a_later_answer_named
+          held=an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agent
+          cargo test --locked -p ade-core --lib --features "$FEATURES" -- --exact "$suite::$released" "$suite::$held" --show-output | tee decisions.log
+          grep -Fq "::$released ... ok" decisions.log
+          grep -Fq "::$held ... ok" decisions.log
+          grep -Fq "test result: ok. 2 passed; 0 failed; 0 ignored;" decisions.log
