@@ -1,0 +1,101 @@
+name: ADE-1138 personal stop and vendor refusal
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1138-join-b1]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Check four decisions (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: before
+            mode: native
+            features: sandbox
+            revision: efa384ad0ce63f24c13338120bb63da9226bd2a7
+            tree: 69c5e0736514f69fc00634bc2649c5d3f3ded969
+          - arm: before
+            mode: loopback
+            features: test-loopback,sandbox
+            revision: efa384ad0ce63f24c13338120bb63da9226bd2a7
+            tree: 69c5e0736514f69fc00634bc2649c5d3f3ded969
+          - arm: after
+            mode: native
+            features: sandbox
+            revision: f429a959e6d659a63ebab02a3da21521aad4e5de
+            tree: c82139c30cf906d534ca0568559c6112de123538
+          - arm: after
+            mode: loopback
+            features: test-loopback,sandbox
+            revision: f429a959e6d659a63ebab02a3da21521aad4e5de
+            tree: c82139c30cf906d534ca0568559c6112de123538
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+          test "$(git rev-parse HEAD^{tree})" = "${{ matrix.tree }}"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Verify the first refusal and both controls
+        env:
+          FEATURES: ${{ matrix.features }}
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          suite=ipc::control::tests::account_plan::paid_sign_in::unpressed::agents_relaunch::refused_starts::join_b1
+          errors=0
+          check_case() {
+            local name="$1" expected="$2" log="$RUNNER_TEMP/$1.log" rc=0
+            cargo test --locked -p ade-core --lib --features "$FEATURES" "$suite::$name" -- --exact --show-output > "$log" 2>&1 || rc=$?
+            cat "$log"
+            if [[ "$ARM" == before && "$expected" == red ]]; then
+              if [[ $rc == 101 ]] &&
+                 grep -Fq "::$name ... FAILED" "$log" &&
+                 grep -Fq "test result: FAILED. 0 passed; 1 failed; 0 ignored;" "$log" &&
+                 grep -Fq 'right: "stopped_by_person"' "$log"; then
+                echo "EXPECTED $name"
+                return
+              fi
+            elif [[ $rc == 0 ]] &&
+                 grep -Fq "::$name ... ok" "$log" &&
+                 grep -Fq "test result: ok. 1 passed; 0 failed; 0 ignored;" "$log"; then
+              echo "PASS $name"
+              return
+            fi
+            echo "::error::Unexpected outcome for $name in $ARM"
+            errors=$((errors+1))
+          }
+          check_case person_stop_precedes_the_full_plan_when_a_lead_starts_for_a_task red
+          check_case person_stop_precedes_the_full_plan_with_an_older_relaunch_approval red
+          check_case person_stop_during_the_vendor_question_leaves_no_refusal green
+          check_case approval_after_person_stop_still_records_the_vendor_refusal green
+          test "$errors" -eq 0
