@@ -1,0 +1,99 @@
+name: ADE-1060 Windows member lifetime and stop reports
+on:
+  push:
+    branches: [DXVSI/probe-ade-1060-stop-proof]
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_TERM_COLOR: never
+      GONE: windows::process::tests::settle_rechecks_a_gone_member_absent_from_the_job
+      MEMBER: windows::process::tests::piped_stop_waits_for_a_live_job_member
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 1bc56c926e731faf88266b1d76624e1dd9afd0ff
+          persist-credentials: false
+      - name: First repair must fail on the unresolved PID after setup
+        run: |
+          set -euo pipefail
+          node scripts/check-public.mjs
+          git show -s --format="%H %T"
+          rc=0
+          cargo test --locked -p ade-platform --lib -- --exact "$GONE" --nocapture > gone.log 2>&1 || rc=$?
+          cat gone.log
+          test "$rc" = 101
+          grep -Fq "settle must clear gone PID" gone.log
+          grep -Fq "within grace" gone.log
+          grep -Fq "test result: FAILED. 0 passed; 1 failed; 0 ignored;" gone.log
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 6b5b499502e672212dd59690075521f4f51b2482
+          persist-credentials: false
+      - name: Compile v2 and verify the vanished PID
+        id: build
+        run: |
+          set -euo pipefail
+          node scripts/check-public.mjs
+          git show -s --format="%H %T"
+          cargo clippy --locked -p ade-platform --tests -- -D warnings
+          cargo test --locked -p ade-platform --lib --no-run --message-format=json-render-diagnostics > build.jsonl
+          node -e '
+            const rows = require("fs").readFileSync("build.jsonl", "utf8").trim().split("\n").map(line => JSON.parse(line));
+            const bins = rows.filter(row => row.reason === "compiler-artifact" && row.target.name === "ade_platform" && row.profile.test && row.executable);
+            if (bins.length !== 1) throw Error("expected one platform binary");
+            console.log(bins[0].executable);
+          ' > binary.txt
+          bin=$(cygpath -u "$(tr -d '\r\n' < binary.txt)")
+          "$bin" --exact "$GONE" --show-output | tee gone.log
+          grep -Fq "$GONE ... ok" gone.log
+          grep -Fq "test result: ok. 1 passed; 0 failed; 0 ignored;" gone.log
+      - name: Run the original stop case 30 times
+        run: |
+          set -euo pipefail
+          bin=$(cygpath -u "$(tr -d '\r\n' < binary.txt)")
+          test -x "$bin"
+          bad=0
+          unknown=0
+          for round in {1..30}; do
+            echo "Round $round"
+            rc=0
+            "$bin" --exact "$MEMBER" --nocapture --test-threads=1 > round.log 2>&1 || rc=$?
+            cat round.log
+            if grep -Fq 'unit: Unknown' round.log; then unknown=$((unknown + 1)); fi
+            if [[ $rc != 0 ]] || ! grep -Eq 'Windows settle member .*forced: true, unit: Empty .*wait=0x0, fixture lock=Ok' round.log || ! grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' round.log; then
+              bad=$((bad + 1))
+            fi
+          done
+          echo "30 attempts, Unknown=$unknown, unsuccessful=$bad"
+          test "$bad" = 0
+      - name: Windows platform suite
+        if: always() && !cancelled() && steps.build.outcome == 'success'
+        timeout-minutes: 8
+        run: cargo test --locked -p ade-platform --no-fail-fast
+      - name: Install pinned Bun
+        if: always() && !cancelled() && steps.build.outcome == 'success'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Managed stop cases
+        if: always() && !cancelled() && steps.build.outcome == 'success'
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun run build
+          suite=local_models::managed::tests
+          first=stop_ends_a_hanging_start_and_the_same_package_starts_again
+          second=stop_during_an_update_keeps_the_old_version_selected_and_starts_nothing
+          third=stop_during_the_way_back_of_an_update_leaves_the_old_version_whole
+          cargo test --locked -p ade-core --lib --features sandbox -- --exact "$suite::$first" "$suite::$second" "$suite::$third" --show-output | tee managed.log
+          for name in "$first" "$second" "$third"; do grep -Fq "$suite::$name ... ok" managed.log; done
+          grep -Fq "test result: ok. 3 passed; 0 failed; 0 ignored;" managed.log
