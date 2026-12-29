@@ -146,3 +146,24 @@ test("ADE-976 explains a lost crash exit only when no return is underway", async
     await page.close();
   }
 });
+
+test(
+  "ADE-976 Russian stopped card frames",
+  { tag: "@webkit" },
+  async ({ context }, info) => {
+    for (const width of [390, 1200]) {
+      const page = await context.newPage();
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const card = await openStopped(page, "core_crash", "idle", "ru");
+      const note = card.getByText(advice.ru, { exact: true });
+      await expect(note).toBeVisible();
+      await note.scrollIntoViewIfNeeded();
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({
+        path: info.outputPath(`ade-976-stopped-crash-ru-${width}.png`),
+        animations: "disabled",
+      });
+      await page.close();
+    }
+  },
+);

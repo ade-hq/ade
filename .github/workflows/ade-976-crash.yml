@@ -1,0 +1,47 @@
+name: ADE-976 Russian crash frames
+on:
+  push:
+    branches: [real/ade-976-crash]
+permissions:
+  contents: read
+jobs:
+  trace:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_BROWSER_TIMINGS: "1"
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = 2ea4beb17cd51292059a5fc27c9cc66b57b8cdc9
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Stopped cards at 390 and 1200
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code HEAD^ -- ui/src scripts
+          bash scripts/browser-e2e.sh --project=webkit --workers=1 --retries=0 --reporter=list \
+            --grep 'ADE-976 Russian stopped card frames' ui/e2e/unrecorded-exit.spec.ts | tee cases.log
+          grep -F '1 passed' cases.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-976-crash
+          path: artifacts/browser/
+          if-no-files-found: error
