@@ -661,13 +661,25 @@ pub(crate) fn after_exit(
     {
         return Ok(AfterExit::MoveTells);
     }
-    // Start-up settles the generation before it reads what the adapter held.
-    let at_limit = at_limit
-        || store
-            .claude_generation(&generation.terminal_id, generation.n)?
-            .is_some_and(|adapter| {
-                adapter.profile.current() && crate::store::held_limit(&adapter).is_some()
-            });
+    let at_limit = if at_limit {
+        true
+    } else if let Some(mut adapter) =
+        store.claude_generation(&generation.terminal_id, generation.n)?
+    {
+        // At startup the task's exit decision precedes the adapter save.
+        if adapter.binding.client == AccountClient::Codex
+            && matches!(
+                generation.end_reason,
+                Some(EndReason::CoreCrash | EndReason::Reboot)
+            )
+            && let Some(at) = generation.ended_at
+        {
+            store.read_recovered_turn_end(&generation.terminal_id, &mut adapter, at)?;
+        }
+        adapter.profile.current() && crate::store::held_limit(&adapter).is_some()
+    } else {
+        false
+    };
     if let Some(episode) = store.open_episode(&role)? {
         return Ok(if keeps(store, &episode, generation, drains, at_limit)? {
             AfterExit::SameStop

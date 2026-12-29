@@ -1745,10 +1745,13 @@ impl Manager {
             }
             captured = handovers::capture(service, &store, &row, &adapter)?;
             if adapter.profile.current() {
+                adapter.read_turn_end_through(at);
                 limited = store
                     .limit_at_end(&row.id, &adapter)
                     .map_err(store_failure)?;
-                adapter.read_turn_end();
+                if adapter.binding.client == AccountClient::Codex {
+                    drain_at_limit = limited.is_some();
+                }
             }
             confirm_notices(&mut store, &row.id, &adapter)?;
             adapter.end(at);

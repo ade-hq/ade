@@ -1265,3 +1265,107 @@ fn a_codex_that_goes_on_from_an_earlier_generations_stop_keeps_none_of_its_own()
         "it took an earlier stop for its own"
     );
 }
+
+#[test]
+fn codex_exit_keeps_a_limit_written_after_the_last_poll() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut state, path) = codex(root.path());
+    let started = (AT + 10, json!({"type": "task_started", "turn_id": "cut"}));
+    write_rollout(&path, std::slice::from_ref(&started));
+    codex_binding::follow_rollout(&mut state, AT + 20);
+    assert_eq!(state.binding.state, AdapterState::Running);
+
+    let stopped = AT + 30;
+    let limit = json!({
+        "type": "task_complete", "turn_id": "cut",
+        "error": {"codex_error_info": "usage_limit_exceeded"},
+    });
+    write_rollout(&path, &[started, (stopped, limit)]);
+    // No poll between the record and exit. Use the reader called by the PTY finalizer.
+    state.read_turn_end();
+    state.end(AT + 40);
+
+    assert_eq!(
+        state.turn.end.as_ref().and_then(|end| end.code.as_deref()),
+        Some("usage_limit_exceeded")
+    );
+    assert_eq!(state.ended_well_at(), None);
+    assert_eq!(
+        state.ended_at_limit_since,
+        Some(stopped),
+        "the final rollout read lost the stop"
+    );
+    assert_eq!(state.ended_in, Some(AdapterState::AtLimit));
+}
+
+fn qwen_prompt_after_late_billing_record(
+    home: &Path,
+    prompt: &str,
+    status: u16,
+    auth: &str,
+) -> Agent {
+    let record = home
+        .join("projects/shop/chats")
+        .join(format!("{SESSION}.jsonl"));
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "").unwrap();
+    let mut agent = Agent {
+        state: generation(AccountClient::QwenCode, home),
+        source: AdapterReportSource::QwenHook,
+    };
+    let start = json!({"source": "startup", "transcript_path": record});
+    assert!(agent.report("SessionStart", start, AT));
+    assert!(agent.report("UserPromptSubmit", json!({"prompt_id": "cut"}), AT + 10));
+
+    let failure = json!({"prompt_id": "cut", "error": "billing_error"});
+    assert!(agent.report("StopFailure", failure, AT + 20));
+    assert_eq!(agent.state.binding.state, AdapterState::WaitingInput);
+    assert!(agent.state.take_effects().is_empty());
+
+    let late = json!({
+        "type": "system", "subtype": "ui_telemetry", "systemPayload": {"uiEvent": {
+            "event.name": "qwen-code.api_error", "prompt_id": prompt,
+            "status_code": status, "auth_type": auth,
+            "error_message": "You've used up your weekly credits.",
+        }},
+    });
+    std::fs::write(&record, format!("{late}\n")).unwrap();
+    let next = json!({"prompt_id": "next"});
+    assert!(agent.report("UserPromptSubmit", next, AT + 30));
+    assert_eq!(agent.state.binding.state, AdapterState::Running);
+    assert!(agent.state.binding.limit.is_none());
+    assert!(!agent.state.quiet_since_limit(None));
+    agent
+}
+
+#[test]
+fn qwen_next_prompt_reads_the_previous_prompts_late_subscription_402() {
+    use crate::agents::qwen::Effect;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut agent =
+        qwen_prompt_after_late_billing_record(root.path(), "cut", 402, "qwen-subscription");
+    assert_eq!(
+        agent.state.take_effects(),
+        [Effect::QuotaExhausted],
+        "the next prompt lost the preceding subscription quota stop"
+    );
+    assert!(agent.state.left_limit().is_some());
+    assert_eq!(agent.state.ended_well_at(), None);
+}
+
+#[test]
+fn qwen_next_prompt_does_not_book_other_billing_evidence_as_subscription_quota() {
+    for (prompt, status, auth) in [
+        ("next", 402, "qwen-subscription"),
+        ("cut", 403, "qwen-subscription"),
+        ("cut", 402, "openai"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut agent = qwen_prompt_after_late_billing_record(root.path(), prompt, status, auth);
+        assert!(
+            agent.state.take_effects().is_empty(),
+            "{prompt} {status} {auth}"
+        );
+    }
+}

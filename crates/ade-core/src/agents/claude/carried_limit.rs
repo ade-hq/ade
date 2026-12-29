@@ -37,6 +37,16 @@ impl Generation {
             .filter(|left| self.ended_well_at().is_none_or(|at| at <= left.since))
     }
 
+    /// The rollout can show a stop that the display never stood at.
+    pub(in crate::agents) fn remember_left_limit(&mut self, since: i64) {
+        if self.left_limit().is_none_or(|left| since > left.since) {
+            self.left_limit = Some(LeftLimit {
+                since,
+                resets_at: None,
+            });
+        }
+    }
+
     /// Keep the stop that this generation stands at, before anything of it changes. An earlier
     /// generation keeps its own.
     pub(crate) fn leaves_limit(&mut self) {

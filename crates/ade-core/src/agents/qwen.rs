@@ -671,10 +671,12 @@ impl Generation {
         }
         let state = match event {
             Some("UserPromptSubmit") => {
+                // The old failure's 402 can have reached the file since its hook.
+                self.success_prompt = None;
+                self.read_pending_evidence(at, true);
                 self.binding.last_error = None;
                 self.clears_limit();
                 self.quota_prompt = None;
-                self.success_prompt = None;
                 Running
             }
             Some("PermissionRequest") => WaitingApproval,
@@ -753,7 +755,11 @@ impl Generation {
     ///   is the role's limit alone.
     /// - A `Stop` is a successful turn when the prompt has a `qwen-code.api_response` with
     ///   status 200 (`Effect::TurnSucceeded`).
-    pub(crate) fn resolve_evidence(&mut self, at: i64) {
+    fn resolve_evidence(&mut self, at: i64) {
+        self.read_pending_evidence(at, false);
+    }
+
+    fn read_pending_evidence(&mut self, at: i64, next_prompt: bool) {
         if self.quota_prompt.is_none() && self.success_prompt.is_none() {
             return;
         }
@@ -773,9 +779,14 @@ impl Generation {
             match evidence.error {
                 Some(error) if error.status == PAYMENT_REQUIRED => {
                     self.quota_prompt = None;
+                    let subscription = error.is_subscription_quota();
+                    // The new prompt has left a provider-only 402 behind. It says
+                    // nothing about the subscription selected for the generation.
+                    if next_prompt && !subscription {
+                        return;
+                    }
                     // The mark of this very failure, when nothing came after it.
                     self.limit_input = self.quota_mark.take();
-                    let subscription = error.is_subscription_quota();
                     self.binding.limit = Some(AdapterLimit {
                         kind: if subscription {
                             AdapterLimitKind::UsageLimit
