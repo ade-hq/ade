@@ -460,6 +460,7 @@ fn apply_rollout(state: &mut Generation, rollout: &RolloutState, at: i64) {
         let since = carry
             .filter(|one| one.resets_at.is_none())
             .map(|one| one.since);
+        let previous_end = own_turn_ended_at(state);
         follow_turn(state, rollout);
         let clears = carried
             && since.is_none_or(|since| {
@@ -484,10 +485,11 @@ fn apply_rollout(state: &mut Generation, rollout: &RolloutState, at: i64) {
             state.state(rollout.shown, shown_at);
         } else if let Some(since) = shown_limit
             && let Some(began) = rollout.began
+            && previous_end.is_none_or(|end| end < began)
             && parse_limit_timestamp(&state.binding.state_since)
                 .is_some_and(|old| old < began && began <= since)
         {
-            // Several records can report the same stop. A new turn can meet a new one.
+            // The start of an already recorded turn cannot make its stop new again.
             state.binding.state_since = crate::supervisor::timestamp(since);
         }
         if stood_at_carry {
