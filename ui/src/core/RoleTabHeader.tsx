@@ -1574,10 +1574,12 @@ function createRoleTab(props: RoleTabHeaderProps) {
     const wait = props.terminal.waits;
     if (wait && (undatedLimitWait(wait) || heldDispatchWait(wait))) {
       const reset = props.terminal.agent?.limit?.resets_at;
+      const letters = props.terminal.unread_mail_count ?? 0;
+      const program = props.terminal.agent?.client ?? "codex";
       return {
         line: reset
           ? `${text.limitLine(currentAccountLabel(), reset)} ${strings.waiting.undatedLimit.lettersWaiting}`
-          : undatedTabLine(wait, props.terminal.agent?.client ?? "codex"),
+          : undatedTabLine(wait, program, letters),
         restore: false,
         limit: true,
         describes: false,

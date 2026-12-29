@@ -1461,22 +1461,48 @@ impl Manager {
                         )
                 })
                 .map(|reading| reading.wait);
-            // The resumed tab can show its held letters before the account handoff is due.
+            // Mail held at an undated stop is visible on the tab before a handoff is due.
+            let undated_dispatch = if unread > 0
+                && terminal
+                    .waits
+                    .as_ref()
+                    .is_none_or(|wait| wait.reason == WaitReason::Limit)
+                && store.has_unread_dispatch(&adapter.binding.role_id)?
+            {
+                if let Some((account, limit)) =
+                    store.undated_limit(&terminal.id, terminal.generation)?
+                {
+                    let manual = !store
+                        .account(&account)?
+                        .is_some_and(|row| row.reads_undated_limits());
+                    Some((limit, manual))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let dated_dispatch = || {
+                adapter
+                    .carried()
+                    .filter(|limit| {
+                        adapter.pressed_with_held_dispatch
+                            && limit.resets_at.is_some_and(|reset| reset > at)
+                    })
+                    .cloned()
+                    .map(|limit| (limit, false))
+            };
             if terminal.waits.as_ref().is_none_or(|wait| {
                 wait.reason == WaitReason::Limit
                     && !wait
                         .id
                         .starts_with(crate::agents::waits::UNDATED_LIMIT_WAIT)
             }) && unread > 0
-                && adapter.pressed_with_held_dispatch
-                && let Some(limit) = adapter.carried()
-                && (limit.resets_at.is_some_and(|reset| reset > at)
-                    || store
-                        .undated_limit(&terminal.id, terminal.generation)?
-                        .is_some())
+                && let Some((limit, manual)) = undated_dispatch.or_else(dated_dispatch)
             {
+                let kind = if manual { "manual:" } else { "" };
                 terminal.waits = Some(crate::wire::terminals::Waits {
-                    id: format!("limit_dispatch:{}:{}", limit.generation, limit.since),
+                    id: format!("limit_dispatch:{kind}{}:{}", limit.generation, limit.since),
                     reason: WaitReason::Limit,
                     since: crate::supervisor::timestamp(limit.since),
                     obstacle: None,

@@ -520,10 +520,14 @@ async fn asks_the_person(failure: Failure) {
         let answer = scene.press(&yes).await;
         let launch = scene.started_once(&answer);
         if road == Road::Resume {
-            assert_eq!(
-                launch.args.last(),
-                Some(&scene.first.session),
-                "Codex must receive no first prompt at its limit: {:?}",
+            assert_eq!(launch.session, scene.first.session);
+            assert!(
+                launch
+                    .args
+                    .last()
+                    .unwrap()
+                    .contains(&crate::agents::open_wait::read_mail(1)),
+                "the confirmed Codex resume must bring its pending letter: {:?}",
                 launch.args
             );
         }
@@ -1167,4 +1171,50 @@ async fn a_press_on_claude_after_a_yes_asks_again_until_that_agent_has_had_a_tur
         core.launches.recv_timeout(BOUND).unwrap();
         assert!(core.launches.try_recv().is_err(), "one yes starts once");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_brings_two_held_letters_in_one_confirmed_resume() {
+    let mut scene = Scene::new(Failure::NoNetwork).await;
+    // The first dispatch already occupies the role. A note can arrive beside it.
+    let note = json!({"project_id":scene.team.project, "kind":"note",
+        "to":{"kind":"role","role_id":scene.worker["role"]["id"]},"text":"Second held letter"});
+    let given = scene
+        .team
+        .owner
+        .mutation("mail.send", note, Uuid::now_v7())
+        .await;
+    assert!(ok(&given)["message"]["id"].is_string(), "{given}");
+    assert_eq!(
+        given["result"]["message"]["delivery"]["state"], "queued",
+        "{given}"
+    );
+    assert!(scene.launches.try_recv().is_err());
+    scene.program.fail(&scene.account);
+    let press = scene.args(Road::Resume);
+    let reply = scene.press(&press).await;
+    let offer = scene.unknown(&reply);
+    let yes = scene.pages_yes(&press, &offer);
+    let started = scene.press(&yes).await;
+    let launch = scene.started_once(&started);
+    assert_eq!(launch.session, scene.first.session);
+    let prompt = launch.args.last().unwrap();
+    assert!(
+        prompt.contains(&crate::agents::open_wait::read_mail(2)),
+        "one resume must bring both held letters: {:?}",
+        launch.args
+    );
+    assert_eq!(prompt.matches("ade mail inbox").count(), 1);
+    let (mut receiver, _) = scene.core.capability(&launch).await;
+    let inbox = receiver.req("mail.inbox", json!({})).await;
+    let messages = ok(&inbox)["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2, "{inbox}");
+    assert_ne!(messages[0]["id"], messages[1]["id"], "{inbox}");
+    let ack = json!({"message_ids":[messages[0]["id"],messages[1]["id"]]});
+    ok(&receiver.req("mail.ack", ack).await);
+    let inbox = receiver.req("mail.inbox", json!({})).await;
+    assert_eq!(ok(&inbox)["messages"], json!([]), "{inbox}");
+    let replay = scene.press(&yes).await;
+    assert_eq!(replay["ok"], false, "{replay}");
+    assert!(scene.launches.try_recv().is_err(), "one yes starts once");
 }

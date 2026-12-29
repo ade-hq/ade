@@ -1351,6 +1351,8 @@ export const ru: typeof en = {
           `В правилах выбора нет модели для ${client}. Выберите аккаунт.`,
       },
       chooseAnother: "Выбрать другой аккаунт",
+      limitOfferChanged:
+        "Ничего не запущено: за это время изменился аккаунт или его лимит. Нажмите ещё раз.",
       changed: (from: string, to: string) =>
         `Агент не запущен: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
       changedRunning: (from: string, to: string, replacing?: boolean) =>
@@ -2983,6 +2985,8 @@ export const ru: typeof en = {
         `Письмо ждёт: лимит аккаунта «${account}» кончился, время сброса неизвестно. adehq проверяет сам.`,
     },
     undatedLimit: {
+      heldLetters: (count: number, manual: boolean) =>
+        `${counted(count, { one: "письмо ждёт", few: "письма ждут", many: "писем ждут", other: "письма ждут" })}: лимит аккаунта кончился, когда сбросится, неизвестно. ${manual ? "Продолжите в этой вкладке сами." : "adehq проверяет сам."}`,
       lettersWaiting: "Письма ждут.",
       many: (count: number) => `Агенты ждут: ${count}`,
       advice: (program: string) =>
@@ -2992,7 +2996,7 @@ export const ru: typeof en = {
       tab: (program: string) =>
         `Когда сбросится лимит ${program}, неизвестно. Письма ждут, adehq проверяет сам.`,
       tabWithoutReader: (program: string) =>
-        `Когда сбросится лимит ${program}, неизвестно. Письма ждут, продолжите сами.`,
+        `Когда сбросится лимит ${program}, неизвестно. Письма ждут. Продолжите в этой вкладке сами.`,
       sender: (program: string, reset?: string | null) =>
         reset
           ? `Письмо ждёт: агент на лимите ${program}, ${accountLimitReset(reset, Date.now())}.`

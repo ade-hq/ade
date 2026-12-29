@@ -203,6 +203,8 @@ export function reasonText(
   if (details.reason === "core_replaced") return text.build.replaced;
   if (details.reason === "project_paused") return text.paused.refused;
   if (details.reason === "wait_over") return text.waitOver;
+  if (code === "conflict" && details.reason === "unknown_limit_offer_changed")
+    return text.launchAccount.limitOfferChanged;
   if (code === "invalid_argument" && details.reason === "account_plan_empty")
     return strings.accounts.plan.emptySave;
   if (lacksMaker(code, details)) return text.oneMaker.refused;
