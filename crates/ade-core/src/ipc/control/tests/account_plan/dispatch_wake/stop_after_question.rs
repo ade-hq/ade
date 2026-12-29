@@ -1067,7 +1067,9 @@ async fn a_press_on_claude_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody
     let end = json!({"hook_event_name":"Stop", "session_id":launch.session});
     hook(&mut peer, terminal, "Stop", end).await;
     wait("the good turn", || {
-        (adapter(&core, terminal)?["binding"]["state"] == "waiting_input").then_some(())
+        let state = adapter(&core, terminal)?;
+        (state["binding"]["state"] == "waiting_input" && state["turn"]["done_at"].is_i64())
+            .then_some(())
     })
     .await;
     let mut args = stop(&resumed);
@@ -1122,7 +1124,9 @@ async fn a_press_on_claude_after_a_yes_asks_again_until_that_agent_has_had_a_tur
             let end = json!({"hook_event_name":"Stop", "session_id":launch.session});
             hook(&mut peer, terminal, "Stop", end).await;
             wait("the good turn", || {
-                (adapter(&core, terminal)?["binding"]["state"] == "waiting_input").then_some(())
+                let state = adapter(&core, terminal)?;
+                (state["binding"]["state"] == "waiting_input" && state["turn"]["done_at"].is_i64())
+                    .then_some(())
             })
             .await;
         } else if ended {

@@ -1067,6 +1067,20 @@ function handoverBridge({
                 const terminal = terminalOf(role)!;
                 const asked = frame.args.handover as
                   { note: string; confirm: boolean } | undefined;
+                if (
+                  !asked &&
+                  refusal?.details.reason === "claude_copy_approval" &&
+                  !frame.args.account_id
+                ) {
+                  send({
+                    t: "res",
+                    id: frame.id,
+                    ev,
+                    ok: false,
+                    error: { ...refusal, retryable: false, admitted: false },
+                  });
+                  break;
+                }
                 if (!asked) {
                   updateTerminal({
                     ...terminal,
@@ -3881,3 +3895,43 @@ for (const width of [390, 1440]) {
     });
   }
 }
+
+test("ADE-1133 a refused Continue opens Replace agent at the account field", async ({
+  page,
+}, info) => {
+  await start(page, 390, {
+    managedClaude: true,
+    terminals: [exited],
+    refusal: {
+      code: "not_ready",
+      message: "The copy needs approval",
+      details: { reason: "claude_copy_approval", account_id: secondAccountId },
+    },
+  });
+  const header = await singleAgent(page);
+  await header.getByRole("button", { name: "Запустить", exact: true }).click();
+  const refusal = page
+    .locator(".launch-refusal")
+    .filter({ hasText: "Чтобы продолжить на аккаунте" });
+  await expect(refusal).toContainText(
+    "Чтобы продолжить на аккаунте «Вторая подписка», выберите его сами в «Заменить агента».",
+  );
+  const replace = refusal.getByRole("button", {
+    name: "Заменить агента",
+    exact: true,
+  });
+  await expect(replace).toBeVisible();
+  await replace.scrollIntoViewIfNeeded();
+  await shot(page, {
+    path: info.outputPath("ade-1133-continue-refusal-ru-390.png"),
+    animations: "disabled",
+  });
+  await replace.click();
+  const form = header.getByRole("form", { name: "Заменить агента" });
+  await expect(form.getByRole("combobox", { name: "Аккаунт" })).toBeFocused();
+  await choose(form, "Аккаунт", /^Рабочий аккаунт/);
+  await choose(form, "Аккаунт", /^Вторая подписка/);
+  await expect(form.getByText(/Claude скопирует этот разговор/)).toContainText(
+    "в аккаунт «Вторая подписка»",
+  );
+});
