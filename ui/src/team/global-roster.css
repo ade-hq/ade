@@ -330,6 +330,10 @@
       var(--roster-action-width) var(--roster-arrow-width);
   }
 
+  .global-roster .agent-row[data-live] .agent-row-state {
+    white-space: normal;
+  }
+
   .global-roster .agent-row-open {
     grid-column: 8;
   }
