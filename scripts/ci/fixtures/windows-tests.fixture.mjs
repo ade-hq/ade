@@ -483,6 +483,7 @@ test("the split gate rejects a new name or an incomplete run", () => {
       "6-core-library": core,
       "7-rust-libraries": libraries,
       "8-rust-docs": docs,
+      "9-core-accounts": core,
     });
     const logDir = join(temp, "windows-unit-tests");
     mkdirSync(logDir);
@@ -528,11 +529,13 @@ test("every new Windows receipt must have its own log and exit code", () => {
     "6-core-library": part,
     "7-rust-libraries": part,
     "8-rust-docs": part,
+    "9-core-accounts": part,
   };
   for (const [id, name] of [
     ["6-core-library", "core library"],
     ["7-rust-libraries", "other libraries"],
     ["8-rust-docs", "doctests"],
+    ["9-core-accounts", "standing and paid sign-in"],
   ]) {
     for (const [change, reason] of [
       [undefined, "it did not run"],

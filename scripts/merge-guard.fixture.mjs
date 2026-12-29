@@ -109,6 +109,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     { id: 53, name: "Windows loopback and desktop unit tests" },
     { id: 54, name: "Windows loopback standing unit tests" },
     { id: 55, name: "Windows core library unit tests" },
+    { id: 58, name: "Windows standing and paid sign-in unit tests" },
     { id: 56, name: "macOS control library tests" },
     { id: 57, name: "macOS remaining loopback tests" },
   ];

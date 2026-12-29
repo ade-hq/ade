@@ -16,6 +16,7 @@ import {
   passedGate,
 } from "./ci/lane.mjs";
 import { nativeJobs } from "./ci/native-jobs.mjs";
+import { windowsLoopbackFilters } from "./ci/rust-tests.mjs";
 import { unitJobNames } from "./ci/quick-evidence.mjs";
 
 const policy = process.argv[2];
@@ -1564,6 +1565,8 @@ exit "$result"`,
     'time node scripts/ci/rust-tests.mjs macos-loopback-rest "$RUNNER_TEMP/macos-tests.json"',
   ],
 };
+const loopbackListCheck =
+  "node scripts/ci/rust-tests.mjs verify-loopback-lists || exit 1";
 const windowsTests = {
   native: {
     condition:
@@ -1589,6 +1592,13 @@ const windowsTests = {
     artifact: "ade-windows-unit-tests-core-library",
     suites: [["windows-core-library", "6-core-library", ""]],
   },
+  "native-windows-core-accounts": {
+    condition:
+      "${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}",
+    uploadWhen: "always()",
+    artifact: "ade-windows-unit-tests-core-accounts",
+    suites: [["windows-core-accounts", "9-core-accounts", ""]],
+  },
   "native-windows-loopback": {
     condition:
       "${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}",
@@ -1598,7 +1608,7 @@ const windowsTests = {
       [
         "test:rust:loopback",
         "3-loopback",
-        "--no-fail-fast -- --skip ipc::control::tests::account_plan::standing::",
+        `--no-fail-fast -- ${windowsLoopbackFilters.rest.join(" ")}`,
       ],
       ["test:rust:desktop-e2e", "4-desktop", "--no-fail-fast"],
     ],
@@ -1612,7 +1622,7 @@ const windowsTests = {
       [
         "test:rust:loopback",
         "5-loopback-standing",
-        "--no-fail-fast --lib -- ipc::control::tests::account_plan::standing::",
+        `--no-fail-fast --lib -- ${windowsLoopbackFilters.standing.join(" ")}`,
       ],
     ],
   },
@@ -1624,7 +1634,7 @@ result=0
 node scripts/ci/windows-tests.mjs --split "$RUNNER_TEMP/windows-unit-tests" || result=$?
 if ((result)); then
   echo "Windows unit test judgement is red." >> "$GITHUB_STEP_SUMMARY"
-  node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop,5-loopback-standing,6-core-library,7-rust-libraries,8-rust-docs} || true
+  node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop,5-loopback-standing,6-core-library,7-rust-libraries,8-rust-docs,9-core-accounts} || true
 else
   echo "Windows unit test judgement is green." >> "$GITHUB_STEP_SUMMARY"
 fi
@@ -1722,6 +1732,7 @@ function requireNightlyLoopback(job) {
     steps.map((step) => [step.run.trim(), step["timeout-minutes"]]),
     expected.map(([suite, file, flags]) => [
       `set +e
+${loopbackListCheck}
 bun run ${suite} ${flags} 2>&1 | tee out/${file}.log
 echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`,
       50,
@@ -1763,7 +1774,7 @@ bun run ${suite} ${flags} 2>&1 | tee -i out/${file}.log
 echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`
           : `node scripts/ci/windows-disk-clock.mjs run out/${file} bash -c '
   set +e
-  ${flags ? `bun run ${suite} ${flags}` : `node scripts/ci/rust-tests.mjs ${suite}`} 2>&1 | tee -i out/${file}.log
+  ${suite === "test:rust:loopback" ? loopbackListCheck + "\n  " : ""}${flags ? `bun run ${suite} ${flags}` : `node scripts/ci/rust-tests.mjs ${suite}`} 2>&1 | tee -i out/${file}.log
   echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit
 '`,
         true,
@@ -1806,6 +1817,7 @@ echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`
               "windows-workspace-libraries",
               "windows-workspace-docs",
               "windows-core-library",
+              "windows-core-accounts",
             ]
           : suite === "test:rust:loopback"
             ? [suite, suite]

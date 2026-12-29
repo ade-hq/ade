@@ -388,7 +388,26 @@ test("the parts of the Rust tests cover each target once", () => {
       ],
       [...loopback, "--doc"],
     ],
-    "windows-core-library": [[...library, "--no-fail-fast"]],
+    "windows-core-library": [
+      [
+        ...library,
+        "--no-fail-fast",
+        "--",
+        "--skip",
+        `${accountPlan}standing::`,
+        "--skip",
+        `${accountPlan}paid_sign_in::`,
+      ],
+    ],
+    "windows-core-accounts": [
+      [
+        ...library,
+        "--no-fail-fast",
+        "--",
+        `${accountPlan}standing::`,
+        `${accountPlan}paid_sign_in::`,
+      ],
+    ],
     "windows-workspace-targets": [
       [
         "--workspace",

@@ -4,7 +4,7 @@
 //   node scripts/ci/rust-tests.mjs library|library-control|library-control-account-plan|library-standing|rest
 //   node scripts/ci/rust-tests.mjs loopback-library|loopback-tasks|loopback-account-plan|loopback-standing|loopback-rest
 // The Windows comparison collects a separate log and exit code for each workspace command.
-//   node scripts/ci/rust-tests.mjs windows-core-library|windows-workspace-targets|windows-workspace-libraries|windows-workspace-docs
+//   node scripts/ci/rust-tests.mjs windows-core-library|windows-core-accounts|windows-workspace-targets|windows-workspace-libraries|windows-workspace-docs
 // Each macOS job writes its full and selected library lists for comparison in `gate`:
 //   node scripts/ci/rust-tests.mjs macos-workspace|macos-control|macos-loopback|macos-loopback-rest <list file>
 //   node scripts/ci/rust-tests.mjs macos-lists <folder of lists>
@@ -28,6 +28,11 @@ const controlAccountPlanPaths = [
   "mail_wake",
   "paid_sign_in",
 ].map((module) => `${accountPlan}${module}::`);
+const windowsLibrary = {
+  others: "windows-core-library",
+  chosen: "windows-core-accounts",
+  paths: [...standingPaths, `${accountPlan}paid_sign_in::`],
+};
 // `paths` selects the tests in `chosen`, its second share if present, and `standing`.
 // The rest run in `others`.
 // `beside` names integration tests of ade-core that run after the part `others` and not in the rest,
@@ -72,6 +77,10 @@ const macOSLoopbackPaths = [
   "ipc::control::tests::account_plan::paid_sign_in::",
 ];
 const skipped = (paths) => paths.flatMap((path) => ["--skip", path]);
+export const windowsLoopbackFilters = {
+  rest: skipped(windowsLibrary.paths),
+  standing: windowsLibrary.paths,
+};
 const isBeside = ({ beside }, { name, kind }) =>
   kind.includes("test") && beside.includes(name);
 const standingInSecond = ({ second, standingPaths }) =>
@@ -107,7 +116,7 @@ const libraryPartNames = ({ others, chosen, second, standing }) => [
   others,
   chosen,
   ...(second ? [second.name] : []),
-  standing,
+  ...(standing ? [standing] : []),
 ];
 const isLibrary = ({ kind }) => !kind.some((name) => otherKinds.has(name));
 const needsLoopback = (target) =>
@@ -159,6 +168,7 @@ export function rustTestCommands({ packages }) {
   const [plainParts, loopbackParts] = libraryParts;
   const [targets, docs] = workspaceRest(packages);
   const coreBuild = [...select([core, ...withoutLibrary]), ...features];
+  const windowsCore = [...coreBuild, "--lib", "--no-fail-fast", "--"];
   const otherLibraries = [...select(libraries), "--lib"];
   return {
     // The packages without a library add no tests: they give the dependencies the features they
@@ -173,7 +183,10 @@ export function rustTestCommands({ packages }) {
     ],
     ...splitLibrary(loopbackParts, coreWithLoopback, core),
     "loopback-rest": loopbackRest(without(core, loopbackParts)),
-    "windows-core-library": [[...coreBuild, "--lib", "--no-fail-fast"]],
+    [windowsLibrary.others]: [
+      [...windowsCore, ...skipped(windowsLibrary.paths)],
+    ],
+    [windowsLibrary.chosen]: [[...windowsCore, ...windowsLibrary.paths]],
     "windows-workspace-targets": [[...targets, "--no-fail-fast"]],
     // Keep the desktop package selected so it still enables the platform's window feature.
     "windows-workspace-libraries": [
@@ -247,18 +260,21 @@ function listed(args) {
       stdio: ["ignore", "pipe", "inherit"],
     },
   )
-    .split("\n")
+    .split(/\r?\n/)
     .filter((line) => line.endsWith(": test"))
     .map((line) => line.slice(0, -": test".length));
 }
 
 // Check every share against the unfiltered list from the binary that is about to run.
 function requireWholeLibrary(commands, split) {
+  // Keep Cargo’s listing-only Running lines out of the Windows test receipts.
+  const names = (args) =>
+    listed(split === windowsLibrary ? ["--quiet", ...args] : args);
   const parts = Object.fromEntries(
-    libraryPartNames(split).map((part) => [part, listed(commands[part][0])]),
+    libraryPartNames(split).map((part) => [part, names(commands[part][0])]),
   );
   const [library] = commands[split.others];
-  const whole = listed(library.slice(0, library.indexOf("--")));
+  const whole = names(library.slice(0, library.indexOf("--")));
   requireEachTestOnce(whole, parts);
   const chosen = whole.filter((name) =>
     split.paths.some((path) => name.includes(path)),
@@ -391,6 +407,18 @@ function readMacOSLists(directory) {
 }
 
 function main([part, ...rest]) {
+  if (part === "verify-loopback-lists" && !rest.length) {
+    const names = (filter) =>
+      listed(["--quiet", ...coreWithLoopback, "--lib", "--", ...filter]);
+    const whole = names([]);
+    const standing = names(windowsLoopbackFilters.standing);
+    const other = names(windowsLoopbackFilters.rest);
+    requireEachTestOnce(whole, { standing, other });
+    console.log(
+      `${whole.length} loopback library tests: ${standing.length} in standing and paid sign-in, ${other.length} in the rest`,
+    );
+    return 0;
+  }
   if (part === "macos-lists" && rest.length === 1) {
     const lists = readMacOSLists(rest[0]);
     console.log(
@@ -416,11 +444,12 @@ function main([part, ...rest]) {
         `usage: rust-tests.mjs ${Object.keys(parts).join("|")}`,
         `       rust-tests.mjs ${macOS} <list file>`,
         "       rust-tests.mjs macos-lists <folder>",
+        "       rust-tests.mjs verify-loopback-lists",
       ].join("\n"),
     );
     return 64;
   }
-  const split = libraryParts.find((parts) =>
+  const split = [...libraryParts, windowsLibrary].find((parts) =>
     libraryPartNames(parts).includes(part),
   );
   if (split) {

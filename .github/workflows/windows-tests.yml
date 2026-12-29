@@ -85,14 +85,16 @@ jobs:
         timeout-minutes: 50
         run: |
           set +e
-          bun run test:rust:loopback --no-fail-fast -- --skip ipc::control::tests::account_plan::standing:: 2>&1 | tee out/3-loopback.log
+          node scripts/ci/rust-tests.mjs verify-loopback-lists || exit 1
+          bun run test:rust:loopback --no-fail-fast -- --skip ipc::control::tests::account_plan::standing:: --skip ipc::control::tests::account_plan::paid_sign_in:: 2>&1 | tee out/3-loopback.log
           echo "${PIPESTATUS[0]}" > out/3-loopback.exit
       - name: Rust loopback standing
         if: ${{ !cancelled() && steps.windows-test-temp.outcome == 'success' }}
         timeout-minutes: 50
         run: |
           set +e
-          bun run test:rust:loopback --no-fail-fast --lib -- ipc::control::tests::account_plan::standing:: 2>&1 | tee out/5-loopback-standing.log
+          node scripts/ci/rust-tests.mjs verify-loopback-lists || exit 1
+          bun run test:rust:loopback --no-fail-fast --lib -- ipc::control::tests::account_plan::standing:: ipc::control::tests::account_plan::paid_sign_in:: 2>&1 | tee out/5-loopback-standing.log
           echo "${PIPESTATUS[0]}" > out/5-loopback-standing.exit
       - name: Rust desktop
         if: ${{ !cancelled() && steps.windows-test-temp.outcome == 'success' }}

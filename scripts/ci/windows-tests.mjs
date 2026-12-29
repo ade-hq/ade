@@ -44,6 +44,11 @@ export const splitParts = [
     read: readCargo,
   },
   { id: "8-rust-docs", script: "test:rust (doctests)", read: readCargo },
+  {
+    id: "9-core-accounts",
+    script: "test:rust (standing and paid sign-in)",
+    read: readCargo,
+  },
 ];
 export const NEW_FAILURES = 3;
 const FLAKY = "[comes and goes]";
