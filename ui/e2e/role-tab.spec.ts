@@ -6756,14 +6756,9 @@ for (const language of ["ru", "en"] as const) {
           accounts: [subscription],
           catalogState,
         });
-        const visibleLabel =
-          catalogState === "built-in"
-            ? ru
-              ? "Список моделей недоступен"
-              : "Model list unavailable"
-            : ru
-              ? "Список на 15:37"
-              : "List as of 3:37 PM";
+        const visibleLabel = ru
+          ? "Список моделей недоступен"
+          : "Model list unavailable";
         for (const width of [390, 1024, 1200, 1440]) {
           await page.setViewportSize({
             width,
@@ -6799,9 +6794,24 @@ for (const language of ["ru", "en"] as const) {
           });
           const name = ru ? "Модель" : "Model";
           const picker = form.getByRole("combobox", { name });
-          await expect(
-            form.getByText(visibleLabel, { exact: true }),
-          ).toBeVisible();
+          if (catalogState === "built-in")
+            await expect(
+              form.getByText(visibleLabel, { exact: true }),
+            ).toBeVisible();
+          else {
+            await expect(form.getByText(/Список на |List as of/)).toHaveCount(
+              0,
+            );
+            const details = form.locator(".model-catalog-details");
+            await details.locator("summary").click();
+            await expect(
+              details.getByText(
+                ru ? "От поставщика моделей" : "From the model provider",
+                { exact: true },
+              ),
+            ).toBeVisible();
+            await details.locator("summary").click();
+          }
           await expect(picker).toHaveAttribute("title", "opus");
           await picker.click();
           const list = form.getByRole("listbox", { name });
@@ -6832,7 +6842,7 @@ for (const language of ["ru", "en"] as const) {
           await expect
             .poll(async () => {
               const field = await picker.boundingBox();
-              const popup = await list.boundingBox();
+              const popup = await list.locator("xpath=..").boundingBox();
               if (!field || !popup) return Number.POSITIVE_INFINITY;
               return Math.max(
                 Math.abs(field.x - popup.x),
@@ -7012,6 +7022,7 @@ test("keeps the model menu aligned after a held press", async ({
   // Hold through the 160 ms button press transition before opening on release.
   await picker.click({ delay: 200 });
   await expect(list).toBeVisible();
+  await form.locator(".model-catalog-details summary").click();
   await expect(
     form.getByText("From Claude Code settings", { exact: true }),
   ).toBeVisible();
@@ -7027,7 +7038,7 @@ test("keeps the model menu aligned after a held press", async ({
     .poll(
       async () => {
         const field = await picker.boundingBox();
-        const popup = await list.boundingBox();
+        const popup = await list.locator("xpath=..").boundingBox();
         if (!field || !popup) return Number.POSITIVE_INFINITY;
         return Math.max(
           Math.abs(field.x - popup.x),
@@ -7195,12 +7206,19 @@ test(
       name: /^(Обновить|Обновляем…)$/,
     });
     await expect(refresh).toBeVisible();
-    const before = (await time.textContent())!;
+    await expect(time).toHaveCount(0);
 
-    // The same list, read ten minutes later.
+    // A new list arrived and its version is visible after opening the picker.
     await answerWith(page, "account.model_options_refresh", {
-      default_model: "claude-opus-5-5",
-      models: [{ id: "opus", output_micros_per_mtok: null, efforts: ["high"] }],
+      default_model: "claude-opus-5-6",
+      models: [
+        {
+          id: "opus",
+          resolved_id: "claude-opus-5-6",
+          output_micros_per_mtok: null,
+          efforts: ["high"],
+        },
+      ],
       efforts: ["high"],
       catalog: {
         account_id: accountId,
@@ -7218,8 +7236,12 @@ test(
     await page.keyboard.press("Tab");
     await expect(refresh).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(time).not.toHaveText(before);
+    await expect(refresh).toHaveText("Обновить");
     await expect(refresh).toBeFocused();
+    await expect(time).toHaveCount(0);
+    await expect(
+      form.getByRole("combobox", { name: "Модель", exact: true }),
+    ).toHaveText("Claude Opus 5.6");
   },
 );
 
@@ -7258,7 +7280,9 @@ for (const width of [390, 1024, 1200, 1440, 1974]) {
       await expect
         .poll(async () => {
           const input = (await field.boundingBox())!;
-          const popup = (await list.boundingBox())!;
+          const popup = (await (
+            name === "Модель" ? list.locator("xpath=..") : list
+          ).boundingBox())!;
           return Math.max(
             Math.abs(popup.x - input.x),
             Math.abs(popup.width - input.width),
@@ -7486,7 +7510,11 @@ for (const language of ["ru", "en"] as const) {
           exact: true,
         });
         const footer = form.locator(".model-catalog-footer");
+        if (named)
+          await footer.locator(".model-catalog-details summary").click();
         await expect(footer.getByText(sentence, { exact: true })).toBeVisible();
+        if (named)
+          await footer.locator(".model-catalog-details summary").click();
         // The core calls these names stale; the person is not told that they are old.
         await expect(footer).not.toContainText(
           ru

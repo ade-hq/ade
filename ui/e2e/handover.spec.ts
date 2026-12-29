@@ -1572,23 +1572,47 @@ test("@chromium Replace switches the model row to the fresh handover plan and se
 test("@webkit Replace fits a longer Claude name after an explicit model change", async ({
   page,
 }, info) => {
+  const longAccount =
+    "Вторая подписка Claude Code для проверки длинных названий и еженедельного лимита";
   await start(page, 1440, {
     managedClaude: true,
     terminals: [idle],
     longClaudeName: true,
+    accounts: accounts.map((account) =>
+      account.id === secondAccountId
+        ? {
+            ...account,
+            label: longAccount,
+            limits: {
+              source: "claude_usage_control",
+              read_at: at,
+              verdict: "room",
+              windows: [
+                {
+                  name: "week",
+                  window_minutes: 10080,
+                  reached: false,
+                  used_percent: 22,
+                  resets_at: null,
+                },
+              ],
+            },
+          }
+        : account,
+    ),
   });
   const form = await openPanel(await singleAgent(page));
   await form
     .getByRole("radio", { name: "Новая сессия с передачей контекста" })
     .check();
   await expect(form.getByRole("combobox", { name: "Аккаунт" })).toContainText(
-    "Вторая подписка",
+    longAccount,
   );
   await choose(form, "Модель", /^Claude Opus 5\.6 \(1M\)$/);
   const model = form.getByRole("combobox", { name: "Модель", exact: true });
   await expect(model).toHaveText("Claude Opus 5.6 (1M)");
   const viewport = page.viewportSize()!;
-  for (const width of [390, 1440]) {
+  for (const width of [390, 1200, 1440]) {
     await page.setViewportSize({ ...viewport, width });
     await expectModelLabel(model, "Claude Opus 5.6 (1M)");
     await fitsWidth(page, width);
@@ -1597,6 +1621,19 @@ test("@webkit Replace fits a longer Claude name after an explicit model change",
       info.outputPath(`explicit-claude-model-${width}.png`),
       true,
     );
+    if (width !== 1440) {
+      await model.click();
+      const menu = form.getByRole("listbox", { name: "Модель", exact: true });
+      await expect(
+        menu.getByRole("option", { name: /^Claude Opus 5\.6 \(1M\)$/ }),
+      ).toBeVisible();
+      await shot(page, {
+        path: info.outputPath(`ade-1141-ru-${width}-replace-models.png`),
+        animations: "disabled",
+      });
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+    }
   }
   await form.getByRole("button", { name: "Заменить", exact: true }).click();
   await expect
@@ -3239,8 +3276,8 @@ const longNames = accounts.map((each, index) => ({
   label: `${each.label} для длинных ночных прогонов и проверок ${String(index + 1)}`,
 }));
 const notListed = {
-  ru: "нет в списке этого аккаунта",
-  en: "not in this account's list",
+  ru: "Модели нет в списке этого аккаунта. Выберите другую модель или аккаунт.",
+  en: "Missing from this account’s model list. Choose another model or account.",
 };
 const cancelName = { ru: "Отмена", en: "Cancel" };
 
@@ -3341,7 +3378,7 @@ for (const language of ["ru", "en"] as const) {
       await expect(line).toHaveCount(1);
       await expect(line).toBeInViewport();
       await expect(present).toHaveAccessibleName(
-        new RegExp(`${notListed[language]}$`),
+        new RegExp(`${notListed[language].replaceAll(".", "\\.")}$`),
       );
       await fitsWidth(page, width);
       await shot(page, {
@@ -3379,7 +3416,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     });
     // Its second line says when the account's list lacks it (ADE-478).
     const savedModel = menu.getByRole("option", { name: /^Claude Opus 5\.5/ });
-    const absent = savedModel.getByText("нет в списке этого аккаунта", {
+    const absent = savedModel.getByText(notListed.ru, {
       exact: true,
     });
     await expect(namedDefault).toBeVisible();
@@ -3598,7 +3635,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     await expect(added).toBeVisible();
     await expect(model).toHaveAttribute("aria-expanded", "true");
     await expect(saved).toHaveAttribute("aria-disabled", "true");
-    await expect(saved).toHaveAccessibleName(/нет в списке этого аккаунта$/);
+    await expect(saved).toHaveAccessibleName(`GPT-5.5-Codex ${notListed.ru}`);
     await expect(note).toHaveValue("Keep the Codex draft");
     await fitsWidth(page, width);
     await shot(page, {
@@ -3713,7 +3750,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     await expect(saved).toHaveAttribute("title", "gpt-5.5-codex");
     await expect(saved).toHaveAttribute("aria-selected", "true");
     await expect(saved).toHaveAttribute("aria-disabled", "true");
-    await expect(saved).toHaveAccessibleName(/not in this account's list$/);
+    await expect(saved).toHaveAccessibleName(`GPT-5.5-Codex ${notListed.en}`);
     await expect(note).toHaveValue("Keep the Codex draft");
     await fitsWidth(page, width);
     await expect(menu).toBeInViewport();

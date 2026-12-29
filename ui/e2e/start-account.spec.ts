@@ -6148,7 +6148,11 @@ async function openSmallList(
  * Presses «Обновить», which brings nothing, and says how far the button went
  * when the sentence came. The sentence is whole and said once.
  */
-async function refused(page: Page, language: Language) {
+async function refused(
+  page: Page,
+  language: Language,
+  options: Result<"account.model_options">,
+) {
   const words = catalogs[language].modelPicker;
   const refresh = page.getByRole("button", {
     name: words.refresh,
@@ -6160,7 +6164,21 @@ async function refused(page: Page, language: Language) {
   await expect(failed).toHaveCount(0);
   const before = (await refresh.boundingBox())!;
   await refresh.click();
-  await expect(failed).toHaveText(words.refreshFailed);
+  const fetched = options.catalog?.fetched_at;
+  const day = fetched ? new Date(fetched) : undefined;
+  const dated =
+    day &&
+    new Intl.DateTimeFormat(catalogs[language].locale, {
+      timeStyle: "short",
+      ...(day.toDateString() === new Date().toDateString()
+        ? {}
+        : { dateStyle: "short" }),
+      timeZone: await page.evaluate(
+        () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ),
+    }).format(day);
+  const failure = dated ? words.refreshFailedFrom(dated) : words.refreshFailed;
+  await expect(failed).toHaveText(failure);
   await expect(failed).toBeInViewport({ ratio: 1 });
   expect(
     await failed.evaluate(
@@ -6170,7 +6188,7 @@ async function refused(page: Page, language: Language) {
     ),
     "the sentence is not cut",
   ).toBe(true);
-  await expect(page.getByText(words.refreshFailed)).toHaveCount(1);
+  await expect(page.getByText(failure)).toHaveCount(1);
   const after = (await refresh.boundingBox())!;
   return Math.hypot(after.x - before.x, after.y - before.y);
 }
@@ -6235,16 +6253,18 @@ for (const language of ["ru", "en"] as const)
       test(`A refused refresh is said beside the button, which stays, over ${held} at ${width}, ${language}`, async ({
         page,
       }) => {
-        const list = await openSmallList(page, language, options(), width);
+        const snapshot = options();
+        const list = await openSmallList(page, language, snapshot, width);
         // Under a listed default, two lines high, the smallest window shows two
         // rows whole and ends in the middle of the next (ADE-884).
         const whole = width === 800 && held !== "the documented names" ? 2 : 3;
         await expect
           .poll(() => list.evaluate(wholeRows))
           .toBeGreaterThanOrEqual(whole);
-        expect(await refused(page, language), "in the open menu").toBeLessThan(
-          1,
-        );
+        expect(
+          await refused(page, language, snapshot),
+          "in the open menu",
+        ).toBeLessThan(1);
         await expect
           .poll(() => list.evaluate(wholeRows))
           .toBeGreaterThanOrEqual(whole);
@@ -6260,8 +6280,15 @@ for (const language of ["ru", "en"] as const)
         ).toBe(true);
         // Above its field the whole list stands at this size (ADE-878).
         if (width === 800) {
-          await expect(list.getByRole("option")).toHaveCount(6);
-          await expect.poll(() => list.evaluate(wholeRows)).toBe(6);
+          if (held === "the documented names") {
+            await expect(list.getByRole("option")).toHaveCount(6);
+            await expect.poll(() => list.evaluate(wholeRows)).toBe(6);
+          } else {
+            await expect(list.getByRole("option")).toHaveCount(10);
+            await expect
+              .poll(() => list.evaluate(wholeRows))
+              .toBeGreaterThanOrEqual(6);
+          }
         }
         await page.keyboard.press("Escape");
         await expect(list).toBeHidden();
@@ -6276,7 +6303,8 @@ for (const language of ["ru", "en"] as const)
       test(`A refused refresh under the closed field leaves its button in place, over ${held} at ${width}, ${language}`, async ({
         page,
       }) => {
-        const list = await openSmallList(page, language, options(), width);
+        const snapshot = options();
+        const list = await openSmallList(page, language, snapshot, width);
         await expect(
           page.getByRole("button", {
             name: catalogs[language].modelPicker.refresh,
@@ -6292,7 +6320,7 @@ for (const language of ["ru", "en"] as const)
             exact: true,
           })
           .evaluate((button) => button.scrollIntoView({ block: "center" }));
-        expect(await refused(page, language)).toBeLessThan(1);
+        expect(await refused(page, language, snapshot)).toBeLessThan(1);
       });
 
 /** A list with more rows than its menu has room for. */
@@ -6358,7 +6386,7 @@ for (const width of [800, 1440] as const)
       await expect(list).toBeInViewport({ ratio: 1 });
       await list.evaluate((box) => (box.scrollTop = box.scrollHeight));
       expect(
-        await list.evaluate(standsWhole, '[role="option"]:last-of-type'),
+        await list.evaluate(standsWhole, '[role="option"][data-value="other"]'),
       ).toBe(true);
     },
   );
@@ -6370,16 +6398,19 @@ test(
     const rows = long();
     const one = { ...rows, models: rows.models.slice(0, 1) };
     const list = await openSmallList(page, "ru", one);
-    // The default, the one model and «Другая модель…», with no limit of its own.
-    await expect(list.getByRole("option")).toHaveCount(3);
+    // Default, the family, its exact version and «Другая модель…» all fit.
+    await expect(list.getByRole("option")).toHaveCount(4);
+    await expect(
+      list.getByRole("option", { name: "Claude Opus 5.6", exact: true }),
+    ).toHaveAttribute("title", "claude-opus-5-6");
     expect(await list.evaluate((box) => box.style.maxBlockSize)).toBe("");
     // The page's next look at the list, and the press below, bring them all.
     await answerWith(page, "account.model_options", rows);
     await answerWith(page, "account.model_options_refresh", rows);
-    await expect(list.getByRole("option")).toHaveCount(9);
+    await expect(list.getByRole("option")).toHaveCount(12);
     await endsMidRow(list);
     // A refresh that brings nothing adds a sentence under the list.
-    await refused(page, "ru");
+    await refused(page, "ru", rows);
     await endsMidRow(list);
   },
 );
@@ -6452,19 +6483,22 @@ test(
     await framesPassed(page);
     const place = await list.evaluate(firstWhole);
     // New rows above the place, and a default row of one line.
-    const model = { ...rows.models[0]!, id: "claude-opus-4-8" };
+    const model = { ...rows.models[0]!, id: "fixture-provider-model" };
     const more = {
       ...rows,
       default_model: null,
       models: [{ ...model, resolved_id: model.id }, ...rows.models],
     };
     await answerWith(page, "account.model_options", more);
-    await expect(list.getByRole("option")).toHaveCount(10);
+    await expect(list.getByRole("option")).toHaveCount(13);
+    await expect(
+      list.getByRole("option", { name: model.id, exact: true }),
+    ).toHaveAttribute("title", model.id);
     await framesPassed(page);
     expect(await list.evaluate(firstWhole)).toEqual(place);
     // A refresh that is refused adds its sentence, which takes the list's room.
     await answerWith(page, "account.model_options_refresh", more);
-    await refused(page, "ru");
+    await refused(page, "ru", more);
     await framesPassed(page);
     expect(await list.evaluate(firstWhole)).toEqual(place);
   },
@@ -6542,7 +6576,7 @@ test("A model menu keeps the side it opened on @webkit", async ({ page }) => {
     ...rows,
     models: rows.models.slice(1),
   });
-  await refused(page, "ru");
+  await refused(page, "ru", rows);
   await framesPassed(page);
   expect(await sideOf(page, list)).toBe("above");
   // The field goes behind the heading: nothing of the list is drawn over it.
