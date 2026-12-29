@@ -26,19 +26,19 @@ jobs:
           package-manager-cache: false
       - run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^)" = 10aa7d6297608bc701576bb355e51b4731ba99a1
+          test "$(git rev-parse HEAD^)" = 8131e032cd393bf7ad038540c048051015b02680
           bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
       - run: bun run build
       - run: bash scripts/browser-e2e.sh --pull-image
-      - name: Six nightly WebKit checks and the payer line
+      - name: Stopped card at two widths
         shell: bash
         run: |
           set -euo pipefail
           git diff --exit-code HEAD^ -- ui/src scripts
           bash scripts/browser-e2e.sh --project=webkit --workers=1 --retries=0 --reporter=list \
-            --grep '@nightly-webkit|ADE-1090 stopped payer at 390' ui/e2e/recovery-start.spec.ts | tee cases.log
-          grep -F '7 passed' cases.log
+            --grep 'ADE-1090 stopped payer at 390' ui/e2e/recovery-start.spec.ts | tee cases.log
+          grep -F '1 passed' cases.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

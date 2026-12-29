@@ -493,8 +493,16 @@ test("ADE-1090 stopped payer at 390 @webkit", async ({ page }, info) => {
       .getByRole("button", { name: newStart, exact: true }),
   ).toBeEnabled();
   await page.evaluate(() => document.fonts.ready);
-  await shot(page, {
-    path: info.outputPath("ade-1090-payer-ru-390.png"),
-    animations: "disabled",
-  });
+  const buttons = page.locator(".stopped-role .role-tab-start-actions");
+  for (const width of [390, 1200]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(
+      buttons.locator(".dialogue-mode-buttons button"),
+    ).toBeVisible();
+    await buttons.evaluate((row) => row.scrollIntoView({ block: "center" }));
+    await shot(page, {
+      path: info.outputPath(`ade-1090-buttons-ru-${width}.png`),
+      animations: "disabled",
+    });
+  }
 });
