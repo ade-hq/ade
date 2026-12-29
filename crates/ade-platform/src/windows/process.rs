@@ -919,6 +919,76 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn settle_rechecks_a_gone_member_absent_from_the_job() {
+        let job = Job::new().expect("create a job");
+        let mut env = crate::Environment::new();
+        env.set(
+            "SystemRoot",
+            std::env::var_os("SystemRoot").expect("SystemRoot"),
+        );
+        let cmd = spawn::system_file("cmd.exe").expect("the system command interpreter");
+        let spec = LaunchSpec {
+            program: PathBuf::from(OsString::from_wide(&cmd)),
+            args: vec!["/D".into(), "/C".into(), "exit".into(), "0".into()],
+            cwd: std::env::temp_dir(),
+            env,
+            tag: "windows-settle-gone".into(),
+            sandbox: None,
+        };
+        let stdio = [
+            null_device().expect("NUL"),
+            null_device().expect("NUL"),
+            null_device().expect("NUL"),
+        ];
+        let pipes = [raw(&stdio[0]), raw(&stdio[1]), raw(&stdio[2])];
+        let root = spawn::create(&spec, &job, ChildStdio::Pipes(pipes)).expect("start the root");
+        let pid = root.pid;
+        let context = NativeContext {
+            root_override: None,
+            instance_suffix: None,
+            paths_override: None,
+            probe_exe: None,
+            trace: Arc::new(Trace::new(Vec::new(), None)),
+            shared: Mutex::default(),
+        };
+        let host = Host::new(&context).expect("create the process host");
+        let tree = host.adopt(&spec, job, root).expect("adopt the root");
+        let ready_by = Instant::now() + Duration::from_secs(10);
+        assert_eq!(
+            tree.wait(ready_by.saturating_duration_since(Instant::now())),
+            Some(ExitStatus::WindowsCode { code: 0 }),
+            "the root exits and its waiter closes the original handle",
+        );
+        loop {
+            let (pids, complete) = tree.job.pids(ready_by).expect("list the job");
+            if complete
+                && pids.is_empty()
+                && tree.job.active().expect("read the job count") == 0
+                && open_process(pid, PROCESS_SYNCHRONIZE)
+                    .expect("look up the exited root")
+                    .is_none()
+            {
+                break;
+            }
+            let remaining = ready_by.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "setup: job or root PID is still present"
+            );
+            thread::sleep(POLL.min(remaining));
+        }
+
+        let mut members = StopMembers {
+            processes: HashMap::from([(pid, None)]),
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        assert!(
+            tree.settle(deadline, &mut members) && Instant::now() <= deadline,
+            "settle must clear gone PID {pid} from an empty job within grace",
+        );
+    }
+
     /// A pid taken from a job's list counts only while the process behind it is in that job
     /// (1.5.2): this process is not in the test's job, and a child assigned to it is.
     #[test]
