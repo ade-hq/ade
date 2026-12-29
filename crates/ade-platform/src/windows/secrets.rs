@@ -1,7 +1,7 @@
 //! Windows Credential Manager (contract section 6).
 
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use windows_sys::Win32::Foundation::{ERROR_NO_SUCH_LOGON_SESSION, ERROR_NOT_FOUND, GetLastError};
 use windows_sys::Win32::Security::Credentials::{
@@ -16,6 +16,14 @@ use crate::{
 };
 
 const PREFIX: &str = "ADE/";
+const MUTATION_ATTEMPTS: usize = 3;
+
+// Credential Manager instances in this process share a credential set.
+static STORE_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_store() -> MutexGuard<'static, ()> {
+    STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 pub(crate) fn secret_store(
     _ctx: &Arc<NativeContext>,
@@ -27,6 +35,7 @@ struct CredentialManager;
 
 impl SecretStore for CredentialManager {
     fn status(&self) -> SecretStoreState {
+        let _guard = lock_store();
         // The namespace itself is reserved. A missing entry still proves the
         // session has a credential set, without enumerating stored values.
         match read(&wide(PREFIX)) {
@@ -43,24 +52,12 @@ impl SecretStore for CredentialManager {
         key: &SecretKey,
         _interaction: Interaction,
     ) -> Result<Option<SecretValue>, PlatformError> {
-        let Some(buffer) = read(&target(key)?)? else {
+        let target = target(key)?;
+        let _guard = lock_store();
+        let Some(buffer) = read(&target)? else {
             return Ok(None);
         };
-        // SAFETY: CredReadW initialized this credential in the live buffer.
-        let credential = unsafe { &*buffer.entries()[0] };
-        let bytes = if credential.CredentialBlobSize == 0 {
-            Vec::new()
-        } else {
-            // SAFETY: the nonempty blob is inside the same live allocation.
-            unsafe {
-                std::slice::from_raw_parts(
-                    credential.CredentialBlob,
-                    credential.CredentialBlobSize as usize,
-                )
-            }
-            .to_vec()
-        };
-        SecretValue::new(bytes).map(Some)
+        SecretValue::new(buffer.read_blob().to_vec()).map(Some)
     }
 
     fn set(
@@ -88,25 +85,48 @@ impl SecretStore for CredentialManager {
             Persist: CRED_PERSIST_LOCAL_MACHINE,
             ..Default::default()
         };
-        // SAFETY: all input fields are valid for the call. CredWriteW only
-        // reads the input blob, which remains owned by the zeroizing value.
-        if unsafe { CredWriteW(&credential, 0) } == 0 {
-            return Err(last_error("CredWriteW"));
+        let _guard = lock_store();
+        for _ in 0..MUTATION_ATTEMPTS {
+            // SAFETY: all input fields are valid for the call. CredWriteW only
+            // reads the input blob, which remains owned by the zeroizing value.
+            if unsafe { CredWriteW(&credential, 0) } == 0 {
+                return Err(last_error("CredWriteW"));
+            }
+            if read(&target)?.is_some_and(|stored| stored.read_blob() == value.expose()) {
+                return Ok(());
+            }
         }
-        Ok(())
+        Err(PlatformError::io(
+            "verify credential write",
+            std::io::Error::other("could not confirm the saved value after three attempts"),
+        ))
     }
 
     fn delete(&self, key: &SecretKey, _interaction: Interaction) -> Result<bool, PlatformError> {
         let target = target(key)?;
-        // SAFETY: target is NUL-terminated and lives through the call.
-        if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0 {
-            return Ok(true);
+        let _guard = lock_store();
+        let mut was_present = false;
+        for _ in 0..MUTATION_ATTEMPTS {
+            // SAFETY: target is NUL-terminated and lives through the call.
+            let deleted = if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0 {
+                true
+            } else {
+                missing_or_error("CredDeleteW", false)?
+            };
+            if read(&target)?.is_none() {
+                return Ok(was_present || deleted);
+            }
+            was_present = true;
         }
-        missing_or_error("CredDeleteW", false)
+        Err(PlatformError::io(
+            "verify credential deletion",
+            std::io::Error::other("credential still present after three attempts"),
+        ))
     }
 
     fn list(&self, _interaction: Interaction) -> Result<SecretList, PlatformError> {
         let filter = wide(&format!("{PREFIX}*"));
+        let _guard = lock_store();
         let mut count = 0;
         let mut entries = ptr::null_mut();
         let mut list = SecretList {
@@ -210,6 +230,21 @@ enum CredentialBuffer {
 }
 
 impl CredentialBuffer {
+    fn read_blob(&self) -> &[u8] {
+        // SAFETY: callers use the buffer from CredReadW, so it owns one live credential.
+        let credential = unsafe { &*self.entries()[0] };
+        if credential.CredentialBlobSize == 0 {
+            return &[];
+        }
+        // SAFETY: the nonempty blob lives in the allocation owned by self.
+        unsafe {
+            std::slice::from_raw_parts(
+                credential.CredentialBlob,
+                credential.CredentialBlobSize as usize,
+            )
+        }
+    }
+
     fn entries(&self) -> &[*mut CREDENTIALW] {
         match self {
             Self::Read(entry) => std::slice::from_ref(entry),
