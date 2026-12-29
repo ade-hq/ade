@@ -3923,7 +3923,7 @@ test("ADE-1133 a refused Continue opens Replace agent at the account field", asy
   const header = await singleAgent(page);
   await header.getByRole("button", { name: "Запустить", exact: true }).click();
   const refusal = page
-    .locator(".launch-refusal")
+    .getByRole("alert")
     .filter({ hasText: "Чтобы продолжить на аккаунте" });
   await expect(refusal).toContainText(
     "Чтобы продолжить на аккаунте «Вторая подписка», выберите его сами в «Заменить агента».",

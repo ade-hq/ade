@@ -1254,7 +1254,7 @@ pub(super) const SAFE_CLAUDE_MANAGED_SETTINGS: &str = r#"{"disableAllHooks":fals
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_continuation_without_a_saved_model_uses_the_destination_catalogue() {
-    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut core = Core::start(FakeContainment::Cgroup);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     plan(
@@ -1310,8 +1310,24 @@ async fn a_continuation_without_a_saved_model_uses_the_destination_catalogue() {
         )
         .await;
     let options = ok(&response);
-    assert_eq!(options["catalog"]["source"], "vendor_client");
-    assert_eq!(options["models"][0]["resolved_id"], model);
+    // Windows cannot ask Claude for its models. Even a saved list must stay unused there.
+    let policy = crate::pick::ActivePolicy::release();
+    let expected = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        assert_eq!(options["catalog"]["source"], "documented");
+        assert_eq!(options["catalog"]["refreshable"], false);
+        assert_eq!(options["models"][0]["id"], "opus");
+        assert!(options["models"][0]["resolved_id"].is_null());
+        policy.kinds[&crate::pick::Kind::Standing]
+            .iter()
+            .find(|entry| entry.client == AccountClient::ClaudeCode)
+            .unwrap()
+            .model
+            .as_str()
+    } else {
+        assert_eq!(options["catalog"]["source"], "vendor_client");
+        assert_eq!(options["models"][0]["resolved_id"], model);
+        model
+    };
 
     let started = owner
         .mutation(
@@ -1331,6 +1347,8 @@ async fn a_continuation_without_a_saved_model_uses_the_destination_catalogue() {
     let terminal = &started["terminal"];
     let mut peer = verified_claude(&core, terminal, &source, false).await;
     idle(&core, &mut peer, terminal, &source).await;
+    let org = Uuid::now_v7();
+    claude_copy_organizations(&source, &pair.second, org, org);
     let handle = core.service().store_handle().unwrap();
     handle
         .lock()
@@ -1350,7 +1368,7 @@ async fn a_continuation_without_a_saved_model_uses_the_destination_catalogue() {
     let next = json!({"id": terminal["id"], "generation": 2});
     let _peer = verified_claude(&core, &next, &resumed, true).await;
     ok(&pressed.await.unwrap());
-    assert_model(&resumed, model);
+    assert_model(&resumed, expected);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

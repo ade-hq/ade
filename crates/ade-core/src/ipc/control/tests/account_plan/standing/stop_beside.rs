@@ -82,7 +82,9 @@ async fn a_return_to_the_preferred_account_passes_no_stop_on_old_room() {
     let pair = Pair::claude(&core, &mut owner, false).await;
     let other = beside(&core, &mut owner, &pair.first).await;
     let reset = now() / 1_000 * 1_000 + 6_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first]);
     let terminal = json!({"id": first["terminal"]["id"], "generation": 2});
     wait("the recorded window reset", || {
         (now() > reset).then_some(())
@@ -120,6 +122,7 @@ async fn a_recovery_takes_no_other_account_on_room_from_before_a_stop() {
         return;
     }
     let (mut core, vendor, mut owner, pair, role, other) = before_a_restart(true).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let _other = stops_after_room(&core, &pair.second, other).await;
     five_hour(&core, &pair.first, (100, now() + FIVE_HOURS), now());
     let asked = vendor.asked_of(&pair.second);
@@ -138,6 +141,7 @@ async fn a_recovery_on_its_own_account_sees_the_stop_of_another_agent() {
         return;
     }
     let (mut core, vendor, mut owner, pair, role, other) = before_a_restart(false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let _other = stops_after_room(&core, &pair.first, other).await;
     let asked = vendor.asked_of(&pair.first);
     vendor.silent.store(true, Ordering::SeqCst);
@@ -160,6 +164,7 @@ async fn a_recovery_moves_once_after_an_unreadable_answer_on_its_own_account() {
         return;
     }
     let (mut core, vendor, owner, pair, role, other) = before_a_restart(false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let _other = stops_after_room(&core, &pair.first, other).await;
     let asked = vendor.asked_of(&pair.first);
     vendor.silent.store(true, Ordering::SeqCst);

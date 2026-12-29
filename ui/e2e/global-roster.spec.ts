@@ -1378,6 +1378,26 @@ test("ADE-1145 a stopped agent starts from its row once", async ({ page }) => {
   ]);
 });
 
+test("ADE-1145 running Codex and Antigravity name their session models without a status line", async ({
+  page,
+}) => {
+  const codex: RoleSpec = { ...paymentRoles[1]!, state: "running" };
+  const antigravity: RoleSpec = {
+    ...paymentRoles[3]!,
+    client: "antigravity",
+    model: "gemini-3-pro",
+    state: "running",
+  };
+  await addCore(page, [codex, antigravity], { projects: [payments] });
+  await openAgents(page, "/?section=agents");
+  await expect(
+    row(page, codex.title, payments.name).locator(".agent-row-model"),
+  ).toHaveText("Codex · GPT-6.2 Sol");
+  await expect(
+    row(page, antigravity.title, payments.name).locator(".agent-row-model"),
+  ).toHaveText("Antigravity · Gemini 3 Pro");
+});
+
 test("ADE-1145 long names fit and a running model comes from the program", async ({
   page,
 }) => {

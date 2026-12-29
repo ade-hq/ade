@@ -60,7 +60,13 @@ export function globalRosterModel(
   agent: Common_AdapterBinding,
   running: boolean,
 ) {
-  const id = plainModel(running ? agent.observed_model : agent.model) || null;
+  // Only Claude reports the running model separately in its status line.
+  const id =
+    plainModel(
+      running && agent.client === "claude_code"
+        ? agent.observed_model
+        : agent.model,
+    ) || null;
   if (!id && running) return { label: strings.usage.models.unknown, id };
 
   // Antigravity includes the Claude thinking level in the model ID.
