@@ -718,6 +718,15 @@ async fn qwen_late_402_respects_its_date_and_subscription_success_on_the_bound_a
             assert_eq!(
                 core.db()
                     .execute(
+                        "UPDATE accounts SET created_at=?1 WHERE id=?2",
+                        params![start, own.id],
+                    )
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                core.db()
+                    .execute(
                         "UPDATE generations SET started_at=?2,
                    launch=json_set(launch,'$.adapter.binding.session.bound_at',?3)
                  WHERE terminal_id=?1 AND n=1",
@@ -739,6 +748,7 @@ async fn qwen_late_402_respects_its_date_and_subscription_success_on_the_bound_a
             "UserPromptSubmit",
             json!({"prompt_id": "cut"}),
         );
+        assert_eq!(adapter(core, tab).unwrap()["binding"]["state"], "running");
         let refuse = || {
             qwen_quota_hook(
                 core,
