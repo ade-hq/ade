@@ -1477,13 +1477,11 @@ fn schedule_wait(
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
     leave_the_start_for_later(service, store, &episode)?;
-    if timed
+    let publish_wait = timed
         || (was_held || was_timed_limit) && changed
-        || account_changed && matches!(reason, "limit" | "reading")
-    {
-        if let Ok(Some(row)) = store.terminal(&episode.terminal_id) {
-            let _ = service.pty.publish_recovery_wait(service, store, row);
-        }
+        || account_changed && matches!(reason, "limit" | "reading");
+    if publish_wait && let Ok(Some(row)) = store.terminal(&episode.terminal_id) {
+        let _ = service.pty.publish_recovery_wait(service, store, row);
     }
     // A wait for a reading with no time to come, once the one try by time is spent: nothing would
     // be said for a day.

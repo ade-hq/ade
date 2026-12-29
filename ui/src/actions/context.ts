@@ -2,7 +2,10 @@
 // (shell/palette/live.ts); the registry test builds a plain one. Reading a
 // field of the live one inside a Solid computation follows it.
 import type { ClientIconId } from "../clients/marks";
-import type { Common_Terminal } from "../ipc/wire.generated";
+import type {
+  Common_AccountClient,
+  Common_Terminal,
+} from "../ipc/wire.generated";
 import type { AgentProgram } from "../terminal/agents";
 import type { RecentItem } from "./recent";
 import type { ActionState, Platform, RoleActionId, Surface } from "./types";
@@ -172,7 +175,10 @@ export interface PaletteData {
   /** The role has another set to take in its project's mode (control.md 10). */
   roleSet(roleId: string, projectId: string): boolean;
   /** The settings forms the role's «⋯» opens (control.md 10, recovery.md). */
-  roleForms(roleId: string): { compaction: boolean; recovery: boolean };
+  roleForms(
+    roleId: string,
+    client?: Common_AccountClient,
+  ): { compaction: boolean; recovery: boolean };
   recent: readonly RecentItem[];
   /** Tasks and mail across projects, from the core. */
   found: Found;

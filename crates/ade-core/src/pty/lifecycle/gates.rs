@@ -558,6 +558,17 @@ impl Manager {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_gate_rescheduled_after(&self, account: &str, at: i64) -> bool {
+        self.gate_clock
+            .state
+            .lock()
+            .expect("gate clock poisoned")
+            .due
+            .get(account)
+            .is_some_and(|due| *due != CHECKING && *due > at)
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_queue_turn_gates(&self) {
         *self.gate_clock.queued_turns.lock().unwrap() = Some(Vec::new());
     }
