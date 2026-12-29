@@ -815,15 +815,15 @@ impl Manager {
             else {
                 return nobody("account.updated_try_no_account");
             };
-            let at_threshold = at_limit
-                && adapter.binding.gate_stop.as_ref().is_some_and(|stop| {
-                    stop.gate == crate::wire::accounts::LimitGateKind::ProjectThreshold
-                });
-            let plan = if at_threshold {
-                managed_plan::read_for_move(&db, &role.project_id)?
-            } else {
-                managed_plan::read(&db, &role.project_id)?
-            };
+            use crate::wire::accounts::LimitGateKind;
+            let recorded = adapter.binding.gate_stop.as_ref().map(|stop| stop.gate);
+            let mut plan = managed_plan::read(&db, &role.project_id)?;
+            if at_limit
+                && (recorded == Some(LimitGateKind::ProjectThreshold)
+                    || recorded == Some(LimitGateKind::VendorLimit) && plan.is_none())
+            {
+                plan = managed_plan::read_for_move(&db, &role.project_id)?;
+            }
             let Some(plan) = plan.filter(|plan| plan.plan.auto_move) else {
                 return nobody("account.updated_try_plan_does_not_move");
             };
@@ -1838,28 +1838,6 @@ impl Manager {
                 None,
             )?)
         } else {
-            let defer_to_threshold = || -> Result<bool> {
-                let db = store.lock().expect("store poisoned");
-                let Some(row) = db.account(&source.account_id).map_err(store_failure)? else {
-                    return Ok(false);
-                };
-                let fresh_ms = service.accounts.limits.fresh_ms;
-                let at = now();
-                let stands =
-                    crate::accounts::gate::threshold::check(&db, &row, &project.id, at, fresh_ms)
-                        .map_err(store_failure)?
-                        .is_some_and(|check| {
-                            crate::accounts::gate::threshold::live(&row, check.limit, at, fresh_ms)
-                        });
-                drop(db);
-                if stands {
-                    self.check_gates(service, crate::pty::GateScope::Terminal(terminal_id.into()));
-                }
-                Ok(stands)
-            };
-            if automatic.is_some() && defer_to_threshold()? {
-                return Err(unsupported("project_threshold_reached"));
-            }
             let settings = store
                 .lock()
                 .expect("store poisoned")
@@ -1887,9 +1865,6 @@ impl Manager {
                 codex_limit_reset(reading.as_ref(), at, service.accounts.limits.fresh_ms)
                     .map_err(unsupported)
                     .inspect_err(trace_unverified)?;
-                if automatic.is_some() && defer_to_threshold()? {
-                    return Err(unsupported("project_threshold_reached"));
-                }
             }
             let env = billing_environment(service, role.client)?;
             let billing = BillingCheck {

@@ -197,8 +197,18 @@ async fn threshold_does_not_move_to_possible_overage_or_restart_above_it() {
     let mut core = looks_often("");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     let mut role = worker(&core, &mut owner, &pair, "threshold").await;
     idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+    ok(&owner
+        .req(
+            "role.recovery.set",
+            json!({
+                "role_id": role.id, "on_reboot": false, "on_reset": true,
+                "on_crash": false, "authority": "ade", "expect_revision": 0
+            }),
+        )
+        .await);
     under_lock(&core, || {
         assert_eq!(
             core.db()
@@ -221,16 +231,30 @@ async fn threshold_does_not_move_to_possible_overage_or_restart_above_it() {
     .await);
     pair.first.reading(&core, 100, in_an_hour());
     check_gates(&core, &pair.project);
-    let stopped = wait("the recorded project threshold stop", || {
+    let stopped = wait("the recorded vendor limit stop", || {
         let stop = gate_stop(&core, &role);
         (!stop.is_null() && terminal_generation(&core, &role.terminal, 1).is_none()).then_some(stop)
     })
     .await;
-    assert_eq!(stopped["gate"], "project_threshold", "{stopped}");
+    assert_eq!(stopped["gate"], "vendor_limit", "{stopped}");
     assert_eq!(stopped["percent"], 100, "{stopped}");
     assert!(move_states(&core, &role.terminal).is_empty());
     assert_no_launch(&core);
-    // There is no fresh evidence left to reopen the account after restart.
+    wait("the recovery to wait on the exhausted account", || {
+        let waiting: bool = core
+            .db()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM recovery_episodes
+                 WHERE role_id = ?1 AND closed_at IS NULL AND wait_reason = 'limit')",
+                [role.id.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        waiting.then_some(())
+    })
+    .await;
+
+    // The vendor stop remains, but the reading is gone before a later recovery pass.
     under_lock(&core, || {
         core.db()
             .execute(
@@ -243,24 +267,31 @@ async fn threshold_does_not_move_to_possible_overage_or_restart_above_it() {
     drop(owner);
 
     core.restart();
-    let mut owner = policy_owner(&core).await;
-    check_gates(&core, &pair.project);
-    let response = owner
-        .mutation(
-            "agent.start",
-            json!({
-                "project_id": pair.project, "role": {"key": "threshold", "title": "threshold"},
-                "client": "claude_code", "account_id": pair.first.id,
-                "cwd": {"kind":"project"}, "control": {"set": "worker"}
-            }),
-            Uuid::now_v7(),
-        )
-        .await;
+    drop(policy_owner(&core).await);
+    let service = core.service();
+    under_lock(&core, || {
+        assert_eq!(
+            core.db()
+                .execute(
+                    "UPDATE recovery_episodes SET due_at = 0
+                     WHERE role_id = ?1 AND closed_at IS NULL",
+                    [role.id.as_str()],
+                )
+                .unwrap(),
+            1
+        );
+    });
+    let begun = service.recovery.passes_begun();
+    wait("a completed recovery pass without a fresh reading", || {
+        (service.recovery.passes_begun() >= begun + 2).then_some(())
+    })
+    .await;
     assert_eq!(
-        response["error"]["details"]["reason"], "project_threshold_reached",
-        "{response}"
+        adapter(&core, &role.terminal).unwrap()["binding"]["gate_stop"],
+        stopped
     );
-    assert!(response["error"]["details"]["confirm_full_limit"].is_null());
+    assert!(terminal_generation(&core, &role.terminal, 1).is_none());
+    assert!(move_states(&core, &role.terminal).is_empty());
     assert_no_launch(&core);
 }
 
@@ -349,5 +380,116 @@ async fn an_empty_project_pool_never_moves_to_an_unselected_subscription() {
     })
     .await;
     assert!(move_states(&core, &role.terminal).is_empty());
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_exhausted_window_is_a_vendor_stop_at_a_hundred_percent_threshold() {
+    let core = looks_often("");
+    let mut owner = policy_owner(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let project = Some(pair.project.as_str());
+    let saved = policy(&mut owner, project).await;
+    ok(&save_policy(
+        &mut owner,
+        project,
+        &saved["revision"],
+        json!({"used_percent": 100, "action": "wait_for_reset"}),
+    )
+    .await);
+    let mut role = worker(&core, &mut owner, &pair, "vendor-limit").await;
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+
+    pair.first.reading(&core, 100, in_an_hour());
+    check_gates(&core, &pair.project);
+    let stop = wait("the exhausted window to stop the generation", || {
+        let stop = gate_stop(&core, &role);
+        (!stop.is_null() && terminal_generation(&core, &role.terminal, 1).is_none()).then_some(stop)
+    })
+    .await;
+    assert_eq!(stop["gate"], "vendor_limit", "{stop}");
+    assert_eq!(stop["percent"], 100, "{stop}");
+    assert!(move_states(&core, &role.terminal).is_empty());
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_can_start_at_the_threshold_after_restart_but_a_role_cannot() {
+    let mut core = looks_often("");
+    let mut owner = policy_owner(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let project = Some(pair.project.as_str());
+    let saved = policy(&mut owner, project).await;
+    ok(&save_policy(
+        &mut owner,
+        project,
+        &saved["revision"],
+        json!({"used_percent": 99, "action": "wait_for_reset"}),
+    )
+    .await);
+
+    let mut stopped = worker(&core, &mut owner, &pair, "before-restart").await;
+    idle(&core, &mut stopped.peer, &stopped.terminal, &stopped.launch).await;
+    let reset = in_an_hour();
+    pair.first.reading(&core, 99, reset);
+    check_gates(&core, &pair.project);
+    wait("the threshold stop before restart", || {
+        (terminal_generation(&core, &stopped.terminal, 1).is_none()
+            && gate_stop(&core, &stopped)["gate"] == "project_threshold")
+            .then_some(())
+    })
+    .await;
+    drop(stopped);
+    drop(owner);
+    core.restart();
+
+    let mut owner = policy_owner(&core).await;
+    pair.first.reading(&core, 99, reset);
+    pair.second.reading(&core, 20, reset);
+    let (_, launch) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+        .await;
+    let (mut caller, welcome) = core.capability(&launch).await;
+    assert_eq!(welcome["principal"]["kind"], "role");
+
+    let mut named = worker(&core, &mut owner, &pair, "person-named").await;
+    assert_home(&named.launch, &pair.first);
+    named
+        .reports(
+            "UserPromptSubmit",
+            json!({"prompt_id": "named-turn", "prompt": "Continue"}),
+        )
+        .await;
+    wait("the named generation to enter its turn", || {
+        (named.state(&core) == "running").then_some(())
+    })
+    .await;
+    named
+        .reports("Stop", json!({"prompt_id": "named-turn"}))
+        .await;
+    idle(&core, &mut named.peer, &named.terminal, &named.launch).await;
+    let service = core.service();
+    service
+        .pty
+        .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
+    assert!(terminal_generation(&core, &named.terminal, 1).is_some());
+    assert!(gate_stop(&core, &named).is_null());
+
+    let response = caller
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id": pair.project, "role": {"key": "role-named", "title": "Role named"},
+                "client": "claude_code", "account_id": pair.first.id,
+                "cwd": {"kind": "project"}, "control": {"set": "worker"}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(response["error"]["code"], "account_unusable", "{response}");
+    assert_eq!(
+        response["error"]["details"]["reason"], "project_threshold_reached",
+        "{response}"
+    );
     assert_no_launch(&core);
 }

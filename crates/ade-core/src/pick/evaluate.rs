@@ -1174,6 +1174,8 @@ struct Row {
     release_option: Option<PickOption>,
 }
 
+type AccountModelCheck<'a> = dyn Fn(&str, &Tuple, Option<Effort>) -> Option<&'static str> + 'a;
+
 /// Recheck the explanation for the current stay using current routing evidence. A successor
 /// preview has a different purpose and may exclude a row used by the historical decision.
 pub(crate) fn current_slowdown(
@@ -1181,7 +1183,7 @@ pub(crate) fn current_slowdown(
     snapshot: &Snapshot,
     record: &crate::wire::pick::DecisionRecord,
     catalogues: &BTreeMap<String, Vec<AccountModelOption>>,
-    account_check: &dyn Fn(&str, &Tuple, Option<Effort>) -> Option<&'static str>,
+    account_check: &AccountModelCheck<'_>,
 ) -> Option<SlowedFrom> {
     use crate::wire::pick::IntentLabel;
 

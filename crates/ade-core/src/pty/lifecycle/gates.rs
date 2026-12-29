@@ -778,15 +778,37 @@ impl Manager {
                 process.show_command_wait(None);
                 return Ok(());
             }
+            let at = now();
+            let fresh_ms = service.accounts.limits.fresh_ms;
+            let mut threshold_permission = session
+                .threshold_permission
+                .lock()
+                .expect("PTY threshold permission poisoned");
+            let mut permission = threshold_permission
+                .as_mut()
+                .filter(|(generation, _)| *generation == target.generation)
+                .map(|(_, permission)| permission);
+            if let (Some(row), Some(permission)) = (&account, permission.as_deref_mut()) {
+                permission.update(row, at, fresh_ms);
+            }
+            let permission = permission.as_deref();
             let mut checks = if let Some(row) = &account {
-                gate::checks(
-                    &store,
-                    row,
-                    Some(&target.project),
-                    now(),
-                    service.accounts.limits.fresh_ms,
-                )
-                .map_err(store_failure)?
+                let mut checks = gate::checks(&store, row, Some(&target.project), at, fresh_ms)
+                    .map_err(store_failure)?;
+                if !checks
+                    .iter()
+                    .any(|check| check.kind == LimitGateKind::VendorLimit)
+                    && gate::threshold::applies(&store, row, &target.project)
+                        .map_err(store_failure)?
+                    && let Some(gate) = gate::threshold::exhausted(row, at, fresh_ms)
+                {
+                    checks.push(gate::Check {
+                        kind: LimitGateKind::VendorLimit,
+                        limit: 100,
+                        gate,
+                    });
+                }
+                checks
             } else {
                 Vec::new()
             };
@@ -807,17 +829,29 @@ impl Manager {
             {
                 checks.retain(|check| check.kind != LimitGateKind::VendorLimit);
             }
-            checks.retain(|check| {
-                check.kind != LimitGateKind::ProjectThreshold
-                    || account.as_ref().is_some_and(|row| {
-                        gate::threshold::live(
-                            row,
-                            check.limit,
-                            now(),
-                            service.accounts.limits.fresh_ms,
-                        )
-                    })
+            checks.retain_mut(|check| {
+                if check.kind != LimitGateKind::ProjectThreshold {
+                    return true;
+                }
+                let Some(live) = account.as_ref().and_then(|row| {
+                    gate::threshold::running(row, check.limit, (at, fresh_ms), permission)
+                }) else {
+                    return false;
+                };
+                *check = live;
+                true
             });
+            let adapter = store
+                .claude_generation(&session.id, target.generation)
+                .map_err(store_failure)?;
+            if adapter
+                .as_ref()
+                .is_some_and(|adapter| super::moves::prompt_key(adapter, &process, at).is_some())
+            {
+                // The verified prompt is already a vendor stop. Its existing handler owns the
+                // move and the response to the person even if the last numeric reading was lower.
+                checks.retain(|check| check.kind != LimitGateKind::ProjectThreshold);
+            }
             let threshold = checks
                 .iter()
                 .find(|check| check.kind == LimitGateKind::ProjectThreshold)
@@ -840,9 +874,6 @@ impl Manager {
                             .and_then(gate::Check::reason)
                             .unwrap_or_default()
                     };
-                    let adapter = store
-                        .claude_generation(&session.id, target.generation)
-                        .map_err(store_failure)?;
                     let turn_ended = match target.client {
                         AccountClient::ClaudeCode => adapter.as_ref().is_some_and(|adapter| {
                             crate::pty::rest::stands(adapter, &process.writer, last_write)
@@ -855,11 +886,6 @@ impl Manager {
                         }),
                         _ => false,
                     };
-                    let turn_ended = turn_ended
-                        || threshold.is_some()
-                            && adapter.as_ref().is_some_and(|adapter| {
-                                super::moves::prompt_key(adapter, &process, now()).is_some()
-                            });
                     // A turn that runs keeps the tab busy: the stop waits until
                     // it has had neither input nor output for the quiet period.
                     let quiet_at = last_write
@@ -912,7 +938,8 @@ impl Manager {
                                         row,
                                         &target.project,
                                         threshold,
-                                        now(),
+                                        at,
+                                        permission,
                                     )
                                     .map_err(store_failure)?;
                                 }
@@ -937,13 +964,14 @@ impl Manager {
                                 .adapter_dirty
                                 .store(true, std::sync::atomic::Ordering::Release);
                         }
-                        let move_plan = if check
-                            .as_ref()
-                            .is_some_and(|check| check.kind == LimitGateKind::ProjectThreshold)
-                        {
-                            super::managed_plan::read_for_move(&store, &target.project)?
-                        } else {
-                            plan
+                        let move_plan = match check.as_ref().map(|check| check.kind) {
+                            Some(LimitGateKind::ProjectThreshold) => {
+                                super::managed_plan::read_for_move(&store, &target.project)?
+                            }
+                            Some(LimitGateKind::VendorLimit) if plan.is_none() => {
+                                super::managed_plan::read_for_move(&store, &target.project)?
+                            }
+                            _ => plan,
                         };
                         Decision::Stop(
                             check,

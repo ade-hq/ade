@@ -2327,6 +2327,39 @@
       }
     },
     {
+      "name": "restore slowed account pace",
+      "ref": "accounts.schema.json#/$defs/pace_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.pace.set",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "pace": "slowed"
+        }
+      }
+    },
+    {
+      "name": "account pace cannot read the weekly reset",
+      "ref": "envelope.schema.json#/$defs/error_response_v1",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 0,
+        "ok": false,
+        "error": {
+          "code": "pace_reset_unknown",
+          "message": "The account's next weekly reset is unknown",
+          "retryable": true,
+          "admitted": false,
+          "details": {
+            "account_id": "019c0000-0000-7000-8000-000000000001",
+            "why": "no_reset"
+          }
+        }
+      }
+    },
+    {
       "name": "full account pace with its weekly end",
       "ref": "accounts.schema.json#/$defs/pace_set_response",
       "message": {

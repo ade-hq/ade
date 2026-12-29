@@ -130,6 +130,7 @@ struct Spawn {
     generation: GenerationRecord,
     spec: LaunchSpec,
     role: Option<LaunchPlan>,
+    threshold_permission: Option<crate::accounts::gate::threshold::Permission>,
     sandbox: SandboxMode,
     save_sandbox: Option<crate::wire::agents::SandboxPreference>,
     save_profile: Option<crate::wire::agents::RoleProfileInput>,
@@ -555,6 +556,7 @@ impl Manager {
                 unless_banned: None,
                 prompt_from: None,
                 clears_person_stop: None,
+                threshold_permission: None,
             },
         )
     }
@@ -571,6 +573,7 @@ impl Manager {
             mut generation,
             mut spec,
             mut role,
+            threshold_permission,
             sandbox,
             save_sandbox,
             save_profile,
@@ -1125,6 +1128,11 @@ impl Manager {
         {
             monitor.send_first(message);
         }
+        *session
+            .threshold_permission
+            .lock()
+            .expect("PTY threshold permission poisoned") =
+            threshold_permission.map(|permission| (row.generation, permission));
         let process = Arc::new(Running {
             opencode: Mutex::new(opencode),
             server: Mutex::new(server),

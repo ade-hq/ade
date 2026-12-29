@@ -1336,6 +1336,20 @@
       }
     },
     {
+      "name": "account pace cannot supply its own weekly end",
+      "ref": "accounts.schema.json#/$defs/pace_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.pace.set",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "pace": "full",
+          "until": "2026-12-31T12:00:00.000Z"
+        }
+      }
+    },
+    {
       "name": "full account pace requires the weekly end",
       "ref": "accounts.schema.json#/$defs/pace_set_response",
       "message": {

@@ -157,6 +157,7 @@ struct Session {
     #[cfg(test)]
     before_adapter_store: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     running: Mutex<Option<Arc<Running>>>,
+    threshold_permission: Mutex<Option<(u64, crate::accounts::gate::threshold::Permission)>>,
     /// The account move that owns the tab (accounts.md 5.4).
     moving: Mutex<Option<String>>,
     /// A close asked the move to end at its next step.
@@ -1260,6 +1261,7 @@ impl Manager {
             #[cfg(test)]
             before_adapter_store: Mutex::default(),
             running: Mutex::new(None),
+            threshold_permission: Mutex::new(None),
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),
             pending_stops: Default::default(),

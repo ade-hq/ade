@@ -124,13 +124,15 @@ pub(crate) fn evaluate(
         limits.push(projection(LimitGateKind::Ceiling, Some(limit), value, None));
     }
     let capabilities = &account.client.definition().capabilities;
-    let mut vendor = vendor_limit(
-        reading,
-        &current.current,
-        incomplete,
-        at,
-        capabilities.limit_probe.is_some(),
-    );
+    let mut vendor = super::threshold::exhausted(row, at, fresh_ms).unwrap_or_else(|| {
+        vendor_limit(
+            reading,
+            &current.current,
+            incomplete,
+            at,
+            capabilities.limit_probe.is_some(),
+        )
+    });
     if vendor.state == LimitGateState::Unknown && !capabilities.plan_may_choose {
         // ADE never knows what is left there: a reading comes only from a role that runs, and
         // covers one provider. The start was asked for, so the unknown is no reason to refuse it.
