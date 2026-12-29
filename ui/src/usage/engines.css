@@ -83,6 +83,11 @@
   gap: var(--space-1) var(--space-3);
 }
 
+.engines-model {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
 .engines-row progress {
   inline-size: 100%;
 }
