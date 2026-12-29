@@ -1764,6 +1764,7 @@ for (const width of [390, 1440])
         setup.holdPin = true;
       });
       const own = ownRow(page, "card-form");
+      await toggle(own).click();
       const pin = own.getByRole("checkbox", { name: say.pin });
       const saving = own.getByText("Сохраняем…", { exact: true });
       const badge = own.getByText(say.pinned, { exact: true });

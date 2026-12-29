@@ -6,14 +6,16 @@ import { shot } from "./support/core-build";
 import {
   addControlCore,
   releaseLanguage,
+  roles,
+  workerRole,
   teamId,
   workerTerminal,
 } from "./support/control-core";
 
 const text = {
   more: "Ещё действия",
-  label: "Язык ответов",
-  before: "Как у агента",
+  label: "Язык общения с вами",
+  before: "Русский, как в интерфейсе",
   after: "Русский",
   saving: "Сохраняем…",
   busy: "База данных adehq сейчас занята. Ничего не изменилось. Нажмите ещё раз.",
@@ -48,6 +50,11 @@ for (const [width, height] of [
           sessions: [],
           consents: [],
           holdLanguage: true,
+          roles: roles.map((role) =>
+            role.id === workerRole
+              ? { ...role, control: { ...role.control!, set: "pm" } }
+              : role,
+          ),
         });
         await page.goto(
           `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,

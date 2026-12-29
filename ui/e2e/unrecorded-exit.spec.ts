@@ -6,7 +6,6 @@ import type {
 } from "../src/ipc/wire.generated";
 import {
   addControlCore,
-  ahead,
   ago,
   controlRequests,
   roles,
@@ -20,13 +19,13 @@ const advice = {
   ru: "adehq закрылся и не успел записать, чем закончилась работа. Если агент остановился из-за лимита, adehq сам его не вернёт: проверьте лимиты и запустите агента.",
   en: "adehq closed before it could record how the work ended. If the agent had stopped at a limit, adehq will not bring it back: check the limits and start the agent.",
 };
-const resetAt = ahead(5);
 
 async function openStopped(
   page: Page,
   reason: Common_EndReason,
   state: Common_RoleRecovery["state"] | "sign_in" | "absent",
   language: keyof typeof advice,
+  resetAt: string,
 ) {
   await page.addInitScript(
     (value) => localStorage.setItem("ade.ui.language.v1", value),
@@ -103,6 +102,7 @@ async function openStopped(
 test("ADE-976 explains a lost crash exit only when no return is underway", async ({
   context,
 }) => {
+  const resetAt = new Date(Date.now() + 5 * 60_000).toISOString();
   const back = en.control.recovery.comesBack;
   for (const [reason, state, language, status] of [
     ["core_crash", "idle", "ru", null],
@@ -117,7 +117,7 @@ test("ADE-976 explains a lost crash exit only when no return is underway", async
     const page = await context.newPage();
     await test.step(`${reason} / ${state} / ${language}`, async () => {
       await page.setViewportSize({ width: 1200, height: 900 });
-      const card = await openStopped(page, reason, state, language);
+      const card = await openStopped(page, reason, state, language, resetAt);
       if (status)
         await expect(
           page

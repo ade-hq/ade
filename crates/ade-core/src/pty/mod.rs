@@ -1152,16 +1152,16 @@ impl Manager {
                         .as_object()
                         .map(|rates| (rates, (at, None)))
                 });
-            if let Some((rates, time)) = sample {
-                if let Some(account) = service.record_claude_reported_limits(
+            if let Some((rates, time)) = sample
+                && let Some(account) = service.record_claude_reported_limits(
                     store,
                     (&report.terminal_id, report.generation),
                     rates,
                     time,
                     &mut state.vendor_quota_confirmed_at,
-                )? {
-                    *gates = Some(GateScope::Account(account));
-                }
+                )?
+            {
+                *gates = Some(GateScope::Account(account));
             }
         }
         // A dialogue draws no status line, and its proof of a limit may be completed by a hook.
