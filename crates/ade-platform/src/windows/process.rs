@@ -989,4 +989,177 @@ mod tests {
             "no console host in the piped child's job"
         );
     }
+
+    struct SettleFixture {
+        directory: PathBuf,
+        member: Option<OwnedHandle>,
+    }
+
+    impl Drop for SettleFixture {
+        fn drop(&mut self) {
+            use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+
+            if let Some(member) = &self.member {
+                // SAFETY: this is the original process handle for the fixture we started.
+                unsafe {
+                    if WaitForSingleObject(raw(member), 0) == WAIT_TIMEOUT {
+                        let _ = TerminateProcess(raw(member), 1);
+                        let _ = WaitForSingleObject(raw(member), KILL_WAIT.as_millis() as u32);
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    #[test]
+    fn piped_stop_waits_for_a_live_job_member() {
+        use std::fs::TryLockError;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+
+        const CASE: &str = "windows::process::tests::piped_stop_waits_for_a_live_job_member";
+        const MEMBER: &str = "ADE_TEST_WINDOWS_SETTLE_MEMBER";
+        const LIFE: &str = "member-life";
+        const MEMORY: usize = 256 * 1024 * 1024;
+
+        if std::env::var_os(MEMBER).is_some() {
+            let mut memory = vec![0u8; MEMORY];
+            for page in memory.iter_mut().step_by(4096) {
+                *page = 1;
+            }
+            std::hint::black_box(&memory);
+            let life = File::options()
+                .read(true)
+                .write(true)
+                .open(LIFE)
+                .expect("open the member's fixture");
+            life.lock().expect("hold the member's fixture");
+            thread::sleep(Duration::from_secs(30));
+            std::hint::black_box(&memory);
+            drop(life);
+            return;
+        }
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after the Unix epoch")
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("ade-settle-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&directory).expect("create the fixture directory");
+        let mut fixture = SettleFixture {
+            directory,
+            member: None,
+        };
+        let life = fixture.directory.join(LIFE);
+        drop(File::create_new(&life).expect("create the member's fixture"));
+
+        let job = Job::new().expect("create a job");
+        let stdio = [
+            null_device().expect("NUL"),
+            null_device().expect("NUL"),
+            null_device().expect("NUL"),
+        ];
+        let pipes = [raw(&stdio[0]), raw(&stdio[1]), raw(&stdio[2])];
+        let mut env = crate::Environment::new();
+        env.set(
+            "SystemRoot",
+            std::env::var_os("SystemRoot").expect("SystemRoot"),
+        );
+        let mut spec = LaunchSpec {
+            program: std::env::current_exe().expect("path to the test binary"),
+            args: vec!["--list".into(), "--exact".into(), CASE.into()],
+            cwd: fixture.directory.clone(),
+            env,
+            tag: "windows-settle".into(),
+            sandbox: None,
+        };
+        let root = spawn::create(&spec, &job, ChildStdio::Pipes(pipes)).expect("start the root");
+        spec.args = vec!["--exact".into(), CASE.into()];
+        spec.env.set(MEMBER, "1");
+        let member =
+            spawn::create(&spec, &job, ChildStdio::Pipes(pipes)).expect("start the job member");
+        let pid = member.pid;
+        let member_handle = raw(fixture.member.insert(member.process));
+
+        let context = NativeContext {
+            root_override: None,
+            instance_suffix: None,
+            paths_override: None,
+            probe_exe: None,
+            trace: Arc::new(Trace::new(Vec::new(), None)),
+            shared: Mutex::default(),
+        };
+        let host = Host::new(&context).expect("create the process host");
+        let tree = host.adopt(&spec, job, root).expect("adopt the root");
+        let process = ProcessHandle {
+            tree: tree.clone(),
+            stop: Arc::new(PipedStop {
+                tree,
+                done: Mutex::new(None),
+            }),
+        };
+
+        let ready_by = Instant::now() + Duration::from_secs(10);
+        assert_eq!(
+            process
+                .wait(ready_by.saturating_duration_since(Instant::now()))
+                .expect("wait for the root"),
+            Some(ExitStatus::WindowsCode { code: 0 }),
+            "root fixture failed before stop",
+        );
+        loop {
+            // SAFETY: fixture owns the original process handle until after both return samples.
+            assert_eq!(
+                unsafe { WaitForSingleObject(member_handle, 0) },
+                WAIT_TIMEOUT,
+                "member {pid} exited before holding its fixture",
+            );
+            match File::open(&life)
+                .expect("open the fixture to check readiness")
+                .try_lock()
+            {
+                Err(TryLockError::WouldBlock) => break,
+                Err(error) => panic!("could not check fixture readiness: {error:?}"),
+                Ok(()) => {}
+            }
+            let remaining = ready_by.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "member {pid} never locked its fixture"
+            );
+            thread::sleep(POLL.min(remaining));
+        }
+
+        let stop_at = Instant::now();
+        let report = process
+            .stop(Signal::Terminate, Duration::from_secs(2))
+            .expect("stop the job");
+        // SAFETY: the member's original process handle is still owned by fixture.
+        let wait_at_return = unsafe { WaitForSingleObject(member_handle, 0) };
+        let lock_at_return = File::open(&life)
+            .map_err(TryLockError::Error)
+            .and_then(|file| file.try_lock());
+        let sampled_after = stop_at.elapsed();
+        eprintln!(
+            "Windows settle member {pid}: stop={report:?}, wait={wait_at_return:#x}, \
+             fixture lock={lock_at_return:?}, sampled {sampled_after:?} after calling stop",
+        );
+
+        assert!(
+            report.forced,
+            "the ready member should require the kill phase"
+        );
+        assert_eq!(report.unit, UnitState::Empty, "job did not settle");
+        assert_eq!(
+            wait_at_return, WAIT_OBJECT_0,
+            "settle returned Empty before member {pid}'s original handle signaled",
+        );
+        assert!(
+            lock_at_return.is_ok(),
+            "settle returned Empty with member {pid}'s fixture unavailable: {lock_at_return:?}",
+        );
+    }
 }
