@@ -1,0 +1,159 @@
+name: ADE-1148 remaining test programs
+on:
+  push:
+    branches: [DXVSI/probe-ade-1148-unseen]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  programs:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [native, loopback]
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the source and prepare Linux fixtures
+        shell: bash
+        run: |
+          node scripts/check-public.mjs
+          export GIT_INDEX_FILE="$RUNNER_TEMP/ade-1148-index"
+          git read-tree "$GITHUB_SHA"
+          git update-index --force-remove -- .github/workflows/ade-1148-unseen.yml
+          test "$(git write-tree)" = ab2fc797ee8a33563a22999c7079bb648c0455f9
+          unset GIT_INDEX_FILE
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Run 53 remaining native programs
+        if: matrix.mode == 'native'
+        shell: bash
+        run: |
+          set -euo pipefail
+          result=0
+          cargo test --locked --no-fail-fast --workspace --features ade-core/sandbox \
+            --test=handover_pack \
+            --test=health \
+            --test=homes_activation \
+            --test=homes_engine \
+            --test=homes_generation \
+            --test=homes_import \
+            --test=homes_layer \
+            --test=install_flow \
+            --test=install_real \
+            --test=logging \
+            --test=macos_failed_git_writes \
+            --test=mcp_catalogue \
+            --test=memory_launcher \
+            --test=opencode_real \
+            --test=opencode_v2 \
+            --test=owner_pages \
+            --test=project_run \
+            --test=projects_registry \
+            --test=qwen_adapter \
+            --test=qwen_real \
+            --test=replay_client \
+            --test=router_import \
+            --test=router_import_plan \
+            --test=router_import_rules \
+            --test=search \
+            --test=service \
+            --test=service_helpers \
+            --test=store_control \
+            --test=store_creations \
+            --test=store_database \
+            --test=store_handovers \
+            --test=store_records \
+            --test=store_tasks \
+            --test=strictness \
+            --test=task_diff \
+            --test=task_status_events \
+            --test=vendor_dialogue \
+            --test=worktree_sandbox \
+            --bin=ade-desktop \
+            --test=launcher \
+            --test=owner \
+            --test=provision \
+            --test=contract \
+            --test=linux_pty_process \
+            --test=linux_services \
+            --test=macos_ended_terminals \
+            --test=macos_ipc_lifetime \
+            --test=macos_paths_shell_secrets \
+            --test=macos_pty_process \
+            --test=windows_hook_command \
+            --test=windows_ipc_lifetime \
+            --test=windows_paths_shell_secrets \
+            --test=windows_pty_process 2>&1 | tee programs.log || result=1
+          exit "$result"
+      - name: Run 43 remaining loopback programs
+        if: matrix.mode == 'loopback'
+        shell: bash
+        run: |
+          set -euo pipefail
+          result=0
+          cargo test --locked --no-fail-fast -p ade-core --features test-loopback,sandbox \
+            --test=handover_pack \
+            --test=health \
+            --test=homes_activation \
+            --test=homes_engine \
+            --test=homes_generation \
+            --test=homes_import \
+            --test=homes_layer \
+            --test=install_flow \
+            --test=install_real \
+            --test=logging \
+            --test=macos_failed_git_writes \
+            --test=mcp_catalogue \
+            --test=memory_launcher \
+            --test=opencode_real \
+            --test=opencode_v2 \
+            --test=owner_pages \
+            --test=project_create \
+            --test=project_plan \
+            --test=project_run \
+            --test=projects_registry \
+            --test=qwen_adapter \
+            --test=qwen_real \
+            --test=replay_client \
+            --test=router_import \
+            --test=router_import_plan \
+            --test=router_import_rules \
+            --test=sandbox_project \
+            --test=search \
+            --test=service \
+            --test=service_helpers \
+            --test=store_control \
+            --test=store_creations \
+            --test=store_database \
+            --test=store_handovers \
+            --test=store_records \
+            --test=store_tasks \
+            --test=strictness \
+            --test=task_diff \
+            --test=task_status_events \
+            --test=vendor_dialogue \
+            --test=worktree_changes \
+            --test=worktree_sandbox 2>&1 | tee programs.log || result=1
+          cargo test --locked -p ade-desktop --features e2e --no-fail-fast 2>&1 | tee -a programs.log || result=1
+          exit "$result"
+      - name: Save all program results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: remaining-${{ matrix.mode }}
+          path: programs.log
+          if-no-files-found: error
