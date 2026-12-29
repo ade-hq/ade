@@ -1035,13 +1035,15 @@ enum ContinuePlan {
     Legacy,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum ContinueAnswer {
     UnknownCost,
     NewlyPossible,
     Unread,
     Key,
     KnownNone,
+    Token,
+    SilentPayer,
 }
 
 async fn threshold_continue_charges(
@@ -1052,6 +1054,7 @@ async fn threshold_continue_charges(
 ) {
     use crate::ipc::control::tests::account_plan::all_accounts::{person_choice, works_on_all};
 
+    let case_began = std::time::Instant::now();
     let mut core = Core::start_fixture(
         FakeContainment::Cgroup,
         "recovery_tick_ms = 600000\n",
@@ -1160,7 +1163,19 @@ async fn threshold_continue_charges(
         }
         if let Some(vendor) = &vendor {
             vendor.says(99, reset);
-            if matches!(answer, ContinueAnswer::NewlyPossible) {
+            match answer {
+                ContinueAnswer::Token => {
+                    let settings = json!({"env":{"CLAUDE_CODE_OAUTH_TOKEN":"fixture"}});
+                    fs::write(account.home.join("settings.json"), settings.to_string()).unwrap();
+                    *vendor.method.lock().unwrap() = Some("oauth_token");
+                }
+                ContinueAnswer::SilentPayer => *vendor.method.lock().unwrap() = Some("silent"),
+                _ => {}
+            }
+            if matches!(
+                answer,
+                ContinueAnswer::NewlyPossible | ContinueAnswer::Token
+            ) {
                 vendor
                     .extra_usage
                     .lock()
@@ -1185,7 +1200,9 @@ async fn threshold_continue_charges(
                     }});
                     fs::write(account.home.join(CODEX_LIMIT_ANSWER), reply.to_string()).unwrap();
                 }
-                ContinueAnswer::Key => unreachable!(),
+                ContinueAnswer::Key | ContinueAnswer::Token | ContinueAnswer::SilentPayer => {
+                    unreachable!()
+                }
             }
         }
     }
@@ -1196,21 +1213,68 @@ async fn threshold_continue_charges(
             |vendor| vendor.asked_of(&account),
         )
     };
+    let status_count = || {
+        vendor
+            .as_ref()
+            .map_or(0, |vendor| vendor.status_after.lock().unwrap().len())
+    };
     let before = read_count();
+    let statuses = status_count();
     let mut args = json!({
         "role_id":role, "expect_generation":1, "session":"resume",
         "expect_account_id":account.id,
     });
+    let press_began = std::time::Instant::now();
     let pressed = owner
         .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
         .await;
+    if vendor.is_some() {
+        println!(
+            "ADE-1170 Claude Continue {answer:?} press_ms={} case_ms={} status_calls={} quota_calls={}",
+            press_began.elapsed().as_millis(),
+            case_began.elapsed().as_millis(),
+            status_count() - statuses,
+            read_count() - before,
+        );
+    }
     if matches!(answer, ContinueAnswer::Key) {
         assert_eq!(
             pressed["error"]["details"]["reason"], "billing_unverified",
             "{pressed}"
         );
+        assert!(
+            pressed["error"]["details"]
+                .get("confirm_unknown_limit")
+                .is_none(),
+            "{pressed}"
+        );
         assert_no_launch(&core);
         assert_eq!(person_choice(&core, &started), None);
+        return;
+    }
+    if matches!(answer, ContinueAnswer::SilentPayer) {
+        assert_eq!(pressed["ok"], false, "{pressed}");
+        assert_eq!(pressed["error"]["code"], "conflict", "{pressed}");
+        assert_eq!(
+            pressed["error"]["details"]["reason"], "sign_in_unanswered",
+            "{pressed}"
+        );
+        assert_eq!(pressed["error"]["retryable"], true, "{pressed}");
+        assert!(
+            pressed["error"]["details"]
+                .get("confirm_unknown_limit")
+                .is_none(),
+            "{pressed}"
+        );
+        assert_no_launch(&core);
+        assert!(terminal_generation(&core, terminal, 1).is_none());
+        assert_eq!(person_choice(&core, &started), None);
+        assert!(status_count() > statuses, "the core did not ask who pays");
+        assert_eq!(
+            read_count(),
+            before,
+            "the core asked quota before proving the payer"
+        );
         return;
     }
     let started_again = if matches!(answer, ContinueAnswer::KnownNone) {
@@ -1228,7 +1292,9 @@ async fn threshold_continue_charges(
         let offer = &details["confirm_unknown_limit"];
         assert!(offer["offer_id"].is_string(), "{pressed}");
         assert_eq!(offer["may_charge_extra"], true, "{pressed}");
-        if matches!(answer, ContinueAnswer::Unread) {
+        if matches!(answer, ContinueAnswer::Unread)
+            || client == AccountClient::Codex && matches!(answer, ContinueAnswer::UnknownCost)
+        {
             assert!(offer.get("used_percent").is_none(), "{pressed}");
         } else {
             assert_eq!(offer["used_percent"], 99, "{pressed}");
@@ -1247,7 +1313,29 @@ async fn threshold_continue_charges(
         args["confirm_unknown_limit"] = json!({
             "offer_id":offer["offer_id"],"confirm_extra_charge":true,
         });
+        let confirm_statuses = status_count();
+        let reads = read_count();
+        let press_began = std::time::Instant::now();
         let confirmed = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+        if vendor.is_some() {
+            println!(
+                "ADE-1170 Claude Continue {answer:?} confirm_ms={} case_ms={} status_calls={} quota_calls={}",
+                press_began.elapsed().as_millis(),
+                case_began.elapsed().as_millis(),
+                status_count() - confirm_statuses,
+                read_count() - reads,
+            );
+        }
+        if matches!(answer, ContinueAnswer::Token) {
+            assert!(
+                confirm_statuses > statuses,
+                "the core did not check the payer before offering"
+            );
+            assert!(
+                status_count() > confirm_statuses,
+                "the core did not recheck the payer on yes"
+            );
+        }
         ok(&confirmed).clone()
     };
     assert!(read_count() > before, "the core did not ask the vendor");
@@ -1360,6 +1448,32 @@ async fn threshold_continue_known_none_resumes_in_one_press_without_saving_a_cho
         AccountClient::Codex,
         ContinuePlan::Listed,
         ContinueAnswer::KnownNone,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_claude_token_in_settings_asks_by_its_cost() {
+    if has_a_probe() {
+        println!("ADE-1170 running threshold_continue_claude_token_in_settings_asks_by_its_cost");
+        threshold_continue_charges(
+            AccountClient::ClaudeCode,
+            ContinuePlan::Listed,
+            ContinueAnswer::Token,
+            true,
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_claude_silent_payer_refuses_without_an_offer() {
+    println!("ADE-1170 running threshold_continue_claude_silent_payer_refuses_without_an_offer");
+    threshold_continue_charges(
+        AccountClient::ClaudeCode,
+        ContinuePlan::Listed,
+        ContinueAnswer::SilentPayer,
         false,
     )
     .await;

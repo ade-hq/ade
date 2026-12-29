@@ -988,7 +988,21 @@ impl Press {
         };
         let mut asked_by_agent = false;
         if self.threshold_stop.is_some() {
-            if !super::charge_route_verified(service, row, &self.cwd)? {
+            if row.account.client == AccountClient::ClaudeCode {
+                let env = billing_environment(service, AccountClient::ClaudeCode)?;
+                let payer = pressed.wait.with_time(|until| {
+                    service.check_pressed_own_claude_payer(&row, &self.cwd, &env, until)
+                });
+                match payer {
+                    Ok(()) => {}
+                    Err(accounts::moves::RouteFailure::Wait(_)) => {
+                        return Err(payer_unanswered(id));
+                    }
+                    Err(accounts::moves::RouteFailure::GiveUp(_)) => {
+                        return Err(unusable(id, "billing_unverified"));
+                    }
+                }
+            } else if !super::charge_route_verified(service, row, &self.cwd)? {
                 return Err(unusable(id, "billing_unverified"));
             }
             if pressed.may_ask(id) && (read_due || refresh_full) {
@@ -1036,9 +1050,8 @@ impl Press {
                     ..prior_read
                 },
             )?;
-            if !confirming {
-                self.own_room(service, db, source, true)?;
-            }
+            // The vendor gate checks exhaustion. The automatic start reserve does
+            // not apply to a person continuing on the named account.
             if checked && !pressed.read(id) {
                 pressed.note_gate_read(id);
             }

@@ -116,16 +116,54 @@ impl Service {
         if let Some(told) = self.told_by_settings(row, cwd) {
             return told;
         }
-        let until = Instant::now() + self.accounts.vendor_timeout;
+        self.claude_status_in_turn(row, show_who, cwd, turn, None)
+    }
+
+    /// Ask only who pays, within the caller's press. Unverifiable settings are a refusal,
+    /// while a client whose status does not answer leaves the payer unanswered.
+    pub(super) fn claude_status_for_press(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        until: Instant,
+    ) -> Result<Option<AccountSignIn>, ()> {
+        let until = until.min(Instant::now() + self.accounts.vendor_timeout);
+        if Instant::now() >= until {
+            return Ok(None);
+        }
+        let Some(turn) = self.accounts.folders.enter(row.canonical.as_path(), until) else {
+            return Ok(None);
+        };
+        if self.told_by_settings(row, Some(cwd)).is_some() {
+            return Err(());
+        }
+        Ok(self.claude_status_in_turn(row, false, Some(cwd), turn, Some(until)))
+    }
+
+    fn claude_status_in_turn(
+        &self,
+        row: &AccountRecord,
+        show_who: bool,
+        cwd: Option<&Path>,
+        turn: Turn,
+        press_deadline: Option<Instant>,
+    ) -> Option<AccountSignIn> {
+        if press_deadline.is_some_and(|until| Instant::now() >= until) {
+            return None;
+        }
+        let until = press_deadline.unwrap_or_else(|| Instant::now() + self.accounts.vendor_timeout);
         let turn = if turn.beside() {
             turn
         } else {
-            match self.introduce_claude(row, turn, until) {
+            match self.introduce_claude(row, turn, until, press_deadline) {
                 // There is no client to ask, and the status says so.
                 Err(turn) => turn,
                 Ok(introduced) => introduced?,
             }
         };
+        if press_deadline.is_some_and(|until| Instant::now() >= until) {
+            return None;
+        }
         self.claude_status_until(row, show_who, cwd, turn, until)
     }
 
@@ -136,6 +174,7 @@ impl Service {
         row: &AccountRecord,
         turn: Turn,
         until: Instant,
+        press_deadline: Option<Instant>,
     ) -> Result<Option<Turn>, Turn> {
         let Some(spec) = self.claude_introduction(row) else {
             if self.claude_missing() {
@@ -160,7 +199,11 @@ impl Service {
             |_| {},
         );
         Ok(match run {
-            Run::Held(..) => self.claude_turn(row).filter(Turn::beside),
+            Run::Held(..) => match press_deadline {
+                Some(until) => self.accounts.folders.enter(row.canonical.as_path(), until),
+                None => self.claude_turn(row),
+            }
+            .filter(Turn::beside),
             Run::Ended(..) => {
                 self.trace("account.claude_introduction_ended");
                 None
