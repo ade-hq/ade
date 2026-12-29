@@ -964,3 +964,97 @@ async fn named_unknown_limit_consent_resumes_with_a_standing_threshold_hold() {
     assert_eq!(ok(&answer)["terminal"]["generation"], 2, "{answer}");
     assert_resume(&last_launch(&core), &pair.first, &role.launch);
 }
+
+async fn named_move_after_gate(exhausted: bool) {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    core.service().pty.test_park_periodic_gate_checks();
+    let (core, vendor, mut owner, pair) = with_pair(core).await;
+    let reset = in_an_hour();
+    vendor.says(20, reset);
+    pack_git(&core, true);
+    set_project_threshold(&core, &pair.project, if exhausted { 100 } else { 99 });
+    let mut role = worker(&core, &mut owner, &pair, "named-move-after-gate").await;
+    if exhausted {
+        stops(&core, &mut role, "vendor-prompt", |_| {}).await;
+        shows_full(&mut role, "vendor-prompt", reset).await;
+        is_proved(&core, &role).await;
+    }
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+    pair.first
+        .reading(&core, if exhausted { 100 } else { 99 }, reset);
+    check_gates(&core, &pair.project);
+    let stop = wait("generation one ended at the gate", || {
+        let state = adapter(&core, &role.terminal)?;
+        (state["binding"]["state"] == "ended"
+            && terminal_generation(&core, &role.terminal, 1).is_none())
+        .then(|| state["binding"]["gate_stop"].clone())
+    })
+    .await;
+    let gate = if exhausted {
+        "vendor_limit"
+    } else {
+        "project_threshold"
+    };
+    assert_eq!(stop["gate"], gate, "{stop}");
+    assert!(move_states(&core, &role.terminal).is_empty());
+    assert_no_launch(&core);
+
+    let args = json!({
+        "role_id": role.id, "expect_generation": 1, "session": "resume",
+        "account_id": pair.second.id,
+    });
+    let press =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let next = last_launch(&core);
+    assert_resume(&next, &pair.second, &role.launch);
+    let _peer = arrives(&core, &role, &next).await;
+    let reply = tokio::time::timeout(BOUND, press).await.unwrap().unwrap();
+    let result = ok(&reply);
+    assert_eq!(
+        result["role"]["session"]["id"], role.launch.session,
+        "{reply}"
+    );
+    let moved = &result["move"];
+    assert_eq!(moved["trigger"], "relaunch", "{reply}");
+    assert_eq!(moved["state"], "done", "{reply}");
+    assert_eq!(moved["outcome"], "moved", "{reply}");
+    assert_eq!(moved["from_account_id"], pair.first.id, "{reply}");
+    assert_eq!(moved["to_account_id"], pair.second.id, "{reply}");
+    let departures: i64 = core
+        .db()
+        .query_row(
+            "SELECT count(*) FROM account_departures WHERE role_key = ?1",
+            [role.id.as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    if exhausted {
+        assert_eq!(
+            moved["evidence"]["signal"], "claude_stop_failure_rate_limit",
+            "{reply}"
+        );
+        assert_eq!(departures, 1);
+        assert_eq!(departure_reset(&core, &pair.first), reset);
+    } else {
+        assert!(moved["evidence"].is_null(), "{reply}");
+        assert_eq!(departures, 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_move_after_a_saved_pool_vendor_stop_keeps_the_prompt_proof() {
+    if has_a_probe() {
+        named_move_after_gate(true).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_move_after_a_project_threshold_stop_records_no_vendor_proof() {
+    if has_a_probe() {
+        named_move_after_gate(false).await;
+    }
+}
