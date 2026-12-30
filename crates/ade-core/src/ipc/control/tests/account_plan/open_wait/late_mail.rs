@@ -227,7 +227,11 @@ async fn replacement(
     assert_eq!(replacement.args.len(), argument + 2);
     assert!(prompt.contains(&crate::agents::open_wait::read_mail(count)));
     assert_replacement_prompt(prompt);
-    assert_eq!(prompt.matches("ade mail ack").count(), 1);
+    let inbox = crate::agents::open_wait::read_mail(count);
+    assert_eq!(prompt, crate::agents::open_wait::first_message(&inbox));
+    let (current, later) = prompt.split_once(WAIT).unwrap();
+    assert_eq!(current.matches("ade mail ack").count(), 1);
+    assert_eq!(later.matches("ade mail ack").count(), 1);
     let tab = wait("the original terminal advances by one generation", || {
         terminal_generation(core, terminal, next)
     })
