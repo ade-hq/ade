@@ -1073,27 +1073,6 @@ async fn gate_restart_tells_no_room_once_while_another_drain_completes() {
         &[],
         false,
     );
-    // Both projects can report origin. Leave checkout identity to their saved paths in this case.
-    let git = scene.core.root.path().join("bin/git");
-    scene.core.machine.register_program(
-        git,
-        Arc::new(|ctx: ProcCtx, args| {
-            match args.last().map(String::as_str) {
-                Some("--version") => ctx.write_out(b"git version 2.49.0\n").unwrap(),
-                Some("origin") => ctx
-                    .write_out(b"https://github.com/example/team.git\n")
-                    .unwrap(),
-                _ if args
-                    .iter()
-                    .any(|arg| matches!(arg.as_str(), "check-ignore" | "ls-files" | "status")) => {}
-                _ => {
-                    ctx.exit(1);
-                    return;
-                }
-            }
-            ctx.exit(0);
-        }),
-    );
     let (other, original) = scene
         .core
         .launch(
@@ -1117,7 +1096,42 @@ async fn gate_restart_tells_no_room_once_while_another_drain_completes() {
         )
         .await;
     let mut lead = Lead::of(&scene.core, &other_project, &lead, &launch).await;
+    // Only this task reads origin in the second checkout.
+    let project = scene
+        .core
+        .root
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("other-team");
+    let git = scene.core.root.path().join("bin/git");
+    scene.core.machine.register_program(
+        git,
+        Arc::new(move |ctx: ProcCtx, args| {
+            match args.last().map(String::as_str) {
+                Some("--version") => ctx.write_out(b"git version 2.49.0\n").unwrap(),
+                Some("--show-toplevel") => ctx
+                    .write_out(format!("{}\n", project.display()).as_bytes())
+                    .unwrap(),
+                Some("--git-common-dir") => ctx
+                    .write_out(format!("{}\n", project.join(".git").display()).as_bytes())
+                    .unwrap(),
+                Some("origin") => ctx
+                    .write_out(b"https://github.com/example/team.git\n")
+                    .unwrap(),
+                _ if args
+                    .iter()
+                    .any(|arg| matches!(arg.as_str(), "check-ignore" | "ls-files" | "status")) => {}
+                _ => {
+                    ctx.exit(1);
+                    return;
+                }
+            }
+            ctx.exit(0);
+        }),
+    );
     let other_work = lead.gives(&other).await;
+    pack_git(&scene.core, true);
     assert!(other_work.told(&scene.core).is_empty());
 
     scene.cut_before_move_row(100).await;

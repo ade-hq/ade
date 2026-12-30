@@ -45,7 +45,7 @@ jobs:
       - name: Prepare Linux fixtures
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^)" = "9543332df0d2de46e98ce2bc88024bc6a389ff8b"
+          test "$(git rev-parse HEAD^)" = "c701254dab50e82b9e84eda86fc77595e6cf27e9"
           git show -s --format="%H %T"
           bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - run: bun install --frozen-lockfile
