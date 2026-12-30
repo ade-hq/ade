@@ -403,6 +403,7 @@ struct Features {
     strictness: bool,
     window_close: bool,
     restore_limit_unknown: bool,
+    restore_next_check: bool,
     project_run: bool,
     owner_pages: bool,
     worktree_cleanup: bool,
@@ -443,6 +444,7 @@ impl Features {
             strictness: has(crate::wire::strictness::FEATURE),
             window_close: has(crate::wire::session::WINDOW_CLOSE_FEATURE),
             restore_limit_unknown: has(crate::wire::session::RESTORE_LIMIT_UNKNOWN_FEATURE),
+            restore_next_check: has(crate::wire::session::RESTORE_NEXT_CHECK_FEATURE),
             project_run: has(crate::wire::project_run::FEATURE),
             owner_pages: has("owner_pages"),
             worktree_cleanup: has(crate::wire::worktrees::CLEANUP_FEATURE),
@@ -487,6 +489,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         control,
         window_close,
         restore_limit_unknown: _,
+        restore_next_check: _,
         project_run,
         owner_pages,
         worktree_cleanup,
@@ -655,6 +658,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let strictness = tasks && requested.strictness;
     let window_close = requested.window_close && owner;
     let restore_limit_unknown = window_close && requested.restore_limit_unknown;
+    let restore_next_check = requested.restore_next_check && owner && agents;
     let project_run = requested.project_run;
     let worktree_cleanup = requested.worktree_cleanup && extension_caller;
     let worktree_changes = requested.worktree_changes && extension_caller;
@@ -760,6 +764,10 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                     .then(|| crate::wire::session::RESTORE_LIMIT_UNKNOWN_FEATURE.to_owned()),
             )
             .chain(
+                restore_next_check
+                    .then(|| crate::wire::session::RESTORE_NEXT_CHECK_FEATURE.to_owned()),
+            )
+            .chain(
                 late_waits
                     .limit_goes_on
                     .then(|| crate::wire::terminals::LIMIT_GOES_ON_FEATURE.to_owned()),
@@ -797,6 +805,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 control,
                 window_close,
                 restore_limit_unknown,
+                restore_next_check,
                 project_run,
                 owner_pages,
                 worktree_cleanup,
@@ -1056,6 +1065,9 @@ pub(crate) async fn connection(
     }
     if features.window_close {
         service.hub.enable_window_close(id);
+    }
+    if features.restore_next_check {
+        service.hub.enable_restore_next_check(id);
     }
     service.hub.enable_late_waits(id, features.late_waits);
     if let Err(fault) = service.control_roles.connect(&binding, id) {

@@ -395,8 +395,9 @@ export const ru: typeof en = {
         .filter(Boolean)
         .join(" · ") +
       (personStarts ? ". После сброса нажмите «Запустить»" : ""),
-    limitUnknown: (account: string | null) =>
-      `Не удалось узнать лимит${account ? ` (${account})` : ""}. Нажмите «Запустить», чтобы попробовать ещё раз`,
+    limitUnknown: (account: string | null, personStarts = true) =>
+      `Не удалось узнать лимит${account ? ` (${account})` : ""}${personStarts ? ". Нажмите «Запустить», чтобы попробовать ещё раз" : ""}`,
+    nextCheck: (at: string) => `adehq проверит лимит снова, ${at}`,
     startedNew: (client: string) =>
       `Начата новая сессия: ${appName} не поддерживает возобновление с этой версией ${client}`,
     removed: "Роль или проект удалены",

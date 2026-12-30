@@ -782,6 +782,33 @@ fn refused(reason: &str) -> Failure {
 }
 
 impl Admission {
+    pub(super) fn window_restore(store: &Store, episode: &Episode) -> Result<Self> {
+        let account_id = episode
+            .account_id
+            .clone()
+            .ok_or_else(|| refused("account"))?;
+        let account = store
+            .account(&account_id)
+            .map_err(store_failure)?
+            .ok_or_else(|| refused("account"))?;
+        Ok(Self {
+            episode: episode.clone(),
+            op_id: uuid::Uuid::now_v7().to_string(),
+            account_id,
+            purpose: Purpose::Start,
+            plan: super::super::managed_plan::read(store, &episode.project_id)?,
+            duty: None,
+            route: route_key(&account),
+            line: false,
+            undated: false,
+            by_time: false,
+            left_silent: false,
+            asked: None,
+            mark: None,
+            launch: RecoveryLaunch::Resume,
+        })
+    }
+
     pub(super) fn account_id(&self) -> &str {
         &self.account_id
     }
@@ -845,6 +872,15 @@ impl Admission {
         {
             return Err(refused("sign_in_changed"));
         }
+        if self.episode.is_window_restore() {
+            if !service
+                .window_retry_valid(store, &self.episode)
+                .map_err(store_failure)?
+            {
+                return Err(refused("reading"));
+            }
+            return Ok(account);
+        }
         if self.purpose == Purpose::Start && !self.by_time {
             let unresolved = store
                 .undated_limit(&self.episode.terminal_id, self.episode.current_generation)
@@ -882,6 +918,18 @@ impl Admission {
         project: Option<&str>,
     ) -> Result<Option<Failure>> {
         let fresh_ms = service.accounts.limits.fresh_ms;
+        if self.episode.is_window_restore() {
+            return gate::asked_refusal_with_proof(
+                service,
+                store,
+                account,
+                project,
+                now(),
+                gate::Gates::StrictRestore,
+                (None, false),
+            )
+            .map_err(store_failure);
+        }
         let account = &self.judged(service, account);
         if self.undated {
             gate::undated_refusal(store, account, project, now(), fresh_ms)
@@ -898,7 +946,7 @@ impl Admission {
         store: &Store,
     ) -> Result<()> {
         self.check_plan(store)?;
-        if self.plan.is_some() {
+        if self.plan.is_some() || self.episode.is_window_restore() {
             let account = self.check_account(service, store)?;
             gate::refuse_held(store, &self.account_id)?;
             if let Some(refusal) =
@@ -956,21 +1004,31 @@ impl Admission {
                 return Err(refused(ANSWER_AGED));
             }
         }
-        store
-            .recovery_policy(&episode.role_id)
-            .map_err(store_failure)?
-            .filter(|policy| {
-                policy.revision == episode.revision
-                    && policy.switch(episode.cause)
-                    && match &self.duty {
-                        None => policy.authority == RecoveryAuthority::Ade,
-                        Some(duty) => {
-                            policy.authority == RecoveryAuthority::Duty
-                                && policy.duty_role_id.as_ref() == Some(duty)
+        if episode.is_window_restore() {
+            if store
+                .window_restore_revision(&episode.role_id)
+                .map_err(store_failure)?
+                != Some(episode.revision)
+            {
+                return Err(refused("policy"));
+            }
+        } else {
+            store
+                .recovery_policy(&episode.role_id)
+                .map_err(store_failure)?
+                .filter(|policy| {
+                    policy.revision == episode.revision
+                        && policy.switch(episode.cause)
+                        && match &self.duty {
+                            None => policy.authority == RecoveryAuthority::Ade,
+                            Some(duty) => {
+                                policy.authority == RecoveryAuthority::Duty
+                                    && policy.duty_role_id.as_ref() == Some(duty)
+                            }
                         }
-                    }
-            })
-            .ok_or_else(|| refused("policy"))?;
+                })
+                .ok_or_else(|| refused("policy"))?;
+        }
         if episode.attempts >= MAX_ATTEMPTS {
             return Err(refused("attempts"));
         }
@@ -1017,15 +1075,19 @@ impl Admission {
         episode.op_id = Some(self.op_id.clone());
         episode.target_generation = Some(row.generation);
         episode.account_id = Some(self.account_id.clone());
-        episode.wait_reason = None;
+        if !episode.is_window_restore() {
+            episode.wait_reason = None;
+        }
         episode.reason = None;
         // While the try runs: whether the reset of an account that a move left was proven as it
         // began (`duty::attempt_failed`).
-        episode.wait_due_at = if self.left_silent {
-            None
-        } else {
-            duty::proven_reset(service, store, &episode).map_err(store_failure)?
-        };
+        if !episode.is_window_restore() {
+            episode.wait_due_at = if self.left_silent {
+                None
+            } else {
+                duty::proven_reset(service, store, &episode).map_err(store_failure)?
+            };
+        }
         episode.wait_started_at = None;
         episode.probe = 0;
         episode.due_at = None;

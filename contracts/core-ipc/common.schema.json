@@ -2293,6 +2293,10 @@
           "additionalProperties": false
         },
         "waits": { "oneOf": [{ "$ref": "#/$defs/Waits" }, { "$ref": "#/$defs/RefusedStartWait" }] },
+        "next_check_at": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "With restore_next_check_at, the next automatic look for this restore generation."
+        },
         "restore_limit": {
           "description": "This role generation stayed stopped at the account limit during window-close restore. Independent of the dismissible summary.",
           "type": "object",

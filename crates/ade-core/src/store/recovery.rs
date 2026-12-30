@@ -774,6 +774,19 @@ impl Store {
     /// try by time has failed, adehq promises no start: the reason is the mark's, unless a person
     /// has to act before any start, which says more. The episode keeps its own reason.
     fn shown_wait(&self, episode: &Episode) -> Result<Option<String>, StoreError> {
+        if episode.is_window_restore() && episode.state == EpisodeState::Waiting {
+            return Ok(Some(
+                if episode
+                    .wait_due_at
+                    .is_some_and(|reset| reset > crate::supervisor::now())
+                {
+                    "limit"
+                } else {
+                    "reading"
+                }
+                .into(),
+            ));
+        }
         let Some(reason) = episode
             .wait_reason
             .as_deref()
@@ -796,7 +809,12 @@ impl Store {
         let Some(policy) = self.recovery_policy(role)? else {
             return Ok(None);
         };
-        let open = self.open_episode(role)?;
+        let mut open = self.open_episode(role)?;
+        if open.as_ref().is_some_and(Episode::is_window_restore)
+            && self.person_stop(role)?.is_some()
+        {
+            open = None;
+        }
         let last = self.last_episode(role)?.and_then(|episode| {
             let successor_charges =
                 crate::wire::agents::RecoverySuccessorCharges::from_stored_reason(

@@ -1330,6 +1330,15 @@ impl Manager {
         self.park(role)
     }
 
+    /// Holds a window retry after the account has shown room, before the project and tab locks.
+    pub(crate) fn park_window_retry_choice(&self, role: &str) -> Arc<Gate> {
+        self.park(&format!("{role}/window-retry-choice"))
+    }
+
+    pub(crate) fn pass_window_retry_choice(&self, role: &str) {
+        self.pass_gate(&format!("{role}/window-retry-choice"));
+    }
+
     /// Holds a move between its start of the next generation and its first look at it.
     pub(crate) fn park_check_of(&self, terminal: &str) -> Arc<Gate> {
         self.park(&format!("{terminal}/check"))

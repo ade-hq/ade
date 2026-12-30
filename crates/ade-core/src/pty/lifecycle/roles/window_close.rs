@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::{
     store::{
-        StoreError,
+        Episode, StoreError,
         window_close::{RestoreList, RestoreRole, StopState},
     },
     wire::{
@@ -392,8 +392,19 @@ impl Manager {
         entry: &RestoreRole,
     ) -> Result<Option<(RestoreOutcome, bool)>> {
         let mut by_another = false;
-        let outcome = self.restore_role(service, store, entry, &mut by_another)?;
+        let outcome = self.restore_role(service, store, entry, &mut by_another, None)?;
         Ok(outcome.map(|outcome| (outcome, by_another)))
+    }
+
+    pub(crate) fn restore_window_retry(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        entry: &RestoreRole,
+        episode: &Episode,
+    ) -> Result<Option<RestoreOutcome>> {
+        let mut by_another = false;
+        self.restore_role(service, store, entry, &mut by_another, Some(episode))
     }
 
     fn restore_role(
@@ -402,6 +413,7 @@ impl Manager {
         store: &SharedStore,
         entry: &RestoreRole,
         by_another: &mut bool,
+        retry: Option<&Episode>,
     ) -> Result<Option<RestoreOutcome>> {
         if store
             .lock()
@@ -455,6 +467,13 @@ impl Manager {
             {
                 return Ok(Some(RestoreOutcome::Unavailable));
             }
+            if let Some(retry) = retry
+                && !service
+                    .window_retry_valid(&store, retry)
+                    .map_err(store_failure)?
+            {
+                return Ok(None);
+            }
             let location = role_location(service, &store, &project.id, &role_cwd(&row))?;
             if location.cwd != row.cwd_canonical {
                 return Ok(Some(RestoreOutcome::Unavailable));
@@ -486,7 +505,6 @@ impl Manager {
         let turn = repository_turn(service, store, &entry.project_id)?;
         let session = self.session(&row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        // Nothing tries again after this, so the start is left to the person.
         let mut waits = |cause: Failure| {
             if !super::super::queued_dispatch::held_by_limit(&cause) {
                 return Err(cause);
@@ -508,6 +526,13 @@ impl Manager {
                 },
             ))
         };
+        // Before its named reset, judge the retry from the stored reading without another question.
+        let limit_check = retry
+            .filter(|episode| episode.wait_due_at.is_some_and(|reset| reset > now()))
+            .map(|episode| gate::StartLimitCheck {
+                account: episode.account_id.as_deref(),
+                ..Default::default()
+            });
         let planned = plan_role(
             service,
             role,
@@ -522,7 +547,7 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
-                limit_check: None,
+                limit_check,
                 gates: Gates::StrictRestore,
                 codex_rights: None,
             },
@@ -533,12 +558,21 @@ impl Manager {
         };
         // Reusing the actual account need not change the role's saved preference.
         launch.saves_account = false;
-        // The person closed the window with this agent in it and has opened it again.
-        launch.by_person = true;
+        // The opening restore belongs to the person. A later check is unattended.
+        launch.by_person = retry.is_none();
+        if let Some(episode) = retry {
+            let db = store.lock().expect("store poisoned");
+            launch.recovery = Some(super::recovery::Admission::window_restore(&db, episode)?);
+            launch.plan.generation.continuation =
+                Some(crate::agents::continuation::Choice::NothingOpen);
+        }
         // Nobody has asked this agent for anything yet.
         launch.plan.generation.brought_back = true;
         if let Err(cause) = self.launch_role(service, store, None, &session, (launch, turn), false)
         {
+            if retry.is_some() {
+                return Err(cause);
+            }
             return waits(cause);
         }
         Ok(Some(if resume.is_none() {

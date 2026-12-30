@@ -388,8 +388,9 @@ export const en = {
       ]
         .filter(Boolean)
         .join(" · ") + (personStarts ? ". After the reset, press Start" : ""),
-    limitUnknown: (account: string | null) =>
-      `Could not check the limit${account ? ` (${account})` : ""}. Press Start to try again`,
+    limitUnknown: (account: string | null, personStarts = true) =>
+      `Could not check the limit${account ? ` (${account})` : ""}${personStarts ? ". Press Start to try again" : ""}`,
+    nextCheck: (at: string) => `adehq will check the limit again at ${at}`,
     startedNew: (client: string) =>
       `Started a new session: ${appName} cannot resume sessions with this version of ${client}`,
     removed: "Role or project removed",
