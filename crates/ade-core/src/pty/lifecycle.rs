@@ -1181,6 +1181,7 @@ impl Manager {
             payer: Default::default(),
             gate_pending: false.into(),
             returns: Mutex::default(),
+            end_started: false.into(),
             ending: Mutex::default(),
             told: Mutex::default(),
             owed_reports: Mutex::default(),
@@ -1705,8 +1706,17 @@ impl Manager {
         writer: EndWriter<'_>,
     ) -> Result<Option<JsonObject>> {
         let kept = process.ending.lock().expect("PTY end poisoned").take();
-        let mut ending =
-            kept.unwrap_or_else(|| self.end_processes(service, store, session, process, stopped()));
+        #[cfg(test)]
+        if kept.is_some() {
+            super::tests_hook::passes("after taking retained end", &session.id);
+        }
+        let mut ending = kept.unwrap_or_else(|| {
+            let stopped = stopped();
+            process.end_started.store(true, Ordering::Release);
+            #[cfg(test)]
+            super::tests_hook::passes("after stopping before end write", &session.id);
+            self.end_processes(service, store, session, process, stopped)
+        });
         #[cfg(test)]
         if ending.record_drain {
             super::tests_hook::passes("before replay at orderly stop", &session.id);
@@ -1807,7 +1817,7 @@ impl Manager {
         session: &Session,
         process: Arc<Running>,
         ending: &mut Ending,
-        writer: EndWriter<'_>,
+        mut writer: EndWriter<'_>,
     ) -> Result<Option<JsonObject>> {
         let (reason, final_seq) = (ending.reason, ending.final_seq);
         let mut store = store.lock().expect("store poisoned");
@@ -2010,10 +2020,18 @@ impl Manager {
                 .map_err(store_failure)?;
             None
         };
-        // The original gate returns on a refused end. If another caller commits
-        // it later, reserve the decision before the store can expose the stop.
-        if continue_gate && matches!(writer, EndWriter::Other(_)) {
-            service.defer_gate_move(&row.id, generation.n);
+        // A retry has no live gate to continue the stop. A window close that
+        // began during the stop also leaves that decision to duty or startup.
+        if continue_gate {
+            match &mut writer {
+                EndWriter::Other(_) => service.defer_gate_move(&row.id, generation.n),
+                EndWriter::Gate(moving) if service.window_close_pending() => {
+                    service.defer_gate_move(&row.id, generation.n);
+                    drop(moving.take());
+                    self.publish_limit_answer_change(service, &store, &row.id);
+                }
+                EndWriter::Gate(_) => {}
+            }
         }
         crate::tasks::publish(service, &store, since);
         for task in service.warnings.ended(&row.id, process.generation) {
@@ -3140,7 +3158,7 @@ struct End {
 }
 
 enum EndWriter<'a> {
-    Gate,
+    Gate(&'a mut Option<gates::GateMove>),
     Other(Option<(&'a Receipt, &'a OperationProgress)>),
 }
 

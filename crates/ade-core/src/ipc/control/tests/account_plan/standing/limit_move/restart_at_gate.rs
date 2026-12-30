@@ -1,6 +1,7 @@
 //! Startup after a stop at a subscription gate. The core and store are real, and the client is
 //! the managed Claude fixture. Only the test controls where the old core stops.
 use super::*;
+mod retained;
 use crate::{
     ipc::control::tests::stop_reasons::{Lead, Work},
     pick::after_choice,
@@ -1557,11 +1558,11 @@ async fn the_monitor_commits_a_refused_gate_end_and_duty_moves_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_gate_commits_its_own_refused_end_and_moves_once() {
+async fn a_second_gate_pass_leaves_the_refused_end_to_the_monitor() {
     retry_gate_end(true).await;
 }
 
-async fn retry_gate_end(by_gate: bool) {
+async fn retry_gate_end(second_pass: bool) {
     let mut scene = Scene::new().await;
     let (work, _lead) = give_work(&mut scene).await;
     let (mut events, _) = scene.core.hello(scene.core.owner_pid, None, FEATURES).await;
@@ -1605,25 +1606,31 @@ async fn retry_gate_end(by_gate: bool) {
         started.send(account.to_owned()).unwrap();
         let _ = held.recv_timeout(BOUND);
     });
-    let check = by_gate.then(|| scene.enforce());
-    if !by_gate {
-        monitor.open();
+    if second_pass {
+        scene.enforce().await.unwrap();
+        assert!(scene.moves().is_empty());
+        assert!(!service.gate_restart_held(scene.id(), 1));
+        assert!(
+            store(&scene.core)
+                .lock()
+                .unwrap()
+                .generation(scene.id(), 1)
+                .unwrap()
+                .unwrap()
+                .ended_at
+                .is_none()
+        );
     }
+    monitor.open();
     let chosen = choice.recv_timeout(BOUND);
     let deferred = service.gate_restart_held(scene.id(), 1);
-    if by_gate {
-        monitor.open();
-    }
     release.send(()).unwrap();
     assert_eq!(
         chosen.expect("one choice on this core"),
         scene.pair.second.id
     );
-    assert_eq!(deferred, !by_gate, "only a monitor retry needs duty");
+    assert!(deferred, "duty owns the monitor retry");
     let _successor = scene.resume_on(&scene.pair.second).await;
-    if let Some(check) = check {
-        check.await.unwrap();
-    }
     scene.stays(&[1, 2]).await;
     scene.gate_ended_source("project_threshold");
     assert_eq!(scene.moves().len(), 1);
@@ -1642,4 +1649,167 @@ async fn retry_gate_end(by_gate: bool) {
         })
         .count();
     assert_eq!(completions, 1, "one completed move notice");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_retry_leaves_no_continuation_when_the_policy_changes_to_wait() {
+    let mut scene = Scene::new().await;
+    let (work, _lead) = give_work(&mut scene).await;
+    scene.at_ceiling(99).await;
+    let service = scene.core.service();
+    let monitor = crate::pty::tests_hook::park_at("before monitor retries end", scene.id());
+    let database = scene.core.db();
+    database
+        .execute_batch(
+            "CREATE TRIGGER deny_gate_end BEFORE INSERT ON gate_continuations
+         BEGIN SELECT RAISE(ABORT, 'refuse the gate end'); END;",
+        )
+        .unwrap();
+    scene.enforce().await.unwrap();
+    assert!(
+        monitor.parks_within(BOUND),
+        "monitor did not find the retained end"
+    );
+    let before = store(&scene.core)
+        .lock()
+        .unwrap()
+        .generation(scene.id(), 1)
+        .unwrap()
+        .unwrap();
+    assert!(before.ended_at.is_none(), "{before:?}");
+    assert!(!service.gate_restart_held(scene.id(), 1));
+    assert!(scene.moves().is_empty());
+    assert!(work.told(&scene.core).is_empty());
+    database
+        .execute_batch("DROP TRIGGER deny_gate_end")
+        .unwrap();
+    drop(database);
+
+    scene.automatic(false);
+    scene.enforce().await.unwrap();
+    let committed = store(&scene.core)
+        .lock()
+        .unwrap()
+        .generation(scene.id(), 1)
+        .unwrap()
+        .unwrap();
+    monitor.open();
+    assert!(
+        committed.ended_at.is_none(),
+        "only the monitor may commit {committed:?}"
+    );
+    wait(
+        "monitor committed the gate end and duty settled the stop",
+        || {
+            let ended = store(&scene.core)
+                .lock()
+                .unwrap()
+                .generation(scene.id(), 1)
+                .unwrap()
+                .unwrap()
+                .ended_at
+                .is_some();
+            (ended && !service.gate_restart_held(scene.id(), 1)).then_some(())
+        },
+    )
+    .await;
+    scene.gate_ended_source("project_threshold");
+    assert!(scene.moves().is_empty());
+    assert!(!service.gate_restart_held(scene.id(), 1));
+    let pending = store(&scene.core)
+        .lock()
+        .unwrap()
+        .pending_gate_continuations()
+        .unwrap();
+    assert!(
+        pending.is_empty(),
+        "a gate retry with automatic moves off must leave no continuation: {pending:?}"
+    );
+
+    scene.automatic(true);
+    scene.restart().await;
+    scene.stays(&[1]).await;
+    assert!(scene.moves().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_close_after_the_first_gate_write_moves_once() {
+    first_gate_write_during_close(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restarting_after_close_during_the_first_gate_write_moves_once() {
+    first_gate_write_during_close(true).await;
+}
+
+async fn first_gate_write_during_close(restart: bool) {
+    let mut core = looks_often("");
+    let vendor = with_readings(&mut core);
+    let mut scene = Scene::with_core(core).await;
+    vendor.says(20, scene.reset);
+    scene.at_ceiling(99).await;
+    let source = transcript(&scene.role.launch);
+    let copied = scene
+        .pair
+        .second
+        .home
+        .join(source.strip_prefix(&scene.pair.first.home).unwrap());
+    assert!(source.is_file());
+    assert!(!copied.try_exists().unwrap());
+    let questions = || {
+        (
+            vendor.status_after.lock().unwrap().len(),
+            vendor.asked_of(&scene.pair.second),
+        )
+    };
+    let stopping = crate::pty::tests_hook::park_at("after gate reserves end", scene.id());
+    let pass = scene.enforce();
+    assert!(stopping.parks_within(BOUND), "gate never chose to stop");
+    let before = questions();
+    let mut window = scene.core.owner().await;
+    let close = tokio::spawn(async move {
+        let result = window
+            .mutation(
+                "core.prepare_window_close",
+                json!({"restore":true}),
+                Uuid::now_v7(),
+            )
+            .await;
+        (window, result)
+    });
+    let captured = wait("window recorded its restore list", || {
+        store(&scene.core).lock().unwrap().restore_list().unwrap()
+    })
+    .await;
+    let selected = captured
+        .roles
+        .iter()
+        .any(|entry| entry.terminal_id == scene.id());
+    stopping.open();
+    let (mut window, result) = close.await.unwrap();
+    assert!(
+        !selected,
+        "the window selected a role already stopping at its gate"
+    );
+    ok(&result);
+    pass.await.unwrap();
+    scene.gate_ended_source("project_threshold");
+    assert_eq!(
+        questions(),
+        before,
+        "no payer or quota check before the close is decided"
+    );
+    assert!(!copied.try_exists().unwrap());
+    assert!(scene.moves().is_empty());
+    assert_no_launch(&scene.core);
+    assert!(scene.core.service().gate_restart_held(scene.id(), 1));
+    if restart {
+        scene.restart().await;
+    } else {
+        ok(&window.req("core.cancel_window_close", json!({})).await);
+    }
+    let _successor = scene.resume_on(&scene.pair.second).await;
+    scene.stays(&[1, 2]).await;
+    assert_eq!(scene.moves().len(), 1);
+    assert!(!scene.core.service().gate_restart_held(scene.id(), 1));
 }

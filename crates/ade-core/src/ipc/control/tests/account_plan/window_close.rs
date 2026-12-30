@@ -776,3 +776,45 @@ async fn the_gate_ends_the_generation_before_or_after_the_policy_is_armed() {
         assert_eq!(cause, arm_first.then_some(RecoveryCause::Reset));
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relaunch_stopped_before_the_end_write_still_belongs_to_window_restore() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = rests(&core, &mut owner, &pair.project, &pair.first, "worker").await;
+    let id = worker.terminal["id"].as_str().unwrap();
+    let between = crate::pty::tests_hook::park_at("after stopping before end write", id);
+    let pressed = sends(&core, "agent.relaunch", relaunch(&worker, &pair.first)).await;
+    assert!(
+        between.parks_within(BOUND),
+        "waiting for the replacing stop"
+    );
+    let closing = sends(&core, "core.prepare_window_close", json!({"restore":true})).await;
+    let list = wait("restore list before the end is written", || {
+        super::holds::store(&core)
+            .lock()
+            .unwrap()
+            .restore_list()
+            .unwrap()
+    })
+    .await;
+    between.open();
+    assert!(
+        list.roles
+            .iter()
+            .any(|entry| entry.terminal_id == id && entry.generation == 1)
+    );
+    let (_window, closed) = closing.await.unwrap();
+    assert_stopped(&closed, &[&worker]);
+    let (_, refused) = pressed.await.unwrap();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_no_launch(&core);
+
+    core.restart();
+    let mut owner = core.owner().await;
+    assert_back_once(&core, &worker, &pair.first);
+    let summary = summary(&mut owner).await;
+    assert_eq!(summary.as_array().unwrap().len(), 1, "{summary}");
+    assert_eq!(summary[0]["state"], "continued", "{summary}");
+}

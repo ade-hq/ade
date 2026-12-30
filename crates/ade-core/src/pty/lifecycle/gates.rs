@@ -788,6 +788,14 @@ impl Manager {
         else {
             return Ok(());
         };
+        // A refused end belongs to the monitor. It must keep its original reason,
+        // and duty checks the current policy before continuing a gate stop.
+        if process
+            .end_started
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(());
+        }
         process
             .gate_pending
             .store(false, std::sync::atomic::Ordering::Release);
@@ -802,6 +810,12 @@ impl Manager {
             // so an edit of a limit or a project's settings lands either
             // before this check or after the stop (accounts.md 4.4).
             let mut store = store.lock().expect("store poisoned");
+            if service.window_close_pending() {
+                process
+                    .gate_pending
+                    .store(true, std::sync::atomic::Ordering::Release);
+                return Ok(());
+            }
             if let Some(origin) = origin
                 && !origin.current(self, &store)?
             {
@@ -1113,6 +1127,11 @@ impl Manager {
                             }
                             _ => plan,
                         };
+                        // Window capture holds this same store lock. Reserve the stop before
+                        // releasing it, including the interval while the processes shut down.
+                        process
+                            .end_started
+                            .store(true, std::sync::atomic::Ordering::Release);
                         Decision::Stop(
                             check,
                             account.map(|row| row.account.label),
@@ -1157,6 +1176,8 @@ impl Manager {
                 trace(reason, "account.gate_pending");
             }
             Decision::Stop(check, label, switching, cut) => {
+                #[cfg(test)]
+                crate::pty::tests_hook::passes("after gate reserves end", &session.id);
                 trace(
                     check
                         .as_ref()
@@ -1165,7 +1186,7 @@ impl Manager {
                     "account.gate_stop",
                 );
                 // The move comes after the stop: until it is over, the agent is down on purpose.
-                let moving = switching.then(|| self.gate_move(&session.id));
+                let mut moving = switching.then(|| self.gate_move(&session.id));
                 let continue_gate = switching
                     && check.as_ref().is_some_and(|check| {
                         crate::store::gate_continuations::recoverable(check.kind)
@@ -1181,8 +1202,12 @@ impl Manager {
                         record_drain: false,
                         continue_gate,
                     },
-                    EndWriter::Gate,
+                    EndWriter::Gate(&mut moving),
                 )?;
+                // write_end handed this move to duty under the store lock.
+                if continue_gate && moving.is_none() {
+                    return Ok(());
+                }
                 drop(_fence);
                 drop(_order);
                 let mut none_free = false;

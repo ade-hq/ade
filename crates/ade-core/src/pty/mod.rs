@@ -221,6 +221,8 @@ struct Running {
     /// A limit or a project's share stops this generation once its turn ends (accounts.md 4.4).
     gate_pending: AtomicBool,
     returns: Mutex<lifecycle::Returns>,
+    /// Stays set while the writer has taken the end out of the retry slot.
+    end_started: AtomicBool,
     /// The end that the store has not taken yet.
     ending: Mutex<Option<lifecycle::Ending>>,
     told: Mutex<lifecycle::Told>,
