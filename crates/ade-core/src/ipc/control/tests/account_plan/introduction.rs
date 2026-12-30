@@ -7,6 +7,7 @@ use crate::wire::agents::AdapterRole;
 
 mod document_language;
 mod steps;
+mod team_rules;
 
 const TEXT: &str = "Ты единственный агент \"проекта\".\nВторая строка";
 
