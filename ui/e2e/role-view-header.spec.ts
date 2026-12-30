@@ -985,7 +985,106 @@ for (const [language, catalog] of [
                 name: names[view],
                 exact: true,
               });
-              await button.click();
+              if (view === "letters") {
+                await button.hover();
+                await page.mouse.down();
+                const pressed = await button.evaluate(async (element) => {
+                  const transform = () =>
+                    element
+                      .getAnimations()
+                      .find(
+                        (animation) =>
+                          animation instanceof CSSTransition &&
+                          animation.transitionProperty === "transform",
+                      );
+                  await transform()?.finished;
+                  const scale = new DOMMatrix(
+                    getComputedStyle(element).transform,
+                  ).a;
+                  // Freeze the return before the next paint, even on a busy worker.
+                  const freeze = (event: Event) => {
+                    if (
+                      !(event instanceof TransitionEvent) ||
+                      event.target !== element ||
+                      event.propertyName !== "transform"
+                    )
+                      return;
+                    const animation = transform();
+                    if (!animation) return;
+                    element.removeEventListener("transitionrun", freeze);
+                    animation.pause();
+                    animation.currentTime =
+                      Number(animation.effect?.getTiming().duration) * 0.62;
+                  };
+                  element.addEventListener("transitionrun", freeze);
+                  return scale;
+                });
+                await page.mouse.up();
+                expect(pressed).toBeLessThan(1);
+                const proof = await button.evaluate(async (element) => {
+                  const frame = () =>
+                    new Promise<void>((resolve) =>
+                      requestAnimationFrame(() => resolve()),
+                    );
+                  const transform = () =>
+                    element
+                      .getAnimations()
+                      .find(
+                        (animation) =>
+                          animation instanceof CSSTransition &&
+                          animation.transitionProperty === "transform",
+                      );
+                  const timeout = performance.now() + 2000;
+                  while (
+                    transform()?.playState !== "paused" &&
+                    performance.now() < timeout
+                  )
+                    await frame();
+                  const animation = transform();
+                  if (!animation || animation.playState !== "paused")
+                    throw Error("no paused transform on Letters");
+                  const group = element.closest(".role-views")!;
+                  const header = group.closest(".role-tab-header")!;
+                  const measure = () => {
+                    const button = element.getBoundingClientRect();
+                    const inside = (room: DOMRect) =>
+                      button.left >= room.left &&
+                      button.right <= room.right &&
+                      button.top >= room.top &&
+                      button.bottom <= room.bottom;
+                    const box = group.getBoundingClientRect();
+                    const surface = header.getBoundingClientRect();
+                    return {
+                      compact: header
+                        .closest(".terminal-head")
+                        ?.hasAttribute("data-compact"),
+                      button: button.toJSON(),
+                      group: box.toJSON(),
+                      header: surface.toJSON(),
+                      transform: getComputedStyle(element).transform,
+                      scale: new DOMMatrix(getComputedStyle(element).transform)
+                        .a,
+                      inside: inside(box) && inside(surface),
+                    };
+                  };
+                  const peak = measure();
+                  animation.finish();
+                  await animation.finished;
+                  const settled = measure();
+                  return { peak, settled };
+                });
+                console.log(
+                  "ADE1186 SPRING",
+                  language,
+                  width,
+                  JSON.stringify(proof),
+                );
+                expect(proof.peak.scale).toBeGreaterThan(1);
+                expect(proof.peak.inside).toBe(false);
+                expect(proof.settled.inside).toBe(true);
+              } else {
+                await button.click();
+              }
               await expect(button).toHaveAttribute("aria-pressed", "true");
               await expect(
                 group.getByRole("button", { pressed: true }),
