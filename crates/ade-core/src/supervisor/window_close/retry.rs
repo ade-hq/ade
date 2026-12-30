@@ -3,11 +3,17 @@
 use std::{collections::HashSet, sync::Arc};
 
 use crate::{
-    accounts::gate,
+    accounts::{
+        billing_route::{self, AntigravityRefusal},
+        gate,
+    },
     store::{Change, Episode, EpisodeState, HistoryRow, RecoveryWrite, Store, StoreError},
     wire::{
-        accounts::LimitVerdict, agents::RecoveryHistoryKind, common::ErrorCode,
-        events::SubscriptionData, terminals::State,
+        accounts::{AccountClient, LimitVerdict},
+        agents::RecoveryHistoryKind,
+        common::ErrorCode,
+        events::SubscriptionData,
+        terminals::State,
     },
 };
 
@@ -139,31 +145,55 @@ pub(in crate::supervisor) fn step(
     if service.pty.check_stopping().is_err() || service.window_close_pending() {
         return Ok(());
     }
-    let room = {
+    let ready_account = {
         let db = store.lock().expect("store poisoned");
-        if let Some(current) = current_wait(&db, &episode)? {
-            eligible(service, &db, &current)?
-                && service.window_retry_has_room(&db, &current, now(), None)?
+        if let Some(current) = current_wait(&db, &episode)?
+            && eligible(service, &db, &current)?
+            && service.window_retry_has_room(&db, &current, now(), None)?
+        {
+            db.account(&account)?
         } else {
-            false
+            None
         }
     };
     let mut billing_refused = false;
-    if room {
+    if let Some(row) = ready_account {
+        let is_antigravity = row.account.client == AccountClient::Antigravity;
+        let antigravity = is_antigravity
+            .then(|| billing_route::read_antigravity_for_window_retry(service, &row))
+            .transpose();
         #[cfg(test)]
         {
             service.trace("window_close.retry_plan");
             service.pty.pass_window_retry_choice(&episode.role_id);
         }
-        let launched = service
-            .pty
-            .restore_window_retry(service, store, &entry, &episode);
+        let launched = match antigravity {
+            Ok(proof) => {
+                service
+                    .pty
+                    .restore_window_retry(service, store, &entry, &episode, proof.as_ref())
+            }
+            Err(cause) => Err(cause.error(&account)),
+        };
         billing_refused = launched.as_ref().is_err_and(|cause| {
             cause.code == ErrorCode::AccountUnusable
                 && cause
                     .details
                     .get("reason")
-                    .is_some_and(|reason| reason == "billing_unverified")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|reason| {
+                        reason == "billing_unverified"
+                            || is_antigravity
+                                && [
+                                    AntigravityRefusal::Key,
+                                    AntigravityRefusal::ExtraCharges,
+                                    AntigravityRefusal::Settings,
+                                    AntigravityRefusal::GoogleCloud,
+                                    AntigravityRefusal::Version,
+                                ]
+                                .iter()
+                                .any(|refusal| refusal.reason() == reason)
+                    })
         });
         let mut db = store.lock().expect("store poisoned");
         let current = db

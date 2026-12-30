@@ -3,6 +3,7 @@
 use super::*;
 
 mod after_reset;
+mod antigravity_retry;
 mod brought_back;
 mod vendor_cutoff;
 
@@ -934,6 +935,43 @@ mod refusals {
         idle(core, &mut worker.peer, terminal, &worker.launch).await;
     }
 
+    // account.update schedules its own check, independently of the periodic and turn checks.
+    async fn account_gate(
+        core: &Core,
+        owner: &mut Client,
+        account: &Account,
+        reset: Option<i64>,
+    ) -> Option<Arc<crate::pty::tests_hook::Gate>> {
+        let check = reset
+            .map(|_| crate::pty::tests_hook::park_at("before account gate reads", &account.id));
+        ok(&owner
+            .req(
+                "account.update",
+                json!({
+                    "account_id":account.id, "overage":"possible"
+                }),
+            )
+            .await);
+        if let (Some(reset), Some(gate)) = (reset, &check) {
+            assert!(
+                gate.parks_within(BOUND),
+                "the update must schedule its account check"
+            );
+            account.reading(core, 100, reset);
+        }
+        check
+    }
+
+    fn finish_check(gate: &crate::pty::tests_hook::Gate, account: &Account) {
+        let returned = crate::pty::tests_hook::park_at("account check returned", &account.id);
+        gate.open();
+        assert!(
+            returned.parks_within(BOUND),
+            "the account check did not finish"
+        );
+        returned.open();
+    }
+
     impl Window {
         /// Start both agents before the first stop. The other account has room throughout.
         async fn reopen(keys: &[&str], dated: bool, saved_off: Option<bool>) -> Self {
@@ -965,19 +1003,11 @@ mod refusals {
                     )
                     .await);
             }
-            ok(&owner
-                .req(
-                    "account.update",
-                    json!({
-                        "account_id":pair.first.id, "overage":"possible"
-                    }),
-                )
-                .await);
-            if let Some(reset) = reset {
-                // As in reaches_its_limit, keep the full reading beside the native stop.
-                pair.first.reading(&core, 100, reset);
-            }
+            let check = account_gate(&core, &mut owner, &pair.first, reset).await;
             let closed = close(&mut owner).await;
+            if let Some(check) = check {
+                finish_check(&check, &pair.first);
+            }
             assert_stopped(&closed, &workers.iter().collect::<Vec<_>>());
             let stopped_at = {
                 let shared = core.service().store_handle().unwrap();
@@ -1289,6 +1319,49 @@ mod refusals {
         window.tick().await;
         assert_eq!(window.questions(), 2, "nobody tried again");
         window.back_once("nobody tried again").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claude_window_retry_is_only_brought_back_until_the_person_writes() {
+        if !can_ask_claude() {
+            return;
+        }
+        let window = Window::reopen(&["worker"], false, None).await;
+        let worker = &window.workers[0];
+        assert!(!payer_files::is_only_brought_back(
+            &window.core,
+            &worker.terminal
+        ));
+
+        window.room();
+        window.make_due();
+        window.tick().await;
+        let back = terminal_generation(&window.core, &worker.terminal, 2)
+            .expect("the window retry did not start Claude");
+        let launch = last_launch(&window.core);
+        assert_resume(&launch, &window.pair.first, &worker.launch);
+        assert!(
+            first_message(&launch).is_none(),
+            "the window return typed a line"
+        );
+        let mut peer = verified_claude(&window.core, &back, &launch, true).await;
+        assert!(
+            payer_files::is_only_brought_back(&window.core, &back),
+            "the unattended retry lost brought_back before the person wrote"
+        );
+
+        window
+            .core
+            .service()
+            .pty
+            .test_type(back["id"].as_str().unwrap(), b"Go on\r");
+        let prompt = json!({"hook_event_name":"UserPromptSubmit", "prompt":"Go on",
+            "session_id":launch.session});
+        hook(&mut peer, &back, "UserPromptSubmit", prompt).await;
+        wait("the person's write clears brought_back", || {
+            (!payer_files::is_only_brought_back(&window.core, &back)).then_some(())
+        })
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1681,6 +1754,115 @@ mod refusals {
             assert_eq!(next.state, EpisodeState::Waiting);
             assert_eq!(next.attempts, 0);
             assert!(next.due_at.unwrap() > now());
+        }
+    }
+
+    // The gate has reserved the end, but its write is still pending when the window
+    // captures running roles. The same generation must never belong to both recoveries.
+    async fn close_during_gate_stop(moves: bool) {
+        let core = Core::start_fixture(
+            FakeContainment::Cgroup,
+            "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
+            Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+        );
+        core.service().pty.test_queue_turn_gates();
+        core.service().pty.test_park_periodic_gate_checks();
+        let (mut core, vendor, mut owner, pair) = standing::with_pair(core).await;
+        if moves {
+            plan(
+                &core,
+                &pair.project,
+                &[(&pair.first, None), (&pair.second, None)],
+                &[],
+                true,
+            );
+        }
+        let mut worker = works(&core, &mut owner, &pair.project, &pair.first, "worker").await;
+        let id = worker.terminal["id"].as_str().unwrap().to_owned();
+        let reset = (now() / 1000 + 3600) * 1000;
+        limited(&core, &mut worker, Some(reset)).await;
+        let stopping = crate::pty::tests_hook::park_at("after gate reserves end", &id);
+        let check = account_gate(&core, &mut owner, &pair.first, Some(reset))
+            .await
+            .unwrap();
+        check.open();
+        assert!(stopping.parks_within(BOUND), "gate never chose to stop");
+        let closing = tokio::spawn(async move {
+            let closed = close(&mut owner).await;
+            (owner, closed)
+        });
+        let saved = wait("restore list after reserving the gate stop", || {
+            core.service()
+                .store_handle()?
+                .lock()
+                .unwrap()
+                .restore_list()
+                .unwrap()
+        })
+        .await;
+        finish_check(&stopping, &pair.first);
+        let (owner, closed) = closing.await.unwrap();
+        assert!(saved.roles.is_empty());
+        assert_stopped(&closed, &[]);
+        let continuation = |core: &Core| -> Option<String> {
+            core.db()
+                .query_row(
+                    "SELECT group_concat(state) FROM gate_continuations WHERE terminal_id = ?1",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(continuation(&core).as_deref(), moves.then_some("pending"));
+        *vendor.unanswered.lock().unwrap() = Some(pair.first.home.clone());
+        core.restart_with(|service| service.pty.test_park_periodic_gate_checks());
+        drop(owner);
+        let mut owner = core.owner().await;
+        assert!(summary(&mut owner).await.is_null());
+        assert_eq!(continuation(&core).as_deref(), moves.then_some("pending"));
+        for _ in 0..2 {
+            let service = core.service();
+            tokio::task::spawn_blocking(move || {
+                service.test_tick_gate_restarts();
+                crate::supervisor::duty::tick(&service);
+            })
+            .await
+            .unwrap();
+            assert_eq!(continuation(&core).as_deref(), moves.then_some("settled"));
+            assert_no_launch(&core);
+            let shared = core.service().store_handle().unwrap();
+            {
+                let db = shared.lock().unwrap();
+                assert!(db.restore_list().unwrap().is_none());
+                assert!(db.open_episodes().unwrap().is_empty());
+            }
+            let tabs = owner.req("terminal.list", json!({})).await;
+            let tab = ok(&tabs)["terminals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tab| tab["id"] == id)
+                .unwrap();
+            assert_eq!(tab["generation"], 1);
+            assert_eq!(tab["state"], "exited");
+            let stop = &tab["agent"]["gate_stop"];
+            assert_eq!(stop["gate"], "vendor_limit");
+            assert_eq!(stop["percent"], 100);
+            assert_eq!(stop["resets_at"], timestamp(reset));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_during_a_gate_stop_keeps_the_limit_without_automatic_moves() {
+        if can_ask_claude() {
+            close_during_gate_stop(false).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_during_an_automatic_gate_stop_settles_the_continuation_once() {
+        if can_ask_claude() {
+            close_during_gate_stop(true).await;
         }
     }
 

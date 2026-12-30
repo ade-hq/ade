@@ -5,6 +5,7 @@ use std::io::{Read, Seek, SeekFrom};
 use serde_json::Value;
 
 use crate::{
+    accounts::billing_route::WindowAntigravityProof,
     store::{
         Episode, StoreError,
         window_close::{RestoreList, RestoreRole, StopState},
@@ -407,7 +408,7 @@ impl Manager {
         entry: &RestoreRole,
     ) -> Result<Option<(RestoreOutcome, bool)>> {
         let mut by_another = false;
-        let outcome = self.restore_role(service, store, entry, &mut by_another, None)?;
+        let outcome = self.restore_role(service, store, entry, &mut by_another, None, None)?;
         Ok(outcome.map(|outcome| (outcome, by_another)))
     }
 
@@ -417,9 +418,17 @@ impl Manager {
         store: &SharedStore,
         entry: &RestoreRole,
         episode: &Episode,
+        antigravity: Option<&WindowAntigravityProof>,
     ) -> Result<Option<RestoreOutcome>> {
         let mut by_another = false;
-        self.restore_role(service, store, entry, &mut by_another, Some(episode))
+        self.restore_role(
+            service,
+            store,
+            entry,
+            &mut by_another,
+            Some(episode),
+            antigravity,
+        )
     }
 
     fn restore_role(
@@ -429,6 +438,7 @@ impl Manager {
         entry: &RestoreRole,
         by_another: &mut bool,
         retry: Option<&Episode>,
+        antigravity: Option<&WindowAntigravityProof>,
     ) -> Result<Option<RestoreOutcome>> {
         if store
             .lock()
@@ -541,11 +551,14 @@ impl Manager {
                 },
             ))
         };
-        // Before its named reset, judge the retry from the stored reading without another question.
+        // Reuse Antigravity's preflight version. Before a named reset the gate also uses stored room.
         let limit_check = retry
-            .filter(|episode| episode.wait_due_at.is_some_and(|reset| reset > now()))
+            .filter(|episode| {
+                antigravity.is_some() || episode.wait_due_at.is_some_and(|reset| reset > now())
+            })
             .map(|episode| gate::StartLimitCheck {
                 account: episode.account_id.as_deref(),
+                antigravity_version: antigravity.map(|proof| Some(&proof.version)),
                 ..Default::default()
             });
         let planned = plan_role(
@@ -599,8 +612,17 @@ impl Manager {
             if account.account.has_no_plan() {
                 return Err(billing_refused());
             }
-            // Antigravity still needs the dedicated proof enforced by launch_role.
-            if account.account.client != AccountClient::Antigravity {
+            if account.account.client == AccountClient::Antigravity {
+                let proof = antigravity
+                    .ok_or_else(|| AntigravityRefusal::SubscriptionUnverified.error(id))?;
+                billing_route::pin_antigravity_subscription(
+                    service,
+                    &account,
+                    &mut launch.plan,
+                    Some(&proof.reading),
+                )
+                .map_err(|cause| cause.error(id))?;
+            } else {
                 let codex = super::recovery::continuation_billing(
                     service,
                     &account,

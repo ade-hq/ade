@@ -266,6 +266,42 @@ pub(crate) fn read_antigravity_for_recovery(
     })
 }
 
+pub(crate) struct WindowAntigravityProof {
+    pub(crate) version: agy_usage::LaunchVersion,
+    pub(crate) reading: AntigravityReading,
+}
+
+/// Keep the version as well as the payer proof so the window plan can use both without asking
+/// the client after it takes the launch locks.
+pub(crate) fn read_antigravity_for_window_retry(
+    service: &Service,
+    row: &AccountRecord,
+) -> Result<WindowAntigravityProof, AntigravityRefusal> {
+    antigravity_settings(service, row)?;
+    let (mut proof, mut version) = (None, None);
+    let _ = agy_usage::inspect(
+        &service.platform,
+        row,
+        service.accounts.vendor_timeout,
+        Some(&mut proof),
+        Some(&mut version),
+        true,
+    );
+    let version = version.ok_or(AntigravityRefusal::SubscriptionUnverified)?;
+    if !version.supports_subscription_proof() {
+        return Err(AntigravityRefusal::Version);
+    }
+    let proof = proof.ok_or(AntigravityRefusal::SubscriptionUnverified)?;
+    Ok(WindowAntigravityProof {
+        version,
+        reading: AntigravityReading::Proof {
+            proof: Arc::new(proof),
+            until: Instant::now() + Duration::from_millis(super::claude_usage::PROOF_MS as u64),
+            preflight_sign_in: Some(row.account.sign_in.clone()),
+        },
+    })
+}
+
 pub(crate) struct LaunchAnswer {
     pub version: Option<agy_usage::LaunchVersion>,
     pub fresh: Option<String>,

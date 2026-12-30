@@ -5099,7 +5099,7 @@ impl Manager {
                 let before = store
                     .claude_generation(&row.id, row.generation - 1)
                     .map_err(store_failure)?;
-                plan.generation.brought_back = before.is_some_and(|before| before.brought_back);
+                plan.generation.brought_back |= before.is_some_and(|before| before.brought_back);
             }
             prepared = store
                 .prepare_claude_launch(&row.id, &plan)

@@ -652,6 +652,10 @@ impl Manager {
     }
 
     fn enforce_gates(&self, service: &Arc<Service>, scope: GateScope) {
+        #[cfg(test)]
+        if let GateScope::Account(id) = &scope {
+            crate::pty::tests_hook::passes("before account gate reads", id);
+        }
         let Some(store) = service.store_handle() else {
             return;
         };
@@ -714,6 +718,10 @@ impl Manager {
             {
                 service.trace("account.gate_check_failed");
             }
+        }
+        #[cfg(test)]
+        if let GateScope::Account(id) = &scope {
+            crate::pty::tests_hook::passes("account check returned", id);
         }
     }
 
