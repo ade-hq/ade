@@ -2,7 +2,7 @@
 
 mod dialogue_part;
 mod files;
-mod filter;
+pub(crate) mod filter;
 mod git_part;
 mod instructions;
 mod preview;

@@ -4123,6 +4123,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
             >
               {(current) => (
                 <RoleCompactionForm
+                  projectId={props.controls.projectId()}
                   roleId={agent().role_id}
                   client={agent().client}
                   current={current()}

@@ -431,6 +431,11 @@ export type RestartState =
  * rejects with the core's error; `progress` follows the action's operation.
  */
 export interface CoreActions {
+  memoryOffer?():
+    | { projectId: string; preview: Result<"project.memory_preview"> }
+    | undefined;
+  offerMemory?(projectId: string): void;
+  dismissMemoryOffer?(projectId: string): void;
   worktreeSandbox?():
     | import("../ipc/wire.generated").Session_SandboxAvailability["worktree"]
     | undefined;

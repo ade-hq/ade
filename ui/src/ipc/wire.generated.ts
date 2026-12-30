@@ -129,6 +129,19 @@ export type Wire = {
       result: Session_notification_status;
       idempotent: false;
     };
+    "project.memory_preview": {
+      args: Projects_memory_scope;
+      result: Projects_memory_preview_result;
+      idempotent: false;
+    };
+    "project.memory_confirm": {
+      args: {
+        scope: Projects_memory_scope;
+        paths: string[];
+      };
+      result: Record<string, never>;
+      idempotent: false;
+    };
     "project.branches": {
       args: {
         project_id: Common_Uuid7;
@@ -1901,6 +1914,22 @@ export type Session_notification_channels = {
   telegram: boolean;
 };
 
+export type Projects_memory_scope = {
+  project_id: Common_Uuid7;
+  role_id?: Common_Uuid7;
+};
+
+export type Projects_memory_preview_result = {
+  files: {
+    path: string;
+    kind: "rules" | "decisions" | "corrections" | "restart";
+    state:
+      "suggested" | "connected" | "sensitive" | "too_large" | "unavailable";
+  }[];
+  required: ("corrections" | "restart")[];
+  configured: boolean;
+};
+
 export type Projects_branches_result = {
   revision: number;
   cut: boolean;
@@ -2127,6 +2156,7 @@ export type Common_ProjectCreatePlan = {
   name: string;
   agent_mode: Common_AdapterAgentMode;
   roles: Common_ProjectCreatePlanRole[];
+  memory_files?: Common_ProjectCreateMemoryFile[];
   writes: Common_ProjectCreateWrite[];
   problems: Common_ProjectCreateProblem[];
 };
@@ -4744,6 +4774,7 @@ export type Common_ProjectCreateDraftArgs = {
   key: Common_ProjectCreateKey;
   code: Common_ProjectCreateCode;
   agent_mode: Common_AdapterAgentMode;
+  set_up_memory?: boolean;
   roles: Common_ProjectCreateDraftRole[];
 };
 
@@ -4789,6 +4820,13 @@ export type Common_ProjectCreatePlanRole = {
   introduction_sha256?: Common_Sha256Hex;
 };
 
+export type Common_ProjectCreateMemoryFile = {
+  path: string;
+  contents: string;
+  kind: "rules" | "corrections" | "restart";
+  role_key?: Common_Slug;
+};
+
 export type Common_ProjectCreateWrite = {
   step: "folder" | "repository" | "register" | "roles" | "start";
   what:
@@ -4817,6 +4855,7 @@ export type Common_ProjectCreateArgs = {
   key: Common_Slug;
   code: Common_ProjectCreateCode;
   agent_mode: Common_AdapterAgentMode;
+  set_up_memory?: boolean;
   roles: Common_ProjectCreateRole[];
 };
 

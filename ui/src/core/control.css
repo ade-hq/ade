@@ -332,6 +332,26 @@
   margin: 0;
 }
 
+.memory-discovery {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+  min-inline-size: 0;
+}
+
+.wizard-memory-contents {
+  white-space: pre-wrap;
+  margin-block-start: 0.5rem;
+}
+
+.memory-path {
+  display: inline;
+}
+
+[data-memory-advanced] > summary {
+  cursor: pointer;
+}
+
 .compaction-project > summary {
   display: block;
   cursor: pointer;

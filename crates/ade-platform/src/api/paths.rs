@@ -67,19 +67,25 @@ pub fn open_regular_nofollow(path: &Path) -> std::io::Result<File> {
 /// Open a canonical path and verify that the handle still names that file.
 pub fn open_regular_canonical(path: &CanonicalPath) -> io::Result<File> {
     let file = open_regular_nofollow(path.as_path())?;
+    verify_open_regular(&file, path)?;
+    Ok(file)
+}
+
+/// Check the location of a handle before writing to an exclusively created file.
+pub fn verify_open_regular(file: &File, path: &CanonicalPath) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     let actual = {
         use std::os::fd::AsRawFd;
         std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?
     };
     #[cfg(target_os = "macos")]
-    let actual = crate::macos::path_for_file(&file)?;
+    let actual = crate::macos::path_for_file(file)?;
     #[cfg(windows)]
-    let actual = opened_windows_path(&file)?;
+    let actual = opened_windows_path(file)?;
     if actual != path.as_path() {
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
-    Ok(file)
+    Ok(())
 }
 
 #[cfg(windows)]

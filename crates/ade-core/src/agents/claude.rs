@@ -15,6 +15,7 @@ pub use super::qwen::Effect as QwenEffect;
 
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
 pub mod compaction;
+pub(crate) mod memory;
 pub(crate) use carried_limit::{CarriedLimit, LeftLimit};
 #[cfg(test)]
 pub(in crate::agents) use launch::layers_in;
@@ -22,6 +23,7 @@ pub(crate) use launch::{
     LOCAL_SETTINGS, Layer, forbids_bypass, forbids_full_access, launch_home, local_settings_root,
     random_uuid, settings_layers, version_at_least,
 };
+pub use memory::PROJECT_FOLDERS;
 pub use usage::{Transcript, UsageRecord};
 
 use std::{
@@ -685,11 +687,20 @@ impl Generation {
         at: i64,
         qwen_success: Option<i64>,
     ) -> bool {
+        self.profile.current() && self.report_after_profile_check(report, at, qwen_success)
+    }
+
+    /// Applies a report after the caller verified the same profile outside the store lock.
+    pub(crate) fn report_after_profile_check(
+        &mut self,
+        report: &ReportArgs,
+        at: i64,
+        qwen_success: Option<i64>,
+    ) -> bool {
         if !self.reports_enabled
             || report.generation != self.generation
             || report.source.client() != self.binding.client
             || self.binding.state == AdapterState::Ended
-            || !self.profile.current()
         {
             return false;
         }

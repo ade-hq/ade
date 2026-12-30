@@ -1480,12 +1480,78 @@ impl Manager {
                 "owner_only",
             ));
         }
+        let apply_compaction = |control: &mut ControlRole| {
+            if let Some(enabled) = args.idle_compaction {
+                control.idle_compaction = enabled;
+            }
+            if let Some(path) = &args.restart_path {
+                control.restart_path = Some(path.clone());
+            }
+            if let Some(path) = &args.corrections_path {
+                control.corrections_path = Some(path.clone());
+            }
+        };
+        let policy = |control: &ControlRole| {
+            (
+                control.set,
+                control.idle_compaction,
+                control.restart_path.clone(),
+                control.corrections_path.clone(),
+            )
+        };
+        let prepared = if compaction_changed {
+            let (role, project, settings) = {
+                let store = store.lock().expect("store poisoned");
+                let role = live_role(&store, &args.role_id)?;
+                let project = role_project_record(&store, &role.project_id)?;
+                let settings = store
+                    .compaction_settings(&role.project_id)
+                    .map_err(store_failure)?;
+                (role, project, settings)
+            };
+            let original = role.control.as_ref().ok_or_else(internal)?;
+            let mut prospective = original.clone();
+            if let Some(set) = args.set {
+                prospective.set = set;
+            }
+            apply_compaction(&mut prospective);
+            let validated = if prospective.idle_compaction
+                || args.restart_path.is_some()
+                || args.corrections_path.is_some()
+            {
+                crate::claude::compaction::validate(
+                    service.platform.paths.as_ref(),
+                    &project.canonical_path,
+                    &settings,
+                    Some(&prospective),
+                )
+            } else {
+                Ok(())
+            };
+            Some((policy(original), project, settings, validated))
+        } else {
+            None
+        };
         let result = self.update_role_control(
             service,
             store,
             principal,
             &args.role_id,
+            &[],
             |store, role, control| {
+                if let Some((before, project, settings, _)) = &prepared {
+                    let fresh = role_project_record(store, &role.project_id)?;
+                    if policy(control) != *before
+                        || fresh.canonical_path != project.canonical_path
+                        || fresh.file_id != project.file_id
+                        || store
+                            .compaction_settings(&role.project_id)
+                            .map_err(store_failure)?
+                            != *settings
+                    {
+                        return Err(control_invalid("/args", "memory_selection_changed"));
+                    }
+                }
                 if let Some(set) = args.set {
                     let mode = store
                         .agent_mode(&role.project_id)
@@ -1504,35 +1570,9 @@ impl Manager {
                         "standing_role_required",
                     ));
                 }
-                if compaction_changed {
-                    if let Some(enabled) = args.idle_compaction {
-                        control.idle_compaction = enabled;
-                    }
-                    if let Some(path) = &args.restart_path {
-                        control.restart_path = Some(path.clone());
-                    }
-                    if let Some(path) = &args.corrections_path {
-                        control.corrections_path = Some(path.clone());
-                    }
-                    if control.idle_compaction
-                        || args.restart_path.is_some()
-                        || args.corrections_path.is_some()
-                    {
-                        let project = store
-                            .project(&role.project_id)
-                            .map_err(store_failure)?
-                            .ok_or_else(|| not_found("project", &role.project_id))?;
-                        let settings = store
-                            .compaction_settings(&role.project_id)
-                            .map_err(store_failure)?;
-                        crate::claude::compaction::validate(
-                            service.platform.paths.as_ref(),
-                            &project.canonical_path,
-                            &settings,
-                            Some(control),
-                        )
-                        .map_err(|reason| control_invalid("/args", reason))?;
-                    }
+                if let Some((_, _, _, validated)) = prepared {
+                    validated.map_err(|reason| control_invalid("/args", reason))?;
+                    apply_compaction(control);
                 }
                 Ok(None)
             },
@@ -1540,6 +1580,34 @@ impl Manager {
         if compaction_changed {
             service.trace("compaction.role_policy.saved");
         }
+        Ok(result)
+    }
+
+    pub(crate) fn confirm_role_memory(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        principal: &Principal,
+        args: &crate::wire::projects::MemoryConfirmArgs,
+        snapshot: crate::ipc::dispatch::project_memory::Snapshot,
+        prepared: ControlRole,
+    ) -> Result<RoleResult> {
+        let role_id = args.scope.role_id.as_deref().ok_or_else(internal)?;
+        let result = self.update_role_control(
+            service,
+            store,
+            principal,
+            role_id,
+            &args.paths,
+            |store, _, control| {
+                snapshot.revalidate(store, &args.scope)?;
+                control.corrections_path = prepared.corrections_path;
+                control.restart_path = prepared.restart_path;
+                control.idle_compaction = true;
+                Ok(None)
+            },
+        )?;
+        service.trace("compaction.discovery.role_confirmed");
         Ok(result)
     }
 
@@ -1556,6 +1624,7 @@ impl Manager {
             store,
             principal,
             &args.role_id,
+            &[],
             |store, role, control| {
                 crate::ipc::control::grants::check_role_mutation(
                     store,
@@ -1580,6 +1649,7 @@ impl Manager {
         store: &SharedStore,
         principal: &Principal,
         role_id: &str,
+        confirmed_memory: &[String],
         update: impl FnOnce(&Store, &AdapterRole, &mut ControlRole) -> Result<Option<Checked>>,
     ) -> Result<RoleResult> {
         let project = role_project(store, role_id)?;
@@ -1597,7 +1667,7 @@ impl Manager {
         if role.control.as_ref() != Some(&control) {
             let at = now();
             store
-                .set_role_control(role_id, &control, at)
+                .set_role_control(&project, role_id, &control, at, confirmed_memory)
                 .map_err(store_failure)?;
             role.control = Some(control);
             role.updated_at = timestamp(at);
@@ -6414,6 +6484,33 @@ fn introduce(
         let store = store.lock().expect("store poisoned");
         if store.was_the_only_agent(&role.id).map_err(store_failure)? {
             lines = format!("{}\n\n{lines}", strictness::text::HAS_A_TEAM);
+        }
+        if role.client == AccountClient::ClaudeCode
+            && crate::claude::compaction::enabled(role)
+            && let Some(control) = &role.control
+            && let (Some(corrections), Some(restart)) =
+                (&control.corrections_path, &control.restart_path)
+        {
+            let created = store
+                .created_role_memory(&role.project_id, &role.id)
+                .map_err(store_failure)?;
+            if created.contains(corrections)
+                && created.contains(restart)
+                && let Some(project) = store.project(&role.project_id).map_err(store_failure)?
+            {
+                let path = |relative: &str| {
+                    project
+                        .canonical_path
+                        .as_path()
+                        .join(relative)
+                        .display()
+                        .to_string()
+                };
+                lines.push_str(&format!(
+                    "\n\nAppend the owner's corrections to {}. Update {} with what is done, in progress, and next before handing off.",
+                    path(corrections), path(restart),
+                ));
+            }
         }
         store.introduction(&role.id).map_err(store_failure)?
     };

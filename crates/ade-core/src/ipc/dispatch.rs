@@ -8,6 +8,7 @@ pub(crate) mod refused_starts;
 pub(crate) use pick_calls::recover_policy;
 
 mod codex_setup;
+pub(crate) mod project_memory;
 mod settings_calls;
 mod task_calls;
 
@@ -405,6 +406,8 @@ impl Call {
                 | Request::WorktreeCleanupLog(_)
                 | Request::WorktreeChanges(_)
                 | Request::WorktreeCommits(_)
+                | Request::ProjectMemoryPreview(_)
+                | Request::ProjectMemoryConfirm(_)
                 | Request::ProjectBranches(_)
                 | Request::ProjectBranchPrepare(_)
                 | Request::TerminalFile(_)
@@ -534,6 +537,8 @@ impl Service {
                 op.as_str(),
                 crate::wire::projects::BRANCHES_READ | crate::wire::projects::BRANCH_PREPARE
             ) && !features.project_branches)
+            || (crate::wire::projects::MEMORY_OPS.contains(&op.as_str())
+                && !features.project_memory)
             || (op == crate::wire::terminals::FILE_OP && !features.terminal_files)
             || (crate::wire::agents::ANSWER_OPS.contains(&op.as_str()) && !features.agent_answer)
         {
@@ -557,6 +562,25 @@ impl Service {
                         return Err(DecodeError::InvalidArgument {
                             id,
                             pointer: "/args/expected_task".into(),
+                        });
+                    }
+                    if !features.project_memory
+                        && match &request {
+                            Request::ProjectPlan(call) => matches!(
+                                &call.args,
+                                crate::wire::projects::PlanArgs::New { args } if args.set_up_memory
+                            ),
+                            Request::ProjectCreate(call) => matches!(
+                                &call.args,
+                                crate::wire::projects::CreateRequestArgs::New { args, .. }
+                                    if args.set_up_memory
+                            ),
+                            _ => false,
+                        }
+                    {
+                        return Err(DecodeError::InvalidArgument {
+                            id,
+                            pointer: "/args/args/set_up_memory".into(),
                         });
                     }
                     if !features.not_done
@@ -2728,6 +2752,13 @@ fn dispatch_module(
         ),
         Request::ProjectCreationDismiss(call) => {
             crate::projects::create::dismiss(service, store, &call.args)
+        }
+        Request::ProjectMemoryPreview(call) => {
+            project_memory::preview(service, store, principal, &call.args).map(object)
+        }
+        Request::ProjectMemoryConfirm(call) => {
+            project_memory::confirm(service, store, principal, &call.args)?;
+            Ok(JsonObject::new())
         }
         Request::ProjectRegister(call) => {
             let request = &receipt.ok_or_else(internal)?.request;

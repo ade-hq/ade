@@ -442,6 +442,7 @@ impl<'a, 'c> Run<'a, 'c> {
         self.repository()?;
         self.register()?;
         self.roles()?;
+        self.memory()?;
         self.start()?;
         Ok(())
     }
@@ -1061,6 +1062,88 @@ impl<'a, 'c> Run<'a, 'c> {
             if let Some(role) = written {
                 self.service.hub.publish(
                     SubscriptionData::RoleAdded { role },
+                    Some(project_id.clone()),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn memory(&mut self) -> Outcome<()> {
+        let files = self.record.plan.memory_files.clone();
+        if self.record.kind != CreationKind::New
+            || files.is_empty()
+            || self.record.steps.done("memory:connected")
+        {
+            return Ok(());
+        }
+        let step = CreationStepName::Roles;
+        let project_id = self
+            .record
+            .project_id
+            .clone()
+            .ok_or_else(|| broken(internal("The creation has no project")))?;
+        let project = lock(self.store)
+            .map_err(broken)?
+            .project(&project_id)
+            .map_err(store_error)
+            .map_err(broken)?
+            .filter(|project| {
+                project.removed_at.is_none()
+                    && project.canonical_path.as_str() == self.record.plan.target.canonical
+            })
+            .ok_or_else(|| broken(internal("The new project moved")))?;
+        let paths = self.service.platform.paths.as_ref();
+        for file in &files {
+            let key = format!("memory:{}", file.path);
+            let entered = self.record.steps.entered(&key);
+            let done = self.record.steps.done(&key);
+            self.enter(&key, step)?;
+            let result = if paths
+                .file_id(project.canonical_path.as_path())
+                .ok()
+                .as_ref()
+                == Some(&project.file_id)
+            {
+                super::memory::write(paths, &project.canonical_path, file, entered, done)
+            } else {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            };
+            if let Err(cause) = result {
+                let mut failure = os_error(&cause);
+                failure.details.insert("path".into(), json!(file.path));
+                return Err(Self::failed(step, failure));
+            }
+            self.done(&key, step)?;
+        }
+
+        self.record
+            .steps
+            .substeps
+            .insert("memory:connected".into(), Substep::Done);
+        let roles = self.record.steps.roles.clone();
+        self.persist(
+            step,
+            &[Change::PutCreatedMemory {
+                project: &project,
+                roles: &roles,
+                files: &files,
+            }],
+        )?;
+        let updated = {
+            let store = lock(self.store).map_err(broken)?;
+            store
+                .roles(Some(&project_id), false)
+                .map_err(store_error)
+                .map_err(broken)?
+        };
+        for role in updated {
+            if files
+                .iter()
+                .any(|file| file.role_key.as_deref() == Some(&role.key))
+            {
+                self.service.hub.publish(
+                    SubscriptionData::RoleUpdated { role },
                     Some(project_id.clone()),
                 );
             }

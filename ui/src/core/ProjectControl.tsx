@@ -29,6 +29,11 @@ import { useNotice } from "../shell/notice";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { settingText } from "./settings-registry";
+import {
+  MemoryAdvanced,
+  MemoryDiscovery,
+  memoryAvailable,
+} from "./MemoryDiscovery";
 import { ErrorMessage, createAction, createAnswerView } from "./parts";
 import "./control.css";
 
@@ -56,13 +61,18 @@ function compactionText(value: unknown): string {
 export function ProjectCompaction(props: {
   projectId: string;
   core: CoreActions;
+  sandbox?: boolean;
 }) {
   const [opened, setOpened] = createSignal(false);
+  const [reopened, setReopened] = createSignal(0);
   return (
     <details
       class="settings-section compaction-project"
       onToggle={(event) => {
-        if (event.currentTarget.open) setOpened(true);
+        if (event.currentTarget.open) {
+          if (opened()) setReopened((value) => value + 1);
+          else setOpened(true);
+        }
       }}
     >
       <summary>
@@ -73,19 +83,31 @@ export function ProjectCompaction(props: {
       </summary>
       <Show when={opened() && props.projectId} keyed>
         {(projectId) => (
-          <CompactionForm core={props.core} projectId={projectId} />
+          <CompactionForm
+            core={props.core}
+            projectId={projectId}
+            reopened={reopened()}
+            sandbox={props.sandbox}
+          />
         )}
       </Show>
     </details>
   );
 }
 
-function CompactionForm(props: { projectId: string; core: CoreActions }) {
+function CompactionForm(props: {
+  projectId: string;
+  core: CoreActions;
+  reopened: number;
+  sandbox?: boolean;
+}) {
   const action = createAction(props.core);
   const notice = useNotice();
   const idPrefix = createUniqueId();
   const [saved, setSaved] = createSignal<CompactionValues>();
   const [draft, setDraft] = createSignal<CompactionValues>();
+  const [revision, setRevision] = createSignal(0);
+  const discovery = () => !props.sandbox && memoryAvailable(props.core);
   const changed = (id: CompactionSettingId) => draft()?.[id] !== saved()?.[id];
   // Nobody pressed for the first reading, before which nothing is saved here.
   const answer = createAnswerView(
@@ -155,6 +177,7 @@ function CompactionForm(props: { projectId: string; core: CoreActions }) {
         setSaved((previous) => previous && { ...previous, [id]: persisted });
         edit(id, persisted);
       }
+      setRevision((value) => value + 1);
       notice.say(text.role.rereadSaved);
     });
   }
@@ -176,71 +199,84 @@ function CompactionForm(props: { projectId: string; core: CoreActions }) {
     >
       <p class="settings-intro">{text.projectCompaction.intro}</p>
       <p class="settings-intro">{text.projectCompaction.optional}</p>
-      <Show
-        when={draft()}
-        fallback={
-          <Show when={!action.running()}>
-            <button type="button" onClick={() => void read()}>
-              {text.consents.retry}
-            </button>
-          </Show>
-        }
-      >
-        <fieldset disabled={action.running()}>
-          <For each={compactionSettings}>
-            {(setting) => {
-              const id = idPrefix + "-" + setting;
-              const hintId = id + "-hint";
-              const records = setting === recordsDirectory;
-              return (
-                <div class="compaction-project-field">
-                  <label for={id}>{settingText(setting, "label")}</label>
-                  <Show when={!records}>
-                    <span class="muted" id={hintId}>
-                      {settingText(setting, "description")}
-                    </span>
-                  </Show>
-                  <Show
-                    when={setting === "compaction_rule_paths"}
-                    fallback={
-                      <div class="compaction-project-path">
-                        <input
-                          id={id}
-                          type="text"
-                          aria-describedby={records ? undefined : hintId}
-                          value={draft()?.[setting] ?? ""}
-                          onInput={(event) =>
-                            edit(setting, event.currentTarget.value)
-                          }
-                        />
-                        <Show when={records && canPickFolder()}>
-                          <button type="button" onClick={chooseFolder}>
-                            {text.projectCompaction.chooseFolder}
-                          </button>
-                        </Show>
-                      </div>
-                    }
-                  >
-                    <textarea
-                      class="core-textarea"
-                      id={id}
-                      aria-describedby={hintId}
-                      rows={2}
-                      value={draft()?.[setting] ?? ""}
-                      onInput={(event) =>
-                        edit(setting, event.currentTarget.value)
-                      }
-                    />
-                  </Show>
-                </div>
-              );
-            }}
-          </For>
-          <button type="submit" disabled={!compactionSettings.some(changed)}>
-            {text.role.save}
-          </button>
-        </fieldset>
+      <Show when={discovery()}>
+        <MemoryDiscovery
+          core={props.core}
+          scope={{ project_id: props.projectId }}
+          revision={revision() + props.reopened}
+          disabled={
+            action.running() || !draft() || compactionSettings.some(changed)
+          }
+          onSaved={() => void read()}
+        />
       </Show>
+      <MemoryAdvanced discover={discovery()}>
+        <Show
+          when={draft()}
+          fallback={
+            <Show when={!action.running()}>
+              <button type="button" onClick={() => void read()}>
+                {text.consents.retry}
+              </button>
+            </Show>
+          }
+        >
+          <fieldset disabled={action.running()}>
+            <For each={compactionSettings}>
+              {(setting) => {
+                const id = idPrefix + "-" + setting;
+                const hintId = id + "-hint";
+                const records = setting === recordsDirectory;
+                return (
+                  <div class="compaction-project-field">
+                    <label for={id}>{settingText(setting, "label")}</label>
+                    <Show when={!records}>
+                      <span class="muted" id={hintId}>
+                        {settingText(setting, "description")}
+                      </span>
+                    </Show>
+                    <Show
+                      when={setting === "compaction_rule_paths"}
+                      fallback={
+                        <div class="compaction-project-path">
+                          <input
+                            id={id}
+                            type="text"
+                            aria-describedby={records ? undefined : hintId}
+                            value={draft()?.[setting] ?? ""}
+                            onInput={(event) =>
+                              edit(setting, event.currentTarget.value)
+                            }
+                          />
+                          <Show when={records && canPickFolder()}>
+                            <button type="button" onClick={chooseFolder}>
+                              {text.projectCompaction.chooseFolder}
+                            </button>
+                          </Show>
+                        </div>
+                      }
+                    >
+                      <textarea
+                        class="core-textarea"
+                        id={id}
+                        aria-describedby={hintId}
+                        rows={2}
+                        value={draft()?.[setting] ?? ""}
+                        onInput={(event) =>
+                          edit(setting, event.currentTarget.value)
+                        }
+                      />
+                    </Show>
+                  </div>
+                );
+              }}
+            </For>
+            <button type="submit" disabled={!compactionSettings.some(changed)}>
+              {text.role.save}
+            </button>
+          </fieldset>
+        </Show>
+      </MemoryAdvanced>
       <Show when={action.error()}>
         {(failure) => <ErrorMessage error={failure()} place={answer.place} />}
       </Show>

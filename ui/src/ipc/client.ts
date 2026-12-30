@@ -395,6 +395,7 @@ export class CoreClient {
         "worktree_changes",
         "worktree_commits",
         "project_branches",
+        "project_memory_discovery",
         "terminal_files",
         "project_run",
         "owner_pages",

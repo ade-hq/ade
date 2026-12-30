@@ -1874,6 +1874,182 @@ mod compaction {
         core.stop(&mut *owner);
     }
 
+    // Linux hosted measurement only. The command is the installed compaction
+    // forwarder, talking over the native endpoint to the real core. Claude is
+    // simulated and none of the six sources comes from a live project.
+    #[test]
+    fn memory_hook_screens_all_six_files_at_one_mib_before_its_deadline() {
+        if !cfg!(target_os = "linux") || std::env::var_os("CI").is_none() {
+            return;
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let (mut platform, machine) = fake::platform(FakeConfig::new(&root)).unwrap();
+        let mut owner_platform = machine.another_instance();
+        let xdg = native_hook_endpoint(&mut platform, &mut owner_platform, &machine, &root)
+            .expect("native Linux hook endpoint");
+        let next_pid = Arc::new(AtomicU32::new(0));
+        platform.ipc = Arc::new(PeerEndpoint {
+            delegate: platform.ipc.clone(),
+            next_pid: next_pid.clone(),
+        });
+        let checkout = platform
+            .paths
+            .projects_root_default()
+            .join("memory-at-limit");
+        fs::create_dir_all(&checkout).unwrap();
+        let checkout = platform.paths.canonicalize(&checkout).unwrap();
+        let checkout = checkout.as_path();
+        let folders = ade_core::claude::PROJECT_FOLDERS;
+        assert_eq!(folders, ["ops/", "team/", ""]);
+        let rules = folders.map(|folder| format!("{folder}TEAM.md"));
+        let decisions = folders.map(|folder| format!("{folder}decisions.md"));
+        let shared = [
+            rules[0].as_str(),
+            rules[1].as_str(),
+            rules[2].as_str(),
+            decisions[0].as_str(),
+        ];
+        let owned = ["team/pm/CORRECTIONS.md", "team/pm/SESSION-STATE.md"];
+        for path in shared.into_iter().chain(owned) {
+            let path = checkout.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut body = "Review the sample changes each Tuesday.\n"
+                .repeat(26_000)
+                .into_bytes();
+            body.resize(1 << 20, b' ');
+            fs::write(&path, &body).unwrap();
+            assert_eq!(fs::metadata(&path).unwrap().len(), 1 << 20);
+        }
+
+        for later in &decisions[1..] {
+            fs::write(checkout.join(later), "A lower-priority decision.").unwrap();
+        }
+        let home = platform.paths.home().join(".claude");
+        fs::create_dir_all(home.join("projects/fixture")).unwrap();
+        fs::write(home.join("settings.json"), "{}").unwrap();
+        let claude = bin.join("claude");
+        fs::write(&claude, "").unwrap();
+        platform.shells = Arc::new(FixtureShells {
+            delegate: platform.shells,
+            bin,
+        });
+        let sign_in = json!({"configDirectory":home,"authMethod":"claude.ai"}).to_string();
+        let (launch_tx, launches) = channel();
+        machine.register_program(
+            &claude,
+            Arc::new(move |process, args| {
+                if args == ["--version"] {
+                    process.write_out(b"2.1.345 (Claude Code)\n").unwrap();
+                } else if args == ["auth", "status"] {
+                    process.write_out(sign_in.as_bytes()).unwrap();
+                } else if crate::claude_answers::asked(&args) {
+                    crate::claude_answers::answer(&process);
+                } else {
+                    launch_tx.send(process.pid()).unwrap();
+                    loop {
+                        match process.next_event(true, Duration::from_millis(100)) {
+                            Ok(Event::Eof | Event::Signal(_)) | Err(_) => break,
+                            _ => {}
+                        }
+                    }
+                }
+            }),
+        );
+        let (project, role) = {
+            let guard = platform.lifetime.acquire_instance().unwrap();
+            let _store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+            let db = Connection::open(platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
+            let project = seed_project(&platform, &db, checkout, false);
+            let role = seed_role(&db, &project, "pm");
+            (project, role)
+        };
+        let mut core = Core::start(platform, owner_platform);
+        let (mut owner, _) = connect(
+            &core,
+            json!(["agents", "accounts", "control", "project_memory_discovery"]),
+        );
+        core.wait_initialized(&mut *owner);
+        let preview = ok(core.request(
+            &mut *owner,
+            9,
+            "project.memory_preview",
+            json!({"project_id":project}),
+        ));
+        let chosen: Vec<_> = preview["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|file| file["kind"] == "decisions")
+            .map(|file| file["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(chosen, [decisions[0].as_str()]);
+        for (scope, paths) in [
+            (json!({"project_id":project}), shared.as_slice()),
+            (
+                json!({"project_id":project,"role_id":role}),
+                owned.as_slice(),
+            ),
+        ] {
+            ok(core.request(
+                &mut *owner,
+                10,
+                "project.memory_confirm",
+                json!({ "scope": scope, "paths": paths }),
+            ));
+        }
+        let mutate = |owner: &mut dyn IpcStream, op: &str, args: Value| {
+            core.write(
+                owner,
+                &json!({"t":"req","id":11,"op":op,"op_id":Uuid::now_v7(),"args":args}),
+            );
+            ok(core.read(owner))
+        };
+        let account = mutate(
+            &mut *owner,
+            "account.register",
+            json!({"client":"claude_code","kind":"subscription","label":"Fixture","path":home}),
+        );
+        let started = mutate(
+            &mut *owner,
+            "agent.start",
+            json!({"project_id":project,"role":{"key":"pm","title":"Fixture"},
+                "client":"claude_code","account_id":account["account"]["id"]}),
+        );
+        let terminal = &started["terminal"];
+        let pid = launches.recv_timeout(Duration::from_secs(4)).unwrap();
+        let payload = json!({
+            "hook_event_name": "SessionStart", "source": "compact",
+            "session_id": terminal["agent"]["session"]["id"]
+        });
+        next_pid.store(pid, Ordering::SeqCst);
+        let start = std::time::Instant::now();
+        let stdout = forward(&xdg, terminal, &payload, 0);
+        let elapsed = start.elapsed();
+        eprintln!(
+            "memory compaction forwarder: 6 files × 1048576 bytes, {} ms",
+            elapsed.as_millis()
+        );
+        next_pid.store(0, Ordering::SeqCst);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "the forwarder exceeded its exchange deadline"
+        );
+        let answer: Value =
+            serde_json::from_str(&stdout).expect("the forwarder returned hook context");
+        let context = answer["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        assert!(context.contains("Review the sample changes each Tuesday."));
+        assert!(!context.contains("File unavailable."));
+        for path in shared.into_iter().chain(owned) {
+            assert!(context.contains(path));
+        }
+        core.stop(&mut *owner);
+    }
+
     #[test]
     fn a_compaction_by_command_returns_the_files_of_an_ordinary_launch() {
         ordinary_launch_gets_its_files_back("terminal_manual");

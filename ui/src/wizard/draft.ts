@@ -105,6 +105,7 @@ export interface Draft {
   source: string;
   /** Unapproved remote text is kept only in memory. */
   cloneUrl: string;
+  setUpMemory?: boolean;
   /** Added roles, on demo data. */
   roles: RoleChoice[];
   mode: AgentMode;
@@ -199,6 +200,7 @@ function draftOf(saved: Record<string, unknown>): Draft {
   return {
     ...emptyDraft,
     ...(answers as Partial<Draft>),
+    setUpMemory: saved.setUpMemory === false ? false : undefined,
     added: Array.isArray(saved.added) ? (saved.added as AddedRole[]) : [],
     adding: record(saved.adding)
       ? (saved.adding as unknown as RoleDraft)

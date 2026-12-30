@@ -337,3 +337,308 @@ async fn a_role_that_goes_on_with_its_session_hears_nothing_of_earlier_compactio
     assert_ne!(lead.transcript(), first, "the other account's folder");
     counts_from_here(&core, &mut team, &lead, 3).await;
 }
+
+async fn memory_owner(core: &Core) -> Client {
+    let mut features = FEATURES.to_vec();
+    features.push("project_memory_discovery");
+    let (owner, welcome) = core.hello(core.owner_pid, None, &features).await;
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("project_memory_discovery"))
+    );
+    owner
+}
+
+fn write_memory(checkout: &Path, name: &str, value: impl AsRef<[u8]>) {
+    let file = checkout.join(name);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, value).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn memory_discovery_requires_confirmation_and_a_long_correction_reaches_the_hook() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let mut owner = memory_owner(&core).await;
+    let root = checkout(&core);
+    let changes = "team/development/CORRECTIONS.md";
+    let restart = "team/development/SESSION-STATE.md";
+    let tail = "Most recent correction: read the purple board.";
+    let omitted = "Read the omitted section of the file above before resuming work.";
+    write_memory(&root, "team/TEAM.md", "Weekly review on Tuesday");
+    write_memory(&root, "team/pm/CORRECTIONS.md", "Only for the PM");
+    write_memory(&root, "team/pm/SESSION-STATE.md", "Only for the PM");
+    write_memory(
+        &root,
+        changes,
+        format!(
+            "Old instruction\n{}{tail}\n",
+            "Earlier correction\n".repeat(6000)
+        ),
+    );
+    write_memory(&root, restart, "Continue on the next page");
+
+    let lead = team.starts(&core, "lead", "lead").await;
+    let id = &lead.started["role"]["id"];
+    let shared = json!({"project_id": team.project});
+    let scope = json!({"project_id": team.project, "role_id": id});
+    let (mut caller, _) = core.capability(&lead.launch).await;
+    assert_eq!(
+        caller.req("project.memory_preview", shared.clone()).await["ok"],
+        false
+    );
+
+    let codex: crate::wire::agents::AdapterRole = {
+        let service = core.service();
+        let store = service.store_handle().unwrap();
+        let mut store = store.lock().unwrap();
+        let mut role = store.role(id.as_str().unwrap()).unwrap().unwrap();
+        role.id = Uuid::now_v7().to_string();
+        role.key = "review-desk".into();
+        role.client = crate::wire::agents::AccountClient::Codex;
+        store.apply(&[Change::PutRole(&role, now())]).unwrap();
+        role
+    };
+    let unsupported = owner
+        .req(
+            "project.memory_preview",
+            json!({
+                "project_id": team.project, "role_id": codex.id
+            }),
+        )
+        .await;
+    assert_eq!(
+        unsupported["error"]["details"]["reason"],
+        "memory_role_unavailable"
+    );
+    let rules = json!({"project_id": team.project, "id": "compaction_rule_paths"});
+    let listed = owner.req("project.memory_preview", shared.clone()).await;
+    assert_eq!(
+        ok(&listed)["files"],
+        json!([
+            {"kind":"rules", "path":"team/TEAM.md", "state":"suggested"}
+        ])
+    );
+    assert_eq!(
+        ok(&owner.req("settings.get", rules.clone()).await)["value"],
+        json!([])
+    );
+
+    let listed = owner.req("project.memory_preview", scope.clone()).await;
+    assert_eq!(
+        ok(&listed)["files"],
+        json!([
+            {"kind":"corrections", "path":changes, "state":"suggested"},
+            {"kind":"restart", "path":restart, "state":"suggested"}
+        ])
+    );
+    write_memory(
+        &root,
+        ".local/agents/development/STATE.md",
+        "An ambiguous role location",
+    );
+    let ambiguous = owner.req("project.memory_preview", scope.clone()).await;
+    assert_eq!(ok(&ambiguous)["files"], json!([]));
+    fs::remove_file(root.join(".local/agents/development/STATE.md")).unwrap();
+    let roles = owner.req("role.list", shared.clone()).await;
+    let lead_settings = ok(&roles)["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["id"] == *id)
+        .unwrap();
+    assert!(
+        !lead_settings["control"]["idle_compaction"]
+            .as_bool()
+            .unwrap_or(false)
+    );
+    assert!(lead_settings["control"]["restart_path"].is_null());
+
+    let foreign = owner
+        .req(
+            "project.memory_confirm",
+            json!({
+                "scope": scope, "paths": ["team/pm/CORRECTIONS.md", restart]
+            }),
+        )
+        .await;
+    assert_eq!(
+        foreign["error"]["details"]["reason"],
+        "memory_selection_changed"
+    );
+    assert_eq!(
+        ok(&owner.req("settings.get", rules.clone()).await)["value"],
+        json!([])
+    );
+
+    let confirmed = owner
+        .req(
+            "project.memory_confirm",
+            json!({
+                "scope": shared, "paths": ["team/TEAM.md"]
+            }),
+        )
+        .await;
+    ok(&confirmed);
+    assert_eq!(
+        ok(&owner.req("settings.get", rules).await)["value"],
+        json!(["team/TEAM.md"])
+    );
+    let confirmed = owner
+        .req(
+            "project.memory_confirm",
+            json!({
+                "scope": scope, "paths": [changes, restart]
+            }),
+        )
+        .await;
+    ok(&confirmed);
+
+    let lead = lead.comes_back(&core, &mut team, "new").await;
+    let service = core.service();
+    let args = serde_json::from_value(json!({
+        "terminal_id": lead.terminal(), "generation": lead.generation(),
+        "session_id": lead.launch.session, "event": "SessionStart", "source": "compact"
+    }))
+    .unwrap();
+    let answer = json!(service.pty.compaction_context(&service, &args).unwrap());
+    assert_eq!(answer["status"], "partial");
+    let context = answer["text"].as_str().unwrap();
+    assert!(context.contains("Old instruction"));
+    assert!(
+        context.contains(tail),
+        "the final correction must reach the hook"
+    );
+    let (corrections, _) = context.split_once("\n## Restart").unwrap();
+    assert!(corrections.contains(&format!("## Corrections ({changes})")));
+    assert!(corrections.contains(omitted));
+    assert!(context.contains("Continue on the next page"));
+    assert!(context.contains("Weekly review on Tuesday"));
+    assert!(!context.contains("Only for the PM"));
+    assert!(context.encode_utf16().count() <= 9_000);
+
+    write_memory(&root, changes, "A short correction");
+    let answer = json!(service.pty.compaction_context(&service, &args).unwrap());
+    assert_eq!(answer["status"], "prepared");
+    assert!(
+        answer["text"]
+            .as_str()
+            .unwrap()
+            .contains("A short correction")
+    );
+
+    fs::remove_file(root.join(restart)).unwrap();
+    let preview = owner.req("project.memory_preview", scope.clone()).await;
+    assert_eq!(
+        ok(&preview)["files"],
+        json!([
+            {"kind":"corrections", "path":changes, "state":"connected"},
+            {"kind":"restart", "path":restart, "state":"unavailable"}
+        ])
+    );
+    // A synthetic credential header after a chunk boundary must also be rechecked
+    // on delivery, even though this path was already accepted from the preview.
+    let marker = format!("-----BEGIN {}-----", "PRIVATE KEY");
+    write_memory(&root, changes, format!("{}\n{marker}\n", "x".repeat(8_186)));
+    let preview = owner.req("project.memory_preview", scope.clone()).await;
+    assert_eq!(
+        ok(&preview)["files"],
+        json!([
+            {"kind":"corrections", "path":changes, "state":"sensitive"},
+            {"kind":"restart", "path":restart, "state":"unavailable"}
+        ])
+    );
+    let answer = json!(service.pty.compaction_context(&service, &args).unwrap());
+    assert_eq!(answer["status"], "partial");
+    let context = answer["text"].as_str().unwrap();
+    assert!(!context.contains(&marker));
+    assert!(context.contains("Weekly review on Tuesday"));
+
+    let manual = "notes/oversized.md";
+    let manual_intro = "Manually approved rule";
+    let oversized = format!("{manual_intro}\n{}", "x".repeat(1 << 20));
+    write_memory(&root, manual, oversized);
+    ok(&owner
+        .req(
+            "settings.set",
+            json!({
+                "project_id": team.project,
+                "id": "compaction_rule_paths",
+                "value": ["team/TEAM.md", manual]
+            }),
+        )
+        .await);
+    let answer = json!(service.pty.compaction_context(&service, &args).unwrap());
+    assert_eq!(answer["status"], "partial");
+    let context = answer["text"].as_str().unwrap();
+    let heading = format!("## Supplemental rule ({manual})\n");
+    let (_, manual_section) = context.split_once(heading.as_str()).unwrap();
+    assert!(manual_section.starts_with(manual_intro));
+    assert!(manual_section.contains(omitted));
+    assert!(context.encode_utf16().count() <= 9_000);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn memory_preview_filters_large_credential_and_redirected_candidates() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let team = Team::of(&core).await;
+    let mut owner = memory_owner(&core).await;
+    let root = checkout(&core);
+    let [sensitive, oversized, _] =
+        crate::claude::PROJECT_FOLDERS.map(|folder| format!("{folder}TEAM.md"));
+
+    let marker = format!("-----BEGIN {}-----", "PRIVATE KEY");
+    write_memory(
+        &root,
+        &sensitive,
+        format!("{}\n{marker}\n", "X".repeat(44_100)),
+    );
+    write_memory(&root, &oversized, vec![b'x'; (1 << 20) + 1]);
+    let project = json!({"project_id": team.project});
+    write_memory(&root, "safe.md", "An unrelated safe document");
+    #[cfg(unix)]
+    {
+        let outside = core.root.path().join("outside.md");
+        fs::write(&outside, "An unrelated file beside the checkout").unwrap();
+        std::os::unix::fs::symlink(outside, root.join("TEAM.md")).unwrap();
+    }
+    let listed = owner.req("project.memory_preview", project.clone()).await;
+    assert_eq!(
+        ok(&listed)["files"],
+        json!([
+            {"kind":"rules", "path":sensitive, "state":"sensitive"},
+            {"kind":"rules", "path":oversized, "state":"too_large"}
+        ])
+    );
+    let refused = owner
+        .req(
+            "project.memory_confirm",
+            json!({
+                "scope": project, "paths": ["safe.md"]
+            }),
+        )
+        .await;
+    assert_eq!(
+        refused["error"]["details"]["reason"],
+        "memory_selection_changed"
+    );
+
+    ok(&owner
+        .req(
+            "settings.set",
+            json!({
+                "project_id":team.project, "id":"compaction_rule_paths", "value":["safe.md"],
+            }),
+        )
+        .await);
+    write_memory(&root, "safe.md", marker);
+    let saved = owner.req("project.memory_preview", project).await;
+    assert_eq!(
+        ok(&saved)["files"][0],
+        json!({
+            "kind":"rules", "path":"safe.md", "state":"sensitive"
+        })
+    );
+}

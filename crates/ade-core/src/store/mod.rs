@@ -535,6 +535,12 @@ pub enum Change<'a> {
         first_prompt: Option<&'a str>,
         at: Millis,
     },
+    /// Connect the approved files and the creation journal in one transaction.
+    PutCreatedMemory {
+        project: &'a ProjectRecord,
+        roles: &'a std::collections::BTreeMap<String, String>,
+        files: &'a [crate::wire::projects::PlanMemoryFile],
+    },
     /// The introduction of a project's one agent, written with its role (projects.md 1.2).
     PutRoleIntroduction {
         role: &'a str,

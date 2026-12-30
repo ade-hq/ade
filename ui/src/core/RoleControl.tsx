@@ -33,7 +33,12 @@ import { clientPromptsLine, type ClientPrompts } from "./client-prompts";
 import { sandboxReason } from "./errors";
 import { clientAtLimit } from "./launch-account";
 import { fullAccessLines, permissionName } from "./role-permission";
-import { ErrorMessage, createAnswerView } from "./parts";
+import { ErrorMessage, createAnswerView, useCore } from "./parts";
+import {
+  MemoryAdvanced,
+  MemoryDiscovery,
+  memoryAvailable,
+} from "./MemoryDiscovery";
 import "./control.css";
 
 const text = strings.control.role;
@@ -626,6 +631,7 @@ export function useRoleCompaction(
 }
 
 export function RoleCompactionForm(props: {
+  projectId: string;
   roleId: string;
   client: Common_AccountClient;
   current: Common_ControlRole;
@@ -633,6 +639,8 @@ export function RoleCompactionForm(props: {
 }) {
   const actions = useControlActions();
   const notice = useNotice();
+  const core = useCore();
+  const discovery = () => memoryAvailable(core);
   const eligible = useRoleCompaction(
     () => props.roleId,
     () => props.current.set,
@@ -652,7 +660,9 @@ export function RoleCompactionForm(props: {
   const restartHint = hintId + "-restart";
   const correctionsHint = hintId + "-corrections";
   let checkbox: HTMLInputElement | undefined;
-  onSettled(() => focusQuietly(checkbox));
+  onSettled(() => {
+    focusQuietly(checkbox);
+  });
 
   const save = async () => {
     const control = actions();
@@ -713,6 +723,19 @@ export function RoleCompactionForm(props: {
       <p class="role-reread-hint">
         {strings.control.projectCompaction.optionalRole}
       </p>
+      <Show when={core && discovery() && eligible()}>
+        <MemoryDiscovery
+          core={core!}
+          scope={{ project_id: props.projectId, role_id: props.roleId }}
+          disabled={
+            busy() ||
+            reread() !== !!props.current.idle_compaction ||
+            restart() !== (props.current.restart_path ?? "") ||
+            corrections() !== (props.current.corrections_path ?? "")
+          }
+          onSaved={props.onClose}
+        />
+      </Show>
       <label class="role-reread-toggle">
         <input
           ref={(element) => (checkbox = element)}
@@ -723,39 +746,43 @@ export function RoleCompactionForm(props: {
         />
         <span>{text.rereadAfterCompaction}</span>
       </label>
-      <Show when={eligible() && reread()}>
-        <div class="single-agent-field">
-          <label for={restartHint + "-input"}>{text.restartPath}</label>
-          <input
-            type="text"
-            id={restartHint + "-input"}
-            aria-describedby={restartHint}
-            value={restart()}
-            required
-            disabled={busy()}
-            onInput={(event) => setRestart(event.currentTarget.value)}
-          />
-          <span class="muted" id={restartHint}>
-            {text.restartPathHelp}
-          </span>
-        </div>
-        <div class="single-agent-field">
-          <label for={correctionsHint + "-input"}>{text.correctionsPath}</label>
-          <input
-            type="text"
-            id={correctionsHint + "-input"}
-            aria-describedby={correctionsHint}
-            value={corrections()}
-            required
-            disabled={busy()}
-            onInput={(event) => setCorrections(event.currentTarget.value)}
-          />
-          <span class="muted" id={correctionsHint}>
-            {text.correctionsPathHelp}
-          </span>
-        </div>
-        <p class="role-reread-hint">{text.rereadHint}</p>
-      </Show>
+      <MemoryAdvanced discover={discovery()}>
+        <Show when={eligible() && reread()}>
+          <div class="single-agent-field">
+            <label for={restartHint + "-input"}>{text.restartPath}</label>
+            <input
+              type="text"
+              id={restartHint + "-input"}
+              aria-describedby={restartHint}
+              value={restart()}
+              required={!discovery()}
+              disabled={busy()}
+              onInput={(event) => setRestart(event.currentTarget.value)}
+            />
+            <span class="muted" id={restartHint}>
+              {text.restartPathHelp}
+            </span>
+          </div>
+          <div class="single-agent-field">
+            <label for={correctionsHint + "-input"}>
+              {text.correctionsPath}
+            </label>
+            <input
+              type="text"
+              id={correctionsHint + "-input"}
+              aria-describedby={correctionsHint}
+              value={corrections()}
+              required={!discovery()}
+              disabled={busy()}
+              onInput={(event) => setCorrections(event.currentTarget.value)}
+            />
+            <span class="muted" id={correctionsHint}>
+              {text.correctionsPathHelp}
+            </span>
+          </div>
+          <p class="role-reread-hint">{text.rereadHint}</p>
+        </Show>
+      </MemoryAdvanced>
       <div class="approval-actions">
         <button type="submit" class="primary" disabled={busy() || !eligible()}>
           {text.save}

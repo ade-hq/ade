@@ -5705,6 +5705,10 @@
         "key": { "$ref": "#/$defs/Slug" },
         "code": { "$ref": "#/$defs/ProjectCreateCode" },
         "agent_mode": { "$ref": "#/$defs/AdapterAgentMode" },
+        "set_up_memory": {
+          "description": "Include memory-file setup in the consent for a new checkout.",
+          "type": "boolean"
+        },
         "roles": {
           "type": "array",
           "minItems": 1,
@@ -5723,6 +5727,10 @@
         "key": { "$ref": "#/$defs/ProjectCreateKey" },
         "code": { "$ref": "#/$defs/ProjectCreateCode" },
         "agent_mode": { "$ref": "#/$defs/AdapterAgentMode" },
+        "set_up_memory": {
+          "description": "Include memory-file setup in the consent for a new checkout.",
+          "type": "boolean"
+        },
         "roles": {
           "type": "array",
           "minItems": 1,
@@ -5839,6 +5847,18 @@
         }
       }
     },
+    "ProjectCreateMemoryFile": {
+      "description": "A generated file shown before creation. Contents are the exact template bytes as UTF-8.",
+      "type": "object",
+      "required": ["path", "contents", "kind"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "contents": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "kind": { "enum": ["rules", "corrections", "restart"] },
+        "role_key": { "$ref": "#/$defs/Slug" }
+      },
+      "additionalProperties": false
+    },
     "ProjectCreatePlan": {
       "description": "What project.create would do now (projects.md 2.1). The hash covers everything but problems.",
       "type": "object",
@@ -5885,6 +5905,13 @@
           "minItems": 1,
           "maxItems": 16,
           "items": { "$ref": "#/$defs/ProjectCreatePlanRole" }
+        },
+        "memory_files": {
+          "description": "Files to create and connect before starts. Absent without memory setup.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 33,
+          "items": { "$ref": "#/$defs/ProjectCreateMemoryFile" }
         },
         "writes": {
           "type": "array",

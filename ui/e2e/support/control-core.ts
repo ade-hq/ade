@@ -690,6 +690,14 @@ export type ControlSetup = {
   /** The core offers the owner's pages: «Агенты» has its sections. */
   ownerPages?: boolean;
   decisions?: Owner_pages_decision[];
+  /** A proposed and a saved preview, with an optional failure on the first confirmation. */
+  memory?: {
+    before: Result<"project.memory_preview">;
+    after: Result<"project.memory_preview">;
+    rejectFirst?: true;
+    persistConfirmation?: true;
+    registered?: Common_Project;
+  };
   /** The answer to `project.ci`; without it the core refuses the request. */
   ci?: Result<"project.ci">;
   /** Accounts whose spending past the plan changed after the requests came. */
@@ -1171,6 +1179,7 @@ function controlBridge(setup: BridgeSetup) {
     ...(setup.refusedStarts ? ["refused_starts"] : []),
     ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
+    ...(setup.memory ? ["project_memory_discovery"] : []),
     ...(setup.ownerPages || waiting ? ["owner_pages"] : []),
     ...(waiting ? ["tasks"] : []),
     ...(waiting?.notDone ? ["not_done"] : []),
@@ -1615,7 +1624,42 @@ function controlBridge(setup: BridgeSetup) {
       },
     });
 
+  const memoryStorage = "ade.test.memory-confirmed";
+  let confirmedMemory = setup.memory?.persistConfirmation
+    ? sessionStorage.getItem(memoryStorage) === "yes"
+    : false;
+  let firstMemoryConfirmation = true;
   function answer(id: number, op: string, args: Record<string, unknown>) {
+    if (op === "project.register" && setup.memory?.registered) {
+      requests.push({ op, args });
+      projects.push(setup.memory.registered);
+      return reply(id, {
+        project: setup.memory.registered,
+        outcome: "registered",
+      });
+    }
+    if (
+      setup.memory &&
+      (op === "project.memory_preview" || op === "project.memory_confirm")
+    ) {
+      requests.push({ op, args });
+      if (op === "project.memory_preview") {
+        return reply(
+          id,
+          confirmedMemory ? setup.memory.after : setup.memory.before,
+        );
+      }
+      if (firstMemoryConfirmation && setup.memory.rejectFirst) {
+        firstMemoryConfirmation = false;
+        return refuse(id, "invalid_argument", {
+          reason: "memory_selection_changed",
+        });
+      }
+      confirmedMemory = true;
+      if (setup.memory.persistConfirmation)
+        sessionStorage.setItem(memoryStorage, "yes");
+      return reply(id, {});
+    }
     if (setup.branchPicker) {
       const fixture = setup.branchPicker;
       switch (op) {
@@ -2353,7 +2397,19 @@ function controlBridge(setup: BridgeSetup) {
       case "role.set_control": {
         const found = roles.find((item) => item.id === args.role_id);
         if (!found?.control) return refuse(id, "not_found");
-        found.control = { ...found.control, set: args.set as never };
+        found.control = {
+          ...found.control,
+          ...(args.set === undefined ? {} : { set: args.set as never }),
+          ...(typeof args.idle_compaction === "boolean"
+            ? { idle_compaction: args.idle_compaction }
+            : {}),
+          ...(typeof args.restart_path === "string"
+            ? { restart_path: args.restart_path }
+            : {}),
+          ...(typeof args.corrections_path === "string"
+            ? { corrections_path: args.corrections_path }
+            : {}),
+        };
         publish("role.updated", { role: found });
         return reply(id, { role: found });
       }

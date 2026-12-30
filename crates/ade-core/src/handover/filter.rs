@@ -63,6 +63,11 @@ fn private_keys(text: &str) -> String {
     output
 }
 
+/// The project memory preview drops the entire file if a credential is recognizable.
+pub(crate) fn looks_sensitive(text: &str) -> bool {
+    KEY_BEGIN.is_match(text) || filter(text) != text
+}
+
 pub fn filter(text: &str) -> String {
     let text = private_keys(&redact_url_userinfo(text));
     let text = TOKEN.replace_all(&text, |captures: &Captures<'_>| {

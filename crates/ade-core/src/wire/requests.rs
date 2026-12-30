@@ -67,6 +67,8 @@ macro_rules! requests {
 }
 
 requests! {
+    ProjectMemoryPreview(Call<projects::MemoryScope>) => "project.memory_preview", "projects", "memory_preview_request";
+    ProjectMemoryConfirm(Call<projects::MemoryConfirmArgs>) => "project.memory_confirm", "projects", "memory_confirm_request";
     ProjectBranches(Call<projects::BranchesArgs>) => "project.branches", "projects", "branches_request";
     ProjectBranchPrepare(Call<projects::PrepareBranchArgs>) => "project.branch.prepare", "projects", "branch_prepare_request";
     ProposalSubmit(IdempotentCall<owner_pages::Submit>) => "proposal.submit", "owner-pages", "submit_request";

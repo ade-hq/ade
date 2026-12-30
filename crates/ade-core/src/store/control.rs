@@ -45,10 +45,131 @@ pub(super) fn put_compaction_settings(
             settings.records_directory
         ],
     )?;
+    connection.execute(
+        "DELETE FROM project_memory_sources
+         WHERE project_id = ?1 AND role_id IS NULL AND path IS NOT ?2
+         AND path NOT IN (SELECT value FROM json_each(?3))",
+        params![
+            project,
+            settings.decisions_path,
+            serde_json::to_string(&settings.rule_paths)?
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn retain_role_memory_sources(
+    connection: &Connection,
+    project: &str,
+    role: &str,
+    control: &ControlRole,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "DELETE FROM project_memory_sources
+         WHERE project_id = ?1 AND role_id = ?2 AND path IS NOT ?3 AND path IS NOT ?4",
+        params![
+            project,
+            role,
+            control.restart_path,
+            control.corrections_path
+        ],
+    )?;
+    Ok(())
+}
+
+fn put_memory_sources(
+    connection: &Connection,
+    project: &str,
+    role: Option<&str>,
+    confirmed: &[String],
+) -> Result<(), StoreError> {
+    for path in confirmed {
+        connection.execute(
+            "INSERT OR IGNORE INTO project_memory_sources (project_id, role_id, path) VALUES (?1, ?2, ?3)",
+            params![project, role, path],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn connect_created_memory(
+    connection: &Connection,
+    project: &super::ProjectRecord,
+    roles: &std::collections::BTreeMap<String, String>,
+    files: &[crate::wire::projects::PlanMemoryFile],
+) -> Result<(), StoreError> {
+    use crate::wire::projects::MemoryKind;
+
+    let conflict = || StoreError::InvalidData("The new project's memory settings changed");
+    let present: i64 = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM projects
+         WHERE id = ?1 AND removed_at IS NULL AND canonical_path = ?2 AND file_id = ?3)
+         AND NOT EXISTS (SELECT 1 FROM project_compaction_settings WHERE project_id = ?1)",
+        params![
+            project.id,
+            project.canonical_path.as_str(),
+            project.file_id.as_str()
+        ],
+        |row| row.get(0),
+    )?;
+    if present != 1 {
+        return Err(conflict());
+    }
+    let rules = files
+        .iter()
+        .find(|file| file.kind == MemoryKind::Rules)
+        .ok_or_else(conflict)?;
+    let settings = ProjectCompactionSettings {
+        rule_paths: vec![rules.path.clone()],
+        ..Default::default()
+    };
+    put_compaction_settings(connection, &project.id, &settings)?;
+    for file in files {
+        let role_id = file
+            .role_key
+            .as_ref()
+            .map(|key| roles.get(key).ok_or_else(conflict))
+            .transpose()?;
+        connection.execute(
+            "INSERT INTO project_memory_sources (project_id, role_id, path, created)
+             VALUES (?1, ?2, ?3, 1)",
+            params![project.id, role_id, file.path],
+        )?;
+        if file.kind == MemoryKind::Corrections {
+            let role_id = role_id.ok_or_else(conflict)?;
+            let restart = files
+                .iter()
+                .find(|item| item.kind == MemoryKind::Restart && item.role_key == file.role_key)
+                .ok_or_else(conflict)?;
+            let changed = connection.execute(
+                "UPDATE roles SET idle_compaction = 1, corrections_path = ?3, restart_path = ?4
+                 WHERE id = ?1 AND project_id = ?2 AND removed_at IS NULL AND client = 'claude_code'
+                 AND idle_compaction = 0 AND corrections_path IS NULL AND restart_path IS NULL",
+                params![role_id, project.id, file.path, restart.path],
+            )?;
+            if changed != 1 {
+                return Err(conflict());
+            }
+        }
+    }
     Ok(())
 }
 
 impl Store {
+    pub(crate) fn created_role_memory(
+        &self,
+        project: &str,
+        role: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT path FROM project_memory_sources WHERE project_id = ?1 AND role_id = ?2
+             AND created = 1 ORDER BY path",
+            [project, role],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
     pub(crate) fn control_session_by_proof(
         &self,
         digest: &[u8; 32],
@@ -136,11 +257,14 @@ impl Store {
 
     pub(crate) fn set_role_control(
         &self,
+        project: &str,
         role: &str,
         control: &ControlRole,
         at: Millis,
+        confirmed: &[String],
     ) -> Result<(), StoreError> {
-        self.connection.execute(
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute(
             "UPDATE roles SET seat = ?2, keep = ?3, updated_at = ?4,
              idle_compaction = ?5, restart_path = ?6, corrections_path = ?7 WHERE id = ?1",
             params![
@@ -153,7 +277,23 @@ impl Store {
                 control.corrections_path
             ],
         )?;
+        retain_role_memory_sources(&transaction, project, role, control)?;
+        put_memory_sources(&transaction, project, Some(role), confirmed)?;
+        transaction.commit()?;
         Ok(())
+    }
+
+    pub(crate) fn memory_sources(
+        &self,
+        project: &str,
+        role: Option<&str>,
+    ) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT path FROM project_memory_sources WHERE project_id = ?1 AND role_id IS ?2 ORDER BY path",
+            params![project, role],
+            |row| Ok(row.get(0)?),
+        )
     }
 
     pub(crate) fn compaction_settings(
@@ -181,7 +321,20 @@ impl Store {
         project: &str,
         settings: &ProjectCompactionSettings,
     ) -> Result<(), StoreError> {
-        put_compaction_settings(&self.connection, project, settings)
+        self.confirm_project_memory(project, settings, &[])
+    }
+
+    pub(crate) fn confirm_project_memory(
+        &self,
+        project: &str,
+        settings: &ProjectCompactionSettings,
+        confirmed: &[String],
+    ) -> Result<(), StoreError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        put_compaction_settings(&transaction, project, settings)?;
+        put_memory_sources(&transaction, project, None, confirmed)?;
+        transaction.commit()?;
+        Ok(())
     }
 
     pub(crate) fn control_consents(

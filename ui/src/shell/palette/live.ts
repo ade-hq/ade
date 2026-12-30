@@ -110,13 +110,14 @@ function controlName(element: HTMLElement): string {
 function settingControl(
   within: HTMLElement | null,
   label: string,
+  allowHeading = true,
 ): HTMLElement | null {
   if (!within) return null;
   const wanted = label.toLocaleLowerCase();
   const found = [...within.querySelectorAll<HTMLElement>(controls)].find(
     (element) => isRendered(element) && controlName(element).includes(wanted),
   );
-  if (found) return found;
+  if (found || !allowHeading) return found ?? null;
   const heading = within.querySelector<HTMLElement>("h3, h2");
   if (heading) heading.tabIndex = -1;
   return heading;
@@ -767,14 +768,24 @@ export function createPaletteContext(deps: {
         const label = settingText(setting, "label");
         if (projectId) {
           openProject(projectId, "settings");
-          focusWhen(() =>
-            settingControl(
+          focusWhen(() => {
+            const panel =
               activePage()?.querySelector<HTMLElement>(
                 ".project-panel-settings",
-              ) ?? null,
-              label,
-            ),
-          );
+              ) ?? null;
+            if (!setting.startsWith("compaction_"))
+              return settingControl(panel, label);
+            const memory = panel?.querySelector<HTMLDetailsElement>(
+              ".compaction-project",
+            );
+            if (!memory) return null;
+            memory.open = true;
+            const advanced = memory.querySelector<HTMLDetailsElement>(
+              "[data-memory-advanced]",
+            );
+            if (advanced) advanced.open = true;
+            return settingControl(memory, label, false);
+          });
           return;
         }
         const page = settingsRegistry.find(

@@ -2,7 +2,7 @@
 
 use std::{
     fs::File,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Cursor, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -145,6 +145,7 @@ pub(crate) fn approved_directory(paths: &dyn Paths, path: &str) -> io::Result<St
 #[derive(Clone, Copy)]
 enum Excerpt {
     Head,
+    Corrections,
     HeadAndTail,
     Latest,
 }
@@ -153,6 +154,7 @@ struct Source<'a> {
     title: &'static str,
     path: &'a str,
     excerpt: Excerpt,
+    role: bool,
 }
 
 impl Source<'_> {
@@ -172,7 +174,7 @@ fn sources<'a>(
                 (
                     "Corrections",
                     role.corrections_path.as_deref(),
-                    Excerpt::Head,
+                    Excerpt::Corrections,
                 ),
                 (
                     "Restart",
@@ -186,6 +188,7 @@ fn sources<'a>(
                     title,
                     path: path?,
                     excerpt,
+                    role: true,
                 })
             }),
         );
@@ -194,12 +197,14 @@ fn sources<'a>(
         title: "Supplemental rule",
         path,
         excerpt: Excerpt::Head,
+        role: false,
     }));
     if let Some(path) = &settings.decisions_path {
         files.push(Source {
             title: "Latest decisions",
             path,
             excerpt: Excerpt::Latest,
+            role: false,
         });
     }
     files
@@ -242,7 +247,7 @@ fn denied() -> io::Error {
     io::Error::from(io::ErrorKind::PermissionDenied)
 }
 
-fn open(
+pub(super) fn open(
     paths: &dyn Paths,
     checkout: &CanonicalPath,
     settings: &ProjectCompactionSettings,
@@ -308,6 +313,7 @@ pub(crate) fn reread(
     checkout: &CanonicalPath,
     settings: &ProjectCompactionSettings,
     role: &ControlRole,
+    protected: (&[String], &[String]),
 ) -> CompactionContextResult {
     let files = sources(settings, Some(role));
     let mut text = if role.set == ControlSet::Pm {
@@ -330,9 +336,41 @@ pub(crate) fn reread(
         } else {
             remaining
         };
-        match open(paths, checkout, settings, source.path)
-            .and_then(|file| excerpt(file, source.excerpt, budget))
-        {
+        let approved = if source.role {
+            protected.1
+        } else {
+            protected.0
+        };
+        let from_discovery = approved.iter().any(|path| path == source.path);
+        let read = if from_discovery {
+            super::memory::snapshot(paths, checkout, source.path).and_then(|bytes| {
+                let len = bytes.len() as u64;
+                excerpt(Cursor::new(bytes), len, source.excerpt, budget)
+            })
+        } else {
+            open(paths, checkout, settings, source.path).and_then(|file| {
+                use crate::wire::projects::MemoryState;
+                match super::memory::checked_file(file) {
+                    Ok(bytes) => {
+                        let len = bytes.len() as u64;
+                        excerpt(Cursor::new(bytes), len, source.excerpt, budget)
+                    }
+                    // The owner can still name a large file manually. Apply the filter
+                    // to what this bounded excerpt would actually send.
+                    Err(MemoryState::TooLarge) => {
+                        let file = open(paths, checkout, settings, source.path)?;
+                        let len = file.metadata()?.len();
+                        let (body, clipped) = excerpt(file, len, source.excerpt, budget)?;
+                        if crate::handover::filter::looks_sensitive(&body) {
+                            return Err(denied());
+                        }
+                        Ok((body, clipped))
+                    }
+                    Err(_) => Err(denied()),
+                }
+            })
+        };
+        match read {
             Ok((body, clipped)) => {
                 available += 1;
                 remaining -= units(&body);
@@ -362,8 +400,12 @@ pub(crate) fn reread(
     }
 }
 
-fn excerpt(mut file: File, mode: Excerpt, budget: usize) -> io::Result<(String, bool)> {
-    let size = file.metadata()?.len();
+fn excerpt(
+    mut file: impl Read + Seek,
+    size: u64,
+    mode: Excerpt,
+    budget: usize,
+) -> io::Result<(String, bool)> {
     let mut head = Vec::new();
     let mut tail = Vec::new();
     if !matches!(mode, Excerpt::Latest) || size <= READ_BYTES {
@@ -382,13 +424,20 @@ fn excerpt(mut file: File, mode: Excerpt, budget: usize) -> io::Result<(String, 
     };
     let text = match mode {
         Excerpt::Head => take_units(&head, budget).to_owned(),
-        Excerpt::HeadAndTail if complete && units(&head) <= budget => head.to_string(),
-        Excerpt::HeadAndTail if budget >= 5 => {
-            let head = take_units(&head, (budget - 5) / 2);
+        Excerpt::Corrections | Excerpt::HeadAndTail if complete && units(&head) <= budget => {
+            head.to_string()
+        }
+        Excerpt::Corrections | Excerpt::HeadAndTail if budget >= 5 => {
+            let divisor = if matches!(mode, Excerpt::Corrections) {
+                4
+            } else {
+                2
+            };
+            let head = take_units(&head, (budget - 5) / divisor);
             let tail = tail_units(tail, budget - 5 - units(head));
             format!("{head}\n...\n{tail}")
         }
-        Excerpt::HeadAndTail => take_units(&head, budget).to_owned(),
+        Excerpt::Corrections | Excerpt::HeadAndTail => take_units(&head, budget).to_owned(),
         Excerpt::Latest => {
             let recent = tail_units(tail, budget);
             let offset = tail.len() - recent.len();
