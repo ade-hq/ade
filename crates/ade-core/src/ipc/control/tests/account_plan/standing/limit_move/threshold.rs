@@ -1477,7 +1477,11 @@ async fn threshold_continue_charges(
                 Some(false),
                 "the quota reply was saved with zero credits"
             );
-            assert_eq!(status_count() - statuses, 1, "payer checks before the offer");
+            assert_eq!(
+                status_count() - statuses,
+                1,
+                "payer checks before the offer"
+            );
         }
         if matches!(answer, ContinueAnswer::NewlyPossible) {
             let db = store(&core);
@@ -1495,7 +1499,11 @@ async fn threshold_continue_charges(
                 Some(original_identity)
             );
             assert_eq!(json!(row.account.overage), "unknown");
-            assert_eq!(status_count() - statuses, 1, "payer checks before the offer");
+            assert_eq!(
+                status_count() - statuses,
+                1,
+                "payer checks before the offer"
+            );
             set_fixture_identity(new_identity);
             Some(args.clone())
         } else {
