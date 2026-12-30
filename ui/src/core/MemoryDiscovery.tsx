@@ -154,15 +154,12 @@ export function MemoryDiscovery(props: {
         <p role="status">{saving() ? text.saving : text.finding}</p>
       </Show>
       <Show when={failed()}>
-        <p role="alert">
+        <p class="core-error press-answer" role="alert">
           {failed() === "preview" ? text.readFailed : text.saveFailed}
         </p>
         <button type="button" onClick={() => void load(props.scope)}>
           {strings.control.consents.retry}
         </button>
-      </Show>
-      <Show when={saved()}>
-        <p role="status">{strings.control.role.rereadSaved}</p>
       </Show>
       <Show when={preview()}>
         {(value) => (
@@ -194,9 +191,9 @@ export function MemoryDiscovery(props: {
                     when={file.state === "suggested"}
                     fallback={
                       <p>
-                        {path}
+                        {text.kinds[file.kind]} {path}
                         <br />
-                        {text.states[file.state]}
+                        <span class="muted">{text.states[file.state]}</span>
                       </p>
                     }
                   >
@@ -279,7 +276,7 @@ function Offer(props: {
       onClose={close}
     >
       <h2 id={title}>{strings.control.role.compactionSettings}</h2>
-      <p>{strings.control.projectCompaction.optional}</p>
+      <p>{strings.control.projectCompaction.skipFiles}</p>
       <MemoryDiscovery
         core={props.core}
         scope={{ project_id: props.project }}

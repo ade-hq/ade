@@ -5907,7 +5907,7 @@
           "items": { "$ref": "#/$defs/ProjectCreatePlanRole" }
         },
         "memory_files": {
-          "description": "Files to create and connect before starts. Absent without memory setup.",
+          "description": "Files to create and connect before starts. Omitted without memory setup or a negotiated project_memory_discovery feature. Continue and choose-account retain the approved list in the stored plan.",
           "type": "array",
           "minItems": 1,
           "maxItems": 33,

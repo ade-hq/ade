@@ -1401,3 +1401,52 @@ fn project_files_that_cannot_be_taken_are_named() {
     fixture.confirm(&shown);
     assert_eq!(fixture.project_files(), Some(saved));
 }
+
+#[test]
+fn account_import_prunes_the_source_of_a_replaced_project_rule() {
+    let mut fixture = Fixture::new();
+    let project = fixture.project_id.clone();
+    let files = fixture.write_files(&["TEAM.md", "IMPORTED-RULE.md"]);
+    let mut stream = fixture.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents", "accounts", "control", "project_memory_discovery"]);
+    fixture.core.write(&mut *stream, &greeting);
+    let welcome = fixture.core.read(&mut *stream);
+    assert_eq!(welcome["t"], "welcome");
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("project_memory_discovery"))
+    );
+    let confirmed = fixture.core.request(
+        &mut *stream,
+        2,
+        "project.memory_confirm",
+        json!({"scope": {"project_id": project}, "paths": ["TEAM.md"]}),
+    );
+    assert_eq!(confirmed["ok"], true, "{confirmed}");
+    let db = Connection::open(&fixture.db).unwrap();
+    let source_count = || {
+        db.query_row(
+            "SELECT count(*) FROM project_memory_sources WHERE project_id = ?1 AND role_id IS NULL",
+            [&project],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(source_count(), 1);
+
+    let take = json!({"roles": [{"skip": true}], "rereads": [{"id": project, "take": true}]});
+    let rules = json!({"rules": [{"path": files[1]}]});
+    let shown = fixture.rereads(&json!([]), &rules, &take);
+    assert_eq!(shown["ready"], true, "{shown}");
+    assert_eq!(shown["rereads"][0]["current_rules"], json!(["TEAM.md"]));
+    assert_eq!(shown["rereads"][0]["rules"], json!(["IMPORTED-RULE.md"]));
+    assert_eq!(fixture.confirm(&shown)["pins"], 1);
+    assert_eq!(
+        fixture.project_files(),
+        Some((json!(["IMPORTED-RULE.md"]).to_string(), None))
+    );
+    assert_eq!(source_count(), 0);
+}

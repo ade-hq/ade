@@ -198,7 +198,11 @@ function CompactionForm(props: {
       }}
     >
       <p class="settings-intro">{text.projectCompaction.intro}</p>
-      <p class="settings-intro">{text.projectCompaction.optional}</p>
+      <p class="settings-intro">
+        {discovery()
+          ? text.projectCompaction.skipFiles
+          : text.projectCompaction.optional}
+      </p>
       <Show when={discovery()}>
         <MemoryDiscovery
           core={props.core}

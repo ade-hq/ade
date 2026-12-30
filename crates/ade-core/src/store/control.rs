@@ -77,16 +77,18 @@ pub(super) fn retain_role_memory_sources(
     Ok(())
 }
 
-fn put_memory_sources(
+fn put_memory_sources<'a>(
     connection: &Connection,
     project: &str,
     role: Option<&str>,
-    confirmed: &[String],
+    confirmed: impl IntoIterator<Item = &'a String>,
+    created: bool,
 ) -> Result<(), StoreError> {
     for path in confirmed {
         connection.execute(
-            "INSERT OR IGNORE INTO project_memory_sources (project_id, role_id, path) VALUES (?1, ?2, ?3)",
-            params![project, role, path],
+            "INSERT OR IGNORE INTO project_memory_sources (project_id, role_id, path, created)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![project, role, path, created],
         )?;
     }
     Ok(())
@@ -100,11 +102,9 @@ pub(super) fn connect_created_memory(
 ) -> Result<(), StoreError> {
     use crate::wire::projects::MemoryKind;
 
-    let conflict = || StoreError::InvalidData("The new project's memory settings changed");
-    let present: i64 = connection.query_row(
+    let present: bool = connection.query_row(
         "SELECT EXISTS (SELECT 1 FROM projects
-         WHERE id = ?1 AND removed_at IS NULL AND canonical_path = ?2 AND file_id = ?3)
-         AND NOT EXISTS (SELECT 1 FROM project_compaction_settings WHERE project_id = ?1)",
+         WHERE id = ?1 AND removed_at IS NULL AND canonical_path = ?2 AND file_id = ?3)",
         params![
             project.id,
             project.canonical_path.as_str(),
@@ -112,47 +112,71 @@ pub(super) fn connect_created_memory(
         ],
         |row| row.get(0),
     )?;
-    if present != 1 {
-        return Err(conflict());
+    if !present {
+        return Err(StoreError::CreationProjectChanged {
+            project_id: project.id.clone(),
+        });
     }
+    let invalid_plan = || StoreError::InvalidData("The approved memory plan is incomplete");
     let rules = files
         .iter()
         .find(|file| file.kind == MemoryKind::Rules)
-        .ok_or_else(conflict)?;
-    let settings = ProjectCompactionSettings {
-        rule_paths: vec![rules.path.clone()],
-        ..Default::default()
-    };
-    put_compaction_settings(connection, &project.id, &settings)?;
-    for file in files {
-        let role_id = file
-            .role_key
-            .as_ref()
-            .map(|key| roles.get(key).ok_or_else(conflict))
-            .transpose()?;
-        connection.execute(
-            "INSERT INTO project_memory_sources (project_id, role_id, path, created)
-             VALUES (?1, ?2, ?3, 1)",
-            params![project.id, role_id, file.path],
+        .ok_or_else(invalid_plan)?;
+    let mut settings = compaction_settings(connection, &project.id)?;
+    if !settings.rule_paths.contains(&rules.path) {
+        settings.rule_paths.push(rules.path.clone());
+        put_compaction_settings(connection, &project.id, &settings)?;
+        put_memory_sources(connection, &project.id, None, [&rules.path], true)?;
+    }
+    for file in files
+        .iter()
+        .filter(|file| file.kind == MemoryKind::Corrections)
+    {
+        let key = file.role_key.as_ref().ok_or_else(invalid_plan)?;
+        let Some(role_id) = roles.get(key) else {
+            continue;
+        };
+        let restart = files
+            .iter()
+            .find(|item| item.kind == MemoryKind::Restart && item.role_key.as_ref() == Some(key))
+            .ok_or_else(invalid_plan)?;
+        let changed = connection.execute(
+            "UPDATE roles SET idle_compaction = 1, corrections_path = ?3, restart_path = ?4
+             WHERE id = ?1 AND project_id = ?2 AND removed_at IS NULL AND client = 'claude_code'
+             AND corrections_path IS NULL AND restart_path IS NULL",
+            params![role_id, project.id, file.path, restart.path],
         )?;
-        if file.kind == MemoryKind::Corrections {
-            let role_id = role_id.ok_or_else(conflict)?;
-            let restart = files
-                .iter()
-                .find(|item| item.kind == MemoryKind::Restart && item.role_key == file.role_key)
-                .ok_or_else(conflict)?;
-            let changed = connection.execute(
-                "UPDATE roles SET idle_compaction = 1, corrections_path = ?3, restart_path = ?4
-                 WHERE id = ?1 AND project_id = ?2 AND removed_at IS NULL AND client = 'claude_code'
-                 AND idle_compaction = 0 AND corrections_path IS NULL AND restart_path IS NULL",
-                params![role_id, project.id, file.path, restart.path],
+        if changed == 1 {
+            put_memory_sources(
+                connection,
+                &project.id,
+                Some(role_id),
+                [&file.path, &restart.path],
+                true,
             )?;
-            if changed != 1 {
-                return Err(conflict());
-            }
         }
     }
     Ok(())
+}
+
+fn compaction_settings(
+    connection: &Connection,
+    project: &str,
+) -> Result<ProjectCompactionSettings, StoreError> {
+    Ok(read_one(
+        connection,
+        "SELECT rule_paths, decisions_path, records_directory
+         FROM project_compaction_settings WHERE project_id = ?1",
+        [project],
+        |row| {
+            Ok(ProjectCompactionSettings {
+                rule_paths: super::entities::from_json(row, "rule_paths")?,
+                decisions_path: row.get("decisions_path")?,
+                records_directory: row.get("records_directory")?,
+            })
+        },
+    )?
+    .unwrap_or_default())
 }
 
 impl Store {
@@ -278,7 +302,7 @@ impl Store {
             ],
         )?;
         retain_role_memory_sources(&transaction, project, role, control)?;
-        put_memory_sources(&transaction, project, Some(role), confirmed)?;
+        put_memory_sources(&transaction, project, Some(role), confirmed, false)?;
         transaction.commit()?;
         Ok(())
     }
@@ -300,20 +324,7 @@ impl Store {
         &self,
         project: &str,
     ) -> Result<ProjectCompactionSettings, StoreError> {
-        Ok(read_one(
-            &self.connection,
-            "SELECT rule_paths, decisions_path, records_directory
-             FROM project_compaction_settings WHERE project_id = ?1",
-            [project],
-            |row| {
-                Ok(ProjectCompactionSettings {
-                    rule_paths: super::entities::from_json(row, "rule_paths")?,
-                    decisions_path: row.get("decisions_path")?,
-                    records_directory: row.get("records_directory")?,
-                })
-            },
-        )?
-        .unwrap_or_default())
+        compaction_settings(&self.connection, project)
     }
 
     pub(crate) fn set_compaction_settings(
@@ -332,7 +343,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         let transaction = self.connection.unchecked_transaction()?;
         put_compaction_settings(&transaction, project, settings)?;
-        put_memory_sources(&transaction, project, None, confirmed)?;
+        put_memory_sources(&transaction, project, None, confirmed, false)?;
         transaction.commit()?;
         Ok(())
     }

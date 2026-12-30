@@ -44,14 +44,14 @@ pub enum MemoryState {
     Unavailable,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct MemoryFile {
     pub path: String,
     pub kind: MemoryKind,
     pub state: MemoryState,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct MemoryPreview {
     pub files: Vec<MemoryFile>,
     pub required: Vec<MemoryKind>,

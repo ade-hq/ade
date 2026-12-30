@@ -199,7 +199,8 @@ pub(super) fn confirm(
     let choices = selected(&preview.files, &args.paths)?;
     if let Some(id) = &args.scope.role_id {
         let role = snapshot.role(id)?;
-        let mut control = role.control.clone().ok_or_else(internal)?;
+        let original = role.control.as_ref().ok_or_else(internal)?;
+        let mut control = original.clone();
         for choice in choices {
             match choice.kind {
                 MemoryKind::Corrections => control.corrections_path = Some(choice.path.clone()),
@@ -208,11 +209,12 @@ pub(super) fn confirm(
             }
         }
         control.idle_compaction = true;
-        compaction::validate(
+        compaction::validate_update(
             service.platform.paths.as_ref(),
             &snapshot.project.canonical_path,
             &snapshot.settings,
-            Some(&control),
+            &snapshot.settings,
+            [(original, &control)],
         )
         .map_err(invalid)?;
         service
@@ -228,15 +230,19 @@ pub(super) fn confirm(
             _ => return Err(invalid("memory_selection_changed")),
         }
     }
-    if compaction::limit(&settings, None).is_some()
-        || snapshot.roster.iter().any(|role| {
-            role.control.as_ref().is_some_and(|control| {
-                control.idle_compaction && compaction::limit(&settings, Some(control)).is_some()
-            })
-        })
-    {
-        return Err(invalid("compaction_pointer_budget"));
-    }
+    compaction::validate_update(
+        service.platform.paths.as_ref(),
+        &snapshot.project.canonical_path,
+        &snapshot.settings,
+        &settings,
+        snapshot
+            .roster
+            .iter()
+            .filter_map(|role| role.control.as_ref())
+            .filter(|control| control.idle_compaction)
+            .map(|control| (control, control)),
+    )
+    .map_err(invalid)?;
     let store = shared.lock().map_err(|_| internal())?;
     snapshot.revalidate(&store, &args.scope)?;
     store

@@ -216,6 +216,7 @@ impl Call {
                 | "merge.check"
                 | "project.branches"
                 | "project.ci"
+                | "project.memory_preview"
                 | "project.plan"
                 | "search.query"
                 | "sprint.preview"
@@ -2729,7 +2730,14 @@ fn dispatch_module(
             git_response(listed)
         }),
         Request::ProjectPlan(call) => service.with_git_context(store, |context| {
-            git_response(crate::projects::create::plan(service, context, &call.args))
+            git_response(
+                crate::projects::create::plan(service, context, &call.args).map(|mut result| {
+                    if !features.features.project_memory {
+                        result.plan.memory_files.clear();
+                    }
+                    result
+                }),
+            )
         }),
         Request::ProjectCreate(call) => crate::projects::create::create(
             service,
@@ -2737,13 +2745,15 @@ fn dispatch_module(
             receipt.ok_or_else(internal)?,
             &call.args,
             features.features.strictness,
-        ),
+        )
+        .map_err(|cause| creation_refusal(cause, features.features.project_memory)),
         Request::ProjectCreateChooseAccount(call) => crate::projects::create::choose_account(
             service,
             store,
             receipt.ok_or_else(internal)?,
             &call.args,
-        ),
+        )
+        .map_err(|cause| creation_refusal(cause, features.features.project_memory)),
         Request::ProjectCreateCancel(call) => crate::projects::create::begin_cancel(
             service,
             store,
@@ -3001,6 +3011,13 @@ pub(super) fn unsupported(op: &str) -> Error<ErrorCode> {
 
 fn git_response(result: Result<impl Serialize, Error>) -> Result<JsonObject, Error<ErrorCode>> {
     result.map(object).map_err(module_error)
+}
+
+fn creation_refusal(mut cause: Error<ErrorCode>, project_memory: bool) -> Error<ErrorCode> {
+    if !project_memory && let Some(Value::Object(plan)) = cause.details.get_mut("plan") {
+        plan.remove("memory_files");
+    }
+    cause
 }
 
 fn usage_timestamp(value: &str, pointer: &str) -> Result<i64, Error<ErrorCode>> {

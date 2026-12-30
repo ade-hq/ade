@@ -1519,11 +1519,12 @@ impl Manager {
                 || args.restart_path.is_some()
                 || args.corrections_path.is_some()
             {
-                crate::claude::compaction::validate(
+                crate::claude::compaction::validate_update(
                     service.platform.paths.as_ref(),
                     &project.canonical_path,
                     &settings,
-                    Some(&prospective),
+                    &settings,
+                    [(original, &prospective)],
                 )
             } else {
                 Ok(())

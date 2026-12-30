@@ -78,18 +78,14 @@ pub(crate) fn standing(control: &ControlRole, has_standing_record: bool) -> bool
     has_standing_record || !matches!(control.set, ControlSet::Worker | ControlSet::Reviewer)
 }
 
-pub(crate) fn validate(
+pub(crate) fn validate_update<'a>(
     paths: &dyn Paths,
     checkout: &CanonicalPath,
-    settings: &ProjectCompactionSettings,
-    role: Option<&ControlRole>,
+    before: &ProjectCompactionSettings,
+    after: &ProjectCompactionSettings,
+    roles: impl IntoIterator<Item = (&'a ControlRole, &'a ControlRole)>,
 ) -> Result<(), &'static str> {
-    if role.is_some_and(|role| {
-        role.idle_compaction && (role.restart_path.is_none() || role.corrections_path.is_none())
-    }) {
-        return Err("both_role_paths_required");
-    }
-    if settings.decisions_path.as_deref().is_some_and(|path| {
+    if after.decisions_path.as_deref().is_some_and(|path| {
         !Path::new(path)
             .extension()
             .and_then(|extension| extension.to_str())
@@ -97,12 +93,56 @@ pub(crate) fn validate(
     }) {
         return Err("compaction_decisions_needs_markdown");
     }
-    let sources = sources(settings, role);
-    if pointer_units(&sources) > POINTER_BUDGET {
+    let shared = sources(after, None);
+    let shared_units = pointer_units(&shared);
+    if shared_units > POINTER_BUDGET {
         return Err("compaction_pointer_budget");
     }
-    for source in sources {
-        if open(paths, checkout, settings, source.path).is_err() {
+    validate_sources(
+        paths,
+        checkout,
+        before,
+        after,
+        &sources(before, None),
+        &shared,
+    )?;
+    for (original, role) in roles {
+        if role.idle_compaction && (role.restart_path.is_none() || role.corrections_path.is_none())
+        {
+            return Err("both_role_paths_required");
+        }
+        let files = role_sources(Some(role));
+        if shared_units + pointer_units(&files) > POINTER_BUDGET {
+            return Err("compaction_pointer_budget");
+        }
+        validate_sources(
+            paths,
+            checkout,
+            before,
+            after,
+            &role_sources(Some(original)),
+            &files,
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_sources(
+    paths: &dyn Paths,
+    checkout: &CanonicalPath,
+    before: &ProjectCompactionSettings,
+    after: &ProjectCompactionSettings,
+    previous: &[Source<'_>],
+    proposed: &[Source<'_>],
+) -> Result<(), &'static str> {
+    for source in proposed {
+        let retained = previous
+            .iter()
+            .any(|old| old.path == source.path && old.excerpt == source.excerpt);
+        let must_open = !retained
+            || (before.records_directory != after.records_directory
+                && usable(paths, checkout, before, source.path));
+        if must_open && !usable(paths, checkout, after, source.path) {
             return Err("compaction_path_not_allowed");
         }
     }
@@ -142,7 +182,7 @@ pub(crate) fn approved_directory(paths: &dyn Paths, path: &str) -> io::Result<St
     Ok(path.as_str().to_owned())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Excerpt {
     Head,
     Corrections,
@@ -163,13 +203,9 @@ impl Source<'_> {
     }
 }
 
-fn sources<'a>(
-    settings: &'a ProjectCompactionSettings,
-    role: Option<&'a ControlRole>,
-) -> Vec<Source<'a>> {
-    let mut files = Vec::new();
-    if let Some(role) = role {
-        files.extend(
+fn role_sources(role: Option<&ControlRole>) -> Vec<Source<'_>> {
+    role.into_iter()
+        .flat_map(|role| {
             [
                 (
                     "Corrections",
@@ -190,9 +226,16 @@ fn sources<'a>(
                     excerpt,
                     role: true,
                 })
-            }),
-        );
-    }
+            })
+        })
+        .collect()
+}
+
+fn sources<'a>(
+    settings: &'a ProjectCompactionSettings,
+    role: Option<&'a ControlRole>,
+) -> Vec<Source<'a>> {
+    let mut files = role_sources(role);
     files.extend(settings.rule_paths.iter().map(|path| Source {
         title: "Supplemental rule",
         path,

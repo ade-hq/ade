@@ -671,3 +671,26 @@ async fn each_switch_beside_a_held_store_is_set_once_it_is_free_and_untouched_af
         assert_ne!(*before, after, "{op}");
     }
 }
+
+/// Reading the proposed files need not wait for a project write to be admitted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_memory_preview_passes_a_refused_press_on_the_same_project() {
+    let team = Team::new().await;
+    let wanted = [FEATURES, &["project_memory_discovery"]].concat();
+    let (mut owner, _) = team.core.hello(team.core.owner_pid, None, &wanted).await;
+    let held = team.hold();
+    let before = team.refusals();
+    let task = press(&mut owner, "task.create", team.task(), Some(Uuid::now_v7())).await;
+    team.refused(before + 1).await;
+
+    let scope = json!({"project_id": team.project});
+    let preview = press(&mut owner, "project.memory_preview", scope, None).await;
+    let (first, result) = answer(&mut owner).await;
+    assert_eq!(first, preview, "{result}");
+    assert_eq!(ok(&result)["files"], json!([]));
+
+    held.let_go();
+    let (second, result) = answer(&mut owner).await;
+    assert_eq!(second, task, "{result}");
+    ok(&result);
+}

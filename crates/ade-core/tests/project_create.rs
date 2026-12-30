@@ -238,7 +238,7 @@ impl Core {
             .env("XDG_RUNTIME_DIR", xdg)
             .env_remove("ADE_TEST_CREATE_FAULT")
             .stdin(Stdio::null());
-        // The two memory cases run in a delegated scope. The native core needs
+        // The memory cases run in a delegated scope. The native core needs
         // its user bus address to verify delegation and offer control.
         if std::env::var_os(MEMORY_CREATE_SCOPE).is_none() {
             command.env_remove("DBUS_SESSION_BUS_ADDRESS");
@@ -2838,6 +2838,36 @@ fn memory_creation_client(platform: &Platform) -> Client {
     Client::connect_with(platform, &features)
 }
 
+fn interrupted_memory_creation(core: &mut Core, args: &Value) -> (Value, String) {
+    core.main = memory_creation_client(&core.platform);
+    let (plan, hash) = core.plan(args);
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    assert!(!plan["memory_files"].as_array().unwrap().is_empty());
+    let lost = core.main.try_call(
+        "project.create",
+        json!({"args": args, "plan_hash": hash}),
+        Some(Uuid::now_v7()),
+    );
+    assert!(lost.is_err(), "the core answered before interruption");
+    core.wait_for_crash_and_restart(None);
+    core.main = memory_creation_client(&core.platform);
+    let failed = failed_creation(core);
+    assert_eq!(failed["failure"]["error"]["code"], "interrupted");
+    (plan, failed["id"].as_str().unwrap().to_owned())
+}
+
+fn memory_journal(core: &Core, id: &str) -> Value {
+    let steps: String = core
+        .database()
+        .query_row(
+            "SELECT steps FROM project_creations WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&steps).unwrap()
+}
+
 #[test]
 fn creation_approves_memory_contents_and_connects_only_supported_roles_before_launch() {
     if !in_memory_create_scope(
@@ -3003,4 +3033,293 @@ fn existing_checkout_reports_memory_without_creating_or_connecting_it() {
     assert_eq!(roles[0]["control"]["idle_compaction"], Value::Null);
     assert_eq!(roles[0]["control"]["corrections_path"], Value::Null);
     assert_eq!(roles[0]["control"]["restart_path"], Value::Null);
+}
+
+#[test]
+fn retry_keeps_an_edited_memory_file_and_accepts_the_original_bytes() {
+    if !in_memory_create_scope("retry_keeps_an_edited_memory_file_and_accepts_the_original_bytes") {
+        return;
+    }
+    let mut core = Core::start_with(&Setup::default(), Some("memory_file_written=crash")).unwrap();
+    let mut args = single_later("memory-retry");
+    args["set_up_memory"] = json!(true);
+    let (approved, id) = interrupted_memory_creation(&mut core, &args);
+    let file = &approved["memory_files"][0];
+    let path = file["path"].as_str().unwrap();
+    let contents = file["contents"].as_str().unwrap();
+    let local = core.projects.join("memory-retry").join(path);
+    assert_eq!(fs::read_to_string(&local).unwrap(), contents);
+    let substep = format!("memory:{path}");
+    assert_eq!(
+        memory_journal(&core, &id)["substeps"][substep.as_str()],
+        "entered"
+    );
+
+    let edited = "The owner edited this file before retry.";
+    fs::write(&local, edited).unwrap();
+    let refused = core.continue_creation(&id);
+    assert_eq!(error_code(&refused), "os_error", "{refused}");
+    assert_eq!(refused["error"]["details"]["path"], path);
+    assert_eq!(core.creation(&id).unwrap()["state"], "failed");
+    assert!(
+        memory_journal(&core, &id)["substeps"]
+            .get("memory:connected")
+            .is_none()
+    );
+    assert_eq!(fs::read_to_string(&local).unwrap(), edited);
+
+    fs::write(&local, contents).unwrap();
+    let resumed = core.continue_creation(&id);
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["result"]["creation"]["state"], "done");
+    assert_eq!(
+        memory_journal(&core, &id)["substeps"]["memory:connected"],
+        "done"
+    );
+    assert_eq!(fs::read_to_string(&local).unwrap(), contents);
+}
+
+#[test]
+fn preexisting_empty_target_and_clone_get_no_memory_files() {
+    if !in_memory_create_scope("preexisting_empty_target_and_clone_get_no_memory_files") {
+        return;
+    }
+    let (_scratch, server, commit) = https_git();
+    let mut core = Core::start_with(&clone_setup(&server, None), None).unwrap();
+    core.main = memory_creation_client(&core.platform);
+    let empty = core.projects.join("memory-empty");
+    fs::create_dir_all(&empty).unwrap();
+    let mut args = single_later("memory-empty");
+    args["set_up_memory"] = json!(true);
+    let (plan, hash) = core.plan(&args);
+    assert_eq!(plan["found"], "empty_dir");
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    assert!(plan.get("memory_files").is_none());
+    let created = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(created["ok"], true, "{created}");
+    assert_eq!(entries(&empty), [".git"]);
+
+    let mut args = clone_args("memory-clone", &server.url("sample.git"));
+    args["set_up_memory"] = json!(true);
+    let (plan, hash) = core.plan(&args);
+    assert_eq!(plan["kind"], "clone");
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    assert!(plan.get("memory_files").is_none());
+    let cloned = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(cloned["ok"], true, "{cloned}");
+    let target = core.projects.join("memory-clone");
+    assert_eq!(git(&target, &["rev-parse", "HEAD"]).trim(), commit);
+    assert_eq!(entries(&target), [".git", "readme.txt"]);
+}
+
+#[test]
+fn memory_connection_preserves_owner_settings_and_removed_roles_after_restart() {
+    if !in_memory_create_scope(
+        "memory_connection_preserves_owner_settings_and_removed_roles_after_restart",
+    ) {
+        return;
+    }
+    let mut core =
+        Core::start_with(&Setup::default(), Some("before_memory_connect=crash")).unwrap();
+    let mut args = team("memory-owner", None);
+    args["roles"][0]["start"] = json!("later");
+    args["set_up_memory"] = json!(true);
+    let (approved, id) = interrupted_memory_creation(&mut core, &args);
+    let root = core.projects.join("memory-owner");
+    for file in approved["memory_files"].as_array().unwrap() {
+        let path = file["path"].as_str().unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join(path)).unwrap(),
+            file["contents"].as_str().unwrap()
+        );
+    }
+    assert!(
+        memory_journal(&core, &id)["substeps"]
+            .get("memory:connected")
+            .is_none()
+    );
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let roles = core.roles(&project);
+    let pm = &roles.iter().find(|role| role["key"] == "pm").unwrap()["id"];
+    let lead = &roles.iter().find(|role| role["key"] == "lead").unwrap()["id"];
+    let owner_rule = "OWNER-RULE.md";
+    let owner_decisions = "OWNER-DECISIONS.md";
+    let owner_corrections = "OWNER-CORRECTIONS.md";
+    for path in [owner_rule, owner_decisions, owner_corrections] {
+        fs::write(root.join(path), "Owner settings fixture").unwrap();
+    }
+    for (setting, value) in [
+        ("compaction_rule_paths", json!([owner_rule])),
+        ("compaction_decisions_path", json!(owner_decisions)),
+    ] {
+        let saved = core.call(
+            "settings.set",
+            json!({"project_id": project, "id": setting, "value": value}),
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+    }
+    let saved = core.call(
+        "role.set_control",
+        json!({"role_id": pm, "corrections_path": owner_corrections}),
+    );
+    assert_eq!(saved["ok"], true, "{saved}");
+    let removed = core.mutate("role.remove", json!({"role_id": lead}));
+    assert_eq!(removed["ok"], true, "{removed}");
+    core.crash_and_restart(None);
+    core.main = memory_creation_client(&core.platform);
+
+    let resumed = core.continue_creation(&id);
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["result"]["creation"]["state"], "done");
+    assert_eq!(
+        memory_journal(&core, &id)["substeps"]["memory:connected"],
+        "done"
+    );
+    for (setting, value) in [
+        ("compaction_rule_paths", json!([owner_rule, "team/TEAM.md"])),
+        ("compaction_decisions_path", json!(owner_decisions)),
+    ] {
+        let saved = core.call(
+            "settings.get",
+            json!({"project_id": project, "id": setting}),
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+        assert_eq!(saved["result"]["value"], value);
+    }
+    let live = core.roles(&project);
+    assert_eq!(live.len(), 1, "{live:?}");
+    assert_eq!(live[0]["id"], *pm);
+    assert_eq!(live[0]["control"]["corrections_path"], owner_corrections);
+    assert_eq!(live[0]["control"]["restart_path"], Value::Null);
+    assert_eq!(live[0]["control"]["idle_compaction"], Value::Null);
+    let sources: i64 = core.database().query_row(
+        "SELECT count(*) FROM project_memory_sources WHERE project_id = ?1 AND role_id IS NOT NULL",
+        [&project],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(sources, 0, "no generated provenance for skipped roles");
+}
+
+#[test]
+fn continue_without_memory_feature_uses_the_stored_paths_and_contents() {
+    if !in_memory_create_scope("continue_without_memory_feature_uses_the_stored_paths_and_contents")
+    {
+        return;
+    }
+    let mut core = Core::start_with(&Setup::default(), Some("after_register=crash")).unwrap();
+    let mut args = single_later("memory-continue");
+    args["set_up_memory"] = json!(true);
+    let (approved, id) = interrupted_memory_creation(&mut core, &args);
+    let target = core.projects.join("memory-continue");
+    assert!(!target.join("team").exists());
+
+    // Model approval by an earlier version with a different path and template.
+    let mut files = approved["memory_files"].clone();
+    files[0]["path"] = json!("team/APPROVED-RULES.md");
+    files[0]["contents"] = json!("# Approved rules\n\nAn earlier template.\n");
+    core.kill();
+    Connection::open(core.state.join("ade.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE project_creations SET plan = json_set(plan, '$.memory_files', json(?2))
+             WHERE id = ?1",
+            (&id, files.to_string()),
+        )
+        .unwrap();
+    core.restart(None);
+    let mut without_memory =
+        std::mem::replace(&mut core.main, memory_creation_client(&core.platform));
+    let (full, hash) = core.plan_continue(&id);
+    assert_eq!(full["memory_files"], files);
+    let shown = without_memory.call("project.plan", json!({"continue": id}), None);
+    assert_eq!(shown["ok"], true, "{shown}");
+    assert!(shown["result"]["plan"].get("memory_files").is_none());
+    assert_eq!(shown["result"]["plan_hash"], hash);
+
+    let changed = without_memory.mutate(
+        "project.create",
+        json!({"continue": id, "plan_hash": "0".repeat(64)}),
+    );
+    assert_eq!(error_code(&changed), "plan_changed", "{changed}");
+    assert!(changed["error"]["details"]["plan"].is_object());
+    assert!(
+        changed["error"]["details"]["plan"]
+            .get("memory_files")
+            .is_none()
+    );
+    assert_eq!(changed["error"]["details"]["plan_hash"], hash);
+    assert!(!target.join("team").exists());
+
+    let resumed =
+        without_memory.mutate("project.create", json!({"continue": id, "plan_hash": hash}));
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["result"]["creation"]["state"], "done");
+    assert!(!resumed.to_string().contains("memory_files"));
+    for file in files.as_array().unwrap() {
+        assert_eq!(
+            fs::read_to_string(target.join(file["path"].as_str().unwrap())).unwrap(),
+            file["contents"].as_str().unwrap()
+        );
+    }
+    assert!(!target.join("team/TEAM.md").exists());
+}
+
+#[test]
+fn a_moved_registration_rolls_back_memory_connection_and_fails_the_creation() {
+    if !in_memory_create_scope(
+        "a_moved_registration_rolls_back_memory_connection_and_fails_the_creation",
+    ) {
+        return;
+    }
+    let pause = tempfile::tempdir().unwrap();
+    let fault = format!("before_memory_connect=pause:{}", pause.path().display());
+    let mut core = Core::start_with(&Setup::default(), Some(&fault)).unwrap();
+    core.main = memory_creation_client(&core.platform);
+    let mut args = single_later("memory-moved");
+    args["set_up_memory"] = json!(true);
+    let (_, hash) = core.plan(&args);
+    let mut creator = memory_creation_client(&core.platform);
+    let create = thread::spawn(move || {
+        creator.mutate("project.create", json!({"args": args, "plan_hash": hash}))
+    });
+    core.until("the memory files to be written", |_| {
+        pause.path().join("before_memory_connect.reached").exists()
+    });
+    let running = &core.creations()[0];
+    assert_eq!(running["state"], "running");
+    let id = running["id"].as_str().unwrap();
+    let project_id = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let moved = core.projects.join("different-registration");
+    fs::create_dir(&moved).unwrap();
+    // Change the registered identity while keeping the originally opened folder in place.
+    let changed = Connection::open(core.state.join("ade.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE projects SET canonical_path = ?2 WHERE id = ?1",
+            (&project_id, moved.to_str().unwrap()),
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    fs::write(pause.path().join("before_memory_connect.go"), b"").unwrap();
+    let refused = create.join().unwrap();
+    assert_eq!(error_code(&refused), "conflict", "{refused}");
+    assert_eq!(refused["error"]["details"]["project_id"], project_id);
+    core.crash_and_restart(None);
+    let failed = core.creation(id).unwrap();
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert_eq!(failed["failure"]["step"], "roles");
+    assert!(
+        memory_journal(&core, id)["substeps"]
+            .get("memory:connected")
+            .is_none()
+    );
+    let sources: i64 = core
+        .database()
+        .query_row(
+            "SELECT count(*) FROM project_memory_sources WHERE project_id = ?1",
+            [&project_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(sources, 0);
 }

@@ -560,6 +560,12 @@ fn response(example: &Example) -> Value {
         "projects.schema.json#/$defs/register_response" => {
             round_trip::<projects::RegisterResponse>(example)
         }
+        "projects.schema.json#/$defs/memory_preview_response" => {
+            round_trip::<Success<projects::MemoryPreview>>(example)
+        }
+        "projects.schema.json#/$defs/memory_confirm_response" => {
+            round_trip::<Success<EmptyArgs>>(example)
+        }
         "projects.schema.json#/$defs/plan_response" => {
             round_trip::<projects::PlanResponse>(example)
         }

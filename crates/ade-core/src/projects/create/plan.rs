@@ -488,12 +488,13 @@ pub(crate) fn build(
     };
     // A pre-existing target (including an empty folder) gets the same
     // read-only discovery as an added checkout.
-    let memory_files = if kind == CreationKind::New
+    let memory_files = if let Some(record) = record {
+        record.plan.memory_files.clone()
+    } else if kind == CreationKind::New
         && key_ok
         && args.set_up_memory
-        && record.map_or(evidence.found == PlanFound::None, |record| {
-            !record.plan.memory_files.is_empty()
-        }) {
+        && evidence.found == PlanFound::None
+    {
         super::memory::plan(&valid_roles)
     } else {
         Vec::new()

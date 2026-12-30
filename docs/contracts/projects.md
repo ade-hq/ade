@@ -363,10 +363,18 @@ approval. Each row contains the project-relative path, exact UTF-8 template cont
 for a role file, its role key. The list participates in the plan hash. An existing checkout,
 pre-existing target or clone receives no memory writes.
 
-Approving Create authorizes the listed paths and templates. After the new repository's usual
-empty initial commit and before starting roles, ADE exclusively creates the files. The roles
+Approving Create authorizes the listed paths and templates. Continue and
+`project.create_choose_account` use the exact memory paths and contents stored in that approved
+plan, including when called from a connection without `project_memory_discovery`. Answers to
+such a connection omit `memory_files` and use the hash of the complete plan.
+
+After the new repository's usual empty initial commit and before starting roles, ADE
+exclusively creates the files. The roles
 step journals that progress and saves the project and role paths with their provenance in one
-transaction before the starts. The files remain untracked. A retry accepts an already journaled
-file only if its bytes still equal the approved template. A collision or changed file stops the
+transaction before the starts. It adds the rules path once and fills a live role's paths only
+when both are empty. Existing settings and removed roles keep their saved state. If the project
+moves or is removed before connection, the creation finishes as failed. The files remain
+untracked. A retry accepts an already journaled file only if its bytes still equal the approved
+template. A collision or changed file stops the
 creation with the affected path. Existing files are preserved. Generated roles with memory on
 get the paths for recording corrections and current work in their launch instructions.

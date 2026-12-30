@@ -732,3 +732,208 @@ async fn a_role_cannot_claim_another_roles_corrections_under_a_case_alias() {
         "memory_selection_changed"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn role_memory_confirmation_survives_a_missing_saved_project_rule() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let mut owner = memory_owner(&core).await;
+    let root = checkout(&core);
+    let rule = "team/TEAM.md";
+    let corrections = "team/lead/CORRECTIONS.md";
+    let restart = "team/lead/SESSION-STATE.md";
+    write_memory(&root, rule, "Team rules");
+    write_memory(&root, corrections, "Recent corrections");
+    write_memory(&root, restart, "Current work");
+    let lead = team.starts(&core, "lead", "lead").await;
+    let id = lead.started["role"]["id"].as_str().unwrap();
+    let project = json!({"project_id": team.project});
+    ok(&owner
+        .req(
+            "project.memory_confirm",
+            json!({"scope": project, "paths": [rule]}),
+        )
+        .await);
+    fs::remove_file(root.join(rule)).unwrap();
+    let preview = owner.req("project.memory_preview", project.clone()).await;
+    assert_eq!(
+        ok(&preview)["files"],
+        json!([{"kind": "rules", "path": rule, "state": "unavailable"}])
+    );
+
+    let scope = json!({"project_id": team.project, "role_id": id});
+    let one_path = owner
+        .req(
+            "project.memory_confirm",
+            json!({"scope": scope, "paths": [corrections]}),
+        )
+        .await;
+    assert_eq!(
+        one_path["error"]["details"]["reason"],
+        "both_role_paths_required"
+    );
+    ok(&owner
+        .req(
+            "project.memory_confirm",
+            json!({"scope": scope, "paths": [corrections, restart]}),
+        )
+        .await);
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    {
+        let store = store.lock().unwrap();
+        let control = store.role(id).unwrap().unwrap().control.unwrap();
+        assert!(control.idle_compaction);
+        assert_eq!(control.corrections_path.as_deref(), Some(corrections));
+        assert_eq!(control.restart_path.as_deref(), Some(restart));
+        assert_eq!(store.memory_sources(&team.project, None).unwrap(), [rule]);
+        assert_eq!(
+            store.memory_sources(&team.project, Some(id)).unwrap(),
+            [corrections, restart]
+        );
+    }
+
+    let manual = "MANUAL-CORRECTIONS.md";
+    let missing = owner
+        .req(
+            "role.set_control",
+            json!({"role_id": id, "corrections_path": manual}),
+        )
+        .await;
+    assert_eq!(missing["error"]["code"], "invalid_argument");
+    assert_eq!(
+        missing["error"]["details"]["reason"],
+        "compaction_path_not_allowed"
+    );
+    assert_eq!(
+        store
+            .lock()
+            .unwrap()
+            .memory_sources(&team.project, Some(id))
+            .unwrap(),
+        [corrections, restart]
+    );
+
+    write_memory(&root, manual, "Owner's replacement");
+    let saved = owner
+        .req(
+            "role.set_control",
+            json!({"role_id": id, "corrections_path": manual}),
+        )
+        .await;
+    assert_eq!(ok(&saved)["role"]["control"]["corrections_path"], manual);
+    assert_eq!(
+        store
+            .lock()
+            .unwrap()
+            .memory_sources(&team.project, Some(id))
+            .unwrap(),
+        [restart]
+    );
+    let preview = owner.req("project.memory_preview", project).await;
+    assert_eq!(
+        ok(&preview)["files"],
+        json!([{"kind": "rules", "path": rule, "state": "unavailable"}])
+    );
+    ok(&owner
+        .req(
+            "settings.set",
+            json!({"project_id": team.project, "id": "compaction_rule_paths", "value": []}),
+        )
+        .await);
+    assert!(
+        store
+            .lock()
+            .unwrap()
+            .memory_sources(&team.project, None)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changing_the_records_directory_cannot_cut_off_a_readable_saved_role_path() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let lead = team.starts(&core, "lead", "lead").await;
+    let id = &lead.started["role"]["id"];
+    let root = core.root.path().canonicalize().unwrap();
+    let records = root.join("records");
+    let other = root.join("other-records");
+    fs::create_dir(&records).unwrap();
+    fs::create_dir(&other).unwrap();
+    let corrections = records.join("CORRECTIONS.md");
+    fs::write(&corrections, "A correction outside the checkout").unwrap();
+    write_memory(&checkout(&core), "RESTART.md", "Current work");
+    let setting = json!({"project_id": team.project, "id": "compaction_records_directory"});
+    let mut choose = setting.clone();
+    choose["value"] = json!(records);
+    let initial = team.owner.req("settings.set", choose.clone()).await;
+    let previous = ok(&initial)["value"].clone();
+    ok(&team
+        .owner
+        .req(
+            "role.set_control",
+            json!({"role_id": id, "idle_compaction": true,
+                "corrections_path": corrections, "restart_path": "RESTART.md"}),
+        )
+        .await);
+
+    choose["value"] = json!(other);
+    let refused = team.owner.req("settings.set", choose.clone()).await;
+    assert_eq!(refused["error"]["code"], "invalid_argument");
+    assert_eq!(
+        refused["error"]["details"]["reason"],
+        "compaction_path_not_allowed"
+    );
+    let saved = team.owner.req("settings.get", setting).await;
+    assert_eq!(ok(&saved)["value"], previous);
+    assert!(corrections.is_file());
+
+    fs::remove_file(&corrections).unwrap();
+    let changed = team.owner.req("settings.set", choose).await;
+    assert_ne!(ok(&changed)["value"], previous);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_with_rereading_off_allows_a_new_records_directory() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let lead = team.starts(&core, "lead", "lead").await;
+    let id = lead.started["role"]["id"].as_str().unwrap();
+    let root = core.root.path().canonicalize().unwrap();
+    let records = root.join("records");
+    let other = root.join("other-records");
+    fs::create_dir(&records).unwrap();
+    fs::create_dir(&other).unwrap();
+    let corrections = records.join("CORRECTIONS.md");
+    fs::write(&corrections, "A correction outside the checkout").unwrap();
+    write_memory(&checkout(&core), "RESTART.md", "Current work");
+    let mut choose = json!({
+        "project_id": team.project, "id": "compaction_records_directory", "value": records
+    });
+    let previous = ok(&team.owner.req("settings.set", choose.clone()).await)["value"].clone();
+    let paths = json!({
+        "role_id": id, "idle_compaction": true,
+        "corrections_path": corrections, "restart_path": "RESTART.md"
+    });
+    ok(&team.owner.req("role.set_control", paths).await);
+    let off = json!({"role_id": id, "idle_compaction": false});
+    ok(&team.owner.req("role.set_control", off).await);
+
+    choose["value"] = json!(other);
+    let changed = team.owner.req("settings.set", choose).await;
+    assert_ne!(ok(&changed)["value"], previous);
+    let store = core.service().store_handle().unwrap();
+    let control = store
+        .lock()
+        .unwrap()
+        .role(id)
+        .unwrap()
+        .unwrap()
+        .control
+        .unwrap();
+    assert!(!control.idle_compaction);
+    assert_eq!(control.corrections_path.as_deref(), corrections.to_str());
+    assert!(corrections.is_file());
+}

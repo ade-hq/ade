@@ -410,11 +410,14 @@ impl Service {
                         }
                     }
                     let checkout = &project.canonical_path;
-                    compaction::validate(paths, checkout, &settings, None).map_err(invalid_path)?;
-                    for (_, control) in &controls {
-                        compaction::validate(paths, checkout, &settings, Some(control))
-                            .map_err(invalid_path)?;
-                    }
+                    compaction::validate_update(
+                        paths,
+                        checkout,
+                        &before,
+                        &settings,
+                        controls.iter().map(|(_, control)| (control, control)),
+                    )
+                    .map_err(invalid_path)?;
                     let store = handle.lock().map_err(|_| internal())?;
                     let (fresh, current, active) = read(&store)?;
                     let policy = |roles: &[(String, crate::wire::control::ControlRole)]| {

@@ -8947,6 +8947,8 @@ export const en = {
       },
     },
     projectCompaction: {
+      skipFiles:
+        "You can skip these files. Claude Code reloads CLAUDE.md from the working folder's root on its own.",
       intro:
         "When a conversation gets too long, the program shortens it to a summary, and some of what was agreed can be lost. If memory is on, adehq gives Claude Code excerpts from the selected files after the summary to help the agent remember the rules and where it left off.",
       optional:

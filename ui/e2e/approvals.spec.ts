@@ -367,8 +367,13 @@ test("@chromium @nightly-webkit memory proposals save only the confirmed files",
   ).not.toBeChecked();
   await confirm.click();
   await expect(
-    panel.getByText("Memory settings saved.", { exact: true }),
+    page
+      .getByRole("status")
+      .getByText("Memory settings saved.", { exact: true }),
   ).toBeVisible();
+  await expect(
+    panel.getByText("Memory settings saved.", { exact: true }),
+  ).toHaveCount(0);
   await expect(
     panel.getByText("File unavailable. The agent continues without it."),
   ).toBeVisible();
