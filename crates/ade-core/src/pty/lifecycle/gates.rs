@@ -1166,7 +1166,23 @@ impl Manager {
                 );
                 // The move comes after the stop: until it is over, the agent is down on purpose.
                 let moving = switching.then(|| self.gate_move(&session.id));
-                self.stop_role_process(service, store, session, None, None)?;
+                let continue_gate = switching
+                    && check.as_ref().is_some_and(|check| {
+                        crate::store::gate_continuations::recoverable(check.kind)
+                    });
+                self.finalize_stopped(
+                    service,
+                    store,
+                    session,
+                    process.clone(),
+                    StoppedGeneration {
+                        end: stop_generation(&process, self.grace),
+                        reason: EndReason::Closed,
+                        record_drain: false,
+                        continue_gate,
+                    },
+                    None,
+                )?;
                 drop(_fence);
                 drop(_order);
                 let mut none_free = false;
@@ -1178,13 +1194,29 @@ impl Manager {
                         target.generation,
                         super::moves::ManagedBoundary::Gate(Default::default()),
                     ) {
-                        Ok(true) => return Ok(()),
+                        Ok(true) => {
+                            if continue_gate {
+                                store
+                                    .lock()
+                                    .expect("store poisoned")
+                                    .finish_gate_continuation(&session.id, target.generation, false)
+                                    .map_err(store_failure)?;
+                            }
+                            return Ok(());
+                        }
                         Ok(false) => service.trace("account.managed_successor_unavailable"),
                         Err(cause) => {
                             none_free = cause.code == ErrorCode::NoAccount;
                             service.trace("account.managed_successor_failed");
                         }
                     }
+                }
+                if continue_gate && self.check_stopping().is_ok() {
+                    store
+                        .lock()
+                        .expect("store poisoned")
+                        .finish_gate_continuation(&session.id, target.generation, false)
+                        .map_err(store_failure)?;
                 }
                 if let Some(moving) = moving {
                     // The exit was published while the move still owned the stop.

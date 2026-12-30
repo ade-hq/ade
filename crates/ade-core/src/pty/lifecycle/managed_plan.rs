@@ -1965,7 +1965,9 @@ pub(super) fn wait_for_account(
         ..MoveLetter::default()
     };
     store
-        .record_move_block_with_letter(&block, &role.id, at, &letter)
+        .finish_gate_wait((&row.id, generation), |store| {
+            store.record_move_block_with_letter(&block, &role.id, at, &letter)
+        })
         .map_err(store_failure)?;
     crate::tasks::ended::no_account(
         service,
@@ -2038,7 +2040,9 @@ fn look_again(
         return Ok(());
     }
     store
-        .update_move_block_with_letter(&block, &letter)
+        .finish_gate_wait((&row.id, row.generation), |store| {
+            store.update_move_block_with_letter(&block, &letter)
+        })
         .map_err(store_failure)?;
     crate::tasks::ended::account_follows(service, store, &row.id);
     service.pty.publish_updated(service, store, row)
@@ -2129,7 +2133,12 @@ fn ended_waits(
         // The try for it can outlive the time that was written before it, as where the computer
         // sleeps meanwhile. Until it is over the agent may still start, and nothing is asked or
         // told; what stands then is looked at by a later pass.
-        if service.pty.on_its_way(&block.terminal_id) {
+        if service.pty.on_its_way(&block.terminal_id)
+            || store
+                .terminal(&block.terminal_id)
+                .map_err(store_failure)?
+                .is_some_and(|row| service.gate_restart_held(&row.id, row.generation))
+        {
             continue;
         }
         let mut changed = false;

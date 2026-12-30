@@ -24,6 +24,7 @@ mod creations;
 pub mod daily;
 mod database;
 mod entities;
+pub(crate) mod gate_continuations;
 mod handovers;
 pub(crate) mod limit_policy;
 mod moves;
@@ -435,6 +436,8 @@ pub enum Change<'a> {
     PutGeneration(&'a GenerationRecord),
     /// The same row as its process ends, with what recovery makes of that end.
     EndGeneration(&'a GenerationRecord, AfterExit),
+    RecordGateContinuation(&'a str, u64),
+    SettleLiveGateContinuation(&'a str, u64),
     SetPersonStop(&'a str, &'a person_stop::PersonStop),
     ClearPersonStop(&'a str, &'a str),
     /// Recovery gave up on the role, so its open work stays stopped (tasks.md 2.4).

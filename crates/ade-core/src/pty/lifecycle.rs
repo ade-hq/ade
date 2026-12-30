@@ -3,6 +3,7 @@
 
 mod client_prompts;
 mod codex_rights;
+mod gate_restart;
 mod gates;
 mod handovers;
 pub(crate) mod managed_plan;
@@ -1674,6 +1675,7 @@ impl Manager {
                 end,
                 reason,
                 record_drain: false,
+                continue_gate: false,
             },
             stop_receipt,
         )
@@ -1692,6 +1694,7 @@ impl Manager {
             mut end,
             reason,
             record_drain,
+            continue_gate,
         } = stopped;
         // The right goes with the tab. The processes stay the role's until the server too has ended.
         service
@@ -1739,7 +1742,7 @@ impl Manager {
         let record_drain = record_drain && store.role_id(&row.id).map_err(store_failure)?.is_some();
         let mut captured = None;
         let mut drain_at_limit = false;
-        let mut drained_adapter = None;
+        let mut stopped_adapter = None;
         // recovery.md: the generation's own verified limit decides reset
         // recovery; the adapter's end below clears it.
         let mut limited = None;
@@ -1797,7 +1800,7 @@ impl Manager {
             }
             confirm_notices(&mut store, &row.id, &adapter)?;
             adapter.end(at);
-            if !record_drain {
+            if !(record_drain || continue_gate) {
                 store
                     .save_claude(&row.id, &adapter)
                     .map_err(store_failure)?;
@@ -1810,8 +1813,8 @@ impl Manager {
             {
                 self.usage_committed(&binding.account_id);
             }
-            if record_drain {
-                drained_adapter = Some(adapter);
+            if record_drain || continue_gate {
+                stopped_adapter = Some(adapter);
             }
         }
         let since = store.task_max_event().map_err(store_failure)?;
@@ -1830,8 +1833,8 @@ impl Manager {
         };
         row.updated_at = at;
         let mut changes = Vec::new();
-        if let Some(adapter) = &drained_adapter {
-            // Clearing a saved limit must roll back if the drain or generation end fails.
+        if let Some(adapter) = &stopped_adapter {
+            // The adapter end travels with the drain or the gate continuation.
             changes.push(Change::PutAdapterState(&row.id, adapter));
         }
         if record_drain {
@@ -1848,6 +1851,9 @@ impl Manager {
             Change::EndGeneration(&generation, after),
             Change::PutTerminal(&row),
         ]);
+        if continue_gate {
+            changes.push(Change::RecordGateContinuation(&row.id, generation.n));
+        }
         if let Some(handover) = &captured {
             changes.push(Change::PutHandover(handover));
         }
@@ -1995,6 +2001,7 @@ impl Manager {
                                     end,
                                     reason: EndReason::CoreStop,
                                     record_drain: !service.window_close_pending(),
+                                    continue_gate: false,
                                 },
                                 None,
                             )
@@ -2932,6 +2939,7 @@ struct StoppedGeneration {
     end: End,
     reason: EndReason,
     record_drain: bool,
+    continue_gate: bool,
 }
 
 fn stop_generation(process: &Running, grace: Duration) -> End {
