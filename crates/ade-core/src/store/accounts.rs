@@ -13,7 +13,7 @@ use super::{
 use crate::{
     accounts::{
         ProfileRoleChoice,
-        extra_usage::{Evidence, Observation, ProgramAnswer},
+        extra_usage::{Evidence, Observation, ProgramAnswer, chatgpt_sign_in, same_codex_payer},
     },
     supervisor::timestamp,
     usage::forecast,
@@ -623,10 +623,14 @@ impl Store {
     ) -> Result<bool, StoreError> {
         if row.profile_retired
             || row.account.sign_in == sign_in
+                && !(row.charges.codex_scope_broken() && chatgpt_sign_in(&sign_in))
             || !self.account_can_observe(&row.account.id)?
         {
             return Ok(false);
         }
+        let was_broken = row.charges.codex_scope_broken();
+        let changed_payer = row.account.client == AccountClient::Codex
+            && !same_codex_payer(&row.account.sign_in, &sign_in);
         row.charges.observe_sign_in(
             &row.account,
             &sign_in,
@@ -635,14 +639,13 @@ impl Store {
         );
         row.charges
             .reconcile(&mut row.account, at, self.account_reading_fresh_ms);
-        let rebound = sign_in.state == crate::wire::accounts::SignInState::SignedIn
-            && (row.account.sign_in.identity.is_some()
-                && row.account.sign_in.identity != sign_in.identity
-                || row.account.sign_in.method.is_some()
-                    && row.account.sign_in.method != sign_in.method);
+        let rebound = sign_in_rebound(&row.account.sign_in, &sign_in);
         row.account.sign_in = sign_in;
         row.touch(at);
-        if rebound {
+        if row.account.client == AccountClient::Codex {
+            let healed = was_broken && !row.charges.codex_scope_broken();
+            self.write_codex_payer(row, changed_payer || healed, rebound)?;
+        } else if rebound {
             let tx = self
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -656,6 +659,134 @@ impl Store {
             self.discard_account_pace(&row.account.id);
         }
         Ok(true)
+    }
+
+    pub(crate) fn codex_payer_revision(&self, id: &str) -> u64 {
+        self.codex_payers.get(id).map_or(0, |payer| payer.revision)
+    }
+
+    pub(crate) fn discarded_codex_quota_asked_at(&self, id: &str) -> Option<Millis> {
+        self.codex_payers.get(id)?.discarded_quota_asked_at
+    }
+
+    pub(crate) fn note_discarded_codex_quota(&mut self, id: &str, asked_at: Millis) {
+        self.codex_payers
+            .entry(id.into())
+            .or_default()
+            .discarded_quota_asked_at = Some(asked_at);
+    }
+
+    pub(crate) fn codex_quota_scope(&self, row: &AccountRecord) -> Option<u64> {
+        (!row.profile_retired && !row.charges.codex_scope_broken())
+            .then(|| self.codex_payer_revision(&row.account.id))
+    }
+
+    pub(crate) fn codex_quota_scope_matches(
+        &self,
+        row: &AccountRecord,
+        asked_in: Option<u64>,
+    ) -> bool {
+        asked_in.is_some() && self.codex_quota_scope(row) == asked_in
+    }
+
+    pub(crate) fn save_live_codex_payer(
+        &mut self,
+        row: &mut AccountRecord,
+        sign_in: AccountSignIn,
+        at: Millis,
+    ) -> Result<(), StoreError> {
+        let breaks = !chatgpt_sign_in(&sign_in);
+        let clear = breaks
+            || row.charges.codex_scope_broken()
+            || !same_codex_payer(&row.account.sign_in, &sign_in);
+        let rebound = sign_in_rebound(&row.account.sign_in, &sign_in);
+        if breaks {
+            row.charges.break_codex_scope(&row.account);
+        }
+        row.charges
+            .observe_sign_in(&row.account, &sign_in, false, false);
+        row.account.sign_in = sign_in;
+        row.charges
+            .reconcile(&mut row.account, at, self.account_reading_fresh_ms);
+        row.touch(at);
+        self.write_codex_payer(row, clear, rebound)?;
+        if rebound || crate::pick::pace::signed_out(row, at) {
+            self.discard_account_pace(&row.account.id);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn retire_codex_charge_scope(
+        &mut self,
+        row: &mut AccountRecord,
+        at: Millis,
+    ) -> Result<bool, StoreError> {
+        let mut charges = row.charges.clone();
+        charges.break_codex_scope(&row.account);
+        if charges == row.charges && !has_account_reading(&self.connection, &row.account.id)? {
+            return Ok(false);
+        }
+        row.charges = charges;
+        row.charges
+            .reconcile(&mut row.account, at, self.account_reading_fresh_ms);
+        row.touch(at);
+        self.write_codex_payer(row, true, false)?;
+        Ok(true)
+    }
+
+    pub(crate) fn save_codex_payer(
+        &mut self,
+        row: &mut AccountRecord,
+        clear: bool,
+    ) -> Result<(), StoreError> {
+        self.write_codex_payer(row, clear, false)
+    }
+
+    /// Commit the payer transition and its quota invalidation under the same store lock.
+    fn write_codex_payer(
+        &mut self,
+        row: &mut AccountRecord,
+        clear: bool,
+        rebound: bool,
+    ) -> Result<(), StoreError> {
+        let id = &row.account.id;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let live: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1 AND removed_at IS NULL AND profile_retired = 0)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if !live || row.profile_retired || row.removed_at.is_some() {
+            return Err(StoreError::InvalidData("Codex account is no longer live"));
+        }
+        if clear {
+            tx.execute("DELETE FROM account_readings WHERE account_id = ?1", [id])?;
+            if has_account_reading(&tx, id)? {
+                return Err(StoreError::InvalidData(
+                    "Codex account reading was not cleared",
+                ));
+            }
+        }
+        if put_account(&tx, row)? != 1 {
+            return Err(StoreError::InvalidData("Codex payer was not saved"));
+        }
+        if rebound {
+            super::limit_policy::clear_account_stops(&tx, id)?;
+        }
+        tx.commit()?;
+        if clear {
+            let payer = self.codex_payers.entry(id.clone()).or_default();
+            payer.revision += 1;
+            if !row.charges.codex_scope_broken() {
+                payer.discarded_quota_asked_at = None;
+            }
+            row.account.limits = None;
+            row.limit_failure = None;
+            self.clear_ended_account_pace(row, row.updated_at);
+        }
+        Ok(())
     }
 
     fn account_can_observe(&self, id: &str) -> Result<bool, StoreError> {
@@ -1264,8 +1395,27 @@ fn limit_evidence_time(reading: &AccountLimitReading, asked: Option<Millis>) -> 
 }
 
 pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), StoreError> {
+    put_account(connection, row)?;
+    Ok(())
+}
+
+fn sign_in_rebound(before: &AccountSignIn, after: &AccountSignIn) -> bool {
+    after.state == crate::wire::accounts::SignInState::SignedIn
+        && (before.identity.is_some() && before.identity != after.identity
+            || before.method.is_some() && before.method != after.method)
+}
+
+fn has_account_reading(connection: &Connection, id: &str) -> Result<bool, StoreError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM account_readings WHERE account_id = ?1)",
+        [id],
+        |row| row.get(0),
+    )?)
+}
+
+fn put_account(connection: &Connection, row: &AccountRecord) -> Result<usize, StoreError> {
     let account = &row.account;
-    connection.execute(
+    let written = connection.execute(
         "INSERT INTO accounts
          (id, client, label, kind, overage, home_path, home_canonical, home_file_id,
           home_location, home_origin, is_default, projection, sole_writer_confirmed_at,
@@ -1306,7 +1456,7 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
     if row.removed_at.is_some() || row.profile_retired {
         super::limit_policy::clear_account_stops(connection, &row.account.id)?;
     }
-    Ok(())
+    Ok(written)
 }
 
 pub(super) fn clear_preferences(connection: &Connection, id: &str) -> Result<(), StoreError> {

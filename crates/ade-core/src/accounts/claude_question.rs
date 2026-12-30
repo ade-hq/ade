@@ -112,6 +112,19 @@ pub(super) fn by_answer(at: i64) -> AccountSignIn {
     }
 }
 
+fn numbers_at(denied: Option<&AccountSignIn>, asked: i64) -> AccountSignIn {
+    let named = denied.and_then(given_at);
+    by_answer(named.map_or(asked, |named| named.min(asked)))
+}
+
+fn fresh_numbers(denied: Option<&AccountSignIn>, asked: i64) -> AccountSignIn {
+    // A fresh quota answer proves a sign-in after a sign-out, but cannot identify the payer.
+    let still_counts = denied.filter(|word| {
+        word.state != SignInState::SignedOut || given_at(word).is_none_or(|at| at >= asked)
+    });
+    numbers_at(still_counts, asked)
+}
+
 /// The account when its client has no sign-in any more. It is `expired` only when our own question
 /// met the refusal of the service. Without that a person can have signed out as well.
 fn ended(stored: &AccountSignIn, refused: bool, at: i64) -> AccountSignIn {
@@ -369,8 +382,7 @@ impl Proofs {
     /// The plan by the numbers alone, to be stored. They do not say who is signed in, so they never
     /// count as newer than another sign-in that the client has named.
     pub(crate) fn by_numbers(&self, row: &AccountRecord, at: i64) -> AccountSignIn {
-        let named = self.denied(row).as_ref().and_then(given_at);
-        by_answer(named.map_or(at, |named| named.min(at)))
+        numbers_at(self.denied(row).as_ref(), at)
     }
 
     /// Whether the client named the plan when it was last asked who is signed in. Numbers alone do
@@ -1471,7 +1483,8 @@ impl Service {
                 }
                 // Proved, and handed over early because the deadline was near.
                 Asked::Said(Some(Said::Fresh), None) => {
-                    return Ok(Some(self.accounts.proofs.by_numbers(row, at)));
+                    let denied = self.accounts.proofs.denied(row);
+                    return Ok(Some(fresh_numbers(denied.as_ref(), at)));
                 }
                 Asked::Said(..) | Asked::NoAnswer => return Ok(None),
             }
@@ -1488,5 +1501,60 @@ fn live(told: Option<AccountSignIn>) -> Live {
     match told.filter(|answer| answer.state != SignInState::Unknown) {
         Some(live) => Live::SignIn(live),
         None => Live::NoAnswer,
+    }
+}
+
+#[cfg(test)]
+mod fresh_reading {
+    use super::*;
+
+    const ASKED: i64 = 1_800_000_000_000;
+
+    fn signed_out(at: i64) -> AccountSignIn {
+        AccountSignIn {
+            state: SignInState::SignedOut,
+            checked_at: Some(timestamp(at)),
+            ..AccountSignIn::default()
+        }
+    }
+
+    fn key(at: i64) -> AccountSignIn {
+        AccountSignIn {
+            method: Some("api_key".into()),
+            ..by_answer(at)
+        }
+    }
+
+    #[test]
+    fn fresh_numbers_after_sign_out_count_from_the_question() {
+        let before = signed_out(ASKED - 1);
+        assert_eq!(fresh_numbers(Some(&before), ASKED), by_answer(ASKED));
+        assert_eq!(numbers_at(Some(&before), ASKED), by_answer(ASKED - 1));
+    }
+
+    #[test]
+    fn sign_out_during_the_question_is_at_least_as_recent_as_the_numbers() {
+        for at in [ASKED, ASKED + 1] {
+            let out = signed_out(at);
+            let answer = fresh_numbers(Some(&out), ASKED);
+            assert_eq!(given_at(&answer), Some(ASKED));
+            assert!(out.checked_at >= answer.checked_at);
+        }
+    }
+
+    #[test]
+    fn fresh_numbers_do_not_outrank_a_key_named_before_the_question() {
+        assert_eq!(
+            fresh_numbers(Some(&key(ASKED - 1)), ASKED),
+            by_answer(ASKED - 1)
+        );
+    }
+
+    #[test]
+    fn fresh_numbers_do_not_outrank_a_key_named_during_the_question() {
+        let later = key(ASKED + 1);
+        let answer = fresh_numbers(Some(&later), ASKED);
+        assert_eq!(given_at(&answer), Some(ASKED));
+        assert!(later.checked_at > answer.checked_at);
     }
 }

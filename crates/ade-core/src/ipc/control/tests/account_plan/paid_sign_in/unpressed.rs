@@ -1835,9 +1835,22 @@ async fn each_answer_of_codex_about_another_account_has_its_own_refusal() {
             ANOTHER_PROVIDER,
             "chatgpt",
         ] {
+            // Each reply starts with a confirmed charge answer for the current sign-in.
+            ok(&case
+                .owner
+                .req(
+                    "account.update",
+                    json!({"account_id":case.other.id,"overage":"none"}),
+                )
+                .await);
             let used = if answer == SILENT_AND_FULL { 100 } else { 20 };
             case.other.reading(&case.core, used, now() + HOUR);
-            fs::write(&says, answer).unwrap();
+            if answer == "chatgpt" {
+                // The default ChatGPT reply includes the same Plus plan as the stored sign-in.
+                fs::remove_file(&says).unwrap();
+            } else {
+                fs::write(&says, answer).unwrap();
+            }
             let silent = ["silent", SILENT_AND_FULL].contains(&answer);
             *case.answer.lock().unwrap() = (!silent).then_some("chatgpt");
             let key = role.started["role"]["id"].as_str().unwrap().to_owned();

@@ -1614,6 +1614,7 @@ pub(crate) fn check_person_start_with_account(
     if let Some(refusal) = metered {
         return Err(refusal);
     }
+    refuse_missing_codex_full_reading(row, gates)?;
     Ok(confirmation)
 }
 
@@ -1716,6 +1717,7 @@ pub(crate) fn check_threshold_continue(
         }
         return Err(says_unaskable(service, row, refusal, gates, None));
     }
+    refuse_missing_codex_full_reading(row, gates)?;
     Ok(confirmation)
 }
 
@@ -1810,6 +1812,8 @@ fn full_press_refusal(
     gates.confirmation_pointer()?;
     let reason = if full_limit_key(service, row) {
         "billing_unverified"
+    } else if matches!(gates, Gates::PressedAtFull(_)) && row.charges.codex_scope_broken() {
+        "reading_unknown"
     } else if let Gates::PressedAtFull(press) = gates
         && !press.confirm_extra_charge
         && full_window_for_press(service, row, at).is_none()
@@ -1835,8 +1839,21 @@ fn full_confirmation_reading<'a>(
     row: &'a AccountRecord,
 ) -> Option<&'a AccountLimitReading> {
     row.account.limits.as_ref().filter(|reading| {
-        !full_limit_key(service, row) && parse_limit_timestamp(&reading.read_at).is_some()
+        !row.charges.codex_scope_broken()
+            && !full_limit_key(service, row)
+            && parse_limit_timestamp(&reading.read_at).is_some()
     })
+}
+
+/// A Codex full-limit yes needs a current reading. A replacement goes through the normal gates.
+fn refuse_missing_codex_full_reading(row: &AccountRecord, gates: Gates) -> Result<()> {
+    if matches!(gates, Gates::PressedAtFull(_))
+        && row.account.client == AccountClient::Codex
+        && row.account.limits.is_none()
+    {
+        return Err(super::unusable(&row.account.id, "reading_unknown"));
+    }
+    Ok(())
 }
 
 /// A refusal for a share or a ceiling that cannot be checked says so where the account can never

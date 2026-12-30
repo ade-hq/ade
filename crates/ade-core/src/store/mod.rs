@@ -655,6 +655,12 @@ pub struct Retention {
     pub terminals: usize,
 }
 
+#[derive(Clone, Default)]
+struct CodexPayerState {
+    revision: u64,
+    discarded_quota_asked_at: Option<Millis>,
+}
+
 /// The core's SQLite connection (§6.2). It shares the supervisor's instance
 /// guard, so the lock outlives the connection whoever drops the store last.
 pub struct Store {
@@ -671,6 +677,8 @@ pub struct Store {
     /// Hears of each commit of usage buckets (usage.md 5.6).
     usage_sink: Option<UsageSink>,
     pub(crate) account_reading_fresh_ms: i64,
+    /// Revisions and quota probe times that only matter within this core instance.
+    codex_payers: std::collections::HashMap<String, CodexPayerState>,
     /// For cases: the limit of the handler that waits for another connection's lock.
     #[cfg(test)]
     lock_wait: std::time::Duration,

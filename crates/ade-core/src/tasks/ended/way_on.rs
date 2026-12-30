@@ -249,13 +249,6 @@ fn limit_billing(account: &crate::store::AccountRecord) -> Option<bool> {
         .then_some(true)
 }
 
-pub(crate) fn limit_account_terms(account: &crate::store::AccountRecord) -> (Option<bool>, bool) {
-    (
-        limit_billing(account),
-        duty::limit_successor_eligible(account),
-    )
-}
-
 fn own_reset(adapter: &Generation) -> Option<Timestamp> {
     let binding = &adapter.binding;
     match &binding.gate_stop {
