@@ -1,3 +1,4 @@
+import { shot } from "./support/core-build";
 import { expect, test, type Locator } from "@playwright/test";
 import type { Result, ServerFrame } from "../src/ipc/wire";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
@@ -851,7 +852,7 @@ for (const [language, catalog] of [
             },
           ],
         },
-        async ({ page }) => {
+        async ({ page }, info) => {
           await page.setViewportSize({ width, height });
           await page.addInitScript(
             (value) => localStorage.setItem("ade.ui.language.v1", value),
@@ -1060,6 +1061,16 @@ for (const [language, catalog] of [
                   actionButtons,
                   `${view} stopped terminal card`,
                 );
+              }
+              if (language === "ru" && view !== "terminal") {
+                const kind = managed ? "managed" : "unmanaged";
+                await shot(page, {
+                  path: info.outputPath(
+                    `ade-1186-resumable-ru-${width}-${kind}-${view}.png`,
+                  ),
+                  animations: "disabled",
+                  scale: "css",
+                });
               }
             });
           }
