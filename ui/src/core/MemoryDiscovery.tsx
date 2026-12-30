@@ -24,10 +24,15 @@ export function memoryAvailable(core: CoreActions | undefined): boolean {
   );
 }
 
-export function MemoryAdvanced(props: ParentProps<{ discover: boolean }>) {
+export function MemoryAdvanced(
+  props: ParentProps<{
+    discover: boolean;
+    detailsRef?: (details: HTMLDetailsElement) => void;
+  }>,
+) {
   return (
     <Show when={props.discover} fallback={props.children}>
-      <details data-memory-advanced="">
+      <details data-memory-advanced="" ref={props.detailsRef}>
         <summary>{text.advanced}</summary>
         {props.children}
       </details>
@@ -270,18 +275,19 @@ function Offer(props: {
   onSettled(() => dialog?.showModal());
   return (
     <dialog
-      class="core-dialog"
+      class="core-dialog memory-offer"
       ref={(element) => (dialog = element)}
       aria-labelledby={title}
       onClose={close}
     >
       <h2 id={title}>{strings.control.role.compactionSettings}</h2>
-      <p>{strings.control.projectCompaction.skipFiles}</p>
+      <p>{strings.control.projectCompaction.afterSummary}</p>
       <MemoryDiscovery
         core={props.core}
         scope={{ project_id: props.project }}
         initial={props.initial}
       />
+      <p>{strings.control.projectCompaction.skipFiles}</p>
       <button type="button" autofocus onClick={() => dialog?.close()}>
         {text.continue}
       </button>

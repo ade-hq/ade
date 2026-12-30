@@ -8907,6 +8907,8 @@ export const en = {
       correctionsPathHelp:
         "The file where the agent records mistakes you pointed out so it can avoid repeating them",
       rereadHint: "Takes effect after the role is restarted.",
+      bothMemoryFiles:
+        "Set both files: where the agent left off and your corrections.",
       rereadSaved: "Memory settings saved.",
       rereadMissed: (time: string) =>
         `${capitalized(at(time))}, after the conversation was summarized, the agent did not get the selected files. Check that they are in place, then ask the agent to read them.`,
@@ -8948,6 +8950,8 @@ export const en = {
       },
     },
     projectCompaction: {
+      afterSummary:
+        "Claude Code compresses a long conversation into a short summary. adehq can give the agent these files again after it.",
       skipFiles:
         "You can skip these files. Claude Code reloads CLAUDE.md from the working folder's root on its own.",
       intro:

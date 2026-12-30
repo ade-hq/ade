@@ -508,7 +508,14 @@ test("@chromium @nightly-webkit a role saves manual memory paths under Advanced 
     name: "Bring files back after a summary",
   });
   await feature.check();
-  await panel.getByText("Advanced", { exact: true }).click();
+  await expect(
+    panel.getByRole("textbox", {
+      name: "Where the agent left off: current work",
+    }),
+  ).toBeVisible();
+  await expect(
+    panel.getByRole("textbox", { name: "Your feedback" }),
+  ).toBeVisible();
   const restart = "notes/restart.md";
   const corrections = "notes/corrections.md";
   await panel
@@ -527,6 +534,58 @@ test("@chromium @nightly-webkit a role saves manual memory paths under Advanced 
         idle_compaction: true,
         restart_path: restart,
         corrections_path: corrections,
+      },
+    },
+  ]);
+});
+
+test("ADE-1058 requires both manual role files before saving @webkit", async ({
+  page,
+}) => {
+  const panel = await memoryRolePanel(page, 390);
+  await expect(
+    panel.getByText(
+      "No memory files found. They are optional: the agent works without them.",
+    ),
+  ).toBeVisible();
+  const toggle = panel.getByRole("checkbox", {
+    name: "Bring files back after a summary",
+  });
+  const first = panel.getByRole("textbox", {
+    name: "Where the agent left off: current work",
+  });
+  const second = panel.getByRole("textbox", { name: "Your feedback" });
+  const save = panel.getByRole("button", { name: "Save", exact: true });
+  const calls = async () =>
+    (await controlRequests(page)).filter(({ op }) => op === "role.set_control");
+  await toggle.check();
+  await expect(first).toBeVisible();
+  await expect(second).toBeVisible();
+  await panel.getByText("Advanced", { exact: true }).click();
+  await expect(first).toBeHidden();
+  for (const field of [first, second]) {
+    await save.click();
+    await expect(field).toBeFocused();
+    const reason = panel.getByRole("alert");
+    await expect(reason).toBeVisible();
+    await expect(reason).toHaveText(
+      "Set both files: where the agent left off and your corrections.",
+    );
+    expect(await calls()).toEqual([]);
+    await field.fill(
+      field === first ? "notes/restart.md" : "notes/corrections.md",
+    );
+  }
+  await save.click();
+  await expect(panel).toHaveCount(0);
+  expect(await calls()).toEqual([
+    {
+      op: "role.set_control",
+      args: {
+        role_id: workerRole,
+        idle_compaction: true,
+        restart_path: "notes/restart.md",
+        corrections_path: "notes/corrections.md",
       },
     },
   ]);

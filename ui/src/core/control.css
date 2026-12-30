@@ -320,7 +320,8 @@
   gap: var(--space-1);
 }
 
-.core-form .role-reread-toggle {
+.core-form .role-reread-toggle,
+label.role-reread-toggle {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -330,6 +331,20 @@
 
 .role-reread-hint {
   margin: 0;
+}
+
+.memory-offer[open] {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+}
+
+.memory-offer p {
+  margin: 0;
+}
+
+.memory-offer .memory-discovery {
+  gap: var(--space-3);
 }
 
 .memory-discovery {

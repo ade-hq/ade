@@ -659,6 +659,10 @@ export function RoleCompactionForm(props: {
   const hintId = createUniqueId();
   const restartHint = hintId + "-restart";
   const correctionsHint = hintId + "-corrections";
+  const [missingFiles, setMissingFiles] = createSignal(false);
+  let advanced: HTMLDetailsElement | undefined;
+  let restartInput: HTMLInputElement | undefined;
+  let correctionsInput: HTMLInputElement | undefined;
   let checkbox: HTMLInputElement | undefined;
   onSettled(() => {
     focusQuietly(checkbox);
@@ -667,6 +671,19 @@ export function RoleCompactionForm(props: {
   const save = async () => {
     const control = actions();
     if (!control || !eligible() || busy()) return;
+    if (
+      discovery() &&
+      reread() &&
+      (!restart().trim() || !corrections().trim())
+    ) {
+      setError(null);
+      setMissingFiles(true);
+      if (advanced) advanced.open = true;
+      const missing = !restart().trim() ? restartInput : correctionsInput;
+      missing?.focus();
+      return;
+    }
+    setMissingFiles(false);
     const rereadChanged = reread() !== !!props.current.idle_compaction;
     const restartChanged =
       reread() && restart() !== (props.current.restart_path ?? "");
@@ -742,18 +759,40 @@ export function RoleCompactionForm(props: {
           type="checkbox"
           checked={reread()}
           disabled={!eligible() || busy()}
-          onChange={(event) => setReread(event.currentTarget.checked)}
+          onChange={(event) => {
+            const enabled = event.currentTarget.checked;
+            setReread(enabled);
+            setMissingFiles(false);
+            if (enabled && advanced) advanced.open = true;
+          }}
         />
         <span>{text.rereadAfterCompaction}</span>
       </label>
-      <MemoryAdvanced discover={discovery()}>
+      <MemoryAdvanced
+        discover={discovery()}
+        detailsRef={(element) => (advanced = element)}
+      >
         <Show when={eligible() && reread()}>
+          <Show
+            when={
+              missingFiles() && (!restart().trim() || !corrections().trim())
+            }
+          >
+            <p class="core-error press-answer" role="alert" id={hintId}>
+              {text.bothMemoryFiles}
+            </p>
+          </Show>
           <div class="single-agent-field">
             <label for={restartHint + "-input"}>{text.restartPath}</label>
             <input
               type="text"
               id={restartHint + "-input"}
-              aria-describedby={restartHint}
+              ref={(element) => (restartInput = element)}
+              aria-describedby={
+                missingFiles() && !restart().trim()
+                  ? hintId + " " + restartHint
+                  : restartHint
+              }
               value={restart()}
               required={!discovery()}
               disabled={busy()}
@@ -770,7 +809,12 @@ export function RoleCompactionForm(props: {
             <input
               type="text"
               id={correctionsHint + "-input"}
-              aria-describedby={correctionsHint}
+              ref={(element) => (correctionsInput = element)}
+              aria-describedby={
+                missingFiles() && !corrections().trim()
+                  ? hintId + " " + correctionsHint
+                  : correctionsHint
+              }
               value={corrections()}
               required={!discovery()}
               disabled={busy()}
