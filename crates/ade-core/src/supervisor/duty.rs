@@ -184,10 +184,13 @@ pub(super) fn reconcile(service: &Arc<Service>, store: &Arc<Mutex<Store>>) -> Re
         let mut guard = store.lock().expect("store poisoned");
         let drains = guard.drains()?;
         for episode in guard.open_episodes()? {
+            if held_at_restart(service, &guard, &episode.terminal_id)? {
+                continue;
+            }
             roles.insert((episode.project_id.clone(), episode.role_id.clone()));
             settle_after_restart(service, &mut guard, episode, &drains)?;
         }
-        roles.extend(scan(service, &mut guard, &drains)?);
+        roles.extend(scan(service, &mut guard, &drains, None)?);
     }
     publish_roles(service, store, roles);
     service.recovery.ready.store(true, Ordering::Release);
@@ -245,7 +248,7 @@ pub(crate) fn tick(service: &Arc<Service>) {
     if service.recovery.scan.swap(false, Ordering::AcqRel) {
         let opened = {
             let mut guard = store.lock().expect("store poisoned");
-            scan(service, &mut guard, &HashMap::new())
+            scan(service, &mut guard, &HashMap::new(), None)
         };
         match opened {
             Ok(roles) => publish_roles(service, &store, roles),
@@ -278,6 +281,17 @@ pub(crate) fn tick(service: &Arc<Service>) {
     let mut stepped = false;
     let mut charge_waiters = false;
     for episode in episodes {
+        if service.gate_restart_covers(&episode.terminal_id) {
+            let guard = store.lock().expect("store poisoned");
+            match held_at_restart(service, &guard, &episode.terminal_id) {
+                Ok(false) => {}
+                Ok(true) => continue,
+                Err(_) => {
+                    service.trace("recovery.read_failed");
+                    continue;
+                }
+            }
+        }
         charge_waiters |= episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED);
         let due = match episode.state {
             EpisodeState::Waiting if duty_roles.contains(&episode.role_id) => {
@@ -528,6 +542,7 @@ fn scan(
     service: &Service,
     store: &mut Store,
     drains: &HashMap<(String, u64), bool>,
+    settling: Option<&crate::store::gate_continuations::GateKey>,
 ) -> Result<Vec<(String, String)>> {
     let mut opened = Vec::new();
     for policy in store.recovery_policies()? {
@@ -553,13 +568,18 @@ fn scan(
         let Some(generation) = store.generation(terminal, row.generation)? else {
             continue;
         };
+        if settling.is_some_and(|key| key.0 != terminal || key.1 != generation.n) {
+            continue;
+        }
         // Between its stop and its start a role that the core restarts is down on purpose.
         if generation.ended_at.is_none() || service.pty.restarts(terminal) {
             continue;
         }
         // Nor while the core moves it after a stop of its own. The move starts it or fails, and
         // what stands then is looked at by a later pass.
-        if moving_after_stop(service, store, &role.id, terminal)? {
+        if move_still_owns_stop(service, store, &role.id, terminal)?
+            || settling.is_none() && service.gate_restart_held(terminal, generation.n)
+        {
             service.recovery.ended();
             continue;
         }
@@ -579,6 +599,16 @@ pub(crate) fn moving_after_stop(
     role: &str,
     terminal: &str,
 ) -> Result<bool> {
+    Ok(held_at_restart(service, store, terminal)?
+        || move_still_owns_stop(service, store, role, terminal)?)
+}
+
+fn move_still_owns_stop(
+    service: &Service,
+    store: &Store,
+    role: &str,
+    terminal: &str,
+) -> Result<bool> {
     Ok(service.pty.gate_moves(terminal)
         || store
             .running_move(role)?
@@ -586,6 +616,56 @@ pub(crate) fn moving_after_stop(
         || store
             .unfinished_handover(role)?
             .is_some_and(|one| one.op_id == one.id))
+}
+
+fn held_at_restart(service: &Service, store: &Store, terminal: &str) -> Result<bool> {
+    Ok(service.gate_restart_covers(terminal)
+        && store
+            .terminal(terminal)?
+            .is_some_and(|row| service.gate_restart_held(&row.id, row.generation)))
+}
+
+pub(super) fn current_gate_restart_role(
+    store: &Store,
+    (terminal, generation): &crate::store::gate_continuations::GateKey,
+) -> Result<Option<String>> {
+    let Some(row) = store
+        .terminal(terminal)?
+        .filter(|row| row.closed_at.is_none() && row.generation == *generation)
+    else {
+        return Ok(None);
+    };
+    let Some(role_id) = store.role_id(&row.id)? else {
+        return Ok(None);
+    };
+    let Some(role) = store
+        .role(&role_id)?
+        .filter(|role| role.terminal_id.as_deref() == Some(terminal.as_str()))
+    else {
+        return Ok(None);
+    };
+    Ok(store
+        .project(&role.project_id)?
+        .filter(|project| project.removed_at.is_none())
+        .map(|_| role_id))
+}
+
+pub(super) fn settle_gate_restart(
+    service: &Service,
+    store: &mut Store,
+    key: &crate::store::gate_continuations::GateKey,
+) -> Result<Vec<(String, String)>> {
+    let Some(role) = current_gate_restart_role(store, key)? else {
+        return Ok(Vec::new());
+    };
+    let drains = store.drains()?;
+    let mut roles = Vec::new();
+    if let Some(episode) = store.open_episode(&role)? {
+        roles.push((episode.project_id.clone(), episode.role_id.clone()));
+        settle_after_restart(service, store, episode, &drains)?;
+    }
+    roles.extend(scan(service, store, &drains, Some(key))?);
+    Ok(roles)
 }
 
 /// Why a new episode opens for the ended generation of a role that has none open, if one does.
@@ -1035,7 +1115,14 @@ fn advance(
     episode: Episode,
     by: &By<'_>,
 ) -> Result<Attempt> {
-    if service.window_close_pending() {
+    if service.window_close_pending()
+        || service.gate_restart_covers(&episode.terminal_id)
+            && held_at_restart(
+                service,
+                &store.lock().expect("store poisoned"),
+                &episode.terminal_id,
+            )?
+    {
         return Ok(Attempt::Later);
     }
     let began = now();

@@ -13,9 +13,10 @@ import {
 import { ErrorMessage, createAction, createAnswerView } from "../core/parts";
 import { sameStamp } from "../data/kept";
 import type { AccountActions, CoreActions } from "../data/projects-source";
-import { cutShort } from "../data/start-reason";
+import { cutShort, neverSent } from "../data/start-reason";
 import { CoreError } from "../ipc/client";
 import type {
+  Common_Account,
   Common_AccountPlanLimits as Limits,
   Common_AccountProjectSettings as OldSettings,
   Common_account_plan_result as Saved,
@@ -57,6 +58,11 @@ import {
 } from "./empty-project-plan";
 import { ExtraChargesDialog } from "./ExtraCharges";
 import { lastNoWithoutCurrentAnswer, moveChargeCheck } from "./extra-charges";
+import {
+  keepSettingsFocus,
+  settingsDraftOffline,
+  type ProjectSettingsDraft,
+} from "./project-settings-draft";
 import { unmeasured, unmeasuredName } from "./unmeasured";
 
 const text = strings.accounts.plan;
@@ -122,6 +128,10 @@ interface Draft {
   choice: AccountChoice;
   /** It differs from what was saved when it was last edited. */
   changed: boolean;
+  accounts: readonly Common_Account[];
+  instance: string | undefined;
+  policyAvailable: boolean;
+  allAvailable: boolean;
 }
 
 /** «На каких аккаунтах работает проект», and the same choice for new projects. */
@@ -130,11 +140,13 @@ export function AccountPlanEditor(props: {
   actions: AccountActions;
   /** Absent for new projects. */
   projectId?: string;
+  projectDraft?: ProjectSettingsDraft;
 }) {
   const title = createUniqueId();
   const modeName = createUniqueId();
   const listId = createUniqueId();
   const nobodyId = createUniqueId();
+  const offlineId = createUniqueId();
   let section: HTMLElement | undefined;
   onSettled(() => {
     if (props.projectId && location.hash === "#project-account-plan")
@@ -147,6 +159,7 @@ export function AccountPlanEditor(props: {
   const [old, setOld] = createSignal<OldSettings | null>();
   const [holds, setHolds] = createSignal<readonly Hold[]>([]);
   const [draft, setDraft] = createSignal<Draft>();
+  let submitted: Draft | undefined;
   const [note, setNote] = createSignal<string>();
   const [loadError, setLoadError] = createSignal<CoreError>();
   const [retrying, setRetrying] = createSignal(false);
@@ -160,8 +173,39 @@ export function AccountPlanEditor(props: {
   const [drag, setDrag] = createSignal<string>();
 
   const projectId = () => props.projectId;
+  const live = createMemo(() => props.core.connection().state === "live");
+  const source = createMemo(
+    () =>
+      [
+        props.actions,
+        projectId(),
+        !props.projectDraft || (live() && props.projectDraft.available())
+          ? props.core.terminalClient()
+          : undefined,
+      ] as const,
+    { equals: sameStamp },
+  );
+  const instance = () => source()[2]?.welcome.core.instance_id;
+  const [verifiedSource, setVerifiedSource] =
+    createSignal<ReturnType<typeof source>>();
+  let savedInstance: string | undefined;
+  const verified = () =>
+    !props.projectDraft || (!!source()[2] && verifiedSource() === source());
+  const unavailable = () =>
+    !!props.projectDraft && live() && !props.projectDraft.available();
+  const draftOnly = () => !!props.projectDraft && !verified();
+  if (props.projectDraft)
+    keepSettingsFocus(
+      () => section,
+      () => !live(),
+    );
   const accounts = () => props.actions.list();
-  const policyAvailable = () => props.actions.limitPolicy?.available() ?? false;
+  const policyAvailable = () =>
+    (draftOnly()
+      ? draft()?.policyAvailable
+      : props.actions.limitPolicy?.available()) ?? false;
+  const allAvailable = () =>
+    draftOnly() ? draft()?.allAvailable : props.actions.planAllAvailable();
   const accountById = (id: string) => accounts().find((row) => row.id === id);
   const read = () => (projectId() ? text : text.forNew);
   /** A refusal without words of its own says nothing beside the line that the read repeats. */
@@ -192,11 +236,35 @@ export function AccountPlanEditor(props: {
       : choice;
   });
   const dirty = () => !!draft()?.changed;
+  if (props.projectDraft) createEffect(dirty, props.projectDraft.onDirty);
+  const missingChoices = () => {
+    const edited = draft();
+    return (
+      !!edited?.changed &&
+      !edited.choice.all &&
+      edited.accounts.some(
+        ({ id }) => edited.choice.chosen[id] && !accountById(id),
+      )
+    );
+  };
+  const displayAccounts = createMemo(() => {
+    const edited = draft();
+    if (!props.projectDraft || !edited?.changed) return accounts();
+    if (draftOnly()) return edited.accounts;
+    return [
+      ...accounts(),
+      ...edited.accounts.filter(
+        ({ id }) => edited.choice.chosen[id] && !accountById(id),
+      ),
+    ];
+  });
+  const displayedAccount = (id: string) =>
+    displayAccounts().find((row) => row.id === id);
   const choice = () => {
     const edited = draft();
     if (!edited || (!edited.changed && edited.revision !== saved()?.revision))
       return base();
-    return policyAvailable() && projectId()
+    return !draftOnly() && policyAvailable() && projectId()
       ? { ...edited.choice, autoMove: saved()?.plan?.auto_move ?? false }
       : edited.choice;
   };
@@ -218,6 +286,11 @@ export function AccountPlanEditor(props: {
     const value = saved();
     return (
       !!edited?.changed &&
+      (!props.projectDraft ||
+        (verified() &&
+          submitted === edited &&
+          edited.instance === instance() &&
+          !missingChoices())) &&
       !!value &&
       value.mode !== "legacy" &&
       value.revision !== edited.revision &&
@@ -225,13 +298,24 @@ export function AccountPlanEditor(props: {
     );
   };
   const conflict = () =>
-    !arrived() &&
-    ((dirty() && saved()?.revision !== draft()?.revision) ||
-      planSaveConflict(action.error()));
+    (unavailable() && dirty()) ||
+    (verified() &&
+      !arrived() &&
+      ((dirty() &&
+        (saved()?.revision !== draft()?.revision ||
+          (props.projectDraft &&
+            (draft()?.instance !== instance() ||
+              missingChoices() ||
+              (choice().all && !allAvailable()))))) ||
+        planSaveConflict(action.error())));
   const nobody = () =>
     dirty() && !choice().all && chosenIds(choice(), accounts()).length === 0;
   const locked = () =>
-    action.running() || readAfterConflict() || !!loadError() || !!conflict();
+    !verified() ||
+    action.running() ||
+    readAfterConflict() ||
+    !!loadError() ||
+    !!conflict();
   const copyAccounts = createMemo(() => {
     const scope = saved()?.claude_copy_accounts;
     if (!scope || !projectId()) return [];
@@ -278,9 +362,20 @@ export function AccountPlanEditor(props: {
   const usage = useContext(UsageSourceContext);
   const watch = usage.watchLimits(() => {
     const project = projectId();
-    return project ? { projectId: project, reads: "all" } : null;
+    return project && verified() ? { projectId: project, reads: "all" } : null;
   });
-  const readings = () => watch.result()?.accounts ?? [];
+  const lastUsage = createMemo<ReturnType<typeof watch.result>>(
+    (previous) => watch.result() ?? previous,
+  );
+  const [usageBeforeReconnect, setUsageBeforeReconnect] =
+    createSignal<ReturnType<typeof watch.result>>();
+  const usageReading = () => {
+    const current = watch.result();
+    return !props.projectDraft || current !== usageBeforeReconnect()
+      ? current
+      : undefined;
+  };
+  const readings = () => usageReading()?.accounts ?? [];
   const limitsOf = (id: string) =>
     readings().find(({ account_id }) => account_id === id);
   const terminals = () => {
@@ -289,7 +384,7 @@ export function AccountPlanEditor(props: {
   };
   const agents = createMemo(() => {
     const project = projectId();
-    const result = watch.result();
+    const result = usageReading();
     if (!project) return [];
     return workingAgents({
       terminals: terminals(),
@@ -314,7 +409,13 @@ export function AccountPlanEditor(props: {
     )?.until;
 
   const sent = createMemo(
-    () => (dirty() && !nobody() ? planOf(choice(), accounts()) : undefined),
+    () =>
+      verified() &&
+      dirty() &&
+      !nobody() &&
+      (!props.projectDraft || !missingChoices())
+        ? planOf(choice(), accounts())
+        : undefined,
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
   const moveRole = () =>
@@ -322,7 +423,8 @@ export function AccountPlanEditor(props: {
       ? agents().find(({ roleId }) => roleId)?.roleId
       : undefined;
   const preview = usePlanPreview({
-    actions: () => (sent() || moveRole() ? props.actions : null),
+    actions: () =>
+      verified() && (sent() || moveRole()) ? props.actions : null,
     projectId,
     roleId: () => moveRole() ?? saved()?.roles[0]?.id,
     plan: sent,
@@ -334,7 +436,8 @@ export function AccountPlanEditor(props: {
     ],
   });
   const automatic = usePlanPreview({
-    actions: () => (saved() && !now() && !nobody() ? props.actions : null),
+    actions: () =>
+      verified() && saved() && !now() && !nobody() ? props.actions : null,
     projectId,
     roleId: () => undefined,
     automaticAccounts: true,
@@ -392,9 +495,7 @@ export function AccountPlanEditor(props: {
     () => {
       const project = projectId();
       return [
-        props.actions,
-        project,
-        props.core.terminalClient(),
+        source(),
         project ? props.actions.projectRevision(project) : undefined,
         project ? props.actions.list() : undefined,
       ] as const;
@@ -403,11 +504,10 @@ export function AccountPlanEditor(props: {
   );
   const pacer = createPacer(LIMITS_MS, async () => {
     if (retry !== undefined) return;
-    const [actions, project, client] = untrack(inputs);
+    const asked = untrack(source);
+    const [actions, project, client] = asked;
     if (!client) return;
-    const wanted = () =>
-      active &&
-      sameStamp(untrack(inputs).slice(0, 3), [actions, project, client]);
+    const wanted = () => active && untrack(source) === asked;
     // The row is only without its line where the holds cannot be read.
     if (project)
       client.request("pick.hold.list", {}).then(
@@ -418,6 +518,7 @@ export function AccountPlanEditor(props: {
       );
     try {
       const value = await actions.getPlan(project);
+      if (!wanted()) return;
       const settings =
         value.mode === "legacy" && project
           ? await actions.getProject(project).then(
@@ -433,13 +534,19 @@ export function AccountPlanEditor(props: {
             )
           : null;
       if (!wanted()) return;
+      const core = client.welcome.core.instance_id;
+      const sameCore = !props.projectDraft || savedInstance === core;
+      savedInstance = core;
       setOld(settings);
       setSaved((current) =>
-        current && current.revision > value.revision ? current : value,
+        sameCore && current && current.revision > value.revision
+          ? current
+          : value,
       );
       setLoadError(undefined);
       setRetrying(false);
       setReadAfterConflict(false);
+      setVerifiedSource(asked);
     } catch (error) {
       if (!wanted()) return;
       const refusal = error instanceof CoreError ? error : undefined;
@@ -459,12 +566,10 @@ export function AccountPlanEditor(props: {
     retry = undefined;
     pacer.poke();
   }
-  createEffect(inputs, ([actions, project, client], previous) => {
-    if (
-      !previous ||
-      !sameStamp(previous.slice(0, 3), [actions, project, client])
-    ) {
-      if (previous && !sameStamp(previous.slice(0, 2), [actions, project])) {
+  createEffect(inputs, ([current], previous) => {
+    const [actions, project] = current;
+    if (current !== previous?.[0]) {
+      if (previous && !sameStamp(previous[0].slice(0, 2), [actions, project])) {
         setSaved(undefined);
         setOld(undefined);
         setHolds([]);
@@ -472,6 +577,13 @@ export function AccountPlanEditor(props: {
         setNote(undefined);
         setAll(false);
         setReadAfterConflict(false);
+      }
+      if (props.projectDraft && previous) {
+        action.abandon();
+        action.clear();
+        setHolds([]);
+        setNote(undefined);
+        setUsageBeforeReconnect(lastUsage());
       }
       setLoadError(undefined);
       setRetrying(false);
@@ -508,12 +620,15 @@ export function AccountPlanEditor(props: {
   );
   const unsure = createMemo(
     () =>
-      dirty() ? outsideBefore(choice(), before(), accounts(), agents()) : [],
+      verified() && dirty()
+        ? outsideBefore(choice(), before(), accounts(), agents())
+        : [],
     { equals: sameStamp },
   );
   const asked = new Set<string>();
   createEffect(unsure, (roles) => {
     const project = untrack(projectId);
+    const askedOn = untrack(source);
     if (roles.length === 0) {
       asked.clear();
       setNamed({});
@@ -524,7 +639,7 @@ export function AccountPlanEditor(props: {
       if (asked.has(role_id)) continue;
       asked.add(role_id);
       const know = (kept: boolean) => {
-        if (active && asked.has(role_id))
+        if (active && untrack(source) === askedOn && asked.has(role_id))
           setNamed((known) => ({ ...known, [role_id]: kept }));
       };
       untrack(() => props.actions)
@@ -576,6 +691,7 @@ export function AccountPlanEditor(props: {
     if (!value || locked()) return;
     action.clear();
     setNote(undefined);
+    submitted = undefined;
     const held = draft();
     const next = update(choice());
     holdRows();
@@ -583,9 +699,14 @@ export function AccountPlanEditor(props: {
       revision: held?.changed ? held.revision : value.revision,
       choice: next,
       changed: value.mode === "legacy" || !samePlan(next, base(), accounts()),
+      accounts: accounts(),
+      instance: instance(),
+      policyAvailable: policyAvailable(),
+      allAvailable: !!allAvailable(),
     });
   }
   function drop() {
+    submitted = undefined;
     setDraft(undefined);
     setLimitOpen(undefined);
     setDrag(undefined);
@@ -622,6 +743,7 @@ export function AccountPlanEditor(props: {
   };
   function cancel() {
     const refresh = conflict();
+    if (refresh && props.projectDraft) section?.focus({ preventScroll: true });
     drop();
     if (refresh) {
       setReadAfterConflict(true);
@@ -659,18 +781,38 @@ export function AccountPlanEditor(props: {
       return;
     const project = projectId();
     const scope = copyScope();
+    const asked = source();
+    if (props.projectDraft && !asked[2]) return;
+    if (edited?.changed) submitted = edited;
     void action.run(async () => {
-      const result = await props.actions.savePlan({
-        ...(project ? { project_id: project } : {}),
-        revision: edited?.changed ? edited.revision : current.revision,
-        plan: edited?.changed ? planOf(edited.choice, accounts()) : null,
-        ...(approval === undefined ? {} : { claude_copy_accounts: approval }),
-      });
-      if (projectId() !== project) return;
+      const result = await asked[0]
+        .savePlan({
+          ...(project ? { project_id: project } : {}),
+          revision: edited?.changed ? edited.revision : current.revision,
+          plan: edited?.changed ? planOf(edited.choice, accounts()) : null,
+          ...(approval === undefined ? {} : { claude_copy_accounts: approval }),
+        })
+        .catch((error: unknown) => {
+          if (
+            submitted === edited &&
+            (neverSent(error) ||
+              (error instanceof CoreError && error.payload.admitted === false))
+          ) {
+            submitted = undefined;
+          }
+          throw error;
+        });
+      if (
+        !active ||
+        projectId() !== project ||
+        (props.projectDraft && source() !== asked)
+      )
+        return;
       if (approval !== undefined) {
         setDeclinedCopyAccounts(approval.length === 0 ? scope : undefined);
       }
       setSaved(result);
+      submitted = undefined;
       setDraft(undefined);
       setLimitOpen(undefined);
       setNote(savedNote(result));
@@ -679,11 +821,12 @@ export function AccountPlanEditor(props: {
 
   /** «All» has the core's own order; the order of the ticks waits for the other answer. */
   const order = createMemo(
-    () => rowOrder(choice().all && !now() ? [] : choice().order, accounts()),
+    () =>
+      rowOrder(choice().all && !now() ? [] : choice().order, displayAccounts()),
     { equals: sameStamp },
   );
   const isSubscription = (id: string) =>
-    accountById(id)?.kind === "subscription";
+    displayedAccount(id)?.kind === "subscription";
   const rows = createMemo(
     () => (choosing() ? order() : order().filter(isSubscription)),
     { equals: sameStamp },
@@ -702,7 +845,7 @@ export function AccountPlanEditor(props: {
       state === "expired"
     );
   };
-  const folds = () => !choosing() && rows().length > foldFrom;
+  const folds = () => !draftOnly() && !choosing() && rows().length > foldFrom;
   /** Those that work or need the person stand first; the rest keep their order. */
   const listed = createMemo(
     () => {
@@ -788,26 +931,34 @@ export function AccountPlanEditor(props: {
     conflict() || cutShort(action.error()) ? null : action.error();
 
   function Row(row: { id: string; hidden: boolean }) {
+    const showDraft = () => draftOnly() || !accountById(row.id);
     watch.showAccounts?.(() =>
-      row.hidden || !limitsOf(row.id) ? [] : [row.id],
+      showDraft() || row.hidden || !limitsOf(row.id) ? [] : [row.id],
     );
     return (
-      <Show when={accountById(row.id)}>
+      <Show when={displayedAccount(row.id)}>
         {(account) => (
           <AccountChoiceRow
             account={account()}
             projectId={projectId()}
-            limits={limitsOf(row.id)}
+            draftOnly={showDraft()}
+            limits={showDraft() ? undefined : limitsOf(row.id)}
             noReading={
+              showDraft() ||
               account().kind !== "subscription" ||
               unmeasured(account()) ||
               (!limitsOf(row.id) &&
-                (!projectId() || !!watch.problem() || !!watch.result()))
+                (!projectId() || !!watch.problem() || !!usageReading()))
             }
-            reading={watch.reading(row.id)}
-            readFailed={watch.readFailed(row.id)}
-            visibleRefresh={watch.result()?.visible_refresh}
-            working={working().get(row.id)}
+            reading={
+              (!props.projectDraft || !!usageReading()) && watch.reading(row.id)
+            }
+            readFailed={
+              (!props.projectDraft || !!usageReading()) &&
+              watch.readFailed(row.id)
+            }
+            visibleRefresh={usageReading()?.visible_refresh}
+            working={showDraft() ? undefined : working().get(row.id)}
             hidden={row.hidden}
             choosing={choosing()}
             chosen={choosing() ? choice().chosen[row.id] : undefined}
@@ -818,7 +969,7 @@ export function AccountPlanEditor(props: {
             automatic={automaticAccounts()?.find(
               ({ account_id }) => account_id === row.id,
             )}
-            disabled={locked()}
+            disabled={locked() || showDraft()}
             limitOpen={limitOpen() === row.id}
             onToggle={() => {
               if (limitOpen() === row.id) setLimitOpen(undefined);
@@ -834,6 +985,20 @@ export function AccountPlanEditor(props: {
     );
   }
 
+  function closeCharges() {
+    setAsking(undefined);
+    queueMicrotask(() => {
+      const target =
+        verified() && chargesOpener?.isConnected ? chargesOpener : section;
+      if (target?.isConnected) target.focus({ preventScroll: true });
+    });
+  }
+  if (props.projectDraft) {
+    createEffect(verified, (ready) => {
+      if (!ready && asking()) closeCharges();
+    });
+  }
+
   return (
     <section
       class="account-plan settings-section"
@@ -843,7 +1008,7 @@ export function AccountPlanEditor(props: {
       ref={(element) => (section = element)}
     >
       <h4 id={title}>{projectId() ? words.title : words.template}</h4>
-      <Show when={shownError()}>
+      <Show when={(!props.projectDraft || live()) && shownError()}>
         {(error) => (
           <div>
             <ErrorMessage
@@ -861,7 +1026,8 @@ export function AccountPlanEditor(props: {
         when={
           retrying() &&
           (saved() || shownError()) &&
-          props.core.connection().state === "live"
+          live() &&
+          (verified() || dirty())
         }
       >
         <p class="muted" role="status">
@@ -869,11 +1035,11 @@ export function AccountPlanEditor(props: {
         </p>
       </Show>
       <Show
-        when={saved()}
+        when={(verified() || dirty()) && saved()}
         fallback={
-          <Show when={!shownError()}>
+          <Show when={!live() || !shownError()}>
             <p role="status">
-              {props.core.connection().state === "live"
+              {live()
                 ? retrying()
                   ? read().retrying
                   : read().loading
@@ -884,13 +1050,15 @@ export function AccountPlanEditor(props: {
       >
         {(value) => (
           <form class="account-plan-form" onSubmit={save}>
-            <p class="muted">
-              {projectId()
-                ? now()
-                  ? words.nowLead
-                  : words.lead
-                : words.templateLead}
-            </p>
+            <Show when={!draftOnly()}>
+              <p class="muted">
+                {projectId()
+                  ? now()
+                    ? words.nowLead
+                    : words.lead
+                  : words.templateLead}
+              </p>
+            </Show>
             <Show
               when={
                 projectId() &&
@@ -901,7 +1069,7 @@ export function AccountPlanEditor(props: {
             >
               <p class="accounts-warning">{emptyProjectPlanText()}</p>
             </Show>
-            <Show when={askAboutCopy() || canWithdrawCopy()}>
+            <Show when={verified() && (askAboutCopy() || canWithdrawCopy())}>
               <div class="account-choice-now">
                 <Show
                   when={askAboutCopy()}
@@ -973,7 +1141,7 @@ export function AccountPlanEditor(props: {
               }
             >
               <Show
-                when={props.actions.planAllAvailable()}
+                when={allAvailable() || (dirty() && draft()?.allAvailable)}
                 fallback={<p class="muted">{words.chosenHint}</p>}
               >
                 <div
@@ -996,7 +1164,7 @@ export function AccountPlanEditor(props: {
                           <span class="muted">
                             {one ? words.allHint : words.chosenHint}
                           </span>
-                          <Show when={one && projectId()}>
+                          <Show when={one && projectId() && verified()}>
                             <span class="muted">{words.allAppliesNow}</span>
                           </Show>
                         </span>
@@ -1009,13 +1177,26 @@ export function AccountPlanEditor(props: {
                 <label class="settings-switch">
                   <span class="settings-switch-text">
                     <span>{words.move}</span>
-                    <Show when={dirty() && choice().autoMove && !movesNow()}>
+                    <Show
+                      when={
+                        verified() &&
+                        dirty() &&
+                        choice().autoMove &&
+                        !movesNow()
+                      }
+                    >
                       <span class="muted">{words.moveUnsaved}</span>
                     </Show>
-                    <Show when={moveCheck()?.line ?? moveHint()}>
+                    <Show
+                      when={verified() && (moveCheck()?.line ?? moveHint())}
+                    >
                       {(hint) => <span class="muted">{hint()}</span>}
                     </Show>
-                    <Show when={choice().autoMove && staysWithClient()}>
+                    <Show
+                      when={
+                        verified() && choice().autoMove && staysWithClient()
+                      }
+                    >
                       <span class="muted">{text.staysWithClient}</span>
                     </Show>
                   </span>
@@ -1031,7 +1212,11 @@ export function AccountPlanEditor(props: {
                   />
                 </label>
               </Show>
-              <Show when={projectId() && policyAvailable() && !moveCheck()}>
+              <Show
+                when={
+                  verified() && projectId() && policyAvailable() && !moveCheck()
+                }
+              >
                 <Show when={moveHint()}>
                   {(hint) => <p class="muted">{hint()}</p>}
                 </Show>
@@ -1039,7 +1224,9 @@ export function AccountPlanEditor(props: {
                   <p class="muted">{text.staysWithClient}</p>
                 </Show>
               </Show>
-              <Show when={few() || checkCharges() || moveCheck()}>
+              <Show
+                when={verified() && (few() || checkCharges() || moveCheck())}
+              >
                 <div
                   class={
                     checkCharges() || moveCheck()
@@ -1066,6 +1253,7 @@ export function AccountPlanEditor(props: {
                       class="ov-button"
                       aria-haspopup="dialog"
                       onClick={({ currentTarget }) => {
+                        if (!verified()) return;
                         chargesOpener = currentTarget;
                         const check = moveCheck();
                         setAsking(check ? { accountId: check.accountId } : {});
@@ -1077,7 +1265,11 @@ export function AccountPlanEditor(props: {
                 </div>
               </Show>
             </Show>
-            <Show when={projectId() || !choice().all}>
+            <Show
+              when={
+                choosing() || (verified() && (projectId() || !choice().all))
+              }
+            >
               <Show when={listed().length > 0}>
                 <ul
                   class="ov-limit-list account-choice-list"
@@ -1121,7 +1313,7 @@ export function AccountPlanEditor(props: {
                   {all() ? words.showLess : words.showAll(rows().length)}
                 </button>
               </Show>
-              <Show when={!now()}>
+              <Show when={verified() && !now()}>
                 <p class="muted">{words.pick}</p>
               </Show>
               <Show when={keys().length > 0}>
@@ -1135,7 +1327,9 @@ export function AccountPlanEditor(props: {
             </Show>
             <Show when={dirty() || conflict() || action.error()}>
               <div class="account-choice-bar">
-                <Show when={!conflict() && leaves().names.length > 0}>
+                <Show
+                  when={verified() && !conflict() && leaves().names.length > 0}
+                >
                   <div class="account-choice-warning" role="status">
                     <strong>
                       {leaves().goOn
@@ -1151,7 +1345,7 @@ export function AccountPlanEditor(props: {
                     </p>
                   </div>
                 </Show>
-                <Show when={!conflict()}>
+                <Show when={verified() && !conflict()}>
                   <For each={leaves().unstopped}>
                     {(client) => (
                       <p role="status">
@@ -1197,7 +1391,7 @@ export function AccountPlanEditor(props: {
                     </button>
                   </div>
                 </Show>
-                <Show when={!conflict() && action.error()}>
+                <Show when={verified() && !conflict() && action.error()}>
                   {(error) => (
                     <ErrorMessage
                       error={error()}
@@ -1207,7 +1401,7 @@ export function AccountPlanEditor(props: {
                     />
                   )}
                 </Show>
-                <Show when={nobody()}>
+                <Show when={verified() && nobody()}>
                   <p id={nobodyId} class="muted">
                     {words.nobody}
                   </p>
@@ -1217,28 +1411,55 @@ export function AccountPlanEditor(props: {
                     <button
                       type="submit"
                       class="ov-button primary"
-                      aria-describedby={nobody() ? nobodyId : undefined}
+                      aria-describedby={
+                        props.projectDraft && !live()
+                          ? offlineId
+                          : verified() && nobody()
+                            ? nobodyId
+                            : undefined
+                      }
                       disabled={nobody() || locked()}
                     >
-                      {action.running()
+                      {verified() && action.running()
                         ? words.saving
-                        : failed()
+                        : verified() && failed()
                           ? words.again
                           : words.save}
                     </button>
                     <button
                       type="button"
                       class="ov-button quiet"
-                      disabled={action.running()}
+                      disabled={
+                        action.running() || (!!props.projectDraft && !live())
+                      }
                       onClick={cancel}
                     >
                       {words.cancel}
                     </button>
                   </div>
                 </Show>
+                <Show when={props.projectDraft && !live()}>
+                  <p id={offlineId} class="muted" role="status">
+                    {settingsDraftOffline()}
+                  </p>
+                </Show>
+                <Show
+                  when={
+                    props.projectDraft &&
+                    live() &&
+                    !verified() &&
+                    !conflict() &&
+                    !retrying() &&
+                    !shownError()
+                  }
+                >
+                  <p class="muted" role="status">
+                    {read().loading}
+                  </p>
+                </Show>
               </div>
             </Show>
-            <Show when={note()}>
+            <Show when={verified() && note()}>
               {(line) => (
                 <p
                   role="status"
@@ -1258,10 +1479,11 @@ export function AccountPlanEditor(props: {
           </form>
         )}
       </Show>
-      <Show when={asking()}>
+      <Show when={verified() && asking()}>
         {(question) => (
           <ExtraChargesDialog
             actions={props.actions}
+            available={props.projectDraft ? verified : undefined}
             accountId={question().accountId}
             unverifiedAntigravity={automaticAccounts()?.some(
               (row) =>
@@ -1274,14 +1496,7 @@ export function AccountPlanEditor(props: {
                     account.client === "antigravity",
                 ),
             )}
-            onClose={() => {
-              setAsking(undefined);
-              onSettled(() =>
-                (chargesOpener?.isConnected ? chargesOpener : section)?.focus({
-                  preventScroll: true,
-                }),
-              );
-            }}
+            onClose={closeCharges}
           />
         )}
       </Show>

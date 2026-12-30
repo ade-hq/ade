@@ -3,6 +3,7 @@
 
 mod client_prompts;
 mod codex_rights;
+mod gate_restart;
 mod gates;
 mod handovers;
 pub(crate) mod managed_plan;
@@ -1180,6 +1181,7 @@ impl Manager {
             payer: Default::default(),
             gate_pending: false.into(),
             returns: Mutex::default(),
+            end_started: false.into(),
             ending: Mutex::default(),
             told: Mutex::default(),
             owed_reports: Mutex::default(),
@@ -1687,9 +1689,10 @@ impl Manager {
                     end,
                     reason,
                     record_drain: false,
+                    continue_gate: false,
                 }
             },
-            stop_receipt,
+            EndWriter::Other(stop_receipt),
         )
     }
 
@@ -1700,11 +1703,20 @@ impl Manager {
         session: &Session,
         process: &Arc<Running>,
         stopped: impl FnOnce() -> StoppedGeneration,
-        stop_receipt: Option<(&Receipt, &OperationProgress)>,
+        writer: EndWriter<'_>,
     ) -> Result<Option<JsonObject>> {
         let kept = process.ending.lock().expect("PTY end poisoned").take();
-        let mut ending =
-            kept.unwrap_or_else(|| self.end_processes(service, store, session, process, stopped()));
+        #[cfg(test)]
+        if kept.is_some() {
+            super::tests_hook::passes("after taking retained end", &session.id);
+        }
+        let mut ending = kept.unwrap_or_else(|| {
+            let stopped = stopped();
+            process.end_started.store(true, Ordering::Release);
+            #[cfg(test)]
+            super::tests_hook::passes("after stopping before end write", &session.id);
+            self.end_processes(service, store, session, process, stopped)
+        });
         #[cfg(test)]
         if ending.record_drain {
             super::tests_hook::passes("before replay at orderly stop", &session.id);
@@ -1723,7 +1735,7 @@ impl Manager {
                 session,
                 process.clone(),
                 &mut ending,
-                stop_receipt,
+                writer,
             )
         });
         if result.is_err() {
@@ -1748,6 +1760,7 @@ impl Manager {
             mut end,
             reason,
             record_drain,
+            continue_gate,
         } = stopped;
         // The right goes with the tab. The processes stay the role's until the server too has ended.
         service
@@ -1789,6 +1802,7 @@ impl Manager {
             final_seq,
             at: now(),
             record_drain,
+            continue_gate,
             limited: None,
             captured: None,
             again: Instant::now(),
@@ -1803,7 +1817,7 @@ impl Manager {
         session: &Session,
         process: Arc<Running>,
         ending: &mut Ending,
-        stop_receipt: Option<(&Receipt, &OperationProgress)>,
+        mut writer: EndWriter<'_>,
     ) -> Result<Option<JsonObject>> {
         let (reason, final_seq) = (ending.reason, ending.final_seq);
         let mut store = store.lock().expect("store poisoned");
@@ -1819,7 +1833,8 @@ impl Manager {
         let record_drain =
             ending.record_drain && store.role_id(&row.id).map_err(store_failure)?.is_some();
         let mut drain_at_limit = false;
-        let mut drained_adapter = None;
+        let continue_gate = ending.continue_gate;
+        let mut stopped_adapter = None;
         // recovery.md: the generation's own verified limit decides reset
         // recovery; the adapter's end below clears it.
         let mut limited = ending.limited;
@@ -1892,7 +1907,7 @@ impl Manager {
             }
             confirm_notices(&mut store, &row.id, &adapter)?;
             adapter.end(at);
-            if !record_drain {
+            if !(record_drain || continue_gate) {
                 store
                     .save_claude(&row.id, &adapter)
                     .map_err(store_failure)?;
@@ -1905,8 +1920,8 @@ impl Manager {
             {
                 self.usage_committed(&binding.account_id);
             }
-            if record_drain {
-                drained_adapter = Some(adapter);
+            if record_drain || continue_gate {
+                stopped_adapter = Some(adapter);
             }
         }
         let since = store.task_max_event().map_err(store_failure)?;
@@ -1925,8 +1940,8 @@ impl Manager {
         };
         row.updated_at = at;
         let mut changes = Vec::new();
-        if let Some(adapter) = &drained_adapter {
-            // Clearing a saved limit must roll back if the drain or generation end fails.
+        if let Some(adapter) = &stopped_adapter {
+            // The adapter end travels with the drain or the gate continuation.
             changes.push(Change::PutAdapterState(&row.id, adapter));
         }
         if record_drain {
@@ -1943,6 +1958,9 @@ impl Manager {
             Change::EndGeneration(&generation, after),
             Change::PutTerminal(&row),
         ]);
+        if continue_gate {
+            changes.push(Change::RecordGateContinuation(&row.id, generation.n));
+        }
         if let Some(Some(handover)) = &ending.captured {
             changes.push(Change::PutHandover(handover));
         }
@@ -1958,7 +1976,7 @@ impl Manager {
             session.ring.diagnostic_tail()
         })?;
         crate::project_run::changes(&run, &mut changes);
-        let result = if let Some((receipt, progress)) = stop_receipt {
+        let result = if let EndWriter::Other(Some((receipt, progress))) = writer {
             let view = self.view_with_generation(service, &store, row.clone(), &generation)?;
             let agent = view.agent.as_ref().ok_or_else(internal)?;
             let mut role = store
@@ -2002,6 +2020,19 @@ impl Manager {
                 .map_err(store_failure)?;
             None
         };
+        // A retry has no live gate to continue the stop. A window close that
+        // began during the stop also leaves that decision to duty or startup.
+        if continue_gate {
+            match &mut writer {
+                EndWriter::Other(_) => service.defer_gate_move(&row.id, generation.n),
+                EndWriter::Gate(moving) if service.window_close_pending() => {
+                    service.defer_gate_move(&row.id, generation.n);
+                    drop(moving.take());
+                    self.publish_limit_answer_change(service, &store, &row.id);
+                }
+                EndWriter::Gate(_) => {}
+            }
+        }
         crate::tasks::publish(service, &store, since);
         for task in service.warnings.ended(&row.id, process.generation) {
             crate::tasks::ended::show(service, &store, &task);
@@ -2035,7 +2066,7 @@ impl Manager {
             publish_role(service, &store, view.project_id.as_deref(), &agent.role_id);
         }
         publish_project(service, &store, view.project_id.as_deref());
-        if let Some((receipt, _)) = stop_receipt {
+        if let EndWriter::Other(Some((receipt, _))) = writer {
             publish_receipt(service, &store, receipt)?;
         }
         Ok(result)
@@ -2089,6 +2120,7 @@ impl Manager {
                                 end,
                                 reason: EndReason::CoreStop,
                                 record_drain: !service.window_close_pending(),
+                                continue_gate: false,
                             }
                         };
                         let mut write = || {
@@ -2099,7 +2131,7 @@ impl Manager {
                                     &session,
                                     &process,
                                     &mut stopped_generation,
-                                    None,
+                                    EndWriter::Other(None),
                                 )
                             })
                         };
@@ -2466,6 +2498,10 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
             let session = session.clone();
             let process = process.clone();
             let result = tokio::task::spawn_blocking(move || {
+                #[cfg(test)]
+                if process.ending.lock().expect("PTY end poisoned").is_some() {
+                    super::tests_hook::passes("before monitor retries end", &session.id);
+                }
                 let _ = moves::answer_waiting_ownership(&service, &store, &session, &process);
                 let Some(_fence) = session.lifecycle.try_lock().ok() else {
                     return Some((
@@ -3121,10 +3157,16 @@ struct End {
     tree: Option<ade_platform::RecordedTree>,
 }
 
+enum EndWriter<'a> {
+    Gate(&'a mut Option<gates::GateMove>),
+    Other(Option<(&'a Receipt, &'a OperationProgress)>),
+}
+
 struct StoppedGeneration {
     end: End,
     reason: EndReason,
     record_drain: bool,
+    continue_gate: bool,
 }
 
 /// The end of a generation until the store has it. The processes are gone by then, so a refused
@@ -3135,6 +3177,7 @@ pub(super) struct Ending {
     final_seq: u64,
     at: i64,
     record_drain: bool,
+    continue_gate: bool,
     /// Saved before a non-shutdown end clears the adapter's live limit.
     limited: Option<Option<i64>>,
     /// Read once: this takes the outgoing agent's note out of its folder.

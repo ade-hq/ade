@@ -282,6 +282,11 @@ async fn reports_beside_a_held_store_are_taken_once_each_and_in_order() {
         .reports("UserPromptSubmit", prompt("Fix the build"))
         .await;
     wait("the turn", || (agent.state() == "running").then_some(())).await;
+    // The session proof and first prompt are traced after the adapter is stored.
+    wait("both accepted reports", || {
+        (traces(&agent.core, TAKEN).len() == 2).then_some(())
+    })
+    .await;
     let taken = traces(&agent.core, TAKEN).len();
 
     let held = agent.core.db();

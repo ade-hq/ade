@@ -14,6 +14,7 @@ use crate::{
 mod before_stop;
 mod charge_preview;
 mod extra_usage;
+mod restart_at_gate;
 mod threshold;
 
 /// What Claude Code reported in its own scenes at a limit (tests/fixtures/claude/README.md).

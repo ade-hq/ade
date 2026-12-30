@@ -308,21 +308,23 @@ async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) 
         Change::PossibleBefore => "possible",
         _ => person,
     };
-    let word = if person != "unknown" {
-        let word = seed_vendor(&core, &account, change, numbers, before_the_stop).await;
-        says(&mut owner, &account, person).await;
-        Some(word)
-    } else {
-        None
-    };
     let closed = owner
         .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
         .await;
     assert_eq!(ok(&closed)["failures"], json!([]), "{closed}");
-    let word = match word {
-        Some(word) => word,
-        None => seed_vendor(&core, &account, change, numbers, before_the_stop).await,
-    };
+    let word = seed_vendor(&core, &account, change, numbers, before_the_stop).await;
+    if person != "unknown" {
+        // The closing core no longer accepts account.update. Seed its answer only
+        // after the worker has stopped, so it cannot trigger a competing gate stop.
+        let service = core.service();
+        let store = service.store_handle().unwrap();
+        let principal = crate::ipc::owner_principal(crate::wire::common::AuthScheme::Peer);
+        let args =
+            serde_json::from_value(json!({"account_id":account.id, "overage":person})).unwrap();
+        service.update_account(&store, &principal, &args).unwrap();
+        let stored = store.lock().unwrap().account(&account.id).unwrap().unwrap();
+        assert_eq!(json!(stored.account.overage), person);
+    }
 
     match change {
         Change::NoWord | Change::NoWordThenOld | Change::NoWordThenCharged => {

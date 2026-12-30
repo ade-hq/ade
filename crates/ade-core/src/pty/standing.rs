@@ -1360,6 +1360,15 @@ impl Manager {
         self.pass_gate("a choice");
     }
 
+    pub(crate) fn park_gate_restart_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/gate_restart"))
+    }
+
+    /// Holds an admitted move before it asks for permission to copy the conversation.
+    pub(crate) fn park_move_copy_approval_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/move_copy_approval"))
+    }
+
     /// Holds a move between its copy of the conversation and its start.
     pub(crate) fn park_carried_of(&self, terminal: &str) -> Arc<Gate> {
         self.park(&format!("{terminal}/carried"))

@@ -102,6 +102,21 @@ pub(crate) fn capture(
         let Some(role) = roles.get(&row.id) else {
             continue;
         };
+        // The session can still look live until its end is committed. Its gate
+        // continuation, if any, must not compete with a window restore.
+        if manager
+            .get(&row.id)
+            .and_then(|session| session.running())
+            .is_some_and(|process| {
+                process.generation == row.generation
+                    && process
+                        .end_started
+                        .load(std::sync::atomic::Ordering::Acquire)
+            })
+            && manager.replaced(&row.id, row.generation).is_none()
+        {
+            continue;
+        }
         // The window close stops local agents too. Only explicit resume may start them again.
         let stopped = if matches!(row.state, State::Running | State::Starting) {
             None

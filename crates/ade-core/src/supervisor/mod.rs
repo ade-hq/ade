@@ -5,6 +5,7 @@ mod continuation;
 #[cfg(test)]
 pub(crate) mod dispatch_tests;
 pub(crate) mod duty;
+mod gate_restart;
 mod machine;
 mod reads;
 mod recovery;
@@ -161,6 +162,7 @@ pub(crate) struct Service {
     restore_asks: Mutex<Option<window_close::AskedRestore>>,
     /// Until every agent of `restore_asks` is settled and in the summary.
     restore_pending: AtomicBool,
+    gate_restarts: gate_restart::Holds,
     pub(crate) sandbox_operations: Mutex<()>,
     /// One creation of a new project runs at a time (projects.md 2.2), and a cancel waits for it.
     pub(crate) creation_lock: Mutex<()>,
@@ -346,6 +348,7 @@ impl Service {
             window_close_step: Arc::default(),
             restore_asks: Default::default(),
             restore_pending: AtomicBool::new(false),
+            gate_restarts: Default::default(),
             sandbox_operations: Mutex::new(()),
             creation_lock: Mutex::new(()),
             machine_load: Mutex::default(),
@@ -709,15 +712,27 @@ impl Service {
                 };
                 // The window-close result is settled; the recovery writer
                 // reconciles before Ready and launches only after it.
+                let deferred = gate_restart::prepare(self, &store.lock().expect("store poisoned"));
+                let deferred = match deferred {
+                    Ok(deferred) => deferred,
+                    Err(_) => {
+                        self.trace("recovery.gate_prepare_failed");
+                        false
+                    }
+                };
                 let reconciled = duty::reconcile(self, &store);
                 // Only now is it known which of these agents adehq starts by itself.
                 self.tell_restored(&restored);
                 let mut held = store.lock().expect("store poisoned");
-                let told = crate::tasks::ended::untold(self, &mut held);
                 // Both have read the intents of the last orderly stop. A start that ends before
                 // this leaves them to the next one, which finds what is done already.
-                let consumed =
-                    reconciled.and_then(|()| if told { held.clear_drains() } else { Ok(()) });
+                let consumed = if deferred {
+                    let told = gate_restart::tell_other_stops(self, &mut held, reconciled.is_ok());
+                    reconciled.and(told)
+                } else {
+                    let told = crate::tasks::ended::untold(self, &mut held);
+                    reconciled.and_then(|()| if told { held.clear_drains() } else { Ok(()) })
+                };
                 drop(held);
                 if consumed.is_err() {
                     self.trace("recovery.reconcile_failed");
@@ -1343,7 +1358,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     );
     recovery_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let [records, lan, folders, projections] = std::array::from_fn(|_| Timer::default());
-    let [mail, limits, blocks, duties] = std::array::from_fn(|_| Timer::default());
+    let [mail, limits, blocks, duties, gate_restarts] = std::array::from_fn(|_| Timer::default());
     let accept_pause = ACCEPT_PAUSE;
     #[cfg(test)]
     let accept_pause = service.accept_pause.get().copied().unwrap_or(accept_pause);
@@ -1450,6 +1465,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                     crate::ipc::dispatch::refused_starts::refresh(service);
                 });
                 duties.pass(&mut clients, &service, duty::tick);
+                gate_restarts.pass(&mut clients, &service, gate_restart::tick);
             }
             _ = clients.join_next(), if !clients.is_empty() => {}
         }

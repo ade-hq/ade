@@ -768,6 +768,37 @@ impl Manager {
         generation: u64,
         boundary: ManagedBoundary,
     ) -> Result<bool> {
+        self.choose_at_boundary(service, store, terminal_id, generation, boundary, false)
+    }
+
+    pub(crate) fn move_after_gate_restart(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<bool> {
+        #[cfg(test)]
+        self.pass_gate(&format!("{terminal}/gate_restart"));
+        self.choose_at_boundary(
+            service,
+            store,
+            terminal,
+            generation,
+            ManagedBoundary::Gate(Default::default()),
+            true,
+        )
+    }
+
+    fn choose_at_boundary(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        terminal_id: &str,
+        generation: u64,
+        boundary: ManagedBoundary,
+        restart: bool,
+    ) -> Result<bool> {
         let at_limit = matches!(boundary, ManagedBoundary::Gate(_));
         let updated = matches!(&boundary, ManagedBoundary::Gate(apart) if apart.updated);
         // A try for another version of the client that ends without a move says where it ended.
@@ -779,6 +810,13 @@ impl Manager {
         };
         let (row, role, adapter, source, plan, session) = {
             let db = store.lock().expect("store poisoned");
+            if restart {
+                if !super::gate_restart::still_eligible(service, &db, terminal_id, generation)? {
+                    return Ok(false);
+                }
+            } else if at_limit && service.gate_restart_held(terminal_id, generation) {
+                return Ok(false);
+            }
             let row = terminal(&db, terminal_id)?;
             if row.generation != generation || row.closed_at.is_some() {
                 return nobody("account.updated_try_tab_changed");
@@ -944,6 +982,16 @@ impl Manager {
                     if at_limit && self.moves(terminal_id) {
                         return Err(cause);
                     }
+                    if restart
+                        && !super::gate_restart::still_eligible(
+                            service,
+                            &db,
+                            terminal_id,
+                            generation,
+                        )?
+                    {
+                        return Ok(false);
+                    }
                     let from = source.account_id.as_str();
                     let keys = managed_plan::kept_off::named_keys(
                         service, &db, from, &excluded, &skipped,
@@ -1038,7 +1086,7 @@ impl Manager {
                             &mut db,
                             &role.id,
                             (terminal_id, generation),
-                            MoveDecision::NoWait(skipped, &letter),
+                            MoveDecision::GateNoWait(skipped, &letter),
                             false,
                             now(),
                         )?;
@@ -1139,6 +1187,9 @@ impl Manager {
                     continue;
                 }
                 let handover_source = match boundary {
+                    ManagedBoundary::Gate(_) if restart => {
+                        super::handovers::ManagedSource::GateRestart
+                    }
                     ManagedBoundary::Gate(_) => super::handovers::ManagedSource::Gate,
                     ManagedBoundary::Failback { input, .. } => {
                         super::handovers::ManagedSource::Idle(input)
@@ -1197,6 +1248,11 @@ impl Manager {
             let _order = operations.lock().expect("role operations poisoned");
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             let mut db = store.lock().expect("store poisoned");
+            if restart
+                && !super::gate_restart::still_eligible(service, &db, terminal_id, generation)?
+            {
+                return Ok(false);
+            }
             super::handovers::refuse(&db, &role.id)?;
             refuse_moving(&session)?;
             let current = terminal(&db, terminal_id)?;
@@ -3097,6 +3153,9 @@ impl Run {
             self.recheck_target(false)?;
         }
         let same_organization = if self.requires_copy_approval() {
+            #[cfg(test)]
+            self.manager()
+                .pass_gate(&format!("{}/move_copy_approval", self.record.terminal_id));
             self.same_copy_organization()?
         } else {
             None
@@ -3345,6 +3404,20 @@ impl Run {
         // without the store's lock held.
         let (mut role, row, binding, project, location, source_sandbox) = {
             let store = self.store.lock().expect("store poisoned");
+            if !rollback
+                && self.stopped_source
+                && self.plan_pick.is_some()
+                && service.gate_restart_held(&self.record.terminal_id, self.record.generation)
+                && !super::gate_restart::still_eligible(
+                    &service,
+                    &store,
+                    &self.record.terminal_id,
+                    self.record.generation,
+                )
+                .map_err(Exit::Failed)?
+            {
+                return Err(Exit::Failed(not_resumable("gate_stop_changed")));
+            }
             let role = live_role(&store, &self.record.role_key).map_err(Exit::Failed)?;
             let row = role_terminal(&store, &role).map_err(Exit::Failed)?;
             // A rollback resumes the binding the move began with: the target's
@@ -3875,6 +3948,12 @@ impl Run {
                 changes.extend(choice.change(&role.id, Some(&binding), true));
             }
             changes.extend(departure.map(Change::PutDeparture));
+            if self.stopped_source && self.plan_pick.is_some() {
+                changes.push(Change::SettleLiveGateContinuation(
+                    &row.id,
+                    self.record.generation,
+                ));
+            }
             if let Some(operation) = &release {
                 changes.push(Change::ClearPersonStop(&role.id, operation));
             }

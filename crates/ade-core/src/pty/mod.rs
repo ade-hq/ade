@@ -221,6 +221,8 @@ struct Running {
     /// A limit or a project's share stops this generation once its turn ends (accounts.md 4.4).
     gate_pending: AtomicBool,
     returns: Mutex<lifecycle::Returns>,
+    /// Stays set while the writer has taken the end out of the retry slot.
+    end_started: AtomicBool,
     /// The end that the store has not taken yet.
     ending: Mutex<Option<lifecycle::Ending>>,
     told: Mutex<lifecycle::Told>,
@@ -3039,6 +3041,14 @@ pub(crate) mod tests_hook {
     /// The processes of a running tab, to end them as its program itself would.
     pub(crate) fn tree(manager: &super::Manager, terminal: &str) -> Arc<dyn ProcessTree> {
         running(manager, terminal).tree.clone()
+    }
+
+    pub(crate) fn gate_pending(manager: &super::Manager, terminal: &str, generation: u64) -> bool {
+        let process = running(manager, terminal);
+        assert_eq!(process.generation, generation);
+        process
+            .gate_pending
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn running(manager: &super::Manager, terminal: &str) -> Arc<super::Running> {

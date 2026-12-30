@@ -510,6 +510,12 @@ pub(super) fn apply_changes(
             Change::EndGeneration(record, after) => {
                 write_generation(connection, record, *after)?;
             }
+            Change::RecordGateContinuation(terminal, generation) => {
+                super::gate_continuations::record(connection, terminal, *generation)?;
+            }
+            Change::SettleLiveGateContinuation(terminal, generation) => {
+                super::gate_continuations::settle(connection, terminal, *generation, "pending")?;
+            }
             Change::SetPersonStop(role, stop) => super::person_stop::set(connection, role, stop)?,
             Change::ClearPersonStop(role, operation) => {
                 super::person_stop::clear(connection, role, operation)?;
@@ -662,10 +668,26 @@ pub(super) fn apply_changes(
             }
             Change::PutHandover(record) => {
                 super::handovers::put_handover(connection, record)?;
+                if record.op_id != record.id || record.to_generation.is_some() {
+                    super::gate_continuations::settle(
+                        connection,
+                        &record.terminal_id,
+                        record.from_generation,
+                        "pending",
+                    )?;
+                }
                 super::pick::follow_handover(connection, record)?;
             }
             Change::PutMove(record) => {
                 super::moves::put_move(connection, record)?;
+                if record.op_id.is_some() {
+                    super::gate_continuations::settle(
+                        connection,
+                        &record.terminal_id,
+                        record.generation,
+                        "pending",
+                    )?;
+                }
                 super::pick::follow_move(connection, record)?;
             }
             Change::PutDeparture(departure) => super::moves::put_departure(connection, departure)?,

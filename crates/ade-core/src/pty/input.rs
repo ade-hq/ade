@@ -167,6 +167,21 @@ struct Item {
     activity: bool,
 }
 
+#[cfg(test)]
+impl super::Manager {
+    pub(crate) fn age_last_write(&self, terminal: &str, by_ms: i64) {
+        let process = self.get(terminal).unwrap().running().unwrap();
+        let at = process
+            .writer
+            .last_write()
+            .expect("input reached the terminal");
+        process
+            .writer
+            .last_write
+            .store(at - by_ms, Ordering::Release);
+    }
+}
+
 impl Writer {
     pub fn start(
         mut input: Box<dyn PtyInput>,
