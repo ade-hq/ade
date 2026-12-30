@@ -37,6 +37,21 @@ const RIGHTS: [&str; 5] = [
     "permission_profile",
     NAME,
 ];
+#[cfg(target_os = "linux")]
+const LINKED_STORAGE: [&str; 3] = ["sessions", "archived_sessions", "thread-writer-locks"];
+#[cfg(target_os = "linux")]
+const READ_ONLY_LINKS: [&str; 10] = [
+    "cache",
+    "shell_snapshots",
+    "state",
+    "skills",
+    "generated_images",
+    "mcp-oauth-locks",
+    "backups",
+    "rollout-migrations",
+    "vendor_imports",
+    "tui-thread-reference-capabilities",
+];
 
 /// Answers every message with the same words, over the Responses protocol. Returns its address.
 fn model() -> String {
@@ -232,6 +247,306 @@ impl Bench {
             "prompt": "Go on", "profile": {"permission": "default"}});
         let started = self.core.write("agent.relaunch", args);
         self.turn(started, turns)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linked_home() -> (Bench, PathBuf, Value, Value) {
+    let vendor = std::env::var("ADE_CODEX").expect("ADE_CODEX is set by codex-real.yml");
+    let mut core = Core::start("codex", Path::new(&vendor));
+    let owner = core.root.join("home");
+    // The fixture's own rendezvous comes from --test-root. Its synthetic XDG directory
+    // is outside the sandbox's XDG mount locations, so leave it out of the login environment.
+    let mut profile = fs::OpenOptions::new()
+        .append(true)
+        .open(owner.join(".profile"))
+        .unwrap();
+    writeln!(profile, "unset XDG_RUNTIME_DIR").unwrap();
+    core.read("core.reload_environment", json!({}));
+    let default = owner.join(".codex");
+    let home = owner.join("codex-linked");
+    fs::create_dir(&default).unwrap();
+    fs::create_dir(&home).unwrap();
+    for name in LINKED_STORAGE.into_iter().chain(READ_ONLY_LINKS) {
+        fs::create_dir(default.join(name)).unwrap();
+        std::os::unix::fs::symlink(default.join(name), home.join(name)).unwrap();
+    }
+    let mut bench = Bench {
+        core,
+        account: Value::Null,
+        home,
+        provider: model(),
+    };
+    bench.own_settings("cli_auth_credentials_store = 'file'\n");
+    bench.account = bench.core.write(
+        "account.register",
+        json!({"client": "codex", "path": bench.home, "kind": "subscription"}),
+    )["account"]["id"]
+        .clone();
+    let project = bench.core.project("linked");
+    let tree = bench.core.write(
+        "worktree.create",
+        json!({"project_id": project, "task": "linked-storage",
+            "branch": {"name": "linked-storage", "mode": "new"}, "base": {"ref": "main"}}),
+    )["worktree"]
+        .clone();
+    (bench, default, project, tree)
+}
+
+#[cfg(target_os = "linux")]
+fn linked_start_args(bench: &Bench, project: &Value, tree: &Value) -> Value {
+    json!({"project_id": project, "role": {"key": "agent", "title": "Agent"},
+        "client": "codex", "account_id": bench.account, "prompt": "Begin",
+        "cwd": {"kind": "worktree", "worktree_id": tree["id"]}, "sandbox": "worktree",
+        "profile": {"permission": "full"}})
+}
+
+#[cfg(target_os = "linux")]
+fn linked_start(bench: &mut Bench, project: &Value, tree: &Value) -> Value {
+    let status = bench.core.read("core.status", json!({}));
+    assert_eq!(status["sandbox"]["worktree"]["available"], true, "{status}");
+    let args = linked_start_args(bench, project, tree);
+    bench.core.write("agent.start", args)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs the official Codex build and Bubblewrap; codex-real.yml runs it"]
+fn codex_linked_home_starts_and_resumes_in_real_worktree_sandbox() {
+    let (mut bench, default, project, tree) = linked_home();
+    let started = linked_start(&mut bench, &project, &tree);
+    assert_eq!(started["terminal"]["agent"]["sandbox"], "worktree");
+    let first = bench.turn(started, 1);
+    assert_eq!(
+        bench.home.join("sessions").canonicalize().unwrap(),
+        default.join("sessions")
+    );
+    let stopped = json!({"role_id": first.started["role"]["id"],
+        "expect_generation": first.started["terminal"]["generation"]});
+    bench.core.write("agent.stop", stopped.clone());
+    let mut resume = stopped;
+    resume["session"] = json!("resume");
+    resume["prompt"] = json!("Go on");
+    let started = bench.core.write("agent.relaunch", resume);
+    assert_eq!(started["terminal"]["agent"]["sandbox"], "worktree");
+    let next = bench.turn(started, 2);
+    assert_eq!(next.session, first.session);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs the official Codex build and Bubblewrap; codex-real.yml runs it"]
+fn codex_linked_storage_protects_parent_and_other_accounts() {
+    let (mut bench, default, project, tree) = linked_home();
+    let checkout = Path::new(tree["path"].as_str().unwrap());
+    fs::create_dir(default.join("other-account")).unwrap();
+    let protected = [
+        "config.toml",
+        "hooks.json",
+        "auth-marker",
+        "other-account/marker",
+    ];
+    for name in protected {
+        fs::write(default.join(name), "synthetic marker").unwrap();
+    }
+    let mut script = String::new();
+    // Invoke shell mode on a real Codex tab. Its full client permission leaves filesystem
+    // denials to the outer ADE namespace.
+    for name in LINKED_STORAGE {
+        script += &format!(
+            "(printf 'written' > \"$HOME/.codex/{name}/fixture-proof\") \
+             && echo 'wrote {name}' || echo 'denied {name}'\n"
+        );
+    }
+    for name in protected {
+        script += &format!(
+            "(printf 'changed' > \"$HOME/.codex/{name}\") \
+             && echo 'wrote {name}' || echo 'denied {name}'\n"
+        );
+    }
+    for name in READ_ONLY_LINKS {
+        script += &format!(
+            "(printf 'changed' > \"$CODEX_HOME/{name}/fixture-proof\") \
+             && echo 'wrote {name}' || echo 'denied {name}'\n"
+        );
+    }
+    fs::write(
+        checkout.join("probe.sh"),
+        format!("{{\n{script}}} > proof.tmp\nmv proof.tmp proof.txt\n"),
+    )
+    .unwrap();
+    let started = linked_start(&mut bench, &project, &tree);
+    let first = bench.turn(started, 1);
+    let id = &first.started["terminal"]["id"];
+    bench.core.types(id, "!sh probe.sh\r");
+    let proof = bench
+        .core
+        .until("Codex's shell finished the write checks", |_| {
+            fs::read_to_string(checkout.join("proof.txt")).ok()
+        });
+    let lines: Vec<_> = proof.lines().collect();
+    for name in LINKED_STORAGE {
+        assert!(lines.contains(&format!("wrote {name}").as_str()), "{proof}");
+        assert_eq!(
+            fs::read_to_string(default.join(name).join("fixture-proof")).unwrap(),
+            "written"
+        );
+    }
+    for name in protected {
+        assert!(
+            lines.contains(&format!("denied {name}").as_str()),
+            "{proof}"
+        );
+        assert_eq!(
+            fs::read_to_string(default.join(name)).unwrap(),
+            "synthetic marker"
+        );
+    }
+    for name in READ_ONLY_LINKS {
+        assert!(
+            lines.contains(&format!("denied {name}").as_str()),
+            "{proof}"
+        );
+        assert!(!default.join(name).join("fixture-proof").exists());
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn refused(core: &Core, op: &str, args: Value) -> Value {
+    use ade_platform::{EndpointAddress, PlatformConfig};
+    use std::os::unix::net::UnixStream;
+
+    let platform = ade_platform::native(PlatformConfig {
+        root_override: Some(core.root.clone()),
+        ..PlatformConfig::default()
+    })
+    .unwrap();
+    let EndpointAddress::UnixSocket(path) = platform.ipc.address().unwrap() else {
+        panic!("the Linux core needs a Unix socket");
+    };
+    let mut socket = UnixStream::connect(path).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    socket
+        .set_write_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    let mut exchange = |frame: Value| -> Value {
+        let body = serde_json::to_vec(&frame).unwrap();
+        let size = u32::try_from(body.len() + 1).unwrap();
+        socket.write_all(&size.to_be_bytes()).unwrap();
+        socket.write_all(&[0]).unwrap();
+        socket.write_all(&body).unwrap();
+        loop {
+            let mut size = [0; 4];
+            socket.read_exact(&mut size).unwrap();
+            let mut frame = vec![0; u32::from_be_bytes(size) as usize];
+            socket.read_exact(&mut frame).unwrap();
+            if frame.first() == Some(&0) {
+                let reply: Value = serde_json::from_slice(&frame[1..]).unwrap();
+                if matches!(reply["t"].as_str(), Some("welcome" | "res" | "bye")) {
+                    return reply;
+                }
+            }
+        }
+    };
+    let welcome = exchange(json!({"t": "hello", "protocol": {"versions": [1]},
+        "client": {"name": "real-client", "version": "1"},
+        "features": ["agents", "accounts", "control", "tasks"]}));
+    assert_eq!(welcome["t"], "welcome", "{welcome}");
+    let reply = exchange(json!({"t": "req", "id": 1, "op": op,
+        "op_id": uuid::Uuid::now_v7(), "args": args}));
+    assert_eq!(reply["ok"], false, "{op}: {reply}");
+    reply["error"].clone()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs the official Codex build and Bubblewrap; codex-real.yml runs it"]
+fn codex_linked_storage_refuses_before_vendor_spawn() {
+    use std::os::unix::fs::symlink;
+
+    let (mut bench, default, project, tree) = linked_home();
+    bench.core.read(
+        "project.set_agent_mode",
+        json!({"project_id": project, "mode": "team"}),
+    );
+    let mut initial = linked_start_args(&bench, &project, &tree);
+    initial["sandbox"] = json!("off");
+    let started = bench.core.write("agent.start", initial);
+    let first = bench.turn(started, 1);
+    let terminal = &first.started["terminal"];
+    let process = bench.core.tab(&terminal["id"])["process"].clone();
+    assert!(!process.is_null());
+    let create = json!({"project_id": project, "kind": "research", "title": "Synthetic task"});
+    let task = bench.core.write("task.create", create)["task"].clone();
+    let task_ref = json!({"task": {"task_id": task["id"]}});
+    let before = bench.core.read("task.get", task_ref.clone());
+
+    let folder = "archived_sessions";
+    let link = bench.home.join(folder);
+    let target = default.join(folder);
+    let saved = default.join("fixture-saved-archive");
+    let foreign = bench.core.root.join("foreign");
+    fs::create_dir(&foreign).unwrap();
+    for (reason, storage) in [
+        ("missing", folder),
+        ("other_place", folder),
+        ("not_writable", folder),
+        ("setting", "sqlite_home"),
+    ] {
+        match reason {
+            "missing" | "not_writable" => fs::rename(&target, &saved).unwrap(),
+            "other_place" => {
+                fs::remove_file(&link).unwrap();
+                symlink(&foreign, &link).unwrap();
+            }
+            "setting" => bench.own_settings(&format!("sqlite_home = {:?}\n", foreign)),
+            _ => unreachable!(),
+        }
+        if reason == "not_writable" {
+            fs::write(&target, "synthetic file in place of the folder").unwrap();
+        }
+
+        let mut start = linked_start_args(&bench, &project, &tree);
+        start["role"] = json!({"key": "next", "title": "Next"});
+        start["task"] = json!({"task_id": task["id"], "purpose": "work"});
+        let replace = json!({"role_id": first.started["role"]["id"],
+            "expect_generation": terminal["generation"], "session": "new",
+            "sandbox": "worktree", "prompt": "Replace"});
+        for (op, args) in [("agent.start", start), ("agent.relaunch", replace)] {
+            let error = refused(&bench.core, op, args);
+            assert_eq!(error["code"], "spawn_failed", "{error}");
+            assert_eq!(error["admitted"], false, "{error}");
+            assert_eq!(error["details"]["reason"], reason, "{error}");
+            assert_eq!(error["details"]["storage"], storage, "{error}");
+            assert!(
+                error["message"].as_str().unwrap().contains("--sandbox off"),
+                "{error}"
+            );
+        }
+        assert_eq!(bench.core.read("task.get", task_ref.clone()), before);
+        let tabs = bench.core.read("terminal.list", json!({}));
+        let tabs = tabs["terminals"].as_array().unwrap();
+        assert_eq!(tabs.len(), 1, "{tabs:?}");
+        assert_eq!(tabs[0]["id"], terminal["id"]);
+        assert_eq!(tabs[0]["generation"], terminal["generation"]);
+        assert_eq!(tabs[0]["process"], process);
+        assert_eq!(tabs[0]["state"], "running");
+
+        match reason {
+            "missing" => fs::rename(&saved, &target).unwrap(),
+            "not_writable" => {
+                fs::remove_file(&target).unwrap();
+                fs::rename(&saved, &target).unwrap();
+            }
+            "other_place" => {
+                fs::remove_file(&link).unwrap();
+                symlink(&target, &link).unwrap();
+            }
+            "setting" => {}
+            _ => unreachable!(),
+        }
     }
 }
 
