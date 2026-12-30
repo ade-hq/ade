@@ -4,7 +4,7 @@
 
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
 };
 
@@ -225,60 +225,90 @@ fn join(words: &[Value]) -> String {
 /// first and by each file's first line after that. A compressed rollout is not read
 /// (adapters.md 5.1).
 pub(crate) fn find(sessions: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
-    Ok(find_with_meta(sessions, id, None, session_meta)?.map(|(path, _)| path))
+    match find_with_meta(sessions, id, None, session_meta)? {
+        MetaSearch::Found(path, _) => Ok(Some(path)),
+        MetaSearch::Missing | MetaSearch::Incomplete => Ok(None),
+    }
 }
 
-/// Read the header of the matching rollout. A caller that supplies a canonical directory's
-/// path service also requires every path below it to stay at its listed location.
+/// Read the header of the matching rollout for billing. Keep a failed read of a
+/// file named for the thread distinct from the absence of its rollout.
 pub(crate) fn find_session_meta(
     sessions: &Path,
     id: &str,
     confined: Option<&dyn Paths>,
-) -> Option<Value> {
-    let read = |path: &Path| match confined {
-        Some(paths) => {
-            let canonical = paths.canonicalize(path).ok()?;
-            if canonical.as_path() != path {
-                return None;
+) -> std::io::Result<Option<Value>> {
+    let mut unreadable = false;
+    let read = |path: &Path| {
+        let result = (|| match confined {
+            Some(paths) => {
+                let canonical = paths.canonicalize(path).map_err(io::Error::other)?;
+                if canonical.as_path() != path {
+                    return Err(io::Error::other("The Codex rollout changed location"));
+                }
+                read_session_meta(open_regular_canonical(&canonical)?)
             }
-            read_session_meta(open_regular_canonical(&canonical).ok()?)
+            None => read_session_meta(File::open(path)?),
+        })();
+        match result {
+            Ok(meta) => {
+                unreadable |= meta.is_none() && rollout_named_for(path, id);
+                meta
+            }
+            Err(_) => {
+                unreadable |= rollout_named_for(path, id);
+                None
+            }
         }
-        None => session_meta(path),
     };
-    find_with_meta(sessions, id, confined, read)
-        .ok()
-        .flatten()
-        .map(|(_, meta)| meta)
+    match find_with_meta(sessions, id, confined, read)? {
+        MetaSearch::Found(_, meta) => Ok(Some(meta)),
+        MetaSearch::Missing if !unreadable => Ok(None),
+        MetaSearch::Missing | MetaSearch::Incomplete => {
+            Err(std::io::Error::other("Could not verify the Codex rollout"))
+        }
+    }
+}
+
+fn rollout_named_for(path: &Path, id: &str) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.contains(id))
+}
+
+enum MetaSearch {
+    Found(PathBuf, Value),
+    Missing,
+    Incomplete,
 }
 
 fn find_with_meta(
     sessions: &Path,
     id: &str,
     confined: Option<&dyn Paths>,
-    read: impl Fn(&Path) -> Option<Value>,
-) -> std::io::Result<Option<(PathBuf, Value)>> {
+    mut read: impl FnMut(&Path) -> Option<Value>,
+) -> std::io::Result<MetaSearch> {
     let mut files = Vec::new();
     let mut budget = SEARCH_ENTRIES;
     collect(sessions, 0, confined, &mut budget, &mut files)?;
-    let named = |path: &PathBuf| {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.contains(id))
-    };
-    files.sort_by_key(|path| !named(path));
+    files.sort_by_key(|path| !rollout_named_for(path, id));
     let mut unnamed = 0;
     for path in files {
-        if !named(&path) {
+        if !rollout_named_for(&path, id) {
             unnamed += 1;
             if unnamed > UNNAMED_CHECKS {
                 break;
             }
         }
         if let Some(meta) = read(&path).filter(|meta| meta["id"] == id) {
-            return Ok(Some((path, meta)));
+            return Ok(MetaSearch::Found(path, meta));
         }
     }
-    Ok(None)
+    if budget == 0 {
+        Ok(MetaSearch::Incomplete)
+    } else {
+        Ok(MetaSearch::Missing)
+    }
 }
 
 fn collect(
@@ -324,14 +354,14 @@ fn collect(
 }
 
 pub(crate) fn session_meta(path: &Path) -> Option<Value> {
-    read_session_meta(File::open(path).ok()?)
+    read_session_meta(File::open(path).ok()?).ok().flatten()
 }
 
-fn read_session_meta(file: File) -> Option<Value> {
+fn read_session_meta(file: File) -> io::Result<Option<Value>> {
     let mut line = String::new();
-    BufReader::new(file.take(META_BYTES))
-        .read_line(&mut line)
-        .ok()?;
-    let mut row: Value = serde_json::from_str(&line).ok()?;
-    (row["type"] == "session_meta").then(|| row["payload"].take())
+    BufReader::new(file.take(META_BYTES)).read_line(&mut line)?;
+    let Ok(mut row) = serde_json::from_str::<Value>(&line) else {
+        return Ok(None);
+    };
+    Ok((row["type"] == "session_meta").then(|| row["payload"].take()))
 }
