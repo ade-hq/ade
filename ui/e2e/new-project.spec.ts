@@ -30,6 +30,13 @@ import {
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import { introductions as english } from "../src/i18n/introductions/en";
+import { en } from "../src/i18n/en";
+import { ru } from "../src/i18n/ru";
+import {
+  captureMemory,
+  memoryCaptureLocales,
+  memoryCaptureWidths,
+} from "./support/memory-capture";
 import type {
   Common_Account,
   Common_AdapterRole,
@@ -122,6 +129,7 @@ interface Scenario {
   failStart?: "signed_out" | "not_installed";
   /** The first register step fails: Git is unavailable (projects.md 7.2). */
   failRegister?: boolean;
+  memoryDiscovery?: true;
   /** The clone reaches its overall deadline (projects.md 11). */
   cloneDeadline?: boolean;
   /**
@@ -565,6 +573,46 @@ function coreBridge(setup: Setup) {
                   : {}),
           },
         });
+    const memoryFiles: NonNullable<Common_ProjectCreatePlan["memory_files"]> =
+      [];
+    if (
+      scenario.memoryDiscovery &&
+      args.set_up_memory &&
+      kind === "new" &&
+      found === "none"
+    ) {
+      for (const role of planRoles) {
+        if (
+          role.client !== "claude_code" ||
+          !(role.standing || ["agent", "pm", "lead"].includes(role.key))
+        )
+          continue;
+        memoryFiles.push(
+          {
+            kind: "corrections",
+            path: "team/" + role.key + "/CORRECTIONS.md",
+            role_key: role.key,
+            contents:
+              "# Corrections\n\nAppend the owner's corrections and the rule to follow next time.\n",
+          },
+          {
+            kind: "restart",
+            path: "team/" + role.key + "/SESSION-STATE.md",
+            role_key: role.key,
+            contents:
+              "# Current work\n\n## Done\n\n## In progress\n\n## Next\n",
+          },
+        );
+      }
+      if (memoryFiles.length) {
+        memoryFiles.unshift({
+          kind: "rules",
+          path: "team/TEAM.md",
+          contents:
+            "# Team rules\n\nRecord project-wide working agreements here.\n",
+        });
+      }
+    }
     return checkedOut({
       root: { display: root, canonical: root },
       target: { display: target, canonical: target },
@@ -591,6 +639,7 @@ function coreBridge(setup: Setup) {
       roles: planRoles,
       writes,
       problems,
+      ...(memoryFiles.length ? { memory_files: memoryFiles } : {}),
     });
   }
 
@@ -1252,6 +1301,9 @@ function coreBridge(setup: Setup) {
                   "create_project",
                   ...(scenario.waitingPlan ? ["account_plan"] : []),
                   ...(scenario.control ? ["control"] : []),
+                  ...(scenario.memoryDiscovery
+                    ? ["project_memory_discovery"]
+                    : []),
                 ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
@@ -1307,6 +1359,31 @@ function coreBridge(setup: Setup) {
                   ),
                 });
                 break;
+              case "project.memory_preview": {
+                if (!scenario.memoryDiscovery) {
+                  answer(frame.id, refusal("unsupported"));
+                  break;
+                }
+                const creation = [...creations.values()].find(
+                  (item) =>
+                    item.project_id === frame.args.project_id &&
+                    item.state === "done",
+                );
+                const files =
+                  (creation && plans.get(creation.id)?.memory_files) || [];
+                reply({
+                  files: files
+                    .filter(({ kind }) => kind === "rules")
+                    .map(({ kind, path }) => ({
+                      kind,
+                      path,
+                      state: "connected",
+                    })),
+                  required: [],
+                  configured: files.length > 0,
+                });
+                break;
+              }
               case "project.plan": {
                 if ("continue" in frame.args) {
                   const creation = creations.get(String(frame.args.continue));
@@ -4029,6 +4106,7 @@ async function openAgentsStep(
   language: RoleLanguage,
   width: number,
   scenario: Scenario = {},
+  projectName = "Shop",
 ) {
   await page.addInitScript(
     (value) => localStorage.setItem("ade.ui.language.v1", value),
@@ -4040,7 +4118,7 @@ async function openAgentsStep(
   const box = wizard(page, language);
   const button = (name: string) =>
     box.getByRole("button", { name, exact: true });
-  await box.getByLabel(words.name, { exact: true }).fill("Shop");
+  await box.getByLabel(words.name, { exact: true }).fill(projectName);
   await button(words.next).click();
   await expect(box.getByRole("radio").first()).toBeVisible();
   await button(words.next).click();
@@ -5278,3 +5356,152 @@ test(
     await expect(signIn).toBeFocused();
   },
 );
+
+for (const locale of memoryCaptureLocales) {
+  for (const width of memoryCaptureWidths) {
+    test(`@webkit ADE-1058 capture Create ${locale} ${width}`, async ({
+      page,
+    }, info) => {
+      const text = locale === "ru" ? ru : en;
+      const setup = async (target: Page, failRegister: boolean) => {
+        const { words, box, button } = await openAgentsStep(
+          target,
+          locale,
+          width,
+          {
+            memoryDiscovery: true,
+            holdAt: { step: "register", run: 1 },
+            failRegister,
+          },
+          failRegister ? "Memory failure" : "Memory example",
+        );
+        if (width === 800) await target.setViewportSize({ width, height: 600 });
+        await button(words.next).click();
+        const toggle = box.getByRole("checkbox", {
+          name: text.control.memoryDiscovery.setup,
+          exact: true,
+        });
+        const consent = box.getByText(
+          text.control.memoryDiscovery.setupConsent,
+          {
+            exact: true,
+          },
+        );
+        await expect(toggle).toBeChecked();
+        await expect(consent).toBeVisible();
+        const templates = box.locator("summary.memory-path");
+        await expect(templates).toContainText([
+          "team/TEAM.md",
+          "team/pm/CORRECTIONS.md",
+          "team/pm/SESSION-STATE.md",
+        ]);
+        await expect
+          .poll(
+            async () => (await sent(target, "project.plan")).at(-1)?.args.args,
+          )
+          .toMatchObject({
+            code: { kind: "new" },
+            set_up_memory: true,
+            roles: expect.arrayContaining([
+              expect.objectContaining({ key: "pm", client: "claude_code" }),
+            ]),
+          });
+        return { box, create: button(words.create), toggle, templates };
+      };
+      const { box, create, toggle, templates } = await setup(page, false);
+      await captureMemory(
+        page,
+        info,
+        "create-memory-default-on",
+        locale,
+        box,
+        toggle,
+      );
+      for (const summary of await templates.all()) await summary.click();
+      const contents = box.locator(".wizard-memory-contents");
+      await expect(contents).toHaveCount(await templates.count());
+      await expect(contents.first()).toHaveText(
+        /Record project-wide working agreements here/,
+      );
+      await expect(
+        contents.filter({ hasText: "Append the owner's corrections" }).first(),
+      ).toBeVisible();
+      await expect(
+        contents.filter({ hasText: "## In progress" }).first(),
+      ).toBeVisible();
+      await captureMemory(
+        page,
+        info,
+        "create-memory-expanded-files",
+        locale,
+        box,
+        contents.first(),
+      );
+
+      await create.click();
+      await held(page);
+      const progress = box.getByRole("heading", {
+        name: text.wizard.core.progress,
+        exact: true,
+      });
+      await expect(
+        box.locator('.wizard-progress-steps li[data-state="running"]'),
+      ).toContainText(text.wizard.core.steps.register);
+      expect(
+        (await sent(page, "project.create")).at(-1)?.args.args,
+      ).toMatchObject({
+        code: { kind: "new" },
+        set_up_memory: true,
+      });
+      await captureMemory(
+        page,
+        info,
+        "create-memory-pending",
+        locale,
+        box,
+        progress,
+      );
+      await release(page);
+      const project = page.locator("[data-project-page]");
+      const agents = project.getByRole("tabpanel", {
+        name: text.projectTabs.tabs.agents,
+      });
+      const pm = agents.getByRole("button", { name: "PM", exact: true });
+      await expect(pm).toBeVisible();
+      await expect(box).toBeHidden();
+      await captureMemory(
+        page,
+        info,
+        "create-memory-created",
+        locale,
+        project,
+        pm,
+      );
+
+      const sample = await page.context().newPage();
+      try {
+        const failed = await setup(sample, true);
+        await failed.create.click();
+        await held(sample);
+        await release(sample);
+        const error = failed.box.locator(".wizard-failure");
+        await expect(error).toContainText(text.wizard.core.failed.register);
+        const retry = error.getByRole("button", {
+          name: text.wizard.core.next.retry,
+          exact: true,
+        });
+        await expect(retry).toBeVisible();
+        await captureMemory(
+          sample,
+          info,
+          "create-memory-failed",
+          locale,
+          failed.box,
+          retry,
+        );
+      } finally {
+        await sample.close();
+      }
+    });
+  }
+}
