@@ -556,6 +556,13 @@ impl Manager {
             Ok(launch) => launch,
             Err(cause) => return waits(cause),
         };
+        #[cfg(test)]
+        if retry.is_some() {
+            crate::pty::tests_hook::passes(
+                "after the window retry launch plan",
+                &entry.terminal_id,
+            );
+        }
         // Reusing the actual account need not change the role's saved preference.
         launch.saves_account = false;
         // The opening restore belongs to the person. A later check is unattended.

@@ -1841,6 +1841,149 @@ mod refusals {
         );
     }
 
+    enum RetryPayerChange {
+        WorkspaceKey,
+        StoredSignIn,
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_key_named_after_planning_refuses_the_window_retry_once() {
+        retry_refuses_a_changed_payer(RetryPayerChange::WorkspaceKey).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stored_key_after_planning_refuses_the_window_retry_once() {
+        retry_refuses_a_changed_payer(RetryPayerChange::StoredSignIn).await;
+    }
+
+    async fn retry_refuses_a_changed_payer(change: RetryPayerChange) {
+        if !can_ask_claude() {
+            return;
+        }
+        let mut window = Window::reopen(&["worker"], false, None).await;
+        let waiting = window.waiting();
+        let service = window.core.service();
+        let shared = service.store_handle().unwrap();
+        service.notifications.test_capture(&service);
+        window.room();
+        window.make_due();
+        let gate = crate::pty::tests_hook::park_at(
+            "after the window retry launch plan",
+            &waiting.terminal_id,
+        );
+        let before = service.recovery.passes_begun();
+        let running = service.clone();
+        let pass = tokio::task::spawn_blocking(move || {
+            crate::supervisor::duty::tick(&running);
+            assert_eq!(running.recovery.passes_begun(), before + 1);
+        });
+        let paused = PausedRetry { gate, pass };
+        let gate = paused.gate.clone();
+        assert!(
+            tokio::task::spawn_blocking(move || gate.parks_within(BOUND))
+                .await
+                .unwrap(),
+            "the automatic retry never prepared a launch"
+        );
+        assert_eq!(window.questions(), 2, "one retry question");
+        window.down("the retry launched before the payer changed");
+        let stored_reading_cleared = {
+            let mut db = shared.lock().unwrap();
+            let mut account = db.account(&window.pair.first.id).unwrap().unwrap();
+            assert!(!account.account.has_no_plan());
+            assert_eq!(
+                service.start_verdict(&account),
+                crate::wire::accounts::LimitVerdict::Room
+            );
+            match change {
+                RetryPayerChange::WorkspaceKey => {
+                    let settings = db
+                        .terminal(&waiting.terminal_id)
+                        .unwrap()
+                        .unwrap()
+                        .cwd_canonical
+                        .as_path()
+                        .join(".claude");
+                    fs::create_dir_all(&settings).unwrap();
+                    fs::write(
+                        settings.join("settings.json"),
+                        r#"{"apiKeyHelper":"fixture-helper"}"#,
+                    )
+                    .unwrap();
+                    false
+                }
+                RetryPayerChange::StoredSignIn => {
+                    use crate::wire::accounts::SignInState;
+
+                    let at = now();
+                    let mut sign_in = account.account.sign_in.clone();
+                    sign_in.state = SignInState::SignedIn;
+                    sign_in.method = Some("api_key".into());
+                    sign_in.checked_at = Some(timestamp(at));
+                    assert!(db.save_account_sign_in(&mut account, sign_in, at).unwrap());
+                    let stored = db.account(&window.pair.first.id).unwrap().unwrap();
+                    assert!(
+                        stored.account.has_no_plan(),
+                        "the stored payer did not change"
+                    );
+                    stored.account.limits.is_none()
+                }
+            }
+        };
+
+        paused.release().await;
+        match change {
+            RetryPayerChange::WorkspaceKey => {
+                window.down("the unattended retry started after the workspace named a key");
+            }
+            RetryPayerChange::StoredSignIn => {
+                window.down("the unattended retry started after the stored sign-in named a key");
+            }
+        }
+        assert_no_automatic_intent(&window, "the key must be refused before admission");
+        assert!(
+            window.wait_of(&window.workers[0]).is_none(),
+            "the billing refusal left a wait open, stored reading cleared: {stored_reading_cleared}"
+        );
+        {
+            let db = shared.lock().unwrap();
+            let ended = db.episode_of(&waiting.role_id, 1).unwrap().unwrap();
+            assert_eq!(ended.id, waiting.id);
+            assert_eq!(ended.state, EpisodeState::Failed);
+            assert_eq!(ended.attempts, 0);
+            assert_eq!(ended.reason.as_deref(), Some("billing_route"));
+            assert!(ended.due_at.is_none());
+        }
+        let (tab, entry) = tab_and_summary(&mut window.owner, &window.workers[0]).await;
+        assert_no_next_check(&tab, &entry);
+        let shown = service.notifications.test_shown();
+        assert_eq!(shown.len(), 1, "one billing refusal notice: {shown:?}");
+        let (billing, resume) = match crate::notifications::Language::chosen(&service) {
+            crate::notifications::Language::English => (
+                "subscription billing could not be verified",
+                "Resume it when ready.",
+            ),
+            crate::notifications::Language::Russian => (
+                "не удалось подтвердить оплату по подписке",
+                "Возобновите его, когда нужно.",
+            ),
+        };
+        assert!(
+            shown[0].contains(billing) && shown[0].ends_with(resume),
+            "{shown:?}"
+        );
+
+        window.tick().await;
+        assert_eq!(
+            window.questions(),
+            2,
+            "asked again after the billing refusal"
+        );
+        window.down("retried after the billing refusal");
+        assert!(window.wait_of(&window.workers[0]).is_none());
+        assert_eq!(service.notifications.test_shown(), shown);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_persons_stop_after_room_is_chosen_prevents_admission() {
         if !can_ask_claude() {
