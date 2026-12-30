@@ -14,6 +14,7 @@ import {
   ago,
   agentTerminal,
   leadRole,
+  publishRole,
   publishTerminal,
   roles,
   singleId,
@@ -833,6 +834,12 @@ for (const [language, catalog] of [
       [800, 600],
       [1024, 950],
       [1200, 900],
+      ...(language === "ru"
+        ? [
+            [800, 900],
+            [430, 932],
+          ]
+        : []),
     ] as const) {
       test(
         `ADE-1186 stopped resumable Claude controls fit at ${width}×${height} (${language}, ${managed ? "managed" : "unmanaged"})`,
@@ -842,7 +849,7 @@ for (const [language, catalog] of [
             {
               type: "why-widths",
               description:
-                "The short header at 800, the project rail at 1024, and the split at 1200 leave different room for the actions.",
+                "The compact header at 800×600, narrow rows at 430 and 800×900, project rail at 1024 and split at 1200 leave different room for the actions.",
             },
             {
               type: "why-languages",
@@ -859,22 +866,33 @@ for (const [language, catalog] of [
           );
           const { stopped } = roleStates();
           const agent = stopped.agent!;
+          const session = {
+            ...agent.session,
+            verification: "verified" as const,
+            resumable: true,
+          };
+          const compact = width === 800 && height === 600;
           await addControlCore(page, {
             available: true,
             approvals: [],
             sessions: [],
             consents: [],
+            ...(compact
+              ? {
+                  roles: roles.map((role) =>
+                    role.id === workerRole
+                      ? endedWorker(stopped, session)
+                      : role,
+                  ),
+                }
+              : {}),
             terminals: [
               {
                 ...stopped,
                 agent: {
                   ...agent,
                   notes: managed ? ["managed_dialogue"] : [],
-                  session: {
-                    ...agent.session,
-                    verification: "verified",
-                    resumable: true,
-                  },
+                  session,
                 },
               },
             ],
@@ -894,7 +912,12 @@ for (const [language, catalog] of [
           await expect(tabName).toHaveText(
             labels.option(stopped.title, stopped.position),
           );
-          if (width === 800) {
+          if (compact) {
+            await expect(
+              roleHeader.locator(
+                '.role-summary > .role-tab-state[data-launch="unverified"]',
+              ),
+            ).toHaveCount(0);
             await expect(header).toHaveAttribute("data-compact", "");
             await expect(
               roleHeader.getByRole("button", {
@@ -1068,3 +1091,101 @@ for (const [language, catalog] of [
     }
   }
 }
+
+function endedWorker(
+  stopped: Common_Terminal,
+  session: NonNullable<Common_Terminal["agent"]>["session"],
+) {
+  const worker = roles.find(({ id }) => id === workerRole)!;
+  return {
+    ...worker,
+    state: "ended" as const,
+    session,
+    control: {
+      ...worker.control!,
+      launch: {
+        state: "exited" as const,
+        generation: stopped.generation,
+        spawned_at: stopped.created_at,
+        at: stopped.exit!.at,
+      },
+    },
+  };
+}
+
+test("ADE-1186 compact launch warning clears after exit @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
+  const { running, stopped } = roleStates();
+  const agent = {
+    ...running.agent!,
+    session_mode: "resume" as const,
+    session: {
+      ...running.agent!.session,
+      verification: "verified" as const,
+      resumable: true,
+    },
+  };
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    terminals: [{ ...running, agent }],
+    dialogueTurn: null,
+  });
+  await page.goto(
+    "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+  );
+
+  const labels = ru.terminal;
+  const head = page.locator(".terminal-head[data-compact]");
+  const header = head.locator(".role-tab-header[data-view-switch]");
+  const dialogue = header
+    .locator(".role-views")
+    .getByRole("button", { name: labels.dialogue.dialogueView, exact: true });
+  await dialogue.click();
+  await expect(dialogue).toHaveAttribute("aria-pressed", "true");
+  const state = header.locator(".role-summary > .role-tab-state");
+  const facts = header.locator(".role-summary > .role-tab-facts");
+  const actions = header.locator(".role-tab-actions");
+  const layoutParts = [
+    ".role-tab-start-actions button",
+    ".role-tab-more",
+    ".terminals-bar > .terminal-new",
+    ".terminals-bar > .more-menu > button",
+    ".role-views > button",
+    ".role-summary > .role-details > button",
+    ".role-summary > .role-tab-state",
+    ".role-summary > .role-tab-facts",
+  ].join(", ");
+
+  await expect(state).toHaveAttribute("data-launch", "unverified");
+  await expect(facts).toHaveCount(0);
+  // The exit publishes terminal.updated before role.updated for this generation.
+  await publishTerminal(page, {
+    ...stopped,
+    agent: { ...agent, state: "ended" },
+  });
+  const buttons = actions.locator(".role-tab-start-actions");
+  await expect(buttons.getByRole("button")).toHaveCount(2);
+  await expect(
+    buttons.getByRole("button", {
+      name: labels.dialogue.mode.continueDialogue,
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(state).toHaveAttribute("data-state", "ended");
+  await expect(state).toHaveAttribute("data-launch", "unverified");
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await expectResumableControlsFit(header, layoutParts, "warning during exit");
+
+  await publishRole(page, endedWorker(stopped, agent.session));
+  await expect(state).not.toHaveAttribute("data-launch", "unverified");
+  await expect(buttons.getByRole("button")).toHaveCount(2);
+  await expectResumableControlsFit(header, layoutParts, "after role update");
+});
