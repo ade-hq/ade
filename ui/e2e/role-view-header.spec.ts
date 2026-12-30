@@ -1538,3 +1538,65 @@ for (const [language, catalog] of [
     });
   }
 }
+
+for (const width of [390, 430]) {
+  for (const kind of ["running", "stopped"] as const) {
+    test(`ADE-1186 phone frame ${kind} ${width}`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 932 });
+      await page.addInitScript(() =>
+        localStorage.setItem("ade.ui.language.v1", "ru"),
+      );
+      const current = roleStates()[kind];
+      const agent = current.agent!;
+      const session = {
+        ...agent.session,
+        verification: "verified" as const,
+        resumable: true,
+      };
+      await addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+        roles: roles.map((role) =>
+          role.id !== workerRole
+            ? role
+            : kind === "stopped"
+              ? endedWorker(current, session)
+              : {
+                  ...role,
+                  state: "running",
+                  session,
+                  control: { ...role.control!, launch: null },
+                },
+        ),
+        terminals: [{ ...current, agent: { ...agent, session } }],
+        dialogueTurn: null,
+      });
+      await page.goto(
+        "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+      );
+      const head = page.locator(".terminal-head[data-role]");
+      const dialogue = head
+        .locator(".role-views")
+        .getByRole("button", { name: "Диалог", exact: true });
+      await dialogue.click();
+      await expect(dialogue).toHaveAttribute("aria-pressed", "true");
+      await expect(
+        head.getByRole("button", {
+          name:
+            kind === "stopped"
+              ? ru.terminal.dialogue.mode.continueDialogue
+              : ru.terminal.role.stop,
+          exact: true,
+        }),
+      ).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await head.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`ade-1186-phone-${kind}-${width}.png`),
+        animations: "disabled",
+      });
+    });
+  }
+}

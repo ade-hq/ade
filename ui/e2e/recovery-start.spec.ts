@@ -1,3 +1,4 @@
+import { shot } from "./support/core-build";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   accounts,
@@ -642,3 +643,26 @@ test(
     expect(insets.labelInset).toBeGreaterThanOrEqual(ordinaryStartPadding);
   },
 );
+
+for (const width of [390, 430]) {
+  test(`ADE-1186 phone frame fresh ${width}`, async ({ page }, info) => {
+    await openStoppedRole(page, true, unreadable, { language: "ru", width });
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 932 });
+    const head = page.locator(".project-terminals > .terminal-head");
+    await head
+      .locator(".role-views")
+      .getByRole("button", { name: "Диалог", exact: true })
+      .click();
+    await expect(
+      head
+        .locator(".role-tab-lead")
+        .getByRole("button", { name: newStart, exact: true }),
+    ).toBeEnabled();
+    await page.evaluate(() => document.fonts.ready);
+    await head.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`ade-1186-phone-fresh-${width}.png`),
+      animations: "disabled",
+    });
+  });
+}
