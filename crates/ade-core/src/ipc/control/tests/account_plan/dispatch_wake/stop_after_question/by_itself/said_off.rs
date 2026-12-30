@@ -274,6 +274,7 @@ async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) 
         &format!("recovery_tick_ms = 600000\nlimit_fresh_ms = {fresh}\n"),
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
+    core.service().pty.test_park_periodic_gate_checks();
     core.service().pty.test_queue_turn_gates();
     let before_the_stop = now();
     let vendor = Vendor::install(&mut core);
@@ -356,7 +357,7 @@ async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) 
         _ => {}
     }
     *vendor.asked_for.lock().unwrap() = Some((reply, change, word + FRESH));
-    core.restart();
+    core.restart_with(|service| service.pty.test_park_periodic_gate_checks());
     let mut page = new_page(&core).await;
     if change == Change::PossibleMeanwhile || reply == Reply::SaysOff {
         wait("the question", || {

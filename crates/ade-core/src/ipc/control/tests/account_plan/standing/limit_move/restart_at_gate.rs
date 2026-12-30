@@ -1216,6 +1216,7 @@ async fn gate_restart_tells_no_room_once_while_another_drain_completes() {
 
     let closed = scene.owner.mutation("task.close", json!({
         "task_id": other_work.task, "outcome": "abandoned", "note": "The fixture work is finished",
+        "withdraw": true,
     }), Uuid::now_v7()).await;
     ok(&closed);
     let stopped = scene
@@ -1397,7 +1398,7 @@ async fn refused_manual_gate_move(in_flight: bool) {
     assert_eq!(notices.len(), 1, "{missing_notice}: {notices:?}");
     let ended = work.ended(&scene.core);
     assert_eq!(ended["reason"], "gate_stop", "{ended}");
-    assert_eq!(work.rows(&scene.core), [ended.clone()]);
+    assert_eq!(work.rows(&scene.core), std::slice::from_ref(&ended));
 
     let update = tokio::time::timeout(BOUND, async {
         loop {
@@ -1534,7 +1535,7 @@ async fn gate_restart_hands_over_once_when_only_another_client_has_room() {
     );
     assert!(moved.pack_kept);
     scene.stays(&[1, 2]).await;
-    assert_eq!(scene.moves(), [interrupted.clone()]);
+    assert_eq!(scene.moves(), std::slice::from_ref(&interrupted));
     assert!(
         launches.try_recv().is_err(),
         "Codex started twice on the first restart"
