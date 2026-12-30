@@ -1,3 +1,4 @@
+import { shot } from "./support/core-build";
 import { expect, test, type Locator } from "@playwright/test";
 import type { Result, ServerFrame } from "../src/ipc/wire";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
@@ -858,7 +859,7 @@ for (const [language, catalog] of [
             },
           ],
         },
-        async ({ page }) => {
+        async ({ page }, info) => {
           await page.setViewportSize({ width, height });
           await page.addInitScript(
             (value) => localStorage.setItem("ade.ui.language.v1", value),
@@ -1084,6 +1085,16 @@ for (const [language, catalog] of [
                   `${view} stopped terminal card`,
                 );
               }
+              if (language === "ru" && view !== "terminal") {
+                const kind = managed ? "managed" : "unmanaged";
+                await shot(page, {
+                  path: info.outputPath(
+                    `ade-1186-resumable-ru-${width}x${height}-${kind}-${view}.png`,
+                  ),
+                  animations: "disabled",
+                  scale: "css",
+                });
+              }
             });
           }
         },
@@ -1115,7 +1126,7 @@ function endedWorker(
 
 test("ADE-1186 compact launch warning clears after exit @webkit", async ({
   page,
-}) => {
+}, info) => {
   await page.setViewportSize({ width: 800, height: 600 });
   await page.addInitScript(() =>
     localStorage.setItem("ade.ui.language.v1", "ru"),
@@ -1184,6 +1195,11 @@ test("ADE-1186 compact launch warning clears after exit @webkit", async ({
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await expectResumableControlsFit(header, layoutParts, "warning during exit");
 
+  await shot(page, {
+    path: info.outputPath("ade-1186-warning-ru-800x600.png"),
+    animations: "disabled",
+    scale: "css",
+  });
   await publishRole(page, endedWorker(stopped, agent.session));
   await expect(state).not.toHaveAttribute("data-launch", "unverified");
   await expect(buttons.getByRole("button")).toHaveCount(2);
