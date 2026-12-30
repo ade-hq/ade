@@ -44,7 +44,7 @@ use crate::{
     claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
     notifications::{Language, client_name},
     projects::sandbox,
-    store::{EpisodeState, HistoryRow, ProjectRecord, tasks::NewMail},
+    store::{AccountRecord, EpisodeState, HistoryRow, ProjectRecord, tasks::NewMail},
     strictness,
     supervisor::timestamp,
     wire::{
@@ -154,10 +154,11 @@ struct StartAttempt {
     press: Option<order::PersonsPress>,
 }
 
-struct CodexHistory {
+pub(in crate::pty::lifecycle) struct CodexHistory {
     home: CodexHistoryHome,
     session: String,
     cwd: PathBuf,
+    check_rollout: bool,
 }
 
 enum CodexHistoryHome {
@@ -166,26 +167,155 @@ enum CodexHistoryHome {
 }
 
 impl CodexHistory {
-    fn payer(
-        &self,
+    pub(in crate::pty::lifecycle) fn on_account(
+        account: String,
+        session: String,
+        cwd: PathBuf,
+        check_rollout: bool,
+    ) -> Self {
+        Self {
+            home: CodexHistoryHome::Account(account),
+            session,
+            cwd,
+            check_rollout,
+        }
+    }
+
+    fn for_resume(
         service: &Service,
-        account: &crate::store::AccountRecord,
+        store: &Store,
+        row: &TerminalRecord,
+        binding: &AdapterSession,
+        account: Option<String>,
+        cwd: &Path,
+    ) -> Result<Option<Self>> {
+        if binding.client != AccountClient::Codex {
+            return Ok(None);
+        }
+        let Some(session) = binding.id.clone() else {
+            return Ok(None);
+        };
+        let home = match account {
+            Some(id) => CodexHistoryHome::Account(id),
+            None => {
+                CodexHistoryHome::Plain(plain_resume_home(service, store, row, binding.client)?)
+            }
+        };
+        Ok(Some(Self {
+            home,
+            session,
+            cwd: cwd.to_owned(),
+            check_rollout: false,
+        }))
+    }
+
+    pub(in crate::pty::lifecycle) fn read_payer(
+        service: &Service,
+        history: Result<Option<(AccountRecord, Self)>>,
     ) -> Option<PaidElsewhere> {
+        match history {
+            Ok(Some((account, history))) => history.payer(service, &account),
+            Ok(None) => None,
+            Err(_) => Some(PaidElsewhere::unnamed()),
+        }
+    }
+
+    fn payer(&self, service: &Service, account: &AccountRecord) -> Option<PaidElsewhere> {
         let same_home = match &self.home {
             CodexHistoryHome::Account(id) => id == &account.account.id,
             CodexHistoryHome::Plain(home) => {
-                crate::accounts::plain_home(&account.account)
-                    && service
-                        .platform
-                        .paths
-                        .canonicalize(home)
-                        .is_ok_and(|home| home == account.canonical)
+                if !crate::accounts::plain_home(&account.account) {
+                    return None;
+                }
+                let Ok(home) = service.platform.paths.canonicalize(home) else {
+                    return Some(PaidElsewhere::unnamed());
+                };
+                home == account.canonical
             }
         };
         if !same_home {
             return None;
         }
-        super::moves::paid_elsewhere(service, account, Some(&self.session), &self.cwd)
+        if !self.cwd.is_dir() {
+            return Some(PaidElsewhere::unnamed());
+        }
+        if self.check_rollout {
+            let Some(home) = service.account_home(account) else {
+                return Some(PaidElsewhere::unnamed());
+            };
+            match crate::dialogue::codex::find_session_meta(
+                &home.join("sessions"),
+                &self.session,
+                None,
+            ) {
+                Ok(Some(_)) => {}
+                Ok(None) => return None,
+                Err(_) => return Some(PaidElsewhere::unnamed()),
+            }
+        }
+        let Ok(env) = super::moves::billing_environment(service, AccountClient::Codex) else {
+            return Some(PaidElsewhere::unnamed());
+        };
+        service.codex_conversation_payer(account, &self.session, &self.cwd, &env)
+    }
+}
+
+type PayerRead = Result<(AccountRecord, Option<PaidElsewhere>)>;
+
+struct PausePayer<'a> {
+    history: &'a CodexHistory,
+    account: String,
+    admitted: Option<PaidElsewhere>,
+    stops: u64,
+}
+
+impl PausePayer<'_> {
+    fn account(&self, store: &Store) -> Result<AccountRecord> {
+        store
+            .account(&self.account)
+            .map_err(store_failure)?
+            .ok_or_else(|| not_found("account", &self.account))
+    }
+
+    fn read(&self, service: &Service, store: &SharedStore) -> PayerRead {
+        let account = self.account(&store.lock().expect("store poisoned"))?;
+        let payer = self.history.payer(service, &account);
+        Ok((account, payer))
+    }
+
+    fn check(
+        &self,
+        store: &Store,
+        read: &AccountRecord,
+        latest: Option<PaidElsewhere>,
+    ) -> Result<()> {
+        let account = self.account(store)?;
+        let same_account = account.file_id == read.file_id
+            && account.canonical == read.canonical
+            && account.account.client == read.account.client
+            && account.account.kind == read.account.kind
+            && account.account.sign_in == read.account.sign_in;
+        if same_account && (latest.is_none() || latest == self.admitted) {
+            return Ok(());
+        }
+        Err(error(
+            ErrorCode::Conflict,
+            "The Codex conversation's payer changed while waiting for a pause. Nothing was stopped or started. Review the payer and confirm the replacement again.",
+            true,
+            json!({"state": "terms_changed"}),
+        ))
+    }
+
+    fn check_stop(&self, session: &Session) -> Result<()> {
+        if session.stops() == self.stops {
+            return Ok(());
+        }
+        Err(error(
+            ErrorCode::Interrupted,
+            "The agent was stopped before it started",
+            false,
+            json!({"phase": "checking"}),
+        ))
     }
 }
 
@@ -196,10 +326,7 @@ impl StartAttempt {
         store: &SharedStore,
         cause: Failure,
     ) -> Failure {
-        let conversation = self
-            .codex_history
-            .map(|history| move |_: &Store, _: &str| Some(history));
-        finish_limit_offer(service, store, cause, conversation)
+        finish_limit_offer(service, store, cause, self.codex_history)
     }
 
     fn pin(
@@ -2751,11 +2878,12 @@ impl Manager {
                     .as_ref()
                     .map(|source| source.account_id.as_str())
                     .or_else(|| args.resume_past.as_ref()?.account_id.as_deref())?;
-                Some(CodexHistory {
-                    home: CodexHistoryHome::Account(account.to_owned()),
-                    session: binding.id.clone()?,
-                    cwd: location.cwd.as_path().to_owned(),
-                })
+                Some(CodexHistory::on_account(
+                    account.to_owned(),
+                    binding.id.clone()?,
+                    location.cwd.as_path().to_owned(),
+                    false,
+                ))
             });
         let mut launch = plan_start(
             service,
@@ -2927,29 +3055,7 @@ impl Manager {
                             .accounts
                             .unknown_limits
                             .issue(service, store, receipt, args, cause);
-                        let history = attempt.codex_history.take();
-                        let conversation = (args.session == AdapterSessionMode::Resume
-                            && args
-                                .client
-                                .is_none_or(|client| client == AccountClient::Codex))
-                        .then_some(move |db: &Store, account: &str| {
-                            if history.is_some() {
-                                return history;
-                            }
-                            let role = live_role(db, &args.role_id).ok()?;
-                            let (session, cwd) = codex_role_conversation(
-                                db,
-                                &role,
-                                account,
-                                Some(args.expect_generation),
-                            )?;
-                            Some(CodexHistory {
-                                home: CodexHistoryHome::Account(account.to_owned()),
-                                session,
-                                cwd,
-                            })
-                        });
-                        return Err(finish_limit_offer(service, store, cause, conversation));
+                        return Err(attempt.finish_history_offer(service, store, cause));
                     }
                     #[cfg(test)]
                     self.pass_choice();
@@ -3312,6 +3418,7 @@ impl Manager {
         let named_client = args.client.is_some();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
         let route = if let Some(press) = press {
+            attempt.codex_history = press.codex_history();
             drop(order);
             let route = press.route(service, store, &attempt.excluded, pressed);
             order = operations.lock().expect("role operations poisoned");
@@ -3340,7 +3447,6 @@ impl Manager {
         let mut implicit_claude_home = None;
         let mut moved_to = None;
         let mut restore_limit = None;
-        let mut codex_home = None;
         let mut dialogue_source = None;
         let (mut role, row, location, resume, project_record, pristine) = {
             let store = store.lock().expect("store poisoned");
@@ -3374,11 +3480,12 @@ impl Manager {
                 if binding.client == AccountClient::OpenCode2 && source.is_none() {
                     return Err(not_resumable("missing_account"));
                 }
-                if dialogue_resume {
+                let codex_account = if dialogue_resume {
                     route::shown(args.expect_account_id.as_deref(), source.as_deref())?;
                     route::shown(args.account_id.as_deref(), source.as_deref())?;
                     dialogue_source = Some(dialogue_mode::Source::read(&store, &row, binding)?);
                     fixed_account = source;
+                    None
                 } else if let Some(source) = source {
                     // A reset answers the existing wait and sends its message on that account.
                     if pristine.is_some()
@@ -3479,16 +3586,20 @@ impl Manager {
                             order,
                         );
                     }
-                    if binding.client == AccountClient::Codex {
-                        codex_home = Some(CodexHistoryHome::Account(target));
-                    }
-                } else if binding.client == AccountClient::Codex {
-                    codex_home = Some(CodexHistoryHome::Plain(plain_resume_home(
+                    Some(target)
+                } else {
+                    None
+                };
+                if binding.client == AccountClient::Codex {
+                    let location = role_location(service, &store, &project, &role_cwd(&row))?;
+                    attempt.codex_history = CodexHistory::for_resume(
                         service,
                         &store,
                         &row,
-                        binding.client,
-                    )?));
+                        binding,
+                        codex_account,
+                        location.cwd.as_path(),
+                    )?;
                 }
                 if let Some(wait) = &args.go_on {
                     let target = (row.id.as_str(), row.generation);
@@ -3563,7 +3674,7 @@ impl Manager {
         super::moves::refuse_moving(&session)?;
         if dialogue_resume
             && session.running().is_some_and(|process| {
-                process.generation == row.generation && process.managed_busy()
+                process.generation == row.generation && process.blocks_dialogue_switch()
             })
         {
             return Err(crate::pty::rest::refused(false));
@@ -3686,13 +3797,6 @@ impl Manager {
                 gates
             };
         let mut mail_prompt = None;
-        attempt.codex_history = codex_home
-            .zip(resume.as_ref().and_then(|binding| binding.id.clone()))
-            .map(|(home, session)| CodexHistory {
-                home,
-                session,
-                cwd: location.cwd.as_path().to_owned(),
-            });
         let mut launch = plan_launch(
             service,
             role,
@@ -3923,7 +4027,27 @@ impl Manager {
                 Ok(())
             }
         };
-        let _order = operations.lock().expect("role operations poisoned");
+        let wait_ms = args.wait_ms.unwrap_or(0);
+        let pause_payer = if wait_ms > 0
+            && is_person(&receipt.request.principal)
+            && let Some(history) = &attempt.codex_history
+            && let Some(account) = launch
+                .account
+                .as_ref()
+                .filter(|account| account.client == AccountClient::Codex)
+        {
+            let mut payer = PausePayer {
+                history,
+                account: account.account_id.clone(),
+                admitted: None,
+                stops: session.stops(),
+            };
+            payer.admitted = payer.read(service, store)?.1;
+            Some(payer)
+        } else {
+            None
+        };
+        let mut order = Some(operations.lock().expect("role operations poisoned"));
         let before = seen.take();
         {
             let store = store.lock().expect("store poisoned");
@@ -3942,11 +4066,14 @@ impl Manager {
         let progress = progress("relaunching");
         {
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+            if let Some(payer) = &pause_payer {
+                payer.check_stop(&session)?;
+            }
             let mut store = store.lock().expect("store poisoned");
             if dialogue_resume
                 && session
                     .running()
-                    .is_some_and(|process| process.managed_busy())
+                    .is_some_and(|process| process.blocks_dialogue_switch())
             {
                 return Err(crate::pty::rest::refused(false));
             }
@@ -3995,9 +4122,30 @@ impl Manager {
                 service,
                 store,
                 &session,
-                args.wait_ms.unwrap_or(0),
-                stop,
+                (wait_ms, stop),
+                (&operations, &mut order, pause_payer.as_ref()),
                 |store| {
+                    if pause_payer.is_some() {
+                        let role = live_role(store, &args.role_id)?;
+                        let row = role_terminal(store, &role)?;
+                        relaunch_generation(store, &role, &row, args)?;
+                        super::handovers::refuse(store, &role.id)?;
+                        super::moves::refuse_moving(&session)?;
+                        let location = role_location(service, store, &project, &role_cwd(&row))?;
+                        if location.cwd != launch.row.cwd_canonical {
+                            return Err(error(
+                                ErrorCode::Conflict,
+                                "The role checkout changed",
+                                true,
+                                json!({}),
+                            ));
+                        }
+                        let _ = person_stop::check_release(
+                            store,
+                            &role,
+                            launch.person_stop_release.as_deref(),
+                        )?;
+                    }
                     if promotion.is_some() {
                         let current = live_role(store, &args.role_id)?;
                         let row = role_terminal(store, &current)?;
@@ -5184,13 +5332,17 @@ impl Manager {
         }
     }
 
-    fn wait_and_fence<'a>(
+    fn wait_and_fence<'a, 'order>(
         &self,
         service: &Service,
         store: &SharedStore,
         session: &'a Session,
-        wait_ms: u32,
-        stop: dialogue_mode::Stop<'_>,
+        (wait_ms, stop): (u32, dialogue_mode::Stop<'_>),
+        (operations, order, payer): (
+            &'order Mutex<()>,
+            &mut Option<MutexGuard<'order, ()>>,
+            Option<&PausePayer<'_>>,
+        ),
         recheck: impl Fn(&Store) -> Result<()>,
     ) -> Result<MutexGuard<'a, ()>> {
         // The pristine path takes the lifecycle lock immediately and rechecks that nobody else
@@ -5199,74 +5351,109 @@ impl Manager {
             (!matches!(stop, dialogue_mode::Stop::Pristine)).then(|| session.pending_stop());
         let dialogue_resume = matches!(stop, dialogue_mode::Stop::ModeSwitch { .. });
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
+        let mut read_at_pause: Option<(_, PayerRead)> = None;
         loop {
             self.check_stopping()?;
             if service.status_data().core.state == CoreState::Stopping {
                 return Err(crate::ipc::Fault::ShuttingDown.into_error());
             }
             let fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+            if let Some(payer) = payer {
+                payer.check_stop(session)?;
+            }
             let process = session.running();
-            let refusal = {
-                let store = store.lock().expect("store poisoned");
-                if (wait_ms == 0 && !dialogue_resume) || process.is_none() {
-                    recheck(&store)?;
+            let guard = store.lock().expect("store poisoned");
+            let mut refusal = crate::pty::rest::refused(false);
+            let paused = if let Some(process) =
+                process.as_ref().filter(|_| wait_ms > 0 || dialogue_resume)
+            {
+                if let dialogue_mode::Stop::ModeSwitch { model } = stop
+                    && process.in_dialogue()
+                {
+                    if process.blocks_dialogue_switch() {
+                        return Err(refusal);
+                    }
+                    let adapter = guard
+                        .claude_generation(&session.id, process.generation)
+                        .map_err(store_failure)?;
+                    if !adapter.is_some_and(|adapter| {
+                        adapter.binding.session.verification == AdapterVerification::Verified
+                            && matches!(
+                                adapter.binding.state,
+                                AdapterState::WaitingInput | AdapterState::AtLimit
+                            )
+                            && (!adapter.ownership_delivery_unconfirmed()
+                                || adapter.copy_turn_finished == Some(true))
+                    }) {
+                        return Err(refusal);
+                    }
+                    let last_write = process.writer.last_write();
+                    if process.writer.line_stands() {
+                        return Err(crate::pty::rest::refused(true));
+                    }
+                    recheck(&guard)?;
+                    return if process.stop_for_mode_switch(last_write, model)? {
+                        Ok(fence)
+                    } else {
+                        Err(refusal)
+                    };
+                }
+                if let Some(adapter) = guard
+                    .claude_generation(&session.id, process.generation)
+                    .map_err(store_failure)?
+                {
+                    let last_write = process.writer.last_write();
+                    refusal = crate::pty::rest::not_idle(&adapter, &process.writer);
+                    crate::pty::rest::stands(&adapter, &process.writer, last_write)
+                        .then_some(Some((process.generation, last_write)))
+                } else {
+                    None
+                }
+            } else {
+                Some(None)
+            };
+            if let Some(stamp) = paused {
+                if let Some(payer) = payer {
+                    if Instant::now() >= deadline {
+                        return Err(refusal);
+                    }
+                    match read_at_pause.take() {
+                        Some((checked, latest)) if checked == stamp => {
+                            let (account, latest) = latest?;
+                            payer.check(&guard, &account, latest)?;
+                        }
+                        _ => {
+                            // The person can still stop while Codex history is being read.
+                            drop(guard);
+                            drop(fence);
+                            drop(order.take());
+                            #[cfg(test)]
+                            self.pass_read();
+                            let latest = payer.read(service, store);
+                            *order = Some(operations.lock().expect("role operations poisoned"));
+                            read_at_pause = Some((stamp, latest));
+                            continue;
+                        }
+                    }
+                }
+                recheck(&guard)?;
+                if let Some((_, last_write)) = stamp {
+                    let process = process.as_ref().ok_or_else(internal)?;
+                    let stopped = match stop {
+                        dialogue_mode::Stop::ModeSwitch { model } => {
+                            process.stop_for_mode_switch(last_write, model)?
+                        }
+                        _ => process.writer.stop_if_unchanged(last_write),
+                    };
+                    if stopped {
+                        return Ok(fence);
+                    }
+                } else {
                     return Ok(fence);
                 }
-                let mut refusal = crate::pty::rest::refused(false);
-                if let Some(process) = process {
-                    if let dialogue_mode::Stop::ModeSwitch { model } = stop
-                        && process.in_dialogue()
-                    {
-                        if process.managed_busy() {
-                            return Err(refusal);
-                        }
-                        let adapter = store
-                            .claude_generation(&session.id, process.generation)
-                            .map_err(store_failure)?;
-                        if !adapter.is_some_and(|adapter| {
-                            adapter.binding.session.verification == AdapterVerification::Verified
-                                && matches!(
-                                    adapter.binding.state,
-                                    AdapterState::WaitingInput | AdapterState::AtLimit
-                                )
-                                && (!adapter.ownership_delivery_unconfirmed()
-                                    || adapter.copy_turn_finished == Some(true))
-                        }) {
-                            return Err(refusal);
-                        }
-                        let last_write = process.writer.last_write();
-                        if process.writer.line_stands() {
-                            return Err(crate::pty::rest::refused(true));
-                        }
-                        recheck(&store)?;
-                        return if process.stop_for_mode_switch(last_write, model)? {
-                            Ok(fence)
-                        } else {
-                            Err(refusal)
-                        };
-                    }
-                    if let Some(adapter) = store
-                        .claude_generation(&session.id, process.generation)
-                        .map_err(store_failure)?
-                    {
-                        let last_write = process.writer.last_write();
-                        if crate::pty::rest::stands(&adapter, &process.writer, last_write) {
-                            recheck(&store)?;
-                            let stopped = match stop {
-                                dialogue_mode::Stop::ModeSwitch { model } => {
-                                    process.stop_for_mode_switch(last_write, model)?
-                                }
-                                _ => process.writer.stop_if_unchanged(last_write),
-                            };
-                            if stopped {
-                                return Ok(fence);
-                            }
-                        }
-                        refusal = crate::pty::rest::not_idle(&adapter, &process.writer);
-                    }
-                }
-                refusal
-            };
+            }
+            read_at_pause = None;
+            drop(guard);
             drop(fence);
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -6426,40 +6613,70 @@ pub(crate) fn resolved_codex_payer(
         return None;
     }
     let (role_id, project_id) = (args.role_id.as_deref()?, args.project_id.as_deref()?);
-    let account_id = resolved.account_id.as_str();
-    let (account, session, cwd) = {
-        let shared = service.store_handle()?;
-        let store = shared.lock().expect("store poisoned");
-        let role = store.role(role_id).ok()??;
-        if role.project_id != project_id {
-            return None;
-        }
-        let (session, cwd) = codex_role_conversation(&store, &role, account_id, None)?;
-        (store.account(account_id).ok()??, session, cwd)
-    };
-    super::moves::paid_elsewhere(service, &account, Some(&session), &cwd)
+    CodexHistory::read_payer(
+        service,
+        resolved_codex_history(service, resolved, role_id, project_id),
+    )
 }
 
-fn codex_role_conversation(
-    store: &Store,
-    role: &AdapterRole,
-    account: &str,
-    generation: Option<u64>,
-) -> Option<(String, PathBuf)> {
-    if role.removed_at.is_some() {
-        return None;
-    }
-    let binding = verified_binding(role).ok()?;
-    if binding.client != AccountClient::Codex || !binding.resumable {
-        return None;
-    }
-    let row = role_terminal(store, role).ok()?;
-    if generation.is_some_and(|expected| row.generation != expected)
-        || resume_source(store, &row, binding).ok()?.as_deref() != Some(account)
+fn resolved_codex_history(
+    service: &Service,
+    resolved: &AccountBinding,
+    role_id: &str,
+    project_id: &str,
+) -> Result<Option<(AccountRecord, CodexHistory)>> {
+    let shared = service.store_handle().ok_or_else(internal)?;
+    let store = shared.lock().map_err(|_| internal())?;
+    let Some(role) = store.role(role_id).map_err(store_failure)? else {
+        return Ok(None);
+    };
+    if role.removed_at.is_some()
+        || role.project_id != project_id
+        || !role.session.as_ref().is_some_and(saved_codex_session)
     {
-        return None;
+        return Ok(None);
     }
-    Some((binding.id.clone()?, row.cwd_canonical.as_path().to_owned()))
+    let Some(row) = codex_history_terminal(&store, &role)? else {
+        return Ok(None);
+    };
+    let pristine;
+    let binding = match verified_binding(&role) {
+        Ok(binding) => binding,
+        Err(_) => {
+            let Some(idle) = service.pty.pristine_resume(service, &store, &row, &role)? else {
+                return Ok(None);
+            };
+            pristine = idle;
+            &pristine.binding
+        }
+    };
+    let source = resume_source(&store, &row, binding)?;
+    let cwd = role_location(service, &store, project_id, &role_cwd(&row))?;
+    let Some(mut history) =
+        CodexHistory::for_resume(service, &store, &row, binding, source, cwd.cwd.as_path())?
+    else {
+        return Ok(None);
+    };
+    // The last drain can miss a rollout that is present again when a person presses Resume.
+    history.check_rollout = !binding.resumable;
+    let account_id = &resolved.account_id;
+    let account = store
+        .account(account_id)
+        .map_err(store_failure)?
+        .ok_or_else(|| not_found("account", account_id))?;
+    Ok(Some((account, history)))
+}
+
+fn saved_codex_session(binding: &AdapterSession) -> bool {
+    binding.client == AccountClient::Codex && binding.id.is_some()
+}
+
+fn codex_history_terminal(store: &Store, role: &AdapterRole) -> Result<Option<TerminalRecord>> {
+    let Some(id) = role.terminal_id.as_deref() else {
+        return Ok(None);
+    };
+    let row = terminal(store, id)?;
+    Ok((row.state != State::Closed).then_some(row))
 }
 
 /// The finished offer can name the exact conversation's payer independently of the account's credits.
@@ -6467,7 +6684,7 @@ fn finish_limit_offer(
     service: &Service,
     store: &SharedStore,
     mut refusal: Failure,
-    conversation: Option<impl FnOnce(&Store, &str) -> Option<CodexHistory>>,
+    conversation: Option<CodexHistory>,
 ) -> Failure {
     let Some(conversation) = conversation else {
         return refusal;
@@ -6484,17 +6701,15 @@ fn finish_limit_offer(
     let Some(id) = refusal.details.get("account_id").and_then(Value::as_str) else {
         return refusal;
     };
-    let history = {
-        let store = store.lock().expect("store poisoned");
-        store
+    let history = (|| -> Result<_> {
+        let store = store.lock().map_err(|_| internal())?;
+        let account = store
             .account(id)
-            .ok()
-            .flatten()
-            .filter(|row| row.account.client == AccountClient::Codex)
-            .and_then(|account| Some((account, conversation(&store, id)?)))
-    };
-    if let Some((account, history)) = history
-        && let Some(payer) = history.payer(service, &account)
+            .map_err(store_failure)?
+            .ok_or_else(|| not_found("account", id))?;
+        Ok((account.account.client == AccountClient::Codex).then_some((account, conversation)))
+    })();
+    if let Some(payer) = CodexHistory::read_payer(service, history)
         && let Some(offer) = refusal
             .details
             .get_mut(offer)
@@ -6522,11 +6737,14 @@ fn check_transcript(home: &Path, binding: &AdapterSession) -> Result<()> {
         .id
         .as_deref()
         .ok_or_else(|| not_resumable("pending"))?;
-    if !Transcript::find_for(binding.client, home, id).is_ok_and(|transcript| transcript.is_some())
-    {
+    if !transcript_exists(binding.client, home, id) {
         return Err(not_resumable("missing"));
     }
     Ok(())
+}
+
+fn transcript_exists(client: AccountClient, home: &Path, id: &str) -> bool {
+    Transcript::find_for(client, home, id).is_ok_and(|transcript| transcript.is_some())
 }
 
 fn resume_registration(

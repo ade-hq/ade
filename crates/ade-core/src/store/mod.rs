@@ -1,6 +1,7 @@
 //! Durable core state (core IPC §6). Callers publish events after a successful
 //! commit; the event journal lives in memory (§7.3).
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -169,9 +170,52 @@ impl std::error::Error for StoreError {
     }
 }
 
+/// How long to retry a write after SQLite first reports another writer's lock.
+pub(crate) const WRITE_RETRY_WINDOW: std::time::Duration = std::time::Duration::from_millis(1_250);
+/// The pause between retries, with the store free for other work.
+pub(crate) const WRITE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StoreAttempt {
+    pub held: bool,
+    pub committed: bool,
+}
+
+thread_local! {
+    static STORE_ATTEMPT: Cell<StoreAttempt> =
+        const { Cell::new(StoreAttempt { held: false, committed: false }) };
+}
+
+/// Record SQLite lock refusals and receipt-free commits on this thread. Callers often translate
+/// the SQLite error, and a read needed for the reply can fail after the requested write commits.
+pub(crate) fn store_attempt<T>(work: impl FnOnce() -> T) -> (T, StoreAttempt) {
+    let outer = STORE_ATTEMPT.replace(StoreAttempt::default());
+    let result = work();
+    let attempt = STORE_ATTEMPT.get();
+    STORE_ATTEMPT.set(StoreAttempt {
+        held: outer.held || attempt.held,
+        committed: outer.committed || attempt.committed,
+    });
+    (result, attempt)
+}
+
+fn note_store_commit() {
+    STORE_ATTEMPT.set(StoreAttempt {
+        committed: true,
+        ..STORE_ATTEMPT.get()
+    });
+}
+
 impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Sqlite(error)
+        let error = Self::Sqlite(error);
+        if error.busy() {
+            STORE_ATTEMPT.set(StoreAttempt {
+                held: true,
+                ..STORE_ATTEMPT.get()
+            });
+        }
+        error
     }
 }
 
@@ -627,6 +671,9 @@ pub struct Store {
     /// Hears of each commit of usage buckets (usage.md 5.6).
     usage_sink: Option<UsageSink>,
     pub(crate) account_reading_fresh_ms: i64,
+    /// For cases: the limit of the handler that waits for another connection's lock.
+    #[cfg(test)]
+    lock_wait: std::time::Duration,
     /// Fields drop in order: the instance lock goes only after `connection` has closed.
     _instance: Option<Arc<InstanceGuard>>,
 }

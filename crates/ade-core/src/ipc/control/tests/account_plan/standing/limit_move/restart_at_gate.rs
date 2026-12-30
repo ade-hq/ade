@@ -1550,3 +1550,96 @@ async fn gate_restart_hands_over_once_when_only_another_client_has_room() {
         "Codex started again on the second restart"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_monitor_commits_a_refused_gate_end_and_duty_moves_once() {
+    retry_gate_end(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_gate_commits_its_own_refused_end_and_moves_once() {
+    retry_gate_end(true).await;
+}
+
+async fn retry_gate_end(by_gate: bool) {
+    let mut scene = Scene::new().await;
+    let (work, _lead) = give_work(&mut scene).await;
+    let (mut events, _) = scene.core.hello(scene.core.owner_pid, None, FEATURES).await;
+    events.keep_events();
+    ok(&events
+        .req("events.subscribe", json!({"topics":["accounts"]}))
+        .await);
+    scene.at_ceiling(99).await;
+    let service = scene.core.service();
+    let monitor = crate::pty::tests_hook::park_at("before monitor retries end", scene.id());
+    let database = scene.core.db();
+    database
+        .execute_batch(
+            "CREATE TRIGGER deny_gate_end BEFORE INSERT ON gate_continuations
+         BEGIN SELECT RAISE(ABORT, 'refuse the gate end'); END;",
+        )
+        .unwrap();
+    scene.enforce().await.unwrap();
+    assert!(
+        monitor.parks_within(BOUND),
+        "monitor did not find the retained end"
+    );
+    let before = store(&scene.core)
+        .lock()
+        .unwrap()
+        .generation(scene.id(), 1)
+        .unwrap()
+        .unwrap();
+    assert!(before.ended_at.is_none(), "{before:?}");
+    assert!(!service.gate_restart_held(scene.id(), 1));
+    assert!(scene.moves().is_empty());
+    assert!(work.told(&scene.core).is_empty());
+    database
+        .execute_batch("DROP TRIGGER deny_gate_end")
+        .unwrap();
+
+    // Block the choice until the test can identify the single owner of this move.
+    let (started, choice) = mpsc::sync_channel(1);
+    let (release, held) = mpsc::channel::<()>();
+    after_choice::set(&scene.pair.project, move |account| {
+        started.send(account.to_owned()).unwrap();
+        let _ = held.recv_timeout(BOUND);
+    });
+    let check = by_gate.then(|| scene.enforce());
+    if !by_gate {
+        monitor.open();
+    }
+    let chosen = choice.recv_timeout(BOUND);
+    let deferred = service.gate_restart_held(scene.id(), 1);
+    if by_gate {
+        monitor.open();
+    }
+    release.send(()).unwrap();
+    assert_eq!(
+        chosen.expect("one choice on this core"),
+        scene.pair.second.id
+    );
+    assert_eq!(deferred, !by_gate, "only a monitor retry needs duty");
+    let _successor = scene.resume_on(&scene.pair.second).await;
+    if let Some(check) = check {
+        check.await.unwrap();
+    }
+    scene.stays(&[1, 2]).await;
+    scene.gate_ended_source("project_threshold");
+    assert_eq!(scene.moves().len(), 1);
+    assert!(!service.gate_restart_held(scene.id(), 1));
+    assert!(work.told(&scene.core).is_empty(), "the worker resumed");
+    ok(&events.req("core.status", json!({})).await);
+    let completions = events
+        .pending_events
+        .as_ref()
+        .unwrap()
+        .iter()
+        .filter(|event| {
+            event["name"] == "account.move.updated"
+                && event["data"]["move"]["terminal_id"] == scene.id()
+                && event["data"]["move"]["state"] == "done"
+        })
+        .count();
+    assert_eq!(completions, 1, "one completed move notice");
+}

@@ -2350,6 +2350,8 @@ function createRoleTab(props: RoleTabHeaderProps) {
       }
     },
   );
+  const savingSetting = () =>
+    pressedIn("setting") && props.controls.action.running();
   const replace = (request: HandoverSubmit) => {
     const sandbox = replacementSandbox();
     if (replaceSandboxBlock()) return;
@@ -4133,6 +4135,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
                 anchored
                 value={props.controls.savedSandbox(agent().role_id)}
                 busy={props.controls.busy()}
+                saving={savingSetting()}
                 capability={props.controls.worktreeSandbox()}
                 change={(mode) =>
                   saveInWindow(() =>
@@ -4146,6 +4149,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
                 anchored
                 value={saved().language}
                 busy={props.controls.busy()}
+                saving={savingSetting()}
                 note={languageNote()}
                 change={(language) =>
                   saveInWindow(() =>
@@ -4162,6 +4166,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
                 client={agent().client}
                 value={saved().permission}
                 busy={props.controls.busy()}
+                saving={savingSetting()}
                 note={permissionNote()}
                 folderTrustOff={props.controls.folderTrustOff()}
                 clientPrompts={clientPrompts()}
@@ -4178,6 +4183,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
                 present={agent().client}
                 planAtLimit={accountPlan.atLimit()}
                 busy={props.controls.busy()}
+                saving={savingSetting()}
                 change={(chosen) =>
                   saveInWindow(() =>
                     props.controls.setProfile(agent().role_id, {

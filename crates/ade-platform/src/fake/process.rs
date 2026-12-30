@@ -83,6 +83,13 @@ impl FakeTree {
     }
 }
 
+impl super::FakeHandle {
+    /// Run before a root status read, outside the simulated machine's lock.
+    pub fn before_try_wait(&self, hook: impl Fn() + Send + Sync + 'static) {
+        assert!(self.world.before_try_wait.set(Box::new(hook)).is_ok());
+    }
+}
+
 impl ProcessTree for FakeTree {
     fn identity(&self) -> &ProcessIdentity {
         &self.identity
@@ -154,6 +161,9 @@ impl ProcessTree for FakeTree {
     }
 
     fn try_wait(&self) -> Result<Option<ExitStatus>, PlatformError> {
+        if let Some(hook) = self.inst.world.before_try_wait.get() {
+            hook();
+        }
         Ok(self.inst.world.lock().root_status(self.unit))
     }
 

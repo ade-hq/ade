@@ -235,6 +235,7 @@ impl Store {
                 params![project, account],
             )?;
         }
+        super::note_store_commit();
         Ok(())
     }
 }

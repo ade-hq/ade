@@ -17,6 +17,14 @@ pub(super) enum Work {
 pub(super) type Holds = Mutex<BTreeMap<GateKey, Work>>;
 
 impl Service {
+    pub(crate) fn defer_gate_move(&self, terminal: &str, generation: u64) {
+        self.gate_restarts
+            .lock()
+            .expect("gate restart holds poisoned")
+            .entry((terminal.to_owned(), generation))
+            .or_insert(Work::Decide);
+    }
+
     #[cfg(test)]
     pub(crate) fn test_tick_gate_restarts(self: &Arc<Self>) {
         tick(self);

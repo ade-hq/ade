@@ -1912,8 +1912,7 @@ fn a_binding_unverified_after_the_resume_hook_rolls_the_move_back() {
     setup.fixture.mv_wait(&started["move_id"], "verifying");
     let current = generation + 1;
 
-    // A second role's launch holds the project lock needed to commit the move.
-    // The target's adapter can still receive both reports under its own tab lock.
+    // Keep the concurrent launch, but planning no longer holds the project lock.
     let (reached, planning) = mpsc::channel();
     let (release, resume) = mpsc::channel();
     *pause.lock().unwrap() = Some((reached, resume));
@@ -1927,13 +1926,29 @@ fn a_binding_unverified_after_the_resume_hook_rolls_the_move_back() {
     planning
         .recv_timeout(BOUND)
         .expect("the sibling's launch planning");
+    // This resume has no ownership prompt. Once verifying, the move first
+    // checks the live process with the adapter snapshot read from the hook.
+    // Let the second report land before the move can enter done.
+    let (seen, snapshot) = mpsc::channel();
+    let (commit, proceed) = mpsc::channel();
+    let once = Mutex::new(Some((seen, proceed)));
+    setup.fixture.machine.before_try_wait(move || {
+        if std::thread::current().name() == Some("account-move")
+            && let Some((seen, proceed)) = once.lock().unwrap().take()
+        {
+            seen.send(()).unwrap();
+            proceed.recv_timeout(BOUND).expect("the second report");
+        }
+    });
     let carried = setup.carried();
     setup.resume_confirmed(current, &carried);
     assert_eq!(
         setup.fixture.mv_tab(&tab)["agent"]["session"]["verification"],
         "verified"
     );
+    snapshot.recv_timeout(BOUND).expect("the first proof read");
     setup.unverify(current);
+    commit.send(()).unwrap();
     release.send(()).unwrap();
     ok(setup.fixture.core.read(&mut *sibling));
 

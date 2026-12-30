@@ -377,6 +377,7 @@ impl Store {
         let transaction = self.connection.unchecked_transaction()?;
         self.apply_and_tell(changes)?;
         transaction.commit()?;
+        super::note_store_commit();
         Ok(())
     }
 

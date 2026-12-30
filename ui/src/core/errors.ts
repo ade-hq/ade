@@ -265,6 +265,12 @@ export function coreDetail(
     .join(" · ");
 }
 
+/** An answer to an agent whose stop did not end in time: the agent has not got it. */
+export const isStillStopping = (
+  code: string,
+  details: Record<string, unknown>,
+): boolean => code === "timeout" && details.what === "stop";
+
 /** A screen's own line for a code, before the general ones. */
 export type ErrorTexts = (
   code: string,
@@ -281,6 +287,15 @@ export function describeError(
   const own = (code: string, of: Record<string, unknown>) =>
     texts?.(code, of) ??
     reasonText(code, of) ??
+    // A core that has not opened its store says `locked` too, and there a press does not help.
+    (code === "store_unavailable" &&
+    of.state === "locked" &&
+    error instanceof CoreError &&
+    error.payload.retryable &&
+    !error.payload.admitted
+      ? text.storeHeld
+      : undefined) ??
+    (isStillStopping(code, of) ? text.answerUnheard : undefined) ??
     (code === "unsupported" &&
     of.what === "managed_dialogue" &&
     of.reason === undefined

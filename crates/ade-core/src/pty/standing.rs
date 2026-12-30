@@ -1385,6 +1385,10 @@ impl Manager {
         self.park("a read")
     }
 
+    pub(crate) fn park_codex_payer_busy(&self) -> Arc<Gate> {
+        self.park("codex payer sqlite busy")
+    }
+
     pub(crate) fn pass_read(&self) {
         self.pass_gate("a read");
     }
@@ -1401,13 +1405,19 @@ impl Manager {
         gate
     }
 
-    pub(super) fn pass_gate(&self, id: &str) {
+    pub(crate) fn pass_codex_payer_busy(&self) -> bool {
+        self.pass_gate("codex payer sqlite busy")
+    }
+
+    pub(super) fn pass_gate(&self, id: &str) -> bool {
         let mut parked = self.standing.parked.lock().expect("gates poisoned");
         let gate = parked.remove(id);
         drop(parked);
         if let Some(gate) = gate {
             gate.park();
+            return true;
         }
+        false
     }
 
     pub(crate) fn age_reset_asks(&self, by: i64) {

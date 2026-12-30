@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::Environment;
@@ -32,6 +32,7 @@ pub enum FakeContainment {
 }
 
 pub(crate) struct World {
+    pub(crate) before_try_wait: OnceLock<Box<dyn Fn() + Send + Sync>>,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -202,6 +203,7 @@ pub(crate) fn killed_by(signal: Signal) -> ExitStatus {
 impl World {
     pub(crate) fn new(containment: FakeContainment) -> Arc<World> {
         Arc::new(World {
+            before_try_wait: OnceLock::new(),
             state: Mutex::new(State {
                 next_pid: 4000,
                 exiting: BTreeSet::new(),

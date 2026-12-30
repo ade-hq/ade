@@ -40,8 +40,8 @@ use crate::{
     events::Hub,
     git::{self, GitContext, GitRunner, RepositoryQueue},
     ipc::{self, Authentication, Decoder, Local, connection},
-    pty::Manager,
-    store::{Store, StoreError, UnitKind, daily},
+    pty::{Manager, lifecycle::REFUSED_PAUSE},
+    store::{Store, StoreError, UnitKind, daily, store_attempt},
     wire::{
         agents::RolePermission,
         common::{CoreInfo, CoreState, EnvInfo, EnvironmentSource, GitInfo, StoreInfo, StoreState},
@@ -1283,10 +1283,12 @@ async fn accept_local(
 
 /// A timer of `supervise` that works on a blocking thread. No pass starts while the last one still
 /// runs: where another program holds the database, passes would queue up for the core's store
-/// lock, each to wait for that program in its turn, and a person's request behind them. What a
-/// pass that did not start would have done is still owed to the next one.
+/// lock, each to wait for that program in its turn, and a person's request behind them. For the
+/// same reason the timer rests after a pass that met such a database, so no request stands behind
+/// two passes of one timer. What a pass that did not start would have done is still owed to the
+/// next one.
 #[derive(Default)]
-struct Timer(Arc<tokio::sync::Mutex<()>>);
+struct Timer(Arc<tokio::sync::Mutex<Option<Instant>>>);
 
 impl Timer {
     fn pass(
@@ -1296,13 +1298,19 @@ impl Timer {
         work: impl FnOnce(&Arc<Service>) + Send + 'static,
     ) {
         // This lock is let go on every way out of the pass, and a panic does not poison it.
-        let Ok(running) = self.0.clone().try_lock_owned() else {
+        let Ok(mut rests_until) = self.0.clone().try_lock_owned() else {
             return;
         };
+        if rests_until.is_some_and(|until| Instant::now() < until) {
+            return;
+        }
         let service = service.clone();
         clients.spawn_blocking(move || {
-            let _running = running;
-            work(&service);
+            *rests_until = None;
+            let ((), attempt) = store_attempt(|| work(&service));
+            if attempt.held {
+                *rests_until = Some(Instant::now() + REFUSED_PAUSE);
+            }
         });
     }
 }

@@ -1170,18 +1170,18 @@ impl Manager {
                     && check.as_ref().is_some_and(|check| {
                         crate::store::gate_continuations::recoverable(check.kind)
                     });
-                self.finalize_stopped(
+                self.finish_generation(
                     service,
                     store,
                     session,
-                    process.clone(),
-                    StoppedGeneration {
+                    &process,
+                    || StoppedGeneration {
                         end: stop_generation(&process, self.grace),
                         reason: EndReason::Closed,
                         record_drain: false,
                         continue_gate,
                     },
-                    None,
+                    EndWriter::Gate,
                 )?;
                 drop(_fence);
                 drop(_order);
