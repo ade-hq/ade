@@ -714,3 +714,357 @@ for (const [language, catalog] of [
     },
   );
 }
+
+async function expectResumableControlsFit(
+  surface: Locator,
+  selectors: string,
+  context: string,
+) {
+  const layout = await surface.evaluate((element, selectors) => {
+    const inside = (part: DOMRect, room: DOMRect) =>
+      part.left >= room.left &&
+      part.right <= room.right &&
+      part.top >= room.top &&
+      part.bottom <= room.bottom;
+    const overlaps = (a: DOMRect, b: DOMRect) =>
+      a.left < b.right &&
+      b.left < a.right &&
+      a.top < b.bottom &&
+      b.top < a.bottom;
+    const room = element.getBoundingClientRect();
+    const viewportWidth = document.documentElement.clientWidth;
+    const parts = [...element.querySelectorAll(selectors)]
+      .map((part) => ({
+        part,
+        name: part.getAttribute("aria-label") || part.textContent!.trim(),
+        box: part.getBoundingClientRect(),
+      }))
+      .filter(({ box }) => box.width > 0 && box.height > 0);
+    const outside = parts
+      .filter(({ part, box }) => {
+        const group = part.closest(".role-views");
+        return (
+          !inside(box, room) ||
+          box.left < 0 ||
+          box.right > viewportWidth ||
+          (group && !inside(box, group.getBoundingClientRect()))
+        );
+      })
+      .map(({ name }) => name);
+    const collisions = parts.flatMap(({ name, box }, index) =>
+      parts
+        .slice(index + 1)
+        .filter((other) => overlaps(box, other.box))
+        .map((other) => [name, other.name]),
+    );
+    const crowdedTitle = parts
+      .filter(({ part, box }) => {
+        const title = part.closest(".role-tab-title");
+        return title && !inside(box, title.getBoundingClientRect());
+      })
+      .map(({ name }) => name);
+    const clippedIcons: string[] = [];
+    const clippedLabels: string[] = [];
+    const brokenWords: string[] = [];
+    const range = document.createRange();
+    for (const { part, name, box } of parts) {
+      const label = part.querySelector(".role-action-label") ?? part;
+      const labelBox = label.getBoundingClientRect();
+      if (label !== part) {
+        if (!inside(labelBox, box)) clippedLabels.push(name);
+        const icon = part.querySelector("svg.icon")?.getBoundingClientRect();
+        if (icon && (!inside(icon, box) || overlaps(icon, labelBox))) {
+          clippedIcons.push(name);
+        }
+      }
+      if (
+        !part.matches(
+          ".role-tab-start-actions button, .role-views button, .role-tab-state, .client-name, .role-tab-title > h5:not(.visually-hidden)",
+        )
+      ) {
+        continue;
+      }
+      // Allow a phrase to wrap at spaces. A whole word must fit on one line.
+      const words = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+      while (words.nextNode()) {
+        const node = words.currentNode;
+        if (node.parentElement?.closest(".visually-hidden")) continue;
+        for (const word of (node.textContent ?? "").matchAll(/\S+/gu)) {
+          range.setStart(node, word.index);
+          range.setEnd(node, word.index + word[0].length);
+          const lines = [...range.getClientRects()];
+          if (
+            lines.length !== 1 ||
+            lines.some((line) => !inside(line, labelBox) || !inside(line, box))
+          ) {
+            brokenWords.push(`${name}: ${word[0]}`);
+          }
+        }
+      }
+    }
+    return {
+      horizontalOverflow: element.scrollWidth - element.clientWidth,
+      outside,
+      collisions,
+      crowdedTitle,
+      clippedIcons,
+      clippedLabels,
+      brokenWords,
+    };
+  }, selectors);
+
+  expect.soft(layout, context).toEqual({
+    horizontalOverflow: 0,
+    outside: [],
+    collisions: [],
+    crowdedTitle: [],
+    clippedIcons: [],
+    clippedLabels: [],
+    brokenWords: [],
+  });
+}
+
+for (const [language, catalog] of [
+  ["ru", ru],
+  ["en", en],
+] as const) {
+  for (const managed of [false, true]) {
+    for (const [width, height] of [
+      [800, 600],
+      [1024, 950],
+      [1200, 900],
+    ] as const) {
+      test(
+        `ADE-1186 stopped resumable Claude controls fit at ${width}×${height} (${language}, ${managed ? "managed" : "unmanaged"})`,
+        {
+          tag: "@webkit",
+          annotation: [
+            {
+              type: "why-widths",
+              description:
+                "The short header at 800, the project rail at 1024, and the split at 1200 leave different room for the actions.",
+            },
+            {
+              type: "why-languages",
+              description:
+                "The two launch labels and the view switch need different widths in Russian and English.",
+            },
+          ],
+        },
+        async ({ page }) => {
+          await page.setViewportSize({ width, height });
+          await page.addInitScript(
+            (value) => localStorage.setItem("ade.ui.language.v1", value),
+            language,
+          );
+          const { stopped } = roleStates();
+          const agent = stopped.agent!;
+          await addControlCore(page, {
+            available: true,
+            approvals: [],
+            sessions: [],
+            consents: [],
+            terminals: [
+              {
+                ...stopped,
+                agent: {
+                  ...agent,
+                  notes: managed ? ["managed_dialogue"] : [],
+                  session: {
+                    ...agent.session,
+                    verification: "verified",
+                    resumable: true,
+                  },
+                },
+              },
+            ],
+            dialogueTurn: null,
+          });
+          await page.goto(
+            "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+          );
+
+          const labels = catalog.terminal;
+          const header = page.locator(".terminal-head");
+          const roleHeader = header.locator(".role-tab-header");
+          const tab = header.locator(".terminal-tab[aria-selected=true]");
+          await expect(tab).toHaveAttribute("data-terminal", workerTerminal);
+          await expect(tab).toHaveAttribute("data-state", "exited");
+          const tabName = tab.locator(".terminal-tab-name");
+          await expect(tabName).toHaveText(
+            labels.option(stopped.title, stopped.position),
+          );
+          if (width === 800) {
+            await expect(header).toHaveAttribute("data-compact", "");
+            await expect(
+              roleHeader.getByRole("button", {
+                name: labels.role.details,
+                exact: true,
+              }),
+            ).toBeVisible();
+          } else {
+            await expect(
+              roleHeader.locator(".role-tab-title .client-name"),
+            ).toBeVisible();
+          }
+
+          const group = header.getByRole("group", {
+            name: labels.dialogue.views,
+            exact: true,
+          });
+          await expect(group.getByRole("button")).toHaveCount(managed ? 2 : 3);
+          const names = {
+            dialogue: labels.dialogue.dialogueView,
+            terminal: labels.dialogue.terminalView,
+            letters: labels.letters.title,
+          };
+          const continueName = managed
+            ? labels.dialogue.mode.continueTerminal
+            : labels.dialogue.mode.continueDialogue;
+          const terminal = page.locator(".role-view-terminal");
+          const dialogue = page.locator(".role-view-dialogue");
+          const letters = page.locator(".agent-letters");
+          const fixedControls = ["switch", "more", "plus", "chevron"] as const;
+          const actionButtons = ".role-tab-start-actions button";
+          const roleParts = [
+            actionButtons,
+            ".role-tab-more",
+            ".terminals-bar > .terminal-new",
+            ".terminals-bar > .more-menu > button",
+            ".role-views > button",
+            ".role-summary > .role-details > button",
+            ".role-summary > .role-tab-state",
+            ".role-tab-title > :is(.client-name, .role-tab-state)",
+            ".role-tab-title > h5:not(.visually-hidden)",
+          ].join(", ");
+          const titlePlacement = () =>
+            tabName.evaluate((name) => {
+              const head = name.closest(".terminal-head")!;
+              const { x, y, width, height } = name.getBoundingClientRect();
+              return {
+                x,
+                y: y - head.getBoundingClientRect().y,
+                width,
+                height,
+              };
+            });
+          let reference:
+            | {
+                controls: Awaited<ReturnType<typeof headerBoxes>>;
+                title: Awaited<ReturnType<typeof titlePlacement>>;
+              }
+            | undefined;
+
+          for (const view of ["dialogue", "terminal", "letters"] as const) {
+            if (managed && view === "terminal") continue;
+            await test.step(names[view], async () => {
+              const button = group.getByRole("button", {
+                name: names[view],
+                exact: true,
+              });
+              await button.click();
+              await expect(button).toHaveAttribute("aria-pressed", "true");
+              await expect(
+                group.getByRole("button", { pressed: true }),
+              ).toHaveCount(1);
+              await expect(
+                roleHeader.locator(".role-tab-state[data-state=ended]:visible"),
+              ).toHaveCount(1);
+
+              const showTerminal =
+                view === "terminal" ||
+                (view === "dialogue" && !managed && width === 1200);
+              await expect(terminal).toBeVisible({ visible: showTerminal });
+              await expect(dialogue).toBeVisible({
+                visible: view === "dialogue",
+              });
+              await expect(letters).toBeVisible({
+                visible: view === "letters",
+              });
+
+              // At 1200 the unmanaged split puts both launch actions in the
+              // stopped terminal card. The header controls still stay put.
+              const surface = showTerminal
+                ? terminal.locator(".stopped-role")
+                : roleHeader;
+              const actions = surface.locator(".role-tab-start-actions");
+              const start = actions.getByRole("button", {
+                name: labels.role.start,
+                exact: true,
+              });
+              await expect(start).toBeVisible();
+              await expect(start.locator("svg.icon")).toBeVisible();
+              await expect(start.locator(".role-action-label")).toHaveText(
+                labels.role.start,
+              );
+              const alternate = actions.getByRole("button", {
+                name: continueName,
+                exact: true,
+              });
+              if (view === "letters") {
+                await expect(alternate).toHaveCount(0);
+              } else {
+                await expect(alternate).toBeVisible();
+              }
+              await page.evaluate(() => document.fonts.ready);
+
+              const controls = await headerBoxes(header);
+              const title = await titlePlacement();
+              for (const control of fixedControls) {
+                expect(
+                  controls[control],
+                  `${view} has ${control}`,
+                ).not.toBeNull();
+              }
+              const switchBox = controls.switch!;
+              expect
+                .soft(
+                  Math.abs(
+                    switchBox.x + switchBox.width - controls.contentRight,
+                  ),
+                  `${view} switch at header content right`,
+                )
+                .toBeLessThanOrEqual(1);
+              expect
+                .soft(title.width, `${view} role name width`)
+                .toBeGreaterThan(0);
+              expect
+                .soft(
+                  await tabName.evaluate(
+                    (name) => name.scrollWidth - name.clientWidth,
+                  ),
+                  `${view} role name fits its tab`,
+                )
+                .toBeLessThanOrEqual(0);
+              if (reference) {
+                for (const control of fixedControls) {
+                  expect
+                    .soft(controls[control], `${view} ${control} placement`)
+                    .toEqual(reference.controls[control]);
+                }
+                expect
+                  .soft(title, `${view} role name placement`)
+                  .toEqual(reference.title);
+              } else {
+                reference = { controls, title };
+              }
+
+              await expectResumableControlsFit(
+                roleHeader,
+                roleParts,
+                `${view} header`,
+              );
+              if (showTerminal) {
+                await expectResumableControlsFit(
+                  surface,
+                  actionButtons,
+                  `${view} stopped terminal card`,
+                );
+              }
+            });
+          }
+        },
+      );
+    }
+  }
+}
