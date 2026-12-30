@@ -15,6 +15,7 @@ use super::{
     claude_question::{Live, Start},
     claude_usage::gets_no_numbers,
     departure::By,
+    extra_usage::chatgpt_sign_in,
     gate::Gates,
     get, invalid,
     launch::plain_home,
@@ -232,6 +233,12 @@ pub(super) enum Whose {
     AgentsOwn,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChargeRule {
+    RequireNonMetered,
+    DeferToContinueGate,
+}
+
 /// The live check needed before recovering an agent's own session on this account.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnRecoveryRoute {
@@ -247,6 +254,13 @@ fn names_a_token(row: &AccountRecord, live: &AccountSignIn) -> bool {
     row.account.client == AccountClient::ClaudeCode
         && live.state == SignInState::SignedIn
         && live.method.as_deref() == Some("oauth_token")
+}
+
+fn same_sign_in_fields(previous: &AccountSignIn, live: &AccountSignIn) -> bool {
+    previous.state == live.state
+        && previous.method == live.method
+        && previous.identity == live.identity
+        && previous.plan == live.plan
 }
 
 /// The owner's word on the account, and the client's: ADE does not know the cost of one that the
@@ -279,10 +293,20 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> bool {
+        non_metered(row) && self.move_billing_route_verified(row, cwd, billing)
+    }
+
+    fn move_billing_route_verified(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> bool {
         let codex = CodexBilling::Move {
             openai: billing.codex_openai_thread,
         };
-        self.prepare_billing(row, cwd, &mut billing.env.clone(), codex, Whose::Any)
+        self.route_shown(row, cwd, &mut billing.env.clone(), codex, Whose::Any)
+            .is_ok()
     }
 
     /// Whether the token of a subscription pays there: it stands in the settings, and nothing beside
@@ -646,7 +670,15 @@ impl Service {
             }
             _ => {}
         }
-        if asks != Asks::Nothing
+        // On a Codex subscription with unknown charges, a live answer can identify a
+        // sign-in problem that the person needs to fix before checking charges.
+        let codex_sign_in_first = asks != Asks::Nothing
+            && request.client == AccountClient::Codex
+            && row.account.sign_in.state == SignInState::SignedIn
+            && !row.account.has_no_plan()
+            && row.account.overage == AccountOverage::Unknown;
+        if !codex_sign_in_first
+            && asks != Asks::Nothing
             && !request.by_hand
             && (request.client != AccountClient::ClaudeCode || !non_metered(&row))
             && self.extra_charges_need_reading(&row)
@@ -654,8 +686,15 @@ impl Service {
             let _ = self.read_limits_for_start(id);
             row = get(&handle.lock().expect("store poisoned"), id)?;
         }
+        // A key heard before the stop is the billing route, even if it broke the charge scope.
+        if request.client == AccountClient::Codex
+            && asks == Asks::Nothing
+            && self.accounts.proofs.names_a_key(&row)
+        {
+            return Err(by_key(may_spend(id, request.confirm_spend)));
+        }
         // 4. The target has a subscription with no extra charges and a plan sign-in now.
-        if !non_metered(&row) {
+        if !non_metered(&row) && !codex_sign_in_first {
             return Err(metered(&row, request.confirm_spend));
         }
         if let Some(billing) = request.billing {
@@ -663,12 +702,22 @@ impl Service {
                 let budget = (asks != Asks::Nothing).then_some(self.accounts.vendor_timeout);
                 self.antigravity_move_route(&row, billing.env, budget)
                     .map_err(|cause| left_out(&row, cause))?;
-            } else if !self.move_billing_verified(&row, request.cwd, billing) {
-                return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
+            } else {
+                let verified = if codex_sign_in_first {
+                    self.move_billing_route_verified(&row, request.cwd, billing)
+                } else {
+                    self.move_billing_verified(&row, request.cwd, billing)
+                };
+                if !verified {
+                    return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
+                }
             }
         }
         // Nobody is asked between the stop and the start, so what the client named last counts.
-        if asks == Asks::Nothing && self.accounts.proofs.names_a_key(&row) {
+        if request.client != AccountClient::Codex
+            && asks == Asks::Nothing
+            && self.accounts.proofs.names_a_key(&row)
+        {
             return Err(by_key(may_spend(id, request.confirm_spend)));
         }
         // Qwen Code has no status command to ask (accounts.md 5.3): check 1 has read its stored
@@ -724,7 +773,7 @@ impl Service {
         }
         if asks != Asks::Nothing && request.client == AccountClient::Codex {
             let refusal = may_spend(id, request.confirm_spend);
-            match self.live_codex_sign_in(&row, request.cwd, None) {
+            match self.live_codex_sign_in(&row, request.cwd, false, None)? {
                 Some(live) if live.state == SignInState::SignedIn => match live.method.as_deref() {
                     Some("chatgpt") => {}
                     Some(_) => return Err(by_key(refusal)),
@@ -733,6 +782,7 @@ impl Service {
                 // Another provider works there, so no plan of OpenAI pays.
                 Some(live) if live.state == SignInState::Unknown => return Err(refusal),
                 Some(_) => return Err(skipped(id, MoveSkipReason::SignedOut)),
+                None if codex_sign_in_first => return Err(metered(&row, request.confirm_spend)),
                 // A person's own press keeps its word.
                 None if request.by_hand => return Err(refusal),
                 None => {
@@ -743,6 +793,7 @@ impl Service {
         }
         // 3. A reading taken now, fresh for a move (accounts.md 4.2, 4.3).
         if asks == Asks::All
+            || codex_sign_in_first && self.extra_charges_need_reading(&row)
             || asks == Asks::SignIn && self.target_verdict(&row) == LimitVerdict::Unknown
         {
             let _ = self.read_account_limits(id);
@@ -965,8 +1016,15 @@ impl Service {
             .claude_status_for_press(row, cwd, until)
             .map_err(|()| unverified())?
             .ok_or(RouteFailure::Wait("sign_in_check"))?;
-        self.payer_from_sign_in(row, cwd, env, whose, (&live, CLAUDE_PLAN_METHOD))
-            .map(drop)
+        self.payer_from_sign_in(
+            row,
+            cwd,
+            env,
+            whose,
+            ChargeRule::DeferToContinueGate,
+            (&live, CLAUDE_PLAN_METHOD),
+        )
+        .map(drop)
     }
 
     /// Prove the Codex payer on the stopped session's account before the gate checks charges.
@@ -988,13 +1046,21 @@ impl Service {
             return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
         }
         let live = self
-            .live_codex_sign_in(row, cwd, Some(until))
+            .live_codex_sign_in(row, cwd, false, Some(until))
+            .map_err(|_| RouteFailure::Wait("sign_in_check"))?
             .ok_or(RouteFailure::Wait("sign_in_check"))?;
         if live.state == SignInState::Unknown {
             return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
         }
-        self.payer_from_sign_in(row, cwd, env, Whose::AgentsOwn, (&live, "chatgpt"))
-            .map(drop)
+        self.payer_from_sign_in(
+            row,
+            cwd,
+            env,
+            Whose::AgentsOwn,
+            ChargeRule::DeferToContinueGate,
+            (&live, "chatgpt"),
+        )
+        .map(drop)
     }
 
     pub(crate) fn check_own_codex_payer(
@@ -1176,8 +1242,15 @@ impl Service {
                 .map(|()| false);
         }
         self.route_stands(row, cwd, env, whose, codex)?;
-        match self.live_sign_in(row, cwd, start)? {
-            Some((live, method)) => self.payer_from_sign_in(row, cwd, env, whose, (&live, method)),
+        match self.live_sign_in(row, cwd, start, false)? {
+            Some((live, method)) => self.payer_from_sign_in(
+                row,
+                cwd,
+                env,
+                whose,
+                ChargeRule::RequireNonMetered,
+                (&live, method),
+            ),
             None => Ok(false),
         }
     }
@@ -1188,10 +1261,28 @@ impl Service {
         cwd: &Path,
         env: &Environment,
         whose: Whose,
+        charge_rule: ChargeRule,
         (live, method): (&AccountSignIn, &str),
     ) -> std::result::Result<bool, RouteFailure> {
         match live.state {
-            SignInState::SignedIn if live.method.as_deref() == Some(method) => Ok(true),
+            SignInState::SignedIn if live.method.as_deref() == Some(method) => {
+                if row.account.client == AccountClient::Codex {
+                    let wait = || RouteFailure::Wait("sign_in_check");
+                    let store = self.store_handle().ok_or_else(wait)?;
+                    let current = get(&store.lock().expect("store poisoned"), &row.account.id)
+                        .map_err(|_| wait())?;
+                    if current.file_id != row.file_id
+                        || current.profile_retired
+                        || !same_sign_in_fields(&current.account.sign_in, live)
+                    {
+                        return Err(wait());
+                    }
+                    if charge_rule == ChargeRule::RequireNonMetered && !non_metered(&current) {
+                        return Err(RouteFailure::GiveUp(RecoveryEndReason::Metered));
+                    }
+                }
+                Ok(true)
+            }
             _ if whose == Whose::AgentsOwn
                 && names_a_token(row, live)
                 && self.token_in_settings(row, cwd, env) =>
@@ -1231,7 +1322,7 @@ impl Service {
         let start = Start::Unpressed {
             renew_charges: false,
         };
-        let live = match self.live_sign_in(row, cwd, start) {
+        let live = match self.live_sign_in(row, cwd, start, true) {
             Ok(Some((live, _))) => live,
             // The launch says itself that there is no program, and a client that gives no numbers has
             // named a plan.
@@ -1242,9 +1333,6 @@ impl Service {
             Err(cause) => return Err(left_out(row, cause)),
         };
         match live.state {
-            SignInState::SignedIn if row.account.client == AccountClient::Codex => {
-                self.store_live_sign_in(row, live)
-            }
             SignInState::SignedIn => Ok(()),
             SignInState::Unknown => Err(left_out(row, RouteFailure::Wait("sign_in_check"))),
             _ => {
@@ -1256,18 +1344,41 @@ impl Service {
 
     /// Only over the sign-in that the client was asked about. The launch of Codex stores its answer too,
     /// and would ask once more without the time of this one.
-    fn store_live_sign_in(&self, row: &AccountRecord, live: AccountSignIn) -> Result<()> {
+    fn store_live_codex_sign_in(
+        &self,
+        row: &AccountRecord,
+        live: AccountSignIn,
+        store_named: bool,
+    ) -> Result<()> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let mut store = handle.lock().expect("store poisoned");
         let mut current = get(&store, &row.account.id)?;
-        let limit_terms = crate::tasks::ended::limit_account_terms(&current);
-        if current.file_id == row.file_id
-            && current.account.sign_in == row.account.sign_in
-            && store
-                .save_account_sign_in(&mut current, live, now())
-                .map_err(super::store_error)?
-        {
-            self.publish_account_with_limit_answer(&store, current, limit_terms);
+        if current.file_id != row.file_id || current.profile_retired {
+            return Err(skipped(&row.account.id, MoveSkipReason::Home));
+        }
+        self.require_account_home(&current)?;
+        if current.account.sign_in != row.account.sign_in {
+            // Another observation won while this question was open.
+            return if same_sign_in_fields(&current.account.sign_in, &live) {
+                Ok(())
+            } else {
+                Err(skipped(
+                    &row.account.id,
+                    MoveSkipReason::BillingRouteUnknown,
+                ))
+            };
+        }
+        let at = now();
+        let saved = if chatgpt_sign_in(&live) {
+            store.save_account_sign_in(&mut current, live, at)
+        } else if store_named && current.account.sign_in != live {
+            current.charges.break_codex_scope(&current.account);
+            store.save_account_sign_in(&mut current, live, at)
+        } else {
+            store.retire_codex_charge_scope(&mut current, at)
+        };
+        if saved.map_err(super::store_error)? {
+            self.publish_account_after_limit_answer(&store, current);
         }
         Ok(())
     }
@@ -1293,35 +1404,49 @@ impl Service {
         (refusal, !full)
     }
 
-    /// What Codex names now. A key is remembered as one of Claude Code is.
+    /// Leave the stored sign-in available for a later live check when this reply has no ChatGPT
+    /// account. Retire the charge answer before the caller can use it.
     fn live_codex_sign_in(
         &self,
         row: &AccountRecord,
         cwd: &Path,
+        store_named: bool,
         press_deadline: Option<Instant>,
-    ) -> Option<AccountSignIn> {
+    ) -> Result<Option<AccountSignIn>> {
         let timeout = self.accounts.vendor_timeout;
         let at = now();
-        let live = match press_deadline {
+        let reply = match press_deadline {
             Some(until) => {
                 let until = until.min(Instant::now() + timeout);
                 super::codex::sign_in_until(&self.platform, row, cwd, until, at)
             }
             None => super::codex::sign_in_at(&self.platform, row, cwd, timeout, at),
-        }?;
+        };
+        let Some(live) = reply else {
+            return Ok(None);
+        };
+        if store_named
+            || !chatgpt_sign_in(&live)
+            || row.charges.codex_scope_broken()
+            || !same_sign_in_fields(&row.account.sign_in, &live)
+        {
+            let store_named = store_named && live.state == SignInState::SignedIn;
+            self.store_live_codex_sign_in(row, live.clone(), store_named)?;
+        }
         if live.state != SignInState::Unknown {
             self.client_told(row, &live, None);
         }
-        Some(live)
+        Ok(Some(live))
     }
 
     /// The sign-in that the client names now, and the one of a plan. `None`: this client has no report
-    /// of it.
+    /// of it. When an agent asks to start, keep the named Codex sign-in for the approval.
     fn live_sign_in(
         &self,
         row: &AccountRecord,
         cwd: &Path,
         start: Start,
+        store_named: bool,
     ) -> std::result::Result<Option<(AccountSignIn, &'static str)>, RouteFailure> {
         Ok(match row.account.client {
             AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
@@ -1344,7 +1469,8 @@ impl Service {
                 }
             },
             AccountClient::Codex => Some((
-                self.live_codex_sign_in(row, cwd, None)
+                self.live_codex_sign_in(row, cwd, store_named, None)
+                    .map_err(|_| RouteFailure::Wait("sign_in_check"))?
                     .unwrap_or_else(|| AccountSignIn {
                         state: SignInState::Unknown,
                         ..row.account.sign_in.clone()

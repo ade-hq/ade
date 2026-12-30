@@ -1044,6 +1044,8 @@ enum ContinueAnswer {
     CodexKey,
     CodexOtherProvider,
     CodexKeyOnYes,
+    CodexChangedSignIn,
+    CodexChangesIdentityOnYes,
     CodexSilentPayer,
     KnownNone,
     Token,
@@ -1096,6 +1098,24 @@ async fn threshold_continue_charges(
         account.catalogue(&["gpt-6.2-sol"]);
         account
     };
+    let original_identity = "original@example.invalid";
+    let set_fixture_identity = |identity: &str| {
+        let reply = json!({
+            "requiresOpenaiAuth": true,
+            "account": {"type":"chatgpt","email":identity,"planType":"plus"},
+        });
+        fs::write(account.home.join(CODEX_ACCOUNT_ANSWER), reply.to_string()).unwrap();
+    };
+    if matches!(answer, ContinueAnswer::CodexChangesIdentityOnYes) {
+        set_fixture_identity(original_identity);
+        let response = owner
+            .req("account.check_sign_in", json!({"account_id":account.id}))
+            .await;
+        let sign_in = &ok(&response)["account"]["sign_in"];
+        assert_eq!(sign_in["method"], "chatgpt", "{response}");
+        assert_eq!(sign_in["plan"], "plus", "{response}");
+        assert_eq!(sign_in["identity"], original_identity, "{response}");
+    }
     if matches!(
         answer,
         ContinueAnswer::CodexKey
@@ -1169,6 +1189,34 @@ async fn threshold_continue_charges(
         .unwrap();
     assert_eq!(person_choice(&core, &started), None);
 
+    let new_identity = "changed@example.invalid";
+    if matches!(answer, ContinueAnswer::CodexChangedSignIn) {
+        ok(&owner
+            .req("account.check_sign_in", json!({"account_id":account.id}))
+            .await);
+        let update = owner
+            .req(
+                "account.update",
+                json!({"account_id":account.id,"overage":"none"}),
+            )
+            .await;
+        let row = &ok(&update)["account"];
+        assert_eq!(row["overage"], "none");
+        assert_eq!(row["extra_charges"]["codex_top_up"], "off");
+        assert_eq!(row["sign_in"]["method"], "chatgpt");
+        assert_eq!(row["sign_in"]["plan"], "plus");
+        assert!(row["sign_in"]["identity"].is_null());
+        fs::write(
+            account.home.join(CODEX_ACCOUNT_ANSWER),
+            json!({
+                "requiresOpenaiAuth": true,
+                "account": {"type":"chatgpt","email":new_identity,"planType":"plus"},
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
     if matches!(answer, ContinueAnswer::Key) {
         *vendor.as_ref().unwrap().method.lock().unwrap() = Some("api_key");
         ok(&owner
@@ -1179,6 +1227,7 @@ async fn threshold_continue_charges(
             answer,
             ContinueAnswer::KnownNone
                 | ContinueAnswer::CodexKey
+                | ContinueAnswer::CodexChangedSignIn
                 | ContinueAnswer::CodexOtherProvider
         ) {
             ok(&owner
@@ -1238,6 +1287,8 @@ async fn threshold_continue_charges(
                 | ContinueAnswer::CodexKey
                 | ContinueAnswer::CodexOtherProvider
                 | ContinueAnswer::CodexKeyOnYes
+                | ContinueAnswer::CodexChangedSignIn
+                | ContinueAnswer::CodexChangesIdentityOnYes
                 | ContinueAnswer::CodexSilentPayer => {
                     let possible = matches!(
                         answer,
@@ -1414,6 +1465,20 @@ async fn threshold_continue_charges(
         assert_no_launch(&core);
         assert_eq!(person_choice(&core, &started), None);
         assert!(read_count() > before, "the core did not ask the vendor");
+        if matches!(answer, ContinueAnswer::CodexChangedSignIn) {
+            let db = store(&core);
+            let row = db.lock().unwrap().account(&account.id).unwrap().unwrap();
+            assert_eq!(row.account.sign_in.identity.as_deref(), Some(new_identity));
+            assert_eq!(json!(row.account.overage), "unknown");
+            assert!(row.charges.codex_top_up.is_none());
+            let limits = row.account.limits.as_ref().unwrap();
+            assert_eq!(
+                limits.codex_credits.as_ref().unwrap().has_credits,
+                Some(false),
+                "the quota reply was saved with zero credits"
+            );
+            assert_eq!(status_count() - statuses, 1, "payer checks before the offer");
+        }
         if matches!(answer, ContinueAnswer::NewlyPossible) {
             let db = store(&core);
             let row = db.lock().unwrap().account(&account.id).unwrap().unwrap();
@@ -1422,6 +1487,20 @@ async fn threshold_continue_charges(
         if !confirm {
             return;
         }
+        let retry_args = if matches!(answer, ContinueAnswer::CodexChangesIdentityOnYes) {
+            let db = store(&core);
+            let row = db.lock().unwrap().account(&account.id).unwrap().unwrap();
+            assert_eq!(
+                row.account.sign_in.identity.as_deref(),
+                Some(original_identity)
+            );
+            assert_eq!(json!(row.account.overage), "unknown");
+            assert_eq!(status_count() - statuses, 1, "payer checks before the offer");
+            set_fixture_identity(new_identity);
+            Some(args.clone())
+        } else {
+            None
+        };
         args["confirm_unknown_limit"] = json!({
             "offer_id":offer["offer_id"],"confirm_extra_charge":true,
         });
@@ -1453,6 +1532,9 @@ async fn threshold_continue_charges(
             assert_eq!(read_count(), reads, "quota was asked after the switch");
             return;
         }
+        if matches!(answer, ContinueAnswer::CodexChangedSignIn) {
+            assert_eq!(status_count() - confirm_statuses, 1, "payer checks on yes");
+        }
         if matches!(answer, ContinueAnswer::Token) {
             assert!(
                 confirm_statuses > statuses,
@@ -1463,6 +1545,81 @@ async fn threshold_continue_charges(
                 "the core did not recheck the payer on yes"
             );
         }
+        let confirmed = if let Some(mut retry_args) = retry_args {
+            assert_eq!(
+                confirmed["ok"], false,
+                "the old yes must leave the session stopped: {confirmed}"
+            );
+            let error = &confirmed["error"];
+            assert_eq!(error["code"], "conflict", "{confirmed}");
+            assert_eq!(
+                error["details"]["reason"], "unknown_limit_offer_changed",
+                "{confirmed}"
+            );
+            assert_eq!(error["retryable"], true, "{confirmed}");
+            assert!(
+                error["details"].get("confirm_unknown_limit").is_none(),
+                "{confirmed}"
+            );
+            assert!(
+                error["details"].get("confirm_full_limit").is_none(),
+                "{confirmed}"
+            );
+            assert_eq!(
+                status_count() - confirm_statuses,
+                1,
+                "payer checks on old yes"
+            );
+            assert_eq!(read_count(), reads, "old yes did not need a quota read");
+            let assert_still_stopped = || {
+                assert_no_launch(&core);
+                let latest_generation: i64 = core
+                    .db()
+                    .query_row(
+                        "SELECT MAX(n) FROM generations WHERE terminal_id = ?1",
+                        [terminal["id"].as_str().unwrap()],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(latest_generation, 1);
+                assert!(terminal_generation(&core, terminal, 1).is_none());
+                assert_eq!(person_choice(&core, &started), None);
+            };
+            assert_still_stopped();
+            {
+                let db = store(&core);
+                let row = db.lock().unwrap().account(&account.id).unwrap().unwrap();
+                assert_eq!(row.account.sign_in.identity.as_deref(), Some(new_identity));
+                assert_eq!(json!(row.account.overage), "unknown");
+            }
+
+            let pressed_again = owner
+                .mutation("agent.relaunch", retry_args.clone(), Uuid::now_v7())
+                .await;
+            assert_eq!(pressed_again["ok"], false, "{pressed_again}");
+            assert_eq!(
+                pressed_again["error"]["code"], "account_unusable",
+                "{pressed_again}"
+            );
+            let details = &pressed_again["error"]["details"];
+            assert_eq!(details["reason"], "vendor_limit_unknown", "{pressed_again}");
+            assert_eq!(details["account_id"], account.id, "{pressed_again}");
+            let fresh_offer = &details["confirm_unknown_limit"];
+            assert_eq!(fresh_offer["may_charge_extra"], true, "{pressed_again}");
+            assert_eq!(fresh_offer["used_percent"], 99, "{pressed_again}");
+            let fresh_id = fresh_offer["offer_id"].as_str().expect("a fresh offer ID");
+            assert_ne!(fresh_id, offer["offer_id"].as_str().unwrap());
+            assert_still_stopped();
+
+            retry_args["confirm_unknown_limit"] = json!({
+                "offer_id":fresh_id,"confirm_extra_charge":true,
+            });
+            owner
+                .mutation("agent.relaunch", retry_args, Uuid::now_v7())
+                .await
+        } else {
+            confirmed
+        };
         ok(&confirmed).clone()
     };
     assert!(read_count() > before, "the core did not ask the vendor");
@@ -1609,6 +1766,28 @@ async fn threshold_continue_codex_refuses_a_silent_payer_before_quota() {
         ContinuePlan::Listed,
         ContinueAnswer::CodexSilentPayer,
         false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_retires_no_extra_charges_after_sign_in_changes() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::CodexChangedSignIn,
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_requires_a_new_offer_after_identity_changes_on_yes() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::CodexChangesIdentityOnYes,
+        true,
     )
     .await;
 }
