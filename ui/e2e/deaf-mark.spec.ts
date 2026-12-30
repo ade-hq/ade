@@ -20,6 +20,7 @@ import {
   workerRole,
   workerTerminal,
 } from "./support/control-core";
+import { shot } from "./support/core-build";
 import { everythingWaits, nothingWaits } from "./support/waiting-core";
 
 const words = ru.terminal.role;
@@ -364,7 +365,7 @@ test.describe("the low header", () => {
           description: "The localized mark and state have different widths.",
         },
       },
-      async ({ page }) => {
+      async ({ page }, info) => {
         const labels = catalog.terminal.role;
         const minutes = 12_345;
         const now = Date.now();
@@ -498,7 +499,17 @@ test.describe("the low header", () => {
         });
         await expect(state).toHaveText(labels.background.commandFor(minutes));
         await expectReadable();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
         const long = await measure();
+        console.log(
+          "ADE-1186 800×600 marked state",
+          JSON.stringify({ language, long }),
+        );
+        await shot(page, {
+          path: info.outputPath(`ade-1186-mark-long-${language}-800x600.png`),
+          animations: "disabled",
+          scale: "css",
+        });
         whole(long);
         const { upper, lower, controls } = long;
         const wrapped = lower.y >= upper.bottom;
