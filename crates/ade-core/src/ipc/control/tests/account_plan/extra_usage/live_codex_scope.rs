@@ -363,6 +363,60 @@ async fn an_unnamed_codex_starts_after_one_top_up_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_start_reads_quota_once_after_the_person_answers_top_up_after_sign_out() {
+    let core = core();
+    let vendor = fake_vendor(&core, FIRST);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "target").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    trust_hooks(&core, &account);
+    plan(&core, &project, &[(&account, None)], &[], true);
+    let id = &account.id;
+    ok(&owner
+        .req("account.check_sign_in", json!({"account_id":id}))
+        .await);
+    read(&mut owner, &account).await;
+    let saved = || store(&core).lock().unwrap().account(id).unwrap().unwrap();
+    assert!(saved().account.limits.is_some());
+    let reads = || vendor.limit_reads.load(Ordering::SeqCst);
+    let before = reads();
+
+    *vendor.status.lock().unwrap() = Status::SignedOut;
+    let refused = check(&core, Road::Payer, &project, &account, &account)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.details["skipped"]["reason"], "signed_out");
+    assert!(saved().charges.codex_scope_broken());
+    assert!(saved().account.limits.is_none());
+    *vendor.status.lock().unwrap() = Status::ChatGpt(FIRST);
+    let shown = listed(&mut owner, &account).await;
+    assert_eq!(shown["extra_charges"]["ask_codex_top_up"], true, "{shown}");
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":id,"codex_top_up":"off"}),
+        )
+        .await);
+    let healed = saved();
+    assert!(!healed.charges.codex_scope_broken());
+    assert!(healed.account.limits.is_none());
+    assert_eq!(reads(), before, "no hand read before Start");
+    assert!(vendor.launches.try_recv().is_err());
+
+    let started = start_codex(&mut owner, &project).await;
+    assert_eq!(reads() - before, 1, "one quota read on Start: {started}");
+    assert_account(ok(&started), &account);
+    let home = vendor.launches.recv_timeout(BOUND).expect("Codex started");
+    assert_eq!(
+        home.canonicalize().unwrap(),
+        account.home.canonicalize().unwrap()
+    );
+    assert!(saved().account.limits.is_some());
+    assert!(vendor.launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_break_survives_restart_in_both_plan_reads_and_accepts_a_new_answer() {
     let mut core = core();
     let vendor = fake_vendor(&core, FIRST);
@@ -443,6 +497,7 @@ async fn a_key_break_survives_restart_in_both_plan_reads_and_accepts_a_new_answe
         "none",
         "the person's new answer must count after the break"
     );
+    read(&mut owner, &target).await;
     let preview = picker.req("account.plan.preview", args).await;
     assert_eq!(ok(&preview)["next"]["account_id"], target.id, "{preview}");
     assert_no_launch(&core);
@@ -704,6 +759,10 @@ async fn changed_sign_in(road: Road, previous: ChatGpt, live: Status) {
         }
         if matches!(live, Status::Key) {
             assert_eq!(refusal.code, ErrorCode::MeteredTarget);
+            assert!(
+                after["extra_charges"]["ask_codex_top_up"].is_null(),
+                "{after}"
+            );
             *vendor.status.lock().unwrap() = Status::Silent;
             let silent = check(&core, Road::MoveByCore, &project, &source, &target)
                 .await

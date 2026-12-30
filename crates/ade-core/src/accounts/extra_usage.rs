@@ -474,9 +474,15 @@ impl Answers {
                 (person != AccountOverage::Unknown).then_some(ExtraChargeSource::Person),
             )
         };
+        // A broken scope discards quota evidence, including zero credits.
+        let needs_new_answer = broken
+            && account.client == AccountClient::Codex
+            && account.kind == AccountKind::Subscription
+            && chatgpt_sign_in(&account.sign_in);
         let ask_codex_top_up = answer == AccountOverage::Unknown
             && self.codex_top_up.is_none()
-            && observation.is_some_and(|one| one.answer == ProgramAnswer::ZeroCredits);
+            && (needs_new_answer
+                || observation.is_some_and(|one| one.answer == ProgramAnswer::ZeroCredits));
         account.overage = answer;
         let last_known = self.last_known_extra_charges();
         account.extra_charges = (source.is_some()

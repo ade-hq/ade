@@ -1216,6 +1216,11 @@ impl Service {
         );
         if !lost && let Some(live) = self.accounts.proofs.named_key(row) {
             row.account.sign_in = live;
+            if row.account.client == AccountClient::Codex
+                && let Some(charges) = &mut row.account.extra_charges
+            {
+                charges.ask_codex_top_up = false;
+            }
         }
     }
 

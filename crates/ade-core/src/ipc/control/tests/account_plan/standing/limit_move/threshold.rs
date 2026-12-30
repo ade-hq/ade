@@ -1597,11 +1597,20 @@ async fn threshold_continue_case(
             );
             assert_eq!(read_count() - before, 2, "the old yes adds no quota read");
             let resumed = if room {
+                assert_still_stopped();
+                assert_eq!(confirmed["ok"], false, "{confirmed}");
                 assert_eq!(
-                    confirmed["ok"], true,
-                    "a newer reading with room must allow the ordinary start: {confirmed}"
+                    confirmed["error"]["details"]["reason"], "vendor_limit_unknown",
+                    "the old yes has no quota answer of its own: {confirmed}"
                 );
-                confirmed
+                let kept = full_yes_account(&core, &account).account;
+                assert_eq!(kept.limits.as_ref(), Some(&refreshed));
+                assert_eq!(kept.sign_in, signed_in);
+                let resumed = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+                assert_eq!(status_count() - statuses, 3, "one payer check on retry");
+                assert_eq!(read_count() - before, 3, "one quota read on retry");
+                assert_eq!(resumed["ok"], true, "the plain press must start: {resumed}");
+                resumed
             } else {
                 assert_still_stopped();
                 assert_eq!(confirmed["ok"], false, "{confirmed}");

@@ -232,7 +232,7 @@ async fn vendor_catalogue(core: &Core, owner: &mut Client) -> Account {
     core.db()
         .execute(
             "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_in', \
-             '$.method', 'chatgpt') WHERE id = ?1",
+             '$.method', 'chatgpt', '$.plan', 'plus') WHERE id = ?1",
             [&account.id],
         )
         .unwrap();
