@@ -1274,6 +1274,8 @@ impl Service {
                     if current.file_id != row.file_id
                         || current.profile_retired
                         || !same_sign_in_fields(&current.account.sign_in, live)
+                        || charge_rule == ChargeRule::DeferToContinueGate
+                            && current.charges.codex_scope_broken()
                     {
                         return Err(wait());
                     }
@@ -1357,9 +1359,12 @@ impl Service {
             return Err(skipped(&row.account.id, MoveSkipReason::Home));
         }
         self.require_account_home(&current)?;
-        if current.account.sign_in != row.account.sign_in {
+        let scope_broken = current.charges.codex_scope_broken();
+        if current.account.sign_in != row.account.sign_in
+            || scope_broken != row.charges.codex_scope_broken()
+        {
             // Another observation won while this question was open.
-            return if same_sign_in_fields(&current.account.sign_in, &live) {
+            return if !scope_broken && same_sign_in_fields(&current.account.sign_in, &live) {
                 Ok(())
             } else {
                 Err(skipped(
@@ -1369,10 +1374,27 @@ impl Service {
             };
         }
         let at = now();
-        let saved = if chatgpt_sign_in(&live) {
-            store.save_account_sign_in(&mut current, live, at)
-        } else if store_named && current.account.sign_in != live {
-            current.charges.break_codex_scope(&current.account);
+        let chatgpt = chatgpt_sign_in(&live);
+        let save_sign_in = chatgpt || store_named && current.account.sign_in != live;
+        if save_sign_in
+            && (!same_sign_in_fields(&current.account.sign_in, &live) || chatgpt && scope_broken)
+        {
+            // Clear the old payer's reading first. A failed sign-in write can leave the
+            // reading missing. A failed clear must never leave it attached to the new payer.
+            let cleared = store
+                .save_account_limits(&mut current, None, at)
+                .map_err(super::store_error)?;
+            if !cleared && current.account.limits.is_some() {
+                return Err(skipped(
+                    &row.account.id,
+                    MoveSkipReason::BillingRouteUnknown,
+                ));
+            }
+        }
+        let saved = if save_sign_in {
+            if !chatgpt {
+                current.charges.break_codex_scope(&current.account);
+            }
             store.save_account_sign_in(&mut current, live, at)
         } else {
             store.retire_codex_charge_scope(&mut current, at)
