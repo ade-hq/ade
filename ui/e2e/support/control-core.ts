@@ -735,6 +735,8 @@ export type ControlSetup = {
   )[];
   /** Hold relaunch requests until the case lets the core answer. */
   holdRelaunch?: true;
+  /** Deliver the first half of an accepted mailbox restart and hold the other. */
+  mailRelaunchOrder?: "event-first" | "reply-first";
   /** A saved full Claude window requires the same reading to be confirmed. */
   fullLimit?: {
     account: string;
@@ -989,7 +991,7 @@ function controlBridge(setup: BridgeSetup) {
       },
     });
   const heldRelaunches: (() => void)[] = [];
-  if (setup.holdRelaunch)
+  if (setup.holdRelaunch || setup.mailRelaunchOrder)
     Object.assign(window, {
       ADE_RELEASE_RELAUNCH: (release: boolean) => {
         const count = heldRelaunches.length;
@@ -2265,6 +2267,22 @@ function controlBridge(setup: BridgeSetup) {
           publish("role.updated", { role });
           publish("terminal.updated", { terminal });
           return refuse(id, "spawn_failed", { platform_code: "os" }, true);
+        }
+        if (setup.mailRelaunchOrder && args.read_mail && before?.waits) {
+          delete terminal.deaf;
+          delete terminal.read_waiting_mail;
+          terminal.waits = {
+            ...before.waits,
+            id: "unread:" + String(terminal.generation) + ":1796718390000",
+          };
+          const update = () => publish("terminal.updated", { terminal });
+          const accept = () => reply(id, { role, terminal });
+          if (setup.mailRelaunchOrder === "event-first") {
+            heldRelaunches.push(accept);
+            return update();
+          }
+          heldRelaunches.push(update);
+          return accept();
         }
         publish("terminal.updated", { terminal });
         return reply(id, { role, terminal });
