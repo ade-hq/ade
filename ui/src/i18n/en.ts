@@ -5479,8 +5479,8 @@ export const en = {
       setUsual: "Set to Usual",
       saidProject: (step: string) => `Project strictness: ${step}.`,
       branches: "Branches",
+      allBranchesLabel: "Strictness for all branches",
       branchPicker: {
-        all: "All branches",
         add: "+ Set strictness for a branch",
         remove: "Remove",
         alone:
@@ -5494,10 +5494,10 @@ export const en = {
           "Tests, questions and care with data are instructions to the agent.",
       },
       noBranches: "Every branch goes by the project's strictness.",
-      ownBranches: (count: number) =>
-        count === 1
-          ? "1 branch has its own"
-          : `${numbers.format(count)} branches have their own`,
+      branchScope: (exceptions: number) =>
+        exceptions
+          ? `for all branches except ${numbers.format(exceptions)}`
+          : "for all branches",
       asProject: (step: string) => `As the project (${step})`,
       choose: "Choose the strictness",
       add: "Add",

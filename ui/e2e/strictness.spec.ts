@@ -105,12 +105,13 @@ async function open(
   });
   await page.goto(`/?project=${project}`);
   const row = page.getByRole("region", { name: "Строгость" });
-  const list = page.getByRole("listbox", { name: "Строгость" });
+  const name = project === singleId ? "Строгость" : "Строгость для всех веток";
+  const list = page.getByRole("listbox", { name, exact: true });
   // By its beginning: a description names another step.
   const option = (name: string) => ({ name: new RegExp(`^${name}`) });
   return {
     row,
-    steps: row.getByRole("combobox", { name: "Строгость" }),
+    steps: row.getByRole("combobox", { name, exact: true }),
     list,
     option,
     step: (name: string) => list.getByRole("option", option(name)),
@@ -170,7 +171,10 @@ for (const width of [390, 1440])
       // A branch that Git does not find is refused by its name.
       await toggle();
       const field = row.getByLabel("Ветка со своей строгостью");
-      const all = row.getByRole("combobox", { name: "Все ветки", exact: true });
+      const all = row.getByRole("combobox", {
+        name: "Строгость для всех веток",
+        exact: true,
+      });
       const start = row.getByRole("button", {
         name: "+ Своя строгость для ветки",
         exact: true,
@@ -290,11 +294,11 @@ for (const width of [390, 1440])
       await expect(row).not.toContainText("Проверять некому");
       expect((await stepsSet(page)).at(-1)).toEqual({ step: "usual" });
 
-      // The inline project picker writes the same setting as the header.
+      // The header picker still sets the project step with the row open.
       await toggle();
       await all.click();
       await row
-        .getByRole("listbox", { name: "Все ветки" })
+        .getByRole("listbox", { name: "Строгость для всех веток", exact: true })
         .getByRole("option", option("Быстро"))
         .click();
       await expect(steps).toHaveText("Быстро");
@@ -463,11 +467,18 @@ test(
   "a project with one agent is not told that nobody can review",
   { tag: "@chromium" },
   async ({ page }) => {
-    const { row, steps } = await open(page, lost, singleId);
+    const { row, steps, toggle } = await open(page, lost, singleId);
     await expect(steps).toHaveText("Тщательно");
-    await expect(row).toContainText("своя у 1 ветки");
+    await expect(
+      row.getByRole("button", { name: "Строгость", exact: true }),
+    ).toHaveAccessibleDescription(/^выбрали вы /);
     await expect(row).not.toContainText("Проверять некому");
     await expect(row).not.toContainText("нужен второй поставщик");
+
+    await toggle();
+    await expect(
+      row.getByRole("combobox", { name: "test-server", exact: true }),
+    ).toHaveText("Черновик");
   },
 );
 
@@ -550,5 +561,23 @@ test(
     await row.getByRole("button", { name: "Повторить" }).click();
     await expect(setUsual).toHaveCount(1);
     await expect(row).not.toContainText("» в проекте нет.");
+  },
+);
+
+test(
+  "opening strictness without overrides keeps one project picker",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    const { row, toggle } = await open(page, usual);
+    const pickers = row.getByRole("combobox");
+    await expect(pickers).toHaveCount(1);
+
+    await toggle();
+    await expect(
+      row.getByRole("button", { name: "Строгость", exact: true }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(pickers).toHaveCount(1);
+    await expect(pickers).toHaveAccessibleName("Строгость для всех веток");
   },
 );

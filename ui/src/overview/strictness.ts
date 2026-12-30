@@ -141,17 +141,24 @@ export function whoChose(
   return undefined;
 }
 
-/** The closed row has one line: what is wrong first, who chose it last. */
+/** The header says what is wrong, where the project step applies, and who chose it. */
 export function strictnessSummary(
   read: Common_strictness_get_result,
   alone = false,
+  hasGit = true,
 ): string {
-  if (lostPlaces(read, alone).length) return text.lostShort;
-  const branches = read.places.filter(({ branch }) => branch !== null).length;
-  if (branches) return text.ownBranches(branches);
+  const warning = lostPlaces(read, alone).length ? text.lostShort : undefined;
+  const scope =
+    !alone && hasGit
+      ? text.branchScope(
+          read.places.filter(({ branch }) => branch !== null).length,
+        )
+      : undefined;
   const project = projectPlace(read);
-  if (!project) return text.notChosenText;
-  return whoChose(project.strictness, true) ?? "";
+  const choice = project
+    ? whoChose(project.strictness, true)
+    : text.notChosenText;
+  return [warning, scope, choice].filter(Boolean).join(" · ");
 }
 
 type NoticeRole = Pick<Common_AdapterRole, "id" | "title" | "client"> &

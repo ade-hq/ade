@@ -30,6 +30,7 @@
 @container (max-width: 30rem) {
   .ov-strictness .ov-row-end {
     margin-block: 0;
+    margin-inline-start: auto;
   }
 }
 
@@ -112,6 +113,7 @@
 .ov-strictness-branches > .ov-button {
   justify-self: start;
   max-inline-size: 100%;
+  padding-inline: 0;
   white-space: normal;
   text-align: start;
 }
