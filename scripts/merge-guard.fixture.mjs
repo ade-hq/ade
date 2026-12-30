@@ -1,11 +1,79 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { parse } from "yaml";
 import { browserShards } from "./ci/browser-shards.mjs";
+
+test("the Claude Code selector compares the whole branch and runs without a base", (t) => {
+  const workflow = parse(
+    readFileSync(
+      new URL("../.github/workflows/claude-real.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const script = workflow.jobs.plan.steps.find(
+    (step) => step.id === "paths",
+  ).run;
+  const repo = mkdtempSync(join(tmpdir(), "ade-claude-paths-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: repo });
+  git("init", "--quiet");
+  function commit(file) {
+    writeFileSync(join(repo, file), "changed\n");
+    git("add", "--", file);
+    git(
+      "-c",
+      "user.name=ADE Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "--quiet",
+      "-m",
+      file,
+    );
+  }
+  const output = join(repo, "result");
+  function decision() {
+    writeFileSync(output, "");
+    execFileSync("bash", ["-e", "-c", script], {
+      cwd: repo,
+      env: { ...process.env, GITHUB_OUTPUT: output },
+      stdio: "pipe",
+    });
+    return readFileSync(output, "utf8").trim();
+  }
+  commit("first.md");
+  assert.equal(decision(), "needed=true");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  commit("docs.md");
+  assert.equal(decision(), "needed=false");
+  mkdirSync(join(repo, "crates/ade-core/src/accounts/extra_usage"), {
+    recursive: true,
+  });
+  commit("crates/ade-core/src/accounts/extra_usage/read.rs");
+  commit("last.md");
+  assert.equal(decision(), "needed=true");
+  for (const [directory, name] of [
+    ["src/pty/lifecycle", "handovers.rs"],
+    ["runtime", "claude-managed-version.txt"],
+  ]) {
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    const path = `crates/ade-core/${directory}`;
+    mkdirSync(join(repo, path), { recursive: true });
+    commit(`${path}/${name}`);
+    assert.equal(decision(), "needed=true");
+  }
+});
 
 test("merge guard accepts only this repository's gate on a hosted runner", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "ade-merge-guard-"));
@@ -39,15 +107,14 @@ test("merge guard accepts only this repository's gate on a hosted runner", async
     join(bin, "gh"),
     `#!/usr/bin/env node
 const endpoint = process.argv.at(-1);
+const fixture = JSON.parse(process.env.ADE_FIXTURE);
 if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
-  const fixture = JSON.parse(process.env.ADE_FIXTURE);
   console.log(JSON.stringify([{ check_runs: fixture.checks.map((check) => ({
     id: check.id, name: check.name, head_sha: "${sha}", status: "completed",
     conclusion: check.conclusion ?? "success", app: { slug: "github-actions" },
     check_suite: { id: check.suite ?? 1 },
   })) }]));
 } else if (endpoint === "repos/ade-hq/ade/actions/jobs/1") {
-  const fixture = JSON.parse(process.env.ADE_FIXTURE);
   console.log(JSON.stringify({
     run_id: 5,
     labels: fixture.labels,
@@ -55,7 +122,6 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     runner_group_name: fixture.group,
   }));
 } else if (endpoint === "repos/ade-hq/ade/actions/runs/5") {
-  const fixture = JSON.parse(process.env.ADE_FIXTURE);
   console.log(JSON.stringify({
     head_sha: "${sha}",
     head_branch: fixture.branch,
@@ -63,6 +129,10 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     path: fixture.path,
     head_repository: { full_name: fixture.repository },
   }));
+} else if (endpoint === "repos/ade-hq/ade/actions/workflows/claude-real.yml/runs?branch=full%2FDXVSI%2Ftask&event=push&head_sha=${sha}&per_page=100") {
+  console.log(JSON.stringify({workflow_runs: fixture.claudeRuns}));
+} else if (endpoint === "repos/ade-hq/ade/actions/runs/6/jobs?filter=latest&per_page=100") {
+  console.log(JSON.stringify({jobs: fixture.claudeJobs}));
 } else {
   process.exit(1);
 }
@@ -113,7 +183,29 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     { id: 56, name: "macOS control library tests" },
     { id: 57, name: "macOS remaining loopback tests" },
   ];
+  const claudeRun = {
+    id: 6,
+    head_sha: sha,
+    head_branch: "full/DXVSI/task",
+    head_repository: { full_name: "ade-hq/ade" },
+    event: "push",
+    path: ".github/workflows/claude-real.yml",
+    status: "completed",
+    conclusion: "success",
+  };
+  const passed = { head_sha: sha, status: "completed", conclusion: "success" };
+  const plan = {
+    ...passed,
+    name: "Claude Code paths",
+    steps: [{ name: "Claude Code not needed", conclusion: "skipped" }],
+  };
+  const builds = ["2.1.357", "2.1.358", "2.1.345"].map((version) => ({
+    ...passed,
+    name: "Claude Code " + version,
+  }));
   const hosted = {
+    claudeRuns: [claudeRun],
+    claudeJobs: [plan, ...builds],
     labels: ["ubuntu-24.04"],
     runner: "GitHub Actions 7",
     group: "GitHub Actions",
@@ -125,6 +217,65 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     checks: [gateCheck, ...unitChecks, ...browserChecks, ...nativeChecks],
   };
   const cases = [
+    {
+      name: "an explicit decision to skip the builds",
+      fixture: {
+        ...hosted,
+        claudeJobs: [
+          {
+            ...plan,
+            steps: [{ name: "Claude Code not needed", conclusion: "success" }],
+          },
+        ],
+      },
+      error: null,
+    },
+    ...[
+      ["no Claude Code run", []],
+      ["only a probe", [{ ...claudeRun, head_branch: "real/task" }]],
+      [
+        "an unfinished successor",
+        [
+          claudeRun,
+          { ...claudeRun, id: 7, status: "in_progress", conclusion: null },
+        ],
+      ],
+      ["a failed Claude Code run", [{ ...claudeRun, conclusion: "failure" }]],
+    ].map(([name, claudeRuns]) => ({
+      name,
+      fixture: { ...hosted, claudeRuns },
+      error:
+        "merge-guard: no successful Claude Code workflow for this full push",
+    })),
+    {
+      name: "no decision",
+      fixture: { ...hosted, claudeJobs: builds },
+      error:
+        'merge-guard: no successful Claude Code job "Claude Code paths" on exact head',
+    },
+    ...builds.map((build, i) => {
+      const replacement = [
+        [],
+        [{ ...build, conclusion: "failure" }],
+        [{ ...build, status: "in_progress", conclusion: null }],
+      ][i];
+      return {
+        name: [
+          "missing Claude Code version",
+          "failed Claude Code version",
+          "unfinished Claude Code version",
+        ][i],
+        fixture: {
+          ...hosted,
+          claudeJobs: [
+            plan,
+            ...builds.filter((b) => b !== build),
+            ...replacement,
+          ],
+        },
+        error: `merge-guard: no successful Claude Code job "${build.name}" on exact head`,
+      };
+    }),
     { name: "a push run on a hosted runner", fixture: hosted, error: null },
     {
       name: "a push to main on a hosted runner",
