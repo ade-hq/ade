@@ -316,7 +316,10 @@ for (const [language, label, menuLabel] of [
           width: 390,
         });
         const head = page.locator(".project-terminals > .terminal-head");
-        const dialogue = head.locator(".role-tab-dialog");
+        const dialogue = head.locator(".role-views").getByRole("button", {
+          name: language === "ru" ? "Диалог" : "Dialogue",
+          exact: true,
+        });
         if (view === "dialogue") await dialogue.click();
         await expect(page.locator(".role-view-dialogue")).toBeVisible();
         const start = head.locator(".role-tab-lead").getByRole("button", {
@@ -385,7 +388,6 @@ for (const [language, label, menuLabel] of [
         const controls = [
           ["New terminal", bar.locator(".terminal-new")],
           ["Client menu", bar.locator(".more-menu > button")],
-          ...(view === "dialogue" ? [["Dialogue", dialogue] as const] : []),
         ] as const;
         for (const [name, control] of controls) {
           const box = await control.boundingBox();
@@ -394,6 +396,26 @@ for (const [language, label, menuLabel] of [
             centerY(startBox),
             0,
           );
+        }
+        const views = head.locator(".role-views");
+        const visible = views.getByRole("button");
+        await expect(visible).toHaveCount(view === "managed" ? 2 : 3);
+        await expect(dialogue).toBeVisible();
+        const group = await views.boundingBox();
+        if (!group) throw new Error("The view switch must have a box");
+        expect(group.y).toBeGreaterThanOrEqual(
+          Math.max(
+            startBox.y + startBox.height,
+            menuBox.y + menuBox.height,
+            barBox.y + barBox.height,
+          ),
+        );
+        for (const button of await visible.all()) {
+          const box = await button.boundingBox();
+          if (!box) throw new Error("A view button is missing");
+          expect(centerY(box)).toBeCloseTo(centerY(group), 0);
+          expect(box.x).toBeGreaterThanOrEqual(0);
+          expect(box.x + box.width).toBeLessThanOrEqual(390);
         }
         await menu.click();
         await expect(menu).toHaveAttribute("aria-expanded", "true");
@@ -533,7 +555,10 @@ test(
     ).toBeEnabled();
 
     const header = page.locator(".project-terminals .role-tab-header");
-    await header.locator(".role-tab-dialog").click();
+    await header
+      .locator(".role-views")
+      .getByRole("button", { name: "Диалог", exact: true })
+      .click();
     const lead = header.locator(".role-tab-lead");
     await expect(
       lead.getByRole("button", { name: newStart, exact: true }),

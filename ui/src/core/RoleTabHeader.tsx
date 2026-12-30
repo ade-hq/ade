@@ -500,8 +500,10 @@ type RoleTabHeaderProps = {
   stoppedStartMount?: HTMLDivElement;
   /** A refusal already answers beneath the action on this screen. */
   startRefused?: boolean;
-  /** control.md 6.4: «Открыть вкладку» brings the tab's own screen into view. */
+  /** The palette's Terminal action selects the terminal view. */
   onScreen?: () => void;
+  /** control.md 6.4: «Открыть вкладку» brings the tab's own screen into view. */
+  onOpenTab?: () => void;
   /** The task the role holds, for the line that says why it stopped. */
   task?: RoleTask | null;
   /** The folder, branch and task the agent works on, for «⋯» (ADE-539). */
@@ -513,9 +515,8 @@ type RoleTabHeaderProps = {
    */
   folded?: boolean;
   compact?: boolean;
-  backToTerminal?: boolean;
-  lettersEntry?: JSX.Element;
   launchers?: JSX.Element;
+  viewSwitch?: () => JSX.Element;
   /**
    * ADE-266 B2: the short state of the notice the role's Dialogue blocks
    * on. It stands in for «Ждёт первого сообщения» or an unknown state, which
@@ -3085,7 +3086,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
             launch={current()}
             program={clientNames[agent().client]}
             title={title()}
-            onOpen={props.single ? props.onScreen : undefined}
+            onOpen={props.onOpenTab}
           />
         )}
       </Show>
@@ -3678,6 +3679,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
       aria-labelledby={heading}
       data-single={props.single ? "" : undefined}
       data-folded={folded() ? "" : undefined}
+      data-view-switch={props.viewSwitch ? "" : undefined}
     >
       <Show when={managedFallback()}>
         <span id={managedNoteId} class="visually-hidden">
@@ -3732,7 +3734,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
               closeMenu();
           }}
         >
-          {/* ADE-183: the lead action comes first, then «Диалог» and «⋯». */}
           <div class="role-tab-lead">
             <Switch>
               <Match when={lead() === "stop"}>{stopAction()}</Match>
@@ -3749,19 +3750,9 @@ function createRoleTab(props: RoleTabHeaderProps) {
               </span>
             )}
           </Show>
-          <Show when={props.onDialog}>
-            {(open) => (
-              <TerminalDialogueButton
-                back={props.backToTerminal}
-                open={
-                  props.backToTerminal && props.onScreen
-                    ? props.onScreen
-                    : open()
-                }
-              />
-            )}
+          <Show when={!props.folded && props.onDialog}>
+            {(open) => <TerminalDialogueButton open={open()} />}
           </Show>
-          {props.lettersEntry}
           <button
             type="button"
             class="icon-button role-tab-more"
@@ -4668,6 +4659,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
         )}
       />
       {props.launchers}
+      {props.viewSwitch?.()}
     </section>
   );
   return { header, startLine };

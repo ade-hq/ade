@@ -111,65 +111,8 @@ button.agent-letter-task {
   cursor: default;
 }
 
-.role-views.agent-letter-views {
-  display: flex;
-  flex-wrap: wrap;
-  justify-self: end;
-  max-inline-size: 100%;
-  border-radius: var(--radius);
-}
-
-.role-views.agent-letter-views > button {
-  justify-content: center;
-  border-radius: var(--radius);
-}
-
 .terminal-panel > .role-view[hidden] {
   display: none;
-}
-
-.terminal-head .role-tab-actions:has(> .role-tab-letters) {
-  grid-template-columns: var(--role-lead-width) var(--touch-target) auto var(
-      --touch-target
-    );
-}
-
-.terminal-head
-  .role-tab-actions:has(> .role-tab-letters):not(:has(> .role-tab-dialog)) {
-  grid-template-columns: var(--role-lead-width) 0 auto var(--touch-target);
-}
-
-.terminal-head .role-tab-actions > .role-tab-letters {
-  grid-area: 1 / 3;
-  padding-inline: var(--space-2);
-}
-
-.terminal-head[data-compact] .role-tab-actions > .role-tab-letters {
-  padding-inline: var(--space-1);
-}
-
-/* Two lines of launch status fit within the existing compact action row. */
-.terminal-head[data-compact]
-  .role-tab-row:has(> .role-tab-actions > .role-tab-letters)
-  > .role-summary
-  > .role-tab-state[data-launch="unverified"] {
-  line-height: 1rem;
-  white-space: normal;
-}
-
-.terminal-head .role-tab-actions:has(> .role-tab-letters) > .role-tab-more {
-  grid-area: 1 / 4;
-}
-
-@media (min-width: 70rem) {
-  .terminal-head:has(> .agent-letter-views) {
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: start;
-  }
-
-  .terminal-head:has(> .agent-letter-views) > .terminal-tabs-row {
-    grid-column: 1 / -1;
-  }
 }
 
 @media (max-width: 43.99rem) {
@@ -187,14 +130,5 @@ button.agent-letter-task {
 
   .agent-letter {
     padding: var(--space-2);
-  }
-
-  .role-views.agent-letter-views {
-    justify-self: stretch;
-  }
-
-  .role-views.agent-letter-views > button {
-    flex: 1 1 auto;
-    padding-inline: var(--space-2);
   }
 }

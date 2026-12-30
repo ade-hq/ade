@@ -526,19 +526,14 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     roleTitle.scrollWidth > roleTitle.clientWidth + 1
   )
     throw new Error("the full role tab title is unavailable");
+  const viewButton = (view) =>
+    requireView(`.terminal-head .role-views > button[data-view="${view}"]`);
+  (await viewButton("terminal")).click();
+  await requireView(attachedScreen);
   await capture("worst-role-terminal", attachedScreen, {
     scroll: width === 800,
   });
-  const dialogue = await until(
-    "the dialogue panel or its toggle",
-    () =>
-      visible(".role-view-dialogue:not([hidden])") ??
-      visible(".role-views button:nth-of-type(2)") ??
-      (!document.querySelector(".role-views")
-        ? visible(".terminal-head[data-compact] .role-tab-dialog")
-        : null),
-  );
-  if (dialogue instanceof HTMLButtonElement) dialogue.click();
+  (await viewButton("dialogue")).click();
   const dialogueMessage =
     '.role-view-dialogue:not([hidden]) .dialogue-message[data-role="assistant"]';
   await requireText(dialogueMessage, "Focus stays on Reset.");

@@ -653,7 +653,7 @@ test("a start that lands in the dialogue asks for nothing later", async ({
   page,
 }) => {
   await open(page, [{ ...role, ...ended }], 900);
-  const views = page.locator(".role-views");
+  const views = page.locator(".terminal-head .role-views");
   await views.getByRole("button", { name: "Диалог", exact: true }).click();
   await page
     .locator(".role-tab-header")

@@ -196,7 +196,7 @@ export function SingleAgent(props: {
     props.controls.setRoleView("dialogue");
     props.onTerminals();
   };
-  /** control.md 6.4: «Открыть вкладку», the agent's screen on «Терминалы». */
+  /** The palette's Terminal action and the stopped agent's terminal resume. */
   const toScreen = () => {
     const current = roleTab();
     if (current) props.controls.setChosen(current.id);
@@ -339,6 +339,7 @@ export function SingleAgent(props: {
                     places={props.places}
                     onDialog={toDialog}
                     onScreen={toScreen}
+                    onOpenTab={() => props.onOpenTerminal(current().id)}
                     onModeSwitch={switchMode}
                   />
                 )}

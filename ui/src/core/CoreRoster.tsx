@@ -1202,7 +1202,7 @@ export function CoreRoster(props: {
             roleId={row().roleId}
             terminal={item()}
             onScreen={(terminalId) => {
-              props.controls.setRoleView("terminal");
+              props.controls.revealTerminal();
               props.onOpen(terminalId);
             }}
           />

@@ -1187,7 +1187,13 @@ test(
     await expect(inHeader).toBeVisible();
     const dialogue = page.locator(".role-view-dialogue");
     if (!(await dialogue.isVisible()))
-      await page.locator(".role-tab-dialog").click();
+      await page
+        .locator(".terminal-head .role-views")
+        .getByRole("button", {
+          name: en.terminal.dialogue.dialogueView,
+          exact: true,
+        })
+        .click();
     await expect(dialogue).toBeVisible();
     await expect(inHeader).toBeVisible();
     await expect(page.getByText(line, { exact: true })).toHaveCount(1);

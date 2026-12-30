@@ -2684,24 +2684,28 @@ test("ADE-800 opens both headers from the keyboard without resizing the grid @we
     expect(await mount.boundingBox()).toEqual(before);
   }
   expect(await changes.evaluate((sizes) => sizes.length)).toBe(1);
-  const view = page.locator(".terminal-head .role-tab-dialog");
-  await expect(view).toHaveAccessibleName("Диалог");
-  await expect(view).toHaveAttribute("title", "Диалог");
-  await expect(view).toHaveAccessibleDescription("Терминал");
-  await view.click();
+  const views = page.locator(".terminal-head .role-views");
+  const terminal = views.getByRole("button", { name: "Терминал", exact: true });
+  const dialogue = views.getByRole("button", { name: "Диалог", exact: true });
+  await expect(dialogue).toHaveAccessibleName("Диалог");
+  await expect(dialogue).toHaveAttribute("aria-pressed", "false");
+  await expect(terminal).toHaveAttribute("aria-pressed", "true");
+  await dialogue.click();
   await expect(page.getByText("Готово (1): всё зелёное.")).toBeInViewport({
     ratio: 1,
   });
-  await expect(view).toHaveAccessibleName("Терминал");
-  await expect(view).toHaveAttribute("title", "Терминал");
-  await expect(view).toHaveAccessibleDescription("Диалог");
+  await expect(terminal).toHaveAccessibleName("Терминал");
+  await expect(terminal).toHaveAttribute("aria-pressed", "false");
+  await expect(dialogue).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".role-summary > .role-tab-state")).toHaveText(
     "Запуск не подтверждён",
   );
   await shot(page, info, "ade-800-ru-dialogue-800");
-  await view.click();
+  await terminal.click();
   await expect(field).toBeFocused();
-  await expect(view).toHaveAccessibleName("Диалог");
+  await expect(dialogue).toHaveAccessibleName("Диалог");
+  await expect(terminal).toHaveAttribute("aria-pressed", "true");
+  await expect(dialogue).toHaveAttribute("aria-pressed", "false");
 });
 
 test("ADE-800 opens the editor chooser from the palette with details folded @chromium", async ({
@@ -3165,7 +3169,8 @@ test("ADE-800 closes agent details before focusing the terminal from Dialogue at
   page,
 }) => {
   await openRunningRole(page, 800, 600);
-  await page.locator(".terminal-head .role-tab-dialog").click();
+  const views = page.locator(".terminal-head .role-views");
+  await views.getByRole("button", { name: "Диалог", exact: true }).click();
   await expect(page.locator(".role-view-dialogue")).toBeVisible();
   const infoButton = page.getByRole("button", {
     name: "Об агенте",
@@ -3175,7 +3180,7 @@ test("ADE-800 closes agent details before focusing the terminal from Dialogue at
   await expect(
     page.locator(".role-details .role-launch-actions button"),
   ).toHaveCount(0);
-  await page.locator(".terminal-head .role-tab-dialog").click();
+  await views.getByRole("button", { name: "Терминал", exact: true }).click();
   await expect(infoButton).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator(".role-details .more-menu-list")).toBeHidden();
   await expect(page.locator(".terminal-mount textarea")).toBeFocused();

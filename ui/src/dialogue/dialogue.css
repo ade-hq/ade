@@ -1,6 +1,4 @@
-/* The role tab's panel: the terminal and the dialogue side by side where the
-   window is wide enough (70rem, dialogue/wide.ts), else one at a time.
-   ADE-266: below that, the two as one segmented control. */
+/* The view switch is shared by role headers and recognized standalone tabs. */
 .role-views {
   display: inline-flex;
   align-self: flex-start;
@@ -101,33 +99,28 @@
   min-inline-size: 0;
 }
 
-/* ADE-835: under the «Терминал / Диалог» switch a stopped agent's panel stands at the top of the
-   pane, so that its start is in sight on a short screen. The switch is hidden from 70rem. */
+/* ADE-835: on narrow windows the stopped agent's Start stays at the top. */
 @media (width < 70rem) {
-  .role-views
-    ~ .role-view
+  .role-view[data-role]
     > .role-view-terminal:has(> .stopped-role):not(:has(> .transcript-drawer)) {
     align-content: start;
   }
 
-  .role-views
-    ~ .role-view
+  .role-view[data-role]
     > .role-view-terminal:not(:has(> .transcript-drawer))
     > .stopped-role {
     align-self: start;
     margin-block: 0;
   }
 
-  .role-views
-    ~ .role-view
+  .role-view[data-role]
     > .role-view-terminal:has(> .stopped-answer):not(
       :has(> .transcript-drawer)
     )::before {
     content: none;
   }
 
-  .role-views
-    ~ .role-view
+  .role-view[data-role]
     > .role-view-terminal:not(:has(> .transcript-drawer))
     > .stopped-answer {
     flex: none;
@@ -209,7 +202,7 @@
 @media (min-width: 70rem) {
   /* ADE-266: the dialogue is a side panel of one width that nothing
      opening in the terminal changes; the terminal keeps the rest. */
-  .role-view[data-role] {
+  .role-view[data-split] {
     grid-template-columns: minmax(0, 1fr) clamp(18rem, 34%, 26rem);
   }
 
@@ -533,10 +526,6 @@
   color: var(--danger);
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
-}
-
-.role-view[data-managed] {
-  grid-template-columns: minmax(0, 1fr);
 }
 
 .role-view-terminal[hidden] {

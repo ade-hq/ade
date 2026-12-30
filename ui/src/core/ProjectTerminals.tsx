@@ -62,7 +62,7 @@ import {
   dialogueQueue,
 } from "../dialogue/mode-switch";
 import { PreviousMessages } from "../dialogue/PreviousMessages";
-import { createWide } from "../dialogue/wide";
+import { createWide, WIDE_QUERY } from "../dialogue/wide";
 import { offersTasks } from "../team/core-team-source";
 import { AgentLettersSection } from "./AgentLetters";
 import { TerminalSessionDialog } from "./PastSessions";
@@ -341,16 +341,24 @@ export function createProjectTerminals(
       : undefined,
   );
   const [chosenWorktree, setWorktree] = createSignal("");
-  // ADE-83: below the width for both, a role tab shows its terminal or its dialogue.
+  // Keep an explicit view across resizes and while the project remains open.
   const [explicitRoleView, writeRoleView] = createSignal<RoleView>();
-  const roleView = () => explicitRoleView() ?? "terminal";
+  let viewBeforeLetters: (typeof roleViews)[number] | undefined;
   let roleViewRevision = 0;
-  const setRoleView = (view: RoleView) => {
-    if (explicitRoleView() !== view) roleViewRevision += 1;
+  const setRoleView = (view: RoleView | undefined) => {
+    const previous = explicitRoleView();
+    if (previous === view) return;
+    if (view === "letters" && previous !== "letters")
+      viewBeforeLetters = previous;
+    roleViewRevision += 1;
     writeRoleView(view);
   };
   const leaveLetters = () => {
-    if (roleView() === "letters") setRoleView("terminal");
+    if (explicitRoleView() === "letters") setRoleView(viewBeforeLetters);
+  };
+  const revealTerminal = () => {
+    if (window.matchMedia(WIDE_QUERY).matches) leaveLetters();
+    else setRoleView("terminal");
   };
   const modeArrival = (): ModeArrival => ({
     viewRevision: roleViewRevision,
@@ -637,7 +645,7 @@ export function createProjectTerminals(
                 delete fallback.expect_account_id;
               relaunch(fallback, roster, ({ terminal: result }) => {
                 verifyTerminalFallback(tab, fallbackSession, result);
-                if (sameModeView(arrival)) setRoleView("terminal");
+                if (sameModeView(arrival)) revealTerminal();
               });
             }
           }
@@ -702,7 +710,7 @@ export function createProjectTerminals(
             const { id, generation } = result.terminal;
             showStarted({ id, generation, from: arrival.from });
           }
-          setRoleView("terminal");
+          revealTerminal();
         } catch (cause) {
           if (
             cause instanceof CoreError &&
@@ -1605,10 +1613,10 @@ export function createProjectTerminals(
     },
     startedAgent,
     clearStartedAgent: () => setStartedAgent(undefined),
-    roleView,
     explicitRoleView,
     setRoleView,
     leaveLetters,
+    revealTerminal,
     modeArrival,
     sameModeView,
     watchModeVerification,
@@ -1930,12 +1938,6 @@ export function ProjectTerminals(props: {
     Boolean(detectedKey() && transcriptAvailableFor() === detectedKey());
   const detectedDialogueAvailable = () =>
     handStartedDialogue() || detectedTranscriptAvailable();
-  const selectedView = () =>
-    isRole()
-      ? props.controls.roleView()
-      : detectedDialogueAvailable() && detectedDialogueFor() === detectedKey()
-        ? "dialogue"
-        : "terminal";
   const setView = (view: RoleView) => {
     if (isRole()) props.controls.setRoleView(view);
     else
@@ -1954,16 +1956,34 @@ export function ProjectTerminals(props: {
   };
   const roleId = () => terminal()?.agent?.role_id;
   const hasLetters = () => !props.single && !props.sandbox && Boolean(roleId());
-  const lettersShown = () => hasLetters() && selectedView() === "letters";
+  const hasTerminalView = () => !managed() || (props.single && stoppedRole());
   const stoppedSoloTerminal = () =>
     props.single &&
     stoppedRole() &&
     props.controls.explicitRoleView() === "terminal";
-  const regularViews = createMemo(
+  const selectedView = (): RoleView => {
+    if (!isRole())
+      return detectedDialogueAvailable() &&
+        detectedDialogueFor() === detectedKey()
+        ? "dialogue"
+        : "terminal";
+    const explicit = props.controls.explicitRoleView();
+    if (explicit === "letters" && hasLetters()) return explicit;
+    if (managed() && !stoppedSoloTerminal()) return "dialogue";
+    if (explicit && explicit !== "letters") return explicit;
+    return !props.sandbox && wide() ? "dialogue" : "terminal";
+  };
+  const lettersShown = () => selectedView() === "letters";
+  const splitView = () =>
+    wide() &&
+    !props.sandbox &&
+    (isRole()
+      ? !managed() && selectedView() === "dialogue"
+      : detectedDialogueAvailable());
+  const standaloneViews = createMemo(
     () =>
-      !lettersShown() &&
-      (isRole() || detectedDialogueAvailable()) &&
-      (!managed() || stoppedSoloTerminal()) &&
+      !isRole() &&
+      detectedDialogueAvailable() &&
       !props.sandbox &&
       !compact() &&
       Boolean(client()),
@@ -1971,13 +1991,9 @@ export function ProjectTerminals(props: {
   const terminalShown = () =>
     !lettersShown() &&
     (!managed() || stoppedSoloTerminal()) &&
-    (props.sandbox || wide() || selectedView() === "terminal");
-  const dialogueShown = () =>
-    !lettersShown() &&
-    ((managed() && !stoppedSoloTerminal()) ||
-      wide() ||
-      selectedView() === "dialogue");
-  const backToTerminal = () =>
+    (props.sandbox || splitView() || selectedView() === "terminal");
+  const dialogueShown = () => splitView() || selectedView() === "dialogue";
+  const standaloneBackToTerminal = () =>
     compact() && !wide() ? dialogueShown() : undefined;
   // ADE-506: a started agent asks for the focus only while its terminal is on
   // its way here. With «Терминалы» left, another tab chosen or the dialogue in
@@ -2011,12 +2027,16 @@ export function ProjectTerminals(props: {
     const current = terminal();
     // Switching from Dialogue mounts a fresh terminal after its fonts load.
     // Let the emulator take the request when its input is ready.
-    const returning = !terminalShown() && current && !stoppedRole() && client();
+    const allowFocus =
+      !isRole() ||
+      !window.matchMedia(`(pointer: coarse), ${PHONE_QUERY}`).matches;
+    const returning =
+      allowFocus && !terminalShown() && current && !stoppedRole() && client();
     if (returning) setTerminalToFocus({ id: current.id, from: startPlace() });
     setView("terminal");
     onSettled(() => {
       revealQuietly(screenRegion, { block: "nearest" });
-      if (!returning)
+      if (allowFocus && !returning)
         focusQuietly(screenRegion?.querySelector<HTMLElement>("textarea"));
     });
   };
@@ -2082,19 +2102,19 @@ export function ProjectTerminals(props: {
       focusQuietly(lettersHeading, { preventScroll: true });
     });
   };
-  const views = (forLetters: boolean) => {
+  const views = (inRoleHeader: boolean) => {
     const choices = (): readonly RoleView[] => {
-      if (!hasLetters() || (!forLetters && wide())) return roleViews;
-      if (managed() && !stoppedSoloTerminal()) return ["dialogue", "letters"];
+      if (!inRoleHeader || !hasLetters()) return roleViews;
+      if (managed()) return ["dialogue", "letters"];
       return ["terminal", "dialogue", "letters"];
     };
     return (
       <div
-        class={forLetters ? "role-views agent-letter-views" : "role-views"}
-        hidden={!forLetters && wide()}
+        class="role-views"
+        hidden={!inRoleHeader && wide()}
         role="group"
         ref={(element) => {
-          if (forLetters) lettersViews = element;
+          if (inRoleHeader) lettersViews = element;
         }}
         aria-label={
           handStartedDialogue()
@@ -2106,13 +2126,17 @@ export function ProjectTerminals(props: {
           {(name) => (
             <button
               type="button"
+              data-view={name}
               class={selectedView() === name ? "primary" : "quiet"}
               aria-pressed={selectedView() === name ? "true" : "false"}
               onClick={() => {
                 if (name === "letters") showLetters();
-                else if (!forLetters) setView(name);
-                else if (name === "terminal") showScreen();
-                else showDialogue();
+                else if (lettersShown() || (compact() && !wide())) {
+                  if (name === "terminal") showScreen();
+                  else showDialogue();
+                } else if (inRoleHeader && wide() && name === "dialogue") {
+                  showDialogue();
+                } else setView(name);
               }}
             >
               {name === "terminal"
@@ -2233,7 +2257,8 @@ export function ProjectTerminals(props: {
         opened = true;
         if (!props.controls.sameModeView(arrival)) return;
         const moved = movedOn(arrival.from);
-        setView(managed ? "dialogue" : "terminal");
+        if (managed) setView("dialogue");
+        else props.controls.revealTerminal();
         if (moved) return;
         if (managed) {
           showDialogue();
@@ -2600,8 +2625,12 @@ export function ProjectTerminals(props: {
             sandbox={props.sandbox}
             folded={!props.sandbox}
             compact={compact()}
-            backToTerminal={backToTerminal()}
             launchers={props.sandbox ? undefined : newBar()}
+            viewSwitch={
+              !props.sandbox && (hasTerminalView() || hasLetters())
+                ? () => views(true)
+                : undefined
+            }
             notice={headerNotice(id)}
             codexNoticeShown={codexNoticeShown(id)}
             accountPlan={accountPlan}
@@ -2612,27 +2641,7 @@ export function ProjectTerminals(props: {
                 ?.task
             }
             onDialog={
-              props.sandbox ||
-              lettersShown() ||
-              (managed() && !(props.single && stoppedRole()))
-                ? undefined
-                : showDialogue
-            }
-            lettersEntry={
-              <Show
-                when={
-                  hasLetters() && !lettersShown() && (wide() || !regularViews())
-                }
-              >
-                <button
-                  type="button"
-                  class="quiet role-tab-letters"
-                  aria-pressed="false"
-                  onClick={showLetters}
-                >
-                  {text.letters.title}
-                </button>
-              </Show>
+              props.sandbox || !hasTerminalView() ? undefined : showDialogue
             }
             onModeSwitch={
               lettersShown()
@@ -2644,11 +2653,7 @@ export function ProjectTerminals(props: {
               stoppedRole() && terminalShown() ? stoppedStart() : undefined
             }
             startRefused={Boolean(startRefusal())}
-            onScreen={
-              managed() && !(props.single && stoppedRole())
-                ? undefined
-                : showScreen
-            }
+            onScreen={hasTerminalView() ? showScreen : undefined}
             task={props.taskOf?.(activeAtMount.agent!.role_id)}
             places={props.places}
           />
@@ -2772,8 +2777,8 @@ export function ProjectTerminals(props: {
             </div>
             <Show when={detectedDialogueAvailable()}>
               <TerminalDialogueButton
-                back={backToTerminal()}
-                open={backToTerminal() ? showScreen : showDialogue}
+                back={standaloneBackToTerminal()}
+                open={standaloneBackToTerminal() ? showScreen : showDialogue}
               />
             </Show>
             <Show when={foldDetails() || endedAgent()}>
@@ -2986,7 +2991,6 @@ export function ProjectTerminals(props: {
             {props.roleEntry?.()}
           </div>
           {roleHeader()}
-          <Show when={lettersShown()}>{views(true)}</Show>
           <Show when={!isRole() && terminal()}>{standaloneHeader}</Show>
         </div>
       </Show>
@@ -3019,7 +3023,7 @@ export function ProjectTerminals(props: {
             />
           )}
         </Show>
-        <Show when={regularViews()}>{views(false)}</Show>
+        <Show when={standaloneViews()}>{views(false)}</Show>
         <Show when={props.open && lettersShown() && roleId()} keyed>
           {(id) => (
             <AgentLettersSection
@@ -3041,7 +3045,8 @@ export function ProjectTerminals(props: {
         <div
           class="role-view"
           hidden={lettersShown()}
-          data-role={isRole() || detectedDialogueAvailable() ? "" : undefined}
+          data-split={splitView() ? "" : undefined}
+          data-role={isRole() && !props.sandbox ? "" : undefined}
           data-managed={managed() ? "" : undefined}
         >
           <div

@@ -1262,19 +1262,21 @@ for (const width of [390, 1024, 1200, 1440]) {
       ];
       const close = ru ? "Завершить терминал" : "Close terminal";
       const dialogue = ru ? "Диалог" : "Dialogue";
+      const terminalView = ru ? "Терминал" : "Terminal";
       const standalone = ru ? "Вне роли проекта" : "Outside a project role";
       const running = ru ? "Работает" : "Running";
-      let launcherPositions: number[] | undefined;
+      let standaloneLauncherPositions: number[] | undefined;
       const cases = [
         [
           "role",
           `${role.title} · 1`,
           [
             ru ? "Остановить" : "Stop",
-            dialogue,
-            ...(width >= 1200 ? [ru ? "Письма" : "Letters"] : []),
             ru ? "Ещё действия" : "More actions",
             ...launchers,
+            terminalView,
+            dialogue,
+            ru ? "Письма" : "Letters",
           ],
         ],
         ["shell", "Sample · 2", [close, ...launchers]],
@@ -1299,7 +1301,7 @@ for (const width of [390, 1024, 1200, 1440]) {
           }),
         ).toHaveCount(1);
         const actionRow = header.locator(
-          ".role-tab-actions, .role-tab-header > .terminals-bar",
+          ".role-tab-actions, .role-tab-header > .terminals-bar, .role-tab-header > .role-views",
         );
         const buttons = order.map((label) =>
           actionRow.getByRole("button", { name: label, exact: true }),
@@ -1311,13 +1313,40 @@ for (const width of [390, 1024, 1200, 1440]) {
         const bounds = await Promise.all(
           buttons.map((button) => button.boundingBox()),
         );
-        const positions = bounds.map((box) => box!.x);
-        expect(positions).toEqual([...positions].sort((a, b) => a - b));
-        const positionsOfLaunchers = positions.slice(-2);
-        if (launcherPositions)
-          expect(positionsOfLaunchers).toEqual(launcherPositions);
-        else launcherPositions = positionsOfLaunchers;
-        if (kind !== "role") {
+        if (kind === "role") {
+          const firstSwitch = bounds.length - 3;
+          const launcherRow = bounds[0]!;
+          const switchRow = bounds[firstSwitch]!;
+          const overlapsRow = (
+            box: typeof launcherRow,
+            row: typeof launcherRow,
+          ) => box.y < row.y + row.height && row.y < box.y + box.height;
+          const switchWraps = !overlapsRow(switchRow, launcherRow);
+          if (width >= 1200) expect(switchWraps).toBe(false);
+          for (let index = 1; index < bounds.length; index++) {
+            const earlier = bounds[index - 1]!;
+            const next = bounds[index]!;
+            const row =
+              switchWraps && index >= firstSwitch ? switchRow : launcherRow;
+            expect(overlapsRow(next, row)).toBe(true);
+            if (switchWraps && index === firstSwitch) {
+              const launcherBottom = Math.max(
+                ...bounds
+                  .slice(0, firstSwitch)
+                  .map((box) => box!.y + box!.height),
+              );
+              expect(launcherBottom).toBeLessThanOrEqual(next.y);
+            } else {
+              expect(earlier.x + earlier.width).toBeLessThanOrEqual(next.x);
+            }
+          }
+        } else {
+          const positions = bounds.map((box) => box!.x);
+          expect(positions).toEqual([...positions].sort((a, b) => a - b));
+          const positionsOfLaunchers = positions.slice(-2);
+          if (standaloneLauncherPositions)
+            expect(positionsOfLaunchers).toEqual(standaloneLauncherPositions);
+          else standaloneLauncherPositions = positionsOfLaunchers;
           const gap = (index: number) =>
             bounds[index + 1]!.x - (bounds[index]!.x + bounds[index]!.width);
           const launcherGap = gap(bounds.length - 2);
@@ -6483,6 +6512,17 @@ for (const language of ["ru", "en"] as const) {
         }
         await expectColumns(page);
         await changeState(running);
+        const views = header.locator(".role-views");
+        const terminalTab = views.getByRole("button", {
+          name: ru ? "Терминал" : "Terminal",
+          exact: true,
+        });
+        const dialogueTab = views.getByRole("button", {
+          name: ru ? "Диалог" : "Dialogue",
+          exact: true,
+        });
+        // Test the split explicitly after the earlier narrow Terminal choice.
+        if (width >= 1120) await dialogueTab.click();
         await expect(stoppedCard).toHaveCount(0);
         await expect(terminalPane).toBeVisible();
         await page.evaluate(() => document.fonts.ready);
@@ -6530,13 +6570,7 @@ for (const language of ["ru", "en"] as const) {
         await more.click();
 
         // Below the split breakpoint, measure Dialogue with its view selected.
-        if (width < 1120)
-          await header
-            .getByRole("button", {
-              name: ru ? "Диалог" : "Dialogue",
-              exact: true,
-            })
-            .click();
+        if (width < 1120) await dialogueTab.click();
         await expect(dialogue).toBeVisible();
         const runningWidth = (await dialogue.boundingBox())!.width;
 
@@ -6556,15 +6590,9 @@ for (const language of ["ru", "en"] as const) {
           });
           await expectStartLabelFits(headerStart, startName);
         }
-        if (width < 1120)
-          await panel
-            .locator(".role-views")
-            .getByRole("button")
-            .first()
-            .click();
+        if (width < 1120) await terminalTab.click();
         await expect(stopped).toBeVisible();
-        // ADE-835: under the switch the panel stands at the top of the pane.
-        const switched = await panel.locator(".role-views").isVisible();
+        // ADE-835: the narrow Terminal card stands at the top of its pane.
         await expect
           .poll(async () => {
             const [pane, card] = await Promise.all([
@@ -6572,7 +6600,7 @@ for (const language of ["ru", "en"] as const) {
               stoppedCard.boundingBox(),
             ]);
             if (!pane || !card) return Number.POSITIVE_INFINITY;
-            if (switched) return Math.abs(card.y - pane.y);
+            if (width < 1120) return Math.abs(card.y - pane.y);
             return Math.abs(
               card.y + card.height / 2 - (pane.y + pane.height / 2),
             );
@@ -6709,11 +6737,17 @@ for (const language of ["ru", "en"] as const) {
         await capture("split");
         continue;
       }
-      await panel.locator(".role-views").getByRole("button").first().click();
+      await panel
+        .locator(".terminal-head .role-views")
+        .getByRole("button", {
+          name: ru ? "Терминал" : "Terminal",
+          exact: true,
+        })
+        .click();
       await shownIn(card);
       await capture("card");
       await panel
-        .locator(".role-tab-header")
+        .locator(".terminal-head .role-views")
         .getByRole("button", { name: ru ? "Диалог" : "Dialogue", exact: true })
         .click();
       await shownIn(dialogue);

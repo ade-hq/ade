@@ -674,7 +674,8 @@
 }
 
 @media (max-width: 30rem) {
-  .terminal-head .role-tab-header[data-folded]:has(.role-tab-local) {
+  .terminal-head
+    .role-tab-header[data-folded]:not([data-view-switch]):has(.role-tab-local) {
     .role-tab-row {
       display: contents;
     }
@@ -1585,6 +1586,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 @container role-head (width < 36rem) {
   .terminal-head
+    .role-tab-header:not([data-view-switch])
     .role-tab-actions:has(> .role-tab-lead button.primary):not(
       :has(> .role-tab-lead .dialogue-mode-buttons)
     ) {
@@ -1603,11 +1605,9 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
       --role-dialog-width: 0px;
     }
 
-    &:not(:has(> .role-tab-letters)) {
-      grid-template-columns:
-        var(--role-lead-width) var(--role-dialog-width)
-        var(--touch-target);
-    }
+    grid-template-columns:
+      var(--role-lead-width) var(--role-dialog-width)
+      var(--touch-target);
   }
 
   .terminal-head .role-tab-lead button.primary .role-action-label {
@@ -1617,9 +1617,9 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 @container role-head (width < 30rem) {
   .terminal-head
-    .role-tab-header:has(.role-tab-lead button.primary):not(
-      :has(.role-tab-lead .dialogue-mode-buttons)
-    ) {
+    .role-tab-header:not([data-view-switch]):has(
+      .role-tab-lead button.primary
+    ):not(:has(.role-tab-lead .dialogue-mode-buttons)) {
     > .role-tab-row {
       display: contents;
     }
@@ -1633,26 +1633,6 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
     .role-tab-actions {
       grid-area: 2 / 1;
       justify-self: end;
-    }
-
-    /* Letters goes below the common Start and launcher row when space is tight. */
-    .role-tab-actions:has(> .role-tab-letters) {
-      grid-row-end: span 2;
-      grid-template-columns:
-        var(--role-lead-width) var(--role-dialog-width)
-        var(--touch-target);
-      grid-template-rows: subgrid;
-      align-self: stretch;
-      row-gap: normal;
-
-      > .role-tab-letters {
-        grid-area: 2 / 1 / auto / -1;
-        justify-self: start;
-      }
-
-      > .role-tab-more {
-        grid-column: 3;
-      }
     }
 
     > .terminals-bar {
@@ -1756,6 +1736,147 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   .role-tab-actions
   > :is(.role-tab-more, .terminal-standalone-menu) {
   grid-area: 1 / 3;
+}
+
+/* The selected view never participates in sizing the role header's controls. */
+.terminal-head .role-tab-header[data-view-switch] {
+  --role-lead-size: 8rem;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+
+  > .role-tab-row {
+    display: contents;
+  }
+
+  .role-tab-row > :is(.role-tab-who, .role-summary) {
+    grid-area: 1 / 1;
+    align-self: start;
+    min-block-size: var(--touch-target);
+  }
+
+  .role-tab-actions {
+    grid-area: 1 / 2;
+    grid-template-columns: var(--role-lead-size) var(--touch-target);
+    align-self: start;
+    align-items: start;
+    margin-inline-start: 0;
+  }
+
+  .role-tab-lead {
+    min-inline-size: 0;
+  }
+
+  .role-tab-lead button {
+    white-space: normal;
+    overflow-wrap: normal;
+  }
+
+  .role-tab-lead button.primary .role-action-label {
+    white-space: normal;
+  }
+
+  .role-tab-more {
+    grid-column: 2;
+  }
+
+  > .terminals-bar {
+    grid-area: 1 / 3;
+    align-self: start;
+  }
+
+  > .role-views {
+    grid-area: 1 / 4;
+    justify-self: end;
+    max-inline-size: 100%;
+    padding-block: 0;
+    border: 0;
+    border-radius: var(--radius);
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+
+  > .role-views > button {
+    justify-content: center;
+    padding-inline: var(--space-2);
+    border-radius: var(--radius);
+    white-space: nowrap;
+  }
+}
+
+.terminal-head[data-compact] .role-tab-header[data-view-switch] {
+  .role-tab-actions {
+    grid-template-columns: var(--touch-target) var(--touch-target);
+  }
+
+  .role-tab-actions:has(> .role-tab-lead button.primary) {
+    grid-template-columns: fit-content(16rem) var(--touch-target);
+  }
+
+  .terminal-tools-slot {
+    display: block;
+    inline-size: calc(2 * var(--touch-target) + var(--space-1));
+  }
+
+  .terminal-tools-slot .terminal-toolbar {
+    min-block-size: var(--touch-target);
+  }
+
+  .role-summary > .role-tab-state[data-launch="unverified"] {
+    line-height: 1rem;
+    white-space: normal;
+  }
+}
+
+@container role-head (width < 37rem) {
+  .terminal-head[data-compact] .role-tab-header[data-view-switch] {
+    .role-tab-lead button.primary {
+      padding-inline: var(--space-2);
+    }
+
+    > .role-views > button {
+      padding-inline: var(--space-1);
+    }
+  }
+}
+
+@media (width < 75rem) {
+  @container role-head (width < 34rem) {
+    .terminal-head:not([data-compact]) .role-tab-header[data-view-switch] {
+      > .terminals-bar {
+        grid-column: 3 / -1;
+      }
+
+      > .role-views {
+        grid-area: 2 / 1 / auto / -1;
+      }
+    }
+  }
+}
+
+@container role-head (width < 24rem) {
+  .terminal-head:not([data-compact]) .role-tab-header[data-view-switch] {
+    --role-controls-height: max(var(--touch-target), 4.25rem);
+
+    .role-tab-row > .role-tab-who {
+      grid-area: 3 / 1 / auto / -1;
+      min-block-size: 0;
+    }
+
+    .role-tab-actions {
+      --role-lead-size: min(
+        10rem,
+        calc(100cqi - 3 * var(--touch-target) - 4 * var(--space-1))
+      );
+      min-block-size: var(--role-controls-height);
+      align-items: center;
+    }
+
+    .role-tab-lead button {
+      line-height: 1.25;
+    }
+
+    > .terminals-bar {
+      min-block-size: var(--role-controls-height);
+    }
+  }
 }
 
 .terminal-standalone {
@@ -1866,13 +1987,17 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 @container role-head (max-width: 36rem) {
   .terminal-head
-    .role-tab-header:has(.role-tab-start-actions > .dialogue-mode-buttons)
+    .role-tab-header:not([data-view-switch]):has(
+      .role-tab-start-actions > .dialogue-mode-buttons
+    )
     > .role-tab-row {
     flex-wrap: wrap;
   }
 
   .terminal-head
-    .role-tab-header:has(.role-tab-start-actions > .dialogue-mode-buttons)
+    .role-tab-header:not([data-view-switch]):has(
+      .role-tab-start-actions > .dialogue-mode-buttons
+    )
     .role-tab-actions {
     display: flex;
     flex-basis: 100%;
