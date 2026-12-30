@@ -776,3 +776,839 @@ async fn the_gate_ends_the_generation_before_or_after_the_policy_is_armed() {
         assert_eq!(cause, arm_first.then_some(RecoveryCause::Reset));
     }
 }
+
+mod refusals {
+    use super::*;
+    use crate::store::{Episode, EpisodeState};
+
+    const MINUTE: i64 = 60_000;
+    const EIGHT_DAYS: i64 = 8 * 24 * 60 * MINUTE;
+    const NEXT_CHECK_FEATURE: &str = "restore_next_check_at";
+
+    fn restore_features() -> Vec<&'static str> {
+        FEATURES
+            .iter()
+            .copied()
+            .chain(["restore_limit_unknown"])
+            .collect()
+    }
+
+    async fn tab_and_summary(owner: &mut Client, worker: &Worker) -> (Value, Value) {
+        let tabs = owner.req("terminal.list", json!({})).await;
+        let tab = ok(&tabs)["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| tab["id"] == worker.terminal["id"])
+            .expect("the original tab");
+        let status = owner.req("core.status", json!({})).await;
+        let entry = ok(&status)["restore_summary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["role_id"] == worker.id)
+            .expect("the original restore summary entry");
+        assert_eq!(entry["terminal_id"], tab["id"]);
+        (tab.clone(), entry.clone())
+    }
+
+    fn assert_no_next_check(tab: &Value, entry: &Value) {
+        assert!(
+            tab.get("next_check_at").is_none(),
+            "the tab still sends a next check: {tab}"
+        );
+        assert!(
+            entry.get("next_check_at").is_none(),
+            "the summary still sends a next check: {entry}"
+        );
+    }
+
+    fn can_ask_claude() -> bool {
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            println!("ADE-1153 NOT RUN: Claude Code quota probing is unavailable on Windows");
+            return false;
+        }
+        true
+    }
+
+    fn writer(service: &Service) -> std::sync::MutexGuard<'_, ()> {
+        let mut held = None;
+        wait_blocking("the recovery writer", || {
+            held = service.recovery.try_writer();
+            held.is_some()
+        });
+        held.unwrap()
+    }
+
+    struct Window {
+        core: Core,
+        owner: Client,
+        welcome: Value,
+        pair: Pair,
+        vendor: Arc<standing::Vendor>,
+        workers: Vec<Worker>,
+        asked_before: usize,
+        stopped_at: i64,
+        opened_between: (i64, i64),
+        reset: Option<i64>,
+    }
+
+    /// The vendor stops the turn. Only a dated stop includes the full five-hour window.
+    async fn limited(core: &Core, worker: &mut Worker, reset: Option<i64>) {
+        let terminal = &worker.terminal;
+        let session = &worker.launch.session;
+        for (event, mut payload) in [
+            ("UserPromptSubmit", json!({"prompt":"Work"})),
+            ("StopFailure", json!({"error":"rate_limit"})),
+        ] {
+            payload["hook_event_name"] = json!(event);
+            payload["session_id"] = json!(session);
+            hook(&mut worker.peer, terminal, event, payload).await;
+        }
+        wait("the worker's own limit", || {
+            let binding = adapter(core, terminal)?["binding"].clone();
+            (binding["state"] == "at_limit" && binding["limit"]["resets_at"].is_null())
+                .then_some(())
+        })
+        .await;
+        if let Some(reset) = reset {
+            let payload = json!({"session_id":session, "rate_limits":{"five_hour":{
+                "used_percentage":100, "resets_at":reset / 1000
+            }}});
+            worker
+                .peer
+                .send(&json!({"t":"ntf", "op":"adapter.report", "args":{
+                    "terminal_id":terminal["id"], "generation":terminal["generation"],
+                    "source":"claude_statusline", "event":null, "payload":payload,
+                    "truncated":false, "payload_bytes":payload.to_string().len()
+                }}))
+                .await;
+            wait("the worker's named reset", || {
+                let binding = adapter(core, terminal)?["binding"].clone();
+                (binding["limit"]["resets_at"] == timestamp(reset)).then_some(())
+            })
+            .await;
+        }
+        idle(core, &mut worker.peer, terminal, &worker.launch).await;
+    }
+
+    impl Window {
+        /// Start both agents before the first stop. The other account has room throughout.
+        async fn reopen(keys: &[&str], dated: bool, saved_off: Option<bool>) -> Self {
+            let core = Core::start_fixture(
+                FakeContainment::Cgroup,
+                "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
+                Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+            );
+            core.service().pty.test_queue_turn_gates();
+            core.service().pty.test_park_periodic_gate_checks();
+            let (mut core, vendor, mut owner, pair) = standing::with_pair(core).await;
+            let mut workers = Vec::with_capacity(keys.len());
+            for key in keys {
+                workers.push(works(&core, &mut owner, &pair.project, &pair.first, key).await);
+            }
+            let reset = dated.then(|| (now() / 1000 + 3600) * 1000);
+            limited(&core, &mut workers[0], reset).await;
+            for worker in &mut workers[1..] {
+                idle(&core, &mut worker.peer, &worker.terminal, &worker.launch).await;
+            }
+            if let Some(other_switches) = saved_off {
+                ok(&owner
+                    .req(
+                        "role.recovery.set",
+                        json!({
+                            "role_id":workers[0].id, "authority":"ade", "expect_revision":0,
+                            "on_reset":false, "on_reboot":other_switches, "on_crash":other_switches
+                        }),
+                    )
+                    .await);
+            }
+            ok(&owner
+                .req(
+                    "account.update",
+                    json!({
+                        "account_id":pair.first.id, "overage":"possible"
+                    }),
+                )
+                .await);
+            if let Some(reset) = reset {
+                // As in reaches_its_limit, keep the full reading beside the native stop.
+                pair.first.reading(&core, 100, reset);
+            }
+            let closed = close(&mut owner).await;
+            assert_stopped(&closed, &workers.iter().collect::<Vec<_>>());
+            let stopped_at = {
+                let shared = core.service().store_handle().unwrap();
+                let db = shared.lock().unwrap();
+                let saved = db.restore_list().unwrap().unwrap();
+                assert_eq!(saved.roles.len(), workers.len());
+                for worker in &workers {
+                    let role = worker.id.as_str().unwrap();
+                    let policy = db.recovery_policy(role).unwrap();
+                    assert_eq!(
+                        policy
+                            .as_ref()
+                            .map(|p| (p.on_reset, p.on_reboot, p.on_crash)),
+                        saved_off.map(|other| (false, other, other))
+                    );
+                    assert!(db.person_stop(role).unwrap().is_none());
+                    let entry = saved.roles.iter().find(|r| r.role_id == role).unwrap();
+                    assert_eq!(entry.account_id.as_deref(), Some(pair.first.id.as_str()));
+                    assert!(entry.can_resume);
+                    if worker.id == workers[0].id {
+                        let limit = entry
+                            .limit
+                            .as_ref()
+                            .expect("the worker stopped at its own limit");
+                        assert_eq!(limit.resets_at, reset.map(timestamp));
+                    }
+                }
+                let terminal = workers[0].terminal["id"].as_str().unwrap();
+                db.generation(terminal, 1)
+                    .unwrap()
+                    .unwrap()
+                    .ended_at
+                    .unwrap()
+            };
+            // No answer after the stop. Keep the full reading in the dated case.
+            if reset.is_none() {
+                under_lock(&core, || {
+                    core.db()
+                        .execute(
+                            "DELETE FROM account_readings WHERE account_id = ?1",
+                            [&pair.first.id],
+                        )
+                        .unwrap();
+                });
+            }
+            *vendor.unanswered.lock().unwrap() = Some(pair.first.home.clone());
+            let asked_before = vendor.asked_of(&pair.first);
+            let began = now();
+            core.restart_with(|service| service.pty.test_park_periodic_gate_checks());
+            drop(core.owner().await);
+            let mut features = restore_features();
+            features.push(NEXT_CHECK_FEATURE);
+            let (owner, welcome) = core.hello(core.owner_pid, None, &features).await;
+            let mut window = Self {
+                core,
+                owner,
+                welcome,
+                pair,
+                vendor,
+                workers,
+                asked_before,
+                stopped_at,
+                reset,
+                opened_between: (began, 0),
+            };
+            window.refused().await;
+            window.opened_between.1 = now();
+            window
+        }
+
+        async fn refused(&mut self) {
+            let lines = tokio::time::timeout(BOUND, async {
+                loop {
+                    let status = self.owner.req("core.status", json!({})).await;
+                    let result = ok(&status);
+                    if result["restore_pending"].is_null()
+                        && let Some(lines) = result["restore_summary"].as_array()
+                        && lines.len() == self.workers.len()
+                    {
+                        break lines.clone();
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the whole restore summary");
+            for worker in &self.workers {
+                let line = lines
+                    .iter()
+                    .find(|line| line["role_id"] == worker.id)
+                    .unwrap();
+                assert_eq!(line["terminal_id"], worker.terminal["id"]);
+                assert_eq!(line["generation"], 1);
+                if let Some(reset) = self.reset {
+                    assert_eq!(line["state"], "waiting_limit", "{line}");
+                    assert_eq!(line["resets_at"], timestamp(reset), "{line}");
+                } else {
+                    assert_eq!(line["state"], "limit_unknown", "{line}");
+                    assert!(line["resets_at"].is_null(), "{line}");
+                }
+            }
+            let shared = self.core.service().store_handle().unwrap();
+            assert!(shared.lock().unwrap().restore_list().unwrap().is_none());
+            self.down("the window started an agent at the refusal");
+            assert_eq!(self.questions(), usize::from(self.reset.is_none()));
+        }
+
+        fn questions(&self) -> usize {
+            self.vendor.asked_of(&self.pair.first) - self.asked_before
+        }
+
+        fn down(&self, why: &str) {
+            assert!(self.core.launches.try_recv().is_err(), "{why}");
+            let shared = self.core.service().store_handle().unwrap();
+            let db = shared.lock().unwrap();
+            for worker in &self.workers {
+                let terminal = worker.terminal["id"].as_str().unwrap();
+                assert!(db.generation(terminal, 2).unwrap().is_none(), "{why}");
+            }
+        }
+
+        fn wait_of(&self, worker: &Worker) -> Option<Episode> {
+            let shared = self.core.service().store_handle().unwrap();
+            let db = shared.lock().unwrap();
+            db.open_episode(worker.id.as_str().unwrap()).unwrap()
+        }
+
+        fn waiting(&self) -> Episode {
+            let worker = &self.workers[0];
+            let wait = self
+                .wait_of(worker)
+                .expect("the window refusal must open a wait");
+            assert_eq!(wait.state, EpisodeState::Waiting);
+            assert_eq!(wait.terminal_id, worker.terminal["id"].as_str().unwrap());
+            assert_eq!(wait.current_generation, 1);
+            assert_eq!(
+                wait.account_id.as_deref(),
+                Some(self.pair.first.id.as_str())
+            );
+            assert_eq!(wait.attempts, 0);
+            assert_eq!(wait.deadline_at, self.stopped_at + EIGHT_DAYS);
+            wait
+        }
+
+        async fn shown_due_at(&mut self) -> i64 {
+            let (tab, entry) = tab_and_summary(&mut self.owner, &self.workers[0]).await;
+            assert!(
+                tab["next_check_at"].is_string() && entry["next_check_at"].is_string(),
+                "the line asks for a press: tab={}, summary={}",
+                tab["next_check_at"],
+                entry["next_check_at"]
+            );
+            assert!(
+                self.welcome["features"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(NEXT_CHECK_FEATURE)),
+                "the next check was sent without negotiating its feature"
+            );
+            let due = self
+                .waiting()
+                .due_at
+                .expect("the open wait has a next check");
+            assert_eq!(tab["next_check_at"], timestamp(due), "tab: {tab}");
+            assert_eq!(entry["next_check_at"], timestamp(due), "summary: {entry}");
+            due
+        }
+
+        async fn start(&mut self) {
+            let answer = self
+                .owner
+                .mutation(
+                    "agent.relaunch",
+                    relaunch(&self.workers[0], &self.pair.first),
+                    Uuid::now_v7(),
+                )
+                .await;
+            assert_eq!(ok(&answer)["terminal"]["generation"], 2, "{answer}");
+        }
+
+        fn room(&self) {
+            self.vendor.says(20, now() + FIVE_HOURS);
+            *self.vendor.unanswered.lock().unwrap() = None;
+        }
+
+        /// Move just the next check. An absent wait stays absent on the old core.
+        fn make_due(&self) {
+            let service = self.core.service();
+            let _writer = writer(&service);
+            under_lock(&self.core, || {
+                for worker in &self.workers {
+                    self.core
+                        .db()
+                        .execute(
+                            "UPDATE recovery_episodes SET due_at = ?2
+                         WHERE role_id = ?1 AND state = 'waiting' AND closed_at IS NULL",
+                            params![worker.id.as_str(), now() - 1],
+                        )
+                        .unwrap();
+                }
+            });
+        }
+
+        async fn tick(&self) {
+            let service = self.core.service();
+            let before = service.recovery.passes_begun();
+            tokio::task::spawn_blocking(move || {
+                crate::supervisor::duty::tick(&service);
+                assert_eq!(service.recovery.passes_begun(), before + 1);
+            })
+            .await
+            .unwrap();
+        }
+
+        /// Move the named reset to the past in its stored copies. Only the vendor can
+        /// supply a new answer here.
+        fn reset_passes(&self) {
+            let reset = self.reset.unwrap();
+            let at = now() - 1000;
+            let service = self.core.service();
+            let _writer = writer(&service);
+            under_lock(&self.core, || {
+                let db = self.core.db();
+                let terminal = self.workers[0].terminal["id"].as_str().unwrap();
+                let (was, is) = (timestamp(reset), timestamp(at));
+                // The live binding clears its limit at exit. Only retained copies can match.
+                db.execute(
+                    "UPDATE generations SET launch = replace(launch, ?2, ?3)
+                     WHERE terminal_id = ?1 AND n = 1 AND instr(launch, ?2) > 0",
+                    params![terminal, was, is],
+                )
+                .unwrap();
+                let changed = db
+                    .execute(
+                        "UPDATE account_readings SET reading = replace(reading, ?2, ?3)
+                     WHERE account_id = ?1 AND instr(reading, ?2) > 0",
+                        params![self.pair.first.id, was, is],
+                    )
+                    .unwrap();
+                assert_eq!(changed, 1);
+                db.execute(
+                    "UPDATE recovery_marks SET resets_at = ?2 WHERE terminal_id = ?1 AND resets_at = ?3",
+                    params![terminal, at, reset],
+                ).unwrap();
+                db.execute(
+                    "UPDATE window_restore_limits SET resets_at = ?2 WHERE terminal_id = ?1 AND generation = 1",
+                    params![terminal, is],
+                ).unwrap();
+                db.execute(
+                    "UPDATE window_close SET restore_summary = replace(restore_summary, ?1, ?2)
+                     WHERE singleton = 1",
+                    params![was, is],
+                )
+                .unwrap();
+                db.execute(
+                    "UPDATE recovery_episodes SET wait_due_at = ?2, due_at = ?2
+                     WHERE role_id = ?1 AND wait_due_at = ?3 AND closed_at IS NULL",
+                    params![self.workers[0].id.as_str(), at, reset],
+                )
+                .unwrap();
+            });
+        }
+
+        async fn back_once(&self, why: &str) {
+            let worker = &self.workers[0];
+            assert!(
+                terminal_generation(&self.core, &worker.terminal, 2).is_some(),
+                "{why}"
+            );
+            let launch = last_launch(&self.core);
+            assert_resume(&launch, &self.pair.first, &worker.launch);
+            assert!(
+                first_message(&launch).is_none(),
+                "the window return typed a line"
+            );
+            let next = json!({"id":worker.terminal["id"], "generation":2});
+            let _peer = verified_claude(&self.core, &next, &launch, true).await;
+            self.tick().await;
+            assert_eq!(launch.input_bytes.load(Ordering::SeqCst), 0);
+            assert_no_launch(&self.core);
+            let shared = self.core.service().store_handle().unwrap();
+            let db = shared.lock().unwrap();
+            let terminal = worker.terminal["id"].as_str().unwrap();
+            assert!(db.generation(terminal, 3).unwrap().is_none());
+        }
+
+        async fn stop(&mut self) {
+            let worker = &self.workers[0];
+            let op = Uuid::now_v7();
+            let args = json!({"role_id":worker.id, "expect_generation":1, "stop_now":true});
+            let result = self.owner.mutation("agent.stop", args, op).await;
+            assert_eq!(ok(&result)["terminal"]["state"], "exited", "{result}");
+            let shared = self.core.service().store_handle().unwrap();
+            let db = shared.lock().unwrap();
+            let role = worker.id.as_str().unwrap();
+            assert_eq!(db.person_stop(role).unwrap().unwrap().0, op.to_string());
+            assert!(db.open_episode(role).unwrap().is_none());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn room_at_the_second_look_restores_only_the_original_session() {
+        if !can_ask_claude() {
+            return;
+        }
+        let window = Window::reopen(&["worker"], false, None).await;
+        window.room();
+        window.make_due();
+        window.tick().await;
+        assert_eq!(window.questions(), 2, "nobody tried again");
+        window.back_once("nobody tried again").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_own_reset_brings_the_agent_back_only_after_fresh_room() {
+        if !can_ask_claude() {
+            return;
+        }
+        let window = Window::reopen(&["worker"], true, None).await;
+        window.room();
+        window.tick().await;
+        window.down("tried before the reset");
+        assert_eq!(window.questions(), 0, "tried before the reset");
+        window.reset_passes();
+        window.tick().await;
+        assert_eq!(window.questions(), 1, "nobody tried again after the reset");
+        window.back_once("nobody tried again after the reset").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_agents_share_each_silent_look() {
+        if !can_ask_claude() {
+            return;
+        }
+        let window = Window::reopen(&["one", "two"], false, None).await;
+        let mut span = window.opened_between;
+        for (round, minutes) in [1, 5, 15].into_iter().enumerate() {
+            let waits: Vec<_> = window.workers.iter().map(|w| window.wait_of(w)).collect();
+            window.tick().await;
+            assert_eq!(window.questions(), round + 1, "a question before its time");
+            window.make_due();
+            let began = now();
+            window.tick().await;
+            let finished = now();
+            assert_eq!(window.questions(), round + 2, "no second question");
+            window.down("started without a yes");
+            for (worker, prior) in window.workers.iter().zip(waits) {
+                let prior = prior.expect("each agent waits for its own return");
+                let due = prior.due_at.unwrap();
+                let delay = minutes * MINUTE;
+                assert!(
+                    (span.0 + delay..=span.1 + delay).contains(&due),
+                    "{prior:?}"
+                );
+                let next = window.wait_of(worker).unwrap();
+                assert_eq!(next.id, prior.id);
+                assert_eq!(next.deadline_at, prior.deadline_at);
+                assert_eq!(next.attempts, 0);
+                assert!(next.due_at.unwrap() > finished);
+            }
+            span = (began, finished);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_second_core_keeps_the_same_window_wait() {
+        if !can_ask_claude() {
+            return;
+        }
+        let mut window = Window::reopen(&["worker"], false, None).await;
+        let prior = window.wait_of(&window.workers[0]);
+        window
+            .core
+            .restart_with(|service| service.pty.test_park_periodic_gate_checks());
+        drop(window.core.owner().await);
+        window.tick().await;
+        window.down("started before the next look");
+        assert_eq!(window.questions(), 1);
+        let after = window
+            .wait_of(&window.workers[0])
+            .expect("the wait is lost");
+        let prior = prior.expect("the wait is lost before the second core");
+        assert_eq!(after.id, prior.id);
+        assert_eq!(after.due_at, prior.due_at);
+        assert_eq!(after.deadline_at, prior.deadline_at);
+        window.room();
+        window.make_due();
+        window.tick().await;
+        assert_eq!(window.questions(), 2, "nobody tried again");
+        window.back_once("the wait is lost").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_wait_names_the_next_check() {
+        if !can_ask_claude() {
+            return;
+        }
+        let mut window = Window::reopen(&["worker"], false, None).await;
+        let first = window.shown_due_at().await;
+        assert!(
+            (window.opened_between.0 + MINUTE..=window.opened_between.1 + MINUTE).contains(&first)
+        );
+        let (mut old, welcome) = window
+            .core
+            .hello(window.core.owner_pid, None, &restore_features())
+            .await;
+        assert!(
+            !welcome["features"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(NEXT_CHECK_FEATURE))
+        );
+        let (tab, entry) = tab_and_summary(&mut old, &window.workers[0]).await;
+        assert_no_next_check(&tab, &entry);
+
+        window.make_due();
+        window.tick().await;
+        assert_eq!(window.questions(), 2, "no second question");
+        window.down("started without a yes");
+        assert!(window.shown_due_at().await > first);
+        window.stop().await;
+        let (tab, entry) = tab_and_summary(&mut window.owner, &window.workers[0]).await;
+        assert_no_next_check(&tab, &entry);
+
+        let mut window = Window::reopen(&["worker"], false, None).await;
+        window.shown_due_at().await;
+        window.room();
+        window.start().await;
+        let (tab, entry) = tab_and_summary(&mut window.owner, &window.workers[0]).await;
+        assert_eq!(tab["generation"], 2);
+        assert_no_next_check(&tab, &entry);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_first_stop_sets_the_eight_day_deadline() {
+        if !can_ask_claude() {
+            return;
+        }
+        let mut window = Window::reopen(&["worker"], false, None).await;
+        let wait = window.waiting();
+        window.shown_due_at().await;
+        window.make_due();
+        window.tick().await;
+        assert_eq!(window.questions(), 2, "no second question");
+        assert_eq!(window.waiting().deadline_at, wait.deadline_at);
+        // Move the whole interval into the past. Keep its length and the last look's age
+        // relative to the first stop, so an extension would still be visible.
+        let elapsed = now() - wait.deadline_at + 1;
+        {
+            let service = window.core.service();
+            let _writer = writer(&service);
+            under_lock(&window.core, || {
+                let db = window.core.db();
+                let changed = db.execute(
+                    "UPDATE generations SET ended_at = ended_at - ?2 WHERE terminal_id = ?1 AND n = 1",
+                    params![wait.terminal_id, elapsed],
+                ).unwrap();
+                assert_eq!(changed, 1);
+                let changed = db
+                    .execute(
+                        "UPDATE recovery_episodes SET opened_at = opened_at - ?2,
+                     deadline_at = deadline_at - ?2, due_at = due_at - ?2,
+                     checked_at = checked_at - ?2, wait_started_at = wait_started_at - ?2
+                     WHERE id = ?1 AND closed_at IS NULL",
+                        params![wait.id, elapsed],
+                    )
+                    .unwrap();
+                assert_eq!(changed, 1);
+            });
+        }
+        window.tick().await;
+        window.tick().await;
+        assert_eq!(window.questions(), 2, "still trying after eight days");
+        window.down("still trying after eight days");
+        assert!(
+            window.wait_of(&window.workers[0]).is_none(),
+            "still trying after eight days"
+        );
+        {
+            let shared = window.core.service().store_handle().unwrap();
+            let db = shared.lock().unwrap();
+            let ended = db.episode_of(&wait.role_id, 1).unwrap().unwrap();
+            assert_eq!(ended.id, wait.id);
+            assert_eq!(ended.state, EpisodeState::Failed);
+            assert!(ended.due_at.is_none());
+        }
+        let (tab, entry) = tab_and_summary(&mut window.owner, &window.workers[0]).await;
+        assert_no_next_check(&tab, &entry);
+        assert_eq!(entry["state"], "limit_unknown");
+        let title = entry["title"].as_str().unwrap().to_owned();
+        let entry = serde_json::from_value(entry).unwrap();
+        let service = window.core.service();
+        service.notifications.test_capture(&service);
+        service.notifications.window_restored(&service, &[entry]);
+        let press = match crate::notifications::Language::chosen(&service) {
+            crate::notifications::Language::English => "Press Start to try again",
+            crate::notifications::Language::Russian => {
+                "Нажмите «Запустить», чтобы попробовать ещё раз"
+            }
+        };
+        let shown = service.notifications.test_shown();
+        let prefix = format!("{title}: ");
+        assert!(
+            shown
+                .iter()
+                .flat_map(|text| text.lines())
+                .any(|line| { line.starts_with(&prefix) && line.ends_with(press) }),
+            "the expired line must ask for Start: {shown:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_persons_stop_wins_over_the_window_reset() {
+        if !can_ask_claude() {
+            return;
+        }
+        let mut window = Window::reopen(&["worker"], true, None).await;
+        window.stop().await;
+        window
+            .core
+            .restart_with(|service| service.pty.test_park_periodic_gate_checks());
+        drop(window.core.owner().await);
+        window.reset_passes();
+        window.room();
+        window.tick().await;
+        window.down("started against a person's stop");
+        assert_eq!(window.questions(), 0, "asked after a person's stop");
+        let shared = window.core.service().store_handle().unwrap();
+        let db = shared.lock().unwrap();
+        let role = window.workers[0].id.as_str().unwrap();
+        assert!(db.person_stop(role).unwrap().is_some());
+        assert!(db.open_episode(role).unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_all_holds_both_agents_before_their_child_stops() {
+        if !can_ask_claude() {
+            return;
+        }
+        let window = Window::reopen(&["one", "two"], false, None).await;
+        let service = window.core.service();
+        // The batch writes all holds before visiting the first role. Its gate is
+        // consumed there, before the writer can use the same key for a recovery.
+        let first = {
+            let shared = service.store_handle().unwrap();
+            let db = shared.lock().unwrap();
+            db.roles(Some(&window.pair.project), false).unwrap()[0]
+                .id
+                .clone()
+        };
+        let gate = service.pty.park_attempt_of(&first);
+        window.room();
+        window.make_due();
+        let batch = sends(
+            &window.core,
+            "project.agents.stop_all",
+            json!({"project_id":window.pair.project}),
+        )
+        .await;
+        let parked = gate.clone();
+        let reached = tokio::task::spawn_blocking(move || parked.parks_within(BOUND))
+            .await
+            .unwrap();
+        if !reached {
+            gate.open();
+        }
+        assert!(reached, "Stop all did not reach the first child");
+        let held = {
+            let shared = service.store_handle().unwrap();
+            let db = shared.lock().unwrap();
+            window.workers.iter().all(|worker| {
+                db.person_stop(worker.id.as_str().unwrap())
+                    .unwrap()
+                    .is_some()
+            })
+        };
+        let before = service.recovery.passes_begun();
+        let running = service.clone();
+        let pass = tokio::task::spawn_blocking(move || crate::supervisor::duty::tick(&running));
+        let finished = tokio::time::timeout(BOUND, pass).await;
+        gate.open();
+        finished
+            .expect("the writer waited on a child stop")
+            .unwrap();
+        assert_eq!(service.recovery.passes_begun(), before + 1);
+        assert!(held, "both roles must be held before either child stops");
+        let (_, result) = batch.await.unwrap();
+        assert_eq!(ok(&result)["failures"], json!([]), "{result}");
+        window.tick().await;
+        window.down("started against a person's stop");
+        assert_eq!(window.questions(), 1, "asked after a person's stop");
+        for worker in &window.workers {
+            assert!(window.wait_of(worker).is_none());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn saved_off_prevents_a_window_retry() {
+        if !can_ask_claude() {
+            return;
+        }
+        for other_switches in [false, true] {
+            let window = Window::reopen(&["worker"], false, Some(other_switches)).await;
+            window.room();
+            window.tick().await;
+            window.down("started although return is off");
+            assert_eq!(window.questions(), 1, "asked although return is off");
+            assert!(window.wait_of(&window.workers[0]).is_none());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_persons_start_during_the_wait_wins_once() {
+        if !can_ask_claude() {
+            return;
+        }
+        let mut window = Window::reopen(&["worker"], false, None).await;
+        window.room();
+        window.start().await;
+        window.tick().await;
+        window.back_once("one agent, one start").await;
+        assert!(window.wait_of(&window.workers[0]).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn silence_with_possible_charges_never_starts_an_agent() {
+        if !can_ask_claude() {
+            return;
+        }
+        let window = Window::reopen(&["worker"], false, None).await;
+        let worker = &window.workers[0];
+        let waiting = window.wait_of(worker).expect("silence must open a wait");
+        assert_eq!(waiting.state, EpisodeState::Waiting);
+        for round in 1..=3 {
+            window.make_due();
+            window.tick().await;
+            window.down("started without a yes");
+            assert_eq!(
+                window.questions(),
+                round + 1,
+                "no repeated question on silence"
+            );
+            let next = window.wait_of(worker).expect("silence must keep the wait");
+            assert_eq!(next.id, waiting.id);
+            assert_eq!(next.state, EpisodeState::Waiting);
+            assert_eq!(next.attempts, 0);
+            assert!(next.due_at.unwrap() > now());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_named_future_reset_prevents_an_early_try() {
+        if !can_ask_claude() {
+            return;
+        }
+        let window = Window::reopen(&["worker"], true, None).await;
+        let worker = &window.workers[0];
+        let wait = window
+            .wait_of(worker)
+            .expect("the named future reset must open a wait");
+        assert_eq!(wait.state, EpisodeState::Waiting);
+        assert_eq!(wait.due_at, window.reset);
+        assert_eq!(wait.attempts, 0);
+        window.room();
+        window.tick().await;
+        window.down("tried before the reset");
+        assert_eq!(window.questions(), 0, "tried before the reset");
+        let next = window
+            .wait_of(worker)
+            .expect("the future reset must keep waiting");
+        assert_eq!(next.id, wait.id);
+        assert_eq!(next.state, EpisodeState::Waiting);
+        assert_eq!(next.due_at, wait.due_at);
+        assert_eq!(next.attempts, 0);
+    }
+}
