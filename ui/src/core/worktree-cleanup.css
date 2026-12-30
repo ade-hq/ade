@@ -113,11 +113,26 @@ label.wt-cleanup-name,
 }
 
 .wt-pin {
+  position: relative;
   grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0 var(--space-3);
+}
+
+/* On the line of the checkbox, also where the badge stands under it. */
+.wt-pin > .saving-mark {
+  inset-block-start: calc(var(--touch-target) / 2);
+}
+
+/* On a phone the line would lie over the badge, which says what was saved before. */
+.wt-pin:has(> .saving-mark) > .badge {
+  visibility: hidden;
+}
+
+.wt-pin > label:has(> [aria-disabled="true"]) {
+  opacity: 0.6;
 }
 
 .wt-pin > label {

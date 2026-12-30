@@ -3674,7 +3674,7 @@ impl Manager {
         super::moves::refuse_moving(&session)?;
         if dialogue_resume
             && session.running().is_some_and(|process| {
-                process.generation == row.generation && process.managed_busy()
+                process.generation == row.generation && process.blocks_dialogue_switch()
             })
         {
             return Err(crate::pty::rest::refused(false));
@@ -4073,7 +4073,7 @@ impl Manager {
             if dialogue_resume
                 && session
                     .running()
-                    .is_some_and(|process| process.managed_busy())
+                    .is_some_and(|process| process.blocks_dialogue_switch())
             {
                 return Err(crate::pty::rest::refused(false));
             }
@@ -5370,7 +5370,7 @@ impl Manager {
                 if let dialogue_mode::Stop::ModeSwitch { model } = stop
                     && process.in_dialogue()
                 {
-                    if process.managed_busy() {
+                    if process.blocks_dialogue_switch() {
                         return Err(refusal);
                     }
                     let adapter = guard

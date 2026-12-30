@@ -68,12 +68,12 @@
   font-weight: 600;
 }
 
-/* ADE-585: the line has a row of its own between the state and the buttons. */
-.stopped-role:has(> .ended-unreported) {
+/* Explanations have a row of their own between the state and the buttons. */
+.stopped-role:has(> :is(.ended-unreported, .stopped-role-note)) {
   max-inline-size: 36rem;
 }
 
-.stopped-role > .ended-unreported {
+.stopped-role > :is(.ended-unreported, .stopped-role-note) {
   flex: 1 0 100%;
   font-weight: 400;
 }

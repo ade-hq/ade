@@ -1486,6 +1486,14 @@ export const en = {
     },
     /** The refusal of a restart after a limit whose wait is over (ADE-484). */
     waitOver: "The agent is no longer waiting, no restart is needed.",
+    /** Another program holds the store, and the core has given the press up (core-ipc.md 2.9). */
+    storeHeld:
+      "The adehq database is busy right now. Nothing has changed. Press again.",
+    /** An answer to an agent whose stop has not ended in time (core-ipc.md 2.9). */
+    answerUnheard:
+      "The agent is still being stopped, so it did not get your answer. Press again later.",
+    /** A switch while the core saves what was just chosen. */
+    saving: "Saving…",
     unusableFix: {
       install: "How to install the program",
       missing: (path: string) => `There is no folder at ${path}`,
@@ -2714,6 +2722,8 @@ export const en = {
       stopped: "Agent stopped",
       at: (iso: string) => `Agent stopped at ${clock.format(new Date(iso))}`,
       failed: "Agent ended with an error",
+      unrecordedExit:
+        "adehq closed before it could record how the work ended. If the agent had stopped at a limit, adehq will not bring it back: check the limits and start the agent.",
       code: (code: number) => `Agent ended with an error (exit code ${code})`,
       signal: (signal: string) =>
         `Agent ended with an error (signal ${signal})`,
@@ -2982,6 +2992,9 @@ export const en = {
       others: (count: number) => `Deny also refuses other requests: ${count}`,
       inTerminal: "Answer this question in the terminal.",
       silent: "OpenCode did not answer. Try again.",
+      /** Its stop has not ended in time, and the question ends with this run (core-ipc.md 2.9). */
+      stopping:
+        "The agent is being stopped and did not get your answer. Answer when it runs again.",
       sent: "Answer sent",
       late: "This question is already answered",
       /** The client can go on showing one of several closed requests. */

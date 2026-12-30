@@ -14,6 +14,7 @@ import { lastSegment } from "../format";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type { Worktrees_CleanupLogEntry } from "../ipc/wire.generated";
 import { createChangeEffect } from "../on-change";
+import { Saving } from "../shell/Saving";
 import { language, strings } from "../strings";
 import { terminalName } from "../terminal/agents";
 import { formatDecimalSize } from "../usage/local-model-size";
@@ -64,6 +65,8 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
   const action = createAction(props.core);
   const answer = createAnswerView(action.error, action.running);
   const offered = createOffer(props.core);
+  // Drawn while it is saved: Solid writes `checked` anew when another attribute of the box changes.
+  const [chosen, setChosen] = createSignal<boolean>();
   let sending = false;
   const pin = async (input: HTMLInputElement) => {
     const pinned = input.checked;
@@ -71,6 +74,7 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
     let done = false;
     if (client && !sending) {
       sending = true;
+      setChosen(pinned);
       done = await action.run(
         () =>
           client.request("worktree.pin", {
@@ -79,6 +83,7 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
           }),
         "shown",
       );
+      setChosen(undefined);
       sending = false;
     }
     // The core's own event changes the row; a refusal leaves it as it was.
@@ -90,12 +95,17 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
         <label>
           <input
             type="checkbox"
-            checked={props.worktree.pinned === true}
+            checked={chosen() ?? props.worktree.pinned === true}
             disabled={!live(props.core)}
+            aria-disabled={action.running() ? "true" : undefined}
+            onClick={(event) => {
+              if (action.running()) event.preventDefault();
+            }}
             onChange={(event) => void pin(event.currentTarget)}
           />
           <span>{text.pin}</span>
         </label>
+        <Saving now={action.running()} />
         <Show when={props.worktree.pinned}>
           <span class="badge">{text.pinned}</span>
         </Show>

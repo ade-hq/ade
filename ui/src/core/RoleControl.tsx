@@ -47,6 +47,7 @@ export function WorktreeSandboxField(props: {
   value: Common_SandboxMode;
   capability?: Session_SandboxAvailability["worktree"];
   busy?: boolean;
+  saving?: boolean;
   linked?: boolean;
   fixedCheckout?: boolean;
   /** Open the list at the field, as the other fields of a role's panel do. */
@@ -76,6 +77,7 @@ export function WorktreeSandboxField(props: {
         anchored={props.anchored}
         value={props.value}
         busy={props.busy}
+        saving={props.saving}
         describedBy={hint() ? `${id}-hint` : undefined}
         options={[
           { value: "off", label: words.off },
@@ -100,6 +102,7 @@ export function WorktreeSandboxField(props: {
 export function AnswerLanguageField(props: {
   value: RoleLanguage;
   busy?: boolean;
+  saving?: boolean;
   /** Open the list at the field, as the other fields of a role's panel do. */
   anchored?: boolean;
   /** What the saved value does on this role, where the caller knows it. */
@@ -118,6 +121,7 @@ export function AnswerLanguageField(props: {
         anchored={props.anchored}
         value={props.value ?? "client"}
         busy={props.busy}
+        saving={props.saving}
         describedBy={hint() ? `${id}-note` : undefined}
         options={[
           { value: "client", label: languageName(null) },
@@ -163,6 +167,7 @@ export function RoleClientField(props: {
   present: Common_AccountClient;
   planAtLimit: PlanAtLimit | undefined;
   busy?: boolean;
+  saving?: boolean;
   change: (chosen: boolean) => void;
 }) {
   const words = strings.terminal.single;
@@ -178,6 +183,7 @@ export function RoleClientField(props: {
         anchored
         value={props.chosen ? "own" : "plan"}
         busy={props.busy}
+        saving={props.saving}
         describedBy={line() ? `${id}-stays` : undefined}
         options={[
           { value: "plan", label: words.clientByPlan },
@@ -247,6 +253,7 @@ export function PermissionField(props: {
   client: Common_AccountClient;
   value: Common_RolePermission;
   busy?: boolean;
+  saving?: boolean;
   /** Open the list at the field, as the other fields of a role's panel do. */
   anchored?: boolean;
   /** What the saved value does on this role, where the caller knows it. */
@@ -285,6 +292,7 @@ export function PermissionField(props: {
         anchored={props.anchored}
         value={props.value}
         busy={props.busy}
+        saving={props.saving}
         describedBy={
           [
             ...(warned() ? [warningId()] : []),
