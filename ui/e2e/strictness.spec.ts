@@ -552,3 +552,21 @@ test(
     await expect(row).not.toContainText("» в проекте нет.");
   },
 );
+
+test(
+  "opening strictness without overrides keeps one project picker",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    const { row, toggle } = await open(page, usual);
+    const pickers = row.getByRole("combobox");
+    await expect(pickers).toHaveCount(1);
+
+    await toggle();
+    await expect(
+      row.getByRole("button", { name: "Строгость", exact: true }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(pickers).toHaveCount(1);
+    await expect(pickers).toHaveAccessibleName("Строгость для всех веток");
+  },
+);
