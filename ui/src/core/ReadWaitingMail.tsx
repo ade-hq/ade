@@ -104,7 +104,10 @@ type Press = {
   busy: boolean;
   message: string;
 };
-export type MailProgress = "pending" | "sent" | { refusal: string };
+export type MailProgress =
+  | "pending"
+  | { sent: { generation: number; wait: string | undefined } }
+  | { refusal: string };
 
 type Action = {
   status(tab: Common_Terminal): Press | undefined;
@@ -158,8 +161,13 @@ export function ReadWaitingMailProvider(
     try {
       while (here()) {
         try {
-          await prepareOperation("agent.relaunch", sent).attempt(client);
-          progress("sent");
+          const { terminal } = await prepareOperation(
+            "agent.relaunch",
+            sent,
+          ).attempt(client);
+          progress({
+            sent: { generation: terminal.generation, wait: terminal.waits?.id },
+          });
           return set(false, words.sent);
         } catch (cause) {
           const refusal = fullLimitRefusal(client, cause);
@@ -277,7 +285,7 @@ export function ReadWaitingMailButton(props: {
                     (result) => {
                       if (!sameVisit())
                         return props.onProgress?.(selected, undefined);
-                      if (typeof result === "object")
+                      if (typeof result === "object" && "refusal" in result)
                         notice.say(result.refusal);
                       props.onProgress?.(selected, result);
                     },

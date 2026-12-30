@@ -2980,26 +2980,42 @@ function createRoleTab(props: RoleTabHeaderProps) {
     (deafConcerns() !== "person" || props.terminal.waits?.reason !== "unread");
   const canReadMail = () =>
     deaf() && !deafQuiet() && props.terminal.read_waiting_mail;
-  const [mailPress, setMailPress] = createSignal<{
+  type MailPress = {
     generation: number;
     wait: string | undefined;
     result: MailProgress;
-  }>();
+  };
+  const [mailPress, setMailPress] = createSignal<MailPress>();
+  // The reply and terminal.updated can arrive in either order. Only an accepted
+  // press can follow the replacement, whose unread wait has a new id.
+  const matchesMailPress = (
+    press: MailPress,
+    generation: number,
+    wait: string | undefined,
+  ) => {
+    const result = press.result;
+    const owner =
+      typeof result === "object" &&
+      "sent" in result &&
+      result.sent.generation === generation
+        ? result.sent
+        : press;
+    return owner.generation === generation && (!wait || owner.wait === wait);
+  };
   let mailStatus: HTMLParagraphElement | undefined;
   createEffect(
     () => [props.terminal.generation, props.terminal.waits?.id] as const,
     ([generation, wait]) => {
       setMailPress((press) =>
-        press?.generation === generation && (!wait || press.wait === wait)
-          ? press
-          : undefined,
+        press && matchesMailPress(press, generation, wait) ? press : undefined,
       );
     },
   );
   const mailStatusText = () => {
     if (canReadMail()) return "";
     const press = mailPress();
-    if (typeof press?.result === "object") return press.result.refusal;
+    if (typeof press?.result === "object" && "refusal" in press.result)
+      return press.result.refusal;
     if (press?.result === "pending") return strings.waiting.readMail.pending;
     if (deafQuiet()) return text.deafIdle;
     if (!press) return "";
@@ -4047,13 +4063,27 @@ function createRoleTab(props: RoleTabHeaderProps) {
           target?.focus({ preventScroll: true });
         }}
         onProgress={(tab, result) => {
-          const wait = tab.waits?.id;
-          if (
-            props.terminal.generation !== tab.generation ||
-            (props.terminal.waits && props.terminal.waits.id !== wait)
-          )
-            return;
-          setMailPress(result && { generation: tab.generation, wait, result });
+          const press = result && {
+            generation: tab.generation,
+            wait: tab.waits?.id,
+            result,
+          };
+          if (!press) {
+            setMailPress((current) =>
+              current?.generation === tab.generation &&
+              current.wait === tab.waits?.id
+                ? undefined
+                : current,
+            );
+          } else if (
+            matchesMailPress(
+              press,
+              props.terminal.generation,
+              props.terminal.waits?.id,
+            )
+          ) {
+            setMailPress(press);
+          }
         }}
       />
       <Show

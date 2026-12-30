@@ -54,6 +54,7 @@ async function setup(
   result:
     "started" | "wait_over" | "no_account" | "draft_possible" = "wait_over",
   full = false,
+  mailRelaunchOrder?: "event-first" | "reply-first",
 ) {
   await page.setViewportSize({ width: 1200, height: 900 });
   await page.addInitScript(() =>
@@ -71,6 +72,7 @@ async function setup(
     terminals: [tab],
     waiting: { ...waiting, terminals: [tab] },
     launches: [result],
+    ...(mailRelaunchOrder ? { mailRelaunchOrder } : {}),
     ...(full
       ? {
           fullLimit: {
@@ -463,3 +465,59 @@ test("ADE-1188 mailbox result after a vanished button refusal and a new generati
     "the next generation cannot own the refusal",
   ).toHaveCount(0);
 });
+
+for (const order of ["event-first", "reply-first"] as const) {
+  test(
+    "ADE-1188 accepted mailbox press follows generation 2 " +
+      order +
+      " @webkit",
+    async ({ page }) => {
+      await setup(page, false, "started", false, order);
+      await page.goto(
+        "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+      );
+      const header = page.locator(".role-tab-header");
+      const read = header.getByRole("button", { name: action, exact: true });
+      const result = header.locator("p.read-waiting-mail-status");
+      const waiting = "Waiting for the agent to read its letters.";
+      await read.click();
+      await expect.poll(() => heldRelaunches(page)).toBe(1);
+      if (order === "event-first") {
+        await expect(read).toHaveCount(0);
+        await expect(result.filter({ hasText: waiting })).toHaveCount(0);
+      } else {
+        await expect(
+          header.locator(".read-waiting-mail [role=status]"),
+        ).toHaveText("The agent can now read its letters.");
+      }
+      expect(await heldRelaunches(page, true)).toBe(1);
+      await expect(read).toHaveCount(0);
+      await expect(
+        result,
+        "the new generation is waiting for its letters",
+      ).toHaveText(waiting);
+      const taken = {
+        ...duringTurn,
+        generation: candidate.generation + 1,
+        unread_mail: undefined,
+        unread_mail_count: undefined,
+        unread_mail_from_owner: undefined,
+      };
+      await publishTerminal(page, taken);
+      await expect(result).toHaveText("No letters are waiting for this agent.");
+      await publishTerminal(page, {
+        ...taken,
+        unread_mail: true,
+        unread_mail_count: 1,
+        unread_mail_from_owner: false,
+        waits: { ...candidate.waits, id: "unread:2:1796718450000" },
+      });
+      await expect(result).toHaveCount(0);
+      expect(
+        (await controlRequests(page)).filter(
+          ({ op }) => op === "agent.relaunch",
+        ),
+      ).toHaveLength(1);
+    },
+  );
+}
