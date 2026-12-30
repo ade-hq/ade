@@ -796,10 +796,10 @@ impl Manager {
         {
             return Ok(());
         }
-        process
-            .gate_pending
-            .store(false, std::sync::atomic::Ordering::Release);
         if session.moving().is_some() {
+            process
+                .gate_pending
+                .store(false, std::sync::atomic::Ordering::Release);
             process.show_command_wait(None);
             return Ok(());
         }
@@ -810,12 +810,14 @@ impl Manager {
             // so an edit of a limit or a project's settings lands either
             // before this check or after the stop (accounts.md 4.4).
             let mut store = store.lock().expect("store poisoned");
+            #[cfg(test)]
+            crate::pty::tests_hook::passes("before gate checks window close", &session.id);
             if service.window_close_pending() {
-                process
-                    .gate_pending
-                    .store(true, std::sync::atomic::Ordering::Release);
                 return Ok(());
             }
+            process
+                .gate_pending
+                .store(false, std::sync::atomic::Ordering::Release);
             if let Some(origin) = origin
                 && !origin.current(self, &store)?
             {

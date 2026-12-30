@@ -1726,6 +1726,7 @@ async fn gate_retry_leaves_no_continuation_when_the_policy_changes_to_wait() {
         "a gate retry with automatic moves off must leave no continuation: {pending:?}"
     );
 
+    drop(service);
     scene.automatic(true);
     scene.restart().await;
     scene.stays(&[1]).await;
