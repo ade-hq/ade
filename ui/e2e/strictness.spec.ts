@@ -581,3 +581,45 @@ test(
     await expect(pickers).toHaveAccessibleName("Строгость для всех веток");
   },
 );
+
+for (const width of [390, 1200])
+  test(
+    `ADE-1187 joined frames at ${width}`,
+    { tag: "@webkit" },
+    async ({ page }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript(() =>
+        localStorage.setItem("ade.ui.language.v1", "ru"),
+      );
+      const { row, toggle } = await open(page, careful);
+      await toggle();
+      await expect(
+        row.getByRole("combobox", { name: "test-server" }),
+      ).toBeVisible();
+      await expect(row.getByRole("combobox")).toHaveCount(2);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await noSideScroll(page, width);
+      await row.scrollIntoViewIfNeeded();
+      await expect
+        .poll(() =>
+          row.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return [0.1, 0.5, 0.9].every((x) =>
+              [0.15, 0.5, 0.85].every((y) =>
+                el.contains(
+                  document.elementFromPoint(
+                    r.left + r.width * x,
+                    r.top + r.height * y,
+                  ),
+                ),
+              ),
+            );
+          }),
+        )
+        .toBe(true);
+      await shot(row, {
+        path: info.outputPath(`ade-1187-exception-ru-${width}.png`),
+        animations: "disabled",
+      });
+    },
+  );

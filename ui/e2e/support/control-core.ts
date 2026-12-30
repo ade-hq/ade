@@ -712,6 +712,7 @@ export type ControlSetup = {
   phone?: boolean;
   /** The roles and tabs of this core, in place of the shared ones. */
   roles?: Common_AdapterRole[];
+  restoreForFrames?: import("../../src/ipc/wire.generated").Session_RestoreEntry[];
   terminals?: Common_Terminal[];
   /**
    * What `agent.start` and `agent.relaunch` answer, in order. Without it the
@@ -1824,7 +1825,12 @@ function controlBridge(setup: BridgeSetup) {
       requests.push({ op, args });
     switch (op) {
       case "core.status":
-        return reply(id, { ...status, limits, control });
+        return reply(id, {
+          ...status,
+          limits,
+          control,
+          restore_summary: setup.restoreForFrames,
+        });
       case "decision.list":
         if (!setup.decisions) break;
         return reply(id, {
