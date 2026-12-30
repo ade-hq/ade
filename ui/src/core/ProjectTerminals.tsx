@@ -120,6 +120,8 @@ const TerminalTranscript = lazy(async () => ({
 }));
 const text = strings.terminal;
 const roleViews = ["terminal", "dialogue"] as const;
+const managedRoleViews = ["dialogue", "letters"] as const;
+const teamRoleViews = ["terminal", "dialogue", "letters"] as const;
 type RoleView = (typeof roleViews)[number] | "letters";
 /** From when a start is said to go on by itself. */
 const START_LATE_MS = 2_000;
@@ -1957,6 +1959,9 @@ export function ProjectTerminals(props: {
   const roleId = () => terminal()?.agent?.role_id;
   const hasLetters = () => !props.single && !props.sandbox && Boolean(roleId());
   const hasTerminalView = () => !managed() || (props.single && stoppedRole());
+  const hasRoleViewSwitch = createMemo(
+    () => !props.sandbox && (hasTerminalView() || hasLetters()),
+  );
   const stoppedSoloTerminal = () =>
     props.single &&
     stoppedRole() &&
@@ -2105,8 +2110,7 @@ export function ProjectTerminals(props: {
   const views = (inRoleHeader: boolean) => {
     const choices = (): readonly RoleView[] => {
       if (!inRoleHeader || !hasLetters()) return roleViews;
-      if (managed()) return ["dialogue", "letters"];
-      return ["terminal", "dialogue", "letters"];
+      return managed() ? managedRoleViews : teamRoleViews;
     };
     return (
       <div
@@ -2149,6 +2153,8 @@ export function ProjectTerminals(props: {
       </div>
     );
   };
+  // Terminal snapshots can update while a reader is scrolled to the page end.
+  const roleViewSwitch = () => views(true);
   function switchDialogueMode(id: string, managed: boolean) {
     const tab = terminal();
     const connected = client();
@@ -2469,10 +2475,13 @@ export function ProjectTerminals(props: {
 
   // The launchers close the header actions, or stand on their own before
   // a project has any terminals.
-  const newBar = (showRoleEntry = false) => (
+  const terminalTools = () => (
+    <div class="terminal-tools-slot" ref={setToolbarHost} />
+  );
+  const newBar = (showRoleEntry = false, toolsInActions = false) => (
     <div class="terminals-bar">
-      <Show when={compact() && !showRoleEntry}>
-        <div class="terminal-tools-slot" ref={setToolbarHost} />
+      <Show when={compact() && !showRoleEntry && !toolsInActions}>
+        {terminalTools()}
       </Show>
       <button
         type="button"
@@ -2624,12 +2633,13 @@ export function ProjectTerminals(props: {
             sandbox={props.sandbox}
             folded={!props.sandbox}
             compact={compact()}
-            launchers={props.sandbox ? undefined : newBar()}
-            viewSwitch={
-              !props.sandbox && (hasTerminalView() || hasLetters())
-                ? () => views(true)
-                : undefined
+            launchers={
+              props.sandbox ? undefined : newBar(false, hasRoleViewSwitch())
             }
+            terminalTools={
+              compact() && hasRoleViewSwitch() ? terminalTools() : undefined
+            }
+            viewSwitch={hasRoleViewSwitch() ? roleViewSwitch : undefined}
             notice={headerNotice(id)}
             codexNoticeShown={codexNoticeShown(id)}
             accountPlan={accountPlan}

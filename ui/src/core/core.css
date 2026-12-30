@@ -1114,6 +1114,10 @@
   min-inline-size: 0;
 }
 
+.role-tab-metadata {
+  display: contents;
+}
+
 .role-tab-title,
 .role-tab-facts {
   display: flex;
@@ -1804,8 +1808,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 }
 
 @media (min-width: 70rem) {
-  /* Facts have the full header width. A changing side rail should not wrap
-     them in the space left by the controls and change the terminal's rows. */
+  /* Share one full-width line between the facts and the role's provenance. */
   .terminal-head:not([data-compact])
     .role-tab-header[data-view-switch]
     .role-tab-row
@@ -1821,33 +1824,84 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
       grid-column: 1 / -1;
     }
 
-    > .role-tab-facts:empty {
+    > .role-tab-metadata {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-1) var(--space-3);
+    }
+
+    > .role-tab-metadata:not(:has(> :not(:empty))),
+    > .role-tab-metadata > .role-tab-facts:empty {
       display: none;
     }
   }
 }
 
 .terminal-head[data-compact] .role-tab-header[data-view-switch] {
-  .role-tab-actions {
-    grid-template-columns: var(--touch-target) var(--touch-target);
+  --role-tool-target: var(--touch-target);
+  --role-tools-size: calc(2 * var(--role-tool-target) + var(--space-1));
+  grid-template-columns: minmax(var(--touch-target), 1fr) auto auto auto;
+
+  @media (pointer: fine) {
+    --role-tool-target: 2rem;
   }
 
-  .role-tab-actions:has(> .role-tab-lead button.primary) {
-    grid-template-columns: fit-content(16rem) var(--touch-target);
+  .role-tab-actions {
+    --role-lead-size: calc(
+      var(--touch-target) + var(--role-tools-size) + var(--space-1)
+    );
+  }
+
+  /* A stopped role uses the space left by the attached terminal's tools. */
+  .role-tab-lead {
+    justify-self: start;
+    max-inline-size: 100%;
+  }
+
+  .role-tab-lead:has(.role-action-short-icon) {
+    inline-size: var(--touch-target);
+  }
+
+  .role-tab-lead button.primary .role-action-label {
+    white-space: normal;
   }
 
   .terminal-tools-slot {
-    display: block;
-    inline-size: calc(2 * var(--touch-target) + var(--space-1));
+    grid-area: 1 / 1;
+    justify-self: end;
+    inline-size: var(--role-tools-size);
   }
 
   .terminal-tools-slot .terminal-toolbar {
     min-block-size: var(--touch-target);
   }
 
+  .terminal-tools-slot .terminal-toolbar > button {
+    min-inline-size: var(--role-tool-target);
+  }
+
+  > .role-views {
+    grid-area: var(--role-switch-area, var(--role-switch-row, 1) / 4);
+  }
+
   .role-summary > .role-tab-state[data-launch="unverified"] {
     line-height: 1rem;
     white-space: normal;
+  }
+}
+
+@container role-head (width < 34rem) {
+  .terminal-head[data-compact]
+    .role-tab-header[data-view-switch]
+    > .role-views {
+    --role-switch-area: auto / 1 / auto / -1;
+
+    @media (pointer: fine) {
+      @container role-head (width >= 29rem) {
+        --role-switch-area: initial;
+      }
+    }
   }
 }
 
@@ -1858,6 +1912,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
       .role-tab-row > .role-summary {
         --summary-start: 0px;
         grid-area: 1 / 1 / auto / -1;
+        row-gap: var(--space-2);
 
         > :is(.deaf-mark, .role-tab-state) {
           margin-block: 0;
@@ -1869,9 +1924,12 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
       }
 
       .role-tab-actions,
-      > .terminals-bar,
-      > .role-views {
+      > .terminals-bar {
         grid-row: 2;
+      }
+
+      > .role-views {
+        --role-switch-row: 2;
       }
     }
 

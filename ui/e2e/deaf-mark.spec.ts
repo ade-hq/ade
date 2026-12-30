@@ -2,6 +2,7 @@
 // worker's letters the core tells whoever gave its task or the PM, so its mark is
 // grey and asks nothing of the person. The core is the bridge of `control-core.ts`.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import type {
   Common_ControlSet,
@@ -70,9 +71,11 @@ async function stand(
   terminal = deaf,
   /** Its starter is removed; a PM that does not run is all the team has. */
   starterGone = false,
+  language: "ru" | "en" = "ru",
 ) {
-  await page.addInitScript(() =>
-    localStorage.setItem("ade.ui.language.v1", "ru"),
+  await page.addInitScript(
+    (value) => localStorage.setItem("ade.ui.language.v1", value),
+    language,
   );
   const { waiting } = nothingWaits();
   await addControlCore(page, {
@@ -348,31 +351,133 @@ test(
 test.describe("the low header", () => {
   test.use({ viewport: { width: 800, height: 600 } });
 
-  test(
-    "the state under a mark begins where the mark does, as far from the edge as from the mark",
-    { tag: "@webkit" },
-    async ({ page }) => {
-      await stand(page, "worker", [task]);
-      await page.goto(tabUrl);
-      const summary = page.locator(
-        ".terminal-head[data-compact] .role-summary",
-      );
-      const state = summary.locator(":scope > .role-tab-state");
-      await expect(state).toHaveText(words.state.waiting_input);
-      await expect(mark(page)).toBeVisible();
-      await page.evaluate(() => document.fonts.ready.then(() => undefined));
-      const [upper, lower, card] = await Promise.all(
-        [mark(page), state, page.locator(".terminal-head[data-compact]")].map(
-          async (each) => (await each.boundingBox())!,
-        ),
-      );
-      const between = lower!.y - (upper!.y + upper!.height);
-      const below = card!.y + card!.height - (lower!.y + lower!.height);
-      // They do not fit beside each other here, so the state has its own line.
-      expect(between).toBeGreaterThan(0);
-      expect(Math.abs(lower!.x - upper!.x)).toBeLessThanOrEqual(1);
-      expect(below).toBeGreaterThanOrEqual(between - 3);
-      expect(below).toBeLessThanOrEqual(between + 3);
-    },
-  );
+  for (const [language, catalog] of [
+    ["ru", ru],
+    ["en", en],
+  ] as const) {
+    test(
+      `the mark and state fit before the header controls (${language})`,
+      {
+        tag: "@webkit",
+        annotation: {
+          type: "why-languages",
+          description: "The localized mark and state have different widths.",
+        },
+      },
+      async ({ page }) => {
+        const labels = catalog.terminal.role;
+        await stand(page, "worker", [task], deaf, false, language);
+        await page.goto(tabUrl);
+
+        const head = page.locator(".terminal-head[data-compact]");
+        const summary = head.locator(".role-summary");
+        const badge = summary.locator(":scope > .deaf-mark");
+        const state = summary.locator(":scope > .role-tab-state");
+        const details = summary.getByRole("button", {
+          name: labels.details,
+          exact: true,
+        });
+        const measure = () =>
+          head.evaluate((card) => {
+            const bounds = (element: Element) => {
+              const { x, y, width, height, right, bottom } =
+                element.getBoundingClientRect();
+              return { x, y, width, height, right, bottom };
+            };
+            const box = (selector: string) => {
+              const element = card.querySelector(selector);
+              if (!element)
+                throw new Error(`Missing header element: ${selector}`);
+              const rect = bounds(element);
+              if (!rect.width || !rect.height)
+                throw new Error(`Empty header box: ${selector}`);
+              return rect;
+            };
+            const textFits = (selector: string) => {
+              const element = card.querySelector(selector)!;
+              const room = element.getBoundingClientRect();
+              const range = document.createRange();
+              range.selectNodeContents(element);
+              const lines = [...range.getClientRects()];
+              return (
+                lines.length > 0 &&
+                element.scrollWidth <= element.clientWidth &&
+                element.scrollHeight <= element.clientHeight &&
+                lines.every(
+                  (line) =>
+                    line.left >= room.left &&
+                    line.right <= room.right &&
+                    line.top >= room.top &&
+                    line.bottom <= room.bottom,
+                )
+              );
+            };
+            const markSelector = ".role-summary > .deaf-mark";
+            const stateSelector = ".role-summary > .role-tab-state";
+            return {
+              card: bounds(card),
+              details: box(".role-summary > .role-details > button"),
+              upper: box(markSelector),
+              lower: box(stateSelector),
+              wholeMark: textFits(markSelector),
+              wholeState: textFits(stateSelector),
+              controls: [
+                box(".role-tab-actions"),
+                box(".terminals-bar"),
+                box(".role-views"),
+              ],
+            };
+          });
+        type Layout = Awaited<ReturnType<typeof measure>>;
+        function whole({
+          card,
+          details,
+          upper,
+          lower,
+          controls,
+          wholeMark,
+          wholeState,
+        }: Layout) {
+          expect(wholeMark, "the full mark is painted").toBe(true);
+          expect(wholeState, "the full state is painted").toBe(true);
+          for (const item of [details, upper, lower, ...controls]) {
+            expect(item.x).toBeGreaterThanOrEqual(card.x);
+            expect(item.right).toBeLessThanOrEqual(card.right);
+            expect(item.y).toBeGreaterThanOrEqual(card.y);
+            expect(item.bottom).toBeLessThanOrEqual(card.bottom);
+          }
+          expect(details.right).toBeLessThanOrEqual(upper.x);
+          expect(details.y).toBeLessThan(upper.bottom);
+          expect(upper.y).toBeLessThan(details.bottom);
+          const summaryBottom = Math.max(
+            details.bottom,
+            upper.bottom,
+            lower.bottom,
+          );
+          for (const control of controls)
+            expect(control.y).toBeGreaterThanOrEqual(summaryBottom);
+        }
+        function alongside({ upper, lower }: Layout) {
+          expect(lower.x - upper.right).toBeGreaterThanOrEqual(0);
+          expect(
+            Math.abs(lower.y + lower.height / 2 - (upper.y + upper.height / 2)),
+          ).toBeLessThanOrEqual(1);
+        }
+        async function expectReadable() {
+          await expect(badge).toHaveText(labels.deaf);
+          for (const part of [details, badge, state]) {
+            await expect(part).toBeVisible();
+            await expect(part).toBeInViewport({ ratio: 1 });
+          }
+        }
+
+        await expect(state).toHaveText(labels.state.waiting_input);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await expectReadable();
+        const idle = await measure();
+        whole(idle);
+        alongside(idle);
+      },
+    );
+  }
 });

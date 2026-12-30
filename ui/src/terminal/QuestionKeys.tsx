@@ -1,4 +1,4 @@
-import { createEffect, For, onSettled } from "solid-js";
+import { For, onSettled } from "solid-js";
 import { revealQuietly } from "../actions/arrival";
 import { strings } from "../strings";
 import { questionKeys, type QuestionKey } from "./keys";
@@ -10,7 +10,6 @@ import { questionKeys, type QuestionKey } from "./keys";
  */
 export function QuestionKeys(props: {
   disabled: boolean;
-  afterRefusal: boolean;
   /** A finger is down on the key. */
   begin: (key: QuestionKey) => void;
   /** The key is pressed, at `at` ms of the page's clock. */
@@ -21,19 +20,14 @@ export function QuestionKeys(props: {
     "↓": () => strings.terminal.keys.down,
   };
   let row!: HTMLDivElement;
-  createEffect(
-    () => props.afterRefusal,
-    () =>
-      onSettled(() => {
-        // The refusal can put a status message above a row that is already open.
-        // Keep the keys within reach while the person is at the terminal's end.
-        const { top, height } = row.getBoundingClientRect();
-        const view = window.visualViewport;
-        const end = view ? view.offsetTop + view.height : window.innerHeight;
-        if (height && top - height < end)
-          revealQuietly(row, { block: "nearest" });
-      }),
-  );
+  onSettled(() => {
+    // For a person at the terminal's end the row comes just below the screen.
+    // Without a height the styles hide it: this is no phone.
+    const { top, height } = row.getBoundingClientRect();
+    const view = window.visualViewport;
+    const end = view ? view.offsetTop + view.height : window.innerHeight;
+    if (height && top - height < end) revealQuietly(row, { block: "nearest" });
+  });
   return (
     <div
       class="terminal-keys"

@@ -1,6 +1,14 @@
 import { expect, test, type Locator } from "@playwright/test";
+import type { Result, ServerFrame } from "../src/ipc/wire";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
+import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
+import {
+  addLateAnswers,
+  answerIsLate,
+  answerWith,
+  releaseAnswers,
+} from "./support/late-answer";
 import {
   addControlCore,
   ago,
@@ -80,6 +88,125 @@ function headerBoxes(header: Locator) {
     };
   });
 }
+
+test("ADE-1186 a focused view button keeps focus on rename @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { running } = roleStates();
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    terminals: [running],
+  });
+  await page.goto(
+    "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+  );
+  const terminal = page.locator(
+    ".terminal-head .role-views [data-view=terminal]",
+  );
+  await terminal.focus();
+  await expect(terminal).toBeFocused();
+
+  const title = "Renamed worker";
+  await publishTerminal(page, { ...running, title, title_user: title });
+  await expect(
+    page.locator(".terminal-tab[aria-selected=true] .terminal-tab-name"),
+  ).toContainText(title);
+  await expect(terminal).toBeFocused();
+});
+
+test("ADE-1186 Output dismisses the role menu at 800×600 @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
+  const { running } = roleStates();
+  await addLateAnswers(page, "terminal.attach");
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    terminals: [running],
+  });
+  await page.goto(
+    "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+  );
+
+  // An attached terminal puts its real toolbar in the compact role header.
+  await answerIsLate(page);
+  const attachment: Result<"terminal.attach"> = {
+    stream: 1,
+    mode: "control",
+    mode_used: "snapshot",
+    generation: running.generation,
+    state: running.state,
+    size: running.size,
+    size_owner: false,
+    output_epoch: running.output_epoch,
+    seq_head: 0,
+  };
+  await answerWith(page, "terminal.attach", attachment);
+  await answerWith(page, "terminal.resize", { size: running.size });
+  await releaseAnswers(page);
+  await page.evaluate(
+    (snapshot) => {
+      const { ADE_LATE_ANSWERS } = window as unknown as {
+        ADE_LATE_ANSWERS: { publish: (frame: ServerFrame) => void };
+      };
+      ADE_LATE_ANSWERS.publish(snapshot);
+    },
+    {
+      t: "evt",
+      name: "stream.snapshot",
+      stream: attachment.stream,
+      data: {
+        snap: 1,
+        seq: 0,
+        generation: attachment.generation,
+        ...attachment.size,
+        encoding: "vt-replay-1",
+        bytes: 0,
+      },
+    } satisfies ServerFrame,
+  );
+
+  const header = page.locator(".terminal-head");
+  await expect(header).toHaveAttribute("data-compact", "");
+  const actions = header.locator(".role-tab-actions");
+  const more = actions.getByRole("button", {
+    name: ru.terminal.role.more,
+    exact: true,
+  });
+  const menu = actions.locator(".role-tab-menu");
+  const output = actions.locator(".terminal-tools-slot").getByRole("button", {
+    name: ru.terminal.output.title,
+    exact: true,
+  });
+  await expect(output).toBeVisible();
+
+  await more.press("Enter");
+  await expect(menu).toBeVisible();
+  await expect(more).toBeFocused();
+  // Output is the last toolbar button before More in the DOM.
+  await page.keyboard.press("Shift+Tab");
+  await expect(output).toBeFocused();
+  await expect(menu).toBeHidden();
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await expect(output).toHaveAttribute("aria-expanded", "false");
+
+  await more.click();
+  await expect(menu).toBeVisible();
+  await output.click();
+  await expect(menu).toBeHidden();
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await expect(output).toHaveAttribute("aria-expanded", "true");
+});
 
 test("ADE-1186 the team role header keeps its controls in place @webkit", async ({
   page,
@@ -445,3 +572,145 @@ test(
     );
   },
 );
+
+for (const [language, catalog] of [
+  ["ru", ru],
+  ["en", en],
+] as const) {
+  test(
+    `ADE-1186 stopped header controls fit at 800×600 (${language})`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-languages",
+        description:
+          "Start and the view buttons have different localized widths.",
+      },
+    },
+    async ({ page }) => {
+      await page.setViewportSize({ width: 800, height: 600 });
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      const { stopped } = roleStates();
+      await addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+        terminals: [stopped],
+        dialogueTurn: null,
+      });
+      await page.goto(
+        "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+      );
+      const header = page.locator(".terminal-head");
+      await expect(header).toHaveAttribute("data-compact", "");
+      await expect(
+        header.locator(".terminal-tab[aria-selected=true]"),
+      ).toHaveAttribute("data-terminal", workerTerminal);
+      const labels = catalog.terminal;
+      const group = header.getByRole("group", {
+        name: labels.dialogue.views,
+        exact: true,
+      });
+      const viewButton = (name: string) =>
+        group.getByRole("button", { name, exact: true });
+      const terminal = viewButton(labels.dialogue.terminalView);
+      const start = header.locator(".role-tab-lead").getByRole("button", {
+        name: labels.role.start,
+        exact: true,
+      });
+      const details = header.getByRole("button", {
+        name: labels.role.details,
+        exact: true,
+      });
+      const menu = header.locator(".role-tab-more");
+      const label = start.locator(".role-action-label");
+      const icon = start.locator("svg.icon");
+      const box = async (part: Locator) => {
+        await expect(part).toBeVisible();
+        await expect(part).toBeInViewport({ ratio: 1 });
+        const rect = await part.boundingBox();
+        if (!rect) throw new Error("A visible header element has no box");
+        return rect;
+      };
+      type Box = Awaited<ReturnType<typeof box>>;
+      const inside = (part: Box, room: Box) => {
+        expect(part.x).toBeGreaterThanOrEqual(room.x);
+        expect(part.y).toBeGreaterThanOrEqual(room.y);
+        expect(part.x + part.width).toBeLessThanOrEqual(room.x + room.width);
+        expect(part.y + part.height).toBeLessThanOrEqual(room.y + room.height);
+      };
+      const clear = (a: Box, b: Box) =>
+        a.x + a.width <= b.x ||
+        b.x + b.width <= a.x ||
+        a.y + a.height <= b.y ||
+        b.y + b.height <= a.y;
+
+      await terminal.click();
+      await expect(terminal).toHaveAttribute("aria-pressed", "true");
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await box(group);
+      const reference = await headerBoxes(header);
+      expect(reference.switch).not.toBeNull();
+      for (const [view, name] of [
+        ["dialogue", labels.dialogue.dialogueView],
+        ["letters", labels.letters.title],
+      ] as const) {
+        const button = viewButton(name);
+        await button.click();
+        await expect(button).toHaveAttribute("aria-pressed", "true");
+        await expect(terminal).toHaveAttribute("aria-pressed", "false");
+        await expect(
+          page.locator(
+            view === "dialogue" ? ".role-view-dialogue" : ".agent-letters",
+          ),
+        ).toBeVisible();
+        await box(group);
+        expect((await headerBoxes(header)).switch).toEqual(reference.switch);
+        await expect(label).toHaveText(labels.role.start);
+        const [card, action, labelBox, iconBox, about, more] =
+          await Promise.all([
+            box(header),
+            box(start),
+            box(label),
+            box(icon),
+            box(details),
+            box(menu),
+          ]);
+        inside(labelBox, action);
+        inside(iconBox, action);
+        expect(iconBox.x + iconBox.width).toBeLessThanOrEqual(labelBox.x);
+        for (const part of [action, about, more]) inside(part, card);
+        expect(clear(action, about), "Start clears Details").toBe(true);
+        expect(clear(action, more), "Start clears More").toBe(true);
+        expect(clear(about, more), "Details clears More").toBe(true);
+        expect(
+          await label.evaluate((element) => {
+            const room = element.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            const lines = [...range.getClientRects()];
+            return (
+              lines.length === 1 &&
+              element.scrollWidth <= element.clientWidth &&
+              element.scrollHeight <= element.clientHeight &&
+              lines.every(
+                (line) =>
+                  line.left >= room.left &&
+                  line.right <= room.right &&
+                  line.top >= room.top &&
+                  line.bottom <= room.bottom,
+              )
+            );
+          }),
+          "the full Start label fits at its rendered width",
+        ).toBe(true);
+        // A visible box can still be underneath another control.
+        await details.click({ trial: true });
+      }
+    },
+  );
+}

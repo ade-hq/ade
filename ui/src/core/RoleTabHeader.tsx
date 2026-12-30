@@ -516,6 +516,7 @@ type RoleTabHeaderProps = {
   folded?: boolean;
   compact?: boolean;
   launchers?: JSX.Element;
+  terminalTools?: JSX.Element;
   viewSwitch?: () => JSX.Element;
   /**
    * ADE-266 B2: the short state of the notice the role's Dialogue blocks
@@ -3617,57 +3618,61 @@ function createRoleTab(props: RoleTabHeaderProps) {
           </div>
         )}
       </Show>
-      <dl class="role-tab-facts">
-        <Show when={!props.compact || !limitNote()}>{account()}</Show>
-        <Show when={!local() && tabDefaults()}>
-          <div>
-            <dt class="visually-hidden">
-              {text.model} / {text.effort}
-            </dt>
-            <dd>{strings.modelPicker.defaultModelAndEffort}</dd>
-          </div>
-        </Show>
-        <Show when={!local() && !tabDefaults()}>
-          <div>
-            <dt>{text.model}</dt>
-            <dd {...modelIdAttributes(tabModel())}>
-              {modelName(tabModel() ?? "") || text.default}
-            </dd>
-          </div>
-        </Show>
-        {/* ADE-23b N8: the stand-in has no effort to show. */}
-        <Show when={!props.sandbox && !local() && !tabDefaults()}>
-          <div>
-            <dt>{text.effort}</dt>
-            <dd>{effortLabel(agent().effort ?? "")}</dd>
-          </div>
-        </Show>
-        <Show when={limit()}>
-          {(value) => (
-            <div class={limitUnknown() ? "role-tab-limit-unknown" : undefined}>
-              <dt>{text.limit}</dt>
-              <dd>{value()}</dd>
+      <div class="role-tab-metadata">
+        <dl class="role-tab-facts">
+          <Show when={!props.compact || !limitNote()}>{account()}</Show>
+          <Show when={!local() && tabDefaults()}>
+            <div>
+              <dt class="visually-hidden">
+                {text.model} / {text.effort}
+              </dt>
+              <dd>{strings.modelPicker.defaultModelAndEffort}</dd>
             </div>
-          )}
-        </Show>
-        <Show when={total()}>
-          {(value) => (
-            <div class="role-tab-usage">
-              <dt>{text.usage}</dt>
-              <dd>{value()}</dd>
+          </Show>
+          <Show when={!local() && !tabDefaults()}>
+            <div>
+              <dt>{text.model}</dt>
+              <dd {...modelIdAttributes(tabModel())}>
+                {modelName(tabModel() ?? "") || text.default}
+              </dd>
             </div>
-          )}
+          </Show>
+          {/* ADE-23b N8: the stand-in has no effort to show. */}
+          <Show when={!props.sandbox && !local() && !tabDefaults()}>
+            <div>
+              <dt>{text.effort}</dt>
+              <dd>{effortLabel(agent().effort ?? "")}</dd>
+            </div>
+          </Show>
+          <Show when={limit()}>
+            {(value) => (
+              <div
+                class={limitUnknown() ? "role-tab-limit-unknown" : undefined}
+              >
+                <dt>{text.limit}</dt>
+                <dd>{value()}</dd>
+              </div>
+            )}
+          </Show>
+          <Show when={total()}>
+            {(value) => (
+              <div class="role-tab-usage">
+                <dt>{text.usage}</dt>
+                <dd>{value()}</dd>
+              </div>
+            )}
+          </Show>
+          <Show when={agent().document_language_delivery === "not_sent"}>
+            <div class="role-tab-document-language">
+              <dt>{settingText("document_language", "label")}</dt>
+              <dd>{strings.documentLanguage.delivery.not_sent}</dd>
+            </div>
+          </Show>
+        </dl>
+        <Show when={control()}>
+          {(current) => <RoleControlLine control={current()} />}
         </Show>
-        <Show when={agent().document_language_delivery === "not_sent"}>
-          <div class="role-tab-document-language">
-            <dt>{settingText("document_language", "label")}</dt>
-            <dd>{strings.documentLanguage.delivery.not_sent}</dd>
-          </div>
-        </Show>
-      </dl>
-      <Show when={control()}>
-        {(current) => <RoleControlLine control={current()} />}
-      </Show>
+      </div>
       <Show when={!folded()}>{roleNotes()}</Show>
     </div>
   );
@@ -3720,7 +3725,18 @@ function createRoleTab(props: RoleTabHeaderProps) {
         </Show>
         <div
           class="role-tab-actions"
-          ref={(element) => (actionsBox = element)}
+          ref={(element) => {
+            actionsBox = element;
+            // The portaled toolbar needs a listener on its DOM ancestor.
+            element.addEventListener("focusin", (event) => {
+              if (
+                menuOpen() &&
+                event.target instanceof Element &&
+                event.target.closest(".terminal-tools-slot")
+              )
+                closeMenu();
+            });
+          }}
           onKeyDown={(event) => {
             if (event.key !== "Escape" || !menuOpen()) return;
             if (event.defaultPrevented) return;
@@ -3753,6 +3769,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
           <Show when={!props.folded && props.onDialog}>
             {(open) => <TerminalDialogueButton open={open()} />}
           </Show>
+          {props.terminalTools}
           <button
             type="button"
             class="icon-button role-tab-more"
