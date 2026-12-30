@@ -1,7 +1,10 @@
 use super::super::{holds::store, paid_sign_in::trust_hooks};
 use super::*;
 use crate::{
-    accounts::moves::{BillingCheck, TargetRequest, no_answer},
+    accounts::{
+        gate::{Gates, StartLimitCheck},
+        moves::{BillingCheck, TargetRequest, no_answer},
+    },
     wire::common::{Error, ErrorCode},
 };
 
@@ -181,6 +184,77 @@ async fn held_quota_during_scope_change(order: HeldQuota) -> Option<String> {
     assert_eq!(&after.account.sign_in, sign_in);
     assert!(launches.try_recv().is_err());
     None
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_quota_probe_keeps_its_interval_until_the_payer_scope_heals() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
+    service.pty.test_queue_turn_gates();
+    let vendor = fake_vendor(&core, FIRST);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "signed-out").await;
+    let id = &account.id;
+    let args = json!({"account_id":id});
+    ok(&owner.req("account.check_sign_in", args.clone()).await);
+    ok(&owner
+        .req("account.update", json!({"account_id":id,"overage":"none"}))
+        .await);
+    let saved = || store(&core).lock().unwrap().account(id).unwrap().unwrap();
+    let read_count = || vendor.limit_reads.load(Ordering::SeqCst);
+
+    *vendor.status.lock().unwrap() = Status::SignedOut;
+    let refused = check(&core, Road::Payer, &project, &account, &account)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.details["skipped"]["reason"], "signed_out");
+    assert!(saved().charges.codex_scope_broken());
+
+    let before = read_count();
+    for _ in 0..2 {
+        let response = owner.req("account.read_limits", args.clone()).await;
+        assert!(ok(&response)["reading"].is_null(), "{response}");
+    }
+    assert_eq!(
+        read_count() - before,
+        1,
+        "two reads while the payer scope is broken must ask Codex once"
+    );
+    let reading = tokio::task::block_in_place(|| service.read_limits_after_stop(id, now()));
+    assert!(reading.unwrap().reading.is_none());
+    assert_eq!(read_count() - before, 1, "a stop read keeps the interval");
+    let broken = saved();
+    assert!(broken.account.limits.is_none());
+    assert!(broken.limit_failure.is_none());
+    assert!(broken.charges.evidence.program.is_none());
+
+    *vendor.status.lock().unwrap() = Status::ChatGpt(FIRST);
+    ok(&owner.req("account.check_sign_in", args).await);
+    assert!(!saved().charges.codex_scope_broken());
+    let asked = tokio::task::block_in_place(|| {
+        service.check_start_gates_with_read(
+            id,
+            Some(&project),
+            Gates::Pressed,
+            StartLimitCheck {
+                refresh_for: Some(id),
+                ..StartLimitCheck::default()
+            },
+        )
+    });
+    assert!(
+        asked.unwrap(),
+        "a press can read as soon as the scope heals"
+    );
+    assert_eq!(read_count() - before, 2);
+    assert!(saved().account.limits.is_some());
+    assert!(vendor.launches.try_recv().is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
