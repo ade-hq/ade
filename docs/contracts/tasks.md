@@ -1074,6 +1074,7 @@ This repository's own policy, as an example:
 | a read that fails refuses | `ci_passed` (`unavailable`) | `TaskMergeReceipt.items` | GitHub |
 | the run is a push | `ci_passed` (`event`) | `.run.event` | GitHub, workflow run |
 | the push was to `main` or `full/…` | `ci_passed` (`ref`) | `.run.ref` | GitHub, workflow run |
+| for the same `full/…` push, the Claude Code workflow passed and its path check either skipped the builds or all three builds passed | no dedicated item in the core | a project can name it as another required check | GitHub, `claude-real.yml` run and jobs on the same branch and commit |
 | the checkout it runs in is clean, untracked files included | `worktree_clean` | `TaskMergeReceipt.members[].items` | Git, the task's worktree. The lead's own checkout is not looked at: ADE does not merge from it. |
 | the approval is printed | | `TaskMergeReceipt.state` = `approved`, `.approved_by`, `.approved_at` | the core |
 

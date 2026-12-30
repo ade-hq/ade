@@ -65,6 +65,7 @@ test("the Claude Code selector compares the whole branch and runs without a base
   assert.equal(decision(), "needed=true");
   for (const [directory, name] of [
     ["src/pty/lifecycle", "handovers.rs"],
+    ["src/pty/lifecycle/moves", "relaunch.rs"],
     ["runtime", "claude-managed-version.txt"],
   ]) {
     git("update-ref", "refs/remotes/origin/main", "HEAD");

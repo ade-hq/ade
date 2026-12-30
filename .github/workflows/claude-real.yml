@@ -49,7 +49,8 @@ jobs:
           if git diff --quiet --no-renames refs/remotes/origin/main...HEAD -- \
             crates/ade-core/src/accounts/ crates/ade-core/src/accounts.rs \
             crates/ade-core/src/agents/claude/ crates/ade-core/src/agents/claude.rs \
-            crates/ade-core/src/pty/lifecycle/moves.rs crates/ade-core/src/pty/lifecycle/handovers.rs \
+            crates/ade-core/src/pty/lifecycle/moves.rs crates/ade-core/src/pty/lifecycle/moves/ \
+            crates/ade-core/src/pty/lifecycle/handovers.rs \
             crates/ade-core/runtime/claude-managed-version.txt \
             crates/ade-core/tests/claude_real.rs crates/ade-core/tests/fixtures/real_client.rs \
             .github/workflows/claude-real.yml; then
