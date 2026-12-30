@@ -173,6 +173,7 @@ struct Session {
     /// The generation that ends to make room for the next one, while that one is not stored yet, and
     /// whether its agent was at rest.
     replaced: Mutex<Option<(u64, bool)>>,
+    late_mail: Mutex<lifecycle::roles::late_mail::Attempt>,
     wait_changed: Arc<tokio::sync::Notify>,
 }
 
@@ -1586,6 +1587,7 @@ impl Manager {
             stops: Default::default(),
             downloads: Default::default(),
             replaced: Mutex::default(),
+            late_mail: Mutex::default(),
             wait_changed: self.wait_changed.clone(),
         })
     }
@@ -1802,6 +1804,13 @@ impl Manager {
                 terminal.mail_work_after = store
                     .mail_work_after(&adapter.binding.role_id)?
                     .map(crate::supervisor::timestamp);
+                if terminal.mail_work_after.is_none()
+                    && let Some((at, refusal)) =
+                        self.stopped_for_mail(store, &terminal, generations, &adapter)?
+                {
+                    terminal.mail_work_after = Some(crate::supervisor::timestamp(at));
+                    terminal.mail_resume_refusal = Some(refusal);
+                }
             }
             // Mail held at an undated stop is visible on the tab before a handoff is due.
             let undated_dispatch = if unread > 0
@@ -1865,6 +1874,9 @@ impl Manager {
                     paid_elsewhere: None,
                     by_room: false,
                 });
+            }
+            if terminal.mail_resume_refusal.is_some() {
+                terminal.waits = None;
             }
             // A role's account comes from this launch, even before its first move.
             terminal.accounts = store

@@ -55,6 +55,7 @@ wire_enum!(State {
     Closed
 });
 wire_enum!(Survivors { None, Possible });
+wire_enum!(MailResumeRefusal { Room, Payer, Start });
 wire_enum!(Mode { Control, View });
 wire_enum!(ModeUsed { Replay, Snapshot });
 wire_enum!(CloseOutcome {
@@ -241,6 +242,9 @@ pub struct Terminal {
     /// Stopped mail belongs to the held-work row from this time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail_work_after: Option<Timestamp>,
+    /// Why a generation stopped to read mail and has not resumed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail_resume_refusal: Option<MailResumeRefusal>,
     /// A role whose client wakes it by a wait for its mail has none open in its terminal
     /// (tasks.md 3.3).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -390,6 +394,7 @@ impl Terminal {
         if !agents || !accounts || !late.read_waiting_mail {
             self.read_waiting_mail = false;
             self.mail_work_after = None;
+            self.mail_resume_refusal = None;
         }
         self.waits = (self.waits.take()).filter(|wait| late.knows(wait.reason));
         if !accounts {

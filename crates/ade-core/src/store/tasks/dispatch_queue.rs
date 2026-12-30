@@ -90,6 +90,15 @@ fn queued(row: &Row<'_>) -> Result<QueuedDispatch, StoreError> {
 }
 
 impl Store {
+    pub(crate) fn has_queued_dispatch(&self, role: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM task_dispatch_queue
+             WHERE target_role_id = ?1 AND state = 'queued')",
+            [role],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn idle_dispatch_queued(
         &self,
         role: &str,

@@ -2061,6 +2061,7 @@ export type Common_Terminal = {
   unread_mail_from_owner?: boolean;
   read_waiting_mail?: true;
   mail_work_after?: Common_Timestamp;
+  mail_resume_refusal?: "room" | "payer" | "start";
   deaf?: true;
   gate_waits_until?: Common_Timestamp;
   limit_goes_on?: boolean;

@@ -2215,8 +2215,12 @@
           "examples": [true]
         },
         "mail_work_after": {
-          "description": "Time when the stopped agent's pending work may be shown after the owner's Stop.",
+          "description": "Time when pending work may be shown. A person's Stop gives the role a minute. An unsuccessful automatic mail resume makes the work due from the source stop.",
           "$ref": "#/$defs/Timestamp"
+        },
+        "mail_resume_refusal": {
+          "description": "Why a role stopped for queued mail has no replacement generation. Present only after the automatic attempt ends.",
+          "enum": ["room", "payer", "start"]
         },
         "deaf": {
           "description": "A role in Claude Code's terminal that keeps a wait for its mail stands in no turn and has none open, so it does not hear its messages (tasks.md 3.3). Present only while that holds.",
@@ -2327,6 +2331,9 @@
             "state": { "const": "running" },
             "unread_mail": { "const": true }
           }
+        },
+        "mail_resume_refusal": {
+          "required": ["mail_work_after"]
         },
         "mail_work_after": {
           "required": ["unread_mail"],

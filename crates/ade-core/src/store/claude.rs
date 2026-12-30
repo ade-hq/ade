@@ -978,6 +978,25 @@ impl Store {
         self.save_claude_with_cursors(terminal, state, false)
     }
 
+    pub(crate) fn set_mail_resume_refusal(
+        &self,
+        terminal: &str,
+        generation: u64,
+        refusal: crate::wire::terminals::MailResumeRefusal,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE generations SET launch = json_set(launch, '$.adapter.mail_resume_refusal', ?3)
+             WHERE terminal_id = ?1 AND n = ?2 AND ended_at IS NOT NULL
+               AND json_extract(launch, '$.adapter.mail_resume_refusal') IS NOT NULL",
+            params![
+                terminal,
+                sqlite_integer(generation)?,
+                super::entities::enum_text(refusal)?
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Consume the failback of an ended generation without publishing the
     /// old adapter as the role's current state.
     pub(crate) fn consume_failback(

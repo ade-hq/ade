@@ -3025,13 +3025,14 @@ function createRoleTab(props: RoleTabHeaderProps) {
     wait: string | undefined,
   ) => {
     const result = press.result;
-    const owner =
-      typeof result === "object" &&
-      "sent" in result &&
-      result.sent.generation === generation
-        ? result.sent
-        : press;
-    return owner.generation === generation && (!wait || owner.wait === wait);
+    // The last letter can be taken before the stop. The reply then
+    // carries the same generation with no wait while the old wait is visible.
+    const matches = (owner: Pick<MailPress, "generation" | "wait">) =>
+      owner.generation === generation && (!wait || owner.wait === wait);
+    return (
+      matches(press) ||
+      (typeof result === "object" && "sent" in result && matches(result.sent))
+    );
   };
   let mailStatus: HTMLParagraphElement | undefined;
   createEffect(
@@ -3043,6 +3044,8 @@ function createRoleTab(props: RoleTabHeaderProps) {
     },
   );
   const mailStatusText = () => {
+    const stopped = props.terminal.mail_resume_refusal;
+    if (stopped) return text.mailResumeRefusal[stopped];
     if (canReadMail()) return "";
     const press = mailPress();
     if (typeof press?.result === "object" && "refusal" in press.result)
@@ -4118,13 +4121,20 @@ function createRoleTab(props: RoleTabHeaderProps) {
         }}
       />
       <Show
-        when={(!props.compact && deafQuiet()) || canReadMail() || mailPress()}
+        when={
+          props.terminal.mail_resume_refusal ||
+          (!props.compact && deafQuiet()) ||
+          canReadMail() ||
+          mailPress()
+        }
       >
         <p
           class={
-            mailStatusText()
-              ? "muted read-waiting-mail-status role-tab-notice"
-              : "muted read-waiting-mail-status"
+            props.terminal.mail_resume_refusal
+              ? "read-waiting-mail-status role-tab-notice"
+              : mailStatusText()
+                ? "muted read-waiting-mail-status role-tab-notice"
+                : "muted read-waiting-mail-status"
           }
           role="status"
           tabindex={-1}
