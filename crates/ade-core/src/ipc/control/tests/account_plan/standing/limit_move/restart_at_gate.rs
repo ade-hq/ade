@@ -782,6 +782,182 @@ async fn codex_gate_restart_at_vendor_limit_names_the_unchecked_charge_on_a_brok
     codex_gate_restart(100, true).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manual_codex_move_restores_the_same_session_when_target_trust_is_revoked_after_stop() {
+    use crate::ipc::control::tests::account_plan::paid_sign_in::trust_hooks;
+
+    let core = looks_often("");
+    park_gate_checks(&core.service());
+    let processes = Arc::new(RebootCodexProcesses {
+        machine: core.machine.clone(),
+        program: core.root.path().canonicalize().unwrap().join("bin/codex"),
+        interactive: Mutex::default(),
+    });
+    core.service().set_test_codex_processes(processes.clone());
+    let launches = fake_codex_with(&core, |_, _| {}, {
+        let processes = Arc::downgrade(&processes);
+        move |pid, _| {
+            let processes = processes.upgrade().unwrap();
+            let stamp = processes.live_stamp(pid).unwrap();
+            processes
+                .interactive
+                .lock()
+                .unwrap()
+                .insert(pid, stamp.start);
+        }
+    });
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    pack_git(&core, true);
+    let source = Account::create_codex(&mut owner, "codex-source").await;
+    let target = Account::create_codex(&mut owner, "codex-target").await;
+    for account in [&source, &target] {
+        account.catalogue(&["gpt-6.2-sol"]);
+    }
+    let target_config = target.home.join("config.toml");
+    let without_approval = fs::read(&target_config).unwrap();
+    let reset = in_an_hour();
+    for account in [&source, &target] {
+        trust_hooks(&core, account);
+        account.reading(&core, 20, reset);
+    }
+
+    let started = start_codex(&mut owner, &project, &source, "worker").await;
+    assert_account(&started, &source);
+    let terminal = &started["terminal"];
+    let id = terminal["id"].as_str().unwrap();
+    let first = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&source, &first);
+    report_codex(
+        &core,
+        terminal,
+        &first,
+        processes.live_stamp(first.pid).unwrap(),
+        false,
+    )
+    .await;
+
+    let full = json!({"rateLimits":{
+        "limitId":"codex",
+        "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":reset / 1000},
+        "credits":{"hasCredits":false,"unlimited":false,"balance":"0"},
+    }});
+    fs::write(source.home.join(CODEX_LIMIT_ANSWER), full.to_string()).unwrap();
+    source.reading(&core, 100, reset);
+    for (event, error) in [
+        ("task_started", Value::Null),
+        (
+            "task_complete",
+            json!({"message":"Fixture limit","codex_error_info":"usage_limit_exceeded"}),
+        ),
+    ] {
+        append_launch_record(
+            &source,
+            &first,
+            json!({"type":"event_msg","timestamp":timestamp(now()),
+                "payload":{"type":event,"turn_id":"move-trust","error":error}}),
+        );
+    }
+    wait("the source is idle at its limit", || {
+        let state = adapter(&core, terminal)?;
+        (state["binding"]["state"] == "at_limit"
+            && state["turn"]["end"]["processes"] == "nothing"
+            && state["binding"]["session"]["resumable"] == true)
+            .then_some(())
+    })
+    .await;
+
+    let gate = core.service().pty.park_carried_of(id);
+    let mut person = core.owner().await;
+    let args = json!({"terminal_id":id,"expect_generation":1,"to_account_id":target.id});
+    let press =
+        tokio::spawn(async move { person.mutation("account.move", args, Uuid::now_v7()).await });
+    let parked = gate.parks_within(BOUND);
+    if !parked {
+        gate.open();
+        let response = tokio::time::timeout(BOUND, press).await.unwrap().unwrap();
+        panic!("the admitted move never reached the post-stop check: {response}");
+    }
+    let (generations, moves) = {
+        let handle = store(&core);
+        let db = handle.lock().unwrap();
+        (db.generations(Some(id)), db.moves_of(id))
+    };
+    let launched_while_parked = launches.try_recv();
+    let revoked = fs::write(&target_config, without_approval);
+    gate.open();
+
+    let generations = generations.unwrap();
+    let [ended] = generations.as_slice() else {
+        panic!("only the old generation may exist before rechecking: {generations:?}");
+    };
+    assert_eq!(ended.n, 1);
+    assert!(ended.ended_at.is_some(), "{ended:?}");
+    assert_eq!(ended.survivors, crate::wire::terminals::Survivors::None);
+    let moves = moves.unwrap();
+    let [moving] = moves.as_slice() else {
+        panic!("one manual move must reach the check: {moves:?}");
+    };
+    assert_eq!(moving.state, MoveState::Starting);
+    assert_eq!(moving.to_account_id, target.id);
+    assert!(launched_while_parked.is_err());
+    revoked.unwrap();
+
+    let response = tokio::time::timeout(BOUND, press).await.unwrap().unwrap();
+    let move_id = &ok(&response)["move"]["move_id"];
+    let resumed = launches
+        .recv_timeout(BOUND)
+        .expect("the old account must resume after the target loses approval");
+    assert_eq!(
+        resumed.env.get(OsStr::new("CODEX_HOME")),
+        first.env.get(OsStr::new("CODEX_HOME")),
+        "the sole replacement must be on the source account"
+    );
+    assert_eq!(resumed.session, first.session);
+    let current = wait("generation 2 running on rollback", || {
+        terminal_generation(&core, terminal, 2)
+    })
+    .await;
+    report_codex(
+        &core,
+        &current,
+        &resumed,
+        processes.live_stamp(resumed.pid).unwrap(),
+        true,
+    )
+    .await;
+    wait("the restored binding is usable", || {
+        let state = adapter(&core, &current)?;
+        (state["binding"]["session"]["resumable"] == true).then_some(())
+    })
+    .await;
+    wait("the move has settled", || {
+        let handle = store(&core);
+        let db = handle.lock().unwrap();
+        let moved = db.account_move(move_id.as_str()?).ok()??;
+        (moved.state == MoveState::Failed).then_some(())
+    })
+    .await;
+    let answer = owner
+        .req("account.move.get", json!({"move_id":move_id}))
+        .await;
+    let moved = &ok(&answer)["move"];
+    assert_eq!(moved["outcome"], "rolled_back", "{moved}");
+    assert_eq!(moved["failure"]["code"], "move_not_supported", "{moved}");
+    assert_eq!(
+        moved["failure"]["details"]["reason"], "codex_trust_pending",
+        "{moved}"
+    );
+    let bound = store(&core)
+        .lock()
+        .unwrap()
+        .claude_account(id, 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bound.account_id, source.id);
+    assert!(launches.try_recv().is_err());
+}
+
 async fn codex_gate_restart(used: u8, break_spare: bool) {
     use crate::ipc::control::tests::account_plan::paid_sign_in::trust_hooks;
     use std::io::Write as _;
