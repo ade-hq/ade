@@ -587,6 +587,16 @@ impl Manager {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_codex_task_failures(&self, op: Uuid) -> (u8, u8) {
+        let orders = self.codex_task_orders.lock().unwrap();
+        let order = &orders[&op.to_string()];
+        (
+            order.proof_failures,
+            order.release_retry.map_or(0, |(_, count)| count),
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_retry_codex_task_start(&self, op: Uuid) {
         self.codex_task_orders
             .lock()
@@ -635,6 +645,10 @@ impl Manager {
     ) -> Result<()> {
         if start.state == HeldState::Reorder {
             return Ok(());
+        }
+        #[cfg(test)]
+        if start.state == HeldState::Proceed {
+            crate::pty::tests_hook::passes("Codex pass after Proceed", &start.op_id);
         }
         let op = &start.op_id;
         let mut runtime = self
@@ -812,6 +826,8 @@ impl Manager {
         start: &HeldStart,
         cause: Failure,
     ) -> Result<()> {
+        #[cfg(test)]
+        crate::pty::tests_hook::passes("Codex release refused", &start.op_id);
         let lasting =
             ReleaseRetry::for_failure(&cause, start.account_id.as_deref()).is_none_or(|retry| {
                 let mut runtime = self
@@ -874,6 +890,8 @@ impl Manager {
         store: &SharedStore,
         start: &HeldStart,
     ) -> Result<()> {
+        #[cfg(test)]
+        crate::pty::tests_hook::passes("Codex proof unanswered", &start.op_id);
         if self.delay_codex_proof(&start.op_id) {
             self.record_blocker(service, store, start, proof_unavailable(), false)?;
             if !start.notified && !start.proof_notified {
