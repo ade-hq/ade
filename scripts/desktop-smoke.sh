@@ -6,8 +6,21 @@ bash "$(dirname "${BASH_SOURCE[0]}")/local-test-guard.sh" --script "${BASH_SOURC
 export ADE_LOCAL_TEST_GUARD_PASSED=${ADE_ALLOW_LOCAL_MEASURE:-}
 
 target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
-cargo build --locked --release -p ade-desktop -p ade-core --target-dir "$target"
 binary="$target/release/ade-desktop"
+case ${1:-all} in
+  all|prepare)
+    cargo build --locked --release -p ade-desktop -p ade-core --target-dir "$target"
+    if [[ ${1:-all} == prepare ]]; then exit 0; fi
+    ;;
+  run-prepared) ;;
+  *) echo "usage: $0 [prepare|run-prepared]" >&2; exit 2 ;;
+esac
+for program in "$binary" "$target/release/ade-core"; do
+  if [[ ! -x $program ]]; then
+    echo "Missing prepared binary: $program" >&2
+    exit 1
+  fi
+done
 bash scripts/desktop-failed-start.sh "$binary"
 
 mkdir -p artifacts/desktop .tmp

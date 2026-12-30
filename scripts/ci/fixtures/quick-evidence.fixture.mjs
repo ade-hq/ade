@@ -388,6 +388,17 @@ test("the parts of the Rust tests cover each target once", () => {
       ],
       [...loopback, "--doc"],
     ],
+    "windows-loopback-other": [
+      [
+        ...loopback,
+        "--bin=ade-core",
+        "--test=search",
+        "--test=replay",
+        "--test=create",
+        "--no-fail-fast",
+      ],
+    ],
+    "windows-loopback-docs": [[...loopback, "--doc", "--no-fail-fast"]],
     "windows-core-library": [
       [
         ...library,

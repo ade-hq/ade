@@ -5,6 +5,7 @@
 //   node scripts/ci/rust-tests.mjs loopback-library|loopback-tasks|loopback-account-plan|loopback-standing|loopback-rest
 // The Windows comparison collects a separate log and exit code for each workspace command.
 //   node scripts/ci/rust-tests.mjs windows-core-library|windows-core-accounts|windows-workspace-targets|windows-workspace-libraries|windows-workspace-docs
+//   node scripts/ci/rust-tests.mjs windows-loopback-other|windows-loopback-docs
 // Each macOS job writes its full and selected library lists for comparison in `gate`:
 //   node scripts/ci/rust-tests.mjs macos-workspace|macos-control|macos-loopback|macos-loopback-rest <list file>
 //   node scripts/ci/rust-tests.mjs macos-lists <folder of lists>
@@ -167,6 +168,10 @@ export function rustTestCommands({ packages }) {
   const withoutLibrary = others.filter((one) => !libraries.includes(one));
   const [plainParts, loopbackParts] = libraryParts;
   const [targets, docs] = workspaceRest(packages);
+  const windowsLoopback = loopbackRest(core);
+  if (windowsLoopback.length !== 2)
+    throw new Error("Every Windows loopback command needs its own receipt");
+  const [loopbackTargets, loopbackDocs] = windowsLoopback;
   const coreBuild = [...select([core, ...withoutLibrary]), ...features];
   const windowsCore = [...coreBuild, "--lib", "--no-fail-fast", "--"];
   const otherLibraries = [...select(libraries), "--lib"];
@@ -193,6 +198,8 @@ export function rustTestCommands({ packages }) {
       [...select(others), "--lib", "--no-fail-fast"],
     ],
     "windows-workspace-docs": [[...docs, "--no-fail-fast"]],
+    "windows-loopback-other": [[...loopbackTargets, "--no-fail-fast"]],
+    "windows-loopback-docs": [[...loopbackDocs, "--no-fail-fast"]],
   };
 }
 

@@ -484,6 +484,8 @@ test("the split gate rejects a new name or an incomplete run", () => {
       "7-rust-libraries": libraries,
       "8-rust-docs": docs,
       "9-core-accounts": core,
+      "10-loopback-other": workspace,
+      "11-loopback-docs": docs,
     });
     const logDir = join(temp, "windows-unit-tests");
     mkdirSync(logDir);
@@ -530,6 +532,8 @@ test("every new Windows receipt must have its own log and exit code", () => {
     "7-rust-libraries": part,
     "8-rust-docs": part,
     "9-core-accounts": part,
+    "10-loopback-other": part,
+    "11-loopback-docs": part,
   };
   for (const [id, name] of [
     ["6-core-library", "core library"],
@@ -550,6 +554,48 @@ test("every new Windows receipt must have its own log and exit code", () => {
       assert.ok(result.text.includes(`test:rust (${name}): ${reason}`));
       assert.match(result.text, /gone names not judged/);
     }
+  }
+});
+
+test("both full-gate loopback receipts reject missing, cut, unbuilt and newly failing programs", () => {
+  const part = cargo(program("core --lib"));
+  const docs = (failures = []) =>
+    cargo(["   Doc-tests core", ...program("core --doc", failures).slice(1)]);
+  const complete = {
+    "5-loopback-standing": part,
+    "6-core-library": part,
+    "7-rust-libraries": part,
+    "8-rust-docs": docs(),
+    "9-core-accounts": part,
+    "10-loopback-other": cargo(program("core --test adapter", [second])),
+    "11-loopback-docs": docs(),
+  };
+  const judge = (pieces) => windowsTests(folder(pieces), list, { split: true });
+  assert.equal(judge(complete).code, 0);
+  for (const [id, target, fresh] of [
+    [
+      "10-loopback-other",
+      "core --test adapter",
+      cargo(program("core --test adapter", ["new_failure"])),
+    ],
+    ["11-loopback-docs", "core --doc", docs(["new_failure"])],
+  ]) {
+    for (const [change, reason] of [
+      [undefined, "it did not run"],
+      [{ log: complete[id].log }, "it was cut off before its end"],
+      [
+        { log: "error: could not compile `core`\n", exit: 101 },
+        "could not compile",
+      ],
+    ]) {
+      const result = judge({ ...complete, [id]: change });
+      assert.equal(result.code, 1);
+      assert.ok(result.text.includes(reason), result.text);
+      assert.match(result.text, /gone names not judged/);
+    }
+    const result = judge({ ...complete, [id]: fresh });
+    assert.equal(result.code, NEW_FAILURES);
+    assert.ok(result.text.includes(target + ": new_failure"), result.text);
   }
 });
 

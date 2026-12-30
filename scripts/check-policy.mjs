@@ -1608,7 +1608,7 @@ const windowsTests = {
       [
         "test:rust:loopback",
         "3-loopback",
-        `--no-fail-fast -- ${windowsLoopbackFilters.rest.join(" ")}`,
+        `--no-fail-fast --lib -- ${windowsLoopbackFilters.rest.join(" ")}`,
       ],
       ["test:rust:desktop-e2e", "4-desktop", "--no-fail-fast"],
     ],
@@ -1626,6 +1626,16 @@ const windowsTests = {
       ],
     ],
   },
+  "native-windows-loopback-other": {
+    condition:
+      "${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}",
+    uploadWhen: "always()",
+    artifact: "ade-windows-unit-tests-loopback-other",
+    suites: [
+      ["windows-loopback-other", "10-loopback-other", ""],
+      ["windows-loopback-docs", "11-loopback-docs", ""],
+    ],
+  },
 };
 const windowsComparison = "windows-unit-tests";
 const windowsComparisonCondition = `${"$"}{{ always() && github.repository == '${ownRepository}' && needs.plan.result == 'success' && (needs.plan.outputs.lane == 'full' || needs.plan.outputs.job == 'windows-unit-tests') }}`;
@@ -1634,7 +1644,7 @@ result=0
 node scripts/ci/windows-tests.mjs --split "$RUNNER_TEMP/windows-unit-tests" || result=$?
 if ((result)); then
   echo "Windows unit test judgement is red." >> "$GITHUB_STEP_SUMMARY"
-  node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop,5-loopback-standing,6-core-library,7-rust-libraries,8-rust-docs,9-core-accounts} || true
+  node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop,5-loopback-standing,6-core-library,7-rust-libraries,8-rust-docs,9-core-accounts,10-loopback-other,11-loopback-docs} || true
 else
   echo "Windows unit test judgement is green." >> "$GITHUB_STEP_SUMMARY"
 fi
@@ -1722,7 +1732,12 @@ function requireMacOSLists(jobs) {
 
 function requireNightlyLoopback(job) {
   const expected = [
-    windowsTests["native-windows-loopback"].suites[0],
+    // The nightly job still includes every loopback target outside standing.
+    [
+      "test:rust:loopback",
+      "3-loopback",
+      `--no-fail-fast -- ${windowsLoopbackFilters.rest.join(" ")}`,
+    ],
     windowsTests["native-windows-loopback-standing"].suites[0],
   ];
   const steps = job.steps.filter(({ run }) =>
@@ -1820,7 +1835,7 @@ echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`
               "windows-core-accounts",
             ]
           : suite === "test:rust:loopback"
-            ? [suite, suite]
+            ? [suite, suite, "windows-loopback-other", "windows-loopback-docs"]
             : [suite],
       )
       .sort(),
@@ -2265,8 +2280,34 @@ function requireDesktopCoreGate(jobs) {
   );
 }
 
+function requireDesktopSmokeGate(jobs) {
+  const job = jobs["desktop-smoke"];
+  assert.equal(
+    job?.["timeout-minutes"],
+    24,
+    "desktop-smoke must keep its job limit",
+  );
+  assert.deepEqual(
+    job.steps.filter(({ run }) => run?.includes("bun run e2e:desktop")),
+    [
+      {
+        name: "Prepare desktop smoke test",
+        "timeout-minutes": 15,
+        run: "bun run e2e:desktop prepare",
+      },
+      {
+        name: "Run desktop smoke test",
+        "timeout-minutes": 3,
+        run: "bun run e2e:desktop run-prepared",
+      },
+    ],
+    "desktop-smoke must build first and run the prepared binaries under the smoke limit",
+  );
+}
+
 function checkDesktopCoreGate(file, jobs) {
   try {
+    requireDesktopSmokeGate(jobs);
     requireDesktopCoreGate(jobs);
   } catch (error) {
     fail(file, error.message);
