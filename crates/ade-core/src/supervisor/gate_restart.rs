@@ -17,6 +17,11 @@ pub(super) enum Work {
 pub(super) type Holds = Mutex<BTreeMap<GateKey, Work>>;
 
 impl Service {
+    #[cfg(test)]
+    pub(crate) fn test_tick_gate_restarts(self: &Arc<Self>) {
+        tick(self);
+    }
+
     pub(super) fn gate_restart_covers(&self, terminal: &str) -> bool {
         self.gate_restarts
             .lock()
@@ -142,29 +147,15 @@ fn recover_one(
             if !ready(service) {
                 return Ok(());
             }
-            let claimed = db.claim_gate_continuation(terminal, generation)?;
-            if !claimed && !db.gate_continuation_claimed(terminal, generation)? {
-                db.clear_gate_recovery_drain(terminal, generation)?;
-            }
-            (claimed, eligible)
+            (db.claim_gate_continuation(terminal, generation)?, eligible)
         };
-        if !claimed {
-            if ready(service) {
-                service
-                    .gate_restarts
-                    .lock()
-                    .expect("gate restart holds poisoned")
-                    .remove(key);
-                service.recovery.ended();
-            }
-            return Ok(());
-        }
         service
             .gate_restarts
             .lock()
             .expect("gate restart holds poisoned")
             .insert(key.clone(), Work::Finish);
-        if eligible
+        if claimed
+            && eligible
             && service
                 .pty
                 .move_after_gate_restart(service, store, terminal, generation)
@@ -177,11 +168,21 @@ fn recover_one(
     if !ready(service) {
         return Ok(());
     }
-    let roles = duty::settle_gate_restart(service, &mut db, key)?;
-    let current = duty::current_gate_restart_role(&db, key)?.is_some();
-    if current {
-        crate::tasks::ended::tell_untold(service, &mut db, terminal)?;
+    let role = duty::current_gate_restart_role(&db, key)?;
+    // A person's move can take the stop before the claim or while the choice is under way.
+    // The move can still fail without a successor. Keep the notice for the next pass.
+    if let Some(role) = &role
+        && (db.running_move(role)?.is_some() || db.unfinished_handover(role)?.is_some())
+    {
+        return Ok(());
     }
+    let roles = duty::settle_gate_restart(service, &mut db, key)?;
+    let row = if role.is_some() {
+        crate::tasks::ended::tell_untold(service, &mut db, terminal)?;
+        db.terminal(terminal)?
+    } else {
+        None
+    };
     if !matches!(work, Work::Drain) {
         db.finish_gate_continuation(terminal, generation, true)?;
     }
@@ -191,10 +192,13 @@ fn recover_one(
         .lock()
         .expect("gate restart holds poisoned")
         .remove(key);
-    if current {
-        service
+    if let Some(row) = row
+        && service
             .pty
-            .publish_limit_answer_change(service, &db, terminal);
+            .publish_recovery_wait(service, &db, row)
+            .is_err()
+    {
+        service.trace("terminal.limit_answer_follow_failed");
     }
     drop(db);
     duty::publish_roles(service, store, roles);

@@ -51,7 +51,8 @@ async fn inherited_limits_and_explicit_wait_survive_upgrade() {
         let db = Connection::open(path).unwrap();
         // Re-create the step 46 schema, before project thresholds.
         db.execute_batch(
-            "DROP TABLE IF EXISTS project_threshold_stops;
+            "DROP TABLE IF EXISTS gate_continuations;
+             DROP TABLE IF EXISTS project_threshold_stops;
              DROP TABLE IF EXISTS project_limit_policy;
              DROP TABLE IF EXISTS default_limit_policy;
              PRAGMA user_version = 46;",

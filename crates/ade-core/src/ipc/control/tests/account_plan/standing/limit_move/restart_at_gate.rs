@@ -18,7 +18,10 @@ struct Scene {
 
 impl Scene {
     async fn new() -> Self {
-        let core = looks_often("");
+        Self::with_core(looks_often("")).await
+    }
+
+    async fn with_core(core: Core) -> Self {
         park_gate_checks(&core.service());
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
@@ -1179,7 +1182,17 @@ async fn gate_restart_tells_no_room_once_while_another_drain_completes() {
     assert_resume(&successor, &other_account, &original);
     let current = json!({"id": other_id, "generation": 2});
     let proof = verified_claude(&scene.core, &current, &successor, true).await;
-    wait_recovery(&mut scene.owner, &other_project, &other, "recovered").await;
+    wait("the other role is watching generation 2", || {
+        let shared = store(&scene.core);
+        let db = shared.lock().unwrap();
+        let episode = db
+            .open_episode(other["role"]["id"].as_str().unwrap())
+            .unwrap()?;
+        (episode.target_generation == Some(2)
+            && episode.state == crate::store::EpisodeState::Watching)
+            .then_some(())
+    })
+    .await;
     assert_eq!(other_work.told(&scene.core), other_notices);
     assert!(work.told(&scene.core).is_empty());
     assert_no_launch(&scene.core);
@@ -1229,5 +1242,310 @@ async fn gate_restart_tells_no_room_once_while_another_drain_completes() {
             .generation(other_id, 3)
             .unwrap()
             .is_none()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_restart_tells_the_stop_after_a_persons_copy_refusal_before_the_claim() {
+    refused_manual_gate_move(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_restart_keeps_the_stop_until_a_persons_in_flight_move_fails() {
+    refused_manual_gate_move(true).await;
+}
+
+async fn refused_manual_gate_move(in_flight: bool) {
+    // Drive the real restart pass at the requested cut. The periodic pass is outside BOUND.
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut scene = Scene::with_core(core).await;
+    let (work, _) = give_work(&mut scene).await;
+    scene.cut_before_move_row(99).await;
+    assert!(work.told(&scene.core).is_empty());
+    assert_eq!(
+        scene.core.db().execute(
+            "DELETE FROM project_claude_copy_accounts WHERE project_id = ?1 AND account_id = ?2",
+            params![scene.pair.project, scene.pair.second.id],
+        ).unwrap(),
+        1
+    );
+    scene.restart().await;
+    let service = scene.core.service();
+    assert!(service.gate_restart_held(scene.id(), 1));
+    assert!(work.ended(&scene.core).is_null());
+
+    let features: Vec<_> = FEATURES
+        .iter()
+        .copied()
+        .chain(["limit_goes_on", "account_limit_policy"])
+        .collect();
+    let (mut window, _) = scene
+        .core
+        .hello(scene.core.owner_pid, None, &features)
+        .await;
+    window.keep_events();
+    let before = gate_restart_tab(&mut window, &scene).await;
+    assert_eq!(
+        before["agent"]["gate_stop"]["gate"], "project_threshold",
+        "{before}"
+    );
+    assert!(before["limit_goes_on"].is_null(), "{before}");
+    ok(&window
+        .req("events.subscribe", json!({"topics": ["terminals"]}))
+        .await);
+
+    let op = Uuid::now_v7();
+    let args = json!({
+        "role_id": scene.role.id, "expect_generation": 1, "session": "resume",
+        "by_plan": true, "expect_account_id": scene.pair.second.id,
+    });
+    let answer = if in_flight {
+        struct Release(Arc<Gate>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                self.0.open();
+            }
+        }
+
+        let choice = Release(service.pty.park_gate_restart_of(scene.id()));
+        let first_pass = {
+            let service = service.clone();
+            tokio::task::spawn_blocking(move || service.test_tick_gate_restarts())
+        };
+        assert!(
+            choice.0.parks_within(BOUND),
+            "the claim did not reach the choice"
+        );
+        assert!(
+            store(&scene.core)
+                .lock()
+                .unwrap()
+                .gate_continuation_claimed(scene.id(), 1)
+                .unwrap()
+        );
+
+        let refusal = Release(service.pty.park_move_copy_approval_of(scene.id()));
+        let mut person = scene.core.owner().await;
+        let press_args = args.clone();
+        let press =
+            tokio::spawn(async move { person.mutation("agent.relaunch", press_args, op).await });
+        assert!(
+            refusal.0.parks_within(BOUND),
+            "the person's move did not reach copy approval"
+        );
+        let moves = scene.moves();
+        assert!(
+            matches!(moves.as_slice(), [row] if row.op_id == Some(op) && row.finished_at.is_none()),
+            "{moves:?}"
+        );
+        drop(choice);
+        tokio::time::timeout(BOUND, first_pass)
+            .await
+            .expect("the startup pass must return while the manual move is in flight")
+            .unwrap();
+        assert!(
+            work.told(&scene.core).is_empty(),
+            "ADE-1167 B1 in flight: a stop notice arrived before the manual move failed"
+        );
+        assert!(work.ended(&scene.core).is_null());
+        drop(refusal);
+        press.await.unwrap()
+    } else {
+        scene
+            .owner
+            .mutation("agent.relaunch", args.clone(), op)
+            .await
+    };
+    assert_eq!(answer["error"]["code"], "not_ready", "{answer}");
+    assert_eq!(
+        answer["error"]["details"]["reason"], "claude_copy_approval",
+        "{answer}"
+    );
+    assert_eq!(
+        answer["error"]["details"]["account_id"], scene.pair.second.id,
+        "{answer}"
+    );
+    let moves = scene.moves();
+    let [refused] = moves.as_slice() else {
+        panic!("expected the person's failed move: {moves:?}");
+    };
+    assert_eq!(refused.op_id, Some(op));
+    assert_eq!(refused.generation, 1);
+    assert_eq!(refused.state, MoveState::Failed);
+    assert!(refused.finished_at.is_some());
+    assert!(
+        store(&scene.core)
+            .lock()
+            .unwrap()
+            .pending_gate_continuations()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(work.told(&scene.core).is_empty());
+
+    service.test_tick_gate_restarts();
+    let notices = work.told(&scene.core);
+    let missing_notice = if in_flight {
+        "ADE-1167 B1 in flight: one stop notice after the manual move failed"
+    } else {
+        "ADE-1167 B1 lost claim: one stop notice after the manual copy refusal"
+    };
+    assert_eq!(notices.len(), 1, "{missing_notice}: {notices:?}");
+    let ended = work.ended(&scene.core);
+    assert_eq!(ended["reason"], "gate_stop", "{ended}");
+    assert_eq!(work.rows(&scene.core), [ended.clone()]);
+
+    let update = tokio::time::timeout(BOUND, async {
+        loop {
+            let frame = window.read_frame().await;
+            let tab = &frame["data"]["terminal"];
+            if frame["name"] == "terminal.updated"
+                && tab["id"] == scene.id()
+                && tab["limit_goes_on"] == false
+            {
+                break frame;
+            }
+        }
+    })
+    .await
+    .expect("ADE-1167 B1: terminal.updated must settle the project-threshold tab");
+    let tab = &update["data"]["terminal"];
+    assert_eq!(tab["generation"], 1, "{update}");
+    assert_eq!(
+        tab["agent"]["gate_stop"]["gate"], "project_threshold",
+        "{update}"
+    );
+    assert_eq!(
+        gate_restart_tab(&mut window, &scene).await["limit_goes_on"],
+        false
+    );
+    assert_eq!(scene.generations(), [1]);
+    assert_no_launch(&scene.core);
+    drop(service);
+    drop(window);
+
+    scene.restart().await;
+    scene.core.service().test_tick_gate_restarts();
+    let replay = scene.owner.mutation("agent.relaunch", args, op).await;
+    assert_eq!(replay["error"], answer["error"], "{replay}");
+    scene.core.service().test_tick_gate_restarts();
+    assert_eq!(scene.moves(), moves);
+    assert_eq!(scene.generations(), [1]);
+    assert_eq!(work.told(&scene.core), notices);
+    assert_eq!(work.rows(&scene.core), [ended]);
+    assert_no_launch(&scene.core);
+}
+
+async fn gate_restart_tab(window: &mut Client, scene: &Scene) -> Value {
+    let reply = window
+        .req("terminal.list", json!({"project_id": scene.pair.project}))
+        .await;
+    ok(&reply)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == scene.id())
+        .unwrap()
+        .clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_restart_hands_over_once_when_only_another_client_has_room() {
+    use crate::{
+        ipc::control::tests::account_plan::paid_sign_in::trust_hooks,
+        wire::agents::{AdapterHandoverKind, AdapterHandoverPhase},
+    };
+
+    let mut scene = Scene::new().await;
+    assert!(
+        store(&scene.core)
+            .lock()
+            .unwrap()
+            .chosen_client(scene.id())
+            .unwrap()
+            .is_none(),
+        "the fixture must leave the choice of client to the plan"
+    );
+    let launches = fake_codex(&scene.core);
+    let target = Account::create_codex(&mut scene.owner, "codex-spare").await;
+    target.catalogue(&["gpt-6.2-sol"]);
+    trust_hooks(&scene.core, &target);
+    target.reading(&scene.core, 20, scene.reset);
+    let old = scene.cut_automatic_move(false).await;
+    plan(
+        &scene.core,
+        &scene.pair.project,
+        &[(&scene.pair.first, None)],
+        &[&target],
+        true,
+    );
+    let handovers = |scene: &Scene| {
+        store(&scene.core)
+            .lock()
+            .unwrap()
+            .handovers_of(scene.role_id())
+            .unwrap()
+    };
+    assert!(handovers(&scene).is_empty());
+    assert!(
+        launches.try_recv().is_err(),
+        "Codex started before the restart"
+    );
+
+    scene.restart().await;
+    let interrupted = scene.interrupted(&old);
+    let next = launches
+        .recv_timeout(BOUND)
+        .expect("ADE-1167 N3: the restarted gate must launch the other client");
+    assert_eq!(
+        next.env.get(OsStr::new("CODEX_HOME")),
+        Some(target.home.as_os_str())
+    );
+    assert_model(&next, "gpt-6.2-sol");
+    assert_ne!(next.session, scene.role.launch.session);
+    assert!(
+        next.args
+            .iter()
+            .all(|arg| arg != "resume" && arg != "--resume")
+    );
+    let tab = json!({"id": scene.id(), "generation": 2});
+    prove_codex(&scene.core, &tab, &next, false).await;
+    let history = wait(
+        "ADE-1167 N3: one verified cross-client handover after restart",
+        || {
+            let rows = handovers(&scene);
+            matches!(rows.as_slice(), [row] if row.phase == AdapterHandoverPhase::Done)
+                .then_some(rows)
+        },
+    )
+    .await;
+    let moved = &history[0];
+    assert_eq!(moved.kind, AdapterHandoverKind::OtherClient);
+    assert_eq!(moved.id, moved.op_id);
+    assert_eq!(moved.from_generation, 1);
+    assert_eq!(moved.to_generation, Some(2));
+    assert_eq!(
+        moved.request.to.account_id.as_deref(),
+        Some(target.id.as_str())
+    );
+    assert!(moved.pack_kept);
+    scene.stays(&[1, 2]).await;
+    assert_eq!(scene.moves(), [interrupted.clone()]);
+    assert!(
+        launches.try_recv().is_err(),
+        "Codex started twice on the first restart"
+    );
+
+    scene.restart().await;
+    scene.stays(&[1, 2]).await;
+    assert_eq!(handovers(&scene), history);
+    assert_eq!(scene.moves(), [interrupted]);
+    assert!(
+        launches.try_recv().is_err(),
+        "Codex started again on the second restart"
     );
 }

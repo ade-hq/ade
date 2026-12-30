@@ -3153,6 +3153,9 @@ impl Run {
             self.recheck_target(false)?;
         }
         let same_organization = if self.requires_copy_approval() {
+            #[cfg(test)]
+            self.manager()
+                .pass_gate(&format!("{}/move_copy_approval", self.record.terminal_id));
             self.same_copy_organization()?
         } else {
             None

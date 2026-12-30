@@ -651,7 +651,8 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture
         .db()
         .execute_batch(
-            "DROP TABLE project_threshold_stops;
+            "DROP TABLE gate_continuations;
+             DROP TABLE project_threshold_stops;
              DROP TABLE project_limit_policy;
              DROP TABLE default_limit_policy;
              DROP TABLE codex_reset_attempts;
