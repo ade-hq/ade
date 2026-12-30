@@ -1,5 +1,6 @@
 //! A stopped process can still look live in the store while its generation end is owed.
 use super::*;
+use crate::ipc::control::tests::account_plan::dispatch_wake::terminal_call;
 use crate::{pty::tests_hook, store::window_close::RestoreList};
 use ade_platform::Signal;
 
@@ -184,6 +185,184 @@ async fn prepare_close(window: &mut Client) -> Value {
             Uuid::now_v7(),
         )
         .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_check_during_cancelled_close_keeps_a_healthy_worker_ready_for_dispatch() {
+    dispatch_after_cancelled_close(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_check_during_cancelled_close_keeps_a_pending_limit_until_the_next_check() {
+    dispatch_after_cancelled_close(true).await;
+}
+
+async fn dispatch_after_cancelled_close(initial_pending: bool) {
+    const BRIEF: &str = "Count the rows after the window stays open";
+
+    let mut core = looks_often("");
+    let vendor = with_readings(&mut core);
+    let mut scene = Scene::with_core(core).await;
+    vendor.says(20, scene.reset);
+    let service = scene.core.service();
+    let terminal = scene.id().to_owned();
+    let pending = || tests_hook::gate_pending(&service.pty, &terminal, 1);
+    let mut typing = scene.core.owner().await;
+    let attached = terminal_call(
+        &mut typing,
+        "terminal.attach",
+        json!({"terminal_id":terminal,"mode":"control"}),
+    )
+    .await;
+    let input = |data: &str| json!({"stream":attached["stream"],"expect_generation":1,"data":data});
+    // Claude's unsent draft makes the normal close request leave this live generation in place.
+    terminal_call(&mut typing, "terminal.input", input("RHJhZnQ=")).await;
+
+    if initial_pending {
+        // With the draft still in place, a real threshold check defers the stop.
+        scene.pair.first.reading(&scene.core, 99, scene.reset);
+    }
+    tokio::time::timeout(BOUND, scene.enforce())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        pending(),
+        initial_pending,
+        "the flag before preparing the close"
+    );
+
+    let prepared = prepare_close(&mut scene.owner).await;
+    let answer = ok(&prepared);
+    assert_eq!(answer["stopped"], json!([]), "{prepared}");
+    assert_eq!(
+        answer["failures"].as_array().unwrap().len(),
+        1,
+        "{prepared}"
+    );
+    assert_eq!(
+        answer["failures"][0]["role_id"], scene.role.id,
+        "{prepared}"
+    );
+    assert_eq!(
+        answer["failures"][0]["reason"], "draft_possible",
+        "{prepared}"
+    );
+    assert!(service.window_close_pending());
+    assert!(terminal_generation(&scene.core, &scene.role.terminal, 1).is_some());
+    assert_eq!(
+        pending(),
+        initial_pending,
+        "preparing the close leaves the flag alone"
+    );
+
+    let gate = ReleaseOnDrop(tests_hook::park_at(
+        "before gate checks window close",
+        &terminal,
+    ));
+    let check = scene.enforce();
+    assert!(
+        gate.0.parks_within(BOUND),
+        "the live generation reached the window-close guard"
+    );
+    assert!(service.window_close_pending());
+    drop(gate);
+    tokio::time::timeout(BOUND, check).await.unwrap().unwrap();
+    assert_eq!(
+        pending(),
+        initial_pending,
+        "ADE-1167 migration B1: a gate check during a pending close must preserve gate_pending"
+    );
+
+    ok(&scene.owner.req("core.cancel_window_close", json!({})).await);
+    assert!(!service.window_close_pending());
+    assert_eq!(first_end(&scene), None);
+    assert_eq!(
+        pending(),
+        initial_pending,
+        "cancelling leaves the same live flag"
+    );
+    assert_no_launch(&scene.core);
+
+    if initial_pending {
+        scene.pair.first.reading(&scene.core, 20, scene.reset);
+    }
+    // Submit the draft and report its completed turn. The fixture has parked turn gate checks.
+    terminal_call(&mut typing, "terminal.input", input("DQ==")).await;
+    scene
+        .role
+        .reports("UserPromptSubmit", json!({"prompt":"Draft"}))
+        .await;
+    scene.role.reports("Stop", json!({})).await;
+    idle(
+        &scene.core,
+        &mut scene.role.peer,
+        &scene.role.terminal,
+        &scene.role.launch,
+    )
+    .await;
+
+    if initial_pending {
+        assert!(
+            pending(),
+            "the pending stop still needs its next gate check"
+        );
+        tokio::time::timeout(BOUND, scene.enforce())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert!(!pending(), "the idle worker is ready for dispatch");
+
+    let created = scene
+        .owner
+        .mutation(
+            "task.create",
+            json!({"project_id": scene.pair.project, "kind":"routine", "title":"Count the rows"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let task = &ok(&created)["task"]["id"];
+    let dispatched = scene
+        .owner
+        .mutation(
+            "task.dispatch",
+            json!({"task_id": task, "to":{"kind":"role","role_id":scene.role.id},
+            "purpose":"work", "note":BRIEF}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let queued = &ok(&dispatched)["queued_dispatch"];
+    assert!(queued["op_id"].is_string(), "{dispatched}");
+    let launch = scene
+        .core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the queued task wakes the worker");
+    assert_resume(&launch, &scene.pair.first, &scene.role.launch);
+    assert!(launch.args.last().unwrap().contains(BRIEF));
+    wait("the queued task starts generation 2", || {
+        terminal_generation(&scene.core, &scene.role.terminal, 2)
+    })
+    .await;
+    let detail = scene
+        .owner
+        .req("task.get", json!({"task":{"task_id":task}}))
+        .await;
+    let task = &ok(&detail)["task"];
+    assert_eq!(
+        task["queued_dispatches"][0]["op_id"], queued["op_id"],
+        "{detail}"
+    );
+    assert_eq!(
+        task["queued_dispatches"][0]["state"], "admitted",
+        "{detail}"
+    );
+    assert_eq!(
+        task["holder"]["holder"]["role_id"], scene.role.id,
+        "{detail}"
+    );
+    assert!(scene.moves().is_empty());
 }
 
 fn captured(scene: &Scene) -> Option<RestoreList> {

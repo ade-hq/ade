@@ -3035,6 +3035,14 @@ pub(crate) mod tests_hook {
         running(manager, terminal).tree.clone()
     }
 
+    pub(crate) fn gate_pending(manager: &super::Manager, terminal: &str, generation: u64) -> bool {
+        let process = running(manager, terminal);
+        assert_eq!(process.generation, generation);
+        process
+            .gate_pending
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn running(manager: &super::Manager, terminal: &str) -> Arc<super::Running> {
         let session = manager.get(terminal).expect("the tab is there");
         session.running().expect("the tab runs")

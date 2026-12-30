@@ -810,6 +810,8 @@ impl Manager {
             // so an edit of a limit or a project's settings lands either
             // before this check or after the stop (accounts.md 4.4).
             let mut store = store.lock().expect("store poisoned");
+            #[cfg(test)]
+            crate::pty::tests_hook::passes("before gate checks window close", &session.id);
             if service.window_close_pending() {
                 process
                     .gate_pending
