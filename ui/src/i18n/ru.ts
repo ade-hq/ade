@@ -5497,8 +5497,8 @@ export const ru: typeof en = {
       setUsual: "Поставить «Обычно»",
       saidProject: (step: string) => `Строгость проекта: ${step}.`,
       branches: "Ветки",
+      allBranchesLabel: "Строгость для всех веток",
       branchPicker: {
-        all: "Все ветки",
         add: "+ Своя строгость для ветки",
         remove: "Убрать",
         alone:
@@ -5511,8 +5511,10 @@ export const ru: typeof en = {
           "Тесты, вопросы и осторожность с данными это указания агенту.",
       },
       noBranches: "У всех веток строгость проекта.",
-      ownBranches: (count: number) =>
-        `своя у ${counted(count, { one: "ветки", few: "веток", many: "веток", other: "веток" })}`,
+      branchScope: (exceptions: number) =>
+        exceptions
+          ? `для всех веток, кроме ${numbers.format(exceptions)}`
+          : "для всех веток",
       asProject: (step: string) => `Как у проекта (${step})`,
       choose: "Выберите строгость",
       add: "Добавить",
