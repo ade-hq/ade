@@ -1,0 +1,68 @@
+name: ADE-1132 Codex trust after stop
+
+on:
+  push:
+    branches: [real/ade-1132-move-trust]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Codex trust after stop (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: observation
+            mode: native
+            features: sandbox
+          - arm: observation
+            mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "7d4229f1d3de0a2e16ff4ff8c3ace6c83a285aa4"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Check the named cases once each
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          names=(
+            manual_codex_move_restores_the_same_session_when_target_trust_is_revoked_after_stop
+          )
+          expected=1
+          result=0
+          cargo test --locked -p ade-core --lib --features "$FEATURES" -- "${names[@]}" --show-output 2>&1 | tee cases.log || result=$?
+          grep -Ex "running $expected tests?" cases.log
+          for name in "${names[@]}"; do
+            test "$(grep -Fc "::$name ... " cases.log)" -eq 1
+          done
+          exit "$result"
