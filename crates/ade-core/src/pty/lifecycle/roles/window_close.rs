@@ -556,13 +556,51 @@ impl Manager {
             Ok(launch) => launch,
             Err(cause) => return waits(cause),
         };
+        #[cfg(test)]
+        if retry.is_some() {
+            crate::pty::tests_hook::passes(
+                "after the window retry launch plan",
+                &entry.terminal_id,
+            );
+        }
         // Reusing the actual account need not change the role's saved preference.
         launch.saves_account = false;
         // The opening restore belongs to the person. A later check is unattended.
         launch.by_person = retry.is_none();
         if let Some(episode) = retry {
-            let db = store.lock().expect("store poisoned");
-            launch.recovery = Some(super::recovery::Admission::window_restore(&db, episode)?);
+            let (admission, account) = {
+                let db = store.lock().expect("store poisoned");
+                let admission = super::recovery::Admission::window_restore(&db, episode)?;
+                let id = admission.account_id();
+                let account = db
+                    .account(id)
+                    .map_err(store_failure)?
+                    .ok_or_else(|| not_found("account", id))?;
+                (admission, account)
+            };
+            let id = &account.account.id;
+            let billing_refused = || super::super::managed_plan::billing_unverified(id);
+            if account.account.has_no_plan() {
+                return Err(billing_refused());
+            }
+            // Antigravity still needs the dedicated proof enforced by launch_role.
+            if account.account.client != AccountClient::Antigravity {
+                let codex = super::recovery::continuation_billing(
+                    service,
+                    &account,
+                    resume.as_ref().and_then(|binding| binding.id.as_deref()),
+                )
+                .ok_or_else(billing_refused)?;
+                if !super::super::moves::pin_window_retry_billing_route(
+                    service,
+                    &account,
+                    &mut launch.plan,
+                    codex,
+                ) {
+                    return Err(billing_refused());
+                }
+            }
+            launch.recovery = Some(admission);
             launch.plan.generation.continuation =
                 Some(crate::agents::continuation::Choice::NothingOpen);
         }

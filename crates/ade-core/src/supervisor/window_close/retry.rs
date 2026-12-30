@@ -6,8 +6,8 @@ use crate::{
     accounts::gate,
     store::{Change, Episode, EpisodeState, HistoryRow, RecoveryWrite, Store, StoreError},
     wire::{
-        accounts::LimitVerdict, agents::RecoveryHistoryKind, events::SubscriptionData,
-        terminals::State,
+        accounts::LimitVerdict, agents::RecoveryHistoryKind, common::ErrorCode,
+        events::SubscriptionData, terminals::State,
     },
 };
 
@@ -124,6 +124,9 @@ pub(in crate::supervisor) fn step(
             service.publish_window_retry(&db, &current.terminal_id);
             return Ok(());
         };
+        if account.account.has_no_plan() {
+            return fail_billing(service, &mut db, &mut current, began);
+        }
         let Some(since) = proof_since(&db, &current, began)? else {
             return Ok(());
         };
@@ -145,6 +148,7 @@ pub(in crate::supervisor) fn step(
             false
         }
     };
+    let mut billing_refused = false;
     if room {
         #[cfg(test)]
         {
@@ -154,6 +158,13 @@ pub(in crate::supervisor) fn step(
         let launched = service
             .pty
             .restore_window_retry(service, store, &entry, &episode);
+        billing_refused = launched.as_ref().is_err_and(|cause| {
+            cause.code == ErrorCode::AccountUnusable
+                && cause
+                    .details
+                    .get("reason")
+                    .is_some_and(|reason| reason == "billing_unverified")
+        });
         let mut db = store.lock().expect("store poisoned");
         let current = db
             .open_episode(&episode.role_id)?
@@ -161,6 +172,9 @@ pub(in crate::supervisor) fn step(
         if let Some(mut current) = current.filter(|current| current.state == EpisodeState::Starting)
         {
             if launched.is_err() {
+                if billing_refused || payer_has_no_plan(&db, &account)? {
+                    return fail_billing(service, &mut db, &mut current, now());
+                }
                 duty::finish_failed(
                     service,
                     &mut db,
@@ -196,6 +210,9 @@ pub(in crate::supervisor) fn step(
             at,
         );
     }
+    if billing_refused || payer_has_no_plan(&db, &account)? {
+        return fail_billing(service, &mut db, &mut current, at);
+    }
     // A refusal before the named reset leaves the original check scheduled.
     if current.wait_due_at.is_some_and(|reset| reset > began) {
         current.checked_at = Some(at);
@@ -220,6 +237,30 @@ pub(in crate::supervisor) fn step(
     history.due_at = current.due_at;
     write(&mut db, &current, &[history])?;
     service.publish_window_retry(&db, &current.terminal_id);
+    Ok(())
+}
+
+fn payer_has_no_plan(store: &Store, account: &str) -> Result<bool> {
+    Ok(store
+        .account(account)?
+        .is_some_and(|row| row.account.has_no_plan()))
+}
+
+fn fail_billing(
+    service: &Service,
+    store: &mut Store,
+    episode: &mut Episode,
+    at: i64,
+) -> Result<()> {
+    duty::finish_failed(
+        service,
+        store,
+        episode,
+        &RecoveryEndReason::BillingRoute,
+        Vec::new(),
+        at,
+    )?;
+    service.publish_window_retry(store, &episode.terminal_id);
     Ok(())
 }
 
@@ -275,7 +316,9 @@ impl Service {
         let Some(account) = store.account(id)? else {
             return Ok(false);
         };
-        if changed_after.is_some_and(|checked| account.changed_at() <= checked) {
+        if account.account.has_no_plan()
+            || changed_after.is_some_and(|checked| account.changed_at() <= checked)
+        {
             return Ok(false);
         }
         let Some(since) = proof_since(store, episode, at)? else {

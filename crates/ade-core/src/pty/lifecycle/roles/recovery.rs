@@ -576,7 +576,7 @@ struct RouteQuestion {
     check: OwnRecoveryRoute,
 }
 
-fn continuation_billing<'a>(
+pub(super) fn continuation_billing<'a>(
     service: &Service,
     account: &AccountRecord,
     session: Option<&'a str>,

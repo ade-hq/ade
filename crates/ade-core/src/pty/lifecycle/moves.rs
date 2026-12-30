@@ -323,6 +323,19 @@ pub(super) fn pin_plan_billing_route(
     proven
 }
 
+pub(super) fn pin_window_retry_billing_route(
+    service: &Service,
+    account: &crate::store::AccountRecord,
+    plan: &mut LaunchPlan,
+    codex: billing_route::CodexBilling<'_>,
+) -> bool {
+    if !service.prepare_window_retry_billing(account, &plan.spec.cwd, &mut plan.spec.env, codex) {
+        return false;
+    }
+    pin_provider(account, plan);
+    true
+}
+
 pub(super) fn billing_environment(service: &Service, client: AccountClient) -> Result<Environment> {
     let mut env = terminal_environment(service)?;
     billing_route::subscription_environment(client, &mut env);
