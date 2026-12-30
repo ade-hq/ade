@@ -226,6 +226,227 @@ async fn usage_threshold_waits_for_the_turn_and_moves_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threshold_stopped_tab_receives_the_move_answer_and_later_room() {
+    use std::collections::BTreeSet;
+
+    async fn list_after_updates(
+        window: &mut Client,
+        project: &str,
+        terminal: &str,
+        phase: &str,
+        last_update: &mut Option<Value>,
+    ) -> Value {
+        // The ordered outbox puts already queued events before this reply.
+        let reply = window
+            .req("terminal.list", json!({"project_id": project}))
+            .await;
+        for frame in window.pending_events.as_mut().unwrap().drain(..) {
+            let data = &frame["data"];
+            match frame["name"].as_str() {
+                Some("terminal.updated") if data["terminal"]["id"] == terminal => {
+                    eprintln!(
+                        "{phase} ev={} terminal.updated state={} limit_goes_on={} limit_room={}",
+                        frame["ev"],
+                        data["terminal"]["state"],
+                        data["terminal"]["limit_goes_on"],
+                        data["terminal"]["limit_room"],
+                    );
+                    *last_update = Some(frame);
+                }
+                Some("terminal.exited") if data["terminal_id"] == terminal => {
+                    eprintln!("{phase} ev={} terminal.exited", frame["ev"]);
+                }
+                Some("account.move.blocked") if data["block"]["terminal_id"] == terminal => {
+                    eprintln!("{phase} ev={} account.move.blocked", frame["ev"]);
+                }
+                _ => {}
+            }
+        }
+        ok(&reply)["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| tab["id"] == terminal)
+            .unwrap()
+            .clone()
+    }
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
+    service.pty.test_queue_turn_gates();
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    set_project_threshold(&core, &pair.project, 99);
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
+    let mut role = worker(&core, &mut owner, &pair, "threshold-event").await;
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let role_id = role.id.as_str().unwrap();
+    let features: Vec<_> = FEATURES
+        .iter()
+        .copied()
+        .chain([
+            "account_limit_policy",
+            "limit_goes_on",
+            "restore_next_check_at",
+        ])
+        .collect();
+    let (mut window, welcome) = core.hello(core.owner_pid, None, &features).await;
+    for feature in [
+        "account_limit_policy",
+        "limit_goes_on",
+        "restore_next_check_at",
+    ] {
+        assert!(
+            welcome["features"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(feature))
+        );
+    }
+    window.keep_events();
+    let subscribed = window
+        .req(
+            "events.subscribe",
+            json!({"topics": ["terminals", "accounts"], "project_id": pair.project, "snapshot": true}),
+        )
+        .await;
+    let snapshot = &ok(&subscribed)["snapshot"]["terminals"];
+    assert!(snapshot.as_array().unwrap().iter().any(|tab| {
+        tab["id"] == terminal && tab["generation"] == 1 && tab["state"] == "running"
+    }));
+
+    let db = store(&core);
+    let reset = in_an_hour();
+    write_hold(&db, &pair.second.id, reset);
+    pair.first.reading(&core, 99, reset);
+    let scope = GateScope::Project(pair.project.clone());
+    let ended_at = wait(
+        "the synchronous threshold gate pass to finish the stop and move",
+        || {
+            service.pty.test_enforce_gate_scope(&service, scope.clone());
+            db.lock()
+                .unwrap()
+                .generation(terminal, 1)
+                .unwrap()?
+                .ended_at
+        },
+    )
+    .await;
+    assert!(!service.pty.gate_moves(terminal));
+
+    let mut last_update = None;
+    let after_move = "after move refusal";
+    let stopped = list_after_updates(
+        &mut window,
+        &pair.project,
+        terminal,
+        after_move,
+        &mut last_update,
+    )
+    .await;
+    let stopped_update = last_update.clone();
+
+    let read_at = wait("the room reading to be later than the stop", || {
+        let at = now();
+        (at > ended_at).then_some(at)
+    })
+    .await;
+    {
+        use crate::wire::accounts::LimitVerdict;
+
+        let mut db = db.lock().unwrap();
+        let mut account = db.account(&pair.first.id).unwrap().unwrap();
+        let mut reading = account.account.limits.clone().unwrap();
+        reading.read_at = timestamp(read_at);
+        reading.verdict = LimitVerdict::Room;
+        reading.windows[0].used_percent = Some(20.into());
+        // A lower percentage in the old window would still leave the threshold hold in force.
+        reading.windows[0].resets_at = Some(timestamp(reset + FIVE_HOURS));
+        assert!(
+            db.save_limit_answer(&mut account, reading, None, read_at, read_at)
+                .unwrap()
+        );
+        service
+            .pty
+            .follow_limit_account(&service, &db, &pair.first.id);
+    }
+    let after_room = "after room reading";
+    let with_room = list_after_updates(
+        &mut window,
+        &pair.project,
+        terminal,
+        after_room,
+        &mut last_update,
+    )
+    .await;
+
+    let mut differences = Vec::new();
+    for (phase, update, listed) in [
+        (after_move, stopped_update.as_ref(), &stopped),
+        (after_room, last_update.as_ref(), &with_room),
+    ] {
+        let Some(update) = update else {
+            differences.push(format!("{phase}: no terminal.updated for the tab"));
+            continue;
+        };
+        let event = update["data"]["terminal"].as_object().unwrap();
+        let listed = listed.as_object().unwrap();
+        let fields: BTreeSet<_> = event.keys().chain(listed.keys()).collect();
+        for field in fields {
+            let (published, fresh) = (event.get(field), listed.get(field));
+            if published != fresh {
+                differences.push(format!(
+                    "{phase}.{field}: terminal.updated ev={} {published:?}, terminal.list {fresh:?}",
+                    update["ev"],
+                ));
+            }
+        }
+    }
+    for difference in &differences {
+        eprintln!("{difference}");
+    }
+
+    for tab in [&stopped, &with_room] {
+        assert_eq!(tab["generation"], 1);
+        assert_eq!(tab["state"], "exited");
+        assert_eq!(tab["agent"]["gate_stop"]["gate"], "project_threshold");
+        assert_eq!(tab["agent"]["gate_stop"]["percent"], 99);
+        assert_eq!(tab["limit_goes_on"], false);
+        assert!(tab.get("next_check_at").is_none());
+        let block = &tab["account_move_blocked"];
+        assert_eq!(block["from_account_id"], pair.first.id);
+        assert_eq!(
+            block["skipped"],
+            json!([{"account_id": pair.second.id, "reason": "account_held", "until": timestamp(reset)}]),
+        );
+        assert_eq!(tab["waits"]["reason"], "move_blocked");
+        assert_eq!(tab["waits"]["id"], block["block_id"]);
+    }
+    assert!(stopped.get("limit_room").is_none());
+    assert_eq!(with_room["limit_room"], true);
+    {
+        let db = db.lock().unwrap();
+        assert!(db.task_open_for_role(role_id).unwrap().is_empty());
+        assert!(db.open_episode(role_id).unwrap().is_none());
+        assert!(
+            db.recovery_policy(role_id)
+                .unwrap()
+                .is_none_or(|policy| { !policy.on_reset && !policy.on_reboot && !policy.on_crash })
+        );
+    }
+    assert!(move_states(&core, &role.terminal).is_empty());
+    assert_no_launch(&core);
+    assert!(
+        differences.is_empty(),
+        "stopped threshold terminal differs from the list:\n{}",
+        differences.join("\n"),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn threshold_does_not_move_to_possible_overage_or_restart_above_it() {
     let mut core = looks_often("");
     let mut owner = core.owner().await;
