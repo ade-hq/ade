@@ -1,0 +1,196 @@
+name: ADE-1153 Window reopen refusals (mutation)
+
+on:
+  push:
+    branches: [real/ade-1153-arms]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Window reopen refusals (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [native, loopback]
+        arm: [control-stop, control-stop-all, control-saved-off, control-start, expiry, failed-notice, future-reset, early-refusal]
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "0eea396398c73030772c9392e1cc729cebdf8776"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Apply one change and run its exact case
+        env:
+          MODE: ${{ matrix.mode }}
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/ade-1153-arms.yml
+          git restore --source=HEAD^ --staged -- .github/workflows/ade-1153-arms.yml
+          case "$ARM" in
+            control-stop)
+              target=a_persons_stop_wins_over_the_window_reset
+              expected=2e07f8b28474c4733f09cbb2c1584ee7c0562a9a
+              git apply --index --unidiff-zero <<'PATCH'
+          diff --git a/crates/ade-core/src/supervisor/duty.rs b/crates/ade-core/src/supervisor/duty.rs
+          index 9bd440be75f57bf4122e346aaee45e0cd89ec102..a3aaac27fe13725408b2373dcb695e3b4a1d3b17 100644
+          --- a/crates/ade-core/src/supervisor/duty.rs
+          +++ b/crates/ade-core/src/supervisor/duty.rs
+          @@ -3274 +3274 @@ pub(crate) fn cancel_on_stop(
+          -    let mut episode = store.open_episode(role)?;
+          +    let mut episode = store.open_episode(role)?.filter(|episode| !episode.is_window_restore());
+          PATCH
+              ;;
+            control-stop-all)
+              target=stop_all_holds_both_agents_before_their_child_stops
+              expected=a3a9411725acb212560daf46715830f88dbb398a
+              git apply --index --unidiff-zero <<'PATCH'
+          diff --git a/crates/ade-core/src/supervisor/window_close/retry.rs b/crates/ade-core/src/supervisor/window_close/retry.rs
+          index bc131d8988db683f9f39d43cb11969a94a567292..5873e53070d1c15f547edaa23ebd31e274cde570 100644
+          --- a/crates/ade-core/src/supervisor/window_close/retry.rs
+          +++ b/crates/ade-core/src/supervisor/window_close/retry.rs
+          @@ -234 +233,0 @@ fn eligible(service: &Service, store: &Store, episode: &Episode) -> Result<bool>
+          -        && store.person_stop(&episode.role_id)?.is_none()
+          PATCH
+              ;;
+            control-saved-off)
+              target=saved_off_prevents_a_window_retry
+              expected=d54635a93b166e814b1455c96b7132d0c1813b8c
+              git apply --index --unidiff-zero <<'PATCH'
+          diff --git a/crates/ade-core/src/store/window_close.rs b/crates/ade-core/src/store/window_close.rs
+          index 0fdebdab7790a2108da36b312a5441f610c967bc..ee947fc044ee27071084fd5d451d19b77215b768 100644
+          --- a/crates/ade-core/src/store/window_close.rs
+          +++ b/crates/ade-core/src/store/window_close.rs
+          @@ -302,2 +302 @@ impl Store {
+          -            Some(policy) if policy.writes_after(RecoveryCause::Reset) => Some(policy.revision),
+          -            Some(_) => None,
+          +            Some(policy) => Some(policy.revision),
+          PATCH
+              ;;
+            control-start)
+              target=a_persons_start_during_the_wait_wins_once
+              expected=897799f855d88cfba0859809262137e3fc343e4a
+              git apply --index --unidiff-zero <<'PATCH'
+          diff --git a/crates/ade-core/src/supervisor/duty.rs b/crates/ade-core/src/supervisor/duty.rs
+          index 9bd440be75f57bf4122e346aaee45e0cd89ec102..f60c6db0ff14407e4337539cc6d7ebde9dbb07d4 100644
+          --- a/crates/ade-core/src/supervisor/duty.rs
+          +++ b/crates/ade-core/src/supervisor/duty.rs
+          @@ -3230,0 +3231,3 @@ pub(crate) fn supersede(
+          +    if episode.is_window_restore() {
+          +        return Ok(None);
+          +    }
+          PATCH
+              ;;
+            expiry)
+              target=the_first_stop_sets_the_eight_day_deadline
+              expected=53a6bbe161cb505414683f6ac646b6910adb0846
+              git apply --index --unidiff-zero <<'PATCH'
+          diff --git a/crates/ade-core/src/supervisor/window_close/retry.rs b/crates/ade-core/src/supervisor/window_close/retry.rs
+          index bc131d8988db683f9f39d43cb11969a94a567292..2dc2219587811fe0c1bfb55c272f4ba0dd65451a 100644
+          --- a/crates/ade-core/src/supervisor/window_close/retry.rs
+          +++ b/crates/ade-core/src/supervisor/window_close/retry.rs
+          @@ -80 +80 @@ pub(in crate::supervisor) fn step(
+          -        if began >= current.deadline_at {
+          +        if began >= current.deadline_at && current.closed_at.is_some() {
+          @@ -133 +133 @@ pub(in crate::supervisor) fn step(
+          -    if ask && now() < episode.deadline_at && asked.insert(account.clone()) {
+          +    if ask && asked.insert(account.clone()) {
+          PATCH
+              ;;
+            failed-notice)
+              target=an_admitted_window_return_that_fails_sends_one_notice_and_stops_retrying
+              expected=c91cc8cdb40d1a35e9bdc81306ccbb3fd8902e3c
+              git apply --index --unidiff-zero <<'PATCH'
+          diff --git a/crates/ade-core/src/supervisor/window_close/retry.rs b/crates/ade-core/src/supervisor/window_close/retry.rs
+          index bc131d8988db683f9f39d43cb11969a94a567292..aa786e4900d77511a683421b7ffd0c270cb1afef 100644
+          --- a/crates/ade-core/src/supervisor/window_close/retry.rs
+          +++ b/crates/ade-core/src/supervisor/window_close/retry.rs
+          @@ -164 +164 @@ pub(in crate::supervisor) fn step(
+          -                duty::finish_failed(
+          +                return end(
+          @@ -167,3 +167,3 @@ pub(in crate::supervisor) fn step(
+          -                    &mut current,
+          -                    &RecoveryEndReason::Unverified,
+          -                    Vec::new(),
+          +                    current,
+          +                    EpisodeState::Failed,
+          +                    RecoveryEndReason::Unverified,
+          @@ -171,5 +171 @@ pub(in crate::supervisor) fn step(
+          -                )?;
+          -            } else {
+          -                current.state = EpisodeState::Verifying;
+          -                current.due_at = Some(now().saturating_add(service.recovery.confirm_ms));
+          -                write(&mut db, &current, &[])?;
+          +                );
+          @@ -176,0 +173,3 @@ pub(in crate::supervisor) fn step(
+          +            current.state = EpisodeState::Verifying;
+          +            current.due_at = Some(now().saturating_add(service.recovery.confirm_ms));
+          +            write(&mut db, &current, &[])?;
+          PATCH
+              ;;
+            future-reset)
+              target=fresh_room_brings_back_the_same_session_before_a_named_reset
+              expected=d010492a03114f10cf21b241f1336739a272acc5
+              git apply --index --unidiff-zero <<'PATCH'
+          diff --git a/crates/ade-core/src/supervisor/window_close/retry.rs b/crates/ade-core/src/supervisor/window_close/retry.rs
+          index bc131d8988db683f9f39d43cb11969a94a567292..7ec44cc7e3b23971e87e2b41c71631bda5058b05 100644
+          --- a/crates/ade-core/src/supervisor/window_close/retry.rs
+          +++ b/crates/ade-core/src/supervisor/window_close/retry.rs
+          @@ -103 +103 @@ pub(in crate::supervisor) fn step(
+          -        if before_reset && !room {
+          +        if before_reset {
+          PATCH
+              ;;
+            early-refusal)
+              target=early_room_refusal_is_reconsidered_only_after_the_account_changes
+              expected=ffc8451bad69fda60f4dbfcc8bd09c2ee343442d
+              git apply --index --unidiff-zero <<'PATCH'
+          diff --git a/crates/ade-core/src/supervisor/window_close/retry.rs b/crates/ade-core/src/supervisor/window_close/retry.rs
+          index bc131d8988db683f9f39d43cb11969a94a567292..d2fa2b02d1316764f1c2bcd087414cd7bb7cec5e 100644
+          --- a/crates/ade-core/src/supervisor/window_close/retry.rs
+          +++ b/crates/ade-core/src/supervisor/window_close/retry.rs
+          @@ -270 +270 @@ impl Service {
+          -        changed_after: Option<i64>,
+          +        _changed_after: Option<i64>,
+          @@ -278,3 +277,0 @@ impl Service {
+          -        if changed_after.is_some_and(|checked| account.changed_at() <= checked) {
+          -            return Ok(false);
+          -        }
+          PATCH
+              ;;
+            *) exit 1 ;;
+          esac
+          test "$(git write-tree)" = "$expected"
+          features=sandbox
+          if [[ "$MODE" == loopback ]]; then features=test-loopback,sandbox; fi
+          prefix=ipc::control::tests::account_plan::window_close::refusals::
+          result=0
+          cargo test --locked -p ade-core --lib --features "$features" -- "$prefix$target" --exact --show-output 2>&1 | tee refusal.log || result=$?
+          grep -Fx "running 1 test" refusal.log
+          exit "$result"
