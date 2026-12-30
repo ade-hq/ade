@@ -1933,6 +1933,7 @@ fn a_binding_unverified_after_the_resume_hook_rolls_the_move_back() {
         setup.fixture.mv_tab(&tab)["agent"]["session"]["verification"],
         "verified"
     );
+    setup.fixture.mv_wait(&started["move_id"], "done");
     setup.unverify(current);
     release.send(()).unwrap();
     ok(setup.fixture.core.read(&mut *sibling));
