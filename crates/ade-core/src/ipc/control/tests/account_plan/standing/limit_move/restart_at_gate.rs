@@ -769,6 +769,20 @@ fn assert_work_and_mail(scene: &Scene, work: &Work, letter: &Value) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_gate_restart_without_a_move_row_resumes_work_once() {
+    codex_gate_restart(99, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_gate_restart_refuses_a_broken_spare_and_tells_the_lead_once() {
+    codex_gate_restart(99, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_gate_restart_at_vendor_limit_names_the_unchecked_charge_on_a_broken_spare() {
+    codex_gate_restart(100, true).await;
+}
+
+async fn codex_gate_restart(used: u8, break_spare: bool) {
     use crate::ipc::control::tests::account_plan::paid_sign_in::trust_hooks;
     use std::io::Write as _;
 
@@ -790,18 +804,33 @@ async fn codex_gate_restart_without_a_move_row_resumes_work_once() {
         interactive: Mutex::default(),
     });
     core.service().set_test_codex_processes(processes.clone());
-    let launches = fake_codex_with_hooks(&core, |_| {}, {
-        let processes = Arc::downgrade(&processes);
-        move |pid, _| {
-            let processes = processes.upgrade().unwrap();
-            let stamp = processes.live_stamp(pid).unwrap();
-            processes
-                .interactive
-                .lock()
-                .unwrap()
-                .insert(pid, stamp.start);
-        }
-    });
+    let probes = Arc::new(Mutex::new(Vec::new()));
+    let requests = probes.clone();
+    let launches = fake_codex_with(
+        &core,
+        move |ctx, method| {
+            if matches!(method, "account/read" | "account/rateLimits/read") {
+                let home = ctx
+                    .environment()
+                    .get(OsStr::new("CODEX_HOME"))
+                    .unwrap()
+                    .to_os_string();
+                requests.lock().unwrap().push((home, method.to_owned()));
+            }
+        },
+        {
+            let processes = Arc::downgrade(&processes);
+            move |pid, _| {
+                let processes = processes.upgrade().unwrap();
+                let stamp = processes.live_stamp(pid).unwrap();
+                processes
+                    .interactive
+                    .lock()
+                    .unwrap()
+                    .insert(pid, stamp.start);
+            }
+        },
+    );
     let mut owner = core.owner().await;
     let project = core.project("team");
     pack_git(&core, true);
@@ -901,11 +930,11 @@ async fn codex_gate_restart_without_a_move_row_resumes_work_once() {
 
     let limits = json!({"rateLimits":{
         "limitId":"codex",
-        "primary":{"usedPercent":99,"windowDurationMins":300,"resetsAt":reset / 1000},
+        "primary":{"usedPercent":used,"windowDurationMins":300,"resetsAt":reset / 1000},
         "credits":{"hasCredits":false,"unlimited":false,"balance":"0"},
     }});
     fs::write(source.home.join(CODEX_LIMIT_ANSWER), limits.to_string()).unwrap();
-    source.reading(&core, 99, reset);
+    source.reading(&core, used, reset);
     codex_notify(&mut owner, terminal, &first.session).await;
     let (chosen, choice) = mpsc::sync_channel(1);
     let (release, held) = mpsc::channel::<()>();
@@ -941,8 +970,12 @@ async fn codex_gate_restart_without_a_move_row_resumes_work_once() {
     assert!(ended.ended_at.is_some(), "{ended:?}");
     assert_eq!(ended.survivors, crate::wire::terminals::Survivors::None);
     let stop = &adapter(&core, terminal).unwrap()["binding"]["gate_stop"];
-    assert_eq!(stop["gate"], "project_threshold", "{stop}");
-    assert_eq!(stop["percent"], 99, "{stop}");
+    if used == 100 {
+        assert_eq!(stop["gate"], "vendor_limit", "{stop}");
+    } else {
+        assert_eq!(stop["gate"], "project_threshold", "{stop}");
+        assert_eq!(stop["percent"], 99, "{stop}");
+    }
     assert!(moves.is_empty(), "the Codex cut precedes the move row");
 
     begin_shutdown(&core);
@@ -966,9 +999,21 @@ async fn codex_gate_restart_without_a_move_row_resumes_work_once() {
         "Codex launched before restart"
     );
     spare.reading(&core, 20, reset);
+    if break_spare {
+        let handle = store(&core);
+        let mut db = handle.lock().unwrap();
+        let mut row = db.account(&spare.id).unwrap().unwrap();
+        assert!(row.account.limits.is_some());
+        assert!(db.retire_codex_charge_scope(&mut row, now()).unwrap());
+        let broken = db.account(&spare.id).unwrap().unwrap();
+        assert!(broken.charges.codex_scope_broken());
+        assert!(broken.account.limits.is_none());
+        probes.lock().unwrap().clear();
+    }
     writeln!(
         std::io::stderr(),
-        "ADE1167 Codex gate=project_threshold generation=1 moves=0"
+        "ADE1167 Codex gate={} generation=1 moves=0",
+        stop["gate"].as_str().unwrap()
     )
     .unwrap();
 
@@ -983,6 +1028,70 @@ async fn codex_gate_restart_without_a_move_row_resumes_work_once() {
     restart(&mut core);
     observe_startup(&core).await;
     competing_core_is_refused(&core);
+    if break_spare {
+        let notices = wait("the lead learns why the worker stayed stopped", || {
+            let told = work.told(&core);
+            (!core.service().gate_restart_held(id, 1) && !told.is_empty()).then_some(told)
+        })
+        .await;
+        let ended = work.ended(&core);
+        let (reason, explanation) = if used == 100 {
+            (
+                "no_account",
+                "Nobody has checked whether this account can charge extra after the limit.",
+            )
+        } else {
+            (
+                "gate_stop",
+                "the account reached the project's subscription usage threshold",
+            )
+        };
+        assert_eq!(ended["reason"], reason, "{ended}");
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(notices[0].0["result"], reason, "{notices:?}");
+        assert!(notices[0].1.contains(explanation), "{notices:?}");
+        assert!(
+            notices[0].1.contains("the work by worker stopped."),
+            "{notices:?}"
+        );
+        let check_stopped = |core: &Core| {
+            let (generations, moves) = snapshot(core);
+            assert_eq!(generations.len(), 1, "{generations:?}");
+            assert_eq!(generations[0].n, 1);
+            assert!(moves.is_empty(), "{moves:?}");
+            assert_eq!(work_generations(core), initial_work);
+            assert_eq!(work.told(core), notices);
+            assert_eq!(work.rows(core), std::slice::from_ref(&ended));
+            assert!(
+                launches.try_recv().is_err(),
+                "the broken spare took the work"
+            );
+            assert!(
+                store(core)
+                    .lock()
+                    .unwrap()
+                    .pending_gate_continuations()
+                    .unwrap()
+                    .is_empty()
+            );
+        };
+        check_stopped(&core);
+        restart(&mut core);
+        observe_startup(&core).await;
+        check_stopped(&core);
+        let probes = probes.lock().unwrap();
+        for method in ["account/read", "account/rateLimits/read"] {
+            let count = probes
+                .iter()
+                .filter(|(home, request)| home == spare.home.as_os_str() && request == method)
+                .count();
+            assert!(
+                count <= 1,
+                "repeated spare {method} over two starts: {count}"
+            );
+        }
+        return;
+    }
     let next = launches.recv_timeout(BOUND).unwrap_or_else(|_| {
         let (generations, moves) = snapshot(&core);
         panic!("ADE-1167 Codex: the current plan must launch generation 2 on {}; generations {generations:?}, moves {moves:?}", spare.id);
