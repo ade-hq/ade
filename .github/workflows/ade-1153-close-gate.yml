@@ -1,0 +1,83 @@
+name: ADE-1153 Window capture and gate restart decisions
+
+on:
+  push:
+    branches: [real/ade-1153-close-gate]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Window close (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: joined
+            mode: native
+            features: sandbox
+          - arm: joined
+            mode: loopback
+            features: test-loopback,sandbox
+          - arm: main
+            mode: native
+            features: sandbox
+          - arm: main
+            mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 7
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Apply the same observation points to main
+        if: matrix.arm == 'main'
+        run: |
+          set -eu
+          base=20bdc6a34d5c90346f4a882a8694eec34dbc17f2
+          root=crates/ade-core/src
+          testfile=$root/ipc/control/tests/account_plan/window_close
+          git diff --exit-code "$base" HEAD^ -- "$root/pty/lifecycle/gates.rs"
+          git restore --source="$base" --staged --worktree -- .
+          git restore --source=HEAD --staged --worktree -- "$testfile/order_probe.rs" "$root/pty/lifecycle/gates.rs"
+          echo "mod order_probe;" >> "$testfile.rs"
+          git diff "$base" --stat
+          git status --short -- "$testfile/order_probe.rs"
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "5b7e80f29d2dc701bf2d0154270b6f943200cc9d"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Observe capture and two recovery ticks
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          prefix=ipc::control::tests::account_plan::window_close::order_probe::
+          result=0
+          cargo test --locked -p ade-core --lib --features "$FEATURES" -- --exact "${prefix}no_moves" "${prefix}automatic_moves" "${prefix}ordinary_no_moves" "${prefix}ordinary_automatic_moves" --nocapture --test-threads=1 2>&1 | tee order.log || result=$?
+          grep -Fx 'running 4 tests' order.log
+          test "$(grep -Fc 'ORDER auto=false at=pass2 summary=' order.log)" -eq 2
+          test "$(grep -Fc 'ORDER auto=true at=pass2 summary=' order.log)" -eq 2
+          exit "$result"
