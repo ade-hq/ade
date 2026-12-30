@@ -307,7 +307,8 @@ export function ProjectPage(props: {
   const openTerminal = (id: string, view?: "terminal" | "dialogue") => {
     if (!terminals) return;
     terminals.setChosen(id);
-    if (view) terminals.setRoleView(view);
+    if (view === "terminal") terminals.revealTerminal();
+    else if (view === "dialogue") terminals.setRoleView(view);
     else terminals.leaveLetters();
     tabs.select("terminals");
   };

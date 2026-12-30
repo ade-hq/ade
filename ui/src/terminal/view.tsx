@@ -1063,7 +1063,8 @@ export function TerminalView(props: {
       focused: statusText?.parentElement?.contains(document.activeElement),
     }),
     ({ mount, focused }, previous) => {
-      if (!focused || previous?.mount === mount) return;
+      if (previous?.mount === mount) return;
+      if (!focused) return;
       onSettled(() => {
         const target = toolbarFocus();
         if (target?.isConnected && document.activeElement === document.body)

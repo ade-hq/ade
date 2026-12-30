@@ -484,19 +484,10 @@
         "the PM card selects the Terminals tab",
         () => terminalsTab()?.getAttribute("aria-selected") === "true",
       );
-      // A narrow window shows the dialogue or the terminal, a wide one both.
-      const views = terminalPanel().querySelector(".role-views");
-      if (shown(views)) await press("Терминал", views);
-      else if (
-        !views &&
-        shown(
-          terminalPanel().querySelector(".role-view-dialogue:not([hidden])"),
-        )
-      )
-        await press(
-          "Терминал",
-          terminalPanel().querySelector(".terminal-head[data-compact]"),
-        );
+      const views = await until("the PM role view switch", () =>
+        terminalPanel().querySelector(".terminal-head .role-views"),
+      );
+      await press("Терминал", views);
       await until("the PM's terminal on screen", () =>
         shown(terminalPanel()?.querySelector(".terminal-screen")),
       );

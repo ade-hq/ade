@@ -2232,7 +2232,10 @@ for (const retry of [false, true]) {
       exact: true,
     });
     await expect(recovery).toBeEnabled();
-    await role.locator(".role-tab-dialog").click();
+    await role
+      .locator(".role-views")
+      .getByRole("button", { name: "Dialogue", exact: true })
+      .click();
     await expect(page.locator(".role-view-dialogue")).toBeVisible();
     await expect(page.locator(".role-view-terminal")).toBeHidden();
     if (retry) await fixture.defer();
@@ -2290,7 +2293,7 @@ test(
 
     await fixture.activity("waiting_input");
     await page
-      .locator(".agent-letter-views")
+      .locator(".terminal-head .role-views")
       .getByRole("button", { name: "Dialogue", exact: true })
       .click();
     await expect(view).toBeHidden();

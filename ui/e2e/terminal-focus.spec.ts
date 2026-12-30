@@ -671,7 +671,7 @@ test("a start that lands in the dialogue asks for nothing later", async ({
   page,
 }) => {
   await open(page, [{ ...role, ...ended }], 900);
-  const views = page.locator(".role-views");
+  const views = page.locator(".terminal-head .role-views");
   await views.getByRole("button", { name: "Диалог", exact: true }).click();
   await page
     .locator(".role-tab-header")
@@ -1088,12 +1088,24 @@ test.describe("the keys under a question on a phone", () => {
       expect(await answers()).toHaveLength(4);
       await press("Показать целиком");
       await expect(button("Показать целиком")).toHaveCount(0);
+      const views = page.locator(".terminal-head .role-views");
+      const beforeRefusal = await views.evaluateHandle((node) => node);
       await press("Отклонить");
       await expect(line).toHaveText(
         "Отказ отправлен, агент остановился. В терминале мог остаться закрытый вопрос: нажмите Enter ниже, потом пишите.",
       );
       await publish(page, stands);
       await expect(strip).toHaveCount(0);
+      expect
+        .soft(
+          await views.evaluate(
+            (node, original) => node === original,
+            beforeRefusal,
+          ),
+          "the role view switch keeps its DOM node after a refusal",
+        )
+        .toBe(true);
+      await beforeRefusal.dispose();
       await expect(keys).toBeInViewport({ ratio: 1 });
       await frame("refused-several");
       // Enter keeps to the half second after the answer as well.

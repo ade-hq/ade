@@ -1627,8 +1627,16 @@ for (const locale of ["ru", "en"] as const) {
       ]) {
         const button = header.getByRole("button", { name, exact: true });
         await expect(button).toBeVisible();
-        await expect(button).toHaveAttribute("aria-label", name);
-        await expect(button).toHaveAttribute("title", name);
+        if (name === title) {
+          await expect(button).toHaveText(name);
+          await expect(button).toHaveAttribute(
+            "aria-pressed",
+            width >= 1120 ? "true" : "false",
+          );
+        } else {
+          await expect(button).toHaveAttribute("aria-label", name);
+          await expect(button).toHaveAttribute("title", name);
+        }
       }
       if (width >= 1200) {
         await expect(
@@ -2578,6 +2586,8 @@ test("ADE-800 shows twelve complete terminal rows at 800×600 @webkit", async ({
   await openRunningRole(page, 800, 600);
   await expect(page.locator(".role-warning")).toHaveCount(0);
   const chip = page.locator(".role-summary > .role-tab-state");
+  await expect(chip).toBeVisible();
+  await expect(chip).toHaveText("Запуск не подтверждён");
   expect(
     await chip.evaluate((item) => item.scrollWidth <= item.clientWidth),
   ).toBe(true);
@@ -2598,6 +2608,10 @@ test("ADE-791 keeps twelve terminal rows under the words of a person's own serve
     "Работает",
   );
   await expect(page.locator(".role-tab-local:visible")).toHaveCount(0);
+  const details = page.locator(".role-summary > .role-details > button");
+  await expect(details.locator(".role-details-state-dot")).toBeVisible();
+  await expect(details).toHaveAccessibleName("Об агенте, Работает");
+  await expect(details).toHaveAttribute("title", "Об агенте, Работает");
   await shot(page, info, "ade-791-ru-own-server-800");
   // The letters are no smaller than without a warning.
   await expect(page.locator(".xterm-rows")).toHaveCSS("font-size", "13.5px");
@@ -2684,24 +2698,28 @@ test("ADE-800 opens both headers from the keyboard without resizing the grid @we
     expect(await mount.boundingBox()).toEqual(before);
   }
   expect(await changes.evaluate((sizes) => sizes.length)).toBe(1);
-  const view = page.locator(".terminal-head .role-tab-dialog");
-  await expect(view).toHaveAccessibleName("Диалог");
-  await expect(view).toHaveAttribute("title", "Диалог");
-  await expect(view).toHaveAccessibleDescription("Терминал");
-  await view.click();
+  const views = page.locator(".terminal-head .role-views");
+  const terminal = views.getByRole("button", { name: "Терминал", exact: true });
+  const dialogue = views.getByRole("button", { name: "Диалог", exact: true });
+  await expect(dialogue).toHaveAccessibleName("Диалог");
+  await expect(dialogue).toHaveAttribute("aria-pressed", "false");
+  await expect(terminal).toHaveAttribute("aria-pressed", "true");
+  await dialogue.click();
   await expect(page.getByText("Готово (1): всё зелёное.")).toBeInViewport({
     ratio: 1,
   });
-  await expect(view).toHaveAccessibleName("Терминал");
-  await expect(view).toHaveAttribute("title", "Терминал");
-  await expect(view).toHaveAccessibleDescription("Диалог");
+  await expect(terminal).toHaveAccessibleName("Терминал");
+  await expect(terminal).toHaveAttribute("aria-pressed", "false");
+  await expect(dialogue).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".role-summary > .role-tab-state")).toHaveText(
     "Запуск не подтверждён",
   );
   await shot(page, info, "ade-800-ru-dialogue-800");
-  await view.click();
+  await terminal.click();
   await expect(field).toBeFocused();
-  await expect(view).toHaveAccessibleName("Диалог");
+  await expect(dialogue).toHaveAccessibleName("Диалог");
+  await expect(terminal).toHaveAttribute("aria-pressed", "true");
+  await expect(dialogue).toHaveAttribute("aria-pressed", "false");
 });
 
 test("ADE-800 opens the editor chooser from the palette with details folded @chromium", async ({
@@ -3165,7 +3183,8 @@ test("ADE-800 closes agent details before focusing the terminal from Dialogue at
   page,
 }) => {
   await openRunningRole(page, 800, 600);
-  await page.locator(".terminal-head .role-tab-dialog").click();
+  const views = page.locator(".terminal-head .role-views");
+  await views.getByRole("button", { name: "Диалог", exact: true }).click();
   await expect(page.locator(".role-view-dialogue")).toBeVisible();
   const infoButton = page.getByRole("button", {
     name: "Об агенте",
@@ -3175,7 +3194,7 @@ test("ADE-800 closes agent details before focusing the terminal from Dialogue at
   await expect(
     page.locator(".role-details .role-launch-actions button"),
   ).toHaveCount(0);
-  await page.locator(".terminal-head .role-tab-dialog").click();
+  await views.getByRole("button", { name: "Терминал", exact: true }).click();
   await expect(infoButton).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator(".role-details .more-menu-list")).toBeHidden();
   await expect(page.locator(".terminal-mount textarea")).toBeFocused();

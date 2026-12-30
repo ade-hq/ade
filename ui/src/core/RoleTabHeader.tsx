@@ -500,8 +500,10 @@ type RoleTabHeaderProps = {
   stoppedStartMount?: HTMLDivElement;
   /** A refusal already answers beneath the action on this screen. */
   startRefused?: boolean;
-  /** control.md 6.4: «Открыть вкладку» brings the tab's own screen into view. */
+  /** The palette's Terminal action selects the terminal view. */
   onScreen?: () => void;
+  /** control.md 6.4: «Открыть вкладку» brings the tab's own screen into view. */
+  onOpenTab?: () => void;
   /** The task the role holds, for the line that says why it stopped. */
   task?: RoleTask | null;
   /** The folder, branch and task the agent works on, for «⋯» (ADE-539). */
@@ -513,9 +515,9 @@ type RoleTabHeaderProps = {
    */
   folded?: boolean;
   compact?: boolean;
-  backToTerminal?: boolean;
-  lettersEntry?: JSX.Element;
   launchers?: JSX.Element;
+  terminalTools?: JSX.Element;
+  viewSwitch?: () => JSX.Element;
   /**
    * ADE-266 B2: the short state of the notice the role's Dialogue blocks
    * on. It stands in for «Ждёт первого сообщения» or an unknown state, which
@@ -3087,7 +3089,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
             launch={current()}
             program={clientNames[agent().client]}
             title={title()}
-            onOpen={props.single ? props.onScreen : undefined}
+            onOpen={props.onOpenTab}
           />
         )}
       </Show>
@@ -3618,60 +3620,83 @@ function createRoleTab(props: RoleTabHeaderProps) {
           </div>
         )}
       </Show>
-      <dl class="role-tab-facts">
-        <Show when={!props.compact || !limitNote()}>{account()}</Show>
-        <Show when={!local() && tabDefaults()}>
-          <div>
-            <dt class="visually-hidden">
-              {text.model} / {text.effort}
-            </dt>
-            <dd>{strings.modelPicker.defaultModelAndEffort}</dd>
-          </div>
-        </Show>
-        <Show when={!local() && !tabDefaults()}>
-          <div>
-            <dt>{text.model}</dt>
-            <dd {...modelIdAttributes(tabModel())}>
-              {modelName(tabModel() ?? "") || text.default}
-            </dd>
-          </div>
-        </Show>
-        {/* ADE-23b N8: the stand-in has no effort to show. */}
-        <Show when={!props.sandbox && !local() && !tabDefaults()}>
-          <div>
-            <dt>{text.effort}</dt>
-            <dd>{effortLabel(agent().effort ?? "")}</dd>
-          </div>
-        </Show>
-        <Show when={limit()}>
-          {(value) => (
-            <div class={limitUnknown() ? "role-tab-limit-unknown" : undefined}>
-              <dt>{text.limit}</dt>
-              <dd>{value()}</dd>
+      <div class="role-tab-metadata">
+        <dl class="role-tab-facts">
+          <Show when={!props.compact || !limitNote()}>{account()}</Show>
+          <Show when={!local() && tabDefaults()}>
+            <div>
+              <dt class="visually-hidden">
+                {text.model} / {text.effort}
+              </dt>
+              <dd>{strings.modelPicker.defaultModelAndEffort}</dd>
             </div>
-          )}
-        </Show>
-        <Show when={total()}>
-          {(value) => (
-            <div class="role-tab-usage">
-              <dt>{text.usage}</dt>
-              <dd>{value()}</dd>
+          </Show>
+          <Show when={!local() && !tabDefaults()}>
+            <div>
+              <dt>{text.model}</dt>
+              <dd {...modelIdAttributes(tabModel())}>
+                {modelName(tabModel() ?? "") || text.default}
+              </dd>
             </div>
-          )}
+          </Show>
+          {/* ADE-23b N8: the stand-in has no effort to show. */}
+          <Show when={!props.sandbox && !local() && !tabDefaults()}>
+            <div>
+              <dt>{text.effort}</dt>
+              <dd>{effortLabel(agent().effort ?? "")}</dd>
+            </div>
+          </Show>
+          <Show when={limit()}>
+            {(value) => (
+              <div
+                class={limitUnknown() ? "role-tab-limit-unknown" : undefined}
+              >
+                <dt>{text.limit}</dt>
+                <dd>{value()}</dd>
+              </div>
+            )}
+          </Show>
+          <Show when={total()}>
+            {(value) => (
+              <div class="role-tab-usage">
+                <dt>{text.usage}</dt>
+                <dd>{value()}</dd>
+              </div>
+            )}
+          </Show>
+          <Show when={agent().document_language_delivery === "not_sent"}>
+            <div class="role-tab-document-language">
+              <dt>{settingText("document_language", "label")}</dt>
+              <dd>{strings.documentLanguage.delivery.not_sent}</dd>
+            </div>
+          </Show>
+        </dl>
+        <Show when={control()}>
+          {(current) => <RoleControlLine control={current()} />}
         </Show>
-        <Show when={agent().document_language_delivery === "not_sent"}>
-          <div class="role-tab-document-language">
-            <dt>{settingText("document_language", "label")}</dt>
-            <dd>{strings.documentLanguage.delivery.not_sent}</dd>
-          </div>
-        </Show>
-      </dl>
-      <Show when={control()}>
-        {(current) => <RoleControlLine control={current()} />}
-      </Show>
+      </div>
       <Show when={!folded()}>{roleNotes()}</Show>
     </div>
   );
+  const showStateDot = createMemo(
+    () =>
+      props.compact === true &&
+      [
+        "starting",
+        "running",
+        "waiting_input",
+        "waiting_approval",
+        "unknown",
+      ].includes(agent().state) &&
+      !launchWarning() &&
+      !deaf() &&
+      !back() &&
+      props.terminal.waits?.reason !== "resumed_idle" &&
+      !limitNote(),
+  );
+  const detailsLabel = () =>
+    showStateDot() ? text.details + ", " + summary() : text.details;
+
   const header = (
     <section
       class="role-tab-header"
@@ -3680,6 +3705,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
       aria-labelledby={heading}
       data-single={props.single ? "" : undefined}
       data-folded={folded() ? "" : undefined}
+      data-view-switch={props.viewSwitch ? "" : undefined}
     >
       <Show when={managedFallback()}>
         <span id={managedNoteId} class="visually-hidden">
@@ -3697,11 +3723,25 @@ function createRoleTab(props: RoleTabHeaderProps) {
           </span>
         </Show>
         <Show when={props.compact} fallback={details()}>
-          <div class="role-summary">
+          <div
+            class="role-summary"
+            data-state-dot={showStateDot() ? "" : undefined}
+          >
             <MoreMenu
               class="role-details"
               label={text.details}
-              icon={<InfoIcon />}
+              toggleLabel={detailsLabel()}
+              icon={
+                <>
+                  <InfoIcon />
+                  <span
+                    class="role-details-state-dot"
+                    data-state={agent().state}
+                    data-blocked={blocked() ? "" : undefined}
+                    aria-hidden="true"
+                  />
+                </>
+              }
               toggleRef={(button) => (detailsToggle = button)}
             >
               {details()}
@@ -3720,7 +3760,18 @@ function createRoleTab(props: RoleTabHeaderProps) {
         </Show>
         <div
           class="role-tab-actions"
-          ref={(element) => (actionsBox = element)}
+          ref={(element) => {
+            actionsBox = element;
+            // The portaled toolbar needs a listener on its DOM ancestor.
+            element.addEventListener("focusin", (event) => {
+              if (
+                menuOpen() &&
+                event.target instanceof Element &&
+                event.target.closest(".terminal-tools-slot")
+              )
+                closeMenu();
+            });
+          }}
           onKeyDown={(event) => {
             if (event.key !== "Escape" || !menuOpen()) return;
             if (event.defaultPrevented) return;
@@ -3734,7 +3785,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
               closeMenu();
           }}
         >
-          {/* ADE-183: the lead action comes first, then «Диалог» and «⋯». */}
+          {props.terminalTools}
           <div class="role-tab-lead">
             <Switch>
               <Match when={lead() === "stop"}>{stopAction()}</Match>
@@ -3751,19 +3802,9 @@ function createRoleTab(props: RoleTabHeaderProps) {
               </span>
             )}
           </Show>
-          <Show when={props.onDialog}>
-            {(open) => (
-              <TerminalDialogueButton
-                back={props.backToTerminal}
-                open={
-                  props.backToTerminal && props.onScreen
-                    ? props.onScreen
-                    : open()
-                }
-              />
-            )}
+          <Show when={!props.folded && props.onDialog}>
+            {(open) => <TerminalDialogueButton open={open()} />}
           </Show>
-          {props.lettersEntry}
           <button
             type="button"
             class="icon-button role-tab-more"
@@ -4675,6 +4716,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
         )}
       />
       {props.launchers}
+      {props.viewSwitch?.()}
     </section>
   );
   return { header, startLine };
