@@ -355,6 +355,21 @@ async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) 
         }),
         _ => {}
     }
+    let end_reason: Option<String> = core
+        .db()
+        .query_row(
+            "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = 1",
+            [terminal["id"].as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let binding = adapter(&core, &terminal).unwrap_or_default();
+    eprintln!(
+        "ADE1167 t={} end_reason={end_reason:?} gate={} binding={}",
+        now(),
+        binding["binding"]["gate_stop"]["gate"],
+        binding["binding"]["state"]
+    );
     eprintln!(
         "ADE1167 t={} reply={reply:?} change={change:?} stopped={}",
         now(),
