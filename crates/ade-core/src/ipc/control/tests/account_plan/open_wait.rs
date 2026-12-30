@@ -274,6 +274,109 @@ async fn a_restart_tells_a_lead_whose_open_wait_only_the_core_knew() {
     assert_eq!(message.as_deref(), Some(line.as_str()));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_continues_a_stopped_claude_pm_with_a_queued_ci_notice() {
+    use crate::{
+        store::{
+            Change,
+            tasks::{Notice, PlainNotice},
+        },
+        wire::tasks::{
+            TaskHolder, TaskMailDeliveryState, TaskMailKind, TaskNotice, TaskNoticeEvent,
+        },
+    };
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (pm, source) = start_role(&core, &mut owner, &pair, "pm", None).await;
+    let terminal = &pm["terminal"];
+    let _proof = verified_claude(&core, terminal, &source, false).await;
+    let role_id = pm["role"]["id"].as_str().unwrap();
+    let stopped = owner
+        .mutation("agent.stop", stop(&pm), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    wait("the PM terminal exits", || {
+        let state: String = core
+            .db()
+            .query_row(
+                "SELECT state FROM terminals WHERE id = ?1",
+                [terminal["id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (state == "exited").then_some(())
+    })
+    .await;
+
+    let task = owner
+        .mutation(
+            "task.create",
+            json!({"project_id": pair.project, "kind": "routine", "title": "Check the build"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let task_id = ok(&task)["task"]["id"].as_str().unwrap().to_owned();
+    let shared = core.service().store_handle().unwrap();
+    {
+        let mut store = shared.lock().unwrap();
+        store
+            .apply(&[Change::PutPlainNotice(&PlainNotice {
+                project_id: pair.project.clone(),
+                task_id: Some(task_id),
+                at: now(),
+                notice: Notice {
+                    to: Some(TaskHolder::Role {
+                        role_id: role_id.into(),
+                    }),
+                    text: "The build failed.".into(),
+                    event_index: 0,
+                    data: TaskNotice {
+                        queued_dispatch_id: None,
+                        error: None,
+                        subject: None,
+                        message_id: None,
+                        event: TaskNoticeEvent::CiFinal,
+                        n: None,
+                        assignment_id: None,
+                        receipt_id: Some(Uuid::now_v7().to_string()),
+                        result: Some("failed".into()),
+                        run: None,
+                    },
+                },
+            })])
+            .unwrap();
+        let mail = store.role_queued_mail(role_id).unwrap();
+        assert_eq!(mail.len(), 1);
+        assert_eq!(mail[0].kind, TaskMailKind::Notice);
+        assert_eq!(
+            mail[0].notice.as_ref().unwrap().event,
+            TaskNoticeEvent::CiFinal
+        );
+        assert_eq!(mail[0].delivery.state, TaskMailDeliveryState::Queued);
+        assert_eq!(mail[0].delivery.deliveries, 0);
+        assert!(!store.has_unread_dispatch(role_id).unwrap());
+    }
+    assert_no_launch(&core);
+
+    let mut args = stop(&pm);
+    args["session"] = json!("resume");
+    let response = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let resumed = ok(&response);
+    assert_eq!(resumed["role"]["id"], role_id);
+    assert_eq!(resumed["terminal"]["id"], terminal["id"]);
+    assert_eq!(resumed["terminal"]["generation"], 2);
+    let launch = last_launch(&core);
+    assert_resume(&launch, &pair.first, &source);
+    assert_no_launch(&core);
+
+    let message = first_message(&launch)
+        .expect("owner Continue must carry a mailbox prompt for the queued CI notice");
+    assert!(message.contains(&crate::agents::open_wait::read_mail(1)));
+    assert!(message.contains(WAIT));
+}
+
 /// The person resumes such a role, and nothing begins a turn in it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_with_recovery_off_gets_no_line_after_a_restart_and_is_deaf() {
