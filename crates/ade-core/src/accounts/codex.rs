@@ -1,9 +1,9 @@
-//! One-shot Codex app-server reads for an account's home, and for the folder a role resumes in.
+//! Codex account storage and one-shot app-server reads.
 
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Read, Write},
-    path::Path,
+    io::{self, BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
@@ -38,6 +38,26 @@ const ACCOUNT_READ: &str =
     "{\"id\":1,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}\n";
 const LIMITS_READ: &str = "{\"id\":1,\"method\":\"account/rateLimits/read\"}\n";
 const OUTPUT_BYTES: usize = 1024 * 1024;
+
+/// Resolves a storage link to the same-named directory directly in the default home.
+pub(crate) fn linked_directory(
+    home: &Path,
+    default_home: &Path,
+    name: &str,
+) -> io::Result<PathBuf> {
+    let link = home.join(name);
+    if !link.symlink_metadata()?.is_symlink() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let target = link.canonicalize()?;
+    if target != default_home.join(name) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    if !target.symlink_metadata()?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    Ok(target)
+}
 
 #[cfg(test)]
 #[path = "codex_kept_home.rs"]
