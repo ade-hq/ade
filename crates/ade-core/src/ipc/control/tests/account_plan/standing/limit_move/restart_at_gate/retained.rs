@@ -289,6 +289,8 @@ async fn dispatch_after_cancelled_close(initial_pending: bool) {
     }
     // Submit the draft and report its completed turn. The fixture has parked turn gate checks.
     terminal_call(&mut typing, "terminal.input", input("DQ==")).await;
+    // Claude ignores idle reports in the first five seconds after input.
+    service.pty.age_last_write(&terminal, 6_000);
     scene
         .role
         .reports("UserPromptSubmit", json!({"prompt":"Draft"}))
