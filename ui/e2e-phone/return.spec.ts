@@ -341,15 +341,25 @@ for (const name of ["Terminals", "Settings"])
       window.dispatchEvent(new PageTransitionEvent("pagehide")),
     );
     await page.getByRole("tab", { name, exact: true }).click();
-    const said = page
-      .getByRole("tabpanel", { name, exact: true })
-      .getByText("No connection to adehq: wait until it is back.", {
+    const panel = page.getByRole("tabpanel", { name, exact: true });
+    const places =
+      name === "Settings"
+        ? [
+            "When usage reaches the limit",
+            "Accounts this project works on",
+          ].map((title) =>
+            panel.getByRole("region", { name: title, exact: true }),
+          )
+        : [panel];
+    const messages = places.map((place) =>
+      place.getByText("No connection to adehq: wait until it is back.", {
         exact: true,
-      });
-    await expect(said).toBeVisible();
+      }),
+    );
+    for (const message of messages) await expect(message).toBeVisible();
     // The values read last are let go after 4 s, and the place still says it.
     await page.waitForTimeout(5_000);
-    await expect(said).toBeVisible();
+    for (const message of messages) await expect(message).toBeVisible();
     expect(
       await page.evaluate(
         () => Reflect.get(globalThis, "phoneFell") as boolean,
