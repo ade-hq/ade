@@ -1643,3 +1643,65 @@ async fn retry_gate_end(by_gate: bool) {
         .count();
     assert_eq!(completions, 1, "one completed move notice");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_retry_leaves_no_continuation_when_the_policy_changes_to_wait() {
+    let mut scene = Scene::new().await;
+    let (work, _lead) = give_work(&mut scene).await;
+    scene.at_ceiling(99).await;
+    let service = scene.core.service();
+    let monitor = crate::pty::tests_hook::park_at("before monitor retries end", scene.id());
+    let database = scene.core.db();
+    database
+        .execute_batch(
+            "CREATE TRIGGER deny_gate_end BEFORE INSERT ON gate_continuations
+         BEGIN SELECT RAISE(ABORT, 'refuse the gate end'); END;",
+        )
+        .unwrap();
+    scene.enforce().await.unwrap();
+    assert!(
+        monitor.parks_within(BOUND),
+        "monitor did not find the retained end"
+    );
+    let before = store(&scene.core)
+        .lock()
+        .unwrap()
+        .generation(scene.id(), 1)
+        .unwrap()
+        .unwrap();
+    assert!(before.ended_at.is_none(), "{before:?}");
+    assert!(!service.gate_restart_held(scene.id(), 1));
+    assert!(scene.moves().is_empty());
+    assert!(work.told(&scene.core).is_empty());
+    database
+        .execute_batch("DROP TRIGGER deny_gate_end")
+        .unwrap();
+    drop(database);
+
+    scene.automatic(false);
+    scene.enforce().await.unwrap();
+    let committed = store(&scene.core)
+        .lock()
+        .unwrap()
+        .generation(scene.id(), 1)
+        .unwrap()
+        .unwrap();
+    monitor.open();
+    assert!(committed.ended_at.is_some(), "{committed:?}");
+    assert!(scene.moves().is_empty());
+    assert!(!service.gate_restart_held(scene.id(), 1));
+    let pending = store(&scene.core)
+        .lock()
+        .unwrap()
+        .pending_gate_continuations()
+        .unwrap();
+    assert!(
+        pending.is_empty(),
+        "a gate retry with automatic moves off must leave no continuation: {pending:?}"
+    );
+
+    scene.automatic(true);
+    scene.restart().await;
+    scene.stays(&[1]).await;
+    assert!(scene.moves().is_empty());
+}
