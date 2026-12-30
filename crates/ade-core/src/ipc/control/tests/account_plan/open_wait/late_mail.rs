@@ -296,12 +296,16 @@ async fn request_mail_wait(client: &mut Client) {
         .await;
 }
 
-async fn assert_wait_took(client: &mut Client, id: &str) {
+async fn assert_wait_took(core: &Core, role: &str, client: &mut Client, id: &str) {
     let delivered = tokio::time::timeout(BOUND, client.read())
         .await
         .expect("the open wait takes the queued notice");
     assert_eq!(ok(&delivered)["state"], "met", "{delivered}");
     assert_eq!(ok(&delivered)["messages"][0]["id"], id, "{delivered}");
+    wait("the event wait reply records delivery", || {
+        queued_ids(core, role).is_empty().then_some(())
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -342,7 +346,7 @@ async fn late_ci_notices_resume_a_persons_silent_claude_continue_once() {
     let next = queue_ci_notices(&core, &pair.project, role, 1);
     regular_look(&core, &tab, 2);
     service.mail_tick();
-    assert_wait_took(&mut listening, &next[0]).await;
+    assert_wait_took(&core, role, &mut listening, &next[0]).await;
     expect_no_launch(&core.launches);
     assert_live_source(&core, &tab, &replacement.session);
     assert_eq!(replacement.input_bytes.load(Ordering::Acquire), 0);
@@ -593,7 +597,7 @@ async fn late_ci_mail_already_covered_by_an_open_wait_stays_on_the_source() {
     let queued = queue_ci_notices(&core, &pair.project, role, 1);
     regular_look(&core, terminal, 2);
     service.mail_tick();
-    assert_wait_took(&mut listening, &queued[0]).await;
+    assert_wait_took(&core, role, &mut listening, &queued[0]).await;
     expect_no_launch(&core.launches);
     assert_live_source(&core, terminal, &launch.session);
     assert!(queued_ids(&core, role).is_empty());
@@ -868,7 +872,7 @@ async fn late_ci_mail_yields_to_a_wait_opened_during_the_claude_proof() {
     let (mut listening, _) = core.capability(&launch).await;
     request_mail_wait(&mut listening).await;
     core.service().mail_tick();
-    assert_wait_took(&mut listening, &queued[0]).await;
+    assert_wait_took(&core, role, &mut listening, &queued[0]).await;
     assert!(queued_ids(&core, role).is_empty());
     drop(proof);
     finished.reached(FINISHED).await;
