@@ -309,7 +309,14 @@ impl PayerProof {
         project: &str,
         plan: &LaunchPlan,
     ) -> Result<Option<i64>> {
-        self.check_with_room(service, store, project, plan, (Gates::Strict, false), true)
+        self.check_with_room(
+            service,
+            store,
+            project,
+            plan,
+            (Gates::StrictHandover, false),
+            true,
+        )
     }
 
     fn check_with_room(
@@ -327,7 +334,8 @@ impl PayerProof {
             .map_err(store_failure)?
             .ok_or_else(|| not_found("account", id))?;
         refuse_metered(&current)?;
-        if !self.account.file_id.same_object(&current.file_id)
+        if service.accounts.proofs.names_a_key(&current)
+            || !self.account.file_id.same_object(&current.file_id)
             || self.account.canonical != current.canonical
             || self.account.account.kind != current.account.kind
             || self.account.account.client != current.account.client

@@ -38,6 +38,20 @@ impl Source {
         refuse_paused(service, store, &role.project_id)?;
         super::super::handovers::refuse(store, &role.id)?;
         if store
+            .account(&self.account)
+            .map_err(store_failure)?
+            .is_none()
+        {
+            return Err(crate::pty::rest::refused(false));
+        }
+        if let Some(plan) = managed_plan::read(store, &role.project_id)?
+            && store
+                .outside_plan(&plan.plan, &role.id, &self.account)
+                .map_err(store_failure)?
+        {
+            return Err(crate::pty::rest::refused(false));
+        }
+        if store
             .person_stop(&role.id)
             .map_err(store_failure)?
             .is_some()
@@ -180,7 +194,7 @@ impl Source {
                 gated: true,
                 gates_judged: true,
                 limit_check: None,
-                gates: Gates::Strict,
+                gates: Gates::StrictHandover,
                 codex_rights: None,
             },
             None,
