@@ -15,7 +15,7 @@ use super::{
     claude_question::{Live, Start},
     claude_usage::gets_no_numbers,
     departure::By,
-    extra_usage::chatgpt_sign_in,
+    extra_usage::{chatgpt_sign_in, same_codex_payer},
     gate::Gates,
     get, invalid,
     launch::plain_home,
@@ -254,13 +254,6 @@ fn names_a_token(row: &AccountRecord, live: &AccountSignIn) -> bool {
     row.account.client == AccountClient::ClaudeCode
         && live.state == SignInState::SignedIn
         && live.method.as_deref() == Some("oauth_token")
-}
-
-fn same_sign_in_fields(previous: &AccountSignIn, live: &AccountSignIn) -> bool {
-    previous.state == live.state
-        && previous.method == live.method
-        && previous.identity == live.identity
-        && previous.plan == live.plan
 }
 
 /// The owner's word on the account, and the client's: ADE does not know the cost of one that the
@@ -1273,7 +1266,7 @@ impl Service {
                         .map_err(|_| wait())?;
                     if current.file_id != row.file_id
                         || current.profile_retired
-                        || !same_sign_in_fields(&current.account.sign_in, live)
+                        || !same_codex_payer(&current.account.sign_in, live)
                         || charge_rule == ChargeRule::DeferToContinueGate
                             && current.charges.codex_scope_broken()
                     {
@@ -1351,6 +1344,7 @@ impl Service {
         row: &AccountRecord,
         live: AccountSignIn,
         store_named: bool,
+        payer_revision: u64,
     ) -> Result<()> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let mut store = handle.lock().expect("store poisoned");
@@ -1359,12 +1353,18 @@ impl Service {
             return Err(skipped(&row.account.id, MoveSkipReason::Home));
         }
         self.require_account_home(&current)?;
+        if store.codex_payer_revision(&row.account.id) != payer_revision {
+            return Err(skipped(
+                &row.account.id,
+                MoveSkipReason::BillingRouteUnknown,
+            ));
+        }
         let scope_broken = current.charges.codex_scope_broken();
         if current.account.sign_in != row.account.sign_in
             || scope_broken != row.charges.codex_scope_broken()
         {
             // Another observation won while this question was open.
-            return if !scope_broken && same_sign_in_fields(&current.account.sign_in, &live) {
+            return if !scope_broken && same_codex_payer(&current.account.sign_in, &live) {
                 Ok(())
             } else {
                 Err(skipped(
@@ -1373,29 +1373,12 @@ impl Service {
                 ))
             };
         }
+        let save_sign_in = chatgpt_sign_in(&live) || store_named && current.account.sign_in != live;
         let at = now();
-        let chatgpt = chatgpt_sign_in(&live);
-        let save_sign_in = chatgpt || store_named && current.account.sign_in != live;
-        if save_sign_in
-            && (!same_sign_in_fields(&current.account.sign_in, &live) || chatgpt && scope_broken)
-        {
-            // Clear the old payer's reading first. A failed sign-in write can leave the
-            // reading missing. A failed clear must never leave it attached to the new payer.
-            let cleared = store
-                .save_account_limits(&mut current, None, at)
-                .map_err(super::store_error)?;
-            if !cleared && current.account.limits.is_some() {
-                return Err(skipped(
-                    &row.account.id,
-                    MoveSkipReason::BillingRouteUnknown,
-                ));
-            }
-        }
         let saved = if save_sign_in {
-            if !chatgpt {
-                current.charges.break_codex_scope(&current.account);
-            }
-            store.save_account_sign_in(&mut current, live, at)
+            store
+                .save_live_codex_payer(&mut current, live, at)
+                .map(|()| true)
         } else {
             store.retire_codex_charge_scope(&mut current, at)
         };
@@ -1436,6 +1419,11 @@ impl Service {
         press_deadline: Option<Instant>,
     ) -> Result<Option<AccountSignIn>> {
         let timeout = self.accounts.vendor_timeout;
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let payer_revision = handle
+            .lock()
+            .expect("store poisoned")
+            .codex_payer_revision(&row.account.id);
         let at = now();
         let reply = match press_deadline {
             Some(until) => {
@@ -1450,10 +1438,10 @@ impl Service {
         if store_named
             || !chatgpt_sign_in(&live)
             || row.charges.codex_scope_broken()
-            || !same_sign_in_fields(&row.account.sign_in, &live)
+            || !same_codex_payer(&row.account.sign_in, &live)
         {
             let store_named = store_named && live.state == SignInState::SignedIn;
-            self.store_live_codex_sign_in(row, live.clone(), store_named)?;
+            self.store_live_codex_sign_in(row, live.clone(), store_named, payer_revision)?;
         }
         if live.state != SignInState::Unknown {
             self.client_told(row, &live, None);

@@ -668,6 +668,8 @@ pub struct Store {
     /// Hears of each commit of usage buckets (usage.md 5.6).
     usage_sink: Option<UsageSink>,
     pub(crate) account_reading_fresh_ms: i64,
+    /// Changes whenever a Codex payer's stored reading is invalidated.
+    codex_payer_revisions: std::collections::HashMap<String, u64>,
     /// For cases: the limit of the handler that waits for another connection's lock.
     #[cfg(test)]
     lock_wait: std::time::Duration,

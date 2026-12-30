@@ -988,9 +988,18 @@ impl Service {
                         .map(|baseline| (baseline, inputs))
                 })
                 .transpose()?;
-            store
-                .change_accounts(&[Change::PutAccount(&row)])
-                .map_err(store_error)?;
+            let healed_codex_payer = row.account.client == AccountClient::Codex
+                && original_charges.codex_scope_broken()
+                && !row.charges.codex_scope_broken();
+            if healed_codex_payer {
+                store
+                    .save_codex_payer(&mut row, true)
+                    .map_err(store_error)?;
+            } else {
+                store
+                    .change_accounts(&[Change::PutAccount(&row)])
+                    .map_err(store_error)?;
+            }
             let canonical = row.canonical.clone();
             let mut account = if let Some(tabs) = departing_tabs {
                 let account = self.publish_account(row, false);

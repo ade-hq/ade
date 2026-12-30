@@ -44,6 +44,145 @@ enum Road {
     Payer,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum HeldQuota {
+    BeforeBreak,
+    WhileBroken,
+    AcrossBreakAndHeal,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_held_quota_cannot_write_across_a_payer_scope_break() {
+    let mut failures = Vec::new();
+    for order in [
+        HeldQuota::BeforeBreak,
+        HeldQuota::WhileBroken,
+        HeldQuota::AcrossBreakAndHeal,
+    ] {
+        failures.extend(held_quota_during_scope_change(order).await);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+async fn held_quota_during_scope_change(order: HeldQuota) -> Option<String> {
+    let core = core();
+    let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
+    service.pty.test_queue_turn_gates();
+    type QuotaPause = (tokio::sync::oneshot::Sender<()>, mpsc::Receiver<()>);
+    let pause = Arc::new(Mutex::new(None::<QuotaPause>));
+    let parked_reply = Arc::clone(&pause);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let asked = Arc::clone(&reads);
+    let launches = fake_codex_with_limit_reply(
+        &core,
+        "0.177.0",
+        move |_, method| {
+            if method == "account/rateLimits/read" {
+                asked.fetch_add(1, Ordering::SeqCst);
+                let paused = parked_reply.lock().unwrap().take();
+                if let Some((arrived, resume)) = paused {
+                    arrived.send(()).unwrap();
+                    resume
+                        .recv_timeout(BOUND)
+                        .expect("release the held quota reply");
+                }
+            }
+        },
+        |_, _| {},
+        || {
+            json!({"rateLimits":{
+                "limitId":"codex",
+                "primary":{"usedPercent":41,"windowDurationMins":300,"resetsAt":now()/1000+3600},
+                "credits":{"hasCredits":true,"unlimited":false,"balance":"5"},
+            }})
+        },
+    );
+    let mut owner = core.owner().await;
+    let mut reader = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "held").await;
+    let id = &account.id;
+    let status = owner
+        .req("account.check_sign_in", json!({"account_id":id}))
+        .await;
+    assert_eq!(ok(&status)["account"]["sign_in"]["plan"], "plus");
+    let answer = owner
+        .req("account.update", json!({"account_id":id,"overage":"none"}))
+        .await;
+    assert_eq!(ok(&answer)["account"]["overage"], "none");
+    account.reading_at(&core, 100, now() + HOUR_MS, now() - 1_000);
+    let saved = || store(&core).lock().unwrap().account(id).unwrap().unwrap();
+    let original = saved();
+    let sign_in = &original.account.sign_in;
+    assert!(original.account.limits.is_some());
+    let signed_in_with = account.home.join(SIGNED_IN_WITH);
+    let break_scope = || async {
+        fs::write(&signed_in_with, NOBODY).unwrap();
+        let refusal = check(&core, Road::Payer, &project, &account, &account)
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.details["skipped"]["reason"], "signed_out");
+        let broken = saved();
+        assert!(broken.charges.codex_scope_broken());
+        assert_eq!(&broken.account.sign_in, sign_in);
+    };
+    if matches!(order, HeldQuota::WhileBroken) {
+        break_scope().await;
+    }
+
+    let before = reads.load(Ordering::SeqCst);
+    let (arrived, parked) = tokio::sync::oneshot::channel();
+    let (release, resume) = mpsc::channel();
+    *pause.lock().unwrap() = Some((arrived, resume));
+    let change_scope = async {
+        tokio::time::timeout(BOUND, parked)
+            .await
+            .expect("the quota request must reach the fixture")
+            .unwrap();
+        if !matches!(order, HeldQuota::WhileBroken) {
+            break_scope().await;
+        }
+        if !matches!(order, HeldQuota::BeforeBreak) {
+            fs::remove_file(&signed_in_with).unwrap();
+            let response = owner
+                .req(
+                    "account.update",
+                    json!({"account_id":id,"codex_top_up":"on"}),
+                )
+                .await;
+            assert_eq!(ok(&response)["account"]["overage"], "possible");
+        }
+        let before_reply = saved();
+        assert_eq!(&before_reply.account.sign_in, sign_in);
+        assert!(before_reply.charges.evidence.program.is_none());
+        assert_eq!(
+            before_reply.charges.codex_scope_broken(),
+            matches!(order, HeldQuota::BeforeBreak)
+        );
+        release.send(()).unwrap();
+        before_reply
+    };
+    let (response, before_reply) = tokio::join!(
+        reader.req("account.read_limits", json!({"account_id":id})),
+        change_scope
+    );
+    assert_eq!(reads.load(Ordering::SeqCst) - before, 1);
+    let after = saved();
+    if after.account.limits != before_reply.account.limits
+        || after.charges.evidence.program != before_reply.charges.evidence.program
+    {
+        return Some(format!(
+            "a held quota reply must not write a reading or charge evidence across the payer break ({order:?}): {response}"
+        ));
+    }
+    assert!(after.account.limits.is_none());
+    assert!(after.charges.evidence.program.is_none());
+    assert_eq!(&after.account.sign_in, sign_in);
+    assert!(launches.try_recv().is_err());
+    None
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_move_retires_no_extra_charges_for_another_chatgpt_account() {
     changed_sign_in(Road::Move, FIRST, Status::ChatGpt(SECOND)).await;

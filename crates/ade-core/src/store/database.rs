@@ -88,6 +88,7 @@ impl Store {
             profile_paths: None,
             usage_sink: None,
             account_reading_fresh_ms: crate::accounts::extra_usage::DEFAULT_FRESH_MS,
+            codex_payer_revisions: Default::default(),
             #[cfg(test)]
             lock_wait,
             _instance: None,

@@ -200,6 +200,7 @@ impl Service {
         let Ok(Ok(row)) = self.codex_reset_account(id) else {
             return unread();
         };
+        let quota_scope = reset_quota_scope(&handle.lock().expect("store poisoned"), &row);
         let asked_at = now();
         let Some(answer) = self.read_codex_reset_account(&row) else {
             return unread();
@@ -227,7 +228,7 @@ impl Service {
                 let mut settled = attempt;
                 settled.outcome = Some(outcome);
                 let reading = self
-                    .record_after_codex_reset(&mut store, current, answer, asked_at)
+                    .record_after_codex_reset(&mut store, current, answer, asked_at, quota_scope)
                     .ok()
                     .flatten();
                 let result = Ok(attempt_result(&settled, reading));
@@ -339,6 +340,7 @@ impl Service {
         {
             outcome = Outcome::Unconfirmed;
         }
+        let quota_scope = reset_quota_scope(&handle.lock().expect("store poisoned"), row);
         let asked_at = now();
         let answer = possibly_sent
             .then(|| self.read_codex_reset_account(row))
@@ -348,7 +350,7 @@ impl Service {
             && same_usage_account(&answer, attempt)
             && let Ok(current) = self.require_same_codex_account(&store, row)
         {
-            self.record_after_codex_reset(&mut store, current, answer, asked_at)
+            self.record_after_codex_reset(&mut store, current, answer, asked_at, quota_scope)
                 .ok()
                 .flatten()
         } else {
@@ -371,7 +373,12 @@ impl Service {
         row: AccountRecord,
         answer: codex::Reading,
         asked_at: i64,
+        quota_scope: Option<u64>,
     ) -> Result<Option<ReadLimitsResult>> {
+        if !store.codex_quota_scope_matches(&row, quota_scope) {
+            reconcile(store, &answer).map_err(store_error)?;
+            return Ok(None);
+        }
         let answer = self.record_codex_limit_answer(
             store,
             row,
@@ -404,6 +411,14 @@ pub(super) fn same_account(before: &AccountRecord, after: &AccountRecord) -> boo
         && before.account.client == after.account.client
         && before.account.kind == after.account.kind
         && before.account.sign_in == after.account.sign_in
+}
+
+fn reset_quota_scope(store: &Store, row: &AccountRecord) -> Option<u64> {
+    let current = store.account(&row.account.id).ok().flatten()?;
+    if !same_account(row, &current) {
+        return None;
+    }
+    store.codex_quota_scope(&current)
 }
 
 pub(super) fn reconcile(

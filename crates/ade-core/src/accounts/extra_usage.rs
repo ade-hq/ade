@@ -272,6 +272,13 @@ impl AccountRecord {
     }
 }
 
+pub(crate) fn same_codex_payer(before: &AccountSignIn, after: &AccountSignIn) -> bool {
+    before.state == after.state
+        && before.method == after.method
+        && before.identity == after.identity
+        && before.plan == after.plan
+}
+
 impl Answers {
     pub(crate) fn person(&self, account: &Account) -> AccountOverage {
         self.person.unwrap_or(account.overage)
@@ -297,6 +304,8 @@ impl Answers {
 
     fn reopen_codex_scope(&mut self, account: &Account) {
         if std::mem::take(&mut self.evidence.codex_scope_broken) {
+            // Older builds could save program observations while this scope was broken.
+            self.reset_sign_in(account, false);
             self.evidence.sign_in = SignInScope::of(&account.sign_in).map(|mut scope| {
                 scope.plan.clone_from(&account.sign_in.plan);
                 scope
@@ -370,9 +379,9 @@ impl Answers {
             .and_then(|scope| scope.plan.as_ref())
             .or(account.sign_in.plan.as_ref());
         let changed_plan = codex
-            && previous_plan
-                .zip(observed.plan.as_ref())
-                .is_some_and(|(previous, current)| previous != current);
+            && previous.is_some()
+            && chatgpt_sign_in(observed)
+            && previous_plan != observed.plan.as_ref();
         let changed_identity = previous.as_ref().is_some_and(|previous| {
             current.as_ref().is_none_or(|current| {
                 previous.method != current.method || previous.identity != current.identity
@@ -399,9 +408,6 @@ impl Answers {
         }
         if codex && let Some(scope) = &mut current {
             scope.plan = observed.plan.clone();
-            if !changed && scope.plan.is_none() {
-                scope.plan = previous_plan.cloned();
-            }
         }
         self.evidence.sign_in = current;
     }
