@@ -118,7 +118,7 @@ export function SpendCard(props: { projectId: string; open: boolean }) {
                       <button
                         type="button"
                         class="ov-price-help"
-                        aria-expanded={priceHelp()}
+                        aria-expanded={priceHelp() ? "true" : "false"}
                         aria-controls={helpId}
                         onClick={() => setPriceHelp((open) => !open)}
                       >

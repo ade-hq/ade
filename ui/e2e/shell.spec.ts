@@ -813,6 +813,28 @@ test.describe("Overview layout at 1440x900", () => {
     await capture(page, info, "layout-stored");
   });
 
+  test("ADE-1149 a new layout with only Usage hidden survives reload", async ({
+    page,
+  }) => {
+    await openOverview(page, lotos);
+    await expect(spend(page)).toBeVisible();
+    const visible = await cells(page);
+    await page.evaluate(
+      ([name, order]) => {
+        localStorage.setItem(
+          name,
+          JSON.stringify({ version: 2, order, hidden: ["spend"], span: {} }),
+        );
+      },
+      [key, visible] as const,
+    );
+    await page.reload();
+    await expect(page.locator("[data-ui-ready]")).toBeVisible();
+    await expect(page.locator('.ov-cell[data-block="load"]')).toBeVisible();
+    await expect(spend(page)).toHaveCount(0);
+    expect(await cells(page)).toEqual(visible.filter((id) => id !== "spend"));
+  });
+
   test("«Сбросить расположение» restores the default", async ({ page }) => {
     await page.addInitScript(
       ([name, value]) => localStorage.setItem(name ?? "", value ?? ""),

@@ -2721,6 +2721,8 @@ for (const { locale, width, height } of spendFrames) {
         ? "Занято 57 % недели из 70 %, отведённых проекту. Работа вне adehq тоже считается."
         : "57% of the week is taken out of the 70% set for this project. Work outside adehq counts too.";
       await expect(capped.getByText(share, { exact: true })).toBeVisible();
+      if (ru && width === 1440)
+        await captureAt(limits, info, "ade-1209-ru-limits-with-share");
       await expect(uncapped.locator(".ov-limit-window")).toHaveCount(1);
       await expect(
         uncapped.locator(".ov-limit-text").filter({
