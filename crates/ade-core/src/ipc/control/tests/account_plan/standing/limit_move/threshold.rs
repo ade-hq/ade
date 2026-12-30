@@ -1046,10 +1046,18 @@ enum ContinueAnswer {
     CodexKeyOnYes,
     CodexChangedSignIn,
     CodexChangesIdentityOnYes,
+    CodexFullLimit(FullLimitSignIn),
     CodexSilentPayer,
     KnownNone,
     Token,
     SilentPayer,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum FullLimitSignIn {
+    ChangedIdentity,
+    ChangedPlan,
+    Unchanged,
 }
 
 async fn threshold_continue_charges(
@@ -1099,14 +1107,18 @@ async fn threshold_continue_charges(
         account
     };
     let original_identity = "original@example.invalid";
-    let set_fixture_identity = |identity: &str| {
+    let set_fixture_sign_in = |identity: &str, plan: &str| {
         let reply = json!({
             "requiresOpenaiAuth": true,
-            "account": {"type":"chatgpt","email":identity,"planType":"plus"},
+            "account": {"type":"chatgpt","email":identity,"planType":plan},
         });
         fs::write(account.home.join(CODEX_ACCOUNT_ANSWER), reply.to_string()).unwrap();
     };
-    if matches!(answer, ContinueAnswer::CodexChangesIdentityOnYes) {
+    let set_fixture_identity = |identity: &str| set_fixture_sign_in(identity, "plus");
+    if matches!(
+        answer,
+        ContinueAnswer::CodexChangesIdentityOnYes | ContinueAnswer::CodexFullLimit(_)
+    ) {
         set_fixture_identity(original_identity);
         let response = owner
             .req("account.check_sign_in", json!({"account_id":account.id}))
@@ -1289,16 +1301,23 @@ async fn threshold_continue_charges(
                 | ContinueAnswer::CodexKeyOnYes
                 | ContinueAnswer::CodexChangedSignIn
                 | ContinueAnswer::CodexChangesIdentityOnYes
+                | ContinueAnswer::CodexFullLimit(_)
                 | ContinueAnswer::CodexSilentPayer => {
+                    let percent = if matches!(answer, ContinueAnswer::CodexFullLimit(_)) {
+                        100
+                    } else {
+                        99
+                    };
                     let possible = matches!(
                         answer,
                         ContinueAnswer::NewlyPossible
                             | ContinueAnswer::CodexKeyOnYes
+                            | ContinueAnswer::CodexFullLimit(_)
                             | ContinueAnswer::CodexSilentPayer
                     );
                     let reply = json!({"rateLimits":{
                         "limitId":"codex",
-                        "primary":{"usedPercent":99,"windowDurationMins":300,"resetsAt":reset / 1000},
+                        "primary":{"usedPercent":percent,"windowDurationMins":300,"resetsAt":reset / 1000},
                         "credits":{"hasCredits":possible,"unlimited":false,
                                    "balance":if possible { "5" } else { "0" }},
                     }});
@@ -1440,7 +1459,108 @@ async fn threshold_continue_charges(
         );
         return;
     }
-    let started_again = if matches!(answer, ContinueAnswer::KnownNone) {
+    let started_again = if let ContinueAnswer::CodexFullLimit(sign_in) = answer {
+        let full_offer = |response: &Value| {
+            assert_eq!(response["ok"], false, "no start before consent: {response}");
+            let details = &response["error"]["details"];
+            assert_eq!(details["reason"], "vendor_limit_reached", "{response}");
+            assert_eq!(details["account_id"], account.id, "{response}");
+            let offer = &details["confirm_full_limit"];
+            assert_eq!(offer["may_charge_extra"], true, "{response}");
+            assert_eq!(offer["fresh"], true, "{response}");
+            offer["read_at"]
+                .as_str()
+                .expect("a dated full reading")
+                .to_owned()
+        };
+        let latest_generation = || -> i64 {
+            core.db()
+                .query_row(
+                    "SELECT MAX(n) FROM generations WHERE terminal_id = ?1",
+                    [terminal["id"].as_str().unwrap()],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let assert_still_stopped = || {
+            assert_no_launch(&core);
+            assert_eq!(latest_generation(), 1);
+            assert!(terminal_generation(&core, terminal, 1).is_none());
+            assert_eq!(person_choice(&core, &started), None);
+        };
+        let read_at = full_offer(&pressed);
+        assert_still_stopped();
+        assert_eq!(
+            status_count() - statuses,
+            1,
+            "payer checks before the offer"
+        );
+        assert_eq!(read_count() - before, 1, "quota reads before the offer");
+        {
+            let db = store(&core);
+            let row = db.lock().unwrap().account(&account.id).unwrap().unwrap();
+            assert_eq!(
+                row.account.sign_in.identity.as_deref(),
+                Some(original_identity)
+            );
+            assert_eq!(row.account.sign_in.plan.as_deref(), Some("plus"));
+            assert_eq!(row.account.limits.unwrap().read_at, read_at);
+        }
+        let (identity, plan) = match sign_in {
+            FullLimitSignIn::ChangedIdentity => (new_identity, "plus"),
+            FullLimitSignIn::ChangedPlan => (original_identity, "pro"),
+            FullLimitSignIn::Unchanged => (original_identity, "plus"),
+        };
+        if !matches!(sign_in, FullLimitSignIn::Unchanged) {
+            set_fixture_sign_in(identity, plan);
+        }
+        let mut yes = args.clone();
+        yes["confirm_full_limit"] = json!({
+            "read_at":read_at,"confirm_extra_charge":true,
+        });
+        let confirm_statuses = status_count();
+        let confirm_reads = read_count();
+        let confirmed = owner.mutation("agent.relaunch", yes, Uuid::now_v7()).await;
+        if matches!(sign_in, FullLimitSignIn::Unchanged) {
+            let resumed = ok(&confirmed);
+            assert_eq!(status_count() - confirm_statuses, 1, "payer checks on yes");
+            assert_eq!(read_count(), confirm_reads, "yes uses the offered reading");
+            assert_eq!(latest_generation(), 2);
+            resumed.clone()
+        } else {
+            assert_eq!(
+                confirmed["ok"], false,
+                "the old full-limit yes must leave the session stopped ({sign_in:?}): {confirmed}"
+            );
+            assert_still_stopped();
+            assert_eq!(
+                status_count() - confirm_statuses,
+                1,
+                "payer checks on old yes"
+            );
+            assert_eq!(read_count(), confirm_reads, "old yes does not read quota");
+            {
+                let db = store(&core);
+                let row = db.lock().unwrap().account(&account.id).unwrap().unwrap();
+                assert_eq!(row.account.sign_in.identity.as_deref(), Some(identity));
+                assert_eq!(row.account.sign_in.plan.as_deref(), Some(plan));
+                assert!(
+                    row.account.limits.is_none(),
+                    "the old reading must be cleared"
+                );
+            }
+            let pressed_again = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+            full_offer(&pressed_again);
+            assert_still_stopped();
+            assert_eq!(
+                status_count() - confirm_statuses,
+                2,
+                "payer checks on retry"
+            );
+            assert_eq!(read_count() - confirm_reads, 1, "quota reads on retry");
+            return;
+        }
+    } else if matches!(answer, ContinueAnswer::KnownNone) {
         let resumed = ok(&pressed);
         assert_eq!(
             person_choice(&core, &started),
@@ -1636,6 +1756,9 @@ async fn threshold_continue_charges(
     let resumed = last_launch(&core);
     assert_eq!(resumed.session, launch.session);
     assert_eq!(person_choice(&core, &started), None);
+    if matches!(answer, ContinueAnswer::CodexFullLimit(_)) {
+        assert_no_launch(&core);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1795,6 +1918,39 @@ async fn threshold_continue_codex_requires_a_new_offer_after_identity_changes_on
         AccountClient::Codex,
         ContinuePlan::Listed,
         ContinueAnswer::CodexChangesIdentityOnYes,
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_full_yes_rejects_changed_identity() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::CodexFullLimit(FullLimitSignIn::ChangedIdentity),
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_full_yes_rejects_changed_plan() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::CodexFullLimit(FullLimitSignIn::ChangedPlan),
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_continue_codex_full_yes_resumes_unchanged_sign_in_once() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::CodexFullLimit(FullLimitSignIn::Unchanged),
         true,
     )
     .await;
