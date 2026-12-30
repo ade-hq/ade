@@ -1902,12 +1902,19 @@ async fn a_full_mailbox_subscription_with_possible_overage_never_offers_confirma
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = mailbox_window(&core).await;
     let (pm, _peer, args, launch, account, _) = manual_mail_fixture(&core, &mut owner, false).await;
+    // Let the account edit finish checking the old reading before publishing the full one.
+    let returned = crate::pty::tests_hook::park_at("account check returned", &account.id);
     ok(&owner
         .req(
             "account.update",
             json!({"account_id":account.id,"overage":"possible"}),
         )
         .await);
+    assert!(
+        returned.parks_within(BOUND),
+        "the account check did not finish"
+    );
+    returned.open();
     account.reading(&core, 100, now() + FIVE_HOURS);
     let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     let error = &refused["error"];
