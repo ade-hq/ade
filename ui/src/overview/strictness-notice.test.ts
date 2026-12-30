@@ -55,7 +55,9 @@ test("the header keeps its summary when a role has pending strictness", () => {
     makers: ["anthropic"],
     unread: [lead.id],
   };
-  expect(strictnessSummary(read)).toBe("every new project starts this way");
+  expect(strictnessSummary(read)).toBe(
+    "for all branches · every new project starts this way",
+  );
 });
 
 test("an agent at work is named until its turn ends", () => {

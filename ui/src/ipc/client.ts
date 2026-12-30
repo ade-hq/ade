@@ -416,6 +416,7 @@ export class CoreClient {
         "refused_starts",
         // core-ipc.md 4.10: a returning agent whose account gave no answer.
         "restore_limit_unknown",
+        "restore_next_check_at",
       ],
       ...(auth ? { auth } : {}),
     };

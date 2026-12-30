@@ -211,6 +211,8 @@ pub struct Terminal {
     /// The role generation stayed stopped at the account limit after restore.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_limit: Option<RestoreLimit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_check_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub return_stop_pending: bool,
     /// A restart waits for the download of the dialogue's Claude Code (adapters.md 13.6).
@@ -337,7 +339,13 @@ impl Terminal {
     /// `unread_wait`, `try_failed_wait` and `limit_goes_on`, which `limit_room` goes with.
     pub(crate) fn filter_features(
         &mut self,
-        (agents, accounts, window_close, late): (bool, bool, bool, LateWaits),
+        (agents, accounts, window_close, restore_next_check, late): (
+            bool,
+            bool,
+            bool,
+            bool,
+            LateWaits,
+        ),
     ) {
         if !agents {
             self.agent = None;
@@ -354,6 +362,9 @@ impl Terminal {
         }
         if !agents || !window_close {
             self.restore_limit = None;
+        }
+        if !restore_next_check {
+            self.next_check_at = None;
         }
         if !agents || !accounts || !late.refused_starts {
             self.refused_starts.clear();

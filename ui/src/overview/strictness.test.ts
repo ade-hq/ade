@@ -103,16 +103,23 @@ describe("the closed row", () => {
     const lost = place("try", "careful", "owner", true);
     const project = place(null, "usual", "core");
     expect(strictnessSummary(read([project, lost], ["a"]))).toBe(
-      text.lostShort,
+      `${text.lostShort} · ${text.branchScope(1)} · ${text.fromStartShort}`,
     );
     expect(
       strictnessSummary(read([project, place("try", "draft")], ["a", "b"])),
-    ).toBe(text.ownBranches(1));
+    ).toBe(`${text.branchScope(1)} · ${text.fromStartShort}`);
     expect(strictnessSummary(read([project, place("try", "draft")]))).toBe(
-      text.ownBranches(1),
+      `${text.branchScope(1)} · ${text.fromStartShort}`,
     );
-    expect(strictnessSummary(read([project]))).toBe(text.fromStartShort);
-    expect(strictnessSummary(read([]))).toBe(text.notChosenText);
+    expect(strictnessSummary(read([project]))).toBe(
+      `${text.branchScope(0)} · ${text.fromStartShort}`,
+    );
+    expect(strictnessSummary(read([]))).toBe(
+      `${text.branchScope(0)} · ${text.notChosenText}`,
+    );
+    expect(
+      strictnessSummary(read([project, place("try", "draft")]), false, false),
+    ).toBe(text.fromStartShort);
   });
 });
 
@@ -133,7 +140,10 @@ describe("a place whose second provider is gone", () => {
     ]);
     // Nothing is reviewed or merged there, so nothing has stopped.
     expect(lostPlaces(read, true)).toEqual([]);
-    expect(strictnessSummary(read, true)).toBe(text.ownBranches(2));
+    const project = read.places[0]!;
+    expect(strictnessSummary(read, true)).toBe(
+      text.chosenShort(project.strictness.at),
+    );
   });
 });
 

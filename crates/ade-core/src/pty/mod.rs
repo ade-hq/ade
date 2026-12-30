@@ -1901,6 +1901,8 @@ impl Manager {
                 binding.notes.push(AdapterNote::EndedUnreported);
             }
             binding.usage = store.generation_usage(&terminal.id, Some(terminal.generation))?;
+            terminal.next_check_at =
+                store.restore_next_check_at(&binding.role_id, &terminal.id, terminal.generation)?;
             terminal.restore_limit = store
                 .restore_limit(&terminal.id, terminal.generation)?
                 .map(|resets_at| crate::wire::terminals::RestoreLimit { resets_at });

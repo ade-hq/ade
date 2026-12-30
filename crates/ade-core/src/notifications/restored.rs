@@ -13,6 +13,15 @@ use crate::{
 impl Notifications {
     /// The recoveries of these agents are open by now: they tell who starts one after its reset.
     pub(crate) fn window_restored(&self, service: &Arc<Service>, entries: &[RestoreEntry]) {
+        let next_check = |entry: &RestoreEntry| {
+            let store = service.store_handle()?;
+            store
+                .lock()
+                .ok()?
+                .restore_next_check_at(&entry.role_id, &entry.terminal_id, entry.generation)
+                .ok()
+                .flatten()
+        };
         let by_adehq = |entry: &RestoreEntry| {
             service.store_handle().is_some_and(|store| {
                 let store = store.lock().expect("store poisoned");
@@ -26,7 +35,8 @@ impl Notifications {
         let text = entries
             .iter()
             .map(|entry| {
-                let (index, state) = state(entry, language, by_adehq);
+                let next = next_check(entry);
+                let (index, state) = state(entry, language, next.as_deref(), by_adehq);
                 counts[index] += 1;
                 let mut line = format!("{}: {state}", entry.title);
                 if !matches!(entry.outcome, RestoreOutcome::Removed)
@@ -55,6 +65,7 @@ impl Notifications {
 fn state(
     entry: &RestoreEntry,
     language: Language,
+    next: Option<&str>,
     by_adehq: impl Fn(&RestoreEntry) -> bool,
 ) -> (usize, String) {
     let (index, english, russian) = match &entry.outcome {
@@ -79,7 +90,7 @@ fn state(
                     format!(", {}", russian_date(&at)),
                 )
             });
-            let (press, russian_press) = if by_adehq(entry) {
+            let (press, russian_press) = if next.is_some() || by_adehq(entry) {
                 ("", "")
             } else {
                 (
@@ -98,13 +109,13 @@ fn state(
                 .account_label
                 .as_ref()
                 .map_or_else(String::new, |account| format!(" ({account})"));
-            (
-                5,
-                format!("could not check the limit{account}. Press Start to try again"),
-                format!(
-                    "не удалось узнать лимит{account}. Нажмите «Запустить», чтобы попробовать ещё раз"
-                ),
-            )
+            let mut english = format!("could not check the limit{account}");
+            let mut russian = format!("не удалось узнать лимит{account}");
+            if next.is_none() {
+                english.push_str(". Press Start to try again");
+                russian.push_str(". Нажмите «Запустить», чтобы попробовать ещё раз");
+            }
+            (5, english, russian)
         }
         RestoreOutcome::StartedNew => {
             let client = client_name(entry.client);
@@ -129,10 +140,23 @@ fn state(
             "не удалось восстановить сессию".into(),
         ),
     };
-    let text = match language {
+    let mut text = match language {
         Language::English => english,
         Language::Russian => russian,
     };
+    if let Some(at) = next
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.with_timezone(&Local))
+    {
+        let check = match language {
+            Language::English => format!(
+                ". adehq will check the limit again at {}",
+                at.format("%d %b %H:%M")
+            ),
+            Language::Russian => format!(". adehq проверит лимит снова, {}", russian_date(&at)),
+        };
+        text.push_str(&check);
+    }
     (index, text)
 }
 

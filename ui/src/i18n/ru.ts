@@ -395,8 +395,9 @@ export const ru: typeof en = {
         .filter(Boolean)
         .join(" · ") +
       (personStarts ? ". После сброса нажмите «Запустить»" : ""),
-    limitUnknown: (account: string | null) =>
-      `Не удалось узнать лимит${account ? ` (${account})` : ""}. Нажмите «Запустить», чтобы попробовать ещё раз`,
+    limitUnknown: (account: string | null, personStarts = true) =>
+      `Не удалось узнать лимит${account ? ` (${account})` : ""}${personStarts ? ". Нажмите «Запустить», чтобы попробовать ещё раз" : ""}`,
+    nextCheck: (at: string) => `adehq проверит лимит снова, ${at}`,
     startedNew: (client: string) =>
       `Начата новая сессия: ${appName} не поддерживает возобновление с этой версией ${client}`,
     removed: "Роль или проект удалены",
@@ -5541,8 +5542,8 @@ export const ru: typeof en = {
       setUsual: "Поставить «Обычно»",
       saidProject: (step: string) => `Строгость проекта: ${step}.`,
       branches: "Ветки",
+      allBranchesLabel: "Строгость для всех веток",
       branchPicker: {
-        all: "Все ветки",
         add: "+ Своя строгость для ветки",
         remove: "Убрать",
         alone:
@@ -5555,8 +5556,10 @@ export const ru: typeof en = {
           "Тесты, вопросы и осторожность с данными это указания агенту.",
       },
       noBranches: "У всех веток строгость проекта.",
-      ownBranches: (count: number) =>
-        `своя у ${counted(count, { one: "ветки", few: "веток", many: "веток", other: "веток" })}`,
+      branchScope: (exceptions: number) =>
+        exceptions
+          ? `для всех веток, кроме ${numbers.format(exceptions)}`
+          : "для всех веток",
       asProject: (step: string) => `Как у проекта (${step})`,
       choose: "Выберите строгость",
       add: "Добавить",

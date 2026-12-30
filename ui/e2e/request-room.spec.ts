@@ -776,8 +776,8 @@ for (const scene of [
   {
     reader: "strictness.get",
     link: "",
-    first: "1 branch has its own",
-    last: "12 branches have their own",
+    first: "for all branches except 1 · every new project starts this way",
+    last: "for all branches except 12 · every new project starts this way",
   },
 ] as const) {
   test.describe(scene.reader, () => {
@@ -903,13 +903,19 @@ test.describe("foreground refresh", { tag: "@chromium" }, () => {
   }) => {
     await open(page, "strictness");
     const card = page.getByRole("region", { name: "Strictness" });
-    const step = card.getByRole("combobox", { name: "Strictness" });
+    const step = card.getByRole("combobox", {
+      name: "Strictness for all branches",
+      exact: true,
+    });
     await expect(step).toHaveText("Usual");
 
     const pending = await holdEventRead(page, "strictness.get");
     await step.click();
     await page
-      .getByRole("listbox", { name: "Strictness" })
+      .getByRole("listbox", {
+        name: "Strictness for all branches",
+        exact: true,
+      })
       .getByRole("option", { name: /^Draft/ })
       .click();
 

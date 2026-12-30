@@ -1260,6 +1260,7 @@ impl Service {
         let create_project = call.create_project;
         let tasks = call.tasks;
         let window_close = call.features.window_close;
+        let restore_next_check = call.features.restore_next_check;
         let late_waits = call.features.late_waits;
         let worktree_cleanup = call.features.worktree_cleanup;
         if crate::wire::project_run::OPS.contains(&op) && !call.features.project_run {
@@ -1449,7 +1450,7 @@ impl Service {
                 .map(Execution::Reply);
         }
 
-        let result = match request {
+        let mut result = match request {
             Request::MeetingList(_)
             | Request::MeetingImport(_)
             | Request::MeetingGet(_)
@@ -1458,24 +1459,28 @@ impl Service {
             | Request::MeetingEdit(_) => self.dispatch_meeting(request)?,
             Request::CoreStatus(_) => object(StatusResult {
                 // Read before the summary: what settles in between is in the summary already.
-                restore_pending: call.features.restore_limit_unknown && self.restore_pending(),
+                restore_pending: (call.features.restore_limit_unknown || restore_next_check)
+                    && self.restore_pending(),
                 close_behavior: call
                     .features
                     .window_close
                     .then(|| self.close_behavior())
                     .flatten(),
-                restore_summary: call
-                    .features
-                    .window_close
+                restore_summary: (window_close || restore_next_check)
                     .then(|| self.restore_summary())
                     .flatten()
                     .map(|lines| {
-                        if call.features.restore_limit_unknown {
-                            return lines;
-                        }
                         lines
                             .into_iter()
-                            .map(crate::wire::session::RestoreEntry::before_limit_unknown)
+                            .map(|mut line| {
+                                if !restore_next_check {
+                                    line.next_check_at = None;
+                                }
+                                if !call.features.restore_limit_unknown {
+                                    line.entry = line.entry.before_limit_unknown();
+                                }
+                                line
+                            })
                             .collect()
                     }),
                 state,
@@ -1594,6 +1599,7 @@ impl Service {
                                 accounts,
                                 create_project,
                                 window_close,
+                                restore_next_check,
                                 profile_recovery,
                                 late_waits,
                             ),
@@ -1991,7 +1997,13 @@ impl Service {
                     )?);
                 }
                 for terminal in &mut list.terminals {
-                    terminal.filter_features((agents, accounts, window_close, late_waits));
+                    terminal.filter_features((
+                        agents,
+                        accounts,
+                        window_close,
+                        restore_next_check,
+                        late_waits,
+                    ));
                 }
                 object(list)
             }
@@ -2133,7 +2145,13 @@ impl Service {
                 self,
                 self.store_handle().ok_or_else(internal)?.as_ref(),
                 &call.args,
-                (agents, accounts, window_close, late_waits),
+                (
+                    agents,
+                    accounts,
+                    window_close,
+                    restore_next_check,
+                    late_waits,
+                ),
             )?),
             Request::TerminalWait(call) => {
                 return TerminalWait::prepare(self, &call.args, caller)
@@ -2186,6 +2204,11 @@ impl Service {
                 )?
             }
         };
+        if !restore_next_check
+            && let Some(terminal) = result.get_mut("terminal").and_then(Value::as_object_mut)
+        {
+            terminal.remove("next_check_at");
+        }
         Ok(Execution::Reply(result))
     }
 

@@ -388,8 +388,9 @@ export const en = {
       ]
         .filter(Boolean)
         .join(" · ") + (personStarts ? ". After the reset, press Start" : ""),
-    limitUnknown: (account: string | null) =>
-      `Could not check the limit${account ? ` (${account})` : ""}. Press Start to try again`,
+    limitUnknown: (account: string | null, personStarts = true) =>
+      `Could not check the limit${account ? ` (${account})` : ""}${personStarts ? ". Press Start to try again" : ""}`,
+    nextCheck: (at: string) => `adehq will check the limit again at ${at}`,
     startedNew: (client: string) =>
       `Started a new session: ${appName} cannot resume sessions with this version of ${client}`,
     removed: "Role or project removed",
@@ -5505,8 +5506,8 @@ export const en = {
       setUsual: "Set to Usual",
       saidProject: (step: string) => `Project strictness: ${step}.`,
       branches: "Branches",
+      allBranchesLabel: "Strictness for all branches",
       branchPicker: {
-        all: "All branches",
         add: "+ Set strictness for a branch",
         remove: "Remove",
         alone:
@@ -5520,10 +5521,10 @@ export const en = {
           "Tests, questions and care with data are instructions to the agent.",
       },
       noBranches: "Every branch goes by the project's strictness.",
-      ownBranches: (count: number) =>
-        count === 1
-          ? "1 branch has its own"
-          : `${numbers.format(count)} branches have their own`,
+      branchScope: (exceptions: number) =>
+        exceptions
+          ? `for all branches except ${numbers.format(exceptions)}`
+          : "for all branches",
       asProject: (step: string) => `As the project (${step})`,
       choose: "Choose the strictness",
       add: "Add",
