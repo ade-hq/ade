@@ -652,6 +652,10 @@ impl Manager {
     }
 
     fn enforce_gates(&self, service: &Arc<Service>, scope: GateScope) {
+        #[cfg(test)]
+        if let GateScope::Account(id) = &scope {
+            crate::pty::tests_hook::passes("before account gate reads", id);
+        }
         let Some(store) = service.store_handle() else {
             return;
         };
@@ -714,6 +718,10 @@ impl Manager {
             {
                 service.trace("account.gate_check_failed");
             }
+        }
+        #[cfg(test)]
+        if let GateScope::Account(id) = &scope {
+            crate::pty::tests_hook::passes("account check returned", id);
         }
     }
 
@@ -1178,6 +1186,14 @@ impl Manager {
                 trace(reason, "account.gate_pending");
             }
             Decision::Stop(check, label, switching, cut) => {
+                #[cfg(test)]
+                eprintln!(
+                    "ORDER stopping=gate end_started={} switching={switching} reason={:?}",
+                    process
+                        .end_started
+                        .load(std::sync::atomic::Ordering::Acquire),
+                    check.as_ref().and_then(gate::Check::reason)
+                );
                 #[cfg(test)]
                 crate::pty::tests_hook::passes("after gate reserves end", &session.id);
                 trace(
