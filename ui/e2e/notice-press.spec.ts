@@ -941,14 +941,12 @@ for (const width of [390, 1200] as const)
       await expect(undatedNote).toHaveCount(0);
     });
 
-test(
-  "ADE-1127 the tab counts two letters held at an undated limit",
-  { tag: "@webkit" },
-  async ({ browser, baseURL }, info) => {
-    const widths = [390, 1440];
-    const languages = ["en", "ru"] as const;
-    for (const width of widths) {
-      for (const language of languages) {
+for (const width of [390, 1440]) {
+  for (const language of ["en", "ru"] as const) {
+    test(
+      `ADE-1127 the tab counts two letters held at an undated limit, ${language} at ${width}px`,
+      { tag: "@webkit" },
+      async ({ browser, baseURL }, info) => {
         for (const manual of [false, true]) {
           const kind = manual ? "manual" : "reader";
           await test.step(`${kind}, ${language} at ${width}px`, async () => {
@@ -1007,7 +1005,7 @@ test(
             }
           });
         }
-      }
-    }
-  },
-);
+      },
+    );
+  }
+}
