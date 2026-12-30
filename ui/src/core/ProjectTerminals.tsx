@@ -189,7 +189,10 @@ function StoppedCard(props: {
     const { exit, agent, id, generation } = props.terminal;
     if (!agent || exit?.reason !== "exited") return;
     const { status } = exit;
-    if (status.kind === "unix_signal" || ("code" in status && status.code !== 0))
+    if (
+      status.kind === "unix_signal" ||
+      ("code" in status && status.code !== 0)
+    )
       return `${id}:${generation}`;
   };
   return (
@@ -198,7 +201,7 @@ function StoppedCard(props: {
       <Show when={props.client} keyed>
         {(client) => (
           <Show when={failedGeneration()} keyed>
-            {() => (
+            {(_generationKey) => (
               <TerminalExitLine
                 client={client}
                 terminalId={props.terminal.id}
