@@ -41,6 +41,10 @@ export const nativeJobs = {
     name: "Windows loopback standing unit tests",
     machine: "windows-2025",
   },
+  "native-windows-loopback-other": {
+    name: "Windows loopback binaries and doctests",
+    machine: "windows-2025",
+  },
 };
 
 export const nativeJobNames = Object.values(nativeJobs).map(({ name }) => name);

@@ -49,6 +49,16 @@ export const splitParts = [
     script: "test:rust (standing and paid sign-in)",
     read: readCargo,
   },
+  {
+    id: "10-loopback-other",
+    script: "test:rust:loopback (binaries and integration tests)",
+    read: readCargo,
+  },
+  {
+    id: "11-loopback-docs",
+    script: "test:rust:loopback (doctests)",
+    read: readCargo,
+  },
 ];
 export const NEW_FAILURES = 3;
 const FLAKY = "[comes and goes]";

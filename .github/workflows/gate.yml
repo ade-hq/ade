@@ -45,6 +45,7 @@ on:
           - native-windows-core-accounts
           - native-windows-loopback
           - native-windows-loopback-standing
+          - native-windows-loopback-other
           - windows-unit-tests
       shard:
         description: One shard of a browser job, or the whole job
@@ -666,9 +667,12 @@ jobs:
       - *install
       - *restore-cargo
       - *build-web
+      - name: Prepare desktop smoke test
+        timeout-minutes: 15
+        run: bun run e2e:desktop prepare
       - name: Run desktop smoke test
-        timeout-minutes: 11
-        run: bun run e2e:desktop
+        timeout-minutes: 3
+        run: bun run e2e:desktop run-prepared
       - name: Upload smoke logs and screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1163,7 +1167,7 @@ jobs:
           node scripts/ci/windows-disk-clock.mjs run out/3-loopback bash -c '
             set +e
             node scripts/ci/rust-tests.mjs verify-loopback-lists || exit 1
-            bun run test:rust:loopback --no-fail-fast -- --skip ipc::control::tests::account_plan::standing:: --skip ipc::control::tests::account_plan::paid_sign_in:: 2>&1 | tee -i out/3-loopback.log
+            bun run test:rust:loopback --no-fail-fast --lib -- --skip ipc::control::tests::account_plan::standing:: --skip ipc::control::tests::account_plan::paid_sign_in:: 2>&1 | tee -i out/3-loopback.log
             echo "${PIPESTATUS[0]}" > out/3-loopback.exit
           '
       - name: Rust desktop
@@ -1243,6 +1247,69 @@ jobs:
           retention-days: 3
           overwrite: true
 
+  native-windows-loopback-other:
+    name: Windows loopback binaries and doctests
+    needs: plan
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.job == 'native' ||
+      needs.plan.outputs.job == 'native-windows-loopback-other' ||
+      needs.plan.outputs.job == 'windows-unit-tests')
+    runs-on: windows-2025
+    timeout-minutes: 68
+    outputs:
+      windows-logs: ${{ steps.windows-logs.outputs.artifact-id }}
+    defaults: *native-defaults
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - *checkout
+      - *setup-node
+      - *bun
+      - *restore-bun
+      - *install
+      - *restore-cargo
+      - name: Build web assets
+        run: bun run build
+      - name: Put the files of the Windows tests on drive D
+        run: *windows-test-temp
+      - name: Make the folder for the Windows unit test logs
+        id: windows-log-folder
+        run: mkdir -p out
+      - name: Rust loopback binaries and integration tests
+        if: ${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 50
+        continue-on-error: true
+        run: |
+          node scripts/ci/windows-disk-clock.mjs run out/10-loopback-other bash -c '
+            set +e
+            node scripts/ci/rust-tests.mjs windows-loopback-other 2>&1 | tee -i out/10-loopback-other.log
+            echo "${PIPESTATUS[0]}" > out/10-loopback-other.exit
+          '
+      - name: Rust loopback doctests
+        if: ${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 50
+        continue-on-error: true
+        run: |
+          node scripts/ci/windows-disk-clock.mjs run out/11-loopback-docs bash -c '
+            set +e
+            node scripts/ci/rust-tests.mjs windows-loopback-docs 2>&1 | tee -i out/11-loopback-docs.log
+            echo "${PIPESTATUS[0]}" > out/11-loopback-docs.exit
+          '
+      - name: Report other loopback Windows disk timelines
+        if: ${{ always() && steps.windows-log-folder.outcome == 'success' }}
+        run: node scripts/ci/windows-disk-clock.mjs report out/10-loopback-other out/11-loopback-docs || true
+      - name: Upload the other loopback Windows unit test logs
+        id: windows-logs
+        if: always()
+        uses: *upload-browser-artifact
+        with:
+          name: ade-windows-unit-tests-loopback-other
+          path: out/
+          retention-days: 3
+          overwrite: true
+
   windows-unit-tests:
     name: Windows unit test comparison
     needs:
@@ -1253,6 +1320,7 @@ jobs:
         native-windows-core-accounts,
         native-windows-loopback,
         native-windows-loopback-standing,
+        native-windows-loopback-other,
       ]
     if: >-
       ${{ always() && github.repository == 'ade-hq/ade' && needs.plan.result == 'success' &&
@@ -1263,11 +1331,11 @@ jobs:
       - *checkout
       - *setup-node
       - name: Download the Windows unit test logs
-        if: needs.native.outputs.windows-logs || needs.native-windows-core-library.outputs.windows-logs || needs.native-windows-core-accounts.outputs.windows-logs || needs.native-windows-loopback.outputs.windows-logs || needs.native-windows-loopback-standing.outputs.windows-logs
+        if: needs.native.outputs.windows-logs || needs.native-windows-core-library.outputs.windows-logs || needs.native-windows-core-accounts.outputs.windows-logs || needs.native-windows-loopback.outputs.windows-logs || needs.native-windows-loopback-standing.outputs.windows-logs || needs.native-windows-loopback-other.outputs.windows-logs
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.native.outputs.windows-logs }},${{ needs.native-windows-core-library.outputs.windows-logs }},${{ needs.native-windows-core-accounts.outputs.windows-logs }},${{ needs.native-windows-loopback.outputs.windows-logs }},${{ needs.native-windows-loopback-standing.outputs.windows-logs }}
+          artifact-ids: ${{ needs.native.outputs.windows-logs }},${{ needs.native-windows-core-library.outputs.windows-logs }},${{ needs.native-windows-core-accounts.outputs.windows-logs }},${{ needs.native-windows-loopback.outputs.windows-logs }},${{ needs.native-windows-loopback-standing.outputs.windows-logs }},${{ needs.native-windows-loopback-other.outputs.windows-logs }}
           path: ${{ runner.temp }}/windows-unit-tests
           merge-multiple: true
       - name: Compare Windows unit tests with the known failures
@@ -1278,7 +1346,7 @@ jobs:
           node scripts/ci/windows-tests.mjs --split "$RUNNER_TEMP/windows-unit-tests" || result=$?
           if ((result)); then
             echo "Windows unit test judgement is red." >> "$GITHUB_STEP_SUMMARY"
-            node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop,5-loopback-standing,6-core-library,7-rust-libraries,8-rust-docs,9-core-accounts} || true
+            node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop,5-loopback-standing,6-core-library,7-rust-libraries,8-rust-docs,9-core-accounts,10-loopback-other,11-loopback-docs} || true
           else
             echo "Windows unit test judgement is green." >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -1310,6 +1378,7 @@ jobs:
         native-windows-core-accounts,
         native-windows-loopback,
         native-windows-loopback-standing,
+        native-windows-loopback-other,
         windows-unit-tests,
       ]
     if: >-
