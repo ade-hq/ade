@@ -104,12 +104,14 @@ type Press = {
   busy: boolean;
   message: string;
 };
+export type MailProgress = "pending" | "sent" | { refusal: string };
+
 type Action = {
   status(tab: Common_Terminal): Press | undefined;
   run(
     tab: Common_Terminal,
     here: () => boolean,
-    announceWhenGone: (message: string) => void,
+    progress: (result: MailProgress | undefined) => void,
   ): Promise<void>;
 };
 
@@ -132,7 +134,7 @@ export function ReadWaitingMailProvider(
       ? press
       : undefined;
   };
-  const run: Action["run"] = async (tab, stillHere, announceWhenGone) => {
+  const run: Action["run"] = async (tab, stillHere, progress) => {
     const client = props.client();
     const args = requestFor(tab);
     const payerId = args?.expect_account_id;
@@ -151,11 +153,13 @@ export function ReadWaitingMailProvider(
     };
     const abort = new AbortController();
     let sent = args;
+    progress("pending");
     set(true, words.pending);
     try {
       while (here()) {
         try {
           await prepareOperation("agent.relaunch", sent).attempt(client);
+          progress("sent");
           return set(false, words.sent);
         } catch (cause) {
           const refusal = fullLimitRefusal(client, cause);
@@ -186,7 +190,7 @@ export function ReadWaitingMailProvider(
             abort.signal,
             here,
           );
-          if (!accepted) return set(false, "");
+          if (!accepted) break;
           sent = {
             ...args,
             ...(refusal.kind === "unknown"
@@ -205,6 +209,7 @@ export function ReadWaitingMailProvider(
           };
         }
       }
+      progress(undefined);
       set(false, "");
     } catch (cause) {
       let message = refusalWords(cause);
@@ -213,7 +218,7 @@ export function ReadWaitingMailProvider(
         message = reread ? words.changed : words.rereadFailed;
       }
       set(false, message);
-      if (!here()) announceWhenGone(message);
+      progress(here() ? undefined : { refusal: message });
     } finally {
       abort.abort();
     }
@@ -224,8 +229,7 @@ export function ReadWaitingMailProvider(
 export function ReadWaitingMailButton(props: {
   terminal: Common_Terminal | undefined;
   onGone?: () => void;
-  onPress?: () => void;
-  onRefusalAfterRemoval?: (message: string) => void;
+  onProgress?: (tab: Common_Terminal, result: MailProgress | undefined) => void;
 }) {
   const action = useContext(MailAction);
   const consentRoute = useConsentRoute();
@@ -260,7 +264,6 @@ export function ReadWaitingMailButton(props: {
                 event.currentTarget.focus({ preventScroll: true });
                 const sameVisit = consentRoute();
                 const selected = current();
-                props.onPress?.();
                 void action
                   ?.run(
                     selected,
@@ -271,10 +274,12 @@ export function ReadWaitingMailButton(props: {
                       props.terminal?.waits?.id === selected.waits?.id &&
                       props.terminal?.agent?.role_id ===
                         selected.agent?.role_id,
-                    (message) => {
-                      if (!sameVisit()) return;
-                      notice.say(message);
-                      if (!mounted) props.onRefusalAfterRemoval?.(message);
+                    (result) => {
+                      if (!sameVisit())
+                        return props.onProgress?.(selected, undefined);
+                      if (typeof result === "object")
+                        notice.say(result.refusal);
+                      props.onProgress?.(selected, result);
                     },
                   )
                   .finally(() => {

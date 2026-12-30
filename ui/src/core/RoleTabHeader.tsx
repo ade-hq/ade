@@ -19,7 +19,7 @@ import { createMinuteClock, createStopClock, holderMark } from "../team/stop";
 import { backgroundWords } from "./background";
 import { settingText } from "./settings-registry";
 import { useConsentRoute } from "../actions/consent-route";
-import { ReadWaitingMailButton } from "./ReadWaitingMail";
+import { ReadWaitingMailButton, type MailProgress } from "./ReadWaitingMail";
 import {
   canAskAboutFullLimit,
   supportsFullLimit,
@@ -2981,21 +2981,26 @@ function createRoleTab(props: RoleTabHeaderProps) {
   const canReadMail = () =>
     deaf() && !deafQuiet() && props.terminal.read_waiting_mail;
   const [mailPress, setMailPress] = createSignal<{
+    generation: number;
     wait: string | undefined;
-    refusal?: string;
+    result: MailProgress;
   }>();
   let mailStatus: HTMLParagraphElement | undefined;
   createEffect(
-    () => props.terminal.waits?.id,
-    (wait) => {
-      if (wait)
-        setMailPress((press) => (press?.wait === wait ? press : undefined));
+    () => [props.terminal.generation, props.terminal.waits?.id] as const,
+    ([generation, wait]) => {
+      setMailPress((press) =>
+        press?.generation === generation && (!wait || press.wait === wait)
+          ? press
+          : undefined,
+      );
     },
   );
   const mailStatusText = () => {
     if (canReadMail()) return "";
     const press = mailPress();
-    if (press?.refusal) return press.refusal;
+    if (typeof press?.result === "object") return press.result.refusal;
+    if (press?.result === "pending") return strings.waiting.readMail.pending;
     if (deafQuiet()) return text.deafIdle;
     if (!press) return "";
     return props.terminal.unread_mail
@@ -4037,11 +4042,19 @@ function createRoleTab(props: RoleTabHeaderProps) {
       </div>
       <ReadWaitingMailButton
         terminal={canReadMail() ? props.terminal : undefined}
-        onGone={() => mailStatus?.focus({ preventScroll: true })}
-        onPress={() => setMailPress({ wait: props.terminal.waits?.id })}
-        onRefusalAfterRemoval={(refusal) =>
-          setMailPress((press) => press && { ...press, refusal })
-        }
+        onGone={() => {
+          const target = mailStatus?.isConnected ? mailStatus : section;
+          target?.focus({ preventScroll: true });
+        }}
+        onProgress={(tab, result) => {
+          const wait = tab.waits?.id;
+          if (
+            props.terminal.generation !== tab.generation ||
+            (props.terminal.waits && props.terminal.waits.id !== wait)
+          )
+            return;
+          setMailPress(result && { generation: tab.generation, wait, result });
+        }}
       />
       <Show
         when={(!props.compact && deafQuiet()) || canReadMail() || mailPress()}

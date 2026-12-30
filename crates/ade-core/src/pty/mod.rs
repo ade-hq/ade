@@ -1861,7 +1861,12 @@ impl Manager {
                     by_room: false,
                 });
             }
+            // A role's account comes from this launch, even before its first move.
+            terminal.accounts = store
+                .claude_account(&terminal.id, terminal.generation)?
+                .map(|binding| vec![binding]);
             terminal.read_waiting_mail = terminal.deaf
+                && terminal.state == State::Running
                 && terminal.waits.as_ref().is_some_and(|wait| {
                     wait.reason == WaitReason::Unread && wait.paid_elsewhere.is_none()
                 })
@@ -1870,7 +1875,11 @@ impl Manager {
                 && adapter.binding.session.id.is_some()
                 && adapter.binding.session.verification == AdapterVerification::Verified
                 && !open_wait::managed(&adapter)
-                && account.is_some()
+                && terminal
+                    .accounts
+                    .iter()
+                    .flatten()
+                    .any(|held| held.client == adapter.binding.client)
                 && lifecycle::roles::read_mail::terminal_client(adapter.binding.client);
             // Whatever waits for the person goes first. A letter does not: the tab's header keeps
             // the agent's state beside it (waiting.md 2).
@@ -1915,9 +1924,6 @@ impl Manager {
             terminal.restore_limit = store
                 .restore_limit(&terminal.id, terminal.generation)?
                 .map(|resets_at| crate::wire::terminals::RestoreLimit { resets_at });
-            terminal.accounts = store
-                .claude_account(&terminal.id, terminal.generation)?
-                .map(|binding| vec![binding]);
             if matches!(terminal.state, State::Exited | State::Lost)
                 && binding.gate_stop.as_ref().is_some_and(|stop| {
                     matches!(

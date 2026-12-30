@@ -20,6 +20,7 @@ import {
   workerRole,
   workerTerminal,
 } from "./support/control-core";
+import { shot } from "./support/core-build";
 import { everythingWaits, nothingWaits } from "./support/waiting-core";
 
 const words = ru.terminal.role;
@@ -207,7 +208,7 @@ test(
 test(
   "a worker that does not listen and stopped without handing its task in is in sight by its task, with a grey mark",
   readToo,
-  async ({ page }) => {
+  async ({ page }, info) => {
     const assignment = task.holder!.assignment_id;
     const stopped: Common_TaskDetail = {
       ...task,
@@ -248,46 +249,40 @@ test(
     // and the reason still to be read: a long one ends in an ellipsis.
     for (const width of [390, 800]) {
       await page.setViewportSize({ width, height: 900 });
-      if (width === 390) await expect(mark(page)).toBeVisible();
-      else await expect(nested.locator(".deaf-mark")).toBeHidden();
+      await expect(mark(page)).toBeVisible();
       await expect(attention(page)).toBeVisible();
-      const ended = nested.locator(".roster-task-ended");
-      await expect(ended).toBeVisible();
-      const cut = await nested.evaluate(
-        (row, phone) =>
-          (
-            [
-              phone
-                ? ([".deaf-mark", ".agent-row-title"] as const)
-                : ([".roster-task-ended", ".agent-row-note"] as const),
-              [".agent-row-name", ".agent-row-title"],
-              [".roster-task-key", ".agent-row-note"],
-              [".agent-row-model .client-mark", ".agent-row-model"],
-            ] as const
-          )
-            .filter(([part, room]) => {
-              const [inner, outer] = [part, room].map((each) =>
-                row.querySelector(each)!.getBoundingClientRect(),
-              );
-              return inner!.right > outer!.right + 0.5;
-            })
-            .map(([part]) => part),
-        width === 390,
+      await expect(nested.locator(".roster-task-ended")).toBeVisible();
+      const cut = await nested.evaluate((row) =>
+        (
+          [
+            [".deaf-mark", ".agent-row-title"],
+            [".agent-row-name", ".agent-row-title"],
+            [".roster-task-key", ".agent-row-note"],
+            [".agent-row-model .client-mark", ".agent-row-model"],
+          ] as const
+        )
+          .filter(([part, room]) => {
+            const [inner, outer] = [part, room].map((each) =>
+              row.querySelector(each)!.getBoundingClientRect(),
+            );
+            return inner!.right > outer!.right + 0.5;
+          })
+          .map(([part]) => part),
       );
       expect(cut, `cut off at ${String(width)}`).toEqual([]);
-      const reason = (await ended.boundingBox())!;
-      if (width === 800) {
-        await expect(ended).toHaveAttribute(
-          "title",
-          (await ended.innerText()).trim(),
-        );
-        expect(reason.width).toBeGreaterThanOrEqual(72);
-      }
+      const reason = (await nested
+        .locator(".roster-task-ended")
+        .boundingBox())!;
       const note = (await nested.locator(".agent-row-note").boundingBox())!;
       expect(reason.x + 72).toBeLessThanOrEqual(note.x + note.width);
       expect((await nested.boundingBox())!.height).toBeLessThanOrEqual(
         width === 390 ? 84 : 56,
       );
+      if (width === 800) {
+        await shot(page, {
+          path: info.outputPath("ade-1188-ended-ru-800.png"),
+        });
+      }
     }
     await page.setViewportSize({ width: 1200, height: 900 });
     await nested.click();

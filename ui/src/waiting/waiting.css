@@ -287,8 +287,9 @@
   word-break: normal;
 }
 
-.read-waiting-mail-status {
-  color: var(--muted);
+.ov-row + .read-waiting-mail .read-waiting-mail-status {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
 }
 
 .read-waiting-mail-status:empty {
