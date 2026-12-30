@@ -1898,16 +1898,64 @@ async fn a_mailbox_press_confirms_an_unknown_limit_on_its_bound_subscription() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_full_mailbox_subscription_with_possible_overage_never_offers_confirmation() {
+async fn a_full_mailbox_subscription_with_possible_overage_never_offers_confirmation_forced() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = mailbox_window(&core).await;
     let (pm, _peer, args, launch, account, _) = manual_mail_fixture(&core, &mut owner, false).await;
+    let check = crate::pty::tests_hook::park_at("before account gate reads", &account.id);
+    update_before_mail_check(&mut owner, &account).await;
+    assert!(check.parks_within(BOUND));
+    account.reading(&core, 100, now() + FIVE_HOURS);
+    let returned = crate::pty::tests_hook::park_at("account check returned", &account.id);
+    check.open();
+    finish_mail_check(&returned);
+    let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let error = &refused["error"];
+    assert_eq!(error["code"], "metered_target", "{refused}");
+    assert_eq!(error["admitted"], false, "{refused}");
+    assert!(
+        error["details"].get("confirm_full_limit").is_none(),
+        "{refused}"
+    );
+    assert!(
+        error["details"].get("confirm_unknown_limit").is_none(),
+        "{refused}"
+    );
+    same_mail_session(&core, &pm, &launch);
+}
+
+async fn update_before_mail_check(owner: &mut Client, account: &Account) {
     ok(&owner
         .req(
             "account.update",
             json!({"account_id":account.id,"overage":"possible"}),
         )
         .await);
+}
+
+fn finish_mail_check(returned: &crate::pty::tests_hook::Gate) {
+    assert!(returned.parks_within(BOUND));
+    returned.open();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_mailbox_subscription_with_possible_overage_never_offers_confirmation() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let (pm, _peer, args, launch, account, _) = manual_mail_fixture(&core, &mut owner, false).await;
+    // Let the account edit finish checking the old reading before publishing the full one.
+    let returned = crate::pty::tests_hook::park_at("account check returned", &account.id);
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id,"overage":"possible"}),
+        )
+        .await);
+    assert!(
+        returned.parks_within(BOUND),
+        "the account check did not finish"
+    );
+    returned.open();
     account.reading(&core, 100, now() + FIVE_HOURS);
     let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     let error = &refused["error"];
