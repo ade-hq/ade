@@ -439,6 +439,13 @@ impl Service {
         }
         let step = self.window_close_step.clone().blocking_lock_owned();
         let (questions, asked, at_once) = self.questions_of(store, &list, false)?;
+        eprintln!(
+            "ADE1167 t={} restored list={} asked={} at_once={}",
+            now(),
+            list.roles.len(),
+            asked.len(),
+            at_once.len()
+        );
         let restored = self
             .restore_agents(store, &at_once, false, &Questions::new())?
             .0;
@@ -457,6 +464,20 @@ impl Service {
         Ok((Some(asked), Vec::new()))
     }
 
+    pub(crate) fn probe_restore(&self, phase: &str) {
+        let asks = self
+            .restore_asks
+            .lock()
+            .expect("restore probe")
+            .as_ref()
+            .map(|asks| asks.left.len());
+        eprintln!(
+            "ADE1167 t={} {phase} restore_pending={} restore_asks={asks:?}",
+            now(),
+            self.restore_pending()
+        );
+    }
+
     /// Whether the summary still lacks agents whose accounts are being asked.
     pub(crate) fn restore_pending(&self) -> bool {
         self.restore_pending.load(Ordering::Acquire)
@@ -466,13 +487,16 @@ impl Service {
         self: &Arc<Self>,
         asked: AskedRestore,
     ) -> std::result::Result<(), StoreError> {
+        self.probe_restore("begin restore_asked");
         let settled = self.bring_asked_back(asked);
+        eprintln!("ADE1167 t={} restore result={settled:?}", now());
         if !matches!(settled, Ok(false)) {
             // First the summary, then this, then the event: a page that sees none of them is done.
             self.restore_pending.store(false, Ordering::Release);
             self.hub
                 .publish(SubscriptionData::CoreUpdated(self.status_data()), None);
         }
+        self.probe_restore("end restore_asked");
         settled.map(|_| ())
     }
 
@@ -590,15 +614,28 @@ impl Service {
                             let question = (entry.account_id.as_ref())
                                 .and_then(|id| Some((id, questions.get(id)?)));
                             if let Some((id, (since, once))) = question {
+                                eprintln!(
+                                    "ADE1167 t={} ask place={place} gen={}",
+                                    now(),
+                                    entry.generation
+                                );
                                 once.get_or_init(|| self.ask_before_restore(id, *since));
+                                eprintln!("ADE1167 t={} answered place={place}", now());
                                 if self.pty.check_stopping().is_err() {
                                     left.push(*place);
                                     continue;
                                 }
                             }
-                            if let Some((line, by_another)) =
-                                self.restore_from_close(store, entry, cancel)?
-                            {
+                            let outcome = self.restore_from_close(store, entry, cancel);
+                            eprintln!(
+                                "ADE1167 t={} place={place} gen={} settled={:?}",
+                                now(),
+                                entry.generation,
+                                outcome
+                                    .as_ref()
+                                    .map(|line| line.as_ref().map(|(entry, _)| &entry.outcome))
+                            );
+                            if let Some((line, by_another)) = outcome? {
                                 // The stop has cut this start off, which says nothing of the agent.
                                 if question.is_some()
                                     && line.outcome == RestoreOutcome::Unavailable
@@ -644,7 +681,9 @@ impl Service {
         shown: bool,
     ) -> std::result::Result<Vec<RestoreEntry>, StoreError> {
         restored.sort_by_key(|agent| agent.place);
+        eprintln!("ADE1167 t={} save count={}", now(), restored.len());
         save_restored(store, &restored, None)?;
+        eprintln!("ADE1167 t={} saved count={}", now(), restored.len());
         if shown {
             let store = store.lock().expect("store poisoned");
             for Restored { line, .. } in &restored {

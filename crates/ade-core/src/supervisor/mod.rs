@@ -706,6 +706,7 @@ impl Service {
                         restored
                     }
                     Err(_) => {
+                        self.probe_restore("restore failed");
                         self.trace("window_close.restore_failed");
                         Vec::new()
                     }
@@ -720,7 +721,13 @@ impl Service {
                         false
                     }
                 };
+                self.probe_restore("before reconcile");
                 let reconciled = duty::reconcile(self, &store);
+                eprintln!(
+                    "ADE1167 t={} deferred={deferred} reconciled={}",
+                    now(),
+                    reconciled.is_ok()
+                );
                 // Only now is it known which of these agents adehq starts by itself.
                 self.tell_restored(&restored);
                 let mut held = store.lock().expect("store poisoned");
@@ -1367,6 +1374,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 let settling = service.clone();
                 clients.spawn_blocking(move || settling.settle_homes());
                 let asks = service.restore_asks.lock().expect("window restore poisoned").take();
+                service.probe_restore("after take");
                 if let Some(asks) = asks {
                     let restoring = service.clone();
                     clients.spawn_blocking(move || {

@@ -355,6 +355,11 @@ async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) 
         }),
         _ => {}
     }
+    eprintln!(
+        "ADE1167 t={} reply={reply:?} change={change:?} stopped={}",
+        now(),
+        closed["result"]["stopped"]
+    );
     *vendor.asked_for.lock().unwrap() = Some((reply, change, word + FRESH));
     core.restart();
     let mut page = new_page(&core).await;
@@ -387,7 +392,17 @@ async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) 
         );
         vendor.answered.store(true, Ordering::Release);
     }
+    struct EndProbe<F: Fn()>(F);
+    impl<F: Fn()> Drop for EndProbe<F> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+    let handle = core.service();
+    let probe = EndProbe(move || handle.probe_restore("whole_summary exit"));
+    core.service().probe_restore("before whole_summary");
     let summary = whole_summary(&mut page, 1).await;
+    drop(probe);
     let accounts = page.req("account.list", json!({})).await;
     let shown = ok(&accounts)["accounts"].as_array().unwrap();
     let shown = shown.iter().find(|row| row["id"] == account.id).unwrap();

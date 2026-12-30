@@ -1,0 +1,69 @@
+name: ADE-1167 Reserve restore timeline
+
+on:
+  push:
+    branches: [real/ade-1167-restore]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Restore timeline (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: trace
+            mode: native
+            features: sandbox
+          - arm: trace
+            mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "40fd5da260ec67715525848764be64cccd37cd81"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Trace the open and the summary
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          prefix=ipc::control::tests::account_plan::dispatch_wake::stop_after_question::by_itself::said_off::reserve::
+          cargo test --locked -p ade-core --lib --features "$FEATURES" --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.jsonl"
+          binary=$(jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "ade_core" and .profile.test and .executable != null) | .executable] | unique | if length == 1 then first else error("expected one library test binary") end' "$RUNNER_TEMP/build.jsonl")
+          cd crates/ade-core
+          "$binary" "$prefix" --list | tee "$RUNNER_TEMP/reserve.list"
+          test "$(grep -c ': test$' "$RUNNER_TEMP/reserve.list")" = 4
+          for pass in {1..20}; do
+            echo "ADE1167 $FEATURES reserve group $pass"
+            "$binary" "$prefix" --show-output 2>&1 | tee "$RUNNER_TEMP/reserve.log"
+            grep -F 'test result: ok. 4 passed; 0 failed;' "$RUNNER_TEMP/reserve.log"
+            grep -q 'ADE1167 t=' "$RUNNER_TEMP/reserve.log"
+          done
