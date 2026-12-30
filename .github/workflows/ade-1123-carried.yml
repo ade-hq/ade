@@ -1,0 +1,103 @@
+name: ADE-1123 Held dispatcher and notification controls
+
+on:
+  push:
+    branches: [real/ade-1123-carried]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Held Codex starts (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: dispatcher
+            mode: native
+            features: sandbox
+          - arm: dispatcher
+            mode: loopback
+            features: test-loopback,sandbox
+          - arm: notice
+            mode: native
+            features: sandbox
+          - arm: notice
+            mode: loopback
+            features: test-loopback,sandbox
+          - arm: task
+            mode: native
+            features: sandbox
+          - arm: task
+            mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "adef8b2b526c6f2974d085c688a753161cd97880"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Check one held order rule
+        env:
+          ARM: ${{ matrix.arm }}
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^^)" = "1fc8f2d70cedeec13fb50fdef2d8497647d296d5"
+          root=crates/ade-core/src
+          file=$root/pty/lifecycle/roles.rs
+          prefix=ipc::control::tests::account_plan::codex_task_hook_wait::
+          case "$ARM" in
+            dispatcher)
+              git show "HEAD^^:$file" > "$file"
+              names=("${prefix}hook_approval_releases_the_leads_carried_codex_letter_once" "${prefix}proceed_releases_the_leads_carried_codex_letter_once")
+              ;;
+            task)
+              sed -i 's/start.args.task_id == held.task_id/true/' "$file"
+              names=("${prefix}another_task_cannot_replace_the_letter_of_a_held_carried_codex_start")
+              ;;
+            notice)
+              file=$root/store/codex_task_starts.rs
+              git show "HEAD^^:$file" > "$file"
+              names=("${prefix}a_reordered_codex_start_does_not_silence_the_next_order_on_the_same_home")
+              ;;
+            *) exit 2 ;;
+          esac
+          git diff -- "$file"
+          test "$(git diff --name-only)" = "$file"
+          result=0
+          cargo test --locked -p ade-core --lib --features "$FEATURES" -- --exact "${names[@]}" --show-output 2>&1 | tee cases.log || result=$?
+          if (( ${#names[@]} == 1 )); then
+            grep -Fx 'running 1 test' cases.log
+          else
+            grep -Fx 'running 2 tests' cases.log
+          fi
+          for name in "${names[@]}"; do
+            test "$(grep -Fc "test $name ... " cases.log)" -eq 1
+          done
+          exit "$result"
