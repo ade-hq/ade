@@ -1,0 +1,73 @@
+name: ADE-1167 Retained generation ends
+
+on:
+  push:
+    branches: [real/ade-1167-retained]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Retained ends (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: red
+            mode: native
+            features: sandbox
+          - arm: red
+            mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "18d5cc20df8eaab4b0f42fe20d5cd67fb17638e0"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Check five retained end paths and a relaunch control
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          names=(
+            a_relaunch_stopped_before_the_end_write_still_belongs_to_window_restore
+            gate_leaves_a_refused_ordinary_exit_to_the_monitor
+            gate_pass_after_stop_all_marks_the_role_has_no_move_side_effects
+            cancelling_a_prepared_close_leaves_the_retained_gate_end_to_move_once
+            window_close_skips_a_retained_end_taken_for_retry_and_restart_moves_once
+            window_close_skips_a_retained_end_before_retry_and_restart_moves_once
+          )
+          expected=6
+          result=0
+          cargo test --locked -p ade-core --lib --features "$FEATURES" -- "${names[@]}" --show-output 2>&1 | tee retained.log || result=$?
+          grep -Fx "running $expected tests" retained.log
+          for name in "${names[@]}"; do
+            test "$(grep -Fc "::$name ... " retained.log)" -eq 1
+          done
+          exit "$result"

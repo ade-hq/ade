@@ -1,6 +1,7 @@
 //! Startup after a stop at a subscription gate. The core and store are real, and the client is
 //! the managed Claude fixture. Only the test controls where the old core stops.
 use super::*;
+mod retained;
 use crate::{
     ipc::control::tests::stop_reasons::{Lead, Work},
     pick::after_choice,

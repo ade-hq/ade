@@ -1705,6 +1705,10 @@ impl Manager {
         writer: EndWriter<'_>,
     ) -> Result<Option<JsonObject>> {
         let kept = process.ending.lock().expect("PTY end poisoned").take();
+        #[cfg(test)]
+        if kept.is_some() {
+            super::tests_hook::passes("after taking retained end", &session.id);
+        }
         let mut ending =
             kept.unwrap_or_else(|| self.end_processes(service, store, session, process, stopped()));
         #[cfg(test)]
@@ -1746,6 +1750,8 @@ impl Manager {
         process: &Running,
         stopped: StoppedGeneration,
     ) -> Ending {
+        #[cfg(test)]
+        super::tests_hook::passes("after stopping before end write", &session.id);
         let StoppedGeneration {
             mut end,
             reason,
