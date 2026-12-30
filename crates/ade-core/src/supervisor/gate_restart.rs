@@ -124,6 +124,13 @@ pub(super) fn tick(service: &Arc<Service>) {
         .lock()
         .expect("gate restart holds poisoned")
         .clone();
+    if !work.is_empty() {
+        eprintln!(
+            "ADE1167 gate tick enters refs={}",
+            Arc::strong_count(&store)
+        );
+    }
+    let active = !work.is_empty();
     for (key, work) in work {
         if !ready(service) {
             break;
@@ -131,6 +138,10 @@ pub(super) fn tick(service: &Arc<Service>) {
         if recover_one(service, &store, &key, work).is_err() {
             service.trace("recovery.gate_write_failed");
         }
+    }
+    if active {
+        drop(store);
+        eprintln!("ADE1167 gate tick released");
     }
 }
 

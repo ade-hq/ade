@@ -1565,13 +1565,27 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             let store = closing.store.write().expect("store slot poisoned").take();
             let closed = match store {
                 None => true,
-                Some(store) => Arc::try_unwrap(store).is_ok_and(|store| {
-                    store
-                        .into_inner()
-                        .expect("store poisoned")
-                        .close_for_shutdown()
-                        .is_ok()
-                }),
+                Some(store) => match Arc::try_unwrap(store) {
+                    Err(held) => {
+                        eprintln!(
+                            "ADE1167 shutdown live refs={} including closer, guard refs={}",
+                            Arc::strong_count(&held),
+                            Arc::strong_count(&closing.guard)
+                        );
+                        false
+                    }
+                    Ok(store) => {
+                        let result = store
+                            .into_inner()
+                            .expect("store poisoned")
+                            .close_for_shutdown();
+                        eprintln!(
+                            "ADE1167 shutdown unwrapped, sqlite close ok={}",
+                            result.is_ok()
+                        );
+                        result.is_ok()
+                    }
+                },
             };
             if closed {
                 closing.trace("store.closed");

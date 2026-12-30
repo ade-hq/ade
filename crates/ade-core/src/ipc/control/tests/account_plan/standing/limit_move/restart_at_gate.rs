@@ -1726,6 +1726,11 @@ async fn gate_retry_leaves_no_continuation_when_the_policy_changes_to_wait() {
         "a gate retry with automatic moves off must leave no continuation: {pending:?}"
     );
 
+    eprintln!(
+        "ADE1167 worker {}, refs including observer={}",
+        scene.id(),
+        Arc::strong_count(&store(&scene.core))
+    );
     scene.automatic(true);
     scene.restart().await;
     scene.stays(&[1]).await;

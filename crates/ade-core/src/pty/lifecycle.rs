@@ -2481,6 +2481,22 @@ fn publish_role(service: &Service, store: &Store, project: Option<&str>, role_id
 
 fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, process: Arc<Running>) {
     tokio::spawn(async move {
+        struct WatchRef(String, std::sync::Weak<Mutex<Store>>);
+        impl Drop for WatchRef {
+            fn drop(&mut self) {
+                eprintln!(
+                    "ADE1167 watch {} releasing, refs={}",
+                    self.0,
+                    self.1.strong_count()
+                );
+            }
+        }
+        let _owner = WatchRef(session.id.clone(), Arc::downgrade(&store));
+        eprintln!(
+            "ADE1167 watch {} owns store, refs={}",
+            session.id,
+            Arc::strong_count(&store)
+        );
         let mut exit = None;
         let mut next_record = Instant::now() + RECORD_INTERVAL;
         let mut published_title = None;
