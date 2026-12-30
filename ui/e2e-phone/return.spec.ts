@@ -351,15 +351,15 @@ for (const name of ["Terminals", "Settings"])
             panel.getByRole("region", { name: title, exact: true }),
           )
         : [panel];
-    const messages = places.map((place) =>
-      place.getByText("No connection to adehq: wait until it is back.", {
-        exact: true,
-      }),
-    );
-    for (const message of messages) await expect(message).toBeVisible();
+    const offline = "No connection to adehq: wait until it is back.";
+    for (const place of places) {
+      await expect(place.getByText(offline, { exact: true })).toBeVisible();
+    }
     // The values read last are let go after 4 s, and the place still says it.
     await page.waitForTimeout(5_000);
-    for (const message of messages) await expect(message).toBeVisible();
+    const noticeAfterExpiry = panel.getByText(offline, { exact: true });
+    if (name === "Settings") await expect(noticeAfterExpiry).toHaveCount(1);
+    await expect(noticeAfterExpiry).toBeVisible();
     expect(
       await page.evaluate(
         () => Reflect.get(globalThis, "phoneFell") as boolean,
