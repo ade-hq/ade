@@ -277,12 +277,23 @@ async fn a_status_line_refused_between_its_two_writes_leaves_both_in_the_store()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reports_beside_a_held_store_are_taken_once_each_and_in_order() {
     let mut agent = Agent::new().await;
+    wait("verification traced", || {
+        (traces(&agent.core, TAKEN).len() == 1).then_some(())
+    })
+    .await;
+    let pending = tests_hook::park_at("before the accepted report trace", agent.tab());
     let prompt = |text: &str| json!({"prompt": text});
     agent
         .reports("UserPromptSubmit", prompt("Fix the build"))
         .await;
     wait("the turn", || (agent.state() == "running").then_some(())).await;
+    assert!(pending.parks_within(BOUND));
     let taken = traces(&agent.core, TAKEN).len();
+    println!(
+        "ADE1167 before marker running={} taken={taken}",
+        agent.state()
+    );
+    pending.open();
 
     let held = agent.core.db();
     held.execute_batch("BEGIN IMMEDIATE;").unwrap();

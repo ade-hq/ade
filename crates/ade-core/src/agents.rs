@@ -785,6 +785,8 @@ impl Service {
             Some(outcome) => outcome,
             None => self.pty.adapter_report(self, &args, peer),
         };
+        #[cfg(test)]
+        crate::pty::tests_hook::passes("before the accepted report trace", &args.terminal_id);
         self.record_adapter_report(Some(&args.terminal_id), outcome);
     }
 
