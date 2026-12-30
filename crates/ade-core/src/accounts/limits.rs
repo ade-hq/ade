@@ -600,6 +600,10 @@ impl Service {
         }
         self.require_account_home(&row)?;
         let asked_at = now();
+        eprintln!(
+            "ADE1068 caller={} asked={asked_at}",
+            std::panic::Location::caller()
+        );
         let answer = codex::read_report(
             &self.platform,
             &row,
@@ -620,6 +624,18 @@ impl Service {
                     &mut store, current, source, answer, asked_at, false,
                 )?;
                 read.fresh = answer.fresh;
+                let held = store.account(id).unwrap().unwrap();
+                eprintln!(
+                    "ADE1068 caller={} asked={asked_at} saved_question={:?} stored={:?} percent={:?}",
+                    std::panic::Location::caller(),
+                    store.limits_asked_at(id),
+                    store.limits_stored_at(id),
+                    held.account
+                        .limits
+                        .as_ref()
+                        .and_then(|v| v.windows.first())
+                        .and_then(|w| w.used_percent.as_ref())
+                );
                 read.codex_unanswered_at = answer.unanswered_at;
                 return Ok(answer.result);
             }

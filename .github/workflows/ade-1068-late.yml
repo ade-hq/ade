@@ -1,0 +1,72 @@
+name: ADE-1068 Late Codex answer
+
+on:
+  push:
+    branches: [real/ade-1068-late]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Quota after the late reply (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [natural, old, fixed]
+        mode: [native, loopback]
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "c4cf7eacda56607f37775079146d58242e9080f2"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Read after the held reply
+        env:
+          LATE_ORDER: ${{ matrix.arm }}
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ade-core --lib --features "$FEATURES" --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.jsonl"
+          binary=$(jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "ade_core" and .profile.test and .executable != null) | .executable] | unique | if length == 1 then first else error("expected one library test binary") end' "$RUNNER_TEMP/build.jsonl")
+          cd crates/ade-core
+          name=ipc::control::tests::account_plan::dispatch_wake::codex_resume_at_its_limit_with_a_late_account_answer
+          rounds=1
+          if [[ "$LATE_ORDER" == natural ]]; then rounds=40; fi
+          result=0
+          for ((pass=1; pass<=rounds; pass++)); do
+            echo "ADE1068 $FEATURES $LATE_ORDER round $pass"
+            "$binary" --exact "$name" --show-output 2>&1 | tee "$RUNNER_TEMP/late.log" || result=$?
+            grep -Fx 'running 1 test' "$RUNNER_TEMP/late.log"
+            test "$(grep -Fc "::${name##*::} ... " "$RUNNER_TEMP/late.log")" = 1
+          done
+          exit "$result"

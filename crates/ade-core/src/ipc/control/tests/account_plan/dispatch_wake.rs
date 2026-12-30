@@ -1543,10 +1543,23 @@ async fn codex_resume_at_its_limit_with_a_late_account_answer() {
     let (asked, first_question) = mpsc::channel();
     let (release, held_answer) = mpsc::channel();
     let held_answer = Mutex::new(held_answer);
-    let launches = fake_codex_with_requests(&core, move |_, method| {
-        if method == "account/rateLimits/read" && hold_once.swap(false, Ordering::SeqCst) {
+    let arm = std::env::var("LATE_ORDER").unwrap();
+    let fixed = arm == "fixed";
+    let mut_after = AtomicBool::new(false);
+    let launches = fake_codex_with_requests(&core, move |ctx, method| {
+        if method != "account/rateLimits/read" {
+            return;
+        }
+        if hold_once.swap(false, Ordering::SeqCst) {
             asked.send(now()).unwrap();
             held_answer.lock().unwrap().recv_timeout(BOUND).unwrap();
+            mut_after.store(true, Ordering::SeqCst);
+        } else if mut_after.load(Ordering::SeqCst) {
+            eprintln!("ADE1068 later request fixed={fixed} at={}", now());
+            if fixed {
+                let home = ctx.environment().get(OsStr::new("CODEX_HOME")).unwrap();
+                fs::write(Path::new(home).join(TELLS_NO_LIMITS), "").unwrap();
+            }
         }
     });
     let mut team = Team::start(&core).await;
@@ -1597,7 +1610,12 @@ async fn codex_resume_at_its_limit_with_a_late_account_answer() {
     .await;
     release.send(()).unwrap();
     let answered = reading.join().unwrap().reading.unwrap();
-    fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+    if arm != "natural" {
+        let _ = service.read_account_limits(&account.id).unwrap();
+    }
+    if !fixed {
+        fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+    }
     {
         let store = shared.lock().unwrap();
         let saved_at = store.limits_stored_at(&account.id).unwrap().unwrap();
