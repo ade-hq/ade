@@ -342,6 +342,23 @@ for (const [language, label, menuLabel] of [
             "The header actions and terminals bar must have boxes",
           );
 
+        console.log(
+          "ADE1186 CENTRES",
+          language,
+          view,
+          JSON.stringify({
+            startBox,
+            menuBox,
+            barBox,
+            controls: await bar
+              .locator("button")
+              .evaluateAll((buttons) =>
+                buttons.map((button) =>
+                  button.getBoundingClientRect().toJSON(),
+                ),
+              ),
+          }),
+        );
         expect(
           startBox.x,
           "the start is inside the viewport",
