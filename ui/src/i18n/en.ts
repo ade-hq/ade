@@ -5736,6 +5736,7 @@ export const en = {
         "Deploy appears once the project has a deployment configured.",
       layout: "Block layout",
       resetLayout: "Reset layout",
+      unsavedOffline: `No connection to ${appName}. Your unsaved changes are still here. You can save them once it is back.`,
       resetLayoutHint:
         "Restore the default order, size, and visibility of overview blocks.",
       layoutReset: "Overview layout reset.",

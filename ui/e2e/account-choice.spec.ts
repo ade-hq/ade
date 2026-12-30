@@ -2633,4 +2633,26 @@ test("@nightly-webkit ADE-1181 only a dirty threshold stays after the connection
   ).toBeVisible();
   await expect(percent).toHaveValue("73");
   await expect(limitSave).toBeDisabled();
+
+  await event(page, "settings-link-up");
+  await expect(page.locator(".core-status[data-core]")).toHaveCount(0, {
+    timeout: 20_000,
+  });
+  await expect(percent).toHaveValue("73");
+  await expect(limitSave).toBeEnabled();
+  expect((await limitSeen(page)).saves).toEqual([]);
+  expect(await saves(page)).toEqual([]);
+
+  await limitSave.click();
+  await expect(
+    policy.getByText(limitWords.saved, { exact: true }),
+  ).toBeVisible();
+  expect((await limitSeen(page)).saves).toEqual([
+    {
+      project_id: teamProject.id,
+      expected_revision: 3,
+      policy: { used_percent: 73, action: "move" },
+    },
+  ]);
+  expect(await saves(page)).toEqual([]);
 });
