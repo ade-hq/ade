@@ -793,7 +793,14 @@
 
 .terminal-head[data-compact] {
   gap: var(--space-1);
-  padding: var(--space-1) var(--space-2);
+  padding-block: var(--space-1);
+}
+
+/* The header edge follows the viewport even before the compact controls update. */
+@media (min-width: 44rem) and (max-height: 42rem) {
+  .terminal-head[data-compact] {
+    padding-inline: var(--space-2);
+  }
 }
 
 .terminal-head[data-compact] .terminal-tabs-row {
@@ -1740,7 +1747,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 /* The selected view never participates in sizing the role header's controls. */
 .terminal-head .role-tab-header[data-view-switch] {
-  --role-lead-size: 8rem;
+  --role-lead-size: minmax(8rem, max-content);
   grid-template-columns: minmax(0, 1fr) auto auto auto;
 
   > .role-tab-row {
@@ -1765,13 +1772,8 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
     min-inline-size: 0;
   }
 
-  .role-tab-lead button {
-    white-space: normal;
-    overflow-wrap: normal;
-  }
-
   .role-tab-lead button.primary .role-action-label {
-    white-space: normal;
+    white-space: nowrap;
   }
 
   .role-tab-more {
@@ -1801,6 +1803,30 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   }
 }
 
+@media (min-width: 70rem) {
+  /* Facts have the full header width. A changing side rail should not wrap
+     them in the space left by the controls and change the terminal's rows. */
+  .terminal-head:not([data-compact])
+    .role-tab-header[data-view-switch]
+    .role-tab-row
+    > .role-tab-who {
+    display: contents;
+
+    > .role-tab-title {
+      grid-area: 1 / 1;
+      align-self: center;
+    }
+
+    > :not(.role-tab-title) {
+      grid-column: 1 / -1;
+    }
+
+    > .role-tab-facts:empty {
+      display: none;
+    }
+  }
+}
+
 .terminal-head[data-compact] .role-tab-header[data-view-switch] {
   .role-tab-actions {
     grid-template-columns: var(--touch-target) var(--touch-target);
@@ -1827,6 +1853,45 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 @container role-head (width < 37rem) {
   .terminal-head[data-compact] .role-tab-header[data-view-switch] {
+    &:has(.role-summary > .deaf-mark) {
+      /* Keep Details, the mark and the full state together before the actions. */
+      .role-tab-row > .role-summary {
+        --summary-start: 0px;
+        grid-area: 1 / 1 / auto / -1;
+
+        > :is(.deaf-mark, .role-tab-state) {
+          margin-block: 0;
+        }
+
+        > .role-tab-state {
+          flex-shrink: 0;
+        }
+      }
+
+      .role-tab-actions,
+      > .terminals-bar,
+      > .role-views {
+        grid-row: 2;
+      }
+    }
+
+    /* Give the warning the width below the controls on a short window. */
+    .role-summary:has(> .role-tab-state[data-launch="unverified"]):not(
+        :has(> .deaf-mark, > .role-tab-facts)
+      ) {
+      display: contents;
+
+      > .role-details {
+        grid-area: 1 / 1;
+        justify-self: start;
+      }
+
+      > .role-tab-state {
+        grid-area: 2 / 1 / auto / -1;
+        justify-self: start;
+      }
+    }
+
     .role-tab-lead button.primary {
       padding-inline: var(--space-2);
     }
@@ -1853,7 +1918,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 @container role-head (width < 24rem) {
   .terminal-head:not([data-compact]) .role-tab-header[data-view-switch] {
-    --role-controls-height: max(var(--touch-target), 4.25rem);
+    row-gap: var(--space-1);
 
     .role-tab-row > .role-tab-who {
       grid-area: 3 / 1 / auto / -1;
@@ -1865,7 +1930,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
         10rem,
         calc(100cqi - 3 * var(--touch-target) - 4 * var(--space-1))
       );
-      min-block-size: var(--role-controls-height);
+      min-block-size: var(--touch-target);
       align-items: center;
     }
 
@@ -1873,8 +1938,18 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
       line-height: 1.25;
     }
 
+    .role-tab-start-actions:not([data-start-fresh])
+      .role-tab-action
+      > button.primary {
+      max-inline-size: 8rem;
+    }
+
+    .role-tab-lead button.primary .role-action-label {
+      white-space: normal;
+    }
+
     > .terminals-bar {
-      min-block-size: var(--role-controls-height);
+      align-self: stretch;
     }
   }
 }

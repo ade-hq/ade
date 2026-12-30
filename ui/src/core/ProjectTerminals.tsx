@@ -2131,11 +2131,10 @@ export function ProjectTerminals(props: {
               aria-pressed={selectedView() === name ? "true" : "false"}
               onClick={() => {
                 if (name === "letters") showLetters();
+                else if (inRoleHeader && name === "dialogue") showDialogue();
                 else if (lettersShown() || (compact() && !wide())) {
                   if (name === "terminal") showScreen();
                   else showDialogue();
-                } else if (inRoleHeader && wide() && name === "dialogue") {
-                  showDialogue();
                 } else setView(name);
               }}
             >

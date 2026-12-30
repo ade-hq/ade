@@ -1272,6 +1272,7 @@ export function TerminalView(props: {
       >
         <QuestionKeys
           disabled={!takesKeys()}
+          afterRefusal={refused() === "several"}
           begin={(key) => taps.begin(key, props.waits?.id)}
           press={pressKey}
         />

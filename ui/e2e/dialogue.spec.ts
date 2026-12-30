@@ -1627,8 +1627,16 @@ for (const locale of ["ru", "en"] as const) {
       ]) {
         const button = header.getByRole("button", { name, exact: true });
         await expect(button).toBeVisible();
-        await expect(button).toHaveAttribute("aria-label", name);
-        await expect(button).toHaveAttribute("title", name);
+        if (name === title) {
+          await expect(button).toHaveText(name);
+          await expect(button).toHaveAttribute(
+            "aria-pressed",
+            width >= 1120 ? "true" : "false",
+          );
+        } else {
+          await expect(button).toHaveAttribute("aria-label", name);
+          await expect(button).toHaveAttribute("title", name);
+        }
       }
       if (width >= 1200) {
         await expect(
