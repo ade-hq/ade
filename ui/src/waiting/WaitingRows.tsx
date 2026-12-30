@@ -48,6 +48,7 @@ import {
   letterWait,
   refusedAgain,
   rowReason,
+  unreadOpensLetters,
   waitTitle,
 } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
@@ -416,6 +417,7 @@ export function AgentRow(
   const asks = () =>
     props.wait.reason === "permission" || props.wait.reason === "question";
   const unread = () => props.wait.reason === "unread";
+  const opensLetters = () => unreadOpensLetters(props.wait);
   const inDialogue = () => answeredInDialogue(props.terminal);
   const Icon = () => waitIcon[props.wait.reason]();
   const title = () => {
@@ -446,7 +448,7 @@ export function AgentRow(
           wide={Boolean(props.wait.paid_elsewhere) || letterWait(props.wait)}
           at={props.wait.since}
           action={
-            unread()
+            opensLetters()
               ? text.openLetters
               : asks() || props.wait.reason === "hooks_question"
                 ? text.answerInTerminal
@@ -456,7 +458,8 @@ export function AgentRow(
           }
           marked={props.waiting.isMarked(props.terminal.id, props.wait.id)}
           onOpen={() => {
-            if (unread()) props.open.letters(props.projectId, props.terminal);
+            if (opensLetters())
+              props.open.letters(props.projectId, props.terminal);
             else props.open.terminal(props.projectId, props.terminal.id);
           }}
         />

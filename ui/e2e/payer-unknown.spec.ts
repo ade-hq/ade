@@ -6,6 +6,7 @@ import {
   addControlCore,
   ago,
   eachReason,
+  leadRole,
   roles,
   teamId,
   terminals,
@@ -194,5 +195,94 @@ test(
     const own = page.locator(".ov-agent-wait");
     await expect(own).toContainText("есть письмо. Файл настроек");
     expect((await own.innerText()).match(why)).toHaveLength(1);
+  },
+);
+
+test(
+  "a kept letter opens the agent's Dialogue or Terminal from either overview",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    const source = terminals.find(({ id }) => id === workerTerminal)!;
+    const managed: Common_Terminal = {
+      ...source,
+      agent: {
+        ...source.agent!,
+        state: "waiting_input",
+        notes: ["managed_dialogue"],
+        session: { ...source.agent!.session, verification: "verified" },
+      },
+      unread_mail: true,
+      unread_mail_count: 1,
+      waits: {
+        id: "unread:1:1796718330000",
+        reason: "unread",
+        since: ago(12),
+        paid_elsewhere: { kind: "key" },
+      },
+    };
+    const raw: Common_Terminal = {
+      ...managed,
+      id: "01a254bc-f780-7002-8002-5eed00001188",
+      title: "Лид",
+      title_user: "Лид",
+      shell: { program: "/usr/bin/opencode", args: [] },
+      accounts: [],
+      agent: {
+        ...managed.agent!,
+        role_id: leadRole,
+        client: "open_code2",
+        model: null,
+        effort: null,
+        notes: [],
+        session: { ...managed.agent!.session, client: "open_code2" },
+      },
+      waits: {
+        ...managed.waits!,
+        id: "unread:1:1796718390000",
+        paid_elsewhere,
+      },
+    };
+    const setup = nothingWaits();
+    setup.waiting.terminals = [managed, raw];
+    await stand(page, {
+      ...setup,
+      unreadWait: "unread_wait_routing",
+      roles: roles.map((role) =>
+        role.id === leadRole
+          ? {
+              ...role,
+              client: "open_code2",
+              model: null,
+              effort: null,
+              terminal_id: raw.id,
+              state: "waiting_input",
+            }
+          : role,
+      ),
+    });
+
+    for (const [tab, action, view] of [
+      [managed, /Открыть диалог/, ".role-view-dialogue"],
+      [raw, /Открыть терминал/, ".role-view-terminal"],
+    ] as const) {
+      for (const [url, selector] of [
+        ["/?section=overview", `[data-waiting="${tab.id}"] button`],
+        [`/?project=${teamId}`, "button.ov-agent-wait"],
+      ] as const) {
+        await page.goto(url);
+        const button = page
+          .getByRole("button", { name: action })
+          .and(page.locator(selector))
+          .filter({ hasText: tab.title });
+        await button.click();
+        await expect(
+          page.locator('.terminal-tab[aria-selected="true"]'),
+        ).toHaveAttribute("data-terminal", tab.id);
+        await expect(page.locator(view)).toBeVisible();
+        await expect(
+          page.getByRole("region", { name: "Письма", exact: true }),
+        ).toHaveCount(0);
+      }
+    }
   },
 );

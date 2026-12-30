@@ -562,6 +562,17 @@ impl Agent {
 
     /// The owner stops the agent and starts it again.
     async fn comes_back(self, core: &Core, team: &mut Team, session: &str) -> Self {
+        let next = self.relaunches(core, team, session).await;
+        let source = if session == "resume" {
+            "resume"
+        } else {
+            "startup"
+        };
+        next.begins_session(core, source);
+        next
+    }
+
+    async fn relaunches(self, core: &Core, team: &mut Team, session: &str) -> Self {
         if session == "resume" {
             until("a session to resume", || {
                 self.adapter(core).binding.session.resumable
@@ -577,17 +588,10 @@ impl Agent {
         args["session"] = json!(session);
         let answer = team.owner.mutation("agent.relaunch", args, Uuid::now_v7());
         let terminal = ok(&answer.await)["terminal"].clone();
-        let next = Self {
+        Self {
             started: json!({"role": self.started["role"], "terminal": terminal}),
             launch: core.launches.recv_timeout(BOUND).unwrap(),
-        };
-        let source = if session == "resume" {
-            "resume"
-        } else {
-            "startup"
-        };
-        next.begins_session(core, source);
-        next
+        }
     }
 }
 

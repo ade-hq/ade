@@ -29,10 +29,16 @@ import { AnswerForm } from "../team/TaskParts";
 import { KeyText } from "../team/parts";
 import { questionOf } from "../team/task-wire";
 import { moveBlockedText } from "../core/moves";
-import { agentWait, rowReason, waitSentence } from "../waiting/agent-wait";
+import {
+  agentWait,
+  rowReason,
+  unreadOpensLetters,
+  waitSentence,
+} from "../waiting/agent-wait";
 import { noAnswer, saysHowLong } from "../waiting/raised";
 import { RowText, keepFocus, unreadAction } from "../waiting/WaitingRows";
 import {
+  answeredInDialogue,
   groupAccountWaits,
   oldestFirst,
   useWaiting,
@@ -323,7 +329,7 @@ export function WaitingCard(props: {
                             row().accountWaits === undefined ? undefined : ""
                           }
                           onClick={() => {
-                            if (wait().reason === "unread")
+                            if (unreadOpensLetters(wait()))
                               props.onLetters?.(row());
                             else props.onTerminal?.(row().id);
                           }}
@@ -352,9 +358,12 @@ export function WaitingCard(props: {
                             </Show>
                           </span>
                           <span class="ov-row-meta">
-                            {wait().reason === "unread"
+                            {unreadOpensLetters(wait())
                               ? strings.waiting.openLetters
-                              : text.openTerminal}
+                              : wait().reason === "unread" &&
+                                  answeredInDialogue(row())
+                                ? strings.waiting.openDialogue
+                                : text.openTerminal}
                           </span>
                         </button>
                       </li>

@@ -120,6 +120,9 @@ export function waitTitle(terminal: Common_Terminal, wait: Common_Waits) {
 const keptLetter = (wait: Common_Waits) =>
   wait.reason === "unread" && Boolean(wait.paid_elsewhere);
 
+export const unreadOpensLetters = (wait: Common_Waits) =>
+  wait.reason === "unread" && !keptLetter(wait);
+
 /** Why adehq does not go on by itself: the small line under the title. */
 export function waitReason(
   wait: Common_Waits,
