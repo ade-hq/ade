@@ -37,9 +37,7 @@ const RIGHTS: [&str; 5] = [
     "permission_profile",
     NAME,
 ];
-#[cfg(target_os = "linux")]
 const LINKED_STORAGE: [&str; 3] = ["sessions", "archived_sessions", "thread-writer-locks"];
-#[cfg(target_os = "linux")]
 const READ_ONLY_LINKS: [&str; 10] = [
     "cache",
     "shell_snapshots",
@@ -250,8 +248,8 @@ impl Bench {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn linked_home() -> (Bench, PathBuf, Value, Value) {
+    assert_eq!(ade_platform::host_os(), ade_platform::HostOs::Linux);
     let vendor = std::env::var("ADE_CODEX").expect("ADE_CODEX is set by codex-real.yml");
     let mut core = Core::start("codex", Path::new(&vendor));
     let owner = core.root.join("home");
@@ -269,7 +267,7 @@ fn linked_home() -> (Bench, PathBuf, Value, Value) {
     fs::create_dir(&home).unwrap();
     for name in LINKED_STORAGE.into_iter().chain(READ_ONLY_LINKS) {
         fs::create_dir(default.join(name)).unwrap();
-        std::os::unix::fs::symlink(default.join(name), home.join(name)).unwrap();
+        ade_platform::fixture_fs::link_directory(&default.join(name), &home.join(name)).unwrap();
     }
     let mut bench = Bench {
         core,
@@ -296,7 +294,6 @@ fn linked_home() -> (Bench, PathBuf, Value, Value) {
     (bench, default, project, tree)
 }
 
-#[cfg(target_os = "linux")]
 fn linked_start_args(bench: &Bench, project: &Value, tree: &Value) -> Value {
     json!({"project_id": project, "role": {"key": "agent", "title": "Agent"},
         "client": "codex", "account_id": bench.account, "prompt": "Begin",
@@ -304,7 +301,6 @@ fn linked_start_args(bench: &Bench, project: &Value, tree: &Value) -> Value {
         "profile": {"permission": "full"}})
 }
 
-#[cfg(target_os = "linux")]
 fn linked_start(bench: &mut Bench, project: &Value, tree: &Value) -> Value {
     let status = bench.core.read("core.status", json!({}));
     assert_eq!(status["sandbox"]["worktree"]["available"], true, "{status}");
@@ -312,7 +308,6 @@ fn linked_start(bench: &mut Bench, project: &Value, tree: &Value) -> Value {
     bench.core.write("agent.start", args)
 }
 
-#[cfg(target_os = "linux")]
 fn sqlite_thread(database: &Path, session: &str) -> Option<(String, String)> {
     use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
@@ -331,7 +326,6 @@ fn sqlite_thread(database: &Path, session: &str) -> Option<(String, String)> {
         .unwrap_or_else(|error| panic!("read {}: {error}", database.display()))
 }
 
-#[cfg(target_os = "linux")]
 fn linked_history(
     bench: &mut Bench,
     default: &Path,
@@ -389,7 +383,6 @@ fn linked_history(
     rollout.unwrap()
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs the official Codex build and Bubblewrap; codex-real.yml runs it"]
 fn codex_linked_home_starts_and_resumes_in_real_worktree_sandbox() {
@@ -425,7 +418,6 @@ fn codex_linked_home_starts_and_resumes_in_real_worktree_sandbox() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs the official Codex build and Bubblewrap; codex-real.yml runs it"]
 fn codex_linked_storage_protects_parent_and_other_accounts() {
@@ -504,44 +496,51 @@ fn codex_linked_storage_protects_parent_and_other_accounts() {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn refused(core: &Core, op: &str, args: Value) -> Value {
-    use ade_platform::{EndpointAddress, PlatformConfig};
-    use std::os::unix::net::UnixStream;
+    use ade_platform::PlatformConfig;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        runtime::Builder,
+        time::timeout,
+    };
 
     let platform = ade_platform::native(PlatformConfig {
         root_override: Some(core.root.clone()),
         ..PlatformConfig::default()
     })
     .unwrap();
-    let EndpointAddress::UnixSocket(path) = platform.ipc.address().unwrap() else {
-        panic!("the Linux core needs a Unix socket");
-    };
-    let mut socket = UnixStream::connect(path).unwrap();
-    socket
-        .set_read_timeout(Some(Duration::from_secs(60)))
-        .unwrap();
-    socket
-        .set_write_timeout(Some(Duration::from_secs(60)))
-        .unwrap();
+    let bound = Duration::from_secs(60);
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let mut socket = runtime
+        .block_on(platform.ipc.connect(bound))
+        .unwrap()
+        .stream;
     let mut exchange = |frame: Value| -> Value {
         let body = serde_json::to_vec(&frame).unwrap();
-        let size = u32::try_from(body.len() + 1).unwrap();
-        socket.write_all(&size.to_be_bytes()).unwrap();
-        socket.write_all(&[0]).unwrap();
-        socket.write_all(&body).unwrap();
-        loop {
-            let mut size = [0; 4];
-            socket.read_exact(&mut size).unwrap();
-            let mut frame = vec![0; u32::from_be_bytes(size) as usize];
-            socket.read_exact(&mut frame).unwrap();
-            if frame.first() == Some(&0) {
-                let reply: Value = serde_json::from_slice(&frame[1..]).unwrap();
-                if matches!(reply["t"].as_str(), Some("welcome" | "res" | "bye")) {
-                    return reply;
+        runtime.block_on(async {
+            timeout(bound, async {
+                socket
+                    .write_u32(u32::try_from(body.len() + 1).unwrap())
+                    .await
+                    .unwrap();
+                socket.write_u8(0).await.unwrap();
+                socket.write_all(&body).await.unwrap();
+                loop {
+                    let size = socket.read_u32().await.unwrap() as usize;
+                    let kind = socket.read_u8().await.unwrap();
+                    let mut frame = vec![0; size - 1];
+                    socket.read_exact(&mut frame).await.unwrap();
+                    if kind == 0 {
+                        let reply: Value = serde_json::from_slice(&frame).unwrap();
+                        if matches!(reply["t"].as_str(), Some("welcome" | "res" | "bye")) {
+                            return reply;
+                        }
+                    }
                 }
-            }
-        }
+            })
+            .await
+            .expect("bounded local IPC")
+        })
     };
     let welcome = exchange(json!({"t": "hello", "protocol": {"versions": [1]},
         "client": {"name": "real-client", "version": "1"},
@@ -553,11 +552,10 @@ fn refused(core: &Core, op: &str, args: Value) -> Value {
     reply["error"].clone()
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs the official Codex build and Bubblewrap; codex-real.yml runs it"]
 fn codex_linked_storage_refuses_before_vendor_spawn() {
-    use std::os::unix::fs::symlink;
+    use ade_platform::fixture_fs::link_directory;
 
     let (mut bench, default, project, tree) = linked_home();
     bench.core.read(
@@ -592,7 +590,7 @@ fn codex_linked_storage_refuses_before_vendor_spawn() {
             "missing" | "not_writable" => fs::rename(&target, &saved).unwrap(),
             "other_place" => {
                 fs::remove_file(&link).unwrap();
-                symlink(&foreign, &link).unwrap();
+                link_directory(&foreign, &link).unwrap();
             }
             "setting" => bench.own_settings(&format!("sqlite_home = {:?}\n", foreign)),
             _ => unreachable!(),
@@ -635,7 +633,7 @@ fn codex_linked_storage_refuses_before_vendor_spawn() {
             }
             "other_place" => {
                 fs::remove_file(&link).unwrap();
-                symlink(&target, &link).unwrap();
+                link_directory(&target, &link).unwrap();
             }
             "setting" => {}
             _ => unreachable!(),
