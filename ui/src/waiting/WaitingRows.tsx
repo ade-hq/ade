@@ -68,6 +68,7 @@ const strictness = strings.overview.strictness;
 export interface WaitingOpeners {
   task(projectId: string, taskKey: string): void;
   terminal(projectId: string, terminalId: string): void;
+  letters(projectId: string, terminal: Common_Terminal): void;
   /** The project's own «Обзор». */
   project(projectId: string): void;
 }
@@ -346,15 +347,12 @@ export function QuestionRow(props: {
 
 /** What a press on the row of a role that does not read opens. */
 export function unreadAction(tab: Common_Terminal | undefined): string {
-  if (!tab) return text.openTask;
-  return answeredInDialogue(tab)
-    ? text.openDialogue
-    : strings.overview.waiting.openTerminal;
+  return tab ? text.openLetters : text.openTask;
 }
 
 /**
- * A role that does not read what happened to its tasks: its tab shows what
- * holds it. A session from outside has none, so its oldest event's task opens.
+ * A role that does not read what happened to its tasks opens its Letters.
+ * A session from outside has no Letters panel, so its oldest event's task opens.
  */
 export function UnreadRow(props: {
   row: UnreadCase;
@@ -379,7 +377,7 @@ export function UnreadRow(props: {
       onOpen={() => {
         const { projectId } = props.row;
         const [terminal, key] = [tab(), taskKey()];
-        if (terminal) props.open.terminal(projectId, terminal.id);
+        if (terminal) props.open.letters(projectId, terminal);
         else if (key) props.open.task(projectId, key);
         else props.open.project(projectId);
       }}
@@ -417,6 +415,7 @@ export function AgentRow(
 ) {
   const asks = () =>
     props.wait.reason === "permission" || props.wait.reason === "question";
+  const unread = () => props.wait.reason === "unread";
   const inDialogue = () => answeredInDialogue(props.terminal);
   const Icon = () => waitIcon[props.wait.reason]();
   const title = () => {
@@ -434,8 +433,7 @@ export function AgentRow(
           id={props.terminal.id}
           icon={<Icon />}
           title={title()}
-          // What to do is its last word.
-          whole={props.wait.reason === "unread"}
+          whole={unread()}
           where={[
             props.accountWaits === undefined ? props.project : undefined,
             // Where the title says it, no reason under it says it again.
@@ -448,14 +446,19 @@ export function AgentRow(
           wide={Boolean(props.wait.paid_elsewhere) || letterWait(props.wait)}
           at={props.wait.since}
           action={
-            asks() || props.wait.reason === "hooks_question"
-              ? text.answerInTerminal
-              : inDialogue()
-                ? text.openDialogue
-                : strings.overview.waiting.openTerminal
+            unread()
+              ? text.openLetters
+              : asks() || props.wait.reason === "hooks_question"
+                ? text.answerInTerminal
+                : inDialogue()
+                  ? text.openDialogue
+                  : strings.overview.waiting.openTerminal
           }
           marked={props.waiting.isMarked(props.terminal.id, props.wait.id)}
-          onOpen={() => props.open.terminal(props.projectId, props.terminal.id)}
+          onOpen={() => {
+            if (unread()) props.open.letters(props.projectId, props.terminal);
+            else props.open.terminal(props.projectId, props.terminal.id);
+          }}
         />
       }
     >

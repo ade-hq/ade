@@ -519,6 +519,7 @@ impl Manager {
                 account_id: entry.account_id.as_deref(),
                 registered_role: true,
                 prompt: None,
+                mail: super::LaunchMail::None,
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,

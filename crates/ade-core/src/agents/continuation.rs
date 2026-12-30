@@ -20,6 +20,8 @@ use crate::{
 /// Both texts begin so, and neither client writes these words by itself.
 const MARK: &str = "adehq: ";
 const UNREAD_DISPATCH: &str = " Read your unread messages with ade mail inbox before continuing.";
+const UNREAD_MAIL: &str =
+    " Read your unread messages with ade mail inbox and confirm each with ade mail ack <id>.";
 const CAUSES: [RecoveryCause; 3] = [
     RecoveryCause::Reboot,
     RecoveryCause::Reset,
@@ -158,7 +160,7 @@ pub(crate) fn line(cause: RecoveryCause, language: Language) -> String {
 /// Add the wait instruction to a new launch. Only current lines can use the continuation wording.
 pub(crate) fn launch_with_wait(message: &str) -> String {
     let language = Language::English;
-    let line = message.strip_suffix(UNREAD_DISPATCH).unwrap_or(message);
+    let line = without_mail(message);
     if lines(language).any(|known| known == line) {
         format!("{message} {}", open_wait::addition(language))
     } else {
@@ -171,9 +173,30 @@ pub(crate) fn with_unread_dispatch(mut line: String) -> String {
     line
 }
 
+pub(crate) fn with_mail(prompt: &str) -> String {
+    if let Some(line) = prompt.strip_suffix(UNREAD_DISPATCH) {
+        return format!("{line}{UNREAD_MAIL}");
+    }
+    if prompt.contains("ade mail inbox") {
+        return if prompt.contains("ade mail ack") {
+            prompt.to_owned()
+        } else {
+            format!("{prompt}\nConfirm each unread letter with ade mail ack <id>.")
+        };
+    }
+    format!("{prompt}{UNREAD_MAIL}")
+}
+
+fn without_mail(message: &str) -> &str {
+    message
+        .strip_suffix(UNREAD_MAIL)
+        .or_else(|| message.strip_suffix(UNREAD_DISPATCH))
+        .unwrap_or(message)
+}
+
 /// What a recorded message looked like when the client first received it, in either language.
 pub(crate) fn with_open_wait(message: &str) -> String {
-    let line = message.strip_suffix(UNREAD_DISPATCH).unwrap_or(message);
+    let line = without_mail(message);
     let language = [Language::English, Language::Russian]
         .into_iter()
         .find(|language| lines(*language).any(|known| known == line));
@@ -208,6 +231,7 @@ fn holds(
         .iter()
         .flat_map(|text| [text.clone(), with_open_wait(text)])
         .collect::<Vec<_>>();
+    texts.extend(base.iter().map(|text| with_open_wait(&with_mail(text))));
     if cause == RecoveryCause::Reset {
         for text in base.map(with_unread_dispatch) {
             texts.push(with_open_wait(&text));

@@ -3414,6 +3414,15 @@ impl Run {
                     .filter(|_| !rollback)
                     .and_then(|launch| launch.prompt.as_deref())
                     .or(line.as_deref()),
+                mail: if rollback {
+                    super::roles::LaunchMail::None
+                } else if self.relaunch.as_ref().is_some_and(|launch| {
+                    managed_plan::is_person(&launch.receipt.request.principal)
+                }) {
+                    super::roles::LaunchMail::OnPress
+                } else {
+                    super::roles::LaunchMail::WithPrompt
+                },
                 resume: Some(&binding),
                 // A gate that is unknown is read here, which can take the client's whole time. The
                 // agent has been stopped, so only the look right before the spawn is left.

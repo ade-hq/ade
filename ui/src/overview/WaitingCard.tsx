@@ -168,6 +168,7 @@ export function WaitingCard(props: {
   hasRoster?: boolean;
   terminals?: readonly Common_Terminal[];
   onTerminal?: (id: string) => void;
+  onLetters?: (terminal: Common_Terminal) => void;
   allHref: string;
   onAll: () => void;
   onOpen: (taskId: string) => void;
@@ -321,7 +322,11 @@ export function WaitingCard(props: {
                           data-account-wait={
                             row().accountWaits === undefined ? undefined : ""
                           }
-                          onClick={() => props.onTerminal?.(row().id)}
+                          onClick={() => {
+                            if (wait().reason === "unread")
+                              props.onLetters?.(row());
+                            else props.onTerminal?.(row().id);
+                          }}
                         >
                           <QuestionIcon />
                           <span class="ov-row-main">
@@ -346,7 +351,11 @@ export function WaitingCard(props: {
                               )}
                             </Show>
                           </span>
-                          <span class="ov-row-meta">{text.openTerminal}</span>
+                          <span class="ov-row-meta">
+                            {wait().reason === "unread"
+                              ? strings.waiting.openLetters
+                              : text.openTerminal}
+                          </span>
                         </button>
                       </li>
                     )}
@@ -420,8 +429,8 @@ export function WaitingCard(props: {
                         data-unread={row().id}
                         onClick={() => {
                           const terminal = tab();
-                          if (terminal) {
-                            props.onTerminal?.(terminal.id);
+                          if (terminal && props.onLetters) {
+                            props.onLetters(terminal);
                             return;
                           }
                           const { projectId, taskId } = row();
@@ -439,7 +448,9 @@ export function WaitingCard(props: {
                             )}
                           />
                         </span>
-                        <span class="ov-row-meta">{unreadAction(tab())}</span>
+                        <span class="ov-row-meta">
+                          {unreadAction(props.onLetters ? tab() : undefined)}
+                        </span>
                       </button>
                     </li>
                   );

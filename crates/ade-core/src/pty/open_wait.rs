@@ -247,7 +247,7 @@ impl Manager {
             }
             process.last_task_report.store(now(), Ordering::Release);
             let unread = crate::tasks::mail::role_unread(service, store, &adapter.binding.role_id);
-            Some(open_wait::request(unread.unwrap_or_default(), &wakes))
+            Some(open_wait::request(unread.unwrap_or_default().0, &wakes))
         })
     }
 

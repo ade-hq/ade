@@ -1647,9 +1647,8 @@ impl Manager {
                     && store
                         .return_stop(&terminal.id, terminal.generation)?
                         .is_some();
-            let unread = crate::tasks::mail::role_unread(service, store, &adapter.binding.role_id)?;
-            terminal.unread_mail = unread > 0;
-            terminal.unread_mail_count = (unread > 0).then_some(unread);
+            let mut unread =
+                crate::tasks::mail::role_unread(service, store, &adapter.binding.role_id)?;
             terminal.account_move_blocked = store
                 .active_move_block(&terminal.id)?
                 .map(|block| store.shown_move_block(block))
@@ -1693,7 +1692,16 @@ impl Manager {
                             Ok(crate::tasks::mail::UnreadRecipient::Owner)
                         )
                 })
-                .map(|reading| reading.wait);
+                .map(|reading| {
+                    if crate::agents::waits::carries_mail(&adapter, &reading.queued) {
+                        unread = crate::tasks::mail::unread_summary(&reading.queued);
+                    }
+                    reading.wait
+                });
+            let (unread, from_owner) = unread;
+            terminal.unread_mail = unread > 0;
+            terminal.unread_mail_count = (unread > 0).then_some(unread);
+            terminal.unread_mail_from_owner = (unread > 0).then_some(from_owner);
             // Mail held at an undated stop is visible on the tab before a handoff is due.
             let undated_dispatch = if unread > 0
                 && terminal

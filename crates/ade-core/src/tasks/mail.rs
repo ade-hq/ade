@@ -471,20 +471,24 @@ pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> Tas
     }
 }
 
-/// How much of a role's mail no open wait is about to take. A stopped role's
-/// mail counts too: nothing wakes it, so the mark is how the owner learns of it.
+/// How much of a role's mail no open wait is about to take, and whether any came from the owner.
+/// A stopped role's mail counts too: nothing wakes it.
 pub(crate) fn role_unread(
     service: &Service,
     store: &Store,
     role: &str,
-) -> std::result::Result<u64, crate::store::StoreError> {
-    Ok(store
-        .role_queued_mail(role)?
-        .iter()
-        .filter(|mail| reach(service, store, mail) != TaskMailDeliveryReach::Waiting)
-        .count() as u64)
+) -> std::result::Result<(u64, bool), crate::store::StoreError> {
+    let queued = store.role_queued_mail(role)?;
+    Ok(unread_summary(queued.iter().filter(|mail| {
+        reach(service, store, mail) != TaskMailDeliveryReach::Waiting
+    })))
 }
 
+pub(crate) fn unread_summary<'a>(mail: impl IntoIterator<Item = &'a TaskMail>) -> (u64, bool) {
+    mail.into_iter().fold((0, false), |(count, owner), mail| {
+        (count + 1, owner || mail.from == TaskActor::Owner)
+    })
+}
 /// Publish a change of the task feature with the reach a message has now.
 pub(crate) fn publish(service: &Service, store: &Store, mut data: SubscriptionData) {
     if let SubscriptionData::TaskUpdated(update) = &mut data

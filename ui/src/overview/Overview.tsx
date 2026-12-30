@@ -18,6 +18,7 @@ import type { CoreProjectRoster } from "../core/CoreRoster";
 import type { ProjectTerminalActions } from "../core/ProjectTerminals";
 import { ProjectsSourceContext, type Project } from "../data/projects-source";
 import { describeError } from "../core/errors";
+import type { Common_Terminal } from "../ipc/wire.generated";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import type { ProjectTeam } from "../team/project-team";
@@ -59,6 +60,7 @@ interface CoreOverviewTeam {
   addPm?: () => void;
   controls: ProjectTerminalActions;
   openTerminal(id: string, view: "terminal" | "dialogue"): void;
+  openLetters(terminal: Common_Terminal): void;
 }
 
 /**
@@ -224,6 +226,7 @@ function Blocks(props: {
           hasRoster={props.coreTeam.roster.count() > 0}
           terminals={props.coreTeam.roster.terminals()}
           onTerminal={(id) => props.coreTeam?.openTerminal(id, "terminal")}
+          onLetters={props.coreTeam.openLetters}
           allHref={props.links.tabHref("tasks")}
           onAll={() => props.links.onTab("tasks")}
           onOpen={props.links.onTask}

@@ -2892,6 +2892,23 @@ export function ProjectTerminals(props: {
       props.controls.leaveLetters();
       if (chooseAccountFor) props.controls.askAccount(chooseAccountFor);
     },
+    showLetters(requested) {
+      const role = requested.agent?.role_id;
+      const find = () =>
+        terminals().find((tab) =>
+          role ? tab.agent?.role_id === role : tab.id === requested.id,
+        );
+      whenTrue(
+        () => Boolean(find()),
+        () => {
+          const target = find();
+          if (!props.open || !target?.agent || props.single || props.sandbox)
+            return;
+          props.controls.setChosen(target.id);
+          showLetters();
+        },
+      );
+    },
     busy,
     current: terminal,
     roleTab: props.controls.roleTab,

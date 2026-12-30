@@ -553,6 +553,7 @@ impl Manager {
                 account_id: account.as_deref(),
                 registered_role: true,
                 prompt: Some(&brief),
+                mail: roles::LaunchMail::WithPrompt,
                 resume: Some(&binding),
                 gated: true,
                 gates_judged: false,

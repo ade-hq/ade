@@ -3285,8 +3285,8 @@ export const en = {
     limitRefused: (role: string) =>
       `${role}: the limit refused again, write to the agent`,
     tryFailed: (role: string) => `${role}: the try failed, start the agent`,
-    idleUnread: (role: string, count: number) =>
-      `${role}: unread messages: ${numbers.format(count)}. Write to the agent so that it goes on`,
+    idleUnread: (role: string, count: number, fromTeam: boolean) =>
+      `${role} has not read ${numbers.format(count)} ${count === 1 ? "message" : "messages"}${fromTeam ? " from the team" : ""}`,
     /**
      * What the settings or the environment name in place of the plan. It
      * names the file or the variable, never a value from there.
@@ -3340,6 +3340,7 @@ export const en = {
       `${role}: Codex asks about ${appName}'s hooks`,
     answerInTerminal: "Answer in the terminal",
     openDialogue: "Open dialogue",
+    openLetters: "Open Letters",
     requestUnread: "Could not read the agent’s request.",
     openTask: "Open task",
     /** Why a task's checks need the owner. */

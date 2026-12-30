@@ -3265,8 +3265,13 @@ export const ru: typeof en = {
       `${role}: лимит отказал снова, напишите агенту`,
     tryFailed: (role: string) =>
       `${role}: попытка не удалась, запустите агента`,
-    idleUnread: (role: string, count: number) =>
-      `${role}: не прочитано писем: ${numbers.format(count)}. Напишите агенту, чтобы он продолжил`,
+    idleUnread: (role: string, count: number, fromTeam: boolean) =>
+      `${role} не прочитал ${counted(count, {
+        one: "письмо",
+        few: "письма",
+        many: "писем",
+        other: "письма",
+      })}${fromTeam ? " от команды" : ""}`,
     /**
      * What the settings or the environment name in place of the plan. It
      * names the file or the variable, never a value from there.
@@ -3314,6 +3319,7 @@ export const ru: typeof en = {
       `${role}: Codex спрашивает о хуках ${appName}`,
     answerInTerminal: "Ответьте в терминале",
     openDialogue: "Открыть диалог",
+    openLetters: "Открыть письма",
     requestUnread: "Не удалось прочитать запрос агента.",
     openTask: "Открыть задачу",
     /** Why a task's checks need the owner. */

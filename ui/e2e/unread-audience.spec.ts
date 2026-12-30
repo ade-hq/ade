@@ -175,7 +175,13 @@ test(
       .getByRole("link", { name: "Обзор", exact: true })
       .click();
     await expect(page.locator(row)).toBeVisible();
-    await page.locator(row).getByRole("button").click();
+    await page
+      .locator(row)
+      .getByRole("button", { name: /Открыть письма/ })
+      .click();
+    await expect(
+      page.getByRole("region", { name: "Письма", exact: true }),
+    ).toBeVisible();
     await expect(state).toHaveAttribute("data-state", "waiting_input");
     await publishTerminal(page, queued);
     await expect(state).toHaveAttribute("data-state", "running");
@@ -492,7 +498,13 @@ test(
     await stand(page, unread, "unread_wait_routing", "worker", true);
     await page.goto("/?section=overview");
     await expect(page.locator(row)).toBeVisible();
-    await page.locator(row).getByRole("button").click();
+    await page
+      .locator(row)
+      .getByRole("button", { name: /Открыть письма/ })
+      .click();
+    await expect(
+      page.getByRole("region", { name: "Письма", exact: true }),
+    ).toBeVisible();
     const header = page.locator(".role-tab-header").filter({ visible: true });
     await expect(header).toBeVisible();
     await expect(header.locator(".unread-mail-mark")).toHaveCount(0);

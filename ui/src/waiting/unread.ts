@@ -57,6 +57,9 @@ export function ownerTerminalMail(
     waits: hideWait ? undefined : terminal.waits,
     unread_mail: hideMark ? false : terminal.unread_mail,
     unread_mail_count: clearCount ? undefined : terminal.unread_mail_count,
+    unread_mail_from_owner: hideMark
+      ? undefined
+      : terminal.unread_mail_from_owner,
   };
 }
 

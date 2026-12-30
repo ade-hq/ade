@@ -55,7 +55,7 @@ export function undatedTabLine(
 }
 
 const titles: Record<
-  Exclude<Common_Waits["reason"], "move_blocked">,
+  Exclude<Common_Waits["reason"], "move_blocked" | "unread">,
   (role: string, letters: number) => string
 > = {
   permission: strings.waiting.asksPermission,
@@ -65,7 +65,6 @@ const titles: Record<
   start_unconfirmed: strings.waiting.startUnconfirmed,
   resumed_idle: strings.waiting.resumedIdle,
   limit_reset: strings.waiting.limitReset,
-  unread: strings.waiting.idleUnread,
   try_failed: strings.waiting.tryFailed,
 };
 
@@ -108,6 +107,12 @@ export function waitTitle(terminal: Common_Terminal, wait: Common_Waits) {
   if (refusedAgain(wait)) return strings.waiting.limitRefused(terminal.title);
   if (wait.by_room) return strings.waiting.limitRoom(terminal.title);
   if (keptLetter(wait)) return strings.waiting.payer.letterKept(terminal.title);
+  if (wait.reason === "unread")
+    return strings.waiting.idleUnread(
+      terminal.title,
+      terminal.unread_mail_count ?? 1,
+      terminal.unread_mail_from_owner === false,
+    );
   return titles[wait.reason](terminal.title, terminal.unread_mail_count ?? 1);
 }
 

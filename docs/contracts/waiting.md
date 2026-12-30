@@ -109,16 +109,19 @@ The task's row and the letter to the PM still speak of a reset: the record of a 
 
 A background command that the agent left running does not hold the wait back: it says nothing of the mail. A role that the core stops after its return has nothing left to hear. A project's single agent receives no team task mail. Its tab keeps the immediate queued-mail mark, and the Overview has no unread wait for it.
 
-It goes when the letter is read, when a turn begins or when the agent ends. A letter that comes during a turn has its 60 s after the turn. Event: the person writes in a Codex tab as a letter arrives: the row appears, and it goes with the turn that their message begins.
+An unread row carried through an admitted first mailbox message stays until the recipient takes the last queued letter. A prompt receipt or a turn beginning leaves the row in place while the letters are queued. A higher-priority wait can take its place. The usual unread row goes when the letter is read, when a turn begins or when the agent ends. A letter that comes during a turn has its 60 s after the turn. Event: the person writes in a Codex tab as a letter arrives: the row appears, and it goes with the turn that their message begins.
 
 The oldest unread letter carries the wait, so another letter changes the number in the row and nothing else. After a restart the session stands with the same letter: when the person was told already, the wait has the same `id`, and they are not told again. Codex and Antigravity say nothing before their first turn, so a session of theirs that was resumed without a message counts as idle here until somebody writes to it.
 
 | Place | Russian | English |
 | --- | --- | --- |
 | Tab mark | «не прочитал писем: {n}» | "has not read {n} messages" (singular for one) |
-| Overview row | «{role}: не прочитано писем: {n}. Напишите агенту, чтобы он продолжил» | "{role}: unread messages: {n}. Write to the agent so that it goes on" |
+| Overview row | «{role} не прочитал {n} писем от команды» | "{role} has not read {n} messages from the team" |
+| Open the waiting letters | «Открыть письма» | "Open Letters" |
 | Project card | «есть непрочитанные письма» | "has unread messages" |
 | Notice | «Агент свободен и не прочитал письмо: напишите ему» | "The agent is idle and has not read a message: write to it" |
+
+Use the localized count and plural form. Here the team includes adehq. Say “from the team” only when `unread_mail_from_owner` is explicitly false (tasks.md 3.3). Opening the row shows the role's Letters. The owner's view leaves each queued letter at «Ждёт агента» / “Waiting for the agent” until the recipient takes it. A raised notice without a role tab still leads to the task of its oldest event.
 
 The tab shows the unread mark while an unread wait for the person stands. The rest of the header keeps the ordinary agent and task state (tasks.md 9.2). The single agent and a stopped PM or lead keep the earlier queued-mail mark. A core without `unread_wait` keeps that mark for other seats. A worker or reviewer only shows a mark with an unread wait addressed to the person. The owner tab projection omits an unread wait addressed to a dispatcher or PM (`unread_wait_routing`, core-ipc.md 2.7).
 

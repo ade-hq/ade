@@ -224,6 +224,9 @@ pub struct Terminal {
     /// How many messages `unread_mail` stands for. Absent without unread mail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_mail_count: Option<u64>,
+    /// Whether any of the counted messages came from the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_mail_from_owner: Option<bool>,
     /// A role whose client wakes it by a wait for its mail has none open in its terminal
     /// (tasks.md 3.3).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -345,6 +348,7 @@ impl Terminal {
             self.unsent_line = false;
             self.unread_mail = false;
             self.unread_mail_count = None;
+            self.unread_mail_from_owner = None;
             self.deaf = false;
             self.background = None;
         }

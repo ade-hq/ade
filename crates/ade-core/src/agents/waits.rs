@@ -278,23 +278,19 @@ pub(crate) fn told_letters(
     Ok(told)
 }
 
-/// An idle agent with a letter that nothing will wake it for. The letter and the state are read
-/// here, so the wait goes at once when the letter is read or a turn begins.
+/// An idle agent whose mail has no wake, or a launch whose mail has yet to be taken.
 fn unread(
     store: &Store,
     tab: &Tab,
     adapter: Option<&Generation>,
 ) -> Result<Option<Reading>, StoreError> {
-    let Some(idle) = tab.asked.unwoken.filter(|idle| {
+    let idle = tab.asked.unwoken.filter(|idle| {
         tab.state == State::Running
             && parse_limit_timestamp(&tab.binding.state_since) == Some(*idle)
-    }) else {
+    });
+    if !matches!(tab.state, State::Starting | State::Running) || (idle.is_none() && !tab.prompted) {
         return Ok(None);
-    };
-    let queued = unread_letters(store, &tab.binding.role_id)?;
-    let Some(letter) = queued.first() else {
-        return Ok(None);
-    };
+    }
     // Told already, also before a restart: it is the same wait still.
     let stored;
     let adapter = if let Some(adapter) = adapter {
@@ -303,13 +299,29 @@ fn unread(
         stored = store.claude_generation(tab.id, tab.generation)?;
         stored.as_ref()
     };
+    if idle.is_none() && adapter.is_none_or(|state| state.launch_mail.is_empty()) {
+        return Ok(None);
+    }
+    let queued = unread_letters(store, &tab.binding.role_id)?;
+    let Some(letter) = queued.first() else {
+        return Ok(None);
+    };
+    let carried_mail = adapter.is_some_and(|state| carries_mail(state, &queued));
+    if idle.is_none() && !carried_mail {
+        return Ok(None);
+    }
     let told = adapter
         .and_then(|state| state.turn.told_unread.as_ref())
         .filter(|told| told.letter == letter.id);
     let (generation, since) = told.map_or_else(
         || {
-            let sent = parse_limit_timestamp(&letter.sent_at).unwrap_or(idle);
-            (tab.generation, idle.max(sent))
+            let sent = parse_limit_timestamp(&letter.sent_at).unwrap_or_default();
+            let since = if carried_mail {
+                sent
+            } else {
+                idle.map_or(sent, |idle| idle.max(sent))
+            };
+            (tab.generation, since)
         },
         |told| (told.generation, told.since),
     );
@@ -325,6 +337,12 @@ fn unread(
         queued,
         immediate_undated_notice: None,
     }))
+}
+
+pub(crate) fn carries_mail(adapter: &Generation, queued: &[TaskMail]) -> bool {
+    queued
+        .iter()
+        .any(|letter| adapter.launch_mail.binary_search(&letter.id).is_ok())
 }
 
 /// A role ADE brought back by itself that should have gone on and stands (recovery.md, going on

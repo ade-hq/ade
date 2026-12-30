@@ -1998,6 +1998,7 @@ export type Common_Terminal = {
   unsent_line?: boolean;
   unread_mail?: boolean;
   unread_mail_count?: number;
+  unread_mail_from_owner?: boolean;
   deaf?: true;
   gate_waits_until?: Common_Timestamp;
   limit_goes_on?: boolean;

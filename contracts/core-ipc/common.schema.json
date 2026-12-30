@@ -2205,6 +2205,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "unread_mail_from_owner": {
+          "description": "Whether any of the counted letters came from the owner. Absent without unread mail and from a core older than the field.",
+          "type": "boolean"
+        },
         "deaf": {
           "description": "A role in Claude Code's terminal that keeps a wait for its mail stands in no turn and has none open, so it does not hear its messages (tasks.md 3.3). Present only while that holds.",
           "const": true
@@ -2301,6 +2305,12 @@
             "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
           },
           "additionalProperties": false
+        }
+      },
+      "dependentSchemas": {
+        "unread_mail_from_owner": {
+          "required": ["unread_mail", "unread_mail_count"],
+          "properties": { "unread_mail": { "const": true } }
         }
       },
       "allOf": [

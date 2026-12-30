@@ -308,6 +308,7 @@ pub(crate) fn terminal(
         unsent_line: false,
         unread_mail: false,
         unread_mail_count: None,
+        unread_mail_from_owner: None,
         deaf: false,
         gate_waits_until: None,
         limit_goes_on: None,

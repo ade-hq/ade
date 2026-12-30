@@ -12,6 +12,7 @@ import { arriving, arrivalTicket, expectArrival } from "../actions/arrival";
 import {
   focusWhen,
   projectHosts,
+  terminalsHosts,
   whenTrue,
   type ProjectHost,
 } from "../actions/hosts";
@@ -65,6 +66,7 @@ import { folderName, isRendered } from "../format";
 import { hasDemoMeetings } from "../meetings/demo";
 import { MeetingsPanel } from "../meetings/MeetingsPanel";
 import type { Navigation } from "../navigation";
+import type { Common_Terminal } from "../ipc/wire.generated";
 import { CiTab } from "../overview/CiTab";
 import { CodeTab } from "../overview/CodeTab";
 import { agentsFirst } from "../overview/folder-changes";
@@ -312,6 +314,10 @@ export function ProjectPage(props: {
   const openTerminalsFromStart = () => {
     terminals?.leaveLetters();
     tabs.select("terminals");
+  };
+  const openLetters = (terminal: Common_Terminal) => {
+    tabs.select("terminals");
+    terminalsHosts.whenShown(projectId, (host) => host.showLetters(terminal));
   };
   // ADE-486: a task, its roles' terminals and its folder lead to each other.
   // The control that was pressed is on a tab hidden by then, so the focus
@@ -666,6 +672,7 @@ export function ProjectPage(props: {
                     roster,
                     controls: terminals,
                     openTerminal,
+                    openLetters,
                     addPm: single() ? undefined : addPm,
                   }
                 : undefined

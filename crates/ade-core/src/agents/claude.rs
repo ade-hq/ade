@@ -310,6 +310,9 @@ pub struct Generation {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     leased_sessions: BTreeSet<String>,
     prompt_passed: bool,
+    /// Mail queued when this generation's launch prompt asked the role to read its inbox.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) launch_mail: Vec<String>,
     /// A new session that began with a message ended before the client's first report, and nobody
     /// had typed. The tab shows it as a note. It is kept beside the notes, because an older core
     /// cannot read a stored note that it does not know, and then lists no terminal at all.
@@ -469,6 +472,7 @@ impl Generation {
             usage_incomplete: false,
             leased_sessions: BTreeSet::new(),
             prompt_passed: false,
+            launch_mail: Vec::new(),
             ended_unreported: false,
             reports_enabled: false,
             clear_pending: false,

@@ -46,7 +46,7 @@ const words = {
     worker: "Разработчик 2 не читает сообщения о своих задачах: 3",
     lead: "Лид не читает сообщения о своих задачах: 2",
     night: "night-review не читает сообщения о своих задачах: 1",
-    terminal: "Открыть терминал",
+    letters: "Открыть письма",
     task: "Открыть задачу",
     card: "Ждёт вас",
     overview: "Обзор",
@@ -69,7 +69,7 @@ const words = {
     worker: "Разработчик 2 does not read messages about its tasks: 3",
     lead: "Лид does not read messages about its tasks: 2",
     night: "night-review does not read messages about its tasks: 1",
-    terminal: "Open terminal",
+    letters: "Open Letters",
     task: "Open task",
     answer: "Answer",
     noted:
@@ -211,7 +211,7 @@ for (const width of widths) {
         page.getByRole("heading", { name: text.unread }),
       ).toBeVisible();
       const rows = [
-        [workerRole, text.worker, text.terminal],
+        [workerRole, text.worker, text.letters],
         [leadRole, text.lead, text.task],
         [nightRow, text.night, text.task],
       ] as const;
@@ -465,7 +465,7 @@ test("a row leaves once somebody else answered or read it", async ({
   await expect(unreadRows(page)).toHaveCount(2);
 });
 
-test("a role that does not read opens its tab, one without a tab its task", async ({
+test("a role that does not read opens Letters, one without a tab its task", async ({
   page,
 }) => {
   await open(page);
@@ -473,6 +473,9 @@ test("a role that does not read opens its tab, one without a tab its task", asyn
   await expect(
     page.locator('.terminal-tab[aria-selected="true"]'),
   ).toContainText("Разработчик 2");
+  await expect(
+    page.getByRole("region", { name: "Письма", exact: true }),
+  ).toBeVisible();
   await page.goto("/?section=overview");
   await opener(page, nightRow).click();
   await expect(

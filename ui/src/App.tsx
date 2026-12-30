@@ -392,7 +392,7 @@ export function App(props: {
       shown: Boolean(props.demo && props.demo !== "core"),
     },
   });
-  /** Where a row of «Обзор» leads: the task, or the terminal. */
+  /** Where a row of «Обзор» leads. */
   const openWaiting: WaitingOpeners = {
     task: (projectId, taskKey) => palette.ctx.do.openTask(projectId, taskKey),
     terminal(projectId, terminalId) {
@@ -400,6 +400,10 @@ export function App(props: {
       terminalsHosts.whenShown(projectId, (host) =>
         host.showTerminal(terminalId),
       );
+    },
+    letters(projectId, terminal) {
+      palette.ctx.do.openProject(projectId, "terminals");
+      terminalsHosts.whenShown(projectId, (host) => host.showLetters(terminal));
     },
     project: (projectId) => palette.ctx.do.openProject(projectId, "overview"),
   };

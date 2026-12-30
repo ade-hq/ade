@@ -789,6 +789,7 @@ pub(super) struct LaunchOptions<'a> {
     pub(super) account_id: Option<&'a str>,
     pub(super) registered_role: bool,
     pub(super) prompt: Option<&'a str>,
+    pub(super) mail: LaunchMail,
     pub(super) resume: Option<&'a AdapterSession>,
     /// A start passes the gates of accounts.md 4.4. The rollback of a move
     /// returns to the account it left, so it does not.
@@ -804,6 +805,15 @@ pub(super) struct LaunchOptions<'a> {
     /// What Codex said a resume of this role goes on with, read before the source of a move was
     /// stopped. Without it the plan step asks.
     pub(super) codex_rights: Option<&'a ResumeRights>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LaunchMail {
+    None,
+    /// Add mail instructions only when the route already sends a launch prompt.
+    WithPrompt,
+    /// The person asked to start this role, so queued mail can be the first prompt.
+    OnPress,
 }
 
 pub(super) fn read_dispatch_mail(store: &Store, role: &str) -> Result<Option<String>> {
@@ -2899,6 +2909,11 @@ impl Manager {
                     .as_deref()
                     .or(args.prompt.as_deref())
                     .or(stored_prompt.as_deref()),
+                mail: if is_person(&receipt.request.principal) {
+                    LaunchMail::OnPress
+                } else {
+                    LaunchMail::WithPrompt
+                },
                 resume,
                 gated: true,
                 gates_judged: false,
@@ -3808,6 +3823,13 @@ impl Manager {
                 account_id: relaunch_account.map(String::as_str),
                 registered_role: true,
                 prompt: prompt.as_deref(),
+                mail: if carries_mail && is_person(&receipt.request.principal) {
+                    LaunchMail::OnPress
+                } else if switching_running {
+                    LaunchMail::None
+                } else {
+                    LaunchMail::WithPrompt
+                },
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
@@ -5868,8 +5890,21 @@ fn plan_launch(
         }
         check_transcript(&home, session)?;
     }
+    let keeps_wait = crate::agents::open_wait::keeps(&role, managed);
+    let mut launch_mail = Vec::new();
+    let queued = |store: &Store| {
+        let mut ids: Vec<_> = store
+            .role_queued_mail(&role.id)
+            .map_err(store_failure)?
+            .into_iter()
+            .map(|letter| letter.id)
+            .collect();
+        ids.sort_unstable();
+        Ok::<_, Failure>(ids)
+    };
     let mut held_dispatch_for_reset = false;
     let mut released_undated_resume = false;
+    let checks_mail_on_resume = mail_prompt.is_some() && options.resume.is_some();
     let mail_prompt = if let (Some(output), Some(binding)) = (mail_prompt, options.resume) {
         let handle = service.store_handle().ok_or_else(internal)?;
         let mut store = handle.lock().expect("store poisoned");
@@ -5898,7 +5933,16 @@ fn plan_launch(
                 released_undated_resume = record.keeps_undated_limit();
             }
         }
-        let mail = read_dispatch_mail(&store, &role.id)?;
+        let dispatch = read_dispatch_mail(&store, &role.id)?;
+        let has_dispatch = dispatch.is_some();
+        if keeps_wait && options.mail == LaunchMail::OnPress {
+            launch_mail = queued(&store)?;
+        }
+        let carries_queued_mail = !launch_mail.is_empty();
+        let mail = dispatch.or_else(|| {
+            carries_queued_mail
+                .then(|| crate::agents::open_wait::read_mail(launch_mail.len() as u64))
+        });
         // This launch may bring the letters already queued. The account keeps the stop until
         // the usual evidence ends it, so the next dispatch still goes through its own gates.
         let confirmed_stop =
@@ -5930,22 +5974,48 @@ fn plan_launch(
                     }
                     None => false,
                 };
-                held_dispatch_for_reset = !can_continue;
+                held_dispatch_for_reset = has_dispatch && !can_continue;
                 if can_continue {
                     let line = continuation::launch_line(RecoveryCause::Reset);
-                    *output = Some(continuation::with_unread_dispatch(line));
+                    *output = Some(if carries_queued_mail {
+                        continuation::with_mail(&line)
+                    } else {
+                        continuation::with_unread_dispatch(line)
+                    });
                 }
             } else {
                 *output = mail;
             }
         }
+        if output.is_none() {
+            launch_mail.clear();
+        }
         output.as_deref()
     } else {
         None
     };
-    let prompt = options.prompt.or(mail_prompt);
+    let mut prompt = options.prompt.or(mail_prompt);
+    let mailbox;
+    if keeps_wait
+        && !checks_mail_on_resume
+        && match options.mail {
+            LaunchMail::None => false,
+            LaunchMail::WithPrompt => prompt.is_some(),
+            LaunchMail::OnPress => true,
+        }
+    {
+        let handle = service.store_handle().ok_or_else(internal)?;
+        launch_mail = queued(&handle.lock().expect("store poisoned"))?;
+        if !launch_mail.is_empty() {
+            mailbox = prompt.map_or_else(
+                || crate::agents::open_wait::read_mail(launch_mail.len() as u64),
+                continuation::with_mail,
+            );
+            prompt = Some(&mailbox);
+        }
+    }
     let kept_wait = prompt
-        .filter(|_| crate::agents::open_wait::keeps(&role, managed))
+        .filter(|_| keeps_wait)
         .map(continuation::launch_with_wait);
     let prompt = kept_wait.as_deref().or(prompt);
     let forwarder = crate::agents::own_program::forwarder(service)?;
@@ -6005,6 +6075,7 @@ fn plan_launch(
         source.check(&plan)?;
     }
     plan.generation.released_undated_resume = released_undated_resume;
+    plan.generation.launch_mail = launch_mail;
     plan.generation.pressed_with_held_dispatch = options.gates.pressed() && held_dispatch_for_reset;
     if options.resume.is_some() && scenario.is_none() && codex_rights::asked_for(&role) {
         let rights = match options.codex_rights {

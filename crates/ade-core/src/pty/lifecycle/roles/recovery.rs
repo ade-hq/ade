@@ -1913,6 +1913,7 @@ impl Manager {
                 account_id: Some(&account.account.id),
                 registered_role: true,
                 prompt: line.as_deref(),
+                mail: super::LaunchMail::WithPrompt,
                 resume: Some(binding),
                 // The gates were read above and are read again right before the spawn. Another
                 // look here could ask the client under the project's lock.
@@ -2669,6 +2670,7 @@ impl Manager {
                 account_id: Some(&target.account.id),
                 registered_role: true,
                 prompt: line.as_deref(),
+                mail: super::LaunchMail::WithPrompt,
                 resume: Some(&exact.binding),
                 gated: true,
                 gates_judged: admission.by_time,

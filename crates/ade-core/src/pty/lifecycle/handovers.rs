@@ -1823,6 +1823,7 @@ fn plan_successor(
             account_id,
             registered_role: true,
             prompt: Some(&prompt),
+            mail: super::roles::LaunchMail::WithPrompt,
             resume: None,
             gated: true,
             gates_judged,
