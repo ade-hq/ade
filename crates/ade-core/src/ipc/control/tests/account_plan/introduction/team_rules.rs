@@ -160,6 +160,7 @@ struct Pm {
     project: String,
     account: Account,
     launches: Option<mpsc::Receiver<Launch>>,
+    events: Events,
     started: Value,
 }
 
@@ -172,6 +173,7 @@ impl Pm {
         let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
         let mut owner = core.owner().await;
         let project = core.project("team");
+        let events = Arc::new(Mutex::new(None));
         let (account, launches, model) = match client {
             AccountClient::ClaudeCode => {
                 let account = Account::register(&core, &mut owner, "pm", client, false).await;
@@ -201,7 +203,7 @@ impl Pm {
                 (account, Some(antigravity(&core)), Some(AGY_MODEL))
             }
             AccountClient::OpenCode2 => {
-                let launches = opencode(&core);
+                let launches = opencode(&core, events.clone());
                 let account = Account::register(&core, &mut owner, "pm", client, false).await;
                 (account, Some(launches), Some(MODEL))
             }
@@ -218,6 +220,7 @@ impl Pm {
             project,
             account,
             launches,
+            events,
             started,
         })
     }
@@ -255,15 +258,6 @@ impl Pm {
     }
 
     async fn queue_mail(&mut self) {
-        let task = self
-            .owner
-            .mutation(
-                "task.create",
-                json!({"project_id":self.project,"kind":"research","title":"Check the build"}),
-                Uuid::now_v7(),
-            )
-            .await;
-        let task_id = ok(&task)["task"]["id"].as_str().unwrap();
         let role_id = self.started["role"]["id"].as_str().unwrap();
         let shared = self.core.service().store_handle().unwrap();
         let mut store = shared.lock().unwrap();
@@ -275,7 +269,7 @@ impl Pm {
             let letter = NewMail {
                 id: Uuid::now_v7().to_string(),
                 project_id: self.project.clone(),
-                task_id: Some(task_id.into()),
+                task_id: None,
                 from: TaskActor::Owner,
                 owner_source: None,
                 to: TaskMailbox::Role {
@@ -305,7 +299,18 @@ impl Pm {
             AccountClient::Antigravity => {
                 return has_a_session(&self.core, &self.account, terminal).await;
             }
-            AccountClient::OpenCode2 => {}
+            AccountClient::OpenCode2 => {
+                let mut stream = wait("OpenCode listens for session events", || {
+                    self.events.lock().unwrap().take()
+                })
+                .await;
+                for kind in ["session.execution.started", "session.execution.succeeded"] {
+                    let event =
+                        json!({"type":kind,"created":now(),"data":{"sessionID":launch.session}});
+                    write!(stream, "data: {event}\n\n").unwrap();
+                }
+                *self.events.lock().unwrap() = Some(stream);
+            }
         }
         wait("the original session is resumable", || {
             let binding = adapter(&self.core, terminal)?;
@@ -509,7 +514,9 @@ fn record_launch(ctx: &ProcCtx, sent: &mpsc::Sender<Launch>, args: Vec<String>, 
 }
 
 /// A private OpenCode server per launch, with sessions retained across server restarts.
-fn opencode(core: &Core) -> mpsc::Receiver<Launch> {
+type Events = Arc<Mutex<Option<TcpStream>>>;
+
+fn opencode(core: &Core, events: Events) -> mpsc::Receiver<Launch> {
     let (sent, launches) = mpsc::channel();
     let sessions = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
     let program = core.root.path().join("bin/opencode2");
@@ -520,7 +527,7 @@ fn opencode(core: &Core) -> mpsc::Receiver<Launch> {
             if args == ["--version"] {
                 ctx.write_out(b"opencode v2.5.1\n").unwrap();
             } else if args.first().is_some_and(|arg| arg == "serve") {
-                serve_opencode(&ctx, sessions.clone());
+                serve_opencode(&ctx, sessions.clone(), events.clone());
             } else {
                 let session =
                     args.windows(2).find(|pair| pair[0] == "--session").unwrap()[1].clone();
@@ -533,7 +540,7 @@ fn opencode(core: &Core) -> mpsc::Receiver<Launch> {
 
 type Sessions = Arc<Mutex<std::collections::BTreeMap<String, Value>>>;
 
-fn serve_opencode(ctx: &ProcCtx, sessions: Sessions) {
+fn serve_opencode(ctx: &ProcCtx, sessions: Sessions, events: Events) {
     let path = |name| PathBuf::from(ctx.environment().get(OsStr::new(name)).unwrap());
     let info = json!({"version":"2.5.1","pid":ctx.pid(),"paths":{"tmp":path("TMPDIR").canonicalize().unwrap()}});
     let settings = path("OPENCODE_CONFIG");
@@ -547,7 +554,10 @@ fn serve_opencode(ctx: &ProcCtx, sessions: Sessions) {
                 break;
             }
             let (info, settings, sessions) = (info.clone(), settings.clone(), sessions.clone());
-            thread::spawn(move || answer_opencode(stream.unwrap(), &info, &settings, &sessions));
+            let events = events.clone();
+            thread::spawn(move || {
+                answer_opencode(stream.unwrap(), &info, &settings, &sessions, &events)
+            });
         }
     });
     let ready = json!({"url":format!("http://{address}")});
@@ -561,7 +571,13 @@ fn serve_opencode(ctx: &ProcCtx, sessions: Sessions) {
     server.join().unwrap();
 }
 
-fn answer_opencode(stream: TcpStream, info: &Value, settings: &Path, sessions: &Sessions) {
+fn answer_opencode(
+    stream: TcpStream,
+    info: &Value,
+    settings: &Path,
+    sessions: &Sessions,
+    events: &Events,
+) {
     let mut stream = BufReader::new(stream);
     let mut head = String::new();
     while !head.ends_with("\r\n\r\n") {
@@ -591,6 +607,7 @@ fn answer_opencode(stream: TcpStream, info: &Value, settings: &Path, sessions: &
             stream.get_mut(),
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {connected}\n\n"
         );
+        *events.lock().unwrap() = Some(stream.get_ref().try_clone().unwrap());
         let _ = stream.read(&mut [0]);
         return;
     }

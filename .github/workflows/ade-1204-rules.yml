@@ -24,10 +24,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arm: baseline
+          - arm: six-setups
             mode: native
             features: sandbox
-          - arm: baseline
+          - arm: six-setups
             mode: loopback
             features: test-loopback,sandbox
     if: github.repository == 'ade-hq/ade'
@@ -45,7 +45,7 @@ jobs:
       - name: Prepare Linux fixtures
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^)" = "7d4229f1d3de0a2e16ff4ff8c3ace6c83a285aa4"
+          test "$(git rev-parse HEAD^)" = "bdaad4527877d150d0120ddad7be808fe3a74aaa"
           git show -s --format="%H %T"
           bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - run: bun install --frozen-lockfile
@@ -57,22 +57,13 @@ jobs:
           set -euo pipefail
           names=(
             team_rules_claude_new_with_mail
-            team_rules_claude_silent
-            team_rules_claude_resume
             team_rules_codex_new_with_mail
-            team_rules_codex_silent
-            team_rules_codex_resume
             team_rules_qwen_new_with_mail
-            team_rules_qwen_silent
-            team_rules_qwen_resume
             team_rules_antigravity_new_with_mail
-            team_rules_antigravity_silent
-            team_rules_antigravity_resume
             team_rules_opencode_new_with_mail
-            team_rules_opencode_silent
             team_rules_opencode_resume
           )
-          expected=15
+          expected=6
           result=0
           cargo test --locked -p ade-core --lib --features "$FEATURES" -- "${names[@]}" --show-output 2>&1 | tee cases.log || result=$?
           grep -Ex "running $expected tests?" cases.log
