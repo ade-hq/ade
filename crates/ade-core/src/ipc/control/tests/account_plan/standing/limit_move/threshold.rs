@@ -447,6 +447,144 @@ async fn a_threshold_stopped_tab_receives_the_move_answer_and_later_room() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threshold_stopped_tab_stops_promising_a_move_when_switching_is_disabled() {
+    use crate::ipc::control::tests::account_plan::choice::nearly_used;
+
+    async fn read_after_events(
+        window: &mut Client,
+        project: &str,
+        terminal: &str,
+    ) -> (Value, Vec<Value>) {
+        // This reply follows the events already queued on this connection.
+        let reply = window
+            .req("terminal.list", json!({"project_id": project}))
+            .await;
+        let events = window.pending_events.as_mut().unwrap().drain(..).collect();
+        let listed = ok(&reply)["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| tab["id"] == terminal)
+            .unwrap()
+            .clone();
+        (listed, events)
+    }
+
+    fn last_tab_event<'a>(events: &'a [Value], terminal: &str) -> Option<&'a Value> {
+        events.iter().rev().find(|event| {
+            event["name"] == "terminal.updated" && event["data"]["terminal"]["id"] == terminal
+        })
+    }
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
+    service.pty.test_queue_turn_gates();
+    let mut owner = policy_owner(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    set_project_threshold(&core, &pair.project, 99);
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
+    let mut role = worker(&core, &mut owner, &pair, "threshold-reserve").await;
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+    let terminal = role.terminal["id"].as_str().unwrap();
+
+    let features: Vec<_> = FEATURES
+        .iter()
+        .copied()
+        .chain(["account_limit_policy"])
+        .collect();
+    let (mut window, _) = core.hello(core.owner_pid, None, &features).await;
+    window.keep_events();
+    let subscribed = window
+        .req(
+            "events.subscribe",
+            json!({"topics": ["terminals", "accounts", "roles"], "project_id": pair.project, "snapshot": true}),
+        )
+        .await;
+    assert!(
+        ok(&subscribed)["snapshot"]["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tab| tab["id"] == terminal
+                && tab["generation"] == 1
+                && tab["state"] == "running")
+    );
+
+    let retry = in_an_hour();
+    nearly_used(&core, &pair.second, 94, retry);
+    pair.first.reading(&core, 99, retry + FIVE_HOURS);
+    let scope = GateScope::Project(pair.project.clone());
+    service.pty.test_enforce_gate_scope(&service, scope.clone());
+    let (before, stop_events) = read_after_events(&mut window, &pair.project, terminal).await;
+    let before_event = last_tab_event(&stop_events, terminal).expect("the stop published the tab");
+    let before_tab = &before_event["data"]["terminal"];
+    let promised = json!([{
+        "account_id": pair.second.id, "reason": "slowed", "until": timestamp(retry),
+    }]);
+    assert_eq!(before["agent"]["gate_stop"]["gate"], "project_threshold");
+    assert_eq!(before["state"], "exited");
+    assert_eq!(before["generation"], 1);
+    assert_eq!(before["waits"]["reason"], "move_blocked");
+    assert_eq!(before["account_move_blocked"]["skipped"], promised);
+    assert_eq!(
+        before_tab["account_move_blocked"],
+        before["account_move_blocked"]
+    );
+    assert_eq!(before_tab["waits"], before["waits"]);
+
+    let current = policy(&mut owner, Some(&pair.project)).await;
+    assert_eq!(
+        current["effective"],
+        json!({"used_percent": 99, "action": "move"})
+    );
+    let changed = save_policy(
+        &mut owner,
+        Some(&pair.project),
+        &current["revision"],
+        json!({"used_percent": 99, "action": "wait_for_reset"}),
+    )
+    .await;
+    let saved = ok(&changed);
+    assert_eq!(saved["effective"]["action"], "wait_for_reset");
+    // Complete the project pass synchronously as well as the one the IPC request schedules.
+    service.pty.test_enforce_gate_scope(&service, scope);
+    let (fresh, later_events) = read_after_events(&mut window, &pair.project, terminal).await;
+    assert!(later_events.iter().any(|event| {
+        event["name"] == "account.limit_policy.updated"
+            && event["data"]["project_id"] == pair.project
+            && event["data"]["revision"] == saved["revision"]
+    }));
+    let last = last_tab_event(&later_events, terminal).unwrap_or(before_event);
+    let published = &last["data"]["terminal"];
+    let expected = json!([{"account_id": pair.second.id, "reason": "slowed"}]);
+    assert_eq!(fresh["state"], "exited");
+    assert_eq!(fresh["generation"], 1);
+    assert_eq!(fresh["agent"]["gate_stop"], before["agent"]["gate_stop"]);
+    assert_eq!(fresh["waits"], before["waits"]);
+    assert_eq!(
+        fresh["account_move_blocked"]["block_id"],
+        before["account_move_blocked"]["block_id"]
+    );
+    assert_eq!(fresh["account_move_blocked"]["skipped"], expected);
+    assert!(move_states(&core, &role.terminal).is_empty());
+    assert_no_launch(&core);
+
+    let published_skips = &published["account_move_blocked"]["skipped"];
+    let fresh_skips = &fresh["account_move_blocked"]["skipped"];
+    eprintln!(
+        "after disabling switching: terminal.updated ev={} skipped={published_skips}; terminal.list skipped={fresh_skips}",
+        last["ev"]
+    );
+    // RoleTabHeader uses this time for “adehq will try to move the agent there after …”.
+    // Without the time the same notice says “No eligible account for an automatic move.”
+    assert_eq!(
+        published_skips, fresh_skips,
+        "the open threshold-stopped tab must stop promising an automatic move"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn threshold_does_not_move_to_possible_overage_or_restart_above_it() {
     let mut core = looks_often("");
     let mut owner = core.owner().await;
