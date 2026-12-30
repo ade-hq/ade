@@ -1181,9 +1181,19 @@ async fn a_dispatch_and_a_letter_after_stop_share_the_same_work_deadline() {
             .count()
     };
     let before = messages();
-    let queued = work
-        .queue(&mut planner.lead_client, Uuid::now_v7(), BRIEF)
+    let id = Uuid::now_v7();
+    let response = planner
+        .lead_client
+        .mutation(
+            "task.dispatch",
+            dispatch(&work.task, &work.worker, "work", BRIEF),
+            id,
+        )
         .await;
+    let queued = ok(&response);
+    assert!(queued.get("assignment_id").is_none());
+    assert_eq!(queued["queued_dispatch"]["op_id"], id.to_string());
+    assert_eq!(queued["queued_dispatch"]["attempt"], 2);
     assert_eq!(queued["queued_dispatch"]["reason"], HELD);
     let sent = mutate(&mut planner.lead_client,"mail.send",
         json!({"project_id":planner.project,"task_id":work.task,"to":{"kind":"role","role_id":role},"text":"Read the build result."})).await;
