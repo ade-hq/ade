@@ -274,7 +274,6 @@ async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) 
         &format!("recovery_tick_ms = 600000\nlimit_fresh_ms = {fresh}\n"),
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
-    core.service().pty.test_park_periodic_gate_checks();
     core.service().pty.test_queue_turn_gates();
     let before_the_stop = now();
     let vendor = Vendor::install(&mut core);
@@ -309,21 +308,23 @@ async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) 
         Change::PossibleBefore => "possible",
         _ => person,
     };
-    let word = if person != "unknown" {
-        let word = seed_vendor(&core, &account, change, numbers, before_the_stop).await;
-        says(&mut owner, &account, person).await;
-        Some(word)
-    } else {
-        None
-    };
     let closed = owner
         .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
         .await;
     assert_eq!(ok(&closed)["failures"], json!([]), "{closed}");
-    let word = match word {
-        Some(word) => word,
-        None => seed_vendor(&core, &account, change, numbers, before_the_stop).await,
-    };
+    let word = seed_vendor(&core, &account, change, numbers, before_the_stop).await;
+    if person != "unknown" {
+        // The closing core no longer accepts account.update. Seed its answer only
+        // after the worker has stopped, so it cannot trigger a competing gate stop.
+        let service = core.service();
+        let store = service.store_handle().unwrap();
+        let principal = crate::ipc::owner_principal(crate::wire::common::AuthScheme::Peer);
+        let args =
+            serde_json::from_value(json!({"account_id":account.id, "overage":person})).unwrap();
+        service.update_account(&store, &principal, &args).unwrap();
+        let stored = store.lock().unwrap().account(&account.id).unwrap().unwrap();
+        assert_eq!(json!(stored.account.overage), person);
+    }
 
     match change {
         Change::NoWord | Change::NoWordThenOld | Change::NoWordThenCharged => {
@@ -357,7 +358,7 @@ async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) 
         _ => {}
     }
     *vendor.asked_for.lock().unwrap() = Some((reply, change, word + FRESH));
-    core.restart_with(|service| service.pty.test_park_periodic_gate_checks());
+    core.restart();
     let mut page = new_page(&core).await;
     if change == Change::PossibleMeanwhile || reply == Reply::SaysOff {
         wait("the question", || {
