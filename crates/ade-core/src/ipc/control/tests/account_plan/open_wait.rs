@@ -1380,6 +1380,17 @@ async fn mailbox_window(core: &Core) -> Client {
     core.hello(core.owner_pid, None, &features).await.0
 }
 
+async fn listed_mailbox_pm(owner: &mut Client, pm: &Value) -> Value {
+    let reply = owner.req("terminal.list", json!({})).await;
+    ok(&reply)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == pm["terminal"]["id"])
+        .unwrap()
+        .clone()
+}
+
 async fn manual_mail_fixture(
     core: &Core,
     owner: &mut Client,
@@ -1494,6 +1505,8 @@ async fn a_mailbox_press_with_a_taken_letter_does_not_replace_the_tab() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = mailbox_window(&core).await;
     let (pm, _peer, args, launch, _, _) = manual_mail_fixture(&core, &mut owner, false).await;
+    let unread = listed_mailbox_pm(&mut owner, &pm).await;
+    assert_eq!(unread["read_waiting_mail"], true, "{unread}");
     let (mut recipient, _) = core.capability(&launch).await;
     let taken = recipient.req("mail.inbox", json!({"limit": 1})).await;
     assert_eq!(ok(&taken)["messages"].as_array().unwrap().len(), 1);
@@ -1509,6 +1522,8 @@ async fn a_mailbox_press_with_a_taken_letter_does_not_replace_the_tab() {
             .then_some(())
     })
     .await;
+    let read = listed_mailbox_pm(&mut owner, &pm).await;
+    assert!(read.get("read_waiting_mail").is_none(), "{read}");
     let reply = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     assert_eq!(
         reply["ok"], true,
@@ -2044,6 +2059,8 @@ async fn a_never_numbered_managed_plan_subscription_can_read_its_waiting_mail() 
             .unwrap()
     };
     assert!(!numbered());
+    let project = pm["terminal"]["project_id"].as_str().unwrap();
+    all_accounts::works_on_all(&core, project);
     let resumed = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     assert_mail_replacement(&resumed, &pm);
     assert!(!numbered(), "the vendor gave no quota numbers");
@@ -2089,13 +2106,11 @@ async fn a_message_still_queued_by_the_client_blocks_the_mailbox_press() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unconfirmed_source_stop_never_spawns_a_mailbox_replacement() {
-    let core = Core::start_fixture(
-        FakeContainment::Session,
-        "",
-        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
-    );
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = mailbox_window(&core).await;
     let (pm, _peer, args, _, _, _) = manual_mail_fixture(&core, &mut owner, false).await;
+    core.machine
+        .set_faults(|faults| faults.close_unit_unknown = true);
 
     let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     assert_eq!(refused["error"]["code"], "not_resumable", "{refused}");

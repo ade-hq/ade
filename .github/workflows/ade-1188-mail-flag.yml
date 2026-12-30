@@ -1,0 +1,72 @@
+name: ADE-1188 Mail on a running role
+
+on:
+  push:
+    branches: [real/ade-1188-mail-flag]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Mail action and setup (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: red
+            mode: native
+            features: sandbox
+          - arm: red
+            mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "0f35cd77578b6c6f955efd28ffc3a75243b3ffaf"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Check the offer on a running role and both fixtures
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          names=(
+            a_mailbox_press_with_a_taken_letter_does_not_replace_the_tab
+            a_never_numbered_managed_plan_subscription_can_read_its_waiting_mail
+            an_unconfirmed_source_stop_never_spawns_a_mailbox_replacement
+            a_qwen_mailbox_press_preserves_the_session_until_its_subscription_can_pay
+            an_antigravity_mailbox_press_uses_its_pin_when_stored_overage_is_unknown
+          )
+          expected=5
+          result=0
+          cargo test --locked -p ade-core --lib --features "$FEATURES" -- "${names[@]}" --show-output 2>&1 | tee mail.log || result=$?
+          grep -Ex "running $expected tests?" mail.log
+          for name in "${names[@]}"; do
+            test "$(grep -Fc "::$name ... " mail.log)" -eq 1
+          done
+          exit "$result"
