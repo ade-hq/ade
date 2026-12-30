@@ -1879,7 +1879,7 @@ mod compaction {
     // simulated and none of the six sources comes from a live project.
     #[test]
     fn memory_hook_screens_all_six_files_at_one_mib_before_its_deadline() {
-        if !cfg!(target_os = "linux") || std::env::var_os("CI").is_none() {
+        if std::env::consts::OS != "linux" || std::env::var_os("CI").is_none() {
             return;
         }
         let scratch = tempfile::tempdir().unwrap();
@@ -2020,23 +2020,49 @@ mod compaction {
         );
         let terminal = &started["terminal"];
         let pid = launches.recv_timeout(Duration::from_secs(4)).unwrap();
+        let session = &terminal["agent"]["session"]["id"];
+        next_pid.store(pid, Ordering::SeqCst);
+        let (mut peer, welcome) = connect(&core, json!(["agents", "accounts", "control"]));
+        assert_eq!(welcome["principal"]["kind"], "role");
+        let startup = json!({"session_id":session,"source":"startup"});
+        core.write(
+            &mut *peer,
+            &json!({"t":"ntf","op":"adapter.report","args":{
+                "terminal_id":terminal["id"],"generation":terminal["generation"],
+                "source":"claude_hook","event":"SessionStart",
+                "payload_bytes":startup.to_string().len(),"payload":startup,"truncated":false,
+            }}),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let listed = ok(core.request(
+                &mut *owner,
+                12,
+                "terminal.list",
+                json!({"project_id":project}),
+            ));
+            let current = &listed["terminals"][0];
+            assert_eq!(current["id"], terminal["id"]);
+            assert_eq!(current["generation"], terminal["generation"]);
+            if current["agent"]["session"]["verification"] == "verified" {
+                assert_eq!(&current["agent"]["session"]["id"], session);
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "startup report was not taken"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let payload = json!({
             "hook_event_name": "SessionStart", "source": "compact",
-            "session_id": terminal["agent"]["session"]["id"]
+            "session_id": session
         });
         next_pid.store(pid, Ordering::SeqCst);
         let start = std::time::Instant::now();
         let stdout = forward(&xdg, terminal, &payload, 0);
         let elapsed = start.elapsed();
-        eprintln!(
-            "memory compaction forwarder: 6 files × 1048576 bytes, {} ms",
-            elapsed.as_millis()
-        );
         next_pid.store(0, Ordering::SeqCst);
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "the forwarder exceeded its exchange deadline"
-        );
         let answer: Value =
             serde_json::from_str(&stdout).expect("the forwarder returned hook context");
         let context = answer["hookSpecificOutput"]["additionalContext"]
@@ -2044,9 +2070,28 @@ mod compaction {
             .unwrap();
         assert!(context.contains("Review the sample changes each Tuesday."));
         assert!(!context.contains("File unavailable."));
-        for path in shared.into_iter().chain(owned) {
-            assert!(context.contains(path));
+        for (title, path) in [
+            ("Corrections", owned[0]),
+            ("Restart", owned[1]),
+            ("Supplemental rule", shared[0]),
+            ("Supplemental rule", shared[1]),
+            ("Supplemental rule", shared[2]),
+            ("Latest decisions", shared[3]),
+        ] {
+            let heading = format!("## {title} ({path})");
+            assert!(
+                context.lines().any(|line| line == heading),
+                "missing {heading}"
+            );
         }
+        eprintln!(
+            "memory compaction forwarder: 6 files × 1048576 bytes, {} ms",
+            elapsed.as_millis()
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "the forwarder exceeded its exchange deadline"
+        );
         core.stop(&mut *owner);
     }
 

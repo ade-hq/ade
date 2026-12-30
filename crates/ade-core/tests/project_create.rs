@@ -2799,7 +2799,7 @@ fn the_wizard_names_the_account_that_only_the_person_starts() {
 }
 
 fn in_memory_create_scope(test: &str) -> bool {
-    if !cfg!(target_os = "linux") {
+    if std::env::consts::OS != "linux" {
         return false;
     }
     if std::env::var_os(MEMORY_CREATE_SCOPE).is_some() {

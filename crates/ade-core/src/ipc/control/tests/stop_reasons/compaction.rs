@@ -598,12 +598,9 @@ async fn memory_preview_filters_large_credential_and_redirected_candidates() {
     write_memory(&root, &oversized, vec![b'x'; (1 << 20) + 1]);
     let project = json!({"project_id": team.project});
     write_memory(&root, "safe.md", "An unrelated safe document");
-    #[cfg(unix)]
-    {
-        let outside = core.root.path().join("outside.md");
-        fs::write(&outside, "An unrelated file beside the checkout").unwrap();
-        std::os::unix::fs::symlink(outside, root.join("TEAM.md")).unwrap();
-    }
+    let outside = core.root.path().join("outside.md");
+    fs::write(&outside, "An unrelated file beside the checkout").unwrap();
+    ade_platform::fake::fixture_file_symlink(&outside, &root.join("TEAM.md")).unwrap();
     let listed = owner.req("project.memory_preview", project.clone()).await;
     assert_eq!(
         ok(&listed)["files"],
@@ -612,6 +609,29 @@ async fn memory_preview_filters_large_credential_and_redirected_candidates() {
             {"kind":"rules", "path":oversized, "state":"too_large"}
         ])
     );
+    for path in [&sensitive, &oversized] {
+        let blocked = owner
+            .req(
+                "project.memory_confirm",
+                json!({
+                    "scope": project, "paths": [path]
+                }),
+            )
+            .await;
+        assert_eq!(
+            blocked["error"]["details"]["reason"], "memory_selection_changed",
+            "{path}: {blocked}"
+        );
+        let rules = owner
+            .req(
+                "settings.get",
+                json!({
+                    "project_id": team.project, "id": "compaction_rule_paths"
+                }),
+            )
+            .await;
+        assert_eq!(ok(&rules)["value"], json!([]), "{path}");
+    }
     let refused = owner
         .req(
             "project.memory_confirm",
@@ -640,5 +660,75 @@ async fn memory_preview_filters_large_credential_and_redirected_candidates() {
         json!({
             "kind":"rules", "path":"safe.md", "state":"sensitive"
         })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_cannot_claim_another_roles_corrections_under_a_case_alias() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let mut owner = memory_owner(&core).await;
+    let root = checkout(&core);
+    let name = "team/development/CORRECTIONS.md";
+    let alias = "team/development/corrections.md";
+    let restart = "team/development/SESSION-STATE.md";
+    write_memory(&root, name, "Only for the other role");
+    write_memory(&root, restart, "Available to the lead");
+    // On a case-sensitive checkout give the saved spelling the same target.
+    if !root.join(alias).exists() {
+        assert!(
+            ade_platform::fake::fixture_file_symlink(&root.join(name), &root.join(alias)).unwrap()
+        );
+    }
+    let lead = team.starts(&core, "lead", "lead").await;
+    let id = &lead.started["role"]["id"];
+    {
+        let service = core.service();
+        let paths = service.platform.paths.as_ref();
+        assert_eq!(
+            paths.file_id(&root.join(name)).unwrap(),
+            paths.file_id(&root.join(alias)).unwrap()
+        );
+        let store = service.store_handle().unwrap();
+        let mut store = store.lock().unwrap();
+        let mut other = store.role(id.as_str().unwrap()).unwrap().unwrap();
+        other.id = Uuid::now_v7().to_string();
+        other.key = "review-desk".into();
+        other.control.as_mut().unwrap().corrections_path = Some(alias.into());
+        store.apply(&[Change::PutRole(&other, now())]).unwrap();
+        store
+            .set_role_control(
+                &team.project,
+                &other.id,
+                other.control.as_ref().unwrap(),
+                now(),
+                &[],
+            )
+            .unwrap();
+        let saved = store.role(&other.id).unwrap().unwrap();
+        assert_eq!(
+            saved.control.unwrap().corrections_path.as_deref(),
+            Some(alias)
+        );
+    }
+    let scope = json!({"project_id": team.project, "role_id": id});
+    let preview = owner.req("project.memory_preview", scope.clone()).await;
+    assert_eq!(
+        ok(&preview)["files"],
+        json!([
+            {"kind":"restart", "path":restart, "state":"suggested"}
+        ])
+    );
+    let blocked = owner
+        .req(
+            "project.memory_confirm",
+            json!({
+                "scope": scope, "paths": [name, restart]
+            }),
+        )
+        .await;
+    assert_eq!(
+        blocked["error"]["details"]["reason"],
+        "memory_selection_changed"
     );
 }

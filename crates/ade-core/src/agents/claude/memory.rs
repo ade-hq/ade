@@ -284,7 +284,12 @@ pub(crate) fn role_files(
     let Some(folder) = chosen else { return files };
     for (kind, file) in ROLE_FILES {
         let relative = format!("{folder}/{file}");
-        let absolute = root.as_path().join(&relative);
+        let Ok(path) = direct_path(paths, root, &relative) else {
+            continue;
+        };
+        let Ok(candidate_id) = paths.file_id(path.as_path()) else {
+            continue;
+        };
         let owned_elsewhere = roster
             .iter()
             .filter(|other| other.id != role.id)
@@ -297,14 +302,9 @@ pub(crate) fn role_files(
                     .into_iter()
                     .flatten()
                     .any(|stored| {
-                        let stored = root.as_path().join(stored);
-                        if cfg!(windows) {
-                            stored
-                                .to_string_lossy()
-                                .eq_ignore_ascii_case(&absolute.to_string_lossy())
-                        } else {
-                            stored == absolute
-                        }
+                        paths
+                            .file_id(&root.as_path().join(stored))
+                            .is_ok_and(|id| id == candidate_id)
                     })
                 })
             });
