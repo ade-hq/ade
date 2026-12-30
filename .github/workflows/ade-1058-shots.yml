@@ -1,0 +1,49 @@
+name: ADE-1058 Russian memory settings and creation
+on:
+  push:
+    branches: [real/ade-1058-shots]
+permissions:
+  contents: read
+jobs:
+  trace:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_BROWSER_TIMINGS: "1"
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = cb9d238056b2283e162111f6d43784db44b7530d
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Capture project memory choices and saved paths
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' .github/workflows/ade-1058-shots.yml ui/e2e/ade-1058-memory-capture.spec.ts ui/e2e/new-project.spec.ts ui/e2e/support/control-core.ts ui/e2e/support/memory-capture.ts)"
+          bash scripts/browser-e2e.sh ui/e2e/ade-1058-memory-capture.spec.ts ui/e2e/new-project.spec.ts --project=webkit --workers=1 --retries=0 --reporter=list --grep 'ADE-1058 capture' | tee cases.log || result=$?
+          grep -F 'Running 12 tests using 1 worker' cases.log
+          test "$(find artifacts/browser -type f -name 'ade-1058-*.png' | wc -l)" -eq 69
+          exit "${result:-0}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-1058-shots
+          path: |
+            cases.log
+            artifacts/browser/
+          if-no-files-found: error
