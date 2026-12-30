@@ -1058,6 +1058,39 @@ enum FullLimitSignIn {
     ChangedIdentity,
     ChangedPlan,
     Unchanged,
+    Checked(FullLimitChange),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum FullLimitChange {
+    Status(Option<&'static str>),
+    StatusAfterBreak,
+    OwnerAnswerAfterBreak(&'static str, &'static str),
+    FailedBreak,
+    BreakBeforeAdmission,
+}
+
+fn full_yes_account(core: &Core, account: &Account) -> crate::store::AccountRecord {
+    store(core)
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap()
+}
+
+fn break_full_yes_scope(core: &Core, account: &Account, project: &str) -> bool {
+    let service = core.service();
+    let env = service.platform.shells.base_environment(false).unwrap().env;
+    let row = full_yes_account(core, account);
+    service
+        .check_pressed_own_codex_payer(
+            &row,
+            &core.root.path().join(project),
+            &env,
+            std::time::Instant::now() + BOUND,
+        )
+        .is_err()
 }
 
 async fn threshold_continue_charges(
@@ -1065,6 +1098,18 @@ async fn threshold_continue_charges(
     plan_kind: ContinuePlan,
     answer: ContinueAnswer,
     confirm: bool,
+) {
+    let mut stale_yes_failure = None;
+    threshold_continue_case(client, plan_kind, answer, confirm, &mut stale_yes_failure).await;
+    assert!(stale_yes_failure.is_none(), "{stale_yes_failure:?}");
+}
+
+async fn threshold_continue_case(
+    client: AccountClient,
+    plan_kind: ContinuePlan,
+    answer: ContinueAnswer,
+    confirm: bool,
+    stale_yes_failure: &mut Option<String>,
 ) {
     use crate::ipc::control::tests::account_plan::all_accounts::{person_choice, works_on_all};
 
@@ -1078,7 +1123,8 @@ async fn threshold_continue_charges(
     service.pty.test_park_periodic_gate_checks();
     service.pty.test_queue_turn_gates();
     let mut owner = policy_owner(&core).await;
-    let project = core.project("threshold-continue-charges");
+    let project_key = "threshold-continue-charges";
+    let project = core.project(project_key);
     let reads = Arc::new(AtomicUsize::new(0));
     let codex_statuses = Arc::new(AtomicUsize::new(0));
     let vendor = if client == AccountClient::ClaudeCode {
@@ -1506,10 +1552,283 @@ async fn threshold_continue_charges(
             assert_eq!(row.account.sign_in.plan.as_deref(), Some("plus"));
             assert_eq!(row.account.limits.unwrap().read_at, read_at);
         }
+        if let FullLimitSignIn::Checked(change) = sign_in {
+            let signed_in = full_yes_account(&core, &account).account.sign_in;
+            let reply_file = account.home.join(CODEX_ACCOUNT_ANSWER);
+            let signed_out = json!({"requiresOpenaiAuth":true,"account":null}).to_string();
+            let mut evidence_at_break = None;
+            let (expected_plan, staged_break) = match change {
+                FullLimitChange::Status(plan) => {
+                    if let Some(plan) = plan {
+                        set_fixture_sign_in(original_identity, plan);
+                    } else {
+                        let reply = json!({
+                            "requiresOpenaiAuth": true,
+                            "account": {"type":"chatgpt","email":original_identity},
+                        });
+                        fs::write(&reply_file, reply.to_string()).unwrap();
+                    }
+                    (plan, false)
+                }
+                FullLimitChange::StatusAfterBreak | FullLimitChange::OwnerAnswerAfterBreak(..) => {
+                    let original: (String, i64) = core
+                        .db()
+                        .query_row(
+                            "SELECT reading, read_at FROM account_readings WHERE account_id = ?1",
+                            [&account.id],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .unwrap();
+                    fs::write(&reply_file, &signed_out).unwrap();
+                    let closed = tokio::task::block_in_place(|| {
+                        break_full_yes_scope(&core, &account, project_key)
+                    });
+                    assert!(closed, "the live payer must report signed out");
+                    let broken = full_yes_account(&core, &account);
+                    assert!(broken.charges.codex_scope_broken());
+                    assert_eq!(broken.account.sign_in, signed_in);
+                    evidence_at_break = broken.account.limits;
+                    // Re-create an account left broken with a full reading by an older core.
+                    under_lock(&core, || {
+                        core.db()
+                            .execute(
+                                "INSERT INTO account_readings (account_id, reading, read_at)
+                                 VALUES (?1, ?2, ?3) ON CONFLICT(account_id) DO NOTHING",
+                                rusqlite::params![account.id, original.0, original.1],
+                            )
+                            .unwrap();
+                    });
+                    assert_eq!(
+                        full_yes_account(&core, &account)
+                            .account
+                            .limits
+                            .unwrap()
+                            .read_at,
+                        read_at,
+                        "the broken row has the legacy reading before the heal"
+                    );
+                    set_fixture_identity(original_identity);
+                    (Some("plus"), true)
+                }
+                FullLimitChange::FailedBreak => {
+                    under_lock(&core, || {
+                        core.db()
+                            .execute_batch(&format!(
+                                "CREATE TRIGGER refuse_full_yes_clear BEFORE DELETE ON account_readings
+                                 WHEN OLD.account_id = '{}' BEGIN
+                                 SELECT RAISE(ABORT, 'fixture cannot clear the full reading'); END",
+                                account.id
+                            ))
+                            .unwrap();
+                    });
+                    fs::write(&reply_file, &signed_out).unwrap();
+                    (Some("plus"), false)
+                }
+                FullLimitChange::BreakBeforeAdmission => (Some("plus"), false),
+            };
+            match change {
+                FullLimitChange::Status(_) | FullLimitChange::StatusAfterBreak => {
+                    let checked_at = crate::wire::accounts::parse_limit_timestamp(
+                        signed_in.checked_at.as_deref().unwrap(),
+                    )
+                    .unwrap();
+                    wait("the next status observation time", || {
+                        (now() > checked_at).then_some(())
+                    })
+                    .await;
+                    let response = owner
+                        .req("account.check_sign_in", json!({"account_id":account.id}))
+                        .await;
+                    let status = &ok(&response)["account"]["sign_in"];
+                    assert_eq!(status["state"], "signed_in", "{response}");
+                    assert_eq!(status["method"], "chatgpt", "{response}");
+                    assert_eq!(status["identity"], original_identity, "{response}");
+                    assert_eq!(status["plan"], json!(expected_plan), "{response}");
+                    assert_ne!(
+                        status["checked_at"],
+                        json!(signed_in.checked_at),
+                        "{response}"
+                    );
+                }
+                FullLimitChange::OwnerAnswerAfterBreak(field, value) => {
+                    let mut update = json!({"account_id":account.id});
+                    update[field] = json!(value);
+                    let response = owner.req("account.update", update).await;
+                    assert_eq!(
+                        ok(&response)["account"]["overage"],
+                        "possible",
+                        "{response}"
+                    );
+                    assert_eq!(full_yes_account(&core, &account).account.sign_in, signed_in);
+                }
+                FullLimitChange::FailedBreak | FullLimitChange::BreakBeforeAdmission => {}
+            }
+            if staged_break {
+                assert!(
+                    !full_yes_account(&core, &account)
+                        .charges
+                        .codex_scope_broken()
+                );
+            }
+            let mut yes = args.clone();
+            yes["confirm_full_limit"] = json!({"read_at":read_at,"confirm_extra_charge":true});
+            let before_yes = status_count();
+            let reads_before_yes = read_count();
+            let confirmed = if matches!(change, FullLimitChange::BreakBeforeAdmission) {
+                let gate = service
+                    .pty
+                    .park_restart_of(terminal["id"].as_str().unwrap());
+                let interrupt = async {
+                    struct OpenOnDrop(Arc<crate::pty::tests_hook::Gate>);
+                    impl Drop for OpenOnDrop {
+                        fn drop(&mut self) {
+                            self.0.open();
+                        }
+                    }
+                    let _release = OpenOnDrop(Arc::clone(&gate));
+                    let parked = tokio::time::timeout(BOUND, gate.arrived()).await.is_ok();
+                    if parked {
+                        // The first payer check and the check before stop have already passed.
+                        // Record the break before launch_role makes its locked judgment.
+                        fs::write(&reply_file, &signed_out)
+                            .map(|()| {
+                                tokio::task::block_in_place(|| {
+                                    let refused =
+                                        break_full_yes_scope(&core, &account, project_key);
+                                    let broken = full_yes_account(&core, &account);
+                                    assert!(broken.charges.codex_scope_broken());
+                                    assert_eq!(broken.account.sign_in, signed_in);
+                                    refused
+                                })
+                            })
+                            .map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                };
+                let (confirmed, interrupted) = tokio::join!(
+                    owner.mutation("agent.relaunch", yes, Uuid::now_v7()),
+                    interrupt
+                );
+                assert_eq!(
+                    interrupted.unwrap(),
+                    Some(true),
+                    "the break must pass the parked launch"
+                );
+                confirmed
+            } else {
+                owner.mutation("agent.relaunch", yes, Uuid::now_v7()).await
+            };
+            let payer_checks = if matches!(change, FullLimitChange::BreakBeforeAdmission) {
+                2 // The stale yes and the separate break observation.
+            } else {
+                1
+            };
+            assert_eq!(
+                status_count() - before_yes,
+                payer_checks,
+                "payer checks on yes"
+            );
+            assert_eq!(read_count(), reads_before_yes, "yes does not read quota");
+            if matches!(change, FullLimitChange::Status(Some("plus"))) {
+                let resumed = ok(&confirmed);
+                assert_eq!(latest_generation(), 2);
+                assert_eq!(
+                    full_yes_account(&core, &account)
+                        .account
+                        .limits
+                        .unwrap()
+                        .read_at,
+                    read_at,
+                    "an unchanged payer keeps the offered reading"
+                );
+                assert_account(resumed, &account);
+                assert_eq!(last_launch(&core).session, launch.session);
+                assert_eq!(person_choice(&core, &started), None);
+                assert_no_launch(&core);
+                return;
+            }
+            if confirmed["ok"] == true {
+                assert_eq!(latest_generation(), 2, "{confirmed}");
+                assert_eq!(last_launch(&core).session, launch.session);
+                *stale_yes_failure = Some(format!(
+                    "the old full-limit yes must leave the session stopped ({change:?}): {confirmed}"
+                ));
+                return;
+            }
+            assert_eq!(confirmed["ok"], false, "{confirmed}");
+            assert_still_stopped();
+            let after = full_yes_account(&core, &account);
+            assert_eq!(after.account.sign_in.plan.as_deref(), expected_plan);
+            if matches!(change, FullLimitChange::FailedBreak) {
+                if after.charges.codex_scope_broken() {
+                    *stale_yes_failure =
+                        Some("a failed clear must not commit the payer scope break".into());
+                    return;
+                }
+                assert_eq!(after.account.sign_in, signed_in);
+                assert_eq!(after.account.limits.unwrap().read_at, read_at);
+                under_lock(&core, || {
+                    core.db()
+                        .execute_batch("DROP TRIGGER refuse_full_yes_clear")
+                        .unwrap();
+                });
+                let closed = tokio::task::block_in_place(|| {
+                    break_full_yes_scope(&core, &account, project_key)
+                });
+                assert!(closed);
+                let broken = full_yes_account(&core, &account);
+                assert!(broken.charges.codex_scope_broken());
+                assert!(broken.account.limits.is_none());
+            } else {
+                assert!(
+                    after.account.limits.is_none(),
+                    "the old reading must be cleared"
+                );
+                assert!(
+                    evidence_at_break.is_none(),
+                    "the break must clear the reading before any heal"
+                );
+            }
+            if matches!(
+                change,
+                FullLimitChange::FailedBreak | FullLimitChange::BreakBeforeAdmission
+            ) {
+                set_fixture_identity(original_identity);
+            }
+            let before_retry = status_count();
+            let requested = owner
+                .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+                .await;
+            let fresh_at = full_offer(&requested);
+            assert_ne!(fresh_at, read_at, "the retry must offer a new reading");
+            assert_still_stopped();
+            assert_eq!(status_count() - before_retry, 1, "payer checks on retry");
+            assert_eq!(read_count() - reads_before_yes, 1, "quota reads on retry");
+            args["confirm_full_limit"] = json!({"read_at":fresh_at,"confirm_extra_charge":true});
+            let resumed = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+            assert_account(ok(&resumed), &account);
+            assert_eq!(latest_generation(), 2);
+            assert_eq!(last_launch(&core).session, launch.session);
+            assert_eq!(person_choice(&core, &started), None);
+            assert_eq!(
+                status_count() - before_retry,
+                2,
+                "payer checks through the new yes"
+            );
+            assert_eq!(
+                read_count() - reads_before_yes,
+                1,
+                "the new yes uses the fresh reading"
+            );
+            assert_no_launch(&core);
+            return;
+        }
         let (identity, plan) = match sign_in {
             FullLimitSignIn::ChangedIdentity => (new_identity, "plus"),
             FullLimitSignIn::ChangedPlan => (original_identity, "pro"),
             FullLimitSignIn::Unchanged => (original_identity, "plus"),
+            FullLimitSignIn::Checked(_) => unreachable!(),
         };
         if !matches!(sign_in, FullLimitSignIn::Unchanged) {
             set_fixture_sign_in(identity, plan);
@@ -1953,6 +2272,65 @@ async fn threshold_continue_codex_full_yes_resumes_unchanged_sign_in_once() {
         ContinueAnswer::CodexFullLimit(FullLimitSignIn::Unchanged),
         true,
     )
+    .await;
+}
+
+async fn checked_codex_full_yes(changes: &[FullLimitChange]) {
+    let mut failures = Vec::new();
+    for &change in changes {
+        let mut failure = None;
+        threshold_continue_case(
+            AccountClient::Codex,
+            ContinuePlan::Listed,
+            ContinueAnswer::CodexFullLimit(FullLimitSignIn::Checked(change)),
+            true,
+            &mut failure,
+        )
+        .await;
+        failures.extend(failure);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_codex_checked_plan_change_retires_the_full_yes() {
+    checked_codex_full_yes(&[FullLimitChange::Status(Some("pro"))]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_codex_sign_in_check_after_scope_break_retires_the_full_yes() {
+    checked_codex_full_yes(&[FullLimitChange::StatusAfterBreak]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_codex_owner_answer_after_break_retires_the_full_yes() {
+    checked_codex_full_yes(&[
+        FullLimitChange::OwnerAnswerAfterBreak("overage", "possible"),
+        FullLimitChange::OwnerAnswerAfterBreak("codex_top_up", "on"),
+    ])
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_codex_missing_and_unknown_checked_plans_retire_the_full_yes() {
+    checked_codex_full_yes(&[
+        FullLimitChange::Status(None),
+        FullLimitChange::Status(Some("unknown")),
+    ])
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_codex_unchanged_status_check_keeps_the_full_yes() {
+    checked_codex_full_yes(&[FullLimitChange::Status(Some("plus"))]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_codex_full_yes_refuses_failed_clear_and_break_before_admission() {
+    checked_codex_full_yes(&[
+        FullLimitChange::FailedBreak,
+        FullLimitChange::BreakBeforeAdmission,
+    ])
     .await;
 }
 
