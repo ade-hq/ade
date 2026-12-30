@@ -106,6 +106,7 @@ type Setup = FixtureBuild & {
   byPerson: string[];
   /** The first save is done, and its answer never comes: the connection ends. */
   loseReply: boolean;
+  draftReconnect?: true;
   /** Reading the choice is refused with this code, or gets no answer at all. */
   unread: { code: string; retryable: boolean } | "silent" | null;
   features: string[];
@@ -276,6 +277,16 @@ function bridge(setup: Setup) {
     message.set(end, 1);
     channel?.({ index: index++, message });
     channel = undefined;
+  }
+  let draftLinkDown = false;
+  if (setup.draftReconnect) {
+    document.addEventListener("settings-link-down", () => {
+      draftLinkDown = true;
+      drop();
+    });
+    document.addEventListener("settings-link-up", () => {
+      draftLinkDown = false;
+    });
   }
   // A reset is no event: the core says only when the numbers change by the clock.
   document.addEventListener("limit-resets", () => {
@@ -691,6 +702,7 @@ function bridge(setup: Setup) {
           case "desktop_build":
             return setup.desktop;
           case "core_open":
+            if (draftLinkDown) throw new Error("Settings fixture link is down");
             channel = callbacks.get(
               (args as { channel: { id: number } }).channel.id,
             );
@@ -776,6 +788,7 @@ interface Scene {
   limitPolicy?: true;
   language?: "en" | "ru";
   legacyEditor?: true;
+  draftReconnect?: true;
 }
 
 const names = ["ПМ", "Разработка"] as const;
@@ -954,6 +967,7 @@ async function prepare(page: Page, scene: Scene) {
     ],
     ...(scene.limitPolicy ? { limitPolicy: scene.limitPolicy } : {}),
     ...(scene.language ? { language: scene.language } : {}),
+    ...(scene.draftReconnect ? { draftReconnect: scene.draftReconnect } : {}),
   });
   await page.clock.setFixedTime(now);
 }
@@ -2473,3 +2487,150 @@ for (const legacy of [false, true]) {
     expect((await limitSeen(page)).saves).toEqual([]);
   });
 }
+
+test(
+  "ADE-1181 project setting drafts survive a lost connection and require reload after remote edits",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The PM requested both engines for form state across disconnect and fresh reads. Native disabled controls also differ by engine.",
+    },
+  },
+  async ({ page }) => {
+    test.setTimeout(45_000);
+    const limitWords = ru.accounts.limitPolicy;
+    const plan = await open(page, {
+      draftReconnect: true,
+      limitPolicy: true,
+      plan: list([row(work), row(studio)]),
+    });
+    const policy = page.locator("#project-limit-policy");
+    const percent = policy.getByLabel(limitWords.percent, { exact: true });
+    const limitSave = policy.getByRole("button", {
+      name: limitWords.save,
+      exact: true,
+    });
+    const planSave = save(plan);
+    await policy.getByRole("radio", { name: limitWords.custom }).check();
+    await percent.fill("73");
+    await tick(plan, home).check();
+    await expect(limitSave).toBeEnabled();
+    await expect(planSave).toBeEnabled();
+
+    await event(page, "settings-link-down");
+    await expect(page.locator(".core-status[data-core]")).toBeVisible();
+    // Keep reconnects refused beyond the four-second window.
+    await page.waitForTimeout(5_000);
+    const offline = { timeout: 1_500 };
+    await expect
+      .soft(percent, "offline threshold draft")
+      .toHaveValue("73", offline);
+    await expect
+      .soft(tick(plan, home), "offline plan draft")
+      .toBeChecked(offline);
+    await expect
+      .soft(limitSave, "offline threshold Save")
+      .toBeDisabled(offline);
+    await expect.soft(planSave, "offline plan Save").toBeDisabled(offline);
+    await expect(
+      policy.getByRole("radio", { name: limitWords.commonValue(99, true) }),
+    ).toHaveCount(0);
+    await expect(plan.locator(".ov-limit-ring")).toHaveCount(0);
+    const draftNotice =
+      "Нет связи с adehq. Несохранённые изменения остались здесь, сохранить их можно будет, когда она вернётся.";
+    for (const section of [policy, plan]) {
+      await expect(
+        section.getByText(draftNotice, { exact: true }),
+      ).toBeVisible();
+    }
+    await expect(
+      page.getByText(ru.handover.disconnected, { exact: true }),
+    ).toHaveCount(0);
+    await expect(page.locator(".load-error")).toHaveCount(0);
+
+    // Exercise each submit handler even though its native Save is disabled.
+    for (const section of [policy, plan]) {
+      await section.locator("form").evaluateAll((forms) => {
+        for (const form of forms) {
+          form.dispatchEvent(
+            new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+          );
+        }
+      });
+    }
+    expect((await limitSeen(page)).saves).toEqual([]);
+    expect(await saves(page)).toEqual([]);
+
+    await otherLimitWindow(page, {
+      project: true,
+      policy: { used_percent: 82, action: "move" },
+      silent: true,
+    });
+    await event(page, "other-window-saves");
+    await event(page, "settings-link-up");
+    await expect(page.locator(".core-status[data-core]")).toHaveCount(0, {
+      timeout: 20_000,
+    });
+
+    await expect
+      .soft(percent, "threshold draft after reconnect")
+      .toHaveValue("73");
+    await expect
+      .soft(tick(plan, home), "plan draft after reconnect")
+      .toBeChecked();
+    await expect(policy.getByRole("alert")).toContainText(limitWords.conflict);
+    await expect(plan.getByRole("alert")).toContainText(words.conflict);
+    await expect(limitSave).toBeDisabled();
+    await expect(planSave).toHaveCount(0);
+    expect((await limitSeen(page)).saves).toEqual([]);
+    expect(await saves(page)).toEqual([]);
+
+    await policy.getByRole("button", { name: limitWords.reload }).click();
+    await expect(percent).toHaveValue("82");
+    await plan.getByRole("button", { name: words.showNew }).click();
+    await expect(mode(plan, words.all)).toBeChecked();
+    await expect(policy.getByRole("alert")).toHaveCount(0);
+    await expect(plan.getByRole("alert")).toHaveCount(0);
+    expect((await limitSeen(page)).saves).toEqual([]);
+    expect(await saves(page)).toEqual([]);
+  },
+);
+
+test("@nightly-webkit ADE-1181 only a dirty threshold stays after the connection expires", async ({
+  page,
+}) => {
+  const limitWords = ru.accounts.limitPolicy;
+  const plan = await open(page, {
+    draftReconnect: true,
+    limitPolicy: true,
+    plan: list([row(work), row(studio)]),
+  });
+  const policy = page.locator("#project-limit-policy");
+  const percent = policy.getByLabel(limitWords.percent, { exact: true });
+  const limitSave = policy.getByRole("button", {
+    name: limitWords.save,
+    exact: true,
+  });
+  await policy.getByRole("radio", { name: limitWords.custom }).check();
+  await percent.fill("73");
+  await expect(limitSave).toBeEnabled();
+
+  await event(page, "settings-link-down");
+  await expect(page.locator(".core-status[data-core]")).toBeVisible();
+  await page.waitForTimeout(5_000);
+  await expect(plan).toHaveCount(0);
+  await expect(
+    page.locator(".project-settings").getByText(ru.handover.disconnected, {
+      exact: true,
+    }),
+  ).toHaveCount(1);
+  await expect(
+    policy.getByText(
+      "Нет связи с adehq. Несохранённые изменения остались здесь, сохранить их можно будет, когда она вернётся.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(percent).toHaveValue("73");
+  await expect(limitSave).toBeDisabled();
+});
