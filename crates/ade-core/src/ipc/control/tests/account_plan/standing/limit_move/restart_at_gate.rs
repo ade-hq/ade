@@ -2099,3 +2099,148 @@ async fn first_gate_write_during_close(restart: bool) {
     assert_eq!(scene.moves().len(), 1);
     assert!(!scene.core.service().gate_restart_held(scene.id(), 1));
 }
+
+async fn plan_removal_scene() -> Scene {
+    // Drive the same startup pass as the supervisor, with no periodic pass racing the case.
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    Scene::with_core(core).await
+}
+
+async fn cut_plan_removal_before_move(scene: &mut Scene) {
+    idle(
+        &scene.core,
+        &mut scene.role.peer,
+        &scene.role.terminal,
+        &scene.role.launch,
+    )
+    .await;
+    plan(
+        &scene.core,
+        &scene.pair.project,
+        &[(&scene.pair.second, None)],
+        &[],
+        true,
+    );
+    let (chosen, choice) = mpsc::sync_channel(1);
+    let (release, held) = mpsc::channel::<()>();
+    after_choice::set(&scene.pair.project, move |account| {
+        chosen.send(account.to_owned()).unwrap();
+        let _ = held.recv_timeout(BOUND);
+    });
+    let check = scene.enforce();
+    assert_eq!(
+        choice
+            .recv_timeout(BOUND)
+            .expect("the old core's pre-row choice"),
+        scene.pair.second.id
+    );
+    {
+        let db = store(&scene.core);
+        let db = db.lock().unwrap();
+        let ended = db.generation(scene.id(), 1).unwrap().unwrap();
+        assert!(ended.ended_at.is_some(), "{ended:?}");
+        assert_eq!(ended.end_reason, Some(EndReason::Closed));
+        assert_eq!(ended.survivors, crate::wire::terminals::Survivors::None);
+        let adapter = db.claude_generation(scene.id(), 1).unwrap().unwrap();
+        assert!(adapter.removed_from_plan);
+        assert!(adapter.binding.gate_stop.is_none());
+    }
+    assert!(scene.moves().is_empty(), "the stop precedes move admission");
+    assert_eq!(scene.generations(), [1]);
+    scene.stop_before_move_row(release, check).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_restart_after_account_removed_from_plan_chooses_once() {
+    use crate::ipc::control::tests::account_plan::keep_model::decisions;
+
+    let mut scene = plan_removal_scene().await;
+    let third = Account::register(
+        &scene.core,
+        &mut scene.owner,
+        "third",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    cut_plan_removal_before_move(&mut scene).await;
+    // The old choice no longer belongs to the plan that the restarted core will see.
+    third.reading(&scene.core, 20, scene.reset);
+    plan(
+        &scene.core,
+        &scene.pair.project,
+        &[(&third, None)],
+        &[],
+        true,
+    );
+    approve_claude_copy(&scene.core, &scene.pair.project, &[&third]);
+    let role = json!({"role": {"id": scene.role.id}});
+    let before = decisions(&scene.core, &role);
+
+    scene.restart().await;
+    let service = scene.core.service();
+    let pass = tokio::task::spawn_blocking(move || service.test_tick_gate_restarts());
+    let launch = scene.core.launches.recv_timeout(BOUND).unwrap_or_else(|_| {
+        panic!(
+            "ADE-1180: the restarted core must launch generation 2 on the allowed account; generations {:?}, moves {:?}",
+            scene.generations(),
+            scene.moves()
+        )
+    });
+    assert_resume(&launch, &third, &scene.role.launch);
+    let terminal = json!({"id": scene.id(), "generation": 2});
+    let successor = verified_claude(&scene.core, &terminal, &launch, true).await;
+    pass.await.unwrap();
+
+    let choices = decisions(&scene.core, &role);
+    assert_eq!(choices.len(), before.len() + 1, "{choices:?}");
+    assert_eq!(&choices[..before.len()], before.as_slice());
+    let moves = scene.moves();
+    let [moved] = moves.as_slice() else {
+        panic!("expected one automatic move after restart, got {moves:?}");
+    };
+    assert!(moved.op_id.is_none());
+    assert_eq!(moved.state, MoveState::Done);
+    assert_eq!(moved.generation, 1);
+    assert_eq!(moved.from_account_id, scene.pair.first.id);
+    assert_eq!(moved.to_account_id, third.id);
+    assert_eq!(moved.vendor_session_id, scene.role.launch.session);
+    assert_eq!(choices.last().unwrap()["op_id"], moved.move_id);
+
+    scene.core.service().test_tick_gate_restarts();
+    assert_eq!(scene.generations(), [1, 2]);
+    assert_eq!(scene.moves(), moves);
+    assert_eq!(decisions(&scene.core, &role), choices);
+    assert_no_launch(&scene.core);
+
+    drop(successor);
+    scene.restart().await;
+    scene.core.service().test_tick_gate_restarts();
+    assert_eq!(scene.generations(), [1, 2]);
+    assert_eq!(scene.moves(), moves);
+    assert_eq!(decisions(&scene.core, &role), choices);
+    assert_no_launch(&scene.core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_restart_keeps_a_role_stopped_if_its_account_is_back_in_plan() {
+    let mut scene = plan_removal_scene().await;
+    cut_plan_removal_before_move(&mut scene).await;
+    scene.automatic(true);
+    scene.restart().await;
+    let service = scene.core.service();
+    service.test_tick_gate_restarts();
+    service.test_tick_gate_restarts();
+
+    let mut window = scene.core.owner().await;
+    let tab = gate_restart_tab(&mut window, &scene).await;
+    assert_eq!(tab["state"], "exited", "{tab}");
+    assert_eq!(tab["agent"]["session"]["id"], scene.role.launch.session);
+    assert_eq!(scene.generations(), [1]);
+    assert!(scene.moves().is_empty());
+    assert_no_launch(&scene.core);
+}

@@ -2,6 +2,7 @@ use rusqlite::{Connection, params};
 
 use super::{
     EndReason, Millis, Store, StoreError,
+    account_plan::AccountPlanMode,
     entities::{read_many, sqlite_integer, unsigned},
 };
 use crate::wire::{
@@ -11,6 +12,11 @@ use crate::wire::{
 };
 
 pub(crate) type GateKey = (String, u64);
+
+pub(crate) enum GateContinuationStop {
+    Limit(AccountGateStop),
+    RemovedFromPlan,
+}
 
 pub(crate) fn recoverable(kind: LimitGateKind) -> bool {
     matches!(
@@ -73,7 +79,9 @@ impl Store {
             |row| Ok((row.get(0)?, unsigned(row.get(1)?)?)),
         )?;
         for (terminal, generation) in candidates {
-            let Some((role, stop)) = self.gate_continuation_source(&terminal, generation)? else {
+            let Some((role, GateContinuationStop::Limit(stop))) =
+                self.gate_continuation_source(&terminal, generation)?
+            else {
                 continue;
             };
             let Some(ended) = self
@@ -196,12 +204,12 @@ impl Store {
         Ok(())
     }
 
-    /// Identify the current stopped role and guard against later person intervention.
+    /// Identify the stopped role, guarding against later person intervention and a return to plan.
     pub(crate) fn gate_continuation_source(
         &self,
         terminal: &str,
         generation: u64,
-    ) -> Result<Option<(AdapterRole, AccountGateStop)>, StoreError> {
+    ) -> Result<Option<(AdapterRole, GateContinuationStop)>, StoreError> {
         let Some(tab) = self.terminal(terminal)?.filter(|tab| {
             tab.generation == generation
                 && tab.closed_at.is_none()
@@ -249,12 +257,28 @@ impl Store {
         if manual {
             return Ok(None);
         }
-        Ok(self
+        let Some(adapter) = self
             .claude_generation(terminal, generation)?
             .filter(|adapter| !adapter.stopped_by_person)
-            .and_then(|adapter| adapter.binding.gate_stop)
-            .filter(|stop| recoverable(stop.gate))
-            .map(|stop| (role, stop)))
+        else {
+            return Ok(None);
+        };
+        if let Some(stop) = adapter.binding.gate_stop {
+            return Ok(recoverable(stop.gate).then_some((role, GateContinuationStop::Limit(stop))));
+        }
+        if !adapter.removed_from_plan {
+            return Ok(None);
+        }
+        let Some(source) = self.claude_account(terminal, generation)? else {
+            return Ok(None);
+        };
+        // Check the stopped generation's own account against the current managed plan.
+        // A limit on an account that is back in the plan cannot continue a removal stop.
+        let saved = self.project_account_plan_in_snapshot(&role.project_id)?;
+        Ok((saved.mode == AccountPlanMode::Managed
+            && saved.plan.auto_move
+            && self.outside_plan(&saved.plan, &role.id, &source.account_id)?)
+        .then_some((role, GateContinuationStop::RemovedFromPlan)))
     }
 
     pub(crate) fn clear_gate_recovery_drain(

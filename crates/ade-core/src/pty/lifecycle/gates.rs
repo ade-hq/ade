@@ -1197,8 +1197,9 @@ impl Manager {
                 );
                 // The move comes after the stop: until it is over, the agent is down on purpose.
                 let mut moving = switching.then(|| self.gate_move(&session.id));
+                // A stop without a limit check records that the account left the plan.
                 let continue_gate = switching
-                    && check.as_ref().is_some_and(|check| {
+                    && check.as_ref().is_none_or(|check| {
                         crate::store::gate_continuations::recoverable(check.kind)
                     });
                 self.finish_generation(

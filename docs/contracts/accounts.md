@@ -905,6 +905,8 @@ A move from or to a plain home is refused before any check (5.5, `plain_home`): 
 
 When a restart cuts off automatic continuation after a project threshold or vendor limit stops an agent, adehq makes one fresh decision for the stopped generation using the current plan and limits, even if no move was recorded. It keeps any interrupted receipt. A person's stop or move, a newer generation, or a setting that turns automatic moves off rules out this decision. An exception for an account named by a person belongs to the original generation. If no account has room, the usual wait applies. If copying the conversation or paying extra needs consent, adehq shows the usual question or status and waits. The successor takes over the work and receives each waiting letter once.
 
+The same single decision follows when adehq stopped an agent because its account had left the project's plan and the core ended before the move. The session goes on with an account of the current plan only while its own account is still outside it. If that account is back, the agent stays stopped and the person starts it.
+
 An agent of Claude Code whose stop at the limit is proved without its idle report (5.2) may still go on by itself, so the core stops it only for a move that can bring its session along: it goes only to an account that can take its session. An account of another client in the project's plan is skipped with `unavailable`, and the next account is looked at. Without a target:
 
 - the agent keeps running, also in a managed plan, and its own wait for the reset goes on;
