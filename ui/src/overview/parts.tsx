@@ -62,7 +62,7 @@ export function Card(props: {
   count?: number;
   shortPreview?: boolean;
   foldedWorkingPreview?: boolean;
-  spendRoom?: "narrow" | "wide";
+  stripRoom?: "narrow" | "wide";
   head?: JSX.Element;
   children: JSX.Element;
 }) {
@@ -73,7 +73,7 @@ export function Card(props: {
       aria-labelledby={titleId}
       data-short-preview={props.shortPreview ? "" : undefined}
       data-folded-working-preview={props.foldedWorkingPreview ? "" : undefined}
-      data-spend-room={props.spendRoom}
+      data-limit-strip-room={props.stripRoom}
     >
       <div class="ov-head">
         {props.icon}
@@ -105,7 +105,7 @@ export const noValue = "—";
 
 /**
  * A block drawn as one row that opens in place (ADE-73, the v3 references'
- * «Нагрузка», «Деплой», «Worktree», «Модели», «Расход»): icon, title, a
+ * «Нагрузка», «Деплой», «Worktree», «Расход»): icon, title, a
  * one-line summary, the row's own links, and a chevron. Its button lies under
  * the whole row. The details below stay in the page while closed, only
  * hidden, so what reads them finds them.
@@ -117,10 +117,6 @@ export function RowBlock(props: {
   qualifier?: string;
   /** One line; `noValue` when there is nothing to show. */
   summary: string;
-  /** Raw identifier for the summary, shown on hover and read with it. */
-  summaryDescription?: string;
-  /** Shown where the row is too narrow for the summary, which is read out. */
-  brief?: string;
   /** The summary is a name, such as a server's: not translated, in mono. */
   literal?: boolean;
   /** Links and buttons of the row itself, before the chevron. */
@@ -134,7 +130,6 @@ export function RowBlock(props: {
 }) {
   const titleId = createUniqueId();
   const summaryId = createUniqueId();
-  const descriptionId = createUniqueId();
   const panelId = createUniqueId();
   return (
     <section
@@ -148,10 +143,7 @@ export function RowBlock(props: {
         aria-expanded={props.expanded ? "true" : "false"}
         aria-controls={panelId}
         aria-labelledby={titleId}
-        aria-describedby={
-          props.summaryDescription ? `${summaryId} ${descriptionId}` : summaryId
-        }
-        title={props.summaryDescription}
+        aria-describedby={summaryId}
         onClick={() => props.onToggle()}
       />
       <div class="ov-row-head">
@@ -175,29 +167,10 @@ export function RowBlock(props: {
             { literal: props.literal },
           ]}
           translate={props.literal ? "no" : undefined}
-          title={props.summaryDescription ?? props.summary}
+          title={props.summary}
         >
-          <Show when={props.brief} fallback={props.summary}>
-            {(brief) => (
-              <>
-                <span class="visually-hidden">{props.summary}</span>
-                <span class="ov-row-full" aria-hidden="true">
-                  {props.summary}
-                </span>
-                <span class="ov-row-brief" aria-hidden="true">
-                  {brief()}
-                </span>
-              </>
-            )}
-          </Show>
+          {props.summary}
         </span>
-        <Show when={props.summaryDescription}>
-          {(description) => (
-            <span id={descriptionId} hidden>
-              {description()}
-            </span>
-          )}
-        </Show>
         <Show when={props.end}>
           <span class="ov-row-end">{props.end}</span>
         </Show>

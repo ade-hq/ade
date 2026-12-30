@@ -5804,11 +5804,17 @@ export const ru: typeof en = {
         ramAmount: (tenths: number) => numbers.format(tenths / 10),
       },
     },
-    models: {
-      title: "Модели",
-    },
     spend: {
       title: "Расход",
+      period: "за 7 дней",
+      modelShare: "Модель / доля",
+      apiPrices: "По ценам API",
+      priceHelp:
+        "Столько стоила бы эта работа по ценам API. Это не счёт: подписка оплачивается отдельно.",
+      unpriced: (share: string) => `Без цены ${share} токенов.`,
+      details: "Подробнее",
+      total: "Всего",
+      cacheNote: "В общем числе токенов чтение кэша не учитывается.",
       tokens: (count: number) =>
         count < 1000
           ? counted(count, {
@@ -6866,11 +6872,8 @@ export const ru: typeof en = {
       empty: "Моделей нет",
     },
     card: {
-      spend: (period: string, tokens: string, price: string) =>
-        `${period}: ${tokens} · ${price}`,
       allLimits: "Все лимиты",
       allSpend: "Весь расход",
-      allModels: "Все модели",
     },
   },
   notifications: {

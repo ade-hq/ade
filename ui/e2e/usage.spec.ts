@@ -160,30 +160,13 @@ async function expectPriceLines(page: Page) {
   }
 }
 
-/** The overview's closed «Расход»: one line, whole, with what the price is. */
-async function expectSummaryLine(page: Page, says: RegExp) {
-  const summary = page.locator(".ov-spend .ov-row-summary");
-  const shown = summary.locator(
-    (page.viewportSize()?.width ?? 0) < 600 ? ".ov-row-brief" : ".ov-row-full",
-  );
-  await expect(shown).toHaveText(says);
+/** The merged overview summary may wrap between words, and must fit its card. */
+async function expectSpendSummary(summary: Locator, says: RegExp) {
+  await expect(summary).toHaveText(says);
+  await expectWholeForecastWords(summary);
   expect(
-    await shown.evaluate((text) => {
-      const line = text.parentElement as HTMLElement;
-      const range = document.createRange();
-      range.selectNodeContents(text);
-      const tops = [...range.getClientRects()].map(({ top }) =>
-        Math.round(top),
-      );
-      return {
-        lines: new Set(tops).size,
-        cut: line.scrollWidth > line.clientWidth,
-        tall:
-          line.clientHeight >
-          1.5 * Number.parseFloat(getComputedStyle(line).lineHeight),
-      };
-    }),
-  ).toEqual({ lines: 1, cut: false, tall: false });
+    await summary.evaluate((line) => line.scrollWidth > line.clientWidth),
+  ).toBe(false);
 }
 
 test.describe("the phone's first screen with the worst case set", () => {
@@ -739,7 +722,7 @@ for (const viewport of sizes) {
       await capture(page, info, "load");
     });
 
-    test("the overview's three cards and their links", async ({
+    test("the overview's Usage and Limits cards and their scoped links", async ({
       page,
     }, info) => {
       // «Агенты», hidden beside it, has a limits card of its own.
@@ -764,21 +747,18 @@ for (const viewport of sizes) {
           .locator('[data-account="demo-account-codex-1"] .ov-limit-window')
           .filter({ hasText: "Неделя" }),
       ).toContainText(/30\s%/);
-      await expect(page.locator(".ov-spend")).toContainText(
-        /7 д: .+ токенов · от .+ по ценам API/,
-      );
-      await expectSummaryLine(
-        page,
-        phone
-          ? /^7 д: .+ токенов · от [\d,]+\s\$ API$/
-          : /^7 д: .+ токенов · от [\d,]+\s\$ по ценам API$/,
+      const spend = page.locator(".ov-spend");
+      await expect(spend).toHaveCount(1);
+      await expect(page.locator('[data-block="models"]')).toHaveCount(0);
+      await expectSpendSummary(
+        spend.locator(".ov-row-summary"),
+        /токенов · .+ · .+ · .+/,
       );
       await toggle("spend");
-      await toggle("models");
-      await expect(page.locator(".ov-spend .ov-model")).toHaveCount(3);
-      const models = page.locator(".ov-models");
-      await expect(models.locator(".ov-model")).toHaveCount(3);
-      await expect(models).toContainText("Рейтинга пока нет");
+      await expect(spend.locator(".ov-spend-model")).toHaveCount(3);
+      await expect(
+        spend.getByRole("link", { name: "Весь расход" }),
+      ).toHaveCount(1);
       await capture(page, info, "overview-cards");
       if (!phone)
         await captureAt(page.locator(".ov-spend"), info, "overview-cards-end");
@@ -796,8 +776,7 @@ for (const viewport of sizes) {
           .getByRole("group", { name: "Разбивка" })
           .getByRole("button", { name: "По проектам" }),
       ).toHaveCount(0);
-      await overview();
-      await page.getByRole("link", { name: "Все модели" }).click();
+      await page.goto("/?section=resources&view=models&scope=demo-lotos");
       await expect(pressed(page, "Что показать")).toHaveText("Рейтинг моделей");
       await overview();
       await page.getByRole("link", { name: "Все лимиты" }).click();
@@ -2594,6 +2573,154 @@ async function expectWholeForecastWords(forecasts: Locator) {
   ).toEqual([]);
 }
 
+const spendFrames = [
+  { locale: "ru", width: 390, height: 844 },
+  { locale: "en", width: 390, height: 844 },
+  { locale: "ru", width: 1024, height: 900 },
+  { locale: "ru", width: 1200, height: 900 },
+  { locale: "ru", width: 1440, height: 900 },
+  { locale: "en", width: 1440, height: 900 },
+  { locale: "ru", width: 2560, height: 1440 },
+] as const;
+
+for (const { locale, width, height } of spendFrames) {
+  test(
+    `ADE-1149 Overview Usage in ${locale} at ${width}px`,
+    { tag: "@webkit" },
+    async ({ page }, info) => {
+      const ru = locale === "ru";
+      await page.setViewportSize({ width, height });
+      await page.addInitScript((language) => {
+        localStorage.setItem("ade.ui.language.v1", language);
+      }, locale);
+      const fixture = overviewFixture();
+      fixture.spend = {
+        ...fixture.spend,
+        total: {
+          counted_tokens: 1_600_000,
+          sessions: 29,
+          tokens: {
+            ...measures.tokens,
+            input_tokens: 900_000,
+            output_tokens: 300_000,
+            cache_write_tokens: 400_000,
+            cache_read_tokens: 400_000,
+          },
+          equivalent: {
+            ...measures.equivalent,
+            state: "partial",
+            amount_micros: 20_300_000,
+            unpriced_tokens: 380_000,
+          },
+        },
+        rows: (
+          [
+            {
+              key: {
+                kind: "model",
+                client: "claude_code",
+                model: "claude-opus-5-5",
+              },
+              counted: 701_000,
+              sessions: 14,
+              price: 14_200_000,
+              reads: 175_000,
+            },
+            {
+              key: { kind: "model", client: "codex", model: "gpt-5.6-sol" },
+              counted: 595_000,
+              sessions: 11,
+              price: 6_100_000,
+              reads: 149_000,
+            },
+            {
+              key: {
+                kind: "model",
+                client: "antigravity",
+                model: "gemini-4-neon-xhigh",
+              },
+              counted: 304_000,
+              sessions: 4,
+              price: 0,
+              reads: 76_000,
+            },
+          ] as const
+        ).map(
+          ({
+            key,
+            counted,
+            sessions,
+            price,
+            reads,
+          }): (typeof spend.rows)[number] => ({
+            key,
+            counted_tokens: counted,
+            sessions,
+            tokens: {
+              ...measures.tokens,
+              input_tokens: counted,
+              output_tokens: 0,
+              cache_read_tokens: reads,
+            },
+            equivalent: {
+              ...measures.equivalent,
+              state: price > 0 ? "priced" : "none",
+              amount_micros: price,
+              unpriced_tokens: price > 0 ? 0 : counted + reads,
+            },
+            rate_ids: [],
+          }),
+        ),
+      };
+      await addCoreBridge(page, coreBridge, fixture);
+      await page.goto(`/?project=${projectId}`);
+      await expectColumns(page);
+      const card = page.locator(".ov-spend");
+      const button = card.locator(".ov-disclosure-hit");
+      const summary = card.locator(".ov-spend-summary");
+      await expect(button).toHaveAttribute("aria-expanded", "false");
+      await expectSpendSummary(
+        summary,
+        /Claude Opus 5\.5 · GPT-5\.6 Sol · Gemini 4 Neon \(XHigh\)/u,
+      );
+      await expect(card.getByRole("table")).toBeHidden();
+      await expect(page.locator('[data-block="models"]')).toHaveCount(0);
+      if (width > 390) await expect(page.locator("#projects")).toBeVisible();
+      if (width !== 2560)
+        await captureAt(card, info, `ade-1149-${locale}-collapsed`);
+      await button.press("Enter");
+      const table = card.getByRole("table");
+      await expect(table.getByRole("rowheader")).toHaveText([
+        /Claude Opus 5\.5.*44\s?%/u,
+        /GPT-5\.6 Sol.*37\s?%/u,
+        /Gemini 4 Neon \(XHigh\).*19\s?%/u,
+        ru ? "Всего" : "Total",
+      ]);
+      await expect(table.locator("tbody tr > td:nth-child(3)")).toHaveText([
+        "14",
+        "11",
+        "4",
+      ]);
+      await expect(card.locator(".usage-kinds")).toBeHidden();
+      await card
+        .getByRole("button", { name: ru ? "По ценам API" : "At API prices" })
+        .press("Enter");
+      await expect(card.locator(".ov-price-explanation")).toContainText(
+        ru ? /Без цены 19\s% токенов\./u : "19% of tokens have no price.",
+      );
+      await card.locator("summary").press("Enter");
+      await expect(card.locator(".usage-kinds dd")).toHaveCount(4);
+      await expect(card.locator(".usage-kinds").first()).toBeVisible();
+      await expectWholeForecastWords(
+        card.locator(
+          ".ov-spend-table th, .ov-spend-table td, .ov-price-explanation, .usage-kinds",
+        ),
+      );
+      await captureAt(card, info, `ade-1149-${locale}-open`);
+    },
+  );
+}
+
 for (const viewport of forecastSizes) {
   test.describe(`limit forecasts and calendar usage at ${String(viewport.width)}px`, () => {
     test.use({ viewport });
@@ -2630,10 +2757,13 @@ for (const viewport of forecastSizes) {
       if (viewport.width > 390)
         await expect(page.locator("#projects")).toBeVisible();
       const card = page.locator(".ov-spend");
-      await expect(card.locator(".ov-row-brief")).toHaveText(
-        /^7 д: .+ токенов · от 0,66\s\$ API$/,
-      );
       await expectWholeForecastWords(card.locator(".ov-row-summary"));
+      await card.getByRole("button", { name: /^Расход/ }).click();
+      const total = card.locator("tfoot [data-price] > [aria-hidden]");
+      await expect(total).toHaveText(/^от 0,66\s\$/);
+      await expectWholeForecastWords(
+        card.locator(".ov-row-summary, .ov-spend-table th, .ov-spend-table td"),
+      );
       await captureAt(card, info, "overview-spend-partial");
 
       await open(page, "section=limits");
@@ -4517,10 +4647,10 @@ test.describe("ADE-938 limits card", () => {
         row.reading = { state: "none", why: "no_reading" };
     }
 
-    async function modelsSize(page: Page) {
+    async function usageSize(page: Page) {
       await page.evaluate(() => document.fonts.ready);
       return page
-        .locator('[data-block="models"] > .ov-card')
+        .locator('[data-block="spend"] > .ov-card')
         .evaluate((card) => {
           const { top, bottom, height } = card.getBoundingClientRect();
           const head = card.querySelector(".ov-row-head")!;
@@ -4536,40 +4666,40 @@ test.describe("ADE-938 limits card", () => {
     }
 
     test(
-      "three quota rows without notes keep Models at its content height",
+      "three quota rows without notes keep Usage at its content height",
       layoutTags,
       async ({ page }) => {
         await openCard(page, quotaRows);
         await expect(rows(page)).toHaveCount(3);
         await expect(rows(page).locator(".ov-limit-windows")).toHaveCount(3);
         await expect(rows(page).getByRole("status")).toHaveCount(0);
-        const size = await modelsSize(page);
+        const size = await usageSize(page);
         expect(Math.abs(size.height - size.natural)).toBeLessThanOrEqual(1);
       },
     );
 
     test(
-      "a live stale note leaves Models in place",
+      "a live stale note leaves Usage in place",
       layoutTags,
       async ({ page }) => {
         const accounts = await openCard(page, quotaRows);
         await expect(rows(page).locator(".ov-limit-windows")).toHaveCount(3);
-        const before = await modelsSize(page);
+        const before = await usageSize(page);
         const first = accounts[0]!;
         first.reading = { ...fresh(first), state: "stale", no_new_data: true };
         await replaceLimits(page, accounts);
         await expect(rows(page).getByText(/новых данных нет/)).toBeVisible();
-        expect(await modelsSize(page)).toEqual(before);
+        expect(await usageSize(page)).toEqual(before);
       },
     );
 
     test(
-      "two folded rows end level and add at most 32 px to Models",
+      "two folded rows end level and add at most 32 px to Usage",
       layoutTags,
       async ({ page }) => {
         await openCard(page);
         await expect(rows(page)).toHaveCount(2);
-        const size = await modelsSize(page);
+        const size = await usageSize(page);
         const bottom = await section(page).evaluate(
           (card) => card.getBoundingClientRect().bottom,
         );
@@ -4579,18 +4709,18 @@ test.describe("ADE-938 limits card", () => {
     );
 
     test(
-      "eight unfolded status rows leave Models at its content height",
+      "eight unfolded status rows leave Usage at its content height",
       layoutTags,
       async ({ page }) => {
         await openCard(page, statusRows);
         await expect(rows(page)).toHaveCount(3);
-        const folded = await modelsSize(page);
+        const folded = await usageSize(page);
         expect(folded.height).toBeGreaterThan(folded.natural);
         await section(page)
           .getByRole("button", { name: "Показать все (8)" })
           .click();
         await expect(rows(page)).toHaveCount(8);
-        const unfolded = await modelsSize(page);
+        const unfolded = await usageSize(page);
         expect(
           Math.abs(unfolded.height - unfolded.natural),
         ).toBeLessThanOrEqual(1);
@@ -4598,7 +4728,7 @@ test.describe("ADE-938 limits card", () => {
     );
 
     test(
-      "two working quota rows and more idle accounts leave Models at its content height",
+      "two working quota rows and more idle accounts leave Usage at its content height",
       layoutTags,
       async ({ page }) => {
         await openCard(page, (fixture) => {
@@ -4621,7 +4751,7 @@ test.describe("ADE-938 limits card", () => {
           section(page).getByRole("button", { name: "Показать все (8)" }),
         ).toBeVisible();
         await expect(section(page)).not.toHaveAttribute("data-short-preview");
-        const size = await modelsSize(page);
+        const size = await usageSize(page);
         expect(Math.abs(size.height - size.natural)).toBeLessThanOrEqual(1);
       },
     );
@@ -4661,24 +4791,25 @@ test.describe("ADE-938 limits card", () => {
     );
 
     test(
-      "pressing Show all moves Expense while the reopened limits reply is held",
+      "pressing Show all keeps Usage in its column while the reopened limits reply is held",
       { tag: "@webkit" },
       async ({ page }) => {
         await openCard(page, quotaRows);
-        const models = page.locator('[data-block="models"] > .ov-card');
+        const load = page.locator('[data-block="load"] > .ov-card');
         const spend = page.locator('[data-block="spend"] > .ov-card');
-        const expenseBeside = async () => {
-          const [expense, model] = await Promise.all([
+        const usageBeside = async () => {
+          const [expense, above] = await Promise.all([
             spend.boundingBox(),
-            models.boundingBox(),
+            load.boundingBox(),
           ]);
-          return expense && model
-            ? Math.abs(expense.width - model.width) < 1
+          return expense && above
+            ? Math.abs(expense.width - above.width) < 1 &&
+                Math.abs(expense.x - above.x) < 1
             : null;
         };
 
         await expect(rows(page)).toHaveCount(3);
-        await expect.poll(expenseBeside).toBe(false);
+        await expect.poll(usageBeside).toBe(true);
         await page.getByRole("tab", { name: "CI", exact: true }).click();
         await setHeld(page, true);
         const before = (await asked(page, "usage.limits")).length;
@@ -4691,21 +4822,21 @@ test.describe("ADE-938 limits card", () => {
           .getByRole("button", { name: "Показать все (8)" })
           .click();
         await expect(rows(page)).toHaveCount(8);
-        await expect.poll(expenseBeside).toBe(true);
+        await expect.poll(usageBeside).toBe(true);
 
         await setHeld(page, false);
-        await expect.poll(expenseBeside).toBe(true);
+        await expect.poll(usageBeside).toBe(true);
       },
     );
 
     test(
-      "the first quota reading in three status rows ends the Models stretch",
+      "the first quota reading in three status rows ends the Usage stretch",
       layoutTags,
       async ({ page }) => {
         const accounts = await openCard(page, statusRows);
         await expect(rows(page)).toHaveCount(3);
         await expect(rows(page).locator(".ov-limit-windows")).toHaveCount(0);
-        const before = await modelsSize(page);
+        const before = await usageSize(page);
         expect(before.height).toBeGreaterThan(before.natural);
         accounts[0]!.reading = {
           ...fresh(overviewFixture().limits.accounts[0]!),
@@ -4716,13 +4847,13 @@ test.describe("ADE-938 limits card", () => {
         };
         await replaceLimits(page, accounts);
         await expect(rows(page).locator(".ov-limit-windows")).toHaveCount(1);
-        const after = await modelsSize(page);
+        const after = await usageSize(page);
         expect(after.top).toBe(before.top);
         expect(Math.abs(after.height - after.natural)).toBeLessThanOrEqual(1);
       },
     );
     test(
-      "ADE-993 three working quota rows share the folded strip above Models",
+      "ADE-993 three working quota rows share the folded strip above Usage",
       layoutTags,
       async ({ page }) => {
         await openCard(page, (fixture) => {
@@ -4740,7 +4871,7 @@ test.describe("ADE-938 limits card", () => {
           }
         });
         await expect(rows(page).locator(".ov-limit-windows")).toHaveCount(3);
-        const models = await modelsSize(page);
+        const usage = await usageSize(page);
         const { added, bottom, titleShift } = await section(page).evaluate(
           (card) => {
             const grid = card.closest(".ov-grid")!;
@@ -4777,19 +4908,23 @@ test.describe("ADE-938 limits card", () => {
           Math.abs(titleShift),
           "CI and Limits titles keep their alignment when the strip is shared",
         ).toBeLessThanOrEqual(1);
-        expect(Math.abs(models.height - models.natural)).toBeLessThanOrEqual(1);
-        expect(Math.abs(models.bottom - bottom)).toBeLessThanOrEqual(1);
+        expect(Math.abs(usage.height - usage.natural)).toBeLessThanOrEqual(1);
+        expect(Math.abs(usage.bottom - bottom)).toBeLessThanOrEqual(1);
       },
     );
 
     test(
-      "ADE-993 r1 hidden Expense leaves the narrow folded strip empty",
+      "ADE-993 r1 hidden Usage leaves the narrow folded strip empty",
       layoutTags,
       async ({ page }) => {
         await page.addInitScript((key) => {
           localStorage.setItem(
             key,
-            JSON.stringify({ order: [], hidden: ["spend"], span: {} }),
+            JSON.stringify({
+              order: [],
+              hidden: ["models", "spend"],
+              span: {},
+            }),
           );
         }, `ade.ui.overview.v1:${projectId}`);
         await openCard(page, (fixture) => {
@@ -4813,7 +4948,7 @@ test.describe("ADE-938 limits card", () => {
           "",
         );
         await expect(section(page)).toHaveAttribute(
-          "data-spend-room",
+          "data-limit-strip-room",
           "narrow",
         );
         await expect(grid).toHaveAttribute("data-limit-strip-tracks", "");
@@ -4840,14 +4975,16 @@ test.describe("ADE-938 limits card", () => {
         });
         expect(
           Math.max(...added.slice(1)),
-          "Worktree and Load keep their content height when Expense is hidden",
+          "Worktree and Load keep their content height when Usage is hidden",
         ).toBeLessThanOrEqual(1);
         expect(added[0]!).toBeLessThanOrEqual(1);
-        const models = await modelsSize(page);
+        const load = await grid
+          .locator('[data-block="load"] > .ov-card')
+          .boundingBox();
         const limitsBottom = await section(page).evaluate(
           (card) => card.getBoundingClientRect().bottom,
         );
-        expect(limitsBottom - models.bottom).toBeGreaterThan(1);
+        expect(limitsBottom - (load!.y + load!.height)).toBeGreaterThan(1);
       },
     );
   });

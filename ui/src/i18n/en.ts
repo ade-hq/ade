@@ -5770,11 +5770,17 @@ export const en = {
         ramAmount: (tenths: number) => numbers.format(tenths / 10),
       },
     },
-    models: {
-      title: "Models",
-    },
     spend: {
       title: "Usage",
+      period: "last 7 days",
+      modelShare: "Model / share",
+      apiPrices: "At API prices",
+      priceHelp:
+        "What this work would cost at API prices. This is not a bill: a subscription is paid separately.",
+      unpriced: (share: string) => `${share} of tokens have no price.`,
+      details: "Details",
+      total: "Total",
+      cacheNote: "The token total excludes cache reads.",
       tokens: (count: number) =>
         count < 1000
           ? counted(count, {
@@ -6821,11 +6827,8 @@ export const en = {
       empty: "No models",
     },
     card: {
-      spend: (period: string, tokens: string, price: string) =>
-        `${period}: ${tokens} · ${price}`,
       allLimits: "All limits",
       allSpend: "All usage",
-      allModels: "All models",
     },
   },
   notifications: {

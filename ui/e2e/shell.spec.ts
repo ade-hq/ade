@@ -743,8 +743,8 @@ test.describe("Blocks that open in place at 1440x900", () => {
 test.describe("Overview layout at 1440x900", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  // A layout saved on this device for Лотос: CI first, «Модели» hidden,
-  // «Расход» before it, and an id the registry no longer knows.
+  // A legacy layout for Лотос: CI first, both usage cards hidden,
+  // and an id the registry no longer knows.
   const key = `ade.ui.overview.v1:${lotos}`;
   const stored = JSON.stringify({
     order: [
@@ -759,7 +759,7 @@ test.describe("Overview layout at 1440x900", () => {
       "models",
       "gone",
     ],
-    hidden: ["models"],
+    hidden: ["models", "spend"],
     span: {},
   });
   const cells = (page: Page) =>
@@ -774,6 +774,9 @@ test.describe("Overview layout at 1440x900", () => {
       name: "Модели",
       exact: true,
     });
+
+  const spend = (page: Page) =>
+    page.getByRole("heading", { level: 3, name: /^Расход/ });
 
   test("a stored layout renders in its order with a block hidden", async ({
     page,
@@ -791,9 +794,9 @@ test.describe("Overview layout at 1440x900", () => {
       "worktree",
       "load",
       "deploy",
-      "spend",
     ]);
     await expect(models(page)).toHaveCount(0);
+    await expect(spend(page)).toHaveCount(0);
     const box = async (name: string) => {
       const found = await page
         .getByRole("region", { name, exact: true })
@@ -817,11 +820,13 @@ test.describe("Overview layout at 1440x900", () => {
     );
     await openOverview(page, lotos);
     await expect(models(page)).toHaveCount(0);
+    await expect(spend(page)).toHaveCount(0);
 
     await page.getByRole("tab", { name: "Настройки", exact: true }).click();
     await page.getByRole("button", { name: "Сбросить расположение" }).click();
     await page.getByRole("tab", { name: "Обзор", exact: true }).click();
-    await expect(models(page)).toBeVisible();
+    await expect(models(page)).toHaveCount(0);
+    await expect(spend(page)).toBeVisible();
     expect(await cells(page)).toEqual([
       "pm",
       "waiting",
@@ -829,9 +834,8 @@ test.describe("Overview layout at 1440x900", () => {
       "limits",
       "worktree",
       "load",
-      "deploy",
-      "models",
       "spend",
+      "deploy",
     ]);
     expect(await page.evaluate((name) => localStorage.getItem(name), key)).toBe(
       null,

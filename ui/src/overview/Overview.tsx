@@ -32,13 +32,11 @@ import {
   besideLimits,
   placeBlocks,
   projectLayout,
-  type ModelsPlacement,
   type PlacedBlock,
 } from "./layout";
 import { LimitsCard } from "./LimitsCard";
 import type { OverviewLinks } from "./links";
 import { LoadCard } from "./LoadCard";
-import { ModelsCard } from "./ModelsCard";
 import {
   OverviewSourceContext,
   type DeployTarget,
@@ -146,9 +144,9 @@ function Deploy(props: {
 /**
  * The blocks that read a team; single-agent mode has none (adapters.md 9).
  * As v3-single (ADE-73), its agent's card and «Ждёт вас» stand above the
- * grid, «Лимиты агента» takes the limits' place, and there is no «Модели».
+ * grid, «Лимиты агента» takes the limits' place.
  */
-const teamBlocks: readonly BlockId[] = ["pm", "waiting", "limits", "models"];
+const teamBlocks: readonly BlockId[] = ["pm", "waiting", "limits"];
 
 function Blocks(props: {
   project: Project;
@@ -174,10 +172,6 @@ function Blocks(props: {
     () => props.project.id,
     () => props.open,
   );
-  const [modelsPlacement, setModelsPlacement] = createSignal<{
-    projectId: string;
-    place: ModelsPlacement;
-  }>();
 
   /** Each block's content, by its id in the registry (blocks.ts). */
   const render: Record<BlockId, () => JSX.Element> = {
@@ -273,9 +267,6 @@ function Blocks(props: {
             projectId={props.project.id}
             open={props.open}
             terminals={props.coreTeam?.controls.terminals()}
-            onModelsPlacement={(projectId, place) =>
-              setModelsPlacement({ projectId, place })
-            }
           />
         }
       >
@@ -308,7 +299,6 @@ function Blocks(props: {
         )}
       </Show>
     ),
-    models: () => <ModelsCard projectId={props.project.id} open={props.open} />,
     spend: () => <SpendCard projectId={props.project.id} open={props.open} />,
   };
 
@@ -336,11 +326,7 @@ function Blocks(props: {
   });
   const placed = createMemo(() => {
     const blocks = placeBlocks(projectLayout(props.project.id), shown);
-    const models = modelsPlacement();
-    return besideLimits(
-      asking() ? favourWaiting(blocks) : blocks,
-      models?.projectId === props.project.id ? models.place : "below",
-    );
+    return besideLimits(asking() ? favourWaiting(blocks) : blocks);
   });
   const placement = (id: BlockId) =>
     placed().blocks.find((item) => item.id === id);
@@ -355,20 +341,12 @@ function Blocks(props: {
   };
   // A block that spans rows runs down to the last of them (overview.css).
   const tall = (id: BlockId) => (placement(id)?.rows ?? 1) > 1;
-  const packedLimitRow = () => {
-    const packed = placed().spendColumn;
-    const limits = placement("limits");
-    return packed && limits
-      ? `${String(limits.row + 1)} / span ${String(packed.limitRows)}`
-      : undefined;
-  };
 
   return (
     <div
       class="ov-grid"
       data-limit-strip-tracks={placed().sharedLimitRows ? "" : undefined}
-      data-pack-spend={placed().spendColumn ? "" : undefined}
-      data-spend-default-split={
+      data-limit-default-split={
         placement("ci")?.columns === blockSpec("ci").span.columns
           ? ""
           : undefined
@@ -376,9 +354,6 @@ function Blocks(props: {
       style={{
         "--ov-rows": placed().rows.join(" "),
         "--ov-shared-limit-rows": placed().sharedLimitRows?.join(" "),
-        "--ov-packed-rows": placed().spendColumn?.rows.join(" "),
-        "--ov-packed-limit-row": packedLimitRow(),
-        "--ov-packed-spend-span": placed().spendColumn?.columns,
       }}
     >
       {/* Keyed by id, so a block keeps its state when the layout moves it. */}
