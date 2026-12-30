@@ -395,6 +395,9 @@ const TELLS_NO_PAYER: &str = "codex-tells-no-payer";
 /// An override for the stand-in's answer to account/rateLimits/read.
 const CODEX_LIMIT_ANSWER: &str = "codex-limit-answer.json";
 
+/// An override for the stand-in's answer to account/read.
+const CODEX_ACCOUNT_ANSWER: &str = "codex-account-answer.json";
+
 /// In the account's folder: who this Codex says is signed in, instead of ChatGPT.
 const SIGNED_IN_WITH: &str = "codex-signed-in-with";
 
@@ -405,6 +408,11 @@ const ANOTHER_PROVIDER: &str = "another provider";
 /// What `account/read` answers.
 fn codex_account(ctx: &ProcCtx) -> Value {
     let home = ctx.environment().get(OsStr::new("CODEX_HOME"));
+    if let Some(answer) =
+        home.and_then(|home| fs::read(Path::new(home).join(CODEX_ACCOUNT_ANSWER)).ok())
+    {
+        return serde_json::from_slice(&answer).unwrap();
+    }
     let named = home.and_then(|home| fs::read_to_string(Path::new(home).join(SIGNED_IN_WITH)).ok());
     let account = match named.as_deref() {
         Some(NOBODY | ANOTHER_PROVIDER) => Value::Null,
