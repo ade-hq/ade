@@ -702,14 +702,23 @@ pub(crate) fn untold(service: &Service, store: &mut Store) -> bool {
         .map_err(|_| internal())
         .and_then(|tabs| {
             tabs.iter().try_for_each(|terminal| {
-                let moved = lost_in_a_move(store, terminal).map_err(|_| internal())?;
-                own_stop(service, store, terminal, moved)
+                tell_untold(service, store, terminal).map_err(|_| internal())
             })
         });
     if told.is_err() {
         service.trace("tasks.own_stop_failed");
     }
     told.is_ok()
+}
+
+pub(crate) fn tell_untold(
+    service: &Service,
+    store: &mut Store,
+    terminal: &str,
+) -> Result<(), StoreError> {
+    let moved = lost_in_a_move(store, terminal)?;
+    own_stop(service, store, terminal, moved)
+        .map_err(|_| StoreError::InvalidData("task stop notice failed"))
 }
 
 /// Whether the agent ended within a move or a handover of the core's own that has failed, as

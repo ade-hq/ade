@@ -333,6 +333,7 @@ pub(super) enum ManagedSource {
     Prompt(super::moves::PromptKey),
     Idle(Option<i64>),
     Gate,
+    GateRestart,
     Ended,
 }
 
@@ -446,7 +447,10 @@ impl Manager {
         let operations = self.project_role_operations(&project);
         let id = Uuid::now_v7();
         let antigravity_pin = if args.source.stands()
-            || matches!(args.source, ManagedSource::Gate)
+            || matches!(
+                args.source,
+                ManagedSource::Gate | ManagedSource::GateRestart
+            )
             || args.pick.selected.tuple.client == crate::wire::agents::AccountClient::Antigravity
         {
             self.check_successor(service, store, &args, (&project, id))?
@@ -545,7 +549,17 @@ impl Manager {
                     if process.generation == args.generation
                         && super::moves::managed_idle(self, &session, process, &source, input)
                         && process.writer.check_handover_idle(input, true) => {}
-                (ManagedSource::Gate, None) => {
+                (ManagedSource::Gate | ManagedSource::GateRestart, None) => {
+                    if matches!(args.source, ManagedSource::GateRestart)
+                        && !super::gate_restart::still_eligible(
+                            service,
+                            &db,
+                            &terminal.id,
+                            args.generation,
+                        )?
+                    {
+                        return Err(stale());
+                    }
                     check_respawn(&current, args.generation)?;
                     let account = snapshot.from.account_id.as_deref().ok_or_else(stale)?;
                     if !managed_plan::source_blocked(
@@ -562,7 +576,10 @@ impl Manager {
                 _ => return Err(stale()),
             }
             let mut row = unattended_record(&args, id, &terminal.id, snapshot, pack_dir);
-            if matches!(args.source, ManagedSource::Gate) {
+            if matches!(
+                args.source,
+                ManagedSource::Gate | ManagedSource::GateRestart
+            ) {
                 row.request.gate_stop = source.binding.gate_stop.filter(|stop| {
                     stop.gate == crate::wire::accounts::LimitGateKind::ProjectThreshold
                 });
@@ -1598,9 +1615,25 @@ impl Flow<'_> {
             active(&db, &self.row)?;
             let role = live_role(&db, &self.row.role_id).map_err(|_| stale())?;
             let terminal = role_terminal(&db, &role).map_err(|_| stale())?;
+            let restarting_gate = self.unattended()
+                && self.pick.is_some()
+                && self
+                    .service
+                    .gate_restart_held(&terminal.id, self.row.from_generation);
+            if restarting_gate
+                && !super::gate_restart::still_eligible(
+                    self.service,
+                    &db,
+                    &terminal.id,
+                    self.row.from_generation,
+                )?
+            {
+                return Err(stale());
+            }
             if terminal.id != self.row.terminal_id
                 || terminal.generation != self.row.from_generation
-                || terminal.state != State::Exited
+                || !(terminal.state == State::Exited
+                    || restarting_gate && terminal.state == State::Lost)
                 || session.running().is_some()
             {
                 return Err(stale());

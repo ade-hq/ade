@@ -350,7 +350,6 @@ pub(in crate::pty::lifecycle) fn end(
         None => "The client of the account that could take this agent works on a key there",
     };
     let at = now();
-    store.clear_move_block(&row.id, at).map_err(store_failure)?;
     let block = AccountMoveBlocked {
         block_id: uuid::Uuid::now_v7().to_string(),
         terminal_id: row.id.clone(),
@@ -371,7 +370,10 @@ pub(in crate::pty::lifecycle) fn end(
         ..MoveLetter::default()
     };
     store
-        .record_move_block_with_letter(&block, &role.id, at, &letter)
+        .finish_gate_wait((&row.id, generation), |store| {
+            store.clear_move_block(&row.id, at)?;
+            store.record_move_block_with_letter(&block, &role.id, at, &letter)
+        })
         .map_err(store_failure)?;
     crate::tasks::ended::no_account(
         service,
