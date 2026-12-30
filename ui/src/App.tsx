@@ -16,6 +16,7 @@ import {
 } from "solid-js";
 import { ConsentRouteProvider } from "./actions/consent-route";
 import { FullLimitConfirmationProvider } from "./core/FullLimitConfirmation";
+import { ReadWaitingMailProvider } from "./core/ReadWaitingMail";
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
 import { tellDesktopMenu, watchDesktopMenu } from "./core/desktop-menu";
 import {
@@ -396,10 +397,10 @@ export function App(props: {
   /** Where a row of «Обзор» leads. */
   const openWaiting: WaitingOpeners = {
     task: (projectId, taskKey) => palette.ctx.do.openTask(projectId, taskKey),
-    terminal(projectId, terminalId) {
+    terminal(projectId, terminalId, reveal) {
       palette.ctx.do.openProject(projectId, "terminals");
       terminalsHosts.whenShown(projectId, (host) =>
-        host.showTerminal(terminalId),
+        host.showTerminal(terminalId, undefined, reveal),
       );
     },
     letters(projectId, terminal) {
@@ -775,7 +776,16 @@ export function App(props: {
     <WaitingContext value={waiting}>
       <ConsentRouteProvider route={consentRoute()}>
         <FullLimitConfirmationProvider>
-          {renderShell()}
+          <ReadWaitingMailProvider
+            client={() => source.core?.terminalClient()}
+            accounts={() => source.core?.accounts()?.list()}
+            reread={(client, tab) =>
+              source.core?.rereadTerminal(client, tab.id, tab.project_id) ??
+              Promise.resolve(false)
+            }
+          >
+            {renderShell()}
+          </ReadWaitingMailProvider>
         </FullLimitConfirmationProvider>
       </ConsentRouteProvider>
     </WaitingContext>

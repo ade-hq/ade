@@ -493,6 +493,34 @@ export function createCoreStore(
     ]);
   }
 
+  /** Reconcile one tab after its mailbox press loses a race. */
+  async function rereadTerminal(
+    client: CoreClient,
+    terminalId: string,
+    projectId: string | null,
+  ) {
+    const subscription = current;
+    const sub = subscription?.sub;
+    if (subscription?.client !== client || sub === undefined) return false;
+    const before = terminals().find((tab) => tab.id === terminalId);
+    const result = await client.request(
+      "terminal.list",
+      projectId === null ? {} : { project_id: projectId },
+      undefined,
+      { read: true },
+    );
+    if (current !== subscription || subscription.sub !== sub) return false;
+    const fresh = result.terminals.find((tab) => tab.id === terminalId);
+    setTerminals((items) => {
+      // A terminal event or a fresh snapshot during the read already supplied this tab.
+      if (items.find((tab) => tab.id === terminalId) !== before) return items;
+      if (!fresh) return items.filter((tab) => tab.id !== terminalId);
+      if (before && fresh.generation < before.generation) return items;
+      return upsert(items, fresh, id);
+    });
+    return true;
+  }
+
   async function readHeldWork(projectId: string) {
     const subscription = current;
     const sub = subscription?.sub;
@@ -731,6 +759,7 @@ export function createCoreStore(
     rolesReady,
     heldWork,
     readHeldWork,
+    rereadTerminal,
     rememberRole,
     clientVersions,
     installs,

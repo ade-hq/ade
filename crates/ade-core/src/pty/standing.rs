@@ -602,6 +602,7 @@ impl Manager {
             return Err(look_again());
         }
         let args = RelaunchArgs {
+            read_mail: None,
             local: None,
             sandbox: None,
             profile: None,

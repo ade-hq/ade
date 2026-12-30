@@ -2040,12 +2040,27 @@ impl Service {
                 result?
             }
             Request::AgentRelaunch(call) => {
+                if call.args.read_mail.is_some() && !late_waits.read_waiting_mail {
+                    return Err(error(
+                        ErrorCode::Unsupported,
+                        "This connection cannot ask an agent to read waiting mail",
+                        false,
+                        json!({"what": "read_waiting_mail"}),
+                    ));
+                }
                 let store = self.store_handle().ok_or_else(internal)?;
-                let attempt = refused_starts::Attempt::relaunch(
-                    &store.lock().expect("store poisoned"),
-                    caller,
-                    &call.args,
-                );
+                let attempt = call
+                    .args
+                    .read_mail
+                    .is_none()
+                    .then(|| {
+                        refused_starts::Attempt::relaunch(
+                            &store.lock().expect("store poisoned"),
+                            caller,
+                            &call.args,
+                        )
+                    })
+                    .flatten();
                 let result = self.pty.relaunch_role(
                     self,
                     &store,

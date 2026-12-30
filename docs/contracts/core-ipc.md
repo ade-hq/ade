@@ -404,6 +404,8 @@ Behaviour cases. Some guarantees concern sequences, which a schema cannot check.
 
 R4, R6 and R11 need session containment, which on Linux is the platform's fallback without a user manager (platform.md 1.5).
 
+The `read_waiting_mail` feature requires `unread_wait`, `agents` and `accounts`, for the owner and an authorized paired phone. With it, a terminal can project `read_waiting_mail: true` alongside its owner-facing unread wait, deaf mark, current generation, verified vendor session and bound account. These are the values for a press. A stopped role can project `mail_work_after`, the timestamp from which its work row may show. Apply both projections to terminal replies, snapshots and events. Clients connected without the feature have Open Letters and their ordinary Start flow.
+
 ## 3. Authentication hooks
 
 ### 3.1 S1: the owner's endpoint and the peer check
@@ -1936,6 +1938,8 @@ On `agent.relaunch`, omitted `model` and `effort` keep the role's saved settings
 
 Refusal changes publish the normal `terminal.updated` for each affected display tab, or `role.updated` for a roster-only target. `terminal.added` and `terminal.updated` share the existing `terminal_upserted` body. `role.added` and `role.updated` both use `adapter_role_data`. Apply the same per-connection projection to both names of each pair, to list and read replies, to initial and resync snapshots, to live delivery and journal replay, and to any other reply or event that embeds a `Terminal` or `AdapterRole`. A page without `refused_starts` receives the existing names and payloads with `refused_starts` and the derived `start_refused` wait omitted. It still receives any pre-existing primary wait. This also applies to older pages that negotiated every earlier feature.
 
+**Read waiting mail.** With the negotiated feature the owner can send `agent.relaunch` with `session: "resume"`, `expect_generation`, `expect_account_id` and `read_mail` set to the current verified vendor session ID. A request with that combination and its `role_id` is valid. An account selection, launch prompt, model or effort override, forced/fresh launch, grace or wait override, mode/profile/client override, plan rerouting, handover or recovery override makes it invalid. Ordinary approval and same-account limit-confirmation terms keep their existing shape. The role terminal and account are looked up again under the lifecycle fence. Successful settlement with the original generation means the letters were already taken or its open wait covers them. A successful replacement means the process started with the first mailbox message. Delivery to the agent is still reported by the mail path. Repeating the operation ID uses the existing receipt.
+
 ### 13.3 Errors
 
 `AdapterErrorCode`:
@@ -1944,6 +1948,7 @@ Refusal changes publish the normal `terminal.updated` for each affected display 
 - `single_agent_project`: not retryable, not admitted.
 - `not_resumable`: not retryable. `details.reason` is `pending`, `unverified`, `missing`, `lease_held` (adapters.md 5.1, I4), `client_too_old`, when the client is below the version that can resume the session or its version is unknown (adapters.md 4.1, 4.4, 4.5 "Version"), `hooks_disabled`, when the client's settings switch its hooks off (adapters.md 4.1, 4.4 "Hooks off"), both with the client in `details.client`, or `outside_authority`, when the owner gave the session to an outside launcher (recovery.md). `lease_held` carries `terminal: {id, client, position}` when a plain terminal has the conversation open (adapters.md I4); it is named as its tab is, for example "Codex · 3" for position 2. Not admitted when a check before the stop fails. `lease_held` at the spawn after an `agent.relaunch` stop is admitted: the stop took effect, and the tab stays `exited`.
 - `session_busy`: retryable once the other generation ends, not admitted.
+- A mailbox press can return `permission_denied` with `reason: "owner_only"`, `unsupported` with `what: "read_waiting_mail"`, `generation_mismatch`, `not_resumable` with `session_mismatch` or `source_not_settled`, `conflict` with `account_changed`, or `not_idle` with `draft_possible`, `queued_input` or no reason for a busy source. The existing same-account payer, limits and approval answers still apply.
 - `role_tab`: not retryable, not admitted. Returned by `terminal.close` and `terminal.respawn` on a role tab, which `role.remove` and `agent.relaunch` replace.
 - `not_idle`: retryable, admitted. `agent.relaunch` with `wait_ms` above 0 saw no confirmed idle in time, and the generation keeps running (adapters.md 6.1, 8).
 

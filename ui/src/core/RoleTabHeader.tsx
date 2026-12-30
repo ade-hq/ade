@@ -18,8 +18,8 @@ import { RestartIcon, SwapIcon } from "../team/icons";
 import { createMinuteClock, createStopClock, holderMark } from "../team/stop";
 import { backgroundWords } from "./background";
 import { settingText } from "./settings-registry";
-import { useControlActions } from "./ApprovalRows";
 import { useConsentRoute } from "../actions/consent-route";
+import { ReadWaitingMailButton } from "./ReadWaitingMail";
 import {
   canAskAboutFullLimit,
   supportsFullLimit,
@@ -618,7 +618,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
       : undefined;
   // control.md section 10: the set, the starter, a keep and the launch.
   const control = useRoleControl(() => props.terminal.agent?.role_id);
-  const controlActions = useControlActions();
   const recovery = useRoleRecovery(() => props.terminal.agent?.role_id);
   const back = () => comesBack(props.terminal, recovery());
   const namesReset = () => {
@@ -2975,20 +2974,24 @@ function createRoleTab(props: RoleTabHeaderProps) {
     () => props.terminal,
     () => props.task,
   );
-  const deafAdvice = () => {
-    const seatPending =
-      props.controls.client()?.welcome.features.includes("control") &&
-      !controlActions()?.rolesReady();
-    return deaf() &&
-      agent().state !== "at_limit" &&
-      !seatPending &&
-      deafConcerns() === "person"
-      ? text.deafAdvice
-      : undefined;
-  };
   /** Nothing to do, so it is said among the notes and not as a warning. */
-  const deafTeamTold = () =>
-    deaf() && deafConcerns() === "team" ? text.deafTeamTold : undefined;
+  const deafQuiet = () =>
+    deaf() &&
+    (deafConcerns() !== "person" || props.terminal.waits?.reason !== "unread");
+  const canReadMail = () =>
+    deaf() && !deafQuiet() && props.terminal.read_waiting_mail;
+  const [showMailResult, setShowMailResult] = createSignal(false);
+  let mailStatus: HTMLParagraphElement | undefined;
+  createEffect(canReadMail, (available) => {
+    if (available) setShowMailResult(true);
+  });
+  const mailStatusText = () => {
+    if (deafQuiet()) return text.deafIdle;
+    if (!showMailResult() || canReadMail()) return "";
+    return props.terminal.unread_mail
+      ? strings.waiting.readMail.waiting
+      : strings.waiting.readMail.read;
+  };
   // Follow roleNotes order within a tone. The launch already has its own chip.
   const warnings = createMemo(() => {
     const lines: { words: string; tone: "danger" | "warn" | "notice" }[] = [];
@@ -3012,8 +3015,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
         words: recovery,
         tone: back()?.kind === "failed" ? "danger" : "warn",
       });
-    const advice = deafAdvice();
-    if (advice) lines.push({ words: advice, tone: "notice" });
     const gate = gateReason();
     if (gate) lines.push({ words: gate, tone: "warn" });
     const kind = hookProblem();
@@ -3067,13 +3068,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
             </Show>
           </p>
         )}
-      </Show>
-      {/* At a limit a message only meets the limit again. */}
-      <Show when={deafAdvice()}>
-        {(advice) => <p class="role-tab-notice">{advice()}</p>}
-      </Show>
-      <Show when={deafTeamTold()}>
-        {(told) => <p class="role-tab-notice muted">{told()}</p>}
       </Show>
       {/* ADE-75: why a ceiling or a project share holds the role. */}
       <Show when={gateReason()}>
@@ -4031,6 +4025,22 @@ function createRoleTab(props: RoleTabHeaderProps) {
           </div>
         </div>
       </div>
+      <ReadWaitingMailButton
+        terminal={canReadMail() ? props.terminal : undefined}
+        onGone={() => mailStatus?.focus({ preventScroll: true })}
+      />
+      <p
+        class={
+          mailStatusText()
+            ? "muted read-waiting-mail-status role-tab-notice"
+            : "muted read-waiting-mail-status"
+        }
+        role="status"
+        tabindex={-1}
+        ref={(element) => (mailStatus = element)}
+      >
+        {mailStatusText()}
+      </p>
       <Show when={firstWarning()}>
         {(line) => (
           <button

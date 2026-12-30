@@ -67,6 +67,7 @@ impl Manager {
             check_target(&store, &role, &row, self.session(&row)?.as_ref())?;
             let account = resume_source(&store, &row, binding)?;
             RelaunchArgs {
+                read_mail: None,
                 role_id: role.id,
                 expect_generation: row.generation,
                 session: AdapterSessionMode::Resume,

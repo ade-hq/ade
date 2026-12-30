@@ -27,6 +27,9 @@ const words = {
     open: /Открыть письма/,
     letters: "Письма",
     queued: "Ждёт агента",
+    read: "Дать прочитать",
+    changed: "Письма уже прочитаны или агент занят. Список обновлён.",
+    deaf: "не слышит сообщения",
   },
   en: {
     row: "Разработчик 2 has not read 3 messages from the team",
@@ -34,6 +37,10 @@ const words = {
     open: /Open Letters/,
     letters: "Letters",
     queued: "Waiting for the agent",
+    read: "Have it read them",
+    changed:
+      "The letters were already read, or the agent is busy. The list is up to date now.",
+    deaf: "does not hear messages",
   },
 };
 
@@ -48,14 +55,15 @@ const reads: Common_Terminal = {
     session: { ...source.agent!.session, verification: "verified" },
   },
 };
-const waits: Common_Terminal = {
+const waits = {
   ...reads,
+  read_waiting_mail: true as const,
   unread_mail: true,
   unread_mail_count: 3,
   unread_mail_from_owner: false,
   waits: {
     id: "unread:1:1796718330000",
-    reason: "unread",
+    reason: "unread" as const,
     since: ago(12),
   },
 };
@@ -127,6 +135,8 @@ for (const language of ["ru", "en"] as const)
         sessions: [],
         consents: [],
         ...setup,
+        launches: ["wait_over"],
+        recordTerminalLists: true,
         roles: setup.roles.map((role) =>
           role.id === workerRole
             ? { ...role, control: { ...role.control!, set: "lead" } }
@@ -194,10 +204,36 @@ for (const language of ["ru", "en"] as const)
         ),
       ).toEqual([]);
       // The role still has its separate status line.
+      const header = page.locator(".project-panel-terminals .role-tab-header");
       await expect
-        .soft(page.locator(".project-panel-terminals .role-tab-notice"))
+        .soft(
+          header
+            .getByText(text.deaf, { exact: true })
+            .filter({ visible: true }),
+        )
+        .toHaveCount(1);
+      await expect
+        .soft(
+          header
+            .getByRole("button", { name: text.read, exact: true })
+            .filter({ visible: true }),
+        )
         .toHaveCount(1);
       await frames("letters");
+
+      const beforePress = (await controlRequests(page)).length;
+      const read = header.getByRole("button", { name: text.read, exact: true });
+      await read.click();
+      await expect(
+        header.getByText(text.changed, { exact: true }),
+      ).toBeVisible();
+      await expect(inbox).toBeVisible();
+      expect(
+        (await controlRequests(page))
+          .slice(beforePress)
+          .filter(({ op }) => op === "agent.relaunch" || op === "terminal.list")
+          .map(({ op }) => op),
+      ).toEqual(["agent.relaunch", "terminal.list"]);
 
       // A turn can begin before the agent takes the letters.
       await page.goto("/?section=overview");
@@ -205,6 +241,7 @@ for (const language of ["ru", "en"] as const)
       await publishTerminal(page, {
         ...waits,
         deaf: undefined,
+        read_waiting_mail: undefined,
         agent: { ...waits.agent!, state: "running" },
       });
       await expect(row).toHaveCount(1);

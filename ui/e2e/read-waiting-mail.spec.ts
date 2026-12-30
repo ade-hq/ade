@@ -22,7 +22,7 @@ const candidate = {
   unread_mail: true as const,
   unread_mail_count: 1,
   unread_mail_from_owner: false,
-  read_waiting_mail: true,
+  read_waiting_mail: true as const,
   waits: {
     id: "unread:1:1796718330000",
     reason: "unread",
@@ -181,6 +181,7 @@ test(
     await expect(letters).toHaveAttribute("aria-pressed", "true");
     const taken = {
       ...candidate,
+      generation: candidate.generation + 1,
       unread_mail: undefined,
       unread_mail_from_owner: undefined,
       unread_mail_count: undefined,

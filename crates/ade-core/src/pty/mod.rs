@@ -1793,6 +1793,22 @@ impl Manager {
             terminal.unread_mail = unread > 0;
             terminal.unread_mail_count = (unread > 0).then_some(unread);
             terminal.unread_mail_from_owner = (unread > 0).then_some(from_owner);
+            terminal.read_waiting_mail = terminal.deaf
+                && terminal.waits.as_ref().is_some_and(|wait| {
+                    wait.reason == WaitReason::Unread && wait.paid_elsewhere.is_none()
+                })
+                && !terminal.return_stop_pending
+                && adapter.binding.state == AdapterState::WaitingInput
+                && adapter.binding.session.id.is_some()
+                && adapter.binding.session.verification == AdapterVerification::Verified
+                && !open_wait::managed(&adapter)
+                && account.is_some()
+                && lifecycle::roles::read_mail::terminal_client(adapter.binding.client);
+            if matches!(terminal.state, State::Exited | State::Lost) && unread > 0 {
+                terminal.mail_work_after = store
+                    .mail_work_after(&adapter.binding.role_id)?
+                    .map(crate::supervisor::timestamp);
+            }
             // Mail held at an undated stop is visible on the tab before a handoff is due.
             let undated_dispatch = if unread > 0
                 && terminal

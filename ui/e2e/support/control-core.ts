@@ -713,6 +713,7 @@ export type ControlSetup = {
   /** The roles and tabs of this core, in place of the shared ones. */
   roles?: Common_AdapterRole[];
   heldWork?: Result<"role.list">["held_work"];
+  recordTerminalLists?: boolean;
   terminals?: Common_Terminal[];
   /**
    * What `agent.start` and `agent.relaunch` answer, in order. Without it the
@@ -1852,6 +1853,7 @@ function controlBridge(setup: BridgeSetup) {
       case "events.unsubscribe":
         return reply(id, {});
       case "terminal.list":
+        if (setup.recordTerminalLists) requests.push({ op, args });
         return reply(id, { terminals: setup.terminals });
       case "worktree.list":
         return reply(id, { worktrees: mainFolders(args.project_id) });

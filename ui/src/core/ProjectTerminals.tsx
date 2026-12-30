@@ -2901,9 +2901,10 @@ export function ProjectTerminals(props: {
       props.controls.closeTerminal(found);
       focusHeading();
     },
-    showTerminal(terminalId, chooseAccountFor) {
+    showTerminal(terminalId, chooseAccountFor, reveal) {
       props.controls.setChosen(terminalId);
-      props.controls.leaveLetters();
+      if (reveal) props.controls.revealTerminal();
+      else props.controls.leaveLetters();
       if (chooseAccountFor) props.controls.askAccount(chooseAccountFor);
     },
     showLetters(requested) {

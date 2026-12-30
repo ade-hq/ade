@@ -37,13 +37,14 @@ export function DeafMark(props: {
     () => props.terminal,
     () => props.task,
   );
-  const quiet = () => concerns() === "team" || concerns() === "reading";
+  const quiet = () =>
+    concerns() !== "person" || props.terminal?.waits?.reason !== "unread";
   return (
     <Show when={props.shown}>
       <span
         class="deaf-mark"
         data-quiet={quiet() ? "" : undefined}
-        title={concerns() === "team" ? text.deafTeamTold : undefined}
+        title={quiet() ? text.deafIdle : undefined}
       >
         {text.deaf}
       </span>

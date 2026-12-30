@@ -1,4 +1,5 @@
 import { refusedStartText } from "../core/RefusedStartRows";
+import { ReadWaitingMailButton } from "../core/ReadWaitingMail";
 import { followInApp } from "../shell/section-list";
 // The rows of «Ждёт вас» over all projects. A proposal, a question and a
 // permission request of a role's dialogue open in place and are answered
@@ -68,7 +69,7 @@ const strictness = strings.overview.strictness;
 /** Where a row leads that is not answered in place. */
 export interface WaitingOpeners {
   task(projectId: string, taskKey: string): void;
-  terminal(projectId: string, terminalId: string): void;
+  terminal(projectId: string, terminalId: string, reveal?: boolean): void;
   letters(projectId: string, terminal: Common_Terminal): void;
   /** The project's own «Обзор». */
   project(projectId: string): void;
@@ -191,8 +192,10 @@ function LinkRow(props: {
   at: string;
   action: string;
   marked?: boolean;
+  mail?: Common_Terminal;
   onOpen: () => void;
 }) {
+  let opener: HTMLButtonElement | undefined;
   return (
     <li
       class="waiting-item"
@@ -203,6 +206,7 @@ function LinkRow(props: {
       <button
         type="button"
         class="ov-row waiting-row"
+        ref={(element) => (opener = element)}
         title={`${props.title}. ${props.action}`}
         onClick={(event) => {
           keepRow(event.currentTarget);
@@ -221,7 +225,39 @@ function LinkRow(props: {
           <ArrowRight />
         </span>
       </button>
+      <ReadWaitingMailButton
+        terminal={props.mail}
+        onGone={() => opener?.focus({ preventScroll: true })}
+      />
     </li>
+  );
+}
+
+export function StoppedMailRow(props: {
+  terminal: Common_Terminal;
+  task?: string;
+  role: string;
+  project?: string;
+  start: () => void;
+}) {
+  return (
+    <div
+      class="ov-row waiting-row waiting-stopped"
+      data-waiting={props.terminal.id}
+    >
+      <RowText
+        title={
+          props.task
+            ? strings.personStop.waiting(props.task)
+            : text.readMail.work(props.role)
+        }
+        where={[props.task && props.role, props.project]}
+        whole
+      />
+      <button type="button" class="ov-button" onClick={props.start}>
+        {text.readMail.start}
+      </button>
+    </div>
   );
 }
 
@@ -374,6 +410,7 @@ export function UnreadRow(props: {
       where={[props.project, !tab() && taskKey()]}
       at={waitsSince.unread(props.row)}
       action={unreadAction(tab())}
+      mail={tab()}
       marked={props.waiting.isMarked(props.row.id)}
       onOpen={() => {
         const { projectId } = props.row;
@@ -436,6 +473,7 @@ export function AgentRow(
           icon={<Icon />}
           title={title()}
           whole={unread()}
+          mail={unread() ? props.terminal : undefined}
           where={[
             props.accountWaits === undefined ? props.project : undefined,
             // Where the title says it, no reason under it says it again.

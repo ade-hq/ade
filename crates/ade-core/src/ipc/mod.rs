@@ -457,6 +457,7 @@ impl Features {
             late_waits: LateWaits {
                 unread: has(crate::wire::terminals::UNREAD_WAIT_FEATURE),
                 unread_routing: has(crate::wire::terminals::UNREAD_WAIT_ROUTING_FEATURE),
+                read_waiting_mail: has(crate::wire::terminals::READ_WAITING_MAIL_FEATURE),
                 try_failed: has(crate::wire::terminals::TRY_FAILED_WAIT_FEATURE),
                 limit_goes_on: has(crate::wire::terminals::LIMIT_GOES_ON_FEATURE),
                 refused_starts: has(crate::wire::agents::REFUSED_STARTS_FEATURE),
@@ -674,6 +675,11 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             && requested.late_waits.unread
             && agents
             && owner,
+        read_waiting_mail: requested.late_waits.read_waiting_mail
+            && requested.late_waits.unread
+            && agents
+            && accounts
+            && owner,
         try_failed: requested.late_waits.try_failed && agents && owner,
         limit_goes_on: requested.late_waits.limit_goes_on && agents && accounts && owner,
         refused_starts: requested.late_waits.refused_starts
@@ -758,6 +764,11 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 late_waits
                     .unread_routing
                     .then(|| crate::wire::terminals::UNREAD_WAIT_ROUTING_FEATURE.to_owned()),
+            )
+            .chain(
+                late_waits
+                    .read_waiting_mail
+                    .then(|| crate::wire::terminals::READ_WAITING_MAIL_FEATURE.to_owned()),
             )
             .chain(
                 (late_waits.try_failed)

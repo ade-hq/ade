@@ -1605,6 +1605,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     dialogueResync: store.dialogueResync,
     dialogueSnapshots: store.dialogueSnapshots,
     terminal: (id) => terminalViews().find((terminal) => terminal.id === id),
+    rereadTerminal: store.rereadTerminal,
     terminals: (projectId) =>
       terminalViews()
         .filter((terminal) => terminal.project_id === projectId)

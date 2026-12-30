@@ -118,10 +118,16 @@ The oldest unread letter carries the wait, so another letter changes the number 
 | Tab mark | «не прочитал писем: {n}» | "has not read {n} messages" (singular for one) |
 | Overview row | «{role} не прочитал {n} писем от команды» | "{role} has not read {n} messages from the team" |
 | Open the waiting letters | «Открыть письма» | "Open Letters" |
+| Ask the eligible running agent to read them | «Дать прочитать» | "Have it read them" |
+| Open the ordinary launch for stopped work | «Запустить» | "Start" |
 | Project card | «есть непрочитанные письма» | "has unread messages" |
 | Notice | «Агент свободен и не прочитал письмо: напишите ему» | "The agent is idle and has not read a message: write to it" |
 
 Use the localized count and plural form. Here the team includes adehq. Say “from the team” only when `unread_mail_from_owner` is explicitly false (tasks.md 3.3). Opening the row shows the role's Letters. The owner's view leaves each queued letter at «Ждёт агента» / “Waiting for the agent” until the recipient takes it. A raised notice without a role tab still leads to the task of its oldest event.
+
+A running row offers the mailbox press beside its Open Letters control when the core projects the action. With an older core the row still opens Letters. The press stays in the current view, including Letters, and shows its pending or refusal state in place. If the view of the role has gone stale, the page reads its terminal row again before reporting that the list is up to date. If that row has already gone, the result remains visible in the window's status notice. When the focused header action disappears, focus goes to the visible header status. The shared view switch returns from Letters to the earlier view.
+
+When the person stops a role with unread mail, its stopped work stays out of the overview for the first 60 seconds. From then on the same role has one work row with Start into its ordinary launch flow, including when a dispatch also waits for that role. Neither a second unread row nor a notice is due for the person's Stop.
 
 The tab shows the unread mark while an unread wait for the person stands. The rest of the header keeps the ordinary agent and task state (tasks.md 9.2). The single agent and a stopped PM or lead keep the earlier queued-mail mark. A core without `unread_wait` keeps that mark for other seats. A worker or reviewer only shows a mark with an unread wait addressed to the person. The owner tab projection omits an unread wait addressed to a dispatcher or PM (`unread_wait_routing`, core-ipc.md 2.7).
 

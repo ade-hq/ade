@@ -265,3 +265,31 @@
   margin: 0;
   overflow-wrap: break-word;
 }
+
+.read-waiting-mail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  padding: 0.25rem 0;
+  min-width: 0;
+}
+
+.read-waiting-mail > button {
+  min-height: 2.75rem;
+  max-width: 100%;
+  white-space: normal;
+  word-break: normal;
+}
+
+.read-waiting-mail-status {
+  color: var(--muted);
+}
+
+.read-waiting-mail-status:empty {
+  position: absolute;
+}
+
+.role-tab-header > .read-waiting-mail {
+  justify-content: flex-start;
+}

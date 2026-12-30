@@ -408,6 +408,7 @@ export class CoreClient {
         // waiting.md 2: an idle agent with a letter that nothing wakes it for.
         "unread_wait",
         "unread_wait_routing",
+        "read_waiting_mail",
         // waiting.md 2: the one try after a reset failed and nobody else heard.
         "try_failed_wait",
         "limit_goes_on",

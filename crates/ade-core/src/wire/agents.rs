@@ -933,6 +933,9 @@ pub struct StartArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelaunchArgs {
+    /// Vendor session observed by the owner when pressing Have it read them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_mail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalDestination>,
     #[serde(skip_serializing_if = "Option::is_none")]
