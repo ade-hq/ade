@@ -61,16 +61,38 @@ pub(super) fn source(
     if !service.lan.fence.allows(&receipt.request.principal) {
         return Err(crate::ipc::Fault::CapabilityRevoked.into_error());
     }
-    expect_generation(row.generation, Some(args.expect_generation))?;
+    source_for(
+        manager,
+        service,
+        store,
+        role,
+        row,
+        (
+            args.expect_generation,
+            args.read_mail.as_deref(),
+            args.expect_account_id.as_deref(),
+        ),
+    )
+}
+
+pub(super) fn source_for(
+    manager: &Manager,
+    service: &Service,
+    store: &Store,
+    role: &AdapterRole,
+    row: &TerminalRecord,
+    (generation, session_id, account_id): (u64, Option<&str>, Option<&str>),
+) -> Result<Option<(u64, Option<i64>)>> {
+    expect_generation(row.generation, Some(generation))?;
     let binding = verified_binding(role)?;
-    if binding.id != args.read_mail || binding.client != role.client {
+    if binding.id.as_deref() != session_id || binding.client != role.client {
         return Err(not_resumable("session_mismatch"));
     }
     let account = store
         .claude_account(&row.id, row.generation)
         .map_err(store_failure)?;
     route::shown(
-        args.expect_account_id.as_deref(),
+        account_id,
         account.as_ref().map(|held| held.account_id.as_str()),
     )?;
     let adapter = store
@@ -173,7 +195,7 @@ pub(super) fn settled(
     Ok(result)
 }
 
-fn payer_account(store: &SharedStore, id: &str) -> Result<AccountRecord> {
+pub(super) fn payer_account(store: &SharedStore, id: &str) -> Result<AccountRecord> {
     store
         .lock()
         .expect("store poisoned")
@@ -227,10 +249,9 @@ impl PayerProof {
     pub(super) fn read(
         service: &Service,
         shared: &SharedStore,
-        args: &RelaunchArgs,
+        id: &str,
         launch: &mut RoleLaunch,
     ) -> Result<Self> {
-        let id = args.expect_account_id.as_deref().ok_or_else(internal)?;
         route::shown(
             Some(id),
             launch.account.as_ref().map(|held| held.account_id.as_str()),
@@ -278,6 +299,28 @@ impl PayerProof {
         gates: Gates,
         owner_named: bool,
     ) -> Result<Option<i64>> {
+        self.check_with_room(service, store, project, plan, (gates, owner_named), false)
+    }
+
+    pub(super) fn check_unattended(
+        &self,
+        service: &Service,
+        store: &Store,
+        project: &str,
+        plan: &LaunchPlan,
+    ) -> Result<Option<i64>> {
+        self.check_with_room(service, store, project, plan, (Gates::Strict, false), true)
+    }
+
+    fn check_with_room(
+        &self,
+        service: &Service,
+        store: &Store,
+        project: &str,
+        plan: &LaunchPlan,
+        (gates, owner_named): (Gates, bool),
+        require_room: bool,
+    ) -> Result<Option<i64>> {
         let id = &self.account.account.id;
         let mut current = store
             .account(id)
@@ -314,13 +357,24 @@ impl PayerProof {
                 )
                 .map_err(|_| managed_plan::billing_unverified(id))?;
         }
-        gate::check_person_start_with_account(
+        let checked = gate::check_person_start_with_account(
             service,
             store,
             &current,
             Some(project),
             gates,
             (true, owner_named),
-        )
+        )?;
+        if require_room
+            && service.start_verdict(&current) != crate::wire::accounts::LimitVerdict::Room
+        {
+            return Err(error(
+                ErrorCode::AccountUnusable,
+                "The account has no confirmed room",
+                false,
+                json!({"reason": "mail_room_unconfirmed"}),
+            ));
+        }
+        Ok(checked)
     }
 }

@@ -455,7 +455,13 @@ impl Manager {
             && self.keeps_wait(store, adapter, terminal);
         let deafness = std::mem::replace(&mut wait.deaf, deaf) != deaf;
         let tab = (&*session, &*process, adapter);
-        wait.unwoken.look(service, store, tab, deaf, at) || deafness
+        let changed = wait.unwoken.look(service, store, tab, deaf, at);
+        let late_mail = deaf && wait.unwoken.idle().is_some();
+        drop(wait);
+        if late_mail {
+            self.look_for_late_mail(service, store, &session, &process, adapter);
+        }
+        changed || deafness
     }
 }
 
@@ -473,6 +479,30 @@ impl Manager {
             .unwrap()
             .unwrap();
         self.look_for_wait(service, &mut store, terminal, &adapter, at)
+    }
+
+    /// The same observation the monitor makes, with a test-controlled monotonic time.
+    pub(crate) fn test_observe_mail_tab(
+        &self,
+        service: &std::sync::Arc<Service>,
+        terminal: &str,
+        time: std::time::Instant,
+    ) {
+        let session = self.get(terminal).unwrap();
+        let _fence = session.lifecycle.lock().unwrap();
+        let process = session.running().unwrap();
+        let agent = process.agent.as_ref().unwrap();
+        agent.observe(service, session.ring.head(), time);
+    }
+
+    /// Emulate a client clearing the visible line without submitting a prompt.
+    pub(crate) fn test_clear_mail_draft(&self, terminal: &str) -> (u64, u64) {
+        let session = self.get(terminal).unwrap();
+        let _fence = session.lifecycle.lock().unwrap();
+        let process = session.running().unwrap();
+        process.writer.test_clear_mail_draft();
+        let input = process.writer.owner_input();
+        (input.position, input.submissions)
     }
 
     /// What is asked before the agent is stopped (control.md 7.1).

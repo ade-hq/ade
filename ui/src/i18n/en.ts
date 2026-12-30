@@ -2213,6 +2213,13 @@ export const en = {
       deafIdle:
         "The agent is not listening for messages now. If a message stays unread, adehq will show it here.",
       unreadMail: "Unread mail",
+      mailResumeRefusal: {
+        room: "adehq stopped the agent so it could read its letters but did not start it again: the account has no room left or the project's threshold is reached.",
+        payer:
+          "adehq stopped the agent so it could read its letters but did not start it again: it could not confirm that the subscription pays.",
+        start:
+          "adehq stopped the agent so it could read its letters but could not start it again.",
+      },
       unreadWaitMark: (count: number) =>
         `has not read ${numbers.format(count)} ${count === 1 ? "message" : "messages"}`,
       /** The mark by a role's name; its label names what is counted. */

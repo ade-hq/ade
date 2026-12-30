@@ -1785,6 +1785,25 @@ impl Manager {
         exit: (EndReason, Option<ExitStatus>, Duration),
         stop_receipt: Option<(&Receipt, &OperationProgress)>,
     ) -> Result<Option<JsonObject>> {
+        self.finalize_with(
+            service,
+            store,
+            session,
+            process,
+            exit,
+            EndWriter::Other(stop_receipt),
+        )
+    }
+
+    fn finalize_with(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: Arc<Running>,
+        exit: (EndReason, Option<ExitStatus>, Duration),
+        writer: EndWriter<'_>,
+    ) -> Result<Option<JsonObject>> {
         let (reason, status, grace) = exit;
         self.finish_generation(
             service,
@@ -1816,7 +1835,7 @@ impl Manager {
                     continue_gate: false,
                 }
             },
-            EndWriter::Other(stop_receipt),
+            writer,
         )
     }
 
@@ -1839,7 +1858,9 @@ impl Manager {
             process.end_started.store(true, Ordering::Release);
             #[cfg(test)]
             super::tests_hook::passes("after stopping before end write", &session.id);
-            self.end_processes(service, store, session, process, stopped)
+            let mut ending = self.end_processes(service, store, session, process, stopped);
+            ending.mail_stop = matches!(&writer, EndWriter::Mail);
+            ending
         });
         #[cfg(test)]
         if ending.record_drain {
@@ -1927,6 +1948,7 @@ impl Manager {
             at: now(),
             record_drain,
             continue_gate,
+            mail_stop: false,
             limited: None,
             captured: None,
             again: Instant::now(),
@@ -2031,7 +2053,11 @@ impl Manager {
             }
             confirm_notices(&mut store, &row.id, &adapter)?;
             adapter.end(at);
-            if !(record_drain || continue_gate) {
+            if ending.mail_stop {
+                adapter.mail_resume_refusal =
+                    Some(crate::wire::terminals::MailResumeRefusal::Start);
+            }
+            if !(record_drain || continue_gate || ending.mail_stop) {
                 store
                     .save_claude(&row.id, &adapter)
                     .map_err(store_failure)?;
@@ -2044,7 +2070,7 @@ impl Manager {
             {
                 self.usage_committed(&binding.account_id);
             }
-            if record_drain || continue_gate {
+            if record_drain || continue_gate || ending.mail_stop {
                 stopped_adapter = Some(adapter);
             }
         }
@@ -2065,7 +2091,7 @@ impl Manager {
         row.updated_at = at;
         let mut changes = Vec::new();
         if let Some(adapter) = &stopped_adapter {
-            // The adapter end travels with the drain or the gate continuation.
+            // The adapter end travels with the drain, gate continuation or mailbox stop.
             changes.push(Change::PutAdapterState(&row.id, adapter));
         }
         if record_drain {
@@ -2148,7 +2174,9 @@ impl Manager {
         // began during the stop also leaves that decision to duty or startup.
         if continue_gate {
             match &mut writer {
-                EndWriter::Other(_) => service.defer_gate_move(&row.id, generation.n),
+                EndWriter::Other(_) | EndWriter::Mail => {
+                    service.defer_gate_move(&row.id, generation.n);
+                }
                 EndWriter::Gate(moving) if service.window_close_pending() => {
                     service.defer_gate_move(&row.id, generation.n);
                     drop(moving.take());
@@ -3284,6 +3312,7 @@ struct End {
 enum EndWriter<'a> {
     Gate(&'a mut Option<gates::GateMove>),
     Other(Option<(&'a Receipt, &'a OperationProgress)>),
+    Mail,
 }
 
 struct StoppedGeneration {
@@ -3302,6 +3331,7 @@ pub(super) struct Ending {
     at: i64,
     record_drain: bool,
     continue_gate: bool,
+    mail_stop: bool,
     /// Saved before a non-shutdown end clears the adapter's live limit.
     limited: Option<Option<i64>>,
     /// Read once: this takes the outgoing agent's note out of its folder.

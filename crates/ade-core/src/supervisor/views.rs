@@ -319,6 +319,7 @@ pub(crate) fn terminal(
         unread_mail_from_owner: None,
         read_waiting_mail: false,
         mail_work_after: None,
+        mail_resume_refusal: None,
         deaf: false,
         gate_waits_until: None,
         limit_goes_on: None,

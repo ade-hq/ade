@@ -578,6 +578,7 @@ impl LaunchPlan {
                 leased_sessions: Default::default(),
                 prompt_passed: prompt.is_some(),
                 launch_mail: Vec::new(),
+                mail_resume_refusal: None,
                 ended_unreported: false,
                 reports_enabled: settings.is_some(),
                 clear_pending: false,

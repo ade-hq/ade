@@ -315,6 +315,9 @@ pub struct Generation {
     /// Mail queued when this generation's launch prompt asked the role to read its inbox.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) launch_mail: Vec<String>,
+    /// Set with the end of a generation stopped to resume it with queued mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) mail_resume_refusal: Option<crate::wire::terminals::MailResumeRefusal>,
     /// A new session that began with a message ended before the client's first report, and nobody
     /// had typed. The tab shows it as a note. It is kept beside the notes, because an older core
     /// cannot read a stored note that it does not know, and then lists no terminal at all.
@@ -475,6 +478,7 @@ impl Generation {
             leased_sessions: BTreeSet::new(),
             prompt_passed: false,
             launch_mail: Vec::new(),
+            mail_resume_refusal: None,
             ended_unreported: false,
             reports_enabled: false,
             clear_pending: false,

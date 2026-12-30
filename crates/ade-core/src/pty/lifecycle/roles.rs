@@ -5,6 +5,7 @@ pub(in crate::pty) mod codex_task_start;
 mod dialogue_mode;
 #[cfg(test)]
 mod introduction_tests;
+pub(in crate::pty) mod late_mail;
 #[cfg(test)]
 mod launchers_in_use_tests;
 #[cfg(test)]
@@ -126,6 +127,7 @@ pub(super) struct RoleLaunch {
     /// refuses it (accounts.md 5.3).
     pub(super) non_metered: bool,
     mail_payer: Option<read_mail::PayerProof>,
+    mail_resume: Option<late_mail::Source>,
     /// This pin proves the payer for an account named by an agent. The approval
     /// still checks the person's current answer about extra charges.
     named_antigravity_pin: bool,
@@ -816,8 +818,8 @@ pub(super) enum LaunchMail {
     None,
     /// Add mail instructions only when the route already sends a launch prompt.
     WithPrompt,
-    /// The person asked to start this role, so queued mail can be the first prompt.
-    OnPress,
+    /// Queued mail can be the first prompt on this launch.
+    FirstPrompt,
 }
 
 pub(super) fn read_dispatch_mail(store: &Store, role: &str) -> Result<Option<String>> {
@@ -3022,7 +3024,7 @@ impl Manager {
                     .or(args.prompt.as_deref())
                     .or(stored_prompt.as_deref()),
                 mail: if is_person(&receipt.request.principal) {
-                    LaunchMail::OnPress
+                    LaunchMail::FirstPrompt
                 } else {
                     LaunchMail::WithPrompt
                 },
@@ -3998,7 +4000,7 @@ impl Manager {
                 registered_role: true,
                 prompt: prompt.as_deref(),
                 mail: if carries_mail && is_person(&receipt.request.principal) {
-                    LaunchMail::OnPress
+                    LaunchMail::FirstPrompt
                 } else if switching_running {
                     LaunchMail::None
                 } else {
@@ -4152,7 +4154,8 @@ impl Manager {
         }
         add_promotion_terms(&mut approval);
         if reads_mail {
-            let proof = read_mail::PayerProof::read(service, store, args, &mut launch);
+            let id = args.expect_account_id.as_deref().ok_or_else(internal)?;
+            let proof = read_mail::PayerProof::read(service, store, id, &mut launch);
             let mut db = store.lock().expect("store poisoned");
             let role = live_role(&db, &args.role_id)?;
             let row = role_terminal(&db, &role)?;
@@ -5001,6 +5004,7 @@ impl Manager {
             codex_stop: _,
             non_metered: _,
             mail_payer,
+            mail_resume,
             named_antigravity_pin: _,
             // Only the question before the start needs it.
             unnamed: _,
@@ -5063,6 +5067,9 @@ impl Manager {
             if let Some(project) = &unless_paused {
                 refuse_paused(service, &store, project)?;
             }
+            if let Some(source) = &mail_resume {
+                source.check_admission(service, &store, session, &role)?;
+            }
             let session_mode = plan.generation.binding.session_mode;
             let launching = Launching::read(
                 &store,
@@ -5101,7 +5108,11 @@ impl Manager {
                         .map_err(|cause| cause.error(&record.account.id))?;
                 }
                 let owner_named = account_check.person_named_account && recovery.is_none();
-                let confirmed = if let Some(proof) = &mail_payer {
+                let confirmed = if let Some(proof) = &mail_payer
+                    && mail_resume.is_some()
+                {
+                    proof.check_unattended(service, &store, &role.project_id, &plan)?
+                } else if let Some(proof) = &mail_payer {
                     proof.check(
                         service,
                         &store,
@@ -5547,6 +5558,9 @@ impl Manager {
             } else {
                 None
             };
+            if mail_resume.is_some() {
+                self.check_stopping()?;
+            }
             match &receipt {
                 None => store.apply(&changes).map_err(store_failure)?,
                 Some(receipt) if admitted => store
@@ -6248,7 +6262,7 @@ fn plan_launch(
         }
         let dispatch = read_dispatch_mail(&store, &role.id)?;
         let has_dispatch = dispatch.is_some();
-        if keeps_wait && options.mail == LaunchMail::OnPress {
+        if keeps_wait && options.mail == LaunchMail::FirstPrompt {
             launch_mail = queued(&store)?;
         }
         let carries_queued_mail = !launch_mail.is_empty();
@@ -6314,7 +6328,7 @@ fn plan_launch(
         && match options.mail {
             LaunchMail::None => false,
             LaunchMail::WithPrompt => prompt.is_some(),
-            LaunchMail::OnPress => true,
+            LaunchMail::FirstPrompt => true,
         }
     {
         let handle = service.store_handle().ok_or_else(internal)?;
@@ -6631,6 +6645,7 @@ fn plan_launch(
         rollback: false,
         non_metered: false,
         mail_payer: None,
+        mail_resume: None,
         named_antigravity_pin: false,
         unnamed: false,
         handover: None,

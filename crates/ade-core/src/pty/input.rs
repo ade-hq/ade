@@ -351,15 +351,32 @@ impl Writer {
         queue.line.report(report);
     }
 
+    #[cfg(test)]
+    pub(super) fn test_clear_mail_draft(&self) {
+        let mut queue = self.state.lock().expect("PTY input poisoned");
+        assert!(queue.line.stands());
+        assert_eq!(queue.bytes, 0);
+        queue.line = Line::default();
+    }
+
     pub fn stop_after_return(&self, position: u64) -> bool {
-        self.stop_at_position(position, None)
+        self.stop_at_position(position, None, false)
     }
 
     pub fn stop_for_dispatch(&self, position: u64, last_write: Option<i64>) -> bool {
-        self.stop_at_position(position, Some(last_write))
+        self.stop_at_position(position, Some(last_write), false)
     }
 
-    fn stop_at_position(&self, position: u64, last_write: Option<Option<i64>>) -> bool {
+    pub(super) fn stop_for_mail(&self, position: u64, last_write: Option<i64>) -> bool {
+        self.stop_at_position(position, Some(last_write), true)
+    }
+
+    fn stop_at_position(
+        &self,
+        position: u64,
+        last_write: Option<Option<i64>>,
+        require_clear_line: bool,
+    ) -> bool {
         let mut queue = self.state.lock().expect("PTY input poisoned");
         if queue.end.is_some()
             || queue.bytes != 0
@@ -367,6 +384,7 @@ impl Writer {
             || queue.handover_hold
             || queue.owner.position != position
             || last_write.is_some_and(|expected| self.last_write() != expected)
+            || (require_clear_line && queue.line.stands())
         {
             return false;
         }

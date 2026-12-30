@@ -408,7 +408,7 @@ Behaviour cases. Some guarantees concern sequences, which a schema cannot check.
 
 R4, R6 and R11 need session containment, which on Linux is the platform's fallback without a user manager (platform.md 1.5).
 
-The `read_waiting_mail` feature requires `unread_wait`, `agents` and `accounts`, for the owner and an authorized paired phone. With it, a terminal can project `read_waiting_mail: true` alongside its owner-facing unread wait, deaf mark, current generation, verified vendor session and bound account. These are the values for a press. A stopped role can project `mail_work_after`, the timestamp from which its work row may show. Apply both projections to terminal replies, snapshots and events. Clients connected without the feature have Open Letters and their ordinary Start flow.
+The `read_waiting_mail` feature requires `unread_wait`, `agents` and `accounts`, for the owner and an authorized paired phone. With it, a terminal can project `read_waiting_mail: true` alongside its owner-facing unread wait, deaf mark, current generation, verified vendor session and bound account. These are the values for a press. A stopped role can project `mail_work_after`, the timestamp from which its work row may show. If an automatic mail resume stopped the role without starting a replacement, the same feature supplies `mail_resume_refusal` alongside `mail_work_after`. Its values are `room`, `payer` and `start` (waiting.md 2). The row stays hidden while the replacement is in progress. Apply these projections to terminal replies, snapshots and events. Clients connected without the feature have Open Letters and their ordinary Start flow.
 
 ## 3. Authentication hooks
 

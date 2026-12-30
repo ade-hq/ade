@@ -54,7 +54,7 @@ async function setup(
   result:
     "started" | "wait_over" | "no_account" | "draft_possible" = "wait_over",
   full = false,
-  mailRelaunchOrder?: "event-first" | "reply-first",
+  mailRelaunchOrder?: "event-first" | "reply-first" | "settled-first",
 ) {
   await page.setViewportSize({ width: 1200, height: 900 });
   await page.addInitScript(() =>
@@ -520,4 +520,127 @@ for (const order of ["event-first", "reply-first"] as const) {
       ).toHaveLength(1);
     },
   );
+}
+
+test("ADE-1188 a settled mailbox reply before the clearing event ends asking on the same generation @webkit", async ({
+  page,
+}) => {
+  await setup(page, false, "started", false, "settled-first");
+  await page.goto(
+    "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+  );
+  const header = page.locator(".role-tab-header");
+  const read = header.getByRole("button", { name: action, exact: true });
+  await read.click();
+  await expect.poll(() => heldRelaunches(page)).toBe(1);
+  await expect(header.locator(".read-waiting-mail [role=status]")).toHaveText(
+    "The agent can now read its letters.",
+  );
+  expect(await heldRelaunches(page, true)).toBe(1);
+  await expect(read).toHaveCount(0);
+  await expect(header.locator("p.read-waiting-mail-status")).toHaveText(
+    "The agent is not listening for messages now. If a message stays unread, adehq will show it here.",
+  );
+  expect(
+    (await controlRequests(page)).filter(({ op }) => op === "agent.relaunch"),
+  ).toHaveLength(1);
+});
+
+for (const [width, height, reason, en, ru] of [
+  [
+    390,
+    844,
+    "room",
+    "adehq stopped the agent so it could read its letters but did not start it again: the account has no room left or the project's threshold is reached.",
+    "adehq остановил агента, чтобы он прочитал письма, но не запустил снова: лимит аккаунта закончился или достигнут порог проекта.",
+  ],
+  [
+    800,
+    600,
+    "payer",
+    "adehq stopped the agent so it could read its letters but did not start it again: it could not confirm that the subscription pays.",
+    "adehq остановил агента, чтобы он прочитал письма, но не запустил снова: не удалось подтвердить, что работу оплатит подписка.",
+  ],
+  [
+    1280,
+    900,
+    "start",
+    "adehq stopped the agent so it could read its letters but could not start it again.",
+    "adehq остановил агента, чтобы он прочитал письма, но запустить снова не удалось.",
+  ],
+] as const) {
+  for (const language of ["ru", "en"] as const) {
+    test(
+      `ADE-1188 a stopped mailbox resume explains ${reason} and offers one Start immediately, ${language} ${width}`,
+      { tag: "@webkit" },
+      async ({ page }, info) => {
+        await page.setViewportSize({ width, height });
+        await page.addInitScript(
+          (lang) => localStorage.setItem("ade.ui.language.v1", lang),
+          language,
+        );
+        const at = new Date().toISOString();
+        const tab = {
+          ...base,
+          state: "exited" as const,
+          exit: {
+            status: { kind: "unknown" as const },
+            reason: "closed" as const,
+            forced: false,
+            at,
+          },
+          agent: { ...candidate.agent, state: "ended" as const },
+          unread_mail: true as const,
+          unread_mail_count: 1,
+          unread_mail_from_owner: false,
+          mail_work_after: at,
+          mail_resume_refusal: reason,
+        };
+        const role = roles.find(({ id }) => id === workerRole)!;
+        const { waiting } = nothingWaits();
+        await addControlCore(page, {
+          available: true,
+          sessions: [],
+          approvals: [],
+          consents: [],
+          terminals: [tab],
+          waiting: { ...waiting, terminals: [tab] },
+          roles: [{ ...role, state: "ended" }],
+          heldWork: [],
+        });
+        await page.goto("/?section=overview");
+        const row = page.locator(".waiting-page .waiting-row");
+        await expect(row).toHaveCount(1);
+        await expect(row).toHaveAttribute("data-waiting", workerTerminal);
+        const start = row.getByRole("button", {
+          name: language === "ru" ? "Запустить" : "Start",
+          exact: true,
+        });
+        await expect(start).toBeVisible();
+        await expect(start).toBeEnabled();
+        await shot(page, {
+          path: info.outputPath(`ade-1188-work-${language}-${width}.png`),
+        });
+        await page.goto(
+          "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+        );
+        const line = page.locator(
+          ".terminal-head .role-tab-header .read-waiting-mail-status",
+        );
+        await expect(line).toHaveText(language === "ru" ? ru : en);
+        await expect(line).toBeVisible();
+        await expect(line).toBeInViewport({ ratio: 1 });
+        expect(
+          await line.evaluate(
+            (node) =>
+              node.scrollWidth <= node.clientWidth &&
+              node.scrollHeight <= node.clientHeight,
+          ),
+        ).toBe(true);
+        await shot(page, {
+          path: info.outputPath(`ade-1188-reason-${language}-${width}.png`),
+        });
+      },
+    );
+  }
 }

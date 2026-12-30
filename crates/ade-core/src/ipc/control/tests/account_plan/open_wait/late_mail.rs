@@ -1,0 +1,1059 @@
+//! Ordinary queued mail after a silent terminal generation.
+
+use super::{super::dispatch_wake::terminal_call, *};
+use crate::{
+    pty::tests_hook::{Gate, park_at},
+    store::{
+        Change,
+        tasks::{Notice, PlainNotice},
+    },
+    wire::tasks::{TaskHolder, TaskMailDeliveryState, TaskMailKind, TaskNotice, TaskNoticeEvent},
+};
+
+fn queue_ci_notices(core: &Core, project: &str, role: &str, count: usize) -> Vec<String> {
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    let mut store = shared.lock().unwrap();
+    let before = store.role_queued_mail(role).unwrap().len();
+    let notices: Vec<_> = (0..count)
+        .map(|index| PlainNotice {
+            project_id: project.into(),
+            task_id: None,
+            at: now(),
+            notice: Notice {
+                to: Some(TaskHolder::Role {
+                    role_id: role.into(),
+                }),
+                text: format!("Build {} failed.", index + 1),
+                event_index: 0,
+                data: TaskNotice {
+                    queued_dispatch_id: None,
+                    error: None,
+                    subject: None,
+                    message_id: None,
+                    event: TaskNoticeEvent::CiFinal,
+                    n: None,
+                    assignment_id: None,
+                    receipt_id: Some(Uuid::now_v7().to_string()),
+                    result: Some("failed".into()),
+                    run: None,
+                },
+            },
+        })
+        .collect();
+    let changes: Vec<_> = notices.iter().map(Change::PutPlainNotice).collect();
+    store.apply(&changes).unwrap();
+    let mut letters = store.role_queued_mail(role).unwrap();
+    letters.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    assert_eq!(letters.len(), before + count);
+    for letter in &letters {
+        assert!(letter.task_id.is_none());
+        assert_eq!(letter.kind, TaskMailKind::Notice);
+        assert_eq!(
+            letter.notice.as_ref().unwrap().event,
+            TaskNoticeEvent::CiFinal
+        );
+        assert_eq!(letter.delivery.state, TaskMailDeliveryState::Queued);
+        assert_eq!(letter.delivery.deliveries, 0);
+    }
+    assert!(!store.has_unread_dispatch(role).unwrap());
+    letters.into_iter().map(|letter| letter.id).collect()
+}
+
+async fn silent_claude_pm(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    continued: bool,
+) -> (Value, Client, Launch) {
+    let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
+    service.pty.test_queue_turn_gates();
+    let (pm, first) = start_role(core, owner, pair, "pm", None).await;
+    assert_eq!(first_message(&first), None);
+    // The common transcript helper seeds a user and assistant exchange if the file is absent.
+    seed_empty_transcript(&first);
+    let first_peer = verified_claude(core, &pm["terminal"], &first, false).await;
+    let (source, mut peer, launch) = if continued {
+        ok(&owner
+            .mutation("agent.stop", stop(&pm), Uuid::now_v7())
+            .await);
+        wait("the first PM process exits", || {
+            let shared = service.store_handle()?;
+            let row = shared
+                .lock()
+                .unwrap()
+                .terminal(pm["terminal"]["id"].as_str()?)
+                .unwrap()?;
+            (row.state == crate::wire::terminals::State::Exited).then_some(())
+        })
+        .await;
+        drop(first_peer);
+        let mut args = stop(&pm);
+        args["session"] = json!("resume");
+        let reply = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+        let resumed = ok(&reply).clone();
+        assert_eq!(resumed["terminal"]["id"], pm["terminal"]["id"]);
+        assert_eq!(resumed["terminal"]["generation"], 2);
+        let launch = last_launch(core);
+        assert_resume(&launch, &pair.first, &first);
+        let peer = verified_claude(core, &resumed["terminal"], &launch, true).await;
+        (resumed, peer, launch)
+    } else {
+        (pm, first_peer, first)
+    };
+    assert_eq!(first_message(&launch), None);
+    let terminal = &source["terminal"];
+    idle(core, &mut peer, terminal, &launch).await;
+    let binding = adapter(core, terminal).unwrap();
+    assert_eq!(binding["binding"]["state"], "waiting_input");
+    assert_eq!(binding["binding"]["session"]["id"], launch.session);
+    assert!(binding["last_prompt_submit"].is_null());
+    assert!(binding["turn"]["end"].is_null());
+    assert_eq!(launch.input_bytes.load(Ordering::Acquire), 0);
+    let shared = service.store_handle().unwrap();
+    let store = shared.lock().unwrap();
+    let role = source["role"]["id"].as_str().unwrap();
+    assert!(store.role_queued_mail(role).unwrap().is_empty());
+    assert!(!store.has_unread_dispatch(role).unwrap());
+    assert_no_launch(core);
+    (source, peer, launch)
+}
+
+fn seed_empty_transcript(launch: &Launch) {
+    let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap();
+    let log = PathBuf::from(home)
+        .join("projects/team-fixture")
+        .join(format!("{}.jsonl", launch.session));
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(log, "").unwrap();
+}
+
+fn establish_quiet(core: &Core, terminal: &Value) {
+    let service = core.service();
+    let id = terminal["id"].as_str().unwrap();
+    // Advance only the existing quiet/deaf look, with the inbox still empty.
+    service.pty.test_look_for_wait(&service, id, now() + 61_000);
+}
+
+fn regular_look(core: &Core, terminal: &Value, advance_secs: u64) {
+    let service = core.service();
+    service.pty.test_observe_mail_tab(
+        &service,
+        terminal["id"].as_str().unwrap(),
+        Instant::now() + Duration::from_secs(advance_secs),
+    );
+}
+
+fn queued_ids(core: &Core, role: &str) -> Vec<String> {
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    let store = shared.lock().unwrap();
+    let mut ids: Vec<_> = store
+        .role_queued_mail(role)
+        .unwrap()
+        .into_iter()
+        .map(|letter| {
+            assert_eq!(letter.delivery.deliveries, 0);
+            letter.id
+        })
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+fn assert_no_replacement_record(core: &Core, terminal: &Value) {
+    let id = terminal["id"].as_str().unwrap();
+    let generation = terminal["generation"].as_u64().unwrap();
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    assert!(
+        shared
+            .lock()
+            .unwrap()
+            .generation(id, generation + 1)
+            .unwrap()
+            .is_none(),
+        "there must not even be a replacement generation"
+    );
+}
+
+fn assert_live_source(core: &Core, terminal: &Value, session: &str) {
+    let generation = terminal["generation"].as_u64().unwrap();
+    assert!(terminal_generation(core, terminal, generation).is_some());
+    assert_eq!(
+        adapter(core, terminal).unwrap()["binding"]["session"]["id"],
+        session
+    );
+    assert_no_replacement_record(core, terminal);
+}
+
+fn expect_no_launch<T>(launches: &mpsc::Receiver<T>) {
+    assert!(
+        matches!(
+            launches.recv_timeout(BOUND),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ),
+        "the unchanged source must not launch again"
+    );
+}
+
+async fn replacement(
+    core: &Core,
+    owner: &mut Client,
+    source: &Value,
+    launch: &Launch,
+    account: &Account,
+    count: u64,
+    scene: &str,
+) -> (Value, Launch) {
+    let terminal = &source["terminal"];
+    let next = terminal["generation"].as_u64().unwrap() + 1;
+    let replacement = match core.launches.recv_timeout(BOUND) {
+        Ok(launch) => launch,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            assert_live_source(core, terminal, &launch.session);
+            let row = listed_mailbox_pm(owner, source).await;
+            assert_eq!(row["waits"]["reason"], "unread", "{row}");
+            assert_eq!(row["unread_mail_count"], count, "{row}");
+            assert_eq!(row["read_waiting_mail"], true, "{row}");
+            panic!("{scene}: the regular look must resume the untouched PM for queued CI mail");
+        }
+        Err(other) => panic!("the fixture launch channel failed: {other}"),
+    };
+    assert_resume(&replacement, account, launch);
+    let prompt = first_message(&replacement).expect("the resume carries the mailbox instruction");
+    let argument = replacement.args.iter().position(|arg| arg == "--").unwrap();
+    assert_eq!(replacement.args.len(), argument + 2);
+    assert!(prompt.contains(&crate::agents::open_wait::read_mail(count)));
+    assert_replacement_prompt(prompt);
+    assert_eq!(prompt.matches("ade mail ack").count(), 1);
+    let tab = wait("the original terminal advances by one generation", || {
+        terminal_generation(core, terminal, next)
+    })
+    .await;
+    assert_eq!(launch.input_bytes.load(Ordering::Acquire), 0);
+    assert_eq!(replacement.input_bytes.load(Ordering::Acquire), 0);
+    (tab, replacement)
+}
+
+async fn take_late_letters(
+    core: &Core,
+    owner: &mut Client,
+    source: &Value,
+    tab: &Value,
+    replacement: &Launch,
+    queued: &[String],
+) -> Client {
+    let mut peer = verified_claude(core, tab, replacement, true).await;
+    let prompt = first_message(replacement).unwrap();
+    hook(
+        &mut peer,
+        tab,
+        "UserPromptSubmit",
+        json!({"hook_event_name":"UserPromptSubmit","session_id":replacement.session,"prompt":prompt}),
+    )
+    .await;
+    wait("the mailbox turn opens", || {
+        let state = adapter(core, tab)?;
+        (state["binding"]["state"] == "running" && state["last_prompt_submit"].is_number())
+            .then_some(())
+    })
+    .await;
+    let role = source["role"]["id"].as_str().unwrap();
+    let (mut recipient, _) = core.capability(replacement).await;
+    for (index, id) in queued.iter().enumerate() {
+        let remaining = queued.len() - index;
+        let row = listed_mailbox_pm(owner, source).await;
+        assert_eq!(row["generation"], tab["generation"]);
+        assert_eq!(row["waits"]["reason"], "unread", "{row}");
+        assert_eq!(row["unread_mail_count"], remaining, "{row}");
+        let read = recipient.req("mail.inbox", json!({"limit": 1})).await;
+        assert_eq!(ok(&read)["messages"][0]["id"], id.as_str(), "{read}");
+        wait("the recipient's delivery is visible before ack", || {
+            (queued_ids(core, role) == queued[index + 1..]).then_some(())
+        })
+        .await;
+    }
+    let read = listed_mailbox_pm(owner, source).await;
+    assert!(read["waits"].is_null(), "{read}");
+    assert!(read.get("unread_mail_count").is_none(), "{read}");
+    ok(&recipient
+        .req("mail.ack", json!({"message_ids":queued}))
+        .await);
+    peer
+}
+
+async fn request_mail_wait(client: &mut Client) {
+    client
+        .send(&json!({
+            "t":"req","id":1,"op":"event.wait","args":{"for":[{"kind":"mail"}],"wait_ms":20_000}
+        }))
+        .await;
+}
+
+async fn assert_wait_took(client: &mut Client, id: &str) {
+    let delivered = tokio::time::timeout(BOUND, client.read())
+        .await
+        .expect("the open wait takes the queued notice");
+    assert_eq!(ok(&delivered)["state"], "met", "{delivered}");
+    assert_eq!(ok(&delivered)["messages"][0]["id"], id, "{delivered}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_notices_resume_a_persons_silent_claude_continue_once() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, _peer, launch) = silent_claude_pm(&core, &mut owner, &pair, true).await;
+    let role = source["role"]["id"].as_str().unwrap();
+    let terminal = &source["terminal"];
+    establish_quiet(&core, terminal);
+    let queued = queue_ci_notices(&core, &pair.project, role, 2);
+    regular_look(&core, terminal, 2);
+    let (tab, replacement) = replacement(
+        &core,
+        &mut owner,
+        &source,
+        &launch,
+        &pair.first,
+        2,
+        "silent Continue",
+    )
+    .await;
+    let _replacement_peer =
+        take_late_letters(&core, &mut owner, &source, &tab, &replacement, &queued).await;
+
+    let (mut listening, _) = core.capability(&replacement).await;
+    request_mail_wait(&mut listening).await;
+    let service = core.service();
+    wait("the resumed PM keeps its open wait", || {
+        service
+            .mail
+            .waits
+            .takes_mail_now(role, tab["id"].as_str()?, 3)
+            .then_some(())
+    })
+    .await;
+    let next = queue_ci_notices(&core, &pair.project, role, 1);
+    regular_look(&core, &tab, 2);
+    service.mail_tick();
+    assert_wait_took(&mut listening, &next[0]).await;
+    expect_no_launch(&core.launches);
+    assert_live_source(&core, &tab, &replacement.session);
+    assert_eq!(replacement.input_bytes.load(Ordering::Acquire), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_resumes_a_silently_restored_claude_pm() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (first, first_peer, launch) = silent_claude_pm(&core, &mut owner, &pair, false).await;
+    let closed = owner
+        .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&closed)["failures"], json!([]), "{closed}");
+    assert_eq!(ok(&closed)["stopped"][0]["role_id"], first["role"]["id"]);
+    drop(first_peer);
+    // Keep the original window connected through the restart.
+    core.restart_with(|service| {
+        service.pty.test_park_periodic_gate_checks();
+        service.pty.test_queue_turn_gates();
+    });
+    let mut restored_window = mailbox_window(&core).await;
+    let restored = last_launch(&core);
+    assert_resume(&restored, &pair.first, &launch);
+    assert_eq!(first_message(&restored), None);
+    let terminal = wait("the restored generation", || {
+        terminal_generation(&core, &first["terminal"], 2)
+    })
+    .await;
+    let mut peer = verified_claude(&core, &terminal, &restored, true).await;
+    idle(&core, &mut peer, &terminal, &restored).await;
+    let binding = adapter(&core, &terminal).unwrap();
+    assert_eq!(binding["brought_back"], true);
+    assert_eq!(binding["binding"]["state"], "waiting_input");
+    assert!(binding["last_prompt_submit"].is_null());
+    assert!(binding["turn"]["end"].is_null());
+    assert_eq!(restored.input_bytes.load(Ordering::Acquire), 0);
+    let role = first["role"]["id"].as_str().unwrap();
+    assert!(queued_ids(&core, role).is_empty());
+    establish_quiet(&core, &terminal);
+    let queued = queue_ci_notices(&core, &pair.project, role, 1);
+    regular_look(&core, &terminal, 2);
+    let source = json!({"role":first["role"],"terminal":terminal});
+    let (tab, resumed) = replacement(
+        &core,
+        &mut restored_window,
+        &source,
+        &restored,
+        &pair.first,
+        1,
+        "silent window restore",
+    )
+    .await;
+    let _replacement_peer = take_late_letters(
+        &core,
+        &mut restored_window,
+        &source,
+        &tab,
+        &resumed,
+        &queued,
+    )
+    .await;
+    expect_no_launch(&core.launches);
+    assert_live_source(&core, &tab, &resumed.session);
+    assert_eq!(resumed.input_bytes.load(Ordering::Acquire), 0);
+}
+
+async fn assert_manual_mail(owner: &mut Client, source: &Value, count: usize) {
+    let row = listed_mailbox_pm(owner, source).await;
+    assert_eq!(row["generation"], source["terminal"]["generation"], "{row}");
+    assert_eq!(row["read_waiting_mail"], true, "{row}");
+    assert_eq!(row["unread_mail_count"], count, "{row}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_leaves_a_claude_pm_with_an_earlier_turn_for_the_mailbox_press() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, mut peer, launch) = silent_claude_pm(&core, &mut owner, &pair, false).await;
+    let terminal = &source["terminal"];
+    turn(&mut peer, terminal, &launch, None).await;
+    ended(&core, terminal, 1).await;
+    idle(&core, &mut peer, terminal, &launch).await;
+    let observed = adapter(&core, terminal).unwrap();
+    assert!(observed["last_prompt_submit"].is_number());
+    assert!(!observed["turn"]["end"].is_null());
+    assert_eq!(launch.input_bytes.load(Ordering::Acquire), 0);
+    establish_quiet(&core, terminal);
+    let role = source["role"]["id"].as_str().unwrap();
+    let queued = queue_ci_notices(&core, &pair.project, role, 1);
+    regular_look(&core, terminal, 2);
+    expect_no_launch(&core.launches);
+    assert_live_source(&core, terminal, &launch.session);
+    assert_eq!(queued_ids(&core, role), queued);
+    assert_manual_mail(&mut owner, &source, 1).await;
+    assert_eq!(launch.input_bytes.load(Ordering::Acquire), 0);
+}
+
+async fn input(owner: &mut Client, terminal: &Value, data: &str) {
+    let attached = terminal_call(
+        owner,
+        "terminal.attach",
+        json!({"terminal_id":terminal["id"],"mode":"control"}),
+    )
+    .await;
+    terminal_call(
+        owner,
+        "terminal.input",
+        json!({"stream":attached["stream"],"expect_generation":terminal["generation"],"data":data}),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_leaves_a_claude_pm_with_a_typed_and_cleared_line_for_the_mailbox_press() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, mut peer, launch) = silent_claude_pm(&core, &mut owner, &pair, false).await;
+    let terminal = &source["terminal"];
+    input(&mut owner, terminal, "VW5zZW50IHRleHQ=").await; // Unsent text
+    let line = listed_mailbox_pm(&mut owner, &source).await;
+    assert_eq!(line["unsent_line"], true, "{line}");
+    let id = terminal["id"].as_str().unwrap();
+    let (position, submissions) = core.service().pty.test_clear_mail_draft(id);
+    assert!(position > 0);
+    assert_eq!(submissions, 0);
+    let before_idle = listed_mailbox_pm(&mut owner, &source).await;
+    assert_ne!(
+        before_idle["unsent_line"], true,
+        "before second idle report: {before_idle}"
+    );
+    core.service().pty.age_last_write(id, 6_000);
+    let written = core
+        .service()
+        .pty
+        .test_prompt_last_write(id)
+        .expect("typed before second idle report");
+    assert!(
+        now().saturating_sub(written) > 5_000,
+        "last input still guarded before second idle report"
+    );
+    idle(&core, &mut peer, terminal, &launch).await;
+    let cleared = listed_mailbox_pm(&mut owner, &source).await;
+    assert_ne!(cleared["unsent_line"], true, "{cleared}");
+    let observed = adapter(&core, terminal).unwrap();
+    assert!(observed["last_prompt_submit"].is_null());
+    assert!(observed["turn"]["end"].is_null());
+    establish_quiet(&core, terminal);
+    let role = source["role"]["id"].as_str().unwrap();
+    let queued = queue_ci_notices(&core, &pair.project, role, 1);
+    regular_look(&core, terminal, 2);
+    expect_no_launch(&core.launches);
+    assert_live_source(&core, terminal, &launch.session);
+    assert_eq!(queued_ids(&core, role), queued);
+    assert_manual_mail(&mut owner, &source, 1).await;
+    assert_eq!(
+        launch.input_bytes.load(Ordering::Acquire),
+        b"Unsent text".len()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_leaves_a_silent_antigravity_pm_for_the_mailbox_press() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
+    service.pty.test_queue_turn_gates();
+    let (account, _, _) = failed_answers::agy(&core, &mut owner).await;
+    fs::write(
+        account.home.join("settings.json"),
+        r#"{"useG1Credits":false}"#,
+    )
+    .unwrap();
+    let (send, launches) = mpsc::channel();
+    core.machine.register_program(
+        core.root.path().join("bin/agy"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"1.5.32\n").unwrap();
+            } else if args == ["usage", "--json"] {
+                ctx.write_out(&failed_answers::agy_usage()).unwrap();
+            } else if args == ["--output-format", "json", "models"] {
+                ctx.exit(1);
+            } else {
+                send.send(args).unwrap();
+                while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                    ctx.next_event(true, BOUND)
+                {}
+            }
+        }),
+    );
+    let project = core.project("team");
+    let source = vendor_mailbox_pm(&mut owner, &project, &account).await;
+    let argv = launches.recv_timeout(BOUND).unwrap();
+    assert!(
+        !argv
+            .iter()
+            .any(|arg| arg.starts_with("--prompt-interactive"))
+    );
+    let terminal = &source["terminal"];
+    let session = unseen_payer::has_a_session(&core, &account, terminal).await;
+    mailbox_adapter_report(
+        &core,
+        &source,
+        "antigravity_hook",
+        "statusline",
+        json!({"conversation_id":session,"agent_state":"idle"}),
+    );
+    wait("the verified Antigravity session reports idle", || {
+        let binding = &adapter(&core, terminal)?["binding"];
+        (binding["state"] == "waiting_input" && binding["session"]["id"] == session).then_some(())
+    })
+    .await;
+    establish_quiet(&core, terminal);
+    let role = source["role"]["id"].as_str().unwrap();
+    let queued = queue_ci_notices(&core, &project, role, 1);
+    regular_look(&core, terminal, 2);
+    expect_no_launch(&launches);
+    assert_live_source(&core, terminal, &session);
+    assert_eq!(queued_ids(&core, role), queued);
+    assert_manual_mail(&mut owner, &source, 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_already_covered_by_an_open_wait_stays_on_the_source() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, _peer, launch) = silent_claude_pm(&core, &mut owner, &pair, false).await;
+    let terminal = &source["terminal"];
+    let role = source["role"]["id"].as_str().unwrap();
+    establish_quiet(&core, terminal);
+    let (mut listening, _) = core.capability(&launch).await;
+    request_mail_wait(&mut listening).await;
+    let service = core.service();
+    wait("the original PM is listening before the letter", || {
+        service
+            .mail
+            .waits
+            .takes_mail_now(role, terminal["id"].as_str()?, 1)
+            .then_some(())
+    })
+    .await;
+    let queued = queue_ci_notices(&core, &pair.project, role, 1);
+    regular_look(&core, terminal, 2);
+    service.mail_tick();
+    assert_wait_took(&mut listening, &queued[0]).await;
+    expect_no_launch(&core.launches);
+    assert_live_source(&core, terminal, &launch.session);
+    assert!(queued_ids(&core, role).is_empty());
+    assert_eq!(launch.input_bytes.load(Ordering::Acquire), 0);
+}
+
+// These stage hooks belong to the candidate's unattended path. Existing park_at
+// keeps this module compilable on the baseline, which has no such path to reach.
+const CLAIMED: &str = "late mailbox attempt claimed";
+const PROVED: &str = "late mailbox proof ready";
+const STOPPED: &str = "late mailbox source stopped";
+const FINISHED: &str = "late mailbox attempt finished";
+
+struct ReleaseOnDrop(Arc<Gate>);
+
+impl ReleaseOnDrop {
+    fn at(step: &'static str, terminal: &Value) -> Self {
+        Self(park_at(step, terminal["id"].as_str().unwrap()))
+    }
+
+    async fn reached(&self, step: &str) {
+        tokio::time::timeout(BOUND, self.0.arrived())
+            .await
+            .unwrap_or_else(|_| panic!("the unattended attempt must reach {step}"));
+    }
+}
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AccountChange {
+    Full,
+    Threshold,
+    Key,
+    Overage,
+}
+
+const PROJECT_THRESHOLD: u8 = 60;
+const ABOVE_PROJECT_THRESHOLD: u8 = 80;
+
+async fn change_account(core: &Core, owner: &mut Client, account: &Account, change: AccountChange) {
+    match change {
+        AccountChange::Full => account.reading(core, 100, now() + FIVE_HOURS),
+        AccountChange::Threshold => {
+            account.reading(core, ABOVE_PROJECT_THRESHOLD, now() + FIVE_HOURS);
+            let service = core.service();
+            let shared = service.store_handle().unwrap();
+            let row = shared
+                .lock()
+                .unwrap()
+                .account(&account.id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                service.start_verdict(&row),
+                crate::wire::accounts::LimitVerdict::Room,
+                "the project threshold is crossed while the vendor still has room"
+            );
+        }
+        AccountChange::Key => under_lock(core, || {
+            let changed = core.db().execute(
+                "UPDATE accounts SET sign_in=json_set(sign_in,'$.state','signed_in','$.method','api_key') WHERE id=?1",
+                params![account.id],
+            ).unwrap();
+            assert_eq!(changed, 1);
+        }),
+        AccountChange::Overage => {
+            ok(&owner
+                .req(
+                    "account.update",
+                    json!({"account_id":account.id,"overage":"possible"}),
+                )
+                .await);
+        }
+    }
+}
+
+async fn assert_no_offer(owner: &mut Client, project: &str) {
+    let reply = owner
+        .req("control.approval.list", json!({"project_id":project}))
+        .await;
+    assert_eq!(ok(&reply)["approvals"], json!([]), "{reply}");
+}
+
+async fn assert_stopped_mail_work(
+    owner: &mut Client,
+    source: &Value,
+    ended_at: i64,
+    generation: u64,
+    reason: &str,
+) {
+    let reply = owner.req("terminal.list", json!({})).await;
+    let rows: Vec<_> = ok(&reply)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["agent"]["role_id"] == source["role"]["id"])
+        .collect();
+    assert_eq!(
+        rows.len(),
+        1,
+        "one tab can supply the stopped work row: {reply}"
+    );
+    let tab = rows[0];
+    assert_eq!(tab["id"], source["terminal"]["id"], "{tab}");
+    assert_eq!(tab["generation"], generation, "{tab}");
+    assert_eq!(tab["state"], "exited", "{tab}");
+    assert_eq!(
+        tab["mail_resume_refusal"], reason,
+        "the tab gives the stop reason: {tab}"
+    );
+    assert_eq!(
+        tab["mail_work_after"],
+        timestamp(ended_at),
+        "the Start row is due now, including inside the person's 60-second quiet period: {tab}"
+    );
+    assert!(
+        tab["waits"].is_null(),
+        "no competing terminal wait row: {tab}"
+    );
+    assert_eq!(tab["unread_mail"], true, "{tab}");
+    assert_eq!(tab["unread_mail_count"], 1, "{tab}");
+    assert_eq!(tab["unread_mail_from_owner"], false, "{tab}");
+    assert!(
+        tab.get("read_waiting_mail").is_none(),
+        "Start replaces the running action: {tab}"
+    );
+}
+
+async fn rechecks_account(change: AccountChange, after_stop: bool) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    if matches!(change, AccountChange::Threshold) {
+        set_project_threshold(&core, &pair.project, PROJECT_THRESHOLD);
+    }
+    let (source, _peer, launch) = silent_claude_pm(&core, &mut owner, &pair, false).await;
+    let terminal = &source["terminal"];
+    let role = source["role"]["id"].as_str().unwrap();
+    establish_quiet(&core, terminal);
+    let stage = if after_stop { STOPPED } else { PROVED };
+    let fence = ReleaseOnDrop::at(stage, terminal);
+    let finished = ReleaseOnDrop::at(FINISHED, terminal);
+    let queued = queue_ci_notices(&core, &pair.project, role, 1);
+    regular_look(&core, terminal, 2);
+    fence.reached(stage).await;
+    let ended_at = if after_stop {
+        let service = core.service();
+        let shared = service.store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        let id = terminal["id"].as_str().unwrap();
+        let ended = store.generation(id, 1).unwrap().unwrap();
+        assert_eq!(ended.state, crate::store::GenerationState::Ended);
+        assert_eq!(ended.survivors, crate::wire::terminals::Survivors::None);
+        assert!(store.generation(id, 2).unwrap().is_none());
+        Some(ended.ended_at.unwrap())
+    } else {
+        assert_live_source(&core, terminal, &launch.session);
+        None
+    };
+    change_account(&core, &mut owner, &pair.first, change).await;
+    drop(fence);
+    finished.reached(FINISHED).await;
+    assert_no_launch(&core);
+    if let Some(ended_at) = ended_at {
+        assert_no_replacement_record(&core, terminal);
+        let reason = match change {
+            AccountChange::Full | AccountChange::Threshold => "room",
+            AccountChange::Key | AccountChange::Overage => "payer",
+        };
+        let generation = terminal["generation"].as_u64().unwrap();
+        assert_stopped_mail_work(&mut owner, &source, ended_at, generation, reason).await;
+        let service = core.service();
+        let shared = service.store_handle().unwrap();
+        assert!(shared.lock().unwrap().person_stop(role).unwrap().is_none());
+    } else {
+        assert_live_source(&core, terminal, &launch.session);
+        let row = listed_mailbox_pm(&mut owner, &source).await;
+        assert_eq!(row["state"], "running", "{row}");
+        assert!(row.get("mail_work_after").is_none(), "{row}");
+        assert!(row.get("mail_resume_refusal").is_none(), "{row}");
+    }
+    assert_eq!(
+        queued_ids(&core, role),
+        queued,
+        "{change:?} changed mail delivery"
+    );
+    assert_no_offer(&mut owner, &pair.project).await;
+    assert_eq!(launch.input_bytes.load(Ordering::Acquire), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_rechecks_claude_room_before_stopping() {
+    rechecks_account(AccountChange::Full, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_rechecks_a_claude_key_before_stopping() {
+    rechecks_account(AccountChange::Key, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_rechecks_claude_overage_before_stopping() {
+    rechecks_account(AccountChange::Overage, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_rechecks_the_project_threshold_before_stopping() {
+    rechecks_account(AccountChange::Threshold, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_rechecks_room_threshold_key_and_overage_before_starting() {
+    for change in [
+        AccountChange::Full,
+        AccountChange::Threshold,
+        AccountChange::Key,
+        AccountChange::Overage,
+    ] {
+        rechecks_account(change, true).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_preserves_input_written_during_the_claude_proof() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, _peer, launch) = silent_claude_pm(&core, &mut owner, &pair, false).await;
+    let terminal = &source["terminal"];
+    let role = source["role"]["id"].as_str().unwrap();
+    establish_quiet(&core, terminal);
+    let proof = ReleaseOnDrop::at(PROVED, terminal);
+    let finished = ReleaseOnDrop::at(FINISHED, terminal);
+    let queued = queue_ci_notices(&core, &pair.project, role, 1);
+    regular_look(&core, terminal, 2);
+    proof.reached(PROVED).await;
+    input(&mut owner, terminal, "VW5zZW50IHRleHQ=").await; // Unsent text
+    let row = listed_mailbox_pm(&mut owner, &source).await;
+    assert_eq!(row["unsent_line"], true, "{row}");
+    drop(proof);
+    finished.reached(FINISHED).await;
+    assert_no_launch(&core);
+    assert_live_source(&core, terminal, &launch.session);
+    assert_eq!(queued_ids(&core, role), queued);
+    let row = listed_mailbox_pm(&mut owner, &source).await;
+    assert_eq!(row["unsent_line"], true, "{row}");
+    assert_eq!(
+        launch.input_bytes.load(Ordering::Acquire),
+        b"Unsent text".len()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_yields_to_a_wait_opened_during_the_claude_proof() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, _peer, launch) = silent_claude_pm(&core, &mut owner, &pair, false).await;
+    let terminal = &source["terminal"];
+    let role = source["role"]["id"].as_str().unwrap();
+    establish_quiet(&core, terminal);
+    let proof = ReleaseOnDrop::at(PROVED, terminal);
+    let finished = ReleaseOnDrop::at(FINISHED, terminal);
+    let queued = queue_ci_notices(&core, &pair.project, role, 1);
+    regular_look(&core, terminal, 2);
+    proof.reached(PROVED).await;
+    let (mut listening, _) = core.capability(&launch).await;
+    request_mail_wait(&mut listening).await;
+    core.service().mail_tick();
+    assert_wait_took(&mut listening, &queued[0]).await;
+    assert!(queued_ids(&core, role).is_empty());
+    drop(proof);
+    finished.reached(FINISHED).await;
+    assert_no_launch(&core);
+    assert_live_source(&core, terminal, &launch.session);
+    assert_eq!(launch.input_bytes.load(Ordering::Acquire), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_retries_a_refusal_only_for_a_newer_letter() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, _peer, launch) = silent_claude_pm(&core, &mut owner, &pair, false).await;
+    let terminal = &source["terminal"];
+    let role = source["role"]["id"].as_str().unwrap();
+    establish_quiet(&core, terminal);
+    let proof = ReleaseOnDrop::at(PROVED, terminal);
+    let finished = ReleaseOnDrop::at(FINISHED, terminal);
+    let original = queue_ci_notices(&core, &pair.project, role, 1);
+    regular_look(&core, terminal, 2);
+    proof.reached(PROVED).await;
+    let next_claim = ReleaseOnDrop::at(CLAIMED, terminal);
+    // Revisit the same queue while the first attempt owns the source.
+    regular_look(&core, terminal, 4);
+    pair.first.reading(&core, 100, now() + FIVE_HOURS);
+    drop(proof);
+    finished.reached(FINISHED).await;
+    assert_live_source(&core, terminal, &launch.session);
+    assert_eq!(queued_ids(&core, role), original);
+    assert_no_offer(&mut owner, &pair.project).await;
+    drop(finished);
+
+    // Room returns, but the only queued ID was already attempted on this generation.
+    pair.first.reading(&core, 20, now() + FIVE_HOURS);
+    regular_look(&core, terminal, 6);
+    regular_look(&core, terminal, 8);
+    assert!(
+        !next_claim.0.parks_within(BOUND),
+        "the same newest letter must not create a second claim, even after refusal"
+    );
+    assert_no_launch(&core);
+    assert_live_source(&core, terminal, &launch.session);
+    assert_eq!(queued_ids(&core, role), original);
+    assert_manual_mail(&mut owner, &source, 1).await;
+    let queued = queue_ci_notices(&core, &pair.project, role, 1);
+    assert_eq!(queued.len(), 2);
+    assert_eq!(queued[0], original[0]);
+    assert!(queued[1] > original[0]);
+    regular_look(&core, terminal, 10);
+    next_claim.reached(CLAIMED).await;
+    drop(next_claim);
+    let (tab, resumed) = replacement(
+        &core,
+        &mut owner,
+        &source,
+        &launch,
+        &pair.first,
+        2,
+        "new letter after a refusal",
+    )
+    .await;
+    let _replacement_peer =
+        take_late_letters(&core, &mut owner, &source, &tab, &resumed, &queued).await;
+    expect_no_launch(&core.launches);
+    assert_live_source(&core, &tab, &resumed.session);
+}
+
+fn source_end(core: &Core, terminal: &Value) -> i64 {
+    let id = terminal["id"].as_str().unwrap();
+    let generation = terminal["generation"].as_u64().unwrap();
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    let store = shared.lock().unwrap();
+    let ended = store.generation(id, generation).unwrap().unwrap();
+    assert_eq!(ended.state, crate::store::GenerationState::Ended);
+    assert_eq!(ended.survivors, crate::wire::terminals::Survivors::None);
+    ended.ended_at.unwrap()
+}
+
+async fn assert_start_row_hidden(owner: &mut Client, source: &Value) {
+    let reply = owner.req("terminal.list", json!({})).await;
+    let tab = ok(&reply)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == source["terminal"]["id"])
+        .unwrap();
+    assert!(
+        tab["mail_work_after"].is_null(),
+        "the replacement is still in flight: {tab}"
+    );
+    assert!(
+        tab["mail_resume_refusal"].is_null(),
+        "the replacement has no outcome yet: {tab}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_exposes_stopped_work_when_the_replacement_spawn_times_out() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, _peer, launch) = silent_claude_pm(&core, &mut owner, &pair, false).await;
+    let terminal = &source["terminal"];
+    let id = terminal["id"].as_str().unwrap();
+    let role = source["role"]["id"].as_str().unwrap();
+    let next = terminal["generation"].as_u64().unwrap() + 1;
+    establish_quiet(&core, terminal);
+    let stopped = ReleaseOnDrop::at(STOPPED, terminal);
+    let finished = ReleaseOnDrop::at(FINISHED, terminal);
+    let queued = queue_ci_notices(&core, &pair.project, role, 1);
+    regular_look(&core, terminal, 2);
+    stopped.reached(STOPPED).await;
+    let ended_at = source_end(&core, terminal);
+    assert_no_replacement_record(&core, terminal);
+    assert_start_row_hidden(&mut owner, &source).await;
+    // The fake PTY times out after five seconds and abandons the delayed child.
+    core.machine
+        .set_faults(|faults| faults.spawn_delay = Some(Duration::from_secs(6)));
+    drop(stopped);
+    finished.reached(FINISHED).await;
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    {
+        let store = shared.lock().unwrap();
+        let failed = store.generation(id, next).unwrap().unwrap();
+        assert_eq!(failed.state, crate::store::GenerationState::Ended);
+        assert_eq!(
+            failed.end_reason,
+            Some(crate::store::EndReason::SpawnFailed)
+        );
+        assert_eq!(failed.survivors, crate::wire::terminals::Survivors::None);
+        assert!(store.generation(id, next + 1).unwrap().is_none());
+        assert!(store.person_stop(role).unwrap().is_none());
+    }
+    assert_stopped_mail_work(&mut owner, &source, ended_at, next, "start").await;
+    assert_eq!(queued_ids(&core, role), queued);
+    assert_eq!(launch.input_bytes.load(Ordering::Acquire), 0);
+    assert_no_offer(&mut owner, &pair.project).await;
+    drop(finished);
+    expect_no_launch(&core.launches);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_exposes_stopped_work_after_ade_restarts_before_admission() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, peer, launch) = silent_claude_pm(&core, &mut owner, &pair, false).await;
+    let terminal = &source["terminal"];
+    let role = source["role"]["id"].as_str().unwrap();
+    let generation = terminal["generation"].as_u64().unwrap();
+    establish_quiet(&core, terminal);
+    let stopped = ReleaseOnDrop::at(STOPPED, terminal);
+    let queued = queue_ci_notices(&core, &pair.project, role, 1);
+    regular_look(&core, terminal, 2);
+    stopped.reached(STOPPED).await;
+    let ended_at = source_end(&core, terminal);
+    assert_no_replacement_record(&core, terminal);
+    assert_start_row_hidden(&mut owner, &source).await;
+    drop(peer);
+    let trace = core.trace.clone();
+    let first_event = trace.0.lock().unwrap().len();
+    let restart = tokio::task::spawn_blocking(move || {
+        core.restart_with(|service| service.pty.test_park_periodic_gate_checks());
+        core
+    });
+    wait(
+        "the original core begins shutdown before replacement admission",
+        || {
+            trace.0.lock().unwrap()[first_event..]
+                .iter()
+                .any(|event| event.stage == ade_platform::Stage::Core("core.stopping"))
+                .then_some(())
+        },
+    )
+    .await;
+    drop(stopped);
+    let core = restart.await.unwrap();
+    let mut reopened = mailbox_window(&core).await;
+    assert_stopped_mail_work(&mut reopened, &source, ended_at, generation, "start").await;
+    assert_eq!(source_end(&core, terminal), ended_at);
+    assert_eq!(queued_ids(&core, role), queued);
+    assert_eq!(launch.input_bytes.load(Ordering::Acquire), 0);
+    assert_no_offer(&mut reopened, &pair.project).await;
+    expect_no_launch(&core.launches);
+    assert_no_replacement_record(&core, terminal);
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    assert!(shared.lock().unwrap().person_stop(role).unwrap().is_none());
+}

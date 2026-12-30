@@ -3512,7 +3512,7 @@ impl Run {
                 } else if self.relaunch.as_ref().is_some_and(|launch| {
                     managed_plan::is_person(&launch.receipt.request.principal)
                 }) {
-                    super::roles::LaunchMail::OnPress
+                    super::roles::LaunchMail::FirstPrompt
                 } else {
                     super::roles::LaunchMail::WithPrompt
                 },
