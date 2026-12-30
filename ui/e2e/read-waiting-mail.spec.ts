@@ -51,7 +51,9 @@ const candidate = {
 async function setup(
   page: Page,
   older = false,
-  result: "started" | "wait_over" | "no_account" = "wait_over",
+  result:
+    "started" | "wait_over" | "no_account" | "draft_possible" = "wait_over",
+  full = false,
 ) {
   await page.setViewportSize({ width: 1200, height: 900 });
   await page.addInitScript(() =>
@@ -69,7 +71,18 @@ async function setup(
     terminals: [tab],
     waiting: { ...waiting, terminals: [tab] },
     launches: [result],
-    ...(result === "no_account" ? { holdRelaunch: true as const } : {}),
+    ...(full
+      ? {
+          fullLimit: {
+            account: mainAccount,
+            readAt: ago(1),
+            fresh: true as const,
+          },
+        }
+      : {}),
+    ...(result === "no_account" || result === "draft_possible"
+      ? { holdRelaunch: true as const }
+      : {}),
     roles: roles.map((role) =>
       role.id === workerRole
         ? { ...role, control: { ...role.control!, set: "lead" } }
@@ -337,3 +350,116 @@ for (const dispatch of [false, true]) {
     },
   );
 }
+
+const duringTurn = {
+  ...candidate,
+  waits: undefined,
+  deaf: undefined,
+  read_waiting_mail: undefined,
+  agent: { ...candidate.agent, state: "running" as const },
+};
+
+async function mailboxHeader(
+  page: Page,
+  reply: "full" | "draft_possible" | "no_account" = "no_account",
+) {
+  await setup(
+    page,
+    false,
+    reply === "full" ? "started" : reply,
+    reply === "full",
+  );
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.goto(
+    "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+  );
+  const header = page.locator(".terminal-head[data-compact] .role-tab-header");
+  const read = header.getByRole("button", { name: action, exact: true });
+  await expect(read).toBeVisible();
+  return {
+    header,
+    read,
+    result: header.locator("p.read-waiting-mail-status"),
+  };
+}
+
+test("ADE-1188 mailbox result after cancelling the limit question @webkit", async ({
+  page,
+}) => {
+  const { read, result } = await mailboxHeader(page, "full");
+  const dialog = page.locator("dialog.full-limit-dialog[open]");
+  await read.click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(read).toBeFocused();
+  await publishTerminal(page, duringTurn);
+  await expect(read).toHaveCount(0);
+  expect(
+    (await controlRequests(page)).filter(({ op }) => op === "agent.relaunch"),
+  ).toHaveLength(1);
+  await expect(
+    result,
+    "a cancelled press cannot report a mailbox restart",
+  ).toHaveCount(0);
+});
+
+test("ADE-1188 mailbox result after a draft refusal beside the button and a new turn @webkit", async ({
+  page,
+}) => {
+  const { header, read, result } = await mailboxHeader(page, "draft_possible");
+  await read.click();
+  await expect.poll(() => heldRelaunches(page)).toBe(1);
+  expect(await heldRelaunches(page, true)).toBe(1);
+  await expect(header.locator(".read-waiting-mail [role=status]")).toHaveText(
+    "There is unsent text in the terminal. Send it or clear it.",
+  );
+  await expect(read).toBeVisible();
+  await publishTerminal(page, duringTurn);
+  await expect(read).toHaveCount(0);
+  await expect(
+    result,
+    "a refused press cannot report a mailbox restart",
+  ).toHaveCount(0);
+});
+
+test("ADE-1188 mailbox result when the focused button disappears without a press @webkit", async ({
+  page,
+}) => {
+  const { header, read, result } = await mailboxHeader(page);
+  await read.focus();
+  await expect(read).toBeFocused();
+  await publishTerminal(page, duringTurn);
+  await expect(read).toHaveCount(0);
+  await expect(result).toHaveCount(0);
+  expect(
+    (await controlRequests(page)).filter(({ op }) => op === "agent.relaunch"),
+  ).toHaveLength(0);
+  await expect(
+    header,
+    "the header takes focus when no status is left",
+  ).toBeFocused();
+});
+
+test("ADE-1188 mailbox result after a vanished button refusal and a new generation @webkit", async ({
+  page,
+}) => {
+  const { header, read, result } = await mailboxHeader(page);
+  await read.click();
+  await expect.poll(() => heldRelaunches(page)).toBe(1);
+  await publishTerminal(page, { ...candidate, read_waiting_mail: undefined });
+  await expect(read).toHaveCount(0);
+  expect(await heldRelaunches(page, true)).toBe(1);
+  await expect(result).toHaveText(
+    "This account cannot start the agent. Check the account and its limits.",
+  );
+  await publishTerminal(page, {
+    ...duringTurn,
+    generation: candidate.generation + 1,
+  });
+  await expect(header.locator(".deaf-mark")).toHaveCount(0);
+  await expect(
+    result,
+    "the next generation cannot own the refusal",
+  ).toHaveCount(0);
+});

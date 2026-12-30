@@ -727,6 +727,7 @@ export type ControlSetup = {
     | "spawn_failed"
     | "package_unavailable"
     | "wait_over"
+    | "draft_possible"
     | "local_server"
     | "no_account"
     | { held: string; account: string }
@@ -2149,6 +2150,14 @@ function controlBridge(setup: BridgeSetup) {
             what: "local_role",
             reason: "local_server",
           });
+        if (launch === "draft_possible")
+          return refuse(
+            id,
+            "not_idle",
+            { reason: "draft_possible" },
+            false,
+            true,
+          );
         if (launch === "wait_over")
           return refuse(id, "conflict", { reason: "wait_over" });
         if (launch !== "started" && launch !== "spawn_failed")
