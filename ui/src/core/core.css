@@ -974,6 +974,10 @@
   flex: none;
 }
 
+.role-details-state-dot {
+  display: none;
+}
+
 .role-details .more-menu-list {
   inline-size: min(22rem, calc(100vw - 1rem));
   max-inline-size: none;
@@ -1171,11 +1175,11 @@
   background: currentColor;
 }
 
-.role-tab-state[data-state="running"] {
+:is(.role-tab-state, .role-details-state-dot)[data-state="running"] {
   --chip: var(--ok);
 }
 
-.role-tab-state:is(
+:is(.role-tab-state, .role-details-state-dot):is(
   [data-state="waiting_input"],
   [data-state="waiting_approval"]
 ) {
@@ -1205,7 +1209,8 @@
 
 /* ADE-266 B2: the Dialogue's notice in short holds the role back. ADE-742: a
    resumed session that did not go on waits for a message. */
-.role-tab-state:is([data-blocked], [data-resumed]) {
+.role-tab-state[data-resumed],
+:is(.role-tab-state, .role-details-state-dot)[data-blocked] {
   --chip: var(--warn);
 }
 
@@ -1858,6 +1863,27 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
   .role-tab-actions {
     --role-lead-size: var(--role-compact-lead-size);
+
+    &:has(> .role-tab-lead .role-action-short-icon) {
+      --role-lead-size: var(--touch-target);
+    }
+  }
+
+  &[data-tools-in-header]
+    .role-tab-actions:has(> .role-tab-lead .role-action-short-icon) {
+    grid-template-columns: max-content repeat(2, var(--touch-target));
+
+    > .role-tab-lead {
+      grid-column: 2;
+    }
+
+    > .role-tab-more {
+      grid-column: 3;
+    }
+  }
+
+  .role-summary[data-state-dot] > .role-tab-state {
+    padding-inline: var(--space-1);
   }
 
   /* A stopped role uses the space left by the attached terminal's tools. */
@@ -1913,8 +1939,21 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
       --role-switch-area: var(--role-wrapped-switch-row, auto) / 1 / auto / -1;
     }
 
+    /* Keep the switch ahead of any state line that can appear under Stop. */
+    &:has(.role-tab-lead .role-action-short-icon) {
+      --role-state-row: 3;
+
+      &:is([data-tools-in-header], :not(:has(.role-summary > .deaf-mark))) {
+        --role-wrapped-switch-row: 2;
+      }
+    }
+
     @media (pointer: fine) {
       @container role-head (width >= 29rem) {
+        &:has(.role-tab-lead .role-action-short-icon) {
+          --role-state-row: 2;
+        }
+
         > .role-views {
           --role-switch-area: initial;
         }
@@ -1963,7 +2002,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
       }
 
       > .role-tab-state {
-        grid-area: 2 / 1 / auto / -1;
+        grid-area: var(--role-state-row, 2) / 1 / auto / -1;
         justify-self: start;
       }
     }
@@ -2042,6 +2081,96 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
         @container role-head (width >= 29rem) {
           white-space: nowrap;
+        }
+      }
+    }
+  }
+}
+
+/* The attachment that places the toolbar here also names the Details button. */
+.terminal-head[data-compact]
+  .role-tab-header[data-view-switch][data-tools-in-header] {
+  .role-summary[data-state-dot] {
+    > .role-tab-state {
+      display: none;
+    }
+
+    > .role-details > .more-menu-toggle {
+      position: relative;
+    }
+
+    .role-details-state-dot {
+      display: block;
+      position: absolute;
+      inset-block-start: var(--space-1);
+      inset-inline-end: var(--space-1);
+      inline-size: 0.5rem;
+      block-size: 0.5rem;
+      border-radius: 50%;
+      background: var(--chip, var(--text-muted));
+    }
+  }
+
+  /* Keep states that need their words on a full line below the controls. */
+  &:has(.role-summary:not([data-state-dot])) {
+    .role-tab-row > .role-summary {
+      display: grid;
+      grid-area: 1 / 1 / span var(--role-state-row, 2) / -1;
+      grid-template-rows: subgrid;
+      grid-template-columns: max-content minmax(0, 1fr);
+      align-self: stretch;
+      padding-inline-start: 0;
+      gap: var(--space-2) var(--space-1);
+      pointer-events: none;
+
+      > .role-details {
+        grid-area: 1 / 1;
+        align-self: start;
+        justify-self: start;
+        margin-inline-start: 0;
+        pointer-events: auto;
+      }
+
+      > .deaf-mark,
+      > .role-tab-state {
+        grid-row: var(--role-state-row, 2);
+        align-self: center;
+        justify-self: start;
+        margin-block: 0;
+      }
+
+      > .deaf-mark {
+        grid-column: 1;
+        pointer-events: auto;
+      }
+
+      > .role-tab-state {
+        grid-column: 1 / -1;
+        white-space: normal;
+      }
+
+      &:has(> .deaf-mark) > .role-tab-state {
+        grid-column: 2;
+      }
+    }
+
+    .role-tab-actions,
+    > .terminals-bar {
+      grid-row: 1;
+    }
+
+    > .role-views {
+      --role-switch-row: 1;
+    }
+
+    &:has(.role-summary > .role-tab-facts) {
+      --role-facts-row: calc(var(--role-state-row, 2) + 1);
+
+      .role-tab-row > .role-summary {
+        grid-row-end: span var(--role-facts-row);
+
+        > .role-tab-facts {
+          grid-area: var(--role-facts-row) / 1 / auto / -1;
         }
       }
     }
@@ -2172,6 +2301,16 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
         .role-tab-lead button.primary .role-action-label {
           white-space: normal;
+        }
+
+        /* A wrapped fresh Start sets the height of the launcher row at 390. */
+        @media (width <= 25rem) {
+          &:has(.role-tab-start-actions[data-start-fresh]) {
+            .role-tab-more,
+            > .terminals-bar {
+              align-self: center;
+            }
+          }
         }
       }
     }

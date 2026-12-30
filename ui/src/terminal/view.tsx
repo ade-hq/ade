@@ -13,6 +13,7 @@ import {
   createEffect,
   createSignal,
   createUniqueId,
+  onCleanup,
   onSettled,
   useContext,
 } from "solid-js";
@@ -103,6 +104,8 @@ export function TerminalView(props: {
   agentRuns?: boolean;
   /** In a short window the attached controls share the selected tab's row. */
   toolbarHost?: HTMLElement;
+  /** Whether the attached toolbar is using the header host. */
+  onToolsInHeaderChange?: (inHeader: boolean) => void;
   /** What the tab waits for the person with. */
   waits?: Common_Waits;
   agentState?: Common_AdapterState;
@@ -1063,7 +1066,9 @@ export function TerminalView(props: {
       focused: statusText?.parentElement?.contains(document.activeElement),
     }),
     ({ mount, focused }, previous) => {
-      if (!focused || previous?.mount === mount) return;
+      if (previous?.mount === mount) return;
+      props.onToolsInHeaderChange?.(mount !== undefined);
+      if (!focused) return;
       onSettled(() => {
         const target = toolbarFocus();
         if (target?.isConnected && document.activeElement === document.body)
@@ -1071,6 +1076,7 @@ export function TerminalView(props: {
       });
     },
   );
+  onCleanup(() => props.onToolsInHeaderChange?.(false));
   const toolbar = (
     <div
       class="terminal-toolbar"

@@ -1,12 +1,14 @@
 import { expect, test, type Locator } from "@playwright/test";
 import type { Result, ServerFrame } from "../src/ipc/wire";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
+import { shot } from "./support/core-build";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import {
   addLateAnswers,
   answerIsLate,
   answerWith,
+  holdAnswers,
   releaseAnswers,
 } from "./support/late-answer";
 import {
@@ -20,6 +22,7 @@ import {
   singleId,
   teamId,
   terminals,
+  unverified,
   workerRole,
   workerTerminal,
 } from "./support/control-core";
@@ -119,30 +122,15 @@ test("ADE-1186 a focused view button keeps focus on rename @webkit", async ({
   await expect(terminal).toBeFocused();
 });
 
-test("ADE-1186 Output dismisses the role menu at 800×600 @webkit", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 800, height: 600 });
-  await page.addInitScript(() =>
-    localStorage.setItem("ade.ui.language.v1", "ru"),
-  );
-  const { running } = roleStates();
-  await addLateAnswers(page, "terminal.attach");
-  await addControlCore(page, {
-    available: true,
-    approvals: [],
-    sessions: [],
-    consents: [],
-    terminals: [running],
-  });
-  await page.goto(
-    "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
-  );
-
+async function attachRunningRole(
+  page: import("@playwright/test").Page,
+  running: Common_Terminal,
+  stream = 1,
+) {
   // An attached terminal puts its real toolbar in the compact role header.
   await answerIsLate(page);
   const attachment: Result<"terminal.attach"> = {
-    stream: 1,
+    stream,
     mode: "control",
     mode_used: "snapshot",
     generation: running.generation,
@@ -176,6 +164,29 @@ test("ADE-1186 Output dismisses the role menu at 800×600 @webkit", async ({
       },
     } satisfies ServerFrame,
   );
+}
+
+test("ADE-1186 Output dismisses the role menu at 800×600 @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
+  const { running } = roleStates();
+  await addLateAnswers(page, "terminal.attach");
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    terminals: [running],
+  });
+  await page.goto(
+    "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+  );
+
+  await attachRunningRole(page, running);
 
   const header = page.locator(".terminal-head");
   await expect(header).toHaveAttribute("data-compact", "");
@@ -194,7 +205,11 @@ test("ADE-1186 Output dismisses the role menu at 800×600 @webkit", async ({
   await more.press("Enter");
   await expect(menu).toBeVisible();
   await expect(more).toBeFocused();
-  // Output is the last toolbar button before More in the DOM.
+  // Stop sits between More and the terminal tools in the tab order.
+  await page.keyboard.press("Shift+Tab");
+  await expect(
+    actions.getByRole("button", { name: ru.terminal.role.stop, exact: true }),
+  ).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(output).toBeFocused();
   await expect(menu).toBeHidden();
@@ -721,7 +736,21 @@ async function expectResumableControlsFit(
   selectors: string,
   context: string,
 ) {
-  const layout = await surface.evaluate((element, selectors) => {
+  const layout = await surface.evaluate(async (element, selectors) => {
+    // The pressed button briefly grows past its resting edges on release.
+    const controls = [...element.querySelectorAll(selectors)];
+    await Promise.allSettled(
+      controls.flatMap((control) =>
+        control
+          .getAnimations()
+          .filter(
+            (animation) =>
+              animation instanceof CSSTransition &&
+              animation.transitionProperty === "transform",
+          )
+          .map((animation) => animation.finished),
+      ),
+    );
     const inside = (part: DOMRect, room: DOMRect) =>
       part.left >= room.left &&
       part.right <= room.right &&
@@ -734,7 +763,7 @@ async function expectResumableControlsFit(
       b.top < a.bottom;
     const room = element.getBoundingClientRect();
     const viewportWidth = document.documentElement.clientWidth;
-    const parts = [...element.querySelectorAll(selectors)]
+    const parts = controls
       .map((part) => ({
         part,
         name: part.getAttribute("aria-label") || part.textContent!.trim(),
@@ -1189,3 +1218,273 @@ test("ADE-1186 compact launch warning clears after exit @webkit", async ({
   await expect(buttons.getByRole("button")).toHaveCount(2);
   await expectResumableControlsFit(header, layoutParts, "after role update");
 });
+
+for (const [language, catalog] of [
+  ["ru", ru],
+  ["en", en],
+] as const) {
+  for (const mode of [
+    "unmanaged",
+    "managed",
+    "attached",
+    "unconfirmed",
+  ] as const) {
+    const warning = mode === "unconfirmed";
+    if (warning && language !== "ru") continue;
+    const managed = mode === "managed";
+    const attached = mode === "attached" || warning;
+    test(`ADE-1186 F4 running role header fits at 800×600 (${language}, ${mode}) @webkit`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width: 800, height: 600 });
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+
+      const { running } = roleStates();
+      const agent = (managed ? managedRole(running) : running).agent!;
+      const session = warning
+        ? agent.session
+        : { ...agent.session, verification: "verified" as const };
+      const worker = roles.find((role) => role.id === workerRole)!;
+      const currentRole = {
+        ...worker,
+        state: "running" as const,
+        session,
+        control: { ...worker.control!, launch: warning ? unverified : null },
+      };
+      if (attached) await addLateAnswers(page, "terminal.attach");
+      await addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+        terminals: [{ ...running, agent: { ...agent, session } }],
+        roles: roles.map((role) =>
+          role.id === workerRole ? currentRole : role,
+        ),
+        dialogueTurn: null,
+      });
+      await page.goto(
+        "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+      );
+
+      const labels = catalog.terminal;
+      const header = page.locator(".terminal-head[data-role]");
+      const roleHeader = header.locator(".role-tab-header");
+      await expect(header).toHaveAttribute("data-compact", "");
+      const tab = header.locator(".terminal-tab[aria-selected=true]");
+      await expect(tab).toHaveAttribute("data-terminal", workerTerminal);
+      await expect(tab).toHaveAttribute("data-state", "running");
+
+      const group = roleHeader.getByRole("group", {
+        name: labels.dialogue.views,
+        exact: true,
+      });
+      const views = [
+        ["terminal", labels.dialogue.terminalView],
+        ["dialogue", labels.dialogue.dialogueView],
+        ["letters", labels.letters.title],
+      ] as const;
+      const availableViews = views.filter(
+        ([view]) => !managed || view !== "terminal",
+      );
+      await expect(group.getByRole("button")).toHaveCount(
+        availableViews.length,
+      );
+
+      const stopSelector = ".role-tab-lead > .role-tab-action > button";
+      const stop = roleHeader.locator(stopSelector);
+      const state = roleHeader.locator(".role-summary > .role-tab-state");
+      const roleParts = [
+        stopSelector,
+        ".terminal-tools-slot .terminal-toolbar > button",
+        ".role-summary > .role-tab-state",
+        ".role-summary > .role-details > button",
+        ".role-tab-more",
+        ".terminals-bar > .terminal-new",
+        ".terminals-bar > .more-menu > button",
+        ".role-views > button",
+      ].join(", ");
+      const fixedControls = [
+        "switch",
+        "more",
+        "plus",
+        "chevron",
+        "lead",
+      ] as const;
+      let reference: Awaited<ReturnType<typeof headerBoxes>> | undefined;
+
+      const details = roleHeader.locator(
+        ".role-summary > .role-details > button",
+      );
+      const dot = details.locator(".role-details-state-dot");
+      const terminal = page.locator(".role-view-terminal");
+      const frame = async (name: string) => {
+        await shot(page, {
+          path: info.outputPath("ade-1186-f4-" + name + "-ru-800x600.png"),
+          animations: "disabled",
+        });
+      };
+      async function expectDot(
+        value: "running" | "waiting_input" | "waiting_approval",
+      ) {
+        const title = labels.role.details + ", " + labels.role.state[value];
+        await expect(state).toHaveAttribute("data-state", value);
+        await expect(state).toBeHidden();
+        await expect(dot).toBeVisible();
+        await expect(details).toHaveAccessibleName(title);
+        await expect(details).toHaveAttribute("title", title);
+        const colour = await state.evaluate(
+          (chip) => getComputedStyle(chip).color,
+        );
+        await expect(dot).toHaveCSS("background-color", colour);
+        const area = (await details.boundingBox())!;
+        const mark = (await dot.boundingBox())!;
+        expect(mark.width).toBe(8);
+        expect(mark.height).toBe(8);
+        expect(mark.x).toBeGreaterThanOrEqual(area.x);
+        expect(mark.y).toBeGreaterThanOrEqual(area.y);
+        expect(mark.x + mark.width).toBeLessThanOrEqual(area.x + area.width);
+        expect(mark.y + mark.height).toBeLessThanOrEqual(area.y + area.height);
+      }
+      async function expectWords() {
+        await expect(dot).toBeHidden();
+        await expect(details).toHaveAccessibleName(labels.role.details);
+        await expect(state).toHaveAttribute("data-state", "running");
+        await expect(state).toBeVisible();
+        await expect(state).toHaveText(
+          warning ? catalog.control.role.unverified : labels.role.state.running,
+        );
+      }
+      const tour = attached ? [...availableViews, views[0]] : availableViews;
+      for (const [view, name] of tour) {
+        const returning = attached && view === "terminal" && !!reference;
+        if (returning) await holdAnswers(page, "terminal.attach");
+        await test.step(view, async () => {
+          const button = group.getByRole("button", { name, exact: true });
+          await button.click();
+          await expect(button).toHaveAttribute("aria-pressed", "true");
+          await expect(
+            group.getByRole("button", { pressed: true }),
+          ).toHaveCount(1);
+          await expect(page.locator(".role-view-terminal")).toBeVisible({
+            visible: view === "terminal",
+          });
+          await expect(page.locator(".role-view-dialogue")).toBeVisible({
+            visible: view === "dialogue",
+          });
+          await expect(page.locator(".agent-letters")).toBeVisible({
+            visible: view === "letters",
+          });
+
+          const tools = roleHeader.locator(
+            ".terminal-tools-slot .terminal-toolbar > button",
+          );
+          if (attached && view === "terminal") {
+            await attachRunningRole(page, running, returning ? 2 : 1);
+            await expect(tools).toHaveCount(2);
+            await expect(tools.first()).toBeVisible();
+            await expect(tools.last()).toBeVisible();
+            await expect(tools.first()).toHaveAccessibleName(labels.detach);
+            await expect(tools.last()).toHaveAccessibleName(
+              labels.output.title,
+            );
+          } else {
+            await expect(tools).toHaveCount(0);
+          }
+          if (mode === "attached" && view === "terminal")
+            await expectDot("running");
+          else await expectWords();
+          await expect(stop).toBeEnabled();
+          await expect(stop).toHaveAccessibleName(labels.role.stop);
+          await expect(
+            stop.locator("svg.role-action-short-icon"),
+          ).toBeVisible();
+          await expect(details).toBeVisible();
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+
+          const boxes = await headerBoxes(header);
+          for (const control of fixedControls) {
+            expect(boxes[control], `${view} has ${control}`).not.toBeNull();
+            if (reference) {
+              expect
+                .soft(boxes[control], `${view} keeps ${control} placement`)
+                .toEqual(reference[control]);
+            }
+          }
+          reference ??= boxes;
+
+          if (attached && view === "terminal") {
+            const output = await tools.last().boundingBox();
+            expect
+              .soft(output!.x + output!.width, "terminal tools precede Stop")
+              .toBeLessThanOrEqual((await stop.boundingBox())!.x);
+          }
+          const actionGap = await roleHeader
+            .locator(".role-tab-actions")
+            .evaluate((actions) =>
+              parseFloat(getComputedStyle(actions).columnGap),
+            );
+          const stopGap = boxes.more!.x - (boxes.lead!.x + boxes.lead!.width);
+          expect
+            .soft(stopGap, `${view} Stop sits one action gap before More`)
+            .toBe(actionGap);
+          await expectResumableControlsFit(
+            roleHeader,
+            roleParts,
+            `${view} running header`,
+          );
+
+          if (
+            attached &&
+            language === "ru" &&
+            !returning &&
+            view !== "letters"
+          ) {
+            await frame(view + "-" + (warning ? "unconfirmed" : "running"));
+          }
+          if (attached && view === "terminal" && !returning) {
+            if (warning) {
+              for (const launch of [null, unverified]) {
+                await publishRole(page, {
+                  ...currentRole,
+                  control: { ...currentRole.control, launch },
+                });
+                if (launch) await expectWords();
+                else await expectDot("running");
+                const after = await headerBoxes(header);
+                expect(after.switch).toEqual(boxes.switch);
+                expect(after.lead).toEqual(boxes.lead);
+                await expectResumableControlsFit(
+                  roleHeader,
+                  roleParts,
+                  "launch warning transition",
+                );
+              }
+            } else {
+              const height = (await header.boundingBox())!.height;
+              const screen = await terminal.boundingBox();
+              for (const value of [
+                "waiting_input",
+                "waiting_approval",
+                "running",
+              ] as const) {
+                await publishTerminal(page, {
+                  ...running,
+                  agent: { ...agent, session, state: value },
+                });
+                await expectDot(value);
+                expect((await header.boundingBox())!.height).toBe(height);
+                expect(await terminal.boundingBox()).toEqual(screen);
+                if (language === "ru" && value !== "running")
+                  await frame("terminal-" + value);
+              }
+            }
+          }
+        });
+      }
+    });
+  }
+}

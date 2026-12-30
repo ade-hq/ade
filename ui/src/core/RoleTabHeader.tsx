@@ -517,6 +517,7 @@ type RoleTabHeaderProps = {
   compact?: boolean;
   launchers?: JSX.Element;
   terminalTools?: JSX.Element;
+  toolsInHeader?: boolean;
   viewSwitch?: () => JSX.Element;
   /**
    * ADE-266 B2: the short state of the notice the role's Dialogue blocks
@@ -3676,6 +3677,28 @@ function createRoleTab(props: RoleTabHeaderProps) {
       <Show when={!folded()}>{roleNotes()}</Show>
     </div>
   );
+  const canShowStateDot = createMemo(
+    () =>
+      props.compact === true &&
+      props.viewSwitch !== undefined &&
+      [
+        "starting",
+        "running",
+        "waiting_input",
+        "waiting_approval",
+        "unknown",
+      ].includes(agent().state) &&
+      !launchWarning() &&
+      !deaf() &&
+      !back() &&
+      props.terminal.waits?.reason !== "resumed_idle" &&
+      !limitNote(),
+  );
+  const detailsLabel = () =>
+    props.toolsInHeader && canShowStateDot()
+      ? text.details + ", " + summary()
+      : text.details;
+
   const header = (
     <section
       class="role-tab-header"
@@ -3685,6 +3708,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
       data-single={props.single ? "" : undefined}
       data-folded={folded() ? "" : undefined}
       data-view-switch={props.viewSwitch ? "" : undefined}
+      data-tools-in-header={props.toolsInHeader ? "" : undefined}
     >
       <Show when={managedFallback()}>
         <span id={managedNoteId} class="visually-hidden">
@@ -3702,11 +3726,25 @@ function createRoleTab(props: RoleTabHeaderProps) {
           </span>
         </Show>
         <Show when={props.compact} fallback={details()}>
-          <div class="role-summary">
+          <div
+            class="role-summary"
+            data-state-dot={canShowStateDot() ? "" : undefined}
+          >
             <MoreMenu
               class="role-details"
               label={text.details}
-              icon={<InfoIcon />}
+              toggleLabel={detailsLabel()}
+              icon={
+                <>
+                  <InfoIcon />
+                  <span
+                    class="role-details-state-dot"
+                    data-state={agent().state}
+                    data-blocked={blocked() ? "" : undefined}
+                    aria-hidden="true"
+                  />
+                </>
+              }
               toggleRef={(button) => (detailsToggle = button)}
             >
               {details()}
@@ -3750,6 +3788,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
               closeMenu();
           }}
         >
+          {props.terminalTools}
           <div class="role-tab-lead">
             <Switch>
               <Match when={lead() === "stop"}>{stopAction()}</Match>
@@ -3769,7 +3808,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
           <Show when={!props.folded && props.onDialog}>
             {(open) => <TerminalDialogueButton open={open()} />}
           </Show>
-          {props.terminalTools}
           <button
             type="button"
             class="icon-button role-tab-more"

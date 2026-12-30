@@ -191,8 +191,10 @@ export function MoreMenu(props: {
    * panel keeps `label`.
    */
   toggle?: JSX.Element;
-  /** The icon in place of «⋯»; `label` still names the button. */
+  /** The icon in place of «⋯». */
   icon?: JSX.Element;
+  /** The icon toggle's accessible name and tooltip. The panel keeps the label. */
+  toggleLabel?: string;
   toggleRef?: (button: HTMLButtonElement) => void;
   children: JSX.Element;
 }) {
@@ -235,8 +237,10 @@ export function MoreMenu(props: {
             ? "quiet more-menu-toggle more-menu-text"
             : "icon-button more-menu-toggle"
         }
-        aria-label={props.toggle ? undefined : props.label}
-        title={props.label}
+        aria-label={
+          props.toggle ? undefined : (props.toggleLabel ?? props.label)
+        }
+        title={props.toggleLabel ?? props.label}
         aria-expanded={open() ? "true" : "false"}
         aria-controls={id}
         ref={(element) => {
