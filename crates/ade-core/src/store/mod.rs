@@ -20,6 +20,7 @@ mod arguments;
 mod census;
 mod claude;
 mod cleanup;
+pub(crate) mod codex_task_starts;
 pub(crate) mod control;
 mod creations;
 pub mod daily;
@@ -541,6 +542,16 @@ pub enum Change<'a> {
         standing: Option<&'a crate::wire::projects::CreateStanding>,
         first_prompt: Option<&'a str>,
         at: Millis,
+    },
+    PutCodexTaskStart {
+        start: &'a codex_task_starts::HeldStart,
+        first_prompt: Option<&'a str>,
+    },
+    RemoveCodexTaskStart(&'a str),
+    SetCodexTaskSetup {
+        home: &'a str,
+        revision: &'a str,
+        terminal: &'a str,
     },
     /// Connect the approved files and the creation journal in one transaction.
     PutCreatedMemory {

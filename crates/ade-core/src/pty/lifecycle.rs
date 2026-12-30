@@ -19,6 +19,9 @@ pub(super) use managed_plan::kept_off::KeptOff;
 pub(super) use queued_dispatch::Unanswered;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
 pub(super) use roles::First;
+pub(crate) use roles::codex_task_start::{
+    list as list_codex_task_starts, watch as watch_codex_task_starts,
+};
 pub(crate) use roles::recovery::{
     ANTIGRAVITY_PROOF, Attempt as RecoveryAttempt, EXTRA_CHARGES_UNANSWERED, NO_RESUME_ACCOUNT,
     SESSION_OPEN, SIGN_IN_CHECK,
@@ -128,6 +131,7 @@ enum Accounts {
     Disabled,
     Shell(Option<Vec<AccountBinding>>),
     SignIn(AccountBinding),
+    CodexSetup(Box<crate::store::codex_task_starts::HeldStart>),
 }
 
 enum Target {
@@ -151,6 +155,7 @@ struct Spawn {
     handover: Option<handovers::SpawnCommit>,
     recovery: Option<roles::recovery::Admission>,
     account_pick: Option<Arc<managed_plan::Pick>>,
+    held_payment: Option<roles::codex_task_start::HeldPayment>,
     /// The project whose pause refuses this launch: the person did not ask for it.
     unless_paused: Option<String>,
     /// The owner's rules about models refuse this launch, on an account that no picker weighed.
@@ -318,6 +323,88 @@ impl Manager {
         )
     }
 
+    pub(crate) fn open_codex_task_setup(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        id: &str,
+    ) -> Result<JsonObject> {
+        use crate::store::codex_task_starts::State as HeldState;
+
+        let read = |store: &Store| {
+            store
+                .codex_task_start(id)
+                .map_err(store_failure)?
+                .filter(|start| {
+                    matches!(start.state, HeldState::Waiting | HeldState::Declined)
+                        || (start.state == HeldState::Checking
+                            && roles::codex_task_start::has_proof_blocker(start))
+                })
+                .ok_or_else(|| not_found("Codex start", id))
+        };
+        let start = read(&store.lock().expect("store poisoned"))?;
+        let role_turn = self.role_turn(&start.args.project_id, &start.args.role.key);
+        let _role = role_turn.lock().expect("role turn poisoned");
+        let home_turn = self.role_turn("", &start.home);
+        let _home = home_turn.lock().expect("Codex setup poisoned");
+        let start = {
+            let mut store = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            let start = read(&store)?;
+            if let Some(terminal_id) = store.codex_task_setup(&start).map_err(store_failure)? {
+                let row = terminal(&store, &terminal_id)?;
+                let receipt = scoped_receipt(receipt, &row, Some(start.task_id));
+                let result = object(crate::wire::terminals::TerminalResult {
+                    terminal: self.load_view(service, &store, row)?,
+                });
+                let saved = receipt.admit_completed(
+                    &mut store,
+                    &progress("finished"),
+                    &[],
+                    &Completion::Succeeded(result.clone()),
+                )?;
+                publish_receipt(service, &store, &receipt)?;
+                return Ok(saved.unwrap_or(result));
+            }
+            start
+        };
+        let account_lock = start.account_id.as_ref().map(|id| service.account_lock(id));
+        let _account = account_lock
+            .as_ref()
+            .map(|lock| lock.lock().expect("account poisoned"));
+        let args = if start.scoped {
+            let paths = &service.platform.paths;
+            let data = paths
+                .canonicalize(&paths.dirs().data)
+                .map_err(|_| internal())?;
+            crate::homes::codex_hooks::session_flags(data.as_path())
+        } else {
+            Vec::new()
+        };
+        self.start(
+            service,
+            store,
+            receipt,
+            Start {
+                cwd: start.cwd.clone(),
+                shell: Some(ShellArgs {
+                    program: Some(start.program.clone()),
+                    args: Some(args),
+                }),
+                env: Vec::new(),
+                accounts: Accounts::CodexSetup(Box::new(start)),
+                project_run: None,
+                target: Target::New {
+                    title: Some("Codex".into()),
+                    size: DEFAULT_SIZE,
+                },
+            },
+        )
+    }
+
     fn start(
         &self,
         service: &Arc<Service>,
@@ -338,6 +425,10 @@ impl Manager {
         }
         let sign_in = match &start.accounts {
             Accounts::SignIn(binding) => Some(binding),
+            _ => None,
+        };
+        let codex_setup = match &start.accounts {
+            Accounts::CodexSetup(start) => Some(start.as_ref()),
             _ => None,
         };
         let (shell, mut spec) = launch_spec(service, start.shell, sign_in)?;
@@ -409,12 +500,21 @@ impl Manager {
                     prior_bindings,
                 )?,
                 Accounts::SignIn(binding) => vec![binding.clone()],
+                Accounts::CodexSetup(start) => start
+                    .account_id
+                    .iter()
+                    .map(|id| AccountBinding {
+                        client: AccountClient::Codex,
+                        account_id: id.clone(),
+                        resolved_by: ResolvedBy::Explicit,
+                    })
+                    .collect(),
             };
             (row, location.task, bindings, location.common_dir)
         };
         let signing_in = sign_in.is_some();
         let new_tab = row.generation == 1;
-        if !signing_in {
+        if !signing_in && codex_setup.is_none() {
             service.refresh_shell_bindings(
                 store,
                 &spec.env,
@@ -498,6 +598,18 @@ impl Manager {
                 }
             }
             let bindings = service.apply_bindings(&store, &mut spec.env, bindings, signing_in)?;
+            if let Some(setup) = codex_setup {
+                if store
+                    .codex_task_start(&setup.op_id)
+                    .map_err(store_failure)?
+                    .is_none()
+                    || (setup.account_id.is_some()
+                        && spec.env.get(OsStr::new("CODEX_HOME")) != Some(OsStr::new(&setup.home)))
+                {
+                    return Err(roles::codex_task_start::changed());
+                }
+                spec.env.set("CODEX_HOME", &setup.home);
+            }
             if let Accounts::Past(selection) = &start.accounts {
                 selection.check_shell(service, &store, &row, &mut spec.env, staged)?;
             } else if let Some(session) = saved_session(&row.shell) {
@@ -516,6 +628,13 @@ impl Manager {
                 Change::SetTerminalAccounts(&row.id, &bindings),
                 Change::PutGeneration(&generation),
             ];
+            if let Some(setup) = codex_setup {
+                changes.push(Change::SetCodexTaskSetup {
+                    home: &setup.home,
+                    revision: &setup.hook_revision,
+                    terminal: &row.id,
+                });
+            }
             let run = start
                 .project_run
                 .map(|run| run.admission(service, &store, &row))
@@ -562,6 +681,7 @@ impl Manager {
                 handover: None,
                 recovery: None,
                 account_pick: None,
+                held_payment: None,
                 unless_paused: None,
                 unless_banned: None,
                 prompt_from: None,
@@ -594,6 +714,7 @@ impl Manager {
             mut handover,
             recovery,
             account_pick,
+            held_payment,
             unless_paused,
             unless_banned,
             prompt_from,
@@ -906,6 +1027,9 @@ impl Manager {
                 let mut spawn = |spec: &LaunchSpec| {
                     // The last step: the records above keep the program as it was found.
                     let spec = &*start::expand(&service.platform, spec).map_err(spawn_failure)?;
+                    if let Some(held) = &held_payment {
+                        held.recheck(service, &store.lock().expect("store poisoned"))?;
+                    }
                     if let Some(plan) = role.as_ref().filter(|plan| {
                         plan.generation
                             .binding

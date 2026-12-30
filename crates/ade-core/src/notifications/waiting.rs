@@ -226,6 +226,50 @@ impl Asks {
 }
 
 impl Notifications {
+    pub(crate) fn codex_task_held(
+        &self,
+        service: &Arc<Service>,
+        start: &str,
+        account: Option<&str>,
+        proof_unavailable: bool,
+    ) {
+        let language = Language::chosen(service);
+        let (title, text, link) = match language {
+            Language::Russian if proof_unavailable => (
+                "Codex",
+                "Codex не ответил, подтверждены ли хуки adehq. adehq проверит ещё раз, запуск пока ждёт.".into(),
+                "Открыть запрос",
+            ),
+            Language::English if proof_unavailable => (
+                "Codex",
+                "Codex didn't say whether the adehq hooks are trusted. adehq will check again; the start is waiting.".into(),
+                "Open the request",
+            ),
+            Language::Russian => (
+                "Codex ждёт подтверждения хуков adehq.",
+                account.map_or_else(
+                    || "Задания Codex ждут вашего ответа.".into(),
+                    |name| format!("Задания на аккаунте „{name}“ ждут вашего ответа."),
+                ),
+                "Открыть запрос",
+            ),
+            Language::English => (
+                "Codex needs you to trust the adehq hooks.",
+                account.map_or_else(
+                    || "Codex tasks are waiting for your answer.".into(),
+                    |name| format!("Tasks on ‘{name}’ are waiting for your answer."),
+                ),
+                "Open the request",
+            ),
+        };
+        self.deliver_labelled(
+            service,
+            (title.into(), text),
+            service.remote.waiting_link(start),
+            link,
+            Some(remote::waiting_address(start)),
+        );
+    }
     /// What is asked stays in the core: a channel gets who asks and
     /// a link to its row in the list of what waits, and a press on the desktop's notice opens
     /// that row in ADE's window.

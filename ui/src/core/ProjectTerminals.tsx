@@ -107,6 +107,9 @@ import {
 import { createResolutionRetry, type ShownResolution } from "./legacy-launch";
 import { startInPlace, type GivesPlace } from "./sent-role";
 import { StartError } from "./StartError";
+import { codexAsksAboutHooks } from "./hook-status";
+import { CodexStartActions } from "../waiting/CodexStartRow";
+import { useWaiting } from "../waiting/waiting";
 import { endedUnreported } from "./ended-unreported";
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
@@ -1704,6 +1707,15 @@ export function ProjectTerminals(props: {
     },
   );
   const { action, busy, terminal, terminals, client } = props.controls;
+  const waiting = useWaiting();
+  const [codexCancelled, setCodexCancelled] = createSignal<string>();
+  const codexSetup = () => {
+    const tab = terminal();
+    if (!waiting || !props.open || !tab) return [];
+    return waiting
+      .codexStarts()
+      .rows.filter((start) => start.setup_terminal_id === tab.id);
+  };
   /** Why nothing can be pressed: an operation under way, or no connection. */
   const busyReason = () =>
     client() && !props.controls.elsewhere()
@@ -3077,6 +3089,33 @@ export function ProjectTerminals(props: {
             ref={(element) => (screenRegion = element)}
           >
             {stoppedCard()}
+            <Show when={waiting && codexSetup().length > 0 && terminal()}>
+              {(tab) => (
+                <div class="codex-setup-notice">
+                  <p>
+                    {codexAsksAboutHooks(tab()) ||
+                    tab().waits?.reason === "permission"
+                      ? strings.waiting.answerInTerminal
+                      : strings.waiting.codexStarts.setup}
+                  </p>
+                  <For each={codexSetup()} keyed={(start) => start.id}>
+                    {(start) => (
+                      <CodexStartActions
+                        start={start()}
+                        waiting={waiting!}
+                        setupTerminal
+                        onCancel={() => setCodexCancelled(tab().id)}
+                      />
+                    )}
+                  </For>
+                </div>
+              )}
+            </Show>
+            <Show
+              when={codexCancelled() === terminal()?.id && codexCancelled()}
+            >
+              <p role="status">{strings.waiting.codexStarts.cancelled}</p>
+            </Show>
             <Show when={stoppedRefusal()}>
               {(error) => (
                 <div

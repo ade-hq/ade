@@ -164,6 +164,7 @@ const ACTS: ReadonlySet<Operation> = new Set<RequestOperation>([
   "account.set_default",
   "account.update",
   "agent.answer",
+  "agent.codex_task_start_action",
   "control.approval.decide",
   "control.overage.set",
   "control.session.end",
@@ -370,6 +371,7 @@ export class CoreClient {
       // The core enables the features both sides name (core-ipc 2.7).
       features: [
         "agents",
+        "codex_task_starts",
         "accounts",
         "confirm_full_limit",
         "confirm_unknown_limit",

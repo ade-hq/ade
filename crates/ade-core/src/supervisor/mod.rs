@@ -739,6 +739,7 @@ impl Service {
                 }
                 if self.set_state(CoreState::Ready, Some(status), Some(installation_id)) {
                     self.trace("core.ready");
+                    self.pty.wait_changed.notify_waiters();
                     // A cancel of a new project that the last stop interrupted goes on (projects.md 7.4).
                     crate::projects::create::resume_cancels(self);
                     Some(backup)
@@ -1319,6 +1320,9 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     let machine = tokio::spawn(machine::sample(Arc::downgrade(&service)));
     let visible_limits = tokio::spawn(crate::usage::visible::run(Arc::downgrade(&service)));
     let dispatch_queue = tokio::spawn(crate::pty::watch_dispatch_queue(Arc::downgrade(&service)));
+    let codex_task_starts = tokio::spawn(crate::pty::watch_codex_task_starts(Arc::downgrade(
+        &service,
+    )));
     let ci = tokio::spawn(crate::tasks::ci_receipts::poll_open_heads(Arc::downgrade(
         &service,
     )));
@@ -1482,6 +1486,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     ci.abort();
     visible_limits.abort();
     dispatch_queue.abort();
+    codex_task_starts.abort();
     // A pass that runs now ends by itself at its next folder.
     if let Some(cleanup) = cleanup {
         cleanup.abort();

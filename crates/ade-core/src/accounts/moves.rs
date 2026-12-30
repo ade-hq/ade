@@ -1449,6 +1449,17 @@ impl Service {
         Ok(Some(live))
     }
 
+    /// A held start already chose this payer. Observe it again without selecting a route
+    /// or granting permission to charge. The ordinary start gates still decide that.
+    pub(crate) fn held_codex_payer_matches(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+    ) -> Result<Option<bool>> {
+        self.live_codex_sign_in(row, cwd, false, None)
+            .map(|live| live.map(|live| same_codex_payer(&row.account.sign_in, &live)))
+    }
+
     /// The sign-in that the client names now, and the one of a plan. `None`: this client has no report
     /// of it. When an agent asks to start, keep the named Codex sign-in for the approval.
     fn live_sign_in(

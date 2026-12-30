@@ -450,6 +450,8 @@ impl Call {
                 | Request::AgentHandoverPack(_)
                 | Request::AgentHandoverConfirm(_)
                 | Request::AgentStart(_)
+                | Request::CodexTaskSetup(_)
+                | Request::CodexTaskStartAction(_)
                 | Request::DialogueTurn(_)
                 | Request::AgentRelaunch(_)
                 | Request::AgentStop(_)
@@ -2079,6 +2081,40 @@ impl Service {
                     .pass(principal)
                     .map_err(|_| Fault::CapabilityRevoked.into_error())?;
                 refused_starts::dismiss(self, &store, &call.args.refusal_id)?
+            }
+            Request::CodexTaskStarts(_) => {
+                if !matches!(caller, Caller::Owner) {
+                    return Err(grants::denied(caller.seat(), op, "owner_only"));
+                }
+                let shared = self.store_handle().ok_or_else(internal)?;
+                let store = shared.lock().expect("store poisoned");
+                let _access = self
+                    .lan
+                    .fence
+                    .pass(principal)
+                    .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+                object(json!({"starts": crate::pty::list_codex_task_starts(&store)?}))
+            }
+            Request::CodexTaskStartAction(call) => {
+                if !matches!(caller, Caller::Owner) {
+                    return Err(grants::denied(caller.seat(), op, "owner_only"));
+                }
+                let shared = self.store_handle().ok_or_else(internal)?;
+                self.pty
+                    .codex_task_start_action(self, &shared, &call.args, principal)?;
+                JsonObject::new()
+            }
+            Request::CodexTaskSetup(call) => {
+                if !matches!(caller, Caller::Owner) {
+                    return Err(grants::denied(caller.seat(), op, "owner_only"));
+                }
+                let shared = self.store_handle().ok_or_else(internal)?;
+                self.pty.open_codex_task_setup(
+                    self,
+                    &shared,
+                    receipt.as_ref().ok_or_else(internal)?,
+                    &call.args.start_id,
+                )?
             }
             Request::RoleRemove(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;

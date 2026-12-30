@@ -1,0 +1,1246 @@
+use std::{
+    path::Path,
+    sync::Weak,
+    time::{Duration, Instant},
+};
+
+use super::*;
+use crate::{
+    homes::codex_hooks::task_start as proof,
+    ipc::Caller,
+    store::{
+        OperationRequest, OperationTarget,
+        codex_task_starts::{HeldStart, PromptSource, State as HeldState},
+        hash_arguments,
+    },
+    wire::agents::{CodexTaskStartAction, CodexTaskStartActionArgs, CodexTaskStartView},
+};
+
+const WAITING: &str = "codex_hooks_pending";
+const PROOF_DEADLINE: Duration = Duration::from_secs(5);
+const PROOF_RETRY_DEADLINE: Duration = Duration::from_secs(10);
+const RETRY_PAUSE: Duration = Duration::from_secs(2);
+const PROOF_BACKGROUND_PAUSE: Duration = Duration::from_secs(30);
+const PROOF_UNAVAILABLE: &str = "codex_hook_proof_unavailable";
+const PROOF_RETRIES: u8 = 2;
+const RELEASE_RETRIES: u8 = 30;
+const LIMIT_RETRIES: u8 = 3;
+const RELEASE_BACKGROUND_PAUSE: Duration = Duration::from_secs(30);
+
+pub(crate) async fn watch(service: Weak<Service>) {
+    loop {
+        let Some(core) = service.upgrade() else {
+            break;
+        };
+        let changed = core.pty.wait_changed.clone();
+        let wake = changed.notified();
+        tokio::pin!(wake);
+        // Register before reading the store, so an order arriving at an empty table wakes us.
+        wake.as_mut().enable();
+        match tokio::task::spawn_blocking(move || core.pty.advance_codex_task_starts(&core)).await {
+            Ok(true) => {
+                tokio::select! {
+                    () = &mut wake => {}
+                    () = tokio::time::sleep(Duration::from_millis(500)) => {}
+                }
+            }
+            Ok(false) => wake.await,
+            Err(_) => break,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(in crate::pty) struct Runtime {
+    prompt: Option<String>,
+    approval_id: Option<String>,
+    next_attempt: Option<Instant>,
+    proof_failures: u8,
+    last_answered: Option<Vec<String>>,
+    release_retry: Option<(ReleaseRetry, u8)>,
+    #[cfg(test)]
+    passes: usize,
+}
+
+#[derive(Clone)]
+pub(super) struct Retry {
+    role: String,
+    account: Option<String>,
+    home: String,
+    cwd: Cwd,
+    program: String,
+    scoped: bool,
+    staged_role: bool,
+    without_trust: bool,
+}
+
+impl Retry {
+    pub(super) fn staged(&self) -> bool {
+        self.staged_role
+    }
+}
+
+pub(super) struct HookWait {
+    account: Option<String>,
+    terms: Option<[u8; 32]>,
+    home: String,
+    program: String,
+    scoped: bool,
+    revision: String,
+    state: HeldState,
+    last_answered: Option<Vec<String>>,
+}
+
+pub(super) fn check(
+    service: &Service,
+    store: &SharedStore,
+    launch: &RoleLaunch,
+    retry: Option<&Retry>,
+) -> Result<Option<HookWait>> {
+    let generation = &launch.plan.generation;
+    let home = &generation.home;
+    let account = launch.account.as_ref().map(|account| &account.account_id);
+    let program = launch.plan.spec.program.as_path();
+    let scoped = generation.codex_scoped_hooks;
+    let gated = launch.task_start.is_some()
+        && launch.role.client == AccountClient::Codex
+        && generation.binding.session_mode == AdapterSessionMode::New;
+    if let Some(retry) = retry {
+        if !gated
+            || retry.role != launch.role.id
+            || retry.account.as_ref() != account
+            || Path::new(&retry.home) != home.as_path()
+            || retry.cwd != role_cwd(&launch.row)
+            || Path::new(&retry.program) != program
+            || retry.scoped != scoped
+        {
+            return Err(changed());
+        }
+        if retry.without_trust {
+            return Ok(None);
+        }
+    }
+    if !gated {
+        return Ok(None);
+    }
+
+    let revision = proof::revision(&service.platform).ok_or_else(internal)?;
+    let terms = {
+        let db = store.lock().expect("store poisoned");
+        payment_terms(service, &db, account.map(String::as_str))?
+    };
+    let (state, last_answered) = match service.pty.codex_hook_proof.current(
+        &service.platform,
+        proof::Target {
+            program,
+            home,
+            scoped,
+            revision: &revision,
+        },
+        PROOF_DEADLINE,
+        None,
+    ) {
+        proof::Proof::Current => return Ok(None),
+        proof::Proof::Different { .. } if retry.is_some() => return Err(pending(None)),
+        proof::Proof::NoAnswer if retry.is_some() => return Err(proof_unavailable()),
+        proof::Proof::Different { answered } => (HeldState::Waiting, answered),
+        proof::Proof::NoAnswer => (HeldState::Checking, None),
+    };
+
+    Ok(Some(HookWait {
+        account: account.cloned(),
+        terms,
+        home: home.to_str().ok_or_else(internal)?.into(),
+        program: program.to_str().ok_or_else(internal)?.into(),
+        scoped,
+        revision,
+        state,
+        last_answered,
+    }))
+}
+
+pub(super) fn check_held(
+    store: &Store,
+    receipt: &Receipt,
+    args: &StartArgs,
+    retry: Option<&Retry>,
+) -> Result<()> {
+    let held = store
+        .codex_task_start_for_role(&args.project_id, &args.role.key)
+        .map_err(store_failure)?;
+    let Some(held) = held else {
+        return if retry.is_some() {
+            Err(changed())
+        } else {
+            Ok(())
+        };
+    };
+    let same_id = held.op_id == receipt.request.op_id.to_string();
+    let same_request = same_id
+        && held.args_hash == receipt.request.args_hash
+        && held.principal == receipt.request.principal;
+    if same_id && !same_request {
+        return Err(error(
+            ErrorCode::OpIdConflict,
+            "Operation id was used for another request",
+            false,
+            json!({"op":"agent.start"}),
+        ));
+    }
+    if let Some(retry) = retry {
+        if same_request
+            && held.role_id == retry.role
+            && held.state != HeldState::Reorder
+            && (held.state == HeldState::Proceed) == retry.without_trust
+        {
+            return Ok(());
+        }
+        return Err(changed());
+    }
+    Err(pending(same_request.then_some(&held)))
+}
+
+fn pending(start: Option<&HeldStart>) -> Failure {
+    if let Some(start) = start.filter(|start| start.state == HeldState::Checking) {
+        return error(
+            ErrorCode::NotReady,
+            "Checking saved Codex hook approval",
+            true,
+            json!({"reason":"codex_hook_proof_pending","op_id":start.op_id,"role_id":start.role_id}),
+        );
+    }
+    if let Some(start) = start.filter(|start| start.state == HeldState::Reorder) {
+        return error(
+            ErrorCode::NotReady,
+            "Order this Codex start again",
+            false,
+            json!({"reason":"codex_hook_start_reorder","op_id":start.op_id,"role_id":start.role_id}),
+        );
+    }
+    error(
+        ErrorCode::NotReady,
+        "The task is waiting for Codex hook approval",
+        true,
+        start.map_or_else(
+            || json!({"reason":WAITING}),
+            |start| json!({"reason":WAITING, "op_id":start.op_id, "role_id":start.role_id}),
+        ),
+    )
+}
+
+pub(in crate::pty::lifecycle) fn changed() -> Failure {
+    error(
+        ErrorCode::Conflict,
+        "The held Codex start has changed",
+        false,
+        json!({"reason":"codex_hook_start_changed"}),
+    )
+}
+
+fn proof_unavailable() -> Failure {
+    error(
+        ErrorCode::NotReady,
+        "Codex didn't say whether the adehq hooks are trusted. adehq will check again; the start is waiting.",
+        true,
+        json!({"reason":PROOF_UNAVAILABLE}),
+    )
+}
+
+pub(in crate::pty::lifecycle) fn has_proof_blocker(start: &HeldStart) -> bool {
+    start.blocker.as_ref().is_some_and(|error| {
+        error.details.get("reason").and_then(Value::as_str) == Some(PROOF_UNAVAILABLE)
+    })
+}
+
+fn payment_terms(service: &Service, db: &Store, account: Option<&str>) -> Result<Option<[u8; 32]>> {
+    account
+        .map(|id| {
+            let row = db
+                .account(id)
+                .map_err(store_failure)?
+                .ok_or_else(|| not_found("account", id))?;
+            if row.profile_retired {
+                return Err(payment_changed(Some(id)));
+            }
+            let (terms, _) = unknown_limit::terms(service, &row).ok_or_else(internal)?;
+            let bound = json!({
+                "terms": terms,
+                "home": row.canonical,
+                "file_id": row.file_id,
+                "sign_in_state": row.account.sign_in.state,
+                "scope_broken": row.charges.codex_scope_broken(),
+            });
+            hash_arguments(bound.as_object().ok_or_else(internal)?).map_err(|_| internal())
+        })
+        .transpose()
+}
+
+fn require_payment_terms(
+    service: &Service,
+    db: &Store,
+    account: Option<&str>,
+    expected: Option<[u8; 32]>,
+) -> Result<()> {
+    if payment_terms(service, db, account)? != expected {
+        return Err(payment_changed(account));
+    }
+    Ok(())
+}
+
+fn payment_changed(account: Option<&str>) -> Failure {
+    error(
+        ErrorCode::Conflict,
+        "The account’s payment terms changed. Order the start again",
+        false,
+        json!({"reason":"codex_hook_payment_changed","account_id":account}),
+    )
+}
+
+#[derive(Debug)]
+pub(in crate::pty::lifecycle) struct HeldPayment {
+    account: String,
+    terms: Option<[u8; 32]>,
+    payer_revision: u64,
+}
+
+impl HeldPayment {
+    pub(super) fn admitted(db: &Store, start: &HeldStart) -> Option<Self> {
+        let account = start.account_id.clone()?;
+        Some(Self {
+            payer_revision: db.codex_payer_revision(&account),
+            account,
+            terms: start.terms,
+        })
+    }
+
+    pub(in crate::pty::lifecycle) fn recheck(&self, service: &Service, db: &Store) -> Result<()> {
+        if self.payer_revision != db.codex_payer_revision(&self.account) {
+            return Err(payment_changed(Some(&self.account)));
+        }
+        require_payment_terms(service, db, Some(&self.account), self.terms)
+    }
+}
+
+fn check_live_payment(service: &Service, store: &SharedStore, start: &HeldStart) -> Result<()> {
+    let Some(account) = start.account_id.as_deref() else {
+        return Ok(());
+    };
+    let (row, cwd) = {
+        let db = store.lock().expect("store poisoned");
+        check_payment(service, &db, start)?;
+        let row = db
+            .account(account)
+            .map_err(store_failure)?
+            .ok_or_else(|| not_found("account", account))?;
+        let sign_in = &row.account.sign_in;
+        if sign_in.state != crate::wire::accounts::SignInState::SignedIn
+            || sign_in.method.as_deref() != Some("chatgpt")
+        {
+            // Only an established ChatGPT payer has a live subscription identity to compare.
+            // All other routes still pass through the ordinary start and confirmation checks.
+            return Ok(());
+        }
+        let cwd = role_location(service, &db, &start.args.project_id, &start.cwd)?.cwd;
+        (row, cwd)
+    };
+    let answer = service.held_codex_payer_matches(&row, cwd.as_path());
+    let db = store.lock().expect("store poisoned");
+    check_payment(service, &db, start)?;
+    match answer {
+        Ok(Some(true)) => Ok(()),
+        Ok(Some(false)) => Err(payment_changed(Some(account))),
+        _ => Err(error(
+            ErrorCode::NotReady,
+            "Codex did not confirm the account’s payer",
+            true,
+            json!({"reason":"sign_in_check","account_id":account}),
+        )),
+    }
+}
+
+pub(super) fn check_payment(service: &Service, db: &Store, start: &HeldStart) -> Result<()> {
+    require_payment_terms(service, db, start.account_id.as_deref(), start.terms)?;
+    // A delayed release cannot turn a one-press limit confirmation into standing permission.
+    if (start.args.confirm_full_limit.is_some() || start.args.confirm_unknown_limit.is_some())
+        && now().saturating_sub(start.created_at)
+            >= unknown_limit::OFFER_LIFETIME.as_millis() as i64
+    {
+        return Err(error(
+            ErrorCode::Conflict,
+            "The launch confirmation expired. Ask again before starting",
+            false,
+            json!({"reason":"codex_hook_limit_confirmation_expired","account_id":start.account_id}),
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReleaseRetry {
+    WhileHeld,
+    LimitReading,
+    Brief,
+}
+
+impl ReleaseRetry {
+    fn for_failure(cause: &Failure, account: Option<&str>) -> Option<Self> {
+        match cause.details.get("reason").and_then(Value::as_str) {
+            Some(super::super::managed_plan::PAUSED | "account_held") => Some(Self::WhileHeld),
+            Some("codex_hook_payment_changed" | "unknown_limit_offer_changed") => None,
+            Some("sign_in_check") => Some(Self::LimitReading),
+            Some(reason) if unread_limit(reason) => Some(Self::LimitReading),
+            _ if cause.code == ErrorCode::NoAccount && has_unread_candidate(cause, account) => {
+                Some(Self::LimitReading)
+            }
+            _ if cause.retryable => Some(Self::Brief),
+            _ => None,
+        }
+    }
+
+    fn next(self, order: &mut Runtime, at: Instant) -> bool {
+        let failures = order
+            .release_retry
+            .filter(|(previous, _)| *previous == self)
+            .map_or(1, |(_, failures)| failures.saturating_add(1));
+        order.release_retry = Some((self, failures));
+        let (pause, lasting) = match self {
+            Self::WhileHeld => (RELEASE_BACKGROUND_PAUSE, false),
+            Self::LimitReading => (RELEASE_BACKGROUND_PAUSE, failures >= LIMIT_RETRIES),
+            Self::Brief => (RETRY_PAUSE, failures >= RELEASE_RETRIES),
+        };
+        order.next_attempt = Some(at + pause);
+        lasting
+    }
+}
+
+fn unread_limit(reason: &str) -> bool {
+    matches!(
+        reason,
+        "limits_unknown"
+            | gate::VENDOR_UNKNOWN
+            | "ceiling_unknown"
+            | "share_unknown"
+            | "overflow_maximum_unknown"
+    )
+}
+
+fn has_unread_candidate(cause: &Failure, account: Option<&str>) -> bool {
+    let Some(account) = account else {
+        return false;
+    };
+    cause
+        .details
+        .get("candidates")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row["account_id"].as_str() == Some(account)
+                    && row["reasons"].as_array().is_some_and(|reasons| {
+                        !reasons.is_empty()
+                            && reasons
+                                .iter()
+                                .all(|reason| reason.as_str().is_some_and(unread_limit))
+                    })
+            })
+        })
+}
+
+fn check_release_hold(service: &Service, db: &Store, start: &HeldStart) -> Result<()> {
+    if start.uses_plan || !is_person(&start.principal) {
+        refuse_paused(service, db, &start.args.project_id)?;
+    }
+    if let Some(account) = &start.account_id {
+        gate::refuse_held(db, account)?;
+    }
+    Ok(())
+}
+
+impl Manager {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn hold_codex_task_start(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        args: &StartArgs,
+        approval_id: Option<&str>,
+        launch: &RoleLaunch,
+        registered_role: bool,
+        wait: HookWait,
+    ) -> Result<JsonObject> {
+        let mut db = store.lock().expect("store poisoned");
+        if let Some(result) = receipt.check(&*db)? {
+            return Ok(result);
+        }
+        check_held(&db, receipt, args, None)?;
+        person_stop::check_release(&db, &launch.role, launch.person_stop_release.as_deref())?;
+        require_payment_terms(service, &db, wait.account.as_deref(), wait.terms)?;
+        launch.approve_replacement(service, &db, launch.approval.as_ref().ok_or_else(internal)?)?;
+        check_pause(service, &db, &receipt.request.principal, &args.project_id)?;
+        let task = launch.task_start.as_ref().ok_or_else(internal)?;
+        let mut saved = args.clone();
+        let prompt = saved.prompt.take();
+        let prompt_source = match (&prompt, registered_role) {
+            (None, _) => PromptSource::None,
+            (Some(_), false) => PromptSource::FirstPrompt,
+            (Some(_), true) => PromptSource::Memory,
+        };
+        let scoped = role_receipt(
+            receipt,
+            &launch.row,
+            &launch.role,
+            Some(task.args.task_id.clone()),
+        );
+        let mut scope = scoped.request.scope;
+        // The terminal and generation belong to the eventual admission.
+        scope.terminal_id = None;
+        scope.generation = None;
+        let held = HeldStart {
+            op_id: receipt.request.op_id.to_string(),
+            role_id: launch.role.id.clone(),
+            task_id: task.args.task_id.clone(),
+            terms: wait.terms,
+            person_stop_release: launch.person_stop_release.clone(),
+            account_id: wait.account,
+            home: wait.home,
+            cwd: role_cwd(&launch.row),
+            program: wait.program,
+            scoped: wait.scoped,
+            hook_revision: wait.revision,
+            uses_plan: args.by_plan || launch.account_pick.is_some(),
+            args: saved,
+            args_hash: receipt.request.args_hash,
+            principal: receipt.request.principal.clone(),
+            scope,
+            staged_role: !registered_role,
+            prompt_source,
+            state: wait.state,
+            blocker: None,
+            setup_terminal_id: None,
+            notified: false,
+            proof_notified: false,
+            created_at: now(),
+        };
+        // An operation id can belong to only one order, even before receipt admission.
+        if db
+            .codex_task_start(&held.op_id)
+            .map_err(store_failure)?
+            .is_some()
+        {
+            return Err(error(
+                ErrorCode::OpIdConflict,
+                "Operation id was used for another request",
+                false,
+                json!({"op":"agent.start"}),
+            ));
+        }
+        let mut changes = Vec::new();
+        if held.staged_role {
+            changes.push(Change::PutRole(&launch.role, held.created_at));
+        }
+        changes.push(Change::PutCodexTaskStart {
+            start: &held,
+            first_prompt: if prompt_source == PromptSource::FirstPrompt {
+                prompt.as_deref()
+            } else {
+                None
+            },
+        });
+        db.apply(&changes).map_err(store_failure)?;
+        self.codex_task_orders
+            .lock()
+            .expect("Codex starts poisoned")
+            .insert(
+                held.op_id.clone(),
+                Runtime {
+                    prompt: prompt.filter(|_| prompt_source == PromptSource::Memory),
+                    approval_id: approval_id.map(str::to_owned),
+                    last_answered: wait.last_answered,
+                    next_attempt: (held.state == HeldState::Checking)
+                        .then(|| Instant::now() + RETRY_PAUSE),
+                    ..Runtime::default()
+                },
+            );
+        if held.staged_role {
+            let role = live_role(&db, &held.role_id)?;
+            service.hub.publish(
+                SubscriptionData::RoleAdded { role },
+                Some(held.args.project_id.clone()),
+            );
+        }
+        self.wait_changed.notify_waiters();
+        Err(pending(Some(&held)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_force_unstamped_codex_hook_proof(&self) {
+        self.codex_hook_proof.test_force_unstamped();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_codex_task_attempt(&self, op: Uuid) -> Option<(usize, Option<Instant>)> {
+        self.codex_task_orders
+            .lock()
+            .unwrap()
+            .get(&op.to_string())
+            .map(|order| (order.passes, order.next_attempt))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_retry_codex_task_start(&self, op: Uuid) {
+        self.codex_task_orders
+            .lock()
+            .unwrap()
+            .get_mut(&op.to_string())
+            .unwrap()
+            .next_attempt = None;
+        self.wait_changed.notify_waiters();
+    }
+
+    fn advance_codex_task_starts(&self, service: &Arc<Service>) -> bool {
+        if self.check_stopping().is_err() || service.status_data().core.state != CoreState::Ready {
+            return false;
+        }
+        let Some(store) = service.store_handle() else {
+            return false;
+        };
+        let starts = {
+            let db = store.lock().expect("store poisoned");
+            let Ok(starts) = db.codex_task_starts() else {
+                return false;
+            };
+            let ids: std::collections::HashSet<_> =
+                starts.iter().map(|start| start.op_id.as_str()).collect();
+            self.codex_task_orders
+                .lock()
+                .expect("Codex starts poisoned")
+                .retain(|id, _| ids.contains(id.as_str()));
+            starts
+        };
+        let active = starts.iter().any(|start| start.state != HeldState::Reorder);
+        if service.window_close_pending() {
+            return active;
+        }
+        for start in starts {
+            let _ = self.advance_codex_task_start(service, &store, start);
+        }
+        active
+    }
+
+    fn advance_codex_task_start(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        mut start: HeldStart,
+    ) -> Result<()> {
+        if start.state == HeldState::Reorder {
+            return Ok(());
+        }
+        let op = &start.op_id;
+        let mut runtime = self
+            .codex_task_orders
+            .lock()
+            .expect("Codex starts poisoned");
+        let order = runtime.entry(op.clone()).or_default();
+        if order.next_attempt.is_some_and(|at| at > Instant::now()) {
+            return Ok(());
+        }
+        #[cfg(test)]
+        {
+            order.passes += 1;
+        }
+        let mut args = start.args.clone();
+        let approval_id = order.approval_id.clone();
+        let mut last_answered = order.last_answered.clone();
+        if start.prompt_source == PromptSource::Memory {
+            args.prompt = order.prompt.clone();
+        }
+        drop(runtime);
+        if start.prompt_source == PromptSource::FirstPrompt {
+            args.prompt = store
+                .lock()
+                .expect("store poisoned")
+                .first_prompt(&start.role_id)
+                .map_err(store_failure)?;
+        }
+        if start.prompt_source != PromptSource::None && args.prompt.is_none() {
+            return self.record_blocker(service, store, &start, error(
+                ErrorCode::NotReady,
+                "Order this Codex start again. The prompt was held in memory and adehq restarted.",
+                false, json!({"reason":"codex_hook_prompt_lost"}),
+            ), true);
+        }
+
+        let hold = {
+            let db = store.lock().expect("store poisoned");
+            let role = live_role(&db, &start.role_id)?;
+            check_payment(service, &db, &start)
+                .and_then(|()| {
+                    person_stop::check_release(&db, &role, start.person_stop_release.as_deref())
+                        .map(|_| ())
+                })
+                .map(|()| check_release_hold(service, &db, &start))
+        };
+        match hold {
+            Err(cause) => return self.record_blocker(service, store, &start, cause, true),
+            Ok(Err(cause)) => return self.record_release_failure(service, store, &start, cause),
+            Ok(Ok(())) => {}
+        }
+        let Some(revision) = proof::revision(&service.platform) else {
+            return self.codex_proof_silent(service, store, &start);
+        };
+        if revision != start.hook_revision {
+            let own_turn = self.role_turn(&start.args.project_id, &start.args.role.key);
+            let _own_turn = own_turn.lock().expect("role turn poisoned");
+            let mut db = store.lock().expect("store poisoned");
+            let Some(current) = db.codex_task_start(op).map_err(store_failure)? else {
+                return Ok(());
+            };
+            if current.state != start.state {
+                return Ok(());
+            }
+            start.state = HeldState::Checking;
+            start.hook_revision = revision;
+            start.notified = false;
+            start.proof_notified = false;
+            start.blocker = None;
+            last_answered = None;
+            if let Some(order) = self
+                .codex_task_orders
+                .lock()
+                .expect("Codex starts poisoned")
+                .get_mut(op)
+            {
+                order.last_answered = None;
+            }
+            db.apply(&[Change::PutCodexTaskStart {
+                start: &start,
+                first_prompt: None,
+            }])
+            .map_err(store_failure)?;
+        }
+        let without_trust = start.state == HeldState::Proceed;
+        if !without_trust {
+            let outcome = service.pty.codex_hook_proof.current(
+                &service.platform,
+                proof::Target {
+                    program: Path::new(&start.program),
+                    home: Path::new(&start.home),
+                    scoped: start.scoped,
+                    revision: &start.hook_revision,
+                },
+                PROOF_RETRY_DEADLINE,
+                last_answered.as_deref(),
+            );
+            if let Some(order) = self
+                .codex_task_orders
+                .lock()
+                .expect("Codex starts poisoned")
+                .get_mut(op)
+            {
+                match &outcome {
+                    proof::Proof::Current => {
+                        order.last_answered = None;
+                        order.proof_failures = 0;
+                    }
+                    proof::Proof::Different { answered } => {
+                        order.last_answered.clone_from(answered);
+                        order.proof_failures = 0;
+                    }
+                    proof::Proof::NoAnswer => {}
+                }
+            }
+            match outcome {
+                proof::Proof::Current => {}
+                proof::Proof::Different { .. } => {
+                    if (start.state == HeldState::Checking || start.blocker.is_some())
+                        && !self.codex_proof_needs_approval(store, &mut start)?
+                    {
+                        return Ok(());
+                    }
+                    if !start.notified {
+                        self.notify_codex_task_start(service, store, &start, false)?;
+                    }
+                    return Ok(());
+                }
+                proof::Proof::NoAnswer => {
+                    return self.codex_proof_silent(service, store, &start);
+                }
+            }
+        }
+        if let Err(cause) = check_live_payment(service, store, &start) {
+            return self.record_release_failure(service, store, &start, cause);
+        }
+        let receipt = held_receipt(service, &start)?;
+        let caller = held_caller(service, &store.lock().expect("store poisoned"), &start);
+        let result = caller.and_then(|caller| {
+            self.start_role_request(
+                service,
+                store,
+                &receipt,
+                &caller,
+                &args,
+                approval_id.as_deref(),
+                Some(Retry {
+                    role: start.role_id.clone(),
+                    account: start.account_id.clone(),
+                    home: start.home.clone(),
+                    cwd: start.cwd.clone(),
+                    program: start.program.clone(),
+                    scoped: start.scoped,
+                    staged_role: start.staged_role,
+                    without_trust,
+                }),
+            )
+        });
+        match result {
+            Ok(_) => Ok(()),
+            Err(cause)
+                if cause.code == ErrorCode::NotReady
+                    && cause.details.get("reason").and_then(Value::as_str) == Some(WAITING) =>
+            {
+                Ok(())
+            }
+            Err(cause) => self.record_release_failure(service, store, &start, cause),
+        }
+    }
+
+    fn record_release_failure(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        start: &HeldStart,
+        cause: Failure,
+    ) -> Result<()> {
+        let lasting =
+            ReleaseRetry::for_failure(&cause, start.account_id.as_deref()).is_none_or(|retry| {
+                let mut runtime = self
+                    .codex_task_orders
+                    .lock()
+                    .expect("Codex starts poisoned");
+                let order = runtime.entry(start.op_id.clone()).or_default();
+                retry.next(order, Instant::now())
+            });
+        self.record_blocker(service, store, start, cause, lasting)
+    }
+
+    fn delay_codex_proof(&self, op: &str) -> bool {
+        let mut runtime = self
+            .codex_task_orders
+            .lock()
+            .expect("Codex starts poisoned");
+        let order = runtime.entry(op.into()).or_default();
+        order.proof_failures = order.proof_failures.saturating_add(1);
+        let exhausted = order.proof_failures >= PROOF_RETRIES;
+        let pause = if exhausted {
+            PROOF_BACKGROUND_PAUSE
+        } else {
+            RETRY_PAUSE
+        };
+        order.next_attempt = Some(Instant::now() + pause);
+        exhausted
+    }
+
+    fn codex_proof_needs_approval(
+        &self,
+        store: &SharedStore,
+        start: &mut HeldStart,
+    ) -> Result<bool> {
+        let own_turn = self.role_turn(&start.args.project_id, &start.args.role.key);
+        let _own_turn = own_turn.lock().expect("role turn poisoned");
+        let mut db = store.lock().expect("store poisoned");
+        let Some(mut current) = db.codex_task_start(&start.op_id).map_err(store_failure)? else {
+            return Ok(false);
+        };
+        if current.state != start.state || current.hook_revision != start.hook_revision {
+            return Ok(false);
+        }
+        if current.state == HeldState::Checking {
+            current.state = HeldState::Waiting;
+        }
+        current.blocker = None;
+        db.apply(&[Change::PutCodexTaskStart {
+            start: &current,
+            first_prompt: None,
+        }])
+        .map_err(store_failure)?;
+        *start = current;
+        Ok(true)
+    }
+
+    fn codex_proof_silent(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        start: &HeldStart,
+    ) -> Result<()> {
+        if self.delay_codex_proof(&start.op_id) {
+            self.record_blocker(service, store, start, proof_unavailable(), false)?;
+            if !start.notified && !start.proof_notified {
+                self.notify_codex_task_start(service, store, start, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn notify_codex_task_start(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        start: &HeldStart,
+        proof_unavailable: bool,
+    ) -> Result<()> {
+        let label = {
+            let db = store.lock().expect("store poisoned");
+            let label = start
+                .account_id
+                .as_deref()
+                .map(|id| db.account(id).map_err(store_failure))
+                .transpose()?
+                .flatten()
+                .map(|row| row.account.label);
+            if !db
+                .mark_codex_task_notice(start, proof_unavailable)
+                .map_err(store_failure)?
+            {
+                return Ok(());
+            }
+            label
+        };
+        service.notifications.codex_task_held(
+            service,
+            &start.op_id,
+            label.as_deref(),
+            proof_unavailable,
+        );
+        Ok(())
+    }
+
+    fn record_blocker(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        start: &HeldStart,
+        mut cause: Failure,
+        lasting: bool,
+    ) -> Result<()> {
+        let own_turn = self.role_turn(&start.args.project_id, &start.args.role.key);
+        let _own_turn = own_turn.lock().expect("role turn poisoned");
+        let mut db = store.lock().expect("store poisoned");
+        let Some(mut current) = db.codex_task_start(&start.op_id).map_err(store_failure)? else {
+            return Ok(());
+        };
+        if current.state != start.state || current.hook_revision != start.hook_revision {
+            return Ok(());
+        }
+        // Keep the reason and account for the existing page action. Do not persist request
+        // details, expiring approval material or the original launch prompt in this table.
+        cause.details.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "reason" | "account_id" | "until" | "resets_at" | "retry_at"
+            )
+        });
+        cause.admitted = false;
+        cause.retryable = !lasting;
+        let blocker = wire_failure(cause);
+        if current.blocker.as_ref() == Some(&blocker) && !lasting {
+            return Ok(());
+        }
+        let mail = if lasting {
+            current.state = HeldState::Reorder;
+            letter(
+                &current,
+                &format!(
+                    "{} Order the Codex start again, or cancel it.",
+                    blocker.message
+                ),
+            )
+        } else {
+            None
+        };
+        current.blocker = Some(blocker);
+        let mut changes = vec![Change::PutCodexTaskStart {
+            start: &current,
+            first_prompt: None,
+        }];
+        changes.extend(mail.as_ref().map(Change::PutMail));
+        db.apply(&changes).map_err(store_failure)?;
+        if mail.is_some() {
+            crate::tasks::mail::flush(service, &db);
+        }
+        self.wait_changed.notify_waiters();
+        Ok(())
+    }
+
+    fn finish_codex_task_start(
+        &self,
+        service: &Service,
+        db: &mut Store,
+        receipt: &Receipt,
+        start: &HeldStart,
+        mut cause: Failure,
+    ) -> Result<()> {
+        let mut changes = vec![Change::RemoveCodexTaskStart(&start.op_id)];
+        let staged = start.staged_role
+            && db
+                .role(&start.role_id)
+                .map_err(store_failure)?
+                .is_some_and(|role| role.terminal_id.is_none() && role.removed_at.is_none());
+        if staged {
+            changes.push(Change::RemoveWaitingRole {
+                role: &start.role_id,
+                by: None,
+                at: now(),
+            });
+        }
+        let mail = letter(start, &cause.message);
+        changes.extend(mail.as_ref().map(Change::PutMail));
+        cause.admitted = true;
+        let completion = receipt.admit_completed(
+            db,
+            &progress("finished"),
+            &changes,
+            &Completion::Failed(wire_failure(cause)),
+        );
+        match completion {
+            Ok(_) => publish_receipt(service, db, receipt)?,
+            Err(error)
+                if matches!(
+                    error.code,
+                    ErrorCode::OpIdExpired | ErrorCode::CapabilityRevoked
+                ) =>
+            {
+                db.apply(&changes).map_err(store_failure)?;
+            }
+            Err(error) => return Err(error),
+        }
+        if mail.is_some() {
+            crate::tasks::mail::flush(service, db);
+        }
+        if staged {
+            service.hub.publish(
+                SubscriptionData::RoleRemoved {
+                    role_id: start.role_id.clone(),
+                    project_id: start.args.project_id.clone(),
+                },
+                Some(start.args.project_id.clone()),
+            );
+        }
+        self.wait_changed.notify_waiters();
+        Ok(())
+    }
+
+    pub(crate) fn codex_task_start_action(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        args: &CodexTaskStartActionArgs,
+        principal: &Principal,
+    ) -> Result<()> {
+        let start = store
+            .lock()
+            .expect("store poisoned")
+            .codex_task_start(&args.start_id)
+            .map_err(store_failure)?
+            .ok_or_else(|| not_found("Codex start", &args.start_id))?;
+        let own_turn = self.role_turn(&start.args.project_id, &start.args.role.key);
+        let _own_turn = own_turn.lock().expect("role turn poisoned");
+        let mut db = store.lock().expect("store poisoned");
+        let mut start = db
+            .codex_task_start(&args.start_id)
+            .map_err(store_failure)?
+            .ok_or_else(changed)?;
+        match args.action {
+            CodexTaskStartAction::Cancel => {
+                if !service.lan.fence.allows(principal) {
+                    return Err(crate::ipc::Fault::CapabilityRevoked.into_error());
+                }
+                let receipt = held_receipt(service, &start)?;
+                let cancelled = error(
+                    ErrorCode::Conflict,
+                    "Start cancelled. The task was not sent to the agent.",
+                    false,
+                    json!({"reason":"codex_hook_start_cancelled"}),
+                );
+                return self.finish_codex_task_start(service, &mut db, &receipt, &start, cancelled);
+            }
+            CodexTaskStartAction::Decline if start.state == HeldState::Waiting => {
+                start.state = HeldState::Declined;
+            }
+            CodexTaskStartAction::Proceed
+                if start.state == HeldState::Declined
+                    || (start.state != HeldState::Reorder && has_proof_blocker(&start)) =>
+            {
+                start.state = HeldState::Proceed;
+                start.blocker = None;
+                if let Some(order) = self
+                    .codex_task_orders
+                    .lock()
+                    .expect("Codex starts poisoned")
+                    .get_mut(&start.op_id)
+                {
+                    order.next_attempt = None;
+                }
+            }
+            CodexTaskStartAction::Decline if start.state == HeldState::Declined => return Ok(()),
+            CodexTaskStartAction::Proceed if start.state == HeldState::Proceed => return Ok(()),
+            _ => return Err(changed()),
+        }
+        let _pass = service
+            .lan
+            .fence
+            .pass(principal)
+            .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+        db.apply(&[Change::PutCodexTaskStart {
+            start: &start,
+            first_prompt: None,
+        }])
+        .map_err(store_failure)?;
+        self.wait_changed.notify_waiters();
+        Ok(())
+    }
+}
+
+pub(crate) fn list(store: &Store) -> Result<Vec<CodexTaskStartView>> {
+    Ok(store
+        .codex_task_starts()
+        .map_err(store_failure)?
+        .into_iter()
+        .map(|start| CodexTaskStartView {
+            start_id: start.op_id,
+            role_id: start.role_id,
+            task_id: start.task_id,
+            project_id: start.args.project_id,
+            account_id: start.account_id,
+            setup_terminal_id: start.setup_terminal_id,
+            blocker: start.blocker,
+            state: match start.state {
+                HeldState::Checking => crate::wire::agents::CodexTaskStartState::Checking,
+                HeldState::Waiting => crate::wire::agents::CodexTaskStartState::Waiting,
+                HeldState::Declined => crate::wire::agents::CodexTaskStartState::Declined,
+                HeldState::Proceed => crate::wire::agents::CodexTaskStartState::Starting,
+                HeldState::Reorder => crate::wire::agents::CodexTaskStartState::Reorder,
+            },
+        })
+        .collect())
+}
+
+fn held_receipt(service: &Service, start: &HeldStart) -> Result<Receipt> {
+    Ok(Receipt {
+        request: OperationRequest {
+            op_id: Uuid::parse_str(&start.op_id).map_err(|_| internal())?,
+            op: "agent.start".into(),
+            args_hash: start.args_hash,
+            target: Some(OperationTarget {
+                kind: "role".into(),
+                id: start.role_id.clone(),
+            }),
+            scope: start.scope.clone(),
+            principal: start.principal.clone(),
+            core_instance: service.status_data().core.instance_id,
+        },
+    })
+}
+
+pub(super) fn held_caller(service: &Service, db: &Store, start: &HeldStart) -> Result<Caller> {
+    let revoked = || crate::ipc::Fault::CapabilityRevoked.into_error();
+    let principal = &start.principal;
+    let project = &start.args.project_id;
+    match principal.kind {
+        PrincipalKind::Owner => Ok(Caller::Owner),
+        PrincipalKind::Phone => {
+            if service
+                .lan
+                .devices()
+                .devices
+                .iter()
+                .any(|device| Some(&device.id) == principal.device_id.as_ref())
+            {
+                Ok(Caller::Owner)
+            } else {
+                Err(revoked())
+            }
+        }
+        PrincipalKind::Role if principal.project_id.as_deref() == Some(project) => {
+            let role = principal.role_id.as_deref().ok_or_else(revoked)?;
+            let (terminal_id, generation) = db
+                .live_generation(role)
+                .map_err(store_failure)?
+                .filter(|(_, generation)| Some(*generation) == principal.generation)
+                .ok_or_else(revoked)?;
+            let current = crate::ipc::control::grants::current_set(db, principal)?;
+            Ok(Caller::Role {
+                role_id: role.into(),
+                terminal_id,
+                generation,
+                seat: current.set.ok_or_else(revoked)?,
+            })
+        }
+        PrincipalKind::Cli if principal.project_id.as_deref() == Some(project) => {
+            let session = principal.session.as_deref().ok_or_else(revoked)?;
+            let seat = db
+                .task_session_seat(project, session, now())
+                .map_err(store_failure)?
+                .ok_or_else(revoked)?;
+            Ok(Caller::Cli {
+                project_id: Some(project.clone()),
+                seat: Some(seat),
+                session: Some(session.into()),
+            })
+        }
+        _ => Err(revoked()),
+    }
+}
+
+fn letter(start: &HeldStart, text: &str) -> Option<NewMail> {
+    let to = if let Some(role_id) = &start.principal.role_id {
+        TaskMailbox::Role {
+            role_id: role_id.clone(),
+        }
+    } else {
+        TaskMailbox::Cli {
+            session: start.principal.session.clone()?,
+        }
+    };
+    Some(NewMail {
+        id: Uuid::now_v7().to_string(),
+        project_id: start.args.project_id.clone(),
+        task_id: Some(start.task_id.clone()),
+        from: TaskActor::Core,
+        owner_source: None,
+        to,
+        kind: TaskMailKind::Notice,
+        text: text.into(),
+        reply_to: None,
+        sent_at: now(),
+    })
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn held_starts_keep_waiting_and_unknown_limits_get_only_three_tries() {
+        let mut order = Runtime::default();
+        let at = Instant::now();
+        for pass in 0..40 {
+            let tick = at + Duration::from_secs(30 * pass);
+            assert!(!ReleaseRetry::WhileHeld.next(&mut order, tick));
+            assert_eq!(order.next_attempt, Some(tick + Duration::from_secs(30)));
+        }
+
+        for pass in 0..3 {
+            let tick = at + Duration::from_secs(1_200 + 30 * pass);
+            assert_eq!(ReleaseRetry::LimitReading.next(&mut order, tick), pass == 2);
+            assert_eq!(order.next_attempt, Some(tick + Duration::from_secs(30)));
+        }
+
+        for pass in 0..30 {
+            let tick = at + Duration::from_secs(1_300 + 2 * pass);
+            assert_eq!(ReleaseRetry::Brief.next(&mut order, tick), pass == 29);
+            assert_eq!(order.next_attempt, Some(tick + Duration::from_secs(2)));
+        }
+    }
+}

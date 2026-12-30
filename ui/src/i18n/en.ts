@@ -3228,6 +3228,7 @@ export const en = {
       unread: "Not reading messages",
       permissions: "Agents waiting for you",
       approvals: "Permissions: actions in adehq",
+      codexStarts: "Codex is waiting for you",
       moves: "Blocked account moves",
       copyApproval: "Claude conversation moves",
       strictness: "Strictness",
@@ -3245,6 +3246,7 @@ export const en = {
         `Could not check who is not reading messages in “${project}”.`,
       permissions: () => "Could not read what agents ask permission for.",
       approvals: () => "Could not read the approval requests.",
+      codexStarts: () => "Could not read the waiting Codex starts.",
       moves: () => "Could not read the blocked account moves.",
       copyApproval: (project: string) =>
         `Could not read the account choice for “${project}”.`,
@@ -3254,6 +3256,30 @@ export const en = {
         `Could not check what is not done in “${project}”.`,
       merges: (project: string) =>
         `Could not check what is ready to merge in “${project}”.`,
+    },
+    codexStarts: {
+      title: (role: string) => `${role}: Codex needs your permission`,
+      waiting: (task: string) =>
+        `Let adehq see what Codex is doing: open the terminal, type /hooks and confirm. Then ${task} starts automatically if the limit allows.`,
+      taskTitle: (title: string) => `“${title}”`,
+      task: "the task",
+      checking: "Checking whether the adehq hooks are trusted…",
+      setup:
+        "Type /hooks and confirm. This is how adehq sees what Codex is doing.",
+      setupTask: (task: string) => `Waiting to start: ${task}`,
+      declined:
+        "You didn't give permission. You can still start, but adehq won't see this session: it can't resume it after a restart or stop it by itself.",
+      silent:
+        "Codex didn't say whether the adehq hooks are trusted. adehq will check again; the start is waiting.",
+      proceedNote:
+        "You can start without waiting, but adehq may not see this session: then it can't resume it after a restart or stop it by itself.",
+      paymentChanged: "The account’s payment terms changed.",
+      reorder: "This start didn't happen. Start Codex again.",
+      reorderPayment:
+        "This start didn't happen. Check the terms and start Codex again.",
+      decline: "I won't trust them",
+      proceed: "Start without trusting hooks",
+      cancelled: "Start cancelled. The task was not sent to the agent.",
     },
     /** Behind the first thing that a return left out. */
     andMore: (count: number) => `and ${numbers.format(count)} more`,

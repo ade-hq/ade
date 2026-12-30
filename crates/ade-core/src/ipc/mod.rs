@@ -383,6 +383,7 @@ fn pairing_ops(principal: &Principal) -> &'static [&'static str] {
 #[derive(Clone, Copy, Default)]
 struct Features {
     agents: bool,
+    codex_task_starts: bool,
     accounts: bool,
     confirm_full_limit: bool,
     confirm_unknown_limit: bool,
@@ -421,6 +422,7 @@ impl Features {
         let has = |name| names.iter().any(|feature| feature == name);
         Self {
             agents: has(crate::wire::agents::FEATURE),
+            codex_task_starts: has(crate::wire::agents::CODEX_TASK_STARTS_FEATURE),
             accounts: has(crate::wire::accounts::FEATURE),
             confirm_full_limit: has(crate::wire::accounts::CONFIRM_FULL_LIMIT_FEATURE),
             confirm_unknown_limit: has(crate::wire::accounts::CONFIRM_UNKNOWN_LIMIT_FEATURE),
@@ -469,6 +471,7 @@ impl Features {
 fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
     let Features {
         agents,
+        codex_task_starts: _,
         accounts,
         confirm_full_limit: _,
         confirm_unknown_limit: _,
@@ -702,6 +705,10 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
         features: agents
             .then(|| crate::wire::agents::FEATURE.to_owned())
             .into_iter()
+            .chain(
+                (agents && owner && requested.codex_task_starts)
+                    .then(|| crate::wire::agents::CODEX_TASK_STARTS_FEATURE.to_owned()),
+            )
             .chain(accounts.then(|| crate::wire::accounts::FEATURE.to_owned()))
             .chain(
                 confirm_full_limit
@@ -785,6 +792,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             principal,
             Features {
                 agents,
+                codex_task_starts: requested.codex_task_starts,
                 accounts,
                 confirm_full_limit,
                 confirm_unknown_limit,

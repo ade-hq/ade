@@ -25,6 +25,9 @@ use super::{
     service::HOOK_LAUNCHER,
 };
 
+#[path = "codex_hooks/task_start.rs"]
+pub(crate) mod task_start;
+
 pub const DESCRIPTION: &str =
     "adehq session binding. Managed by adehq; edits pause adehq's updates to this home.";
 /// The two events, as `hooks.json` spells them, and as the app-server protocol and the trust key
@@ -385,20 +388,24 @@ fn scoped_records<'a>(
     labels: impl IntoIterator<Item = &'a str>,
     recorded: fn(&toml::Table, &str) -> bool,
 ) -> bool {
-    // Matches config_toml_source_path and synthetic_layer_path in Codex's hook discovery.
-    let source = if host_os() == HostOs::Windows {
-        r"C:\<session-flags>\config.toml"
-    } else {
-        "/<session-flags>/config.toml"
-    };
     fs.canonicalize(home)
         .ok()
         .and_then(|home| read_config(fs, &home))
         .is_some_and(|table| {
             labels
                 .into_iter()
-                .all(|label| recorded(&table, &format!("{source}:{label}:0:0")))
+                .all(|label| recorded(&table, &scoped_key(label)))
         })
+}
+
+fn scoped_key(label: &str) -> String {
+    // Matches config_toml_source_path and synthetic_layer_path in Codex's hook discovery.
+    let source = if host_os() == HostOs::Windows {
+        r"C:\<session-flags>\config.toml"
+    } else {
+        "/<session-flags>/config.toml"
+    };
+    format!("{source}:{label}:0:0")
 }
 
 fn read_config(fs: &dyn HomeFs, canonical_home: &Path) -> Option<toml::Table> {
@@ -413,18 +420,25 @@ fn read_config(fs: &dyn HomeFs, canonical_home: &Path) -> Option<toml::Table> {
 }
 
 fn approval_recorded(table: &toml::Table, key: &str) -> bool {
-    trusted_hash_recorded(table, key)
-        && hook_state(table, key)
-            .and_then(|entry| entry.get("enabled"))
-            .and_then(toml::Value::as_bool)
-            != Some(false)
+    enabled_approval(table, key).is_some()
 }
 
 fn trusted_hash_recorded(table: &toml::Table, key: &str) -> bool {
+    saved_hash(table, key).is_some()
+}
+
+fn enabled_approval<'a>(table: &'a toml::Table, key: &str) -> Option<&'a str> {
+    let entry = hook_state(table, key)?;
+    if entry.get("enabled").and_then(toml::Value::as_bool) == Some(false) {
+        return None;
+    }
+    saved_hash(table, key)
+}
+
+fn saved_hash<'a>(table: &'a toml::Table, key: &str) -> Option<&'a str> {
     hook_state(table, key)
         .and_then(|entry| entry.get("trusted_hash"))
         .and_then(toml::Value::as_str)
-        .is_some()
 }
 
 fn hook_state<'a>(table: &'a toml::Table, key: &str) -> Option<&'a toml::Value> {

@@ -217,6 +217,23 @@
   padding-inline: 0;
 }
 
+.codex-start,
+.codex-setup-notice {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.codex-start > p,
+.codex-setup-notice > p {
+  margin: 0;
+}
+
+.codex-setup-notice {
+  padding: var(--space-2);
+}
+
 /* Under the first item, which is the row's title: past its icon and gap. */
 .waiting-left-out {
   display: grid;
