@@ -1,0 +1,77 @@
+name: ADE-1153 Window retry payer (controls)
+
+on:
+  push:
+    branches: [real/ade-1153-payer-check]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Window retry payer (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: repaired
+            mode: native
+            features: sandbox
+          - arm: repaired
+            mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "4ee3a173a3c4bbcb225679d2d7a6d1a473005dfb"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Check the two payer changes after the retry plan
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          prefix=ipc::control::tests::account_plan::window_close::refusals::
+          names=(
+            "${prefix}a_key_named_after_planning_refuses_the_window_retry_once"
+            "${prefix}a_stored_key_after_planning_refuses_the_window_retry_once"
+            "${prefix}room_at_the_second_look_restores_only_the_original_session"
+            "${prefix}fresh_room_brings_back_the_same_session_before_a_named_reset"
+            "${prefix}silence_with_possible_charges_never_starts_an_agent"
+            "${prefix}a_named_future_reset_prevents_an_early_try"
+            "${prefix}early_room_refusal_is_reconsidered_only_after_the_account_changes"
+            "${prefix}a_persons_stop_after_room_is_chosen_prevents_admission"
+            "${prefix}a_persons_start_after_room_is_chosen_is_the_only_start"
+            "${prefix}an_admitted_window_return_that_fails_sends_one_notice_and_stops_retrying"
+          )
+          result=0
+          cargo test --locked -p ade-core --lib --features "$FEATURES" -- --exact "${names[@]}" --show-output 2>&1 | tee payer.log || result=$?
+          grep -Fx "running 10 tests" payer.log
+          for name in "${names[@]}"; do
+            test "$(grep -Fc "test $name ... " payer.log)" -eq 1
+          done
+          exit "$result"
