@@ -1059,6 +1059,7 @@ enum FullLimitSignIn {
     ChangedPlan,
     Unchanged,
     Checked(FullLimitChange),
+    RefreshedReading(u8),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1552,6 +1553,82 @@ async fn threshold_continue_case(
             assert_eq!(row.account.sign_in.plan.as_deref(), Some("plus"));
             assert_eq!(row.account.limits.unwrap().read_at, read_at);
         }
+        if let FullLimitSignIn::RefreshedReading(percent) = sign_in {
+            let signed_in = full_yes_account(&core, &account).account.sign_in;
+            let room = percent < 100;
+            let reply = json!({"rateLimits":{
+                "limitId":"codex",
+                "primary":{"usedPercent":percent,"windowDurationMins":300,"resetsAt":reset / 1000},
+                "credits":{"hasCredits":!room,"unlimited":false,
+                           "balance":if room { "0" } else { "5" }},
+            }});
+            fs::write(account.home.join(CODEX_LIMIT_ANSWER), reply.to_string()).unwrap();
+            let offered_at = crate::wire::accounts::parse_limit_timestamp(&read_at).unwrap();
+            wait("a later quota reading time", || {
+                (now() > offered_at).then_some(())
+            })
+            .await;
+            let refreshed =
+                tokio::task::block_in_place(|| service.read_limits_after_stop(&account.id, now()))
+                    .unwrap()
+                    .reading
+                    .expect("Codex returned a replacement reading");
+            assert_ne!(refreshed.read_at, read_at);
+            assert_eq!(read_count() - before, 2, "one quota read after the offer");
+            if room {
+                let update = owner
+                    .req(
+                        "account.update",
+                        json!({"account_id": account.id, "overage": "none"}),
+                    )
+                    .await;
+                assert_eq!(ok(&update)["account"]["overage"], "none");
+            }
+            assert_eq!(full_yes_account(&core, &account).account.sign_in, signed_in);
+            assert_still_stopped();
+
+            let mut yes = args.clone();
+            yes["confirm_full_limit"] = json!({"read_at":read_at,"confirm_extra_charge":true});
+            let confirmed = owner.mutation("agent.relaunch", yes, Uuid::now_v7()).await;
+            assert_eq!(
+                status_count() - statuses,
+                2,
+                "one payer check on the old yes"
+            );
+            assert_eq!(read_count() - before, 2, "the old yes adds no quota read");
+            let resumed = if room {
+                assert_eq!(
+                    confirmed["ok"], true,
+                    "a newer reading with room must allow the ordinary start: {confirmed}"
+                );
+                confirmed
+            } else {
+                assert_still_stopped();
+                assert_eq!(confirmed["ok"], false, "{confirmed}");
+                let details = &confirmed["error"]["details"];
+                assert_eq!(details["reason"], "vendor_limit_reached", "{confirmed}");
+                let offer = &details["confirm_full_limit"];
+                assert_eq!(offer["read_at"], refreshed.read_at, "{confirmed}");
+                assert_eq!(offer["may_charge_extra"], true, "{confirmed}");
+                args["confirm_full_limit"] = json!({
+                    "read_at":refreshed.read_at,"confirm_extra_charge":true,
+                });
+                let resumed = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+                assert_eq!(
+                    status_count() - statuses,
+                    3,
+                    "one payer check on the new yes"
+                );
+                assert_eq!(read_count() - before, 2, "the new yes adds no quota read");
+                resumed
+            };
+            assert_account(ok(&resumed), &account);
+            assert_eq!(latest_generation(), 2);
+            assert_eq!(last_launch(&core).session, launch.session);
+            assert_eq!(person_choice(&core, &started), None);
+            assert_no_launch(&core);
+            return;
+        }
         if let FullLimitSignIn::Checked(change) = sign_in {
             let signed_in = full_yes_account(&core, &account).account.sign_in;
             let reply_file = account.home.join(CODEX_ACCOUNT_ANSWER);
@@ -1828,7 +1905,7 @@ async fn threshold_continue_case(
             FullLimitSignIn::ChangedIdentity => (new_identity, "plus"),
             FullLimitSignIn::ChangedPlan => (original_identity, "pro"),
             FullLimitSignIn::Unchanged => (original_identity, "plus"),
-            FullLimitSignIn::Checked(_) => unreachable!(),
+            FullLimitSignIn::Checked(_) | FullLimitSignIn::RefreshedReading(_) => unreachable!(),
         };
         if !matches!(sign_in, FullLimitSignIn::Unchanged) {
             set_fixture_sign_in(identity, plan);
@@ -2331,6 +2408,28 @@ async fn threshold_codex_full_yes_refuses_failed_clear_and_break_before_admissio
         FullLimitChange::FailedBreak,
         FullLimitChange::BreakBeforeAdmission,
     ])
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_codex_full_yes_resumes_when_newer_quota_has_room() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::CodexFullLimit(FullLimitSignIn::RefreshedReading(40)),
+        true,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threshold_codex_full_yes_reoffers_newer_full_reading() {
+    threshold_continue_charges(
+        AccountClient::Codex,
+        ContinuePlan::Listed,
+        ContinueAnswer::CodexFullLimit(FullLimitSignIn::RefreshedReading(100)),
+        true,
+    )
     .await;
 }
 

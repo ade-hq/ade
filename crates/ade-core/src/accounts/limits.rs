@@ -542,6 +542,17 @@ impl Service {
                 .flatten()
                 .map(|(_, failed)| at.saturating_sub(failed));
             let interval = self.accounts.limits.min_interval_ms;
+            // A broken payer cannot accept quota evidence, but its probes still use the interval.
+            if source == LimitSource::CodexAppServer
+                && row.charges.codex_scope_broken()
+                && let Some(until) = store
+                    .discarded_codex_quota_asked_at(id)
+                    .map(|asked| asked.saturating_add(interval))
+                    .filter(|until| *until > at)
+            {
+                read.floor_until = Some(until);
+                return Ok(self.limit_result(id, row.account.limits, at));
+            }
             // A press needs its own Antigravity proof. Other reads keep the interval.
             if !(source == LimitSource::AgyUsage && proof.is_some())
                 && if let Some(stop) = read.after_stop {
@@ -599,6 +610,9 @@ impl Service {
         let current = get(&store, id)?;
         self.require_account_home(&row)?;
         self.require_account_home(&current)?;
+        if current.charges.codex_scope_broken() && current.file_id == row.file_id {
+            store.note_discarded_codex_quota(id, asked_at);
+        }
         // A reading taken across a sign-in change belongs to neither sign-in.
         if super::codex_reset::same_account(&row, &current) {
             if store.codex_quota_scope_matches(&current, quota_scope) {

@@ -662,7 +662,18 @@ impl Store {
     }
 
     pub(crate) fn codex_payer_revision(&self, id: &str) -> u64 {
-        self.codex_payer_revisions.get(id).copied().unwrap_or(0)
+        self.codex_payers.get(id).map_or(0, |payer| payer.revision)
+    }
+
+    pub(crate) fn discarded_codex_quota_asked_at(&self, id: &str) -> Option<Millis> {
+        self.codex_payers.get(id)?.discarded_quota_asked_at
+    }
+
+    pub(crate) fn note_discarded_codex_quota(&mut self, id: &str, asked_at: Millis) {
+        self.codex_payers
+            .entry(id.into())
+            .or_default()
+            .discarded_quota_asked_at = Some(asked_at);
     }
 
     pub(crate) fn codex_quota_scope(&self, row: &AccountRecord) -> Option<u64> {
@@ -766,7 +777,11 @@ impl Store {
         }
         tx.commit()?;
         if clear {
-            *self.codex_payer_revisions.entry(id.clone()).or_default() += 1;
+            let payer = self.codex_payers.entry(id.clone()).or_default();
+            payer.revision += 1;
+            if !row.charges.codex_scope_broken() {
+                payer.discarded_quota_asked_at = None;
+            }
             row.account.limits = None;
             row.limit_failure = None;
             self.clear_ended_account_pace(row, row.updated_at);

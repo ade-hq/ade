@@ -39,7 +39,7 @@ impl Store {
             usage_sink: None,
             // An answer about extra charges is as old here as in the store itself.
             account_reading_fresh_ms: self.account_reading_fresh_ms,
-            codex_payer_revisions: self.codex_payer_revisions.clone(),
+            codex_payers: self.codex_payers.clone(),
             #[cfg(test)]
             lock_wait: READER_BUSY,
             _instance: self._instance.clone(),

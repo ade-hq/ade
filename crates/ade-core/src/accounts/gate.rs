@@ -1614,7 +1614,7 @@ pub(crate) fn check_person_start_with_account(
     if let Some(refusal) = metered {
         return Err(refusal);
     }
-    refuse_changed_codex_full_reading(row, gates)?;
+    refuse_missing_codex_full_reading(row, gates)?;
     Ok(confirmation)
 }
 
@@ -1717,7 +1717,7 @@ pub(crate) fn check_threshold_continue(
         }
         return Err(says_unaskable(service, row, refusal, gates, None));
     }
-    refuse_changed_codex_full_reading(row, gates)?;
+    refuse_missing_codex_full_reading(row, gates)?;
     Ok(confirmation)
 }
 
@@ -1845,17 +1845,11 @@ fn full_confirmation_reading<'a>(
     })
 }
 
-/// A Codex full-limit yes cannot turn into an ordinary start after its reading was replaced
-/// or cleared. A current full reading can still supply a new offer through the normal gates.
-fn refuse_changed_codex_full_reading(row: &AccountRecord, gates: Gates) -> Result<()> {
-    if let Gates::PressedAtFull(press) = gates
+/// A Codex full-limit yes needs a current reading. A replacement goes through the normal gates.
+fn refuse_missing_codex_full_reading(row: &AccountRecord, gates: Gates) -> Result<()> {
+    if matches!(gates, Gates::PressedAtFull(_))
         && row.account.client == AccountClient::Codex
-        && row
-            .account
-            .limits
-            .as_ref()
-            .and_then(|reading| parse_limit_timestamp(&reading.read_at))
-            != Some(press.read_at)
+        && row.account.limits.is_none()
     {
         return Err(super::unusable(&row.account.id, "reading_unknown"));
     }
