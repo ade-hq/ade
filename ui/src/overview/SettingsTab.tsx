@@ -1,7 +1,7 @@
 // «Настройки»: the project's record as ADE keeps it, and what the overview
 // shows. Removing a project from the list comes with `project.remove`.
 import type { JSX } from "@solidjs/web";
-import { Show, createMemo, createUniqueId } from "solid-js";
+import { Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import { AccountPlanEditor } from "../accounts/AccountPlanEditor";
 import { LimitPolicySettings } from "../accounts/LimitPolicySettings";
 import { ProjectAccounts } from "../accounts/ProjectAccounts";
@@ -197,47 +197,11 @@ export function SettingsTab(props: {
           projectId={props.project.id}
         />
       </Show>
-      <Show
-        when={props.open && !props.project.sandbox && props.core?.accounts()}
-        fallback={
-          <Show
-            when={
-              props.open &&
-              !props.project.sandbox &&
-              props.core &&
-              props.core.connection().state !== "live"
-            }
-          >
-            <p class="muted" role="status">
-              {strings.handover.disconnected}
-            </p>
+      <Show keyed when={props.open && !props.project.sandbox && props.core}>
+        {(core) => (
+          <Show keyed when={props.project.id}>
+            {(id) => <ProjectAccountSettings core={core} projectId={id} />}
           </Show>
-        }
-      >
-        {(actions) => (
-          <>
-            <LimitPolicySettings
-              core={props.core!}
-              actions={actions()}
-              projectId={props.project.id}
-            />
-            <Show
-              when={actions().planAvailable()}
-              fallback={
-                <ProjectAccounts
-                  core={props.core!}
-                  actions={actions()}
-                  projectId={props.project.id}
-                />
-              }
-            >
-              <AccountPlanEditor
-                core={props.core!}
-                actions={actions()}
-                projectId={props.project.id}
-              />
-            </Show>
-          </>
         )}
       </Show>
       <Show when={!props.project.sandbox && control()}>
@@ -279,5 +243,76 @@ export function SettingsTab(props: {
         </section>
       </Show>
     </section>
+  );
+}
+
+function ProjectAccountSettings(props: {
+  core: CoreActions;
+  projectId: string;
+}) {
+  const offered = () => props.core.accounts();
+  const lastActions = createMemo<ReturnType<typeof offered>>(
+    (previous) => offered() ?? previous ?? null,
+  );
+  const [limitDirty, setLimitDirty] = createSignal(false);
+  const [planDirty, setPlanDirty] = createSignal(false);
+  const limitAvailable = () => offered()?.limitPolicy?.available() ?? false;
+  const planAvailable = () => offered()?.planAvailable() ?? false;
+
+  return (
+    <>
+      <Show when={lastActions()}>
+        {(actions) => (
+          <>
+            <Show when={limitAvailable() || limitDirty()}>
+              <LimitPolicySettings
+                core={props.core}
+                actions={actions()}
+                projectId={props.projectId}
+                projectDraft={{
+                  available: limitAvailable,
+                  onDirty: setLimitDirty,
+                }}
+              />
+            </Show>
+            <Show
+              when={planAvailable() || planDirty()}
+              fallback={
+                <Show when={offered()}>
+                  {(legacy) => (
+                    <ProjectAccounts
+                      core={props.core}
+                      actions={legacy()}
+                      projectId={props.projectId}
+                    />
+                  )}
+                </Show>
+              }
+            >
+              <AccountPlanEditor
+                core={props.core}
+                actions={actions()}
+                projectId={props.projectId}
+                projectDraft={{
+                  available: planAvailable,
+                  onDirty: setPlanDirty,
+                }}
+              />
+            </Show>
+          </>
+        )}
+      </Show>
+      <Show
+        when={
+          !offered() &&
+          props.core.connection().state !== "live" &&
+          (!limitDirty() || !planDirty())
+        }
+      >
+        <p class="muted" role="status">
+          {strings.handover.disconnected}
+        </p>
+      </Show>
+    </>
   );
 }

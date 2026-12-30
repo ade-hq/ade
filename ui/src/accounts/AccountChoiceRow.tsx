@@ -82,6 +82,7 @@ function PercentInput(props: {
 /** One account of «На каких аккаунтах работает проект»: the project's row with a tick and a limit. */
 export function AccountChoiceRow(props: {
   account: Common_Account;
+  draftOnly?: boolean;
   projectId: string | undefined;
   limits: LimitsAccount | undefined;
   noReading: boolean;
@@ -162,13 +163,15 @@ export function AccountChoiceRow(props: {
 
   /** The core's answer about this very limit; an edited one waits for its own. */
   const answered = (kind: Gate["kind"], percent: number, window?: string) =>
-    props.status?.gates.find(
-      (gate) =>
-        gate.kind === kind &&
-        gate.limit_percent === percent &&
-        (!window || (gate.gate.window ?? window) === window) &&
-        !notCounted(gate),
-    )?.gate;
+    props.draftOnly
+      ? undefined
+      : props.status?.gates.find(
+          (gate) =>
+            gate.kind === kind &&
+            gate.limit_percent === percent &&
+            (!window || (gate.gate.window ?? window) === window) &&
+            !notCounted(gate),
+        )?.gate;
   const share = (
     kind: "project_share" | "five_hour_share",
     percent: number | null,
@@ -192,7 +195,7 @@ export function AccountChoiceRow(props: {
   const limitLines = () => {
     const row = props.chosen;
     // A reason against the account stands alone: when a spare one is taken is no news then.
-    if (!row || (row.spare && leftOut())) return [];
+    if (!row || (!props.draftOnly && row.spare && leftOut())) return [];
     if (!row.spare)
       return [
         ...share("project_share", row.week, text.weekWindow),
@@ -361,71 +364,75 @@ export function AccountChoiceRow(props: {
                   {words.setLimit}
                 </button>
               </Show>
-              <MoreMenu
-                class="account-plan-menu"
-                label={`${text.actions} · ${account().label}`}
-              >
-                <button
-                  type="button"
-                  disabled={props.disabled || !props.up}
-                  onClick={() => props.up?.()}
+              <Show when={!props.draftOnly}>
+                <MoreMenu
+                  class="account-plan-menu"
+                  label={`${text.actions} · ${account().label}`}
                 >
-                  {text.up}
-                </button>
-                <button
-                  type="button"
-                  disabled={props.disabled || !props.down}
-                  onClick={() => props.down?.()}
-                >
-                  {text.down}
-                </button>
-                <button
-                  type="button"
-                  disabled={props.disabled}
-                  onClick={() => props.onChange({ spare: !chosen().spare })}
-                >
-                  {chosen().spare ? words.makeMain : words.makeSpare}
-                </button>
-              </MoreMenu>
+                  <button
+                    type="button"
+                    disabled={props.disabled || !props.up}
+                    onClick={() => props.up?.()}
+                  >
+                    {text.up}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={props.disabled || !props.down}
+                    onClick={() => props.down?.()}
+                  >
+                    {text.down}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={props.disabled}
+                    onClick={() => props.onChange({ spare: !chosen().spare })}
+                  >
+                    {chosen().spare ? words.makeMain : words.makeSpare}
+                  </button>
+                </MoreMenu>
+              </Show>
             </span>
           )}
         </Show>
       }
     >
-      <Show when={props.heldUntil}>
-        {(until) => (
+      <Show when={!props.draftOnly}>
+        <Show when={props.heldUntil}>
+          {(until) => (
+            <p>
+              {words.held(until())} <LiftHoldLink />
+            </p>
+          )}
+        </Show>
+        <Show when={signedOut()}>
           <p>
-            {words.held(until())} <LiftHoldLink />
+            <Show when={props.noReading || !saysSignedOut()}>
+              {text.signedOut}
+              {" · "}
+            </Show>
+            <a
+              href={signInHref()}
+              onClick={(event) => followInApp(event, signInHref())}
+            >
+              {text.signIn}
+            </a>
           </p>
-        )}
+        </Show>
+        <Show when={ceilingLine()}>{(line) => <p>{line()}</p>}</Show>
+        <Show when={props.automatic?.reason === "project_paused"}>
+          <p class="muted">{text.paused}</p>
+        </Show>
+        <Show when={chargeExclusion()}>
+          {(line) => <p class="muted">{line()}</p>}
+        </Show>
+        <Show when={subscription() && !signedOut() && chargeReadingLine()}>
+          {(line) => <p class="muted">{line()}</p>}
+        </Show>
+        <For each={unmeasuredLines()}>
+          {(line) => <p class="muted">{line}</p>}
+        </For>
       </Show>
-      <Show when={signedOut()}>
-        <p>
-          <Show when={props.noReading || !saysSignedOut()}>
-            {text.signedOut}
-            {" · "}
-          </Show>
-          <a
-            href={signInHref()}
-            onClick={(event) => followInApp(event, signInHref())}
-          >
-            {text.signIn}
-          </a>
-        </p>
-      </Show>
-      <Show when={ceilingLine()}>{(line) => <p>{line()}</p>}</Show>
-      <Show when={props.automatic?.reason === "project_paused"}>
-        <p class="muted">{text.paused}</p>
-      </Show>
-      <Show when={chargeExclusion()}>
-        {(line) => <p class="muted">{line()}</p>}
-      </Show>
-      <Show when={subscription() && !signedOut() && chargeReadingLine()}>
-        {(line) => <p class="muted">{line()}</p>}
-      </Show>
-      <For each={unmeasuredLines()}>
-        {(line) => <p class="muted">{line}</p>}
-      </For>
       <For each={limitLines()}>{(line) => <p class="muted">{line}</p>}</For>
       <Show when={props.limitOpen && props.chosen}>
         {(chosen) => (

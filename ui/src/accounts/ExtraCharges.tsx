@@ -37,6 +37,7 @@ export function ExtraChargesDialog(props: {
   accountId?: string;
   /** An Antigravity payer refusal from the current plan preview. */
   unverifiedAntigravity?: boolean;
+  available?: () => boolean;
   onClose: () => void;
 }) {
   const text = strings.accounts.extraCharges;
@@ -48,7 +49,9 @@ export function ExtraChargesDialog(props: {
   let dialog: HTMLDialogElement | undefined;
   let close: HTMLButtonElement | undefined;
   let gone = false;
+  const unavailable = () => props.available && (gone || !props.available());
   onSettled(() => {
+    if (unavailable()) return;
     dialog?.showModal();
     close?.focus({ preventScroll: true });
     void check();
@@ -68,7 +71,7 @@ export function ExtraChargesDialog(props: {
   async function check() {
     try {
       for (const { id } of accounts().filter(programChecksCharges)) {
-        if (gone) return;
+        if (gone || unavailable()) return;
         await props.actions.readLimits(id);
       }
     } catch (cause) {
@@ -79,7 +82,7 @@ export function ExtraChargesDialog(props: {
   }
 
   async function saveTopUp(account: Common_Account, value: Common_CodexTopUp) {
-    if (saving()) return;
+    if (saving() || unavailable()) return;
     setSaving(true);
     setError(undefined);
     try {
@@ -96,13 +99,15 @@ export function ExtraChargesDialog(props: {
   }
 
   async function save() {
-    if (saving()) return;
+    if (saving() || unavailable()) return;
     setSaving(true);
     setError(undefined);
     try {
       // One saved before a failure is no longer a change, so a second press sends the rest.
-      for (const change of changedAnswers(chosen(), manual()))
+      for (const change of changedAnswers(chosen(), manual())) {
+        if (unavailable()) return;
         await props.actions.update(change);
+      }
       if (!gone) dialog?.close();
     } catch (cause) {
       if (!gone) setError(cause);
