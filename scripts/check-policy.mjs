@@ -2887,6 +2887,25 @@ function checkFullReuseFixtures() {
 }
 
 function checkWorkflows() {
+  const claude = parse(read(".github/workflows/claude-real.yml"));
+  assert.deepEqual(claude.on.push, { branches: ["real/**", "full/**"] });
+  const { plan, "real-claude": builds } = claude.jobs;
+  assert.equal(plan.name, "Claude Code paths");
+  assert.equal(plan.steps[0].with["fetch-depth"], 0);
+  assert.equal(plan.outputs.needed, "${{ steps.paths.outputs.needed }}");
+  assert.equal(
+    plan.steps.find((step) => step.name === "Claude Code not needed")?.if,
+    "steps.paths.outputs.needed == 'false'",
+  );
+  assert.equal(builds.needs, "plan");
+  assert.equal(
+    builds.if,
+    "github.repository == 'ade-hq/ade' && needs.plan.outputs.needed == 'true'",
+  );
+  assert.deepEqual(
+    builds.strategy.matrix.include.map((entry) => entry.version).sort(),
+    ["2.1.345", "2.1.357", "2.1.358"],
+  );
   checkGuardFixtures();
   checkOwnedPageFixtures();
   checkPrivateCheckFixtures();

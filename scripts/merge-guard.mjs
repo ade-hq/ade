@@ -160,6 +160,57 @@ for (const engine of Object.keys(browserShards))
   requireMatrix(browserJobNames(engine), (name) =>
     name.startsWith(`Browser e2e (${engineNames[engine]}) shard `),
   );
+
+// The full push starts a separate workflow. A real/ probe, even on the same
+// commit, cannot answer for the decision on the gate's branch.
+if (run.head_branch.startsWith("full/")) {
+  const actions = `repos/${repository}/actions`;
+  const branch = encodeURIComponent(run.head_branch);
+  const { workflow_runs: runs } = api(
+    `${actions}/workflows/claude-real.yml/runs?branch=${branch}&event=push&head_sha=${sha}&per_page=100`,
+    "Claude Code runs",
+  );
+  const latest = runs
+    .filter(
+      (entry) =>
+        entry.head_sha === sha &&
+        entry.head_branch === run.head_branch &&
+        entry.path === ".github/workflows/claude-real.yml" &&
+        entry.event === "push" &&
+        entry.head_repository?.full_name === repository,
+    )
+    .sort((a, b) => b.id - a.id)[0];
+  if (
+    !Number.isSafeInteger(latest?.id) ||
+    latest.status !== "completed" ||
+    latest.conclusion !== "success"
+  )
+    fail("no successful Claude Code workflow for this full push");
+  const { jobs } = api(
+    `${actions}/runs/${latest.id}/jobs?filter=latest&per_page=100`,
+    "Claude Code jobs",
+  );
+  function passed(name) {
+    const found = jobs.filter((entry) => entry.name === name);
+    if (
+      found.length !== 1 ||
+      found[0].head_sha !== sha ||
+      found[0].status !== "completed" ||
+      found[0].conclusion !== "success"
+    )
+      fail(`no successful Claude Code job "${name}" on exact head`);
+    return found[0];
+  }
+  const plan = passed("Claude Code paths");
+  const skipped = plan.steps?.some(
+    (step) =>
+      step.name === "Claude Code not needed" && step.conclusion === "success",
+  );
+  if (!skipped) {
+    for (const version of ["2.1.357", "2.1.358", "2.1.345"])
+      passed(`Claude Code ${version}`);
+  }
+}
 if (git("status", "--porcelain", "--untracked-files=all"))
   fail("working tree is not clean");
 if (dry) console.log(`git merge --ff-only ${sha}`);
