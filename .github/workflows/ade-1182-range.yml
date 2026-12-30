@@ -25,9 +25,11 @@ jobs:
       fail-fast: false
       matrix:
         ref:
-          - fa6b670ebac46e303f398ae48f0c3ffb6096e807
-          - f2ad4d50866e515211eb6225fa4f8d58f79055a7
-          - a389efecd0e395993c2912d0309315c8937bbcb3
+          - 978515ed614724e08e35d47d2cbbd0ba2f904741
+          - b235ba422912168ee3e3afeb653a697e24889891
+          - e2b2db3e090d45029c863c1a84836a11a076f596
+          - 59027290a941c3454bc8fe71bb98fc7c91998e74
+          - d01dca9816f813a5ffbee537b9fc2f27ef2d235e
         version: ["2.1.357", "2.1.358"]
         include:
           - version: "2.1.357"
@@ -44,31 +46,6 @@ jobs:
         run: |
           git show -s --format="%H %T"
           test "$(git rev-parse HEAD)" = "${{ matrix.ref }}"
-      - name: Observe the saved state on main in a separate case
-        if: matrix.ref == 'a389efecd0e395993c2912d0309315c8937bbcb3'
-        run: |
-          cat >> crates/ade-core/tests/claude_real.rs <<'EOF'
-
-          #[test]
-          #[ignore]
-          fn observe_slow_renewal_on_main() {
-              let service = stand_in();
-              let mut core = core();
-              let (id, home) = signs_in(&mut core, "listed");
-              runs_out(&home, "listed");
-              service.treat("listed", renews_after(8));
-              let list = core.root.join(format!("cache/model-lists/{}.json", id.as_str().unwrap()));
-              assert!(!list.exists());
-              let first = check(&mut core, &id);
-              eprintln!("ADE1182 first={first}");
-              core.until("the client has left", |_| asked(&home).is_empty().then_some(()));
-              let retained = home.join(".credentials.json").is_file() && holds(&home, "listed");
-              eprintln!("ADE1182 retained={retained} renewed={} list={}", service.renewed("listed"), list.exists());
-              let second = check(&mut core, &id);
-              eprintln!("ADE1182 second={second}");
-          }
-          EOF
-
       - name: Download the official build and check its hash
         timeout-minutes: 5
         env:
@@ -177,7 +154,7 @@ jobs:
         timeout-minutes: 10
         env:
           VERSION: ${{ matrix.version }}
-          CHOSEN: ${{ matrix.ref == 'a389efecd0e395993c2912d0309315c8937bbcb3' && '--exact observe_slow_renewal_on_main' || '--exact list_and_limits_in_one_run_keep_a_sign_in_under_a_slow_renewal' }}
+          CHOSEN: --exact list_and_limits_in_one_run_keep_a_sign_in_under_a_slow_renewal
           COUNT: "1"
         run: |
           mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
