@@ -712,6 +712,7 @@ export type ControlSetup = {
   phone?: boolean;
   /** The roles and tabs of this core, in place of the shared ones. */
   roles?: Common_AdapterRole[];
+  heldWork?: Result<"role.list">["held_work"];
   terminals?: Common_Terminal[];
   /**
    * What `agent.start` and `agent.relaunch` answer, in order. Without it the
@@ -1963,6 +1964,9 @@ function controlBridge(setup: BridgeSetup) {
       }
       case "role.list":
         return reply(id, {
+          held_work: setup.heldWork?.filter(
+            (item) => !args.project_id || item.project_id === args.project_id,
+          ),
           roles: roles.filter(
             (item) => !args.project_id || item.project_id === args.project_id,
           ),

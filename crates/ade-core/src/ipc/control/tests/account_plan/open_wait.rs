@@ -1373,3 +1373,476 @@ async fn a_promotion_request_reads_the_displayed_role_title() {
     assert_eq!(development["title"], "Разработка");
     assert_eq!(development["control"]["set"], "worker");
 }
+
+async fn mailbox_window(core: &Core) -> Client {
+    drop(core.owner().await);
+    let features = [FEATURES, &["unread_wait", "read_waiting_mail"]].concat();
+    core.hello(core.owner_pid, None, &features).await.0
+}
+
+async fn manual_mail_fixture(
+    core: &Core,
+    owner: &mut Client,
+    listen: bool,
+) -> (Value, Client, Value, Launch, Account, Option<Client>) {
+    use crate::{
+        store::{Change, tasks::NewMail},
+        wire::tasks::{TaskActor, TaskMailKind, TaskMailbox},
+    };
+
+    core.service().pty.test_park_periodic_gate_checks();
+    core.service().pty.test_queue_turn_gates();
+    let pair = Pair::claude(core, owner, false).await;
+    let (pm, launch) = start_role(core, owner, &pair, "pm", None).await;
+    assert_eq!(first_message(&launch), None);
+    let terminal = &pm["terminal"];
+    let mut peer = verified_claude(core, terminal, &launch, false).await;
+    turn(&mut peer, terminal, &launch, None).await;
+    ended(core, terminal, 1).await;
+    idle(core, &mut peer, terminal, &launch).await;
+    let (role, terminal_id) = (
+        pm["role"]["id"].as_str().unwrap(),
+        terminal["id"].as_str().unwrap(),
+    );
+    // Hold a real event.wait open before inserting the letter, without publishing it yet.
+    let listener = if listen {
+        let (mut open, _) = core.capability(&launch).await;
+        open.send(&json!({"t":"req","id":1,"op":"event.wait","args":{"for":[{"kind":"mail"}],"wait_ms":20_000}})).await;
+        wait("the PM is listening", || {
+            core.service()
+                .mail
+                .waits
+                .takes_mail_now(role, terminal_id, 1)
+                .then_some(())
+        })
+        .await;
+        Some(open)
+    } else {
+        None
+    };
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    {
+        let mut store = shared.lock().unwrap();
+        store
+            .apply(&[Change::PutMail(&NewMail {
+                id: Uuid::now_v7().to_string(),
+                project_id: pair.project,
+                task_id: None,
+                from: TaskActor::Owner,
+                owner_source: None,
+                to: TaskMailbox::Role {
+                    role_id: role.into(),
+                },
+                kind: TaskMailKind::Note,
+                text: "Read the build result.".into(),
+                reply_to: None,
+                sent_at: now(),
+            })])
+            .unwrap();
+        let queued = store.role_queued_mail(role).unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].delivery.deliveries, 0);
+        assert!(!store.has_unread_dispatch(role).unwrap());
+    }
+    service
+        .pty
+        .test_look_for_wait(&service, terminal_id, now() + 61_000);
+    assert!(terminal_generation(core, terminal, 1).is_some());
+    assert_no_launch(core);
+    let args = json!({
+        "role_id": role,
+        "expect_generation": 1,
+        "session": "resume",
+        "read_mail": launch.session,
+        "expect_account_id": pair.first.id,
+    });
+    (pm, peer, args, launch, pair.first, listener)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_can_resume_an_idle_deaf_pm_once_to_read_its_letters() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let (pm, _peer, args, _, _, _) = manual_mail_fixture(&core, &mut owner, false).await;
+    let op = Uuid::now_v7();
+    let reply = owner.mutation("agent.relaunch", args.clone(), op).await;
+    assert_eq!(
+        reply["ok"], true,
+        "the guarded mailbox press succeeds: {reply}"
+    );
+    let result = ok(&reply);
+    assert_eq!(result["terminal"]["id"], pm["terminal"]["id"]);
+    assert_eq!(result["terminal"]["generation"], 2);
+    assert_eq!(result["terminal"]["waits"]["reason"], "unread");
+    let launched = last_launch(&core);
+    assert_eq!(launched.session, args["read_mail"].as_str().unwrap());
+    let prompt = first_message(&launched).expect("the replacement carries the mailbox prompt");
+    assert_eq!(prompt.matches("ade mail inbox").count(), 1);
+    assert_eq!(prompt.matches(WAIT).count(), 1);
+    let replay = owner.mutation("agent.relaunch", args, op).await;
+    assert_eq!(ok(&replay), result);
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mailbox_press_with_a_taken_letter_does_not_replace_the_tab() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let (pm, _peer, args, launch, _, _) = manual_mail_fixture(&core, &mut owner, false).await;
+    let (mut recipient, _) = core.capability(&launch).await;
+    let taken = recipient.req("mail.inbox", json!({"limit": 1})).await;
+    assert_eq!(ok(&taken)["messages"].as_array().unwrap().len(), 1);
+    let shared = core.service().store_handle().unwrap();
+    let role = pm["role"]["id"].as_str().unwrap();
+    wait("the role's inbox delivery", || {
+        shared
+            .lock()
+            .unwrap()
+            .role_queued_mail(role)
+            .unwrap()
+            .is_empty()
+            .then_some(())
+    })
+    .await;
+    let reply = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(
+        reply["ok"], true,
+        "a letter already taken settles the press: {reply}"
+    );
+    assert_eq!(ok(&reply)["terminal"]["generation"], 1);
+    assert!(terminal_generation(&core, &pm["terminal"], 1).is_some());
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mailbox_press_refuses_a_different_source_and_preserves_a_draft() {
+    use super::dispatch_wake::terminal_call;
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let (pm, _peer, args, _, _, _) = manual_mail_fixture(&core, &mut owner, false).await;
+    let terminal = &pm["terminal"];
+    for (field, value, reason) in [
+        ("read_mail", json!("another-session"), "session_mismatch"),
+        (
+            "expect_account_id",
+            json!(Uuid::now_v7().to_string()),
+            "account_changed",
+        ),
+    ] {
+        let mut wrong = args.clone();
+        wrong[field] = value;
+        let reply = owner
+            .mutation("agent.relaunch", wrong, Uuid::now_v7())
+            .await;
+        assert_eq!(
+            reply["error"]["details"]["reason"], reason,
+            "a different {field} is refused: {reply}"
+        );
+    }
+    let mut stale = args.clone();
+    stale["expect_generation"] = json!(2);
+    let reply = owner
+        .mutation("agent.relaunch", stale, Uuid::now_v7())
+        .await;
+    assert_eq!(reply["error"]["code"], "generation_mismatch", "{reply}");
+    let attached = terminal_call(
+        &mut owner,
+        "terminal.attach",
+        json!({"terminal_id": terminal["id"], "mode":"control"}),
+    )
+    .await;
+    terminal_call(
+        &mut owner,
+        "terminal.input",
+        json!({
+            "stream": attached["stream"], "expect_generation": 1, "data": "VW5zZW50IHRleHQ=",
+        }),
+    )
+    .await;
+    let reply = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(
+        reply["error"]["code"], "not_idle",
+        "a draft keeps its terminal: {reply}"
+    );
+    assert_eq!(
+        reply["error"]["details"]["reason"], "draft_possible",
+        "{reply}"
+    );
+    let listed = owner.req("terminal.list", json!({})).await;
+    let tab = ok(&listed)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == terminal["id"])
+        .unwrap();
+    assert_eq!(tab["unsent_line"], true, "{tab}");
+    assert_eq!(tab["unread_mail_count"], 1, "{tab}");
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+    assert_no_launch(&core);
+}
+
+fn same_mail_session(core: &Core, pm: &Value, launch: &Launch) {
+    let terminal = &pm["terminal"];
+    assert!(
+        terminal_generation(core, terminal, 1).is_some(),
+        "the press must leave generation one running"
+    );
+    let binding = &adapter(core, terminal).unwrap()["binding"];
+    assert_eq!(binding["session"]["id"], launch.session);
+    assert_eq!(binding["session"]["verification"], "verified");
+    assert_no_launch(core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_started_after_the_unread_row_prevents_a_mailbox_restart() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let (pm, mut peer, args, launch, _, _) = manual_mail_fixture(&core, &mut owner, false).await;
+    let terminal = &pm["terminal"];
+    let listed = owner.req("terminal.list", json!({})).await;
+    let tab = ok(&listed)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == terminal["id"])
+        .unwrap();
+    assert_eq!(
+        tab["waits"]["reason"], "unread",
+        "the row preceded the new turn: {tab}"
+    );
+    hook(&mut peer,terminal,"UserPromptSubmit",json!({"hook_event_name":"UserPromptSubmit","session_id":launch.session,"prompt":"Check the build."})).await;
+    wait("the PM has started another turn", || {
+        (adapter(&core, terminal)?["binding"]["state"] == "running").then_some(())
+    })
+    .await;
+    let reply = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(
+        reply["error"]["code"], "not_idle",
+        "the new turn must keep its session: {reply}"
+    );
+    same_mail_session(&core, &pm, &launch);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_event_wait_for_the_mail_settles_the_press_without_a_restart() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let (pm, _peer, args, launch, _, _listener) =
+        manual_mail_fixture(&core, &mut owner, true).await;
+    let listening = || {
+        core.service().mail.waits.takes_mail_now(
+            pm["role"]["id"].as_str().unwrap(),
+            pm["terminal"]["id"].as_str().unwrap(),
+            1,
+        )
+    };
+    assert!(listening());
+    let reply = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(
+        reply["ok"], true,
+        "the active mailbox wait settles the press: {reply}"
+    );
+    assert_eq!(ok(&reply)["terminal"]["generation"], 1);
+    same_mail_session(&core, &pm, &launch);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mailbox_press_never_takes_launch_overrides() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let (pm, _peer, args, launch, _, _) = manual_mail_fixture(&core, &mut owner, false).await;
+    for (field, value) in [
+        ("prompt", json!("Use this instead")),
+        ("model", json!("another")),
+        ("account_id", json!(Uuid::now_v7())),
+        ("stop_now", json!(true)),
+        ("grace_ms", json!(1)),
+        ("managed", json!(true)),
+    ] {
+        let mut changed = args.clone();
+        changed[field] = value;
+        let reply = owner
+            .mutation("agent.relaunch", changed, Uuid::now_v7())
+            .await;
+        assert_eq!(
+            reply["error"]["code"], "invalid_argument",
+            "{field}: {reply}"
+        );
+        same_mail_session(&core, &pm, &launch);
+    }
+}
+
+#[test]
+fn a_mailbox_press_requires_the_window_or_a_paired_phone() {
+    use crate::{
+        ipc::control::grants,
+        wire::{
+            common::{AuthScheme, ErrorCode, Principal, PrincipalKind},
+            control::ControlSet,
+            requests::Request,
+        },
+    };
+    let role = Uuid::now_v7().to_string();
+    let other = Uuid::now_v7().to_string();
+    let op = "agent.relaunch";
+    let request:Request=serde_json::from_value(json!({"t":"req","id":1,"op":op,"op_id":Uuid::now_v7(),"args":{"role_id":role,"expect_generation":1,"session":"resume","read_mail":Uuid::now_v7(),"expect_account_id":Uuid::now_v7()}})).expect("a mailbox launch is a typed request");
+    let owner = ipc::owner_principal(AuthScheme::Peer);
+    let phone = Principal {
+        kind: PrincipalKind::Phone,
+        via: AuthScheme::PhoneSession,
+        device_id: Some(Uuid::now_v7().to_string()),
+        ..owner.clone()
+    };
+    for allowed in [&owner, &phone] {
+        grants::coarse(&Caller::Owner, allowed, op, &request, true).unwrap();
+    }
+    let pairing = Principal {
+        kind: PrincipalKind::Pairing,
+        via: AuthScheme::PhonePairing,
+        ..owner.clone()
+    };
+    let seat = ControlSet::Pm;
+    let role_caller = Caller::Role {
+        role_id: other.clone(),
+        terminal_id: Uuid::now_v7().to_string(),
+        generation: 1,
+        seat,
+    };
+    let agent = Principal {
+        kind: PrincipalKind::Role,
+        role_id: Some(other),
+        set: Some(seat),
+        via: AuthScheme::RoleCapability,
+        ..owner
+    };
+    let cli = Caller::Cli {
+        project_id: None,
+        seat: Some(seat),
+        session: None,
+    };
+    let shell = Principal {
+        kind: PrincipalKind::Cli,
+        ..agent.clone()
+    };
+    for (who, principal) in [
+        (&Caller::Owner, &pairing),
+        (&role_caller, &agent),
+        (&cli, &shell),
+    ] {
+        let error = grants::coarse(who, principal, op, &request, true).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PermissionDenied);
+    }
+}
+
+async fn refuse_unproved_mail_start(full: bool, method: Option<&str>) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let (pm, _peer, args, launch, account, _) = manual_mail_fixture(&core, &mut owner, false).await;
+    if full {
+        account.reading(&core, 100, now() + FIVE_HOURS);
+    } else {
+        under_lock(&core, || {
+            let db = core.db();
+            let state = if method.is_some() {
+                "signed_in"
+            } else {
+                "unknown"
+            };
+            assert_eq!(db.execute("UPDATE accounts SET sign_in=json_set(json_remove(sign_in,'$.method'),'$.state',?2),overage='unknown' WHERE id=?1",params![account.id,state]).unwrap(),1);
+            if let Some(method) = method {
+                assert_eq!(
+                    db.execute(
+                        "UPDATE accounts SET sign_in=json_set(sign_in,'$.method',?2) WHERE id=?1",
+                        params![account.id, method]
+                    )
+                    .unwrap(),
+                    1
+                );
+            }
+        });
+    }
+    let reply = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(
+        reply["error"]["admitted"], false,
+        "an unproved mailbox relaunch must not be admitted: {reply}"
+    );
+    same_mail_session(&core, &pm, &launch);
+    let error = &reply["error"];
+    assert_ne!(
+        error["code"], "invalid_argument",
+        "the press must reach the payer checks: {reply}"
+    );
+    if full {
+        assert_eq!(
+            error["details"]["reason"], "vendor_limit_reached",
+            "{reply}"
+        );
+    } else {
+        assert_eq!(error["code"], "metered_target", "{reply}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_account_preserves_the_session_at_a_mailbox_press() {
+    refuse_unproved_mail_start(true, None).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_payer_preserves_the_session_at_a_mailbox_press() {
+    refuse_unproved_mail_start(false, Some("api_key")).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_payer_preserves_the_session_at_a_mailbox_press() {
+    refuse_unproved_mail_start(false, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_stop_delays_mail_work_one_minute_without_an_unread_notice() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let (pm, _peer, _, _, _, _) = manual_mail_fixture(&core, &mut owner, false).await;
+    let role = pm["role"]["id"].as_str().unwrap();
+    let terminal = pm["terminal"]["id"].as_str().unwrap();
+    let notices = || {
+        core.trace
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event.stage == Stage::Core("notifications.owner_idle_unread"))
+            .count()
+    };
+    let before = notices();
+    let stop = owner
+        .mutation(
+            "agent.stop",
+            json!({"role_id":role,"expect_generation":1,"stop_now":true}),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(ok(&stop)["terminal"]["state"], "exited", "{stop}");
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    let (_, stopped) = shared.lock().unwrap().person_stop(role).unwrap().unwrap();
+    let listed = owner.req("terminal.list", json!({})).await;
+    let tab = ok(&listed)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == terminal)
+        .unwrap();
+    assert_eq!(
+        tab["mail_work_after"],
+        timestamp(stopped + 60_000),
+        "the only Start row becomes due a minute after Stop: {tab}"
+    );
+    assert!(tab["waits"].is_null(), "{tab}");
+    assert_eq!(tab["state"], "exited");
+    assert_eq!(notices(), before);
+    assert_eq!(
+        shared.lock().unwrap().role_queued_mail(role).unwrap().len(),
+        1
+    );
+    assert_no_launch(&core);
+}
