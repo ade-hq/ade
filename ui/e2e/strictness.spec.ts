@@ -581,3 +581,47 @@ test(
     await expect(pickers).toHaveAccessibleName("Строгость для всех веток");
   },
 );
+
+for (const [lang, width] of [
+  ["ru", 390],
+  ["ru", 1200],
+  ["en", 1024],
+] as const)
+  test(
+    `ADE-1187 project Strictness frames ${lang} ${String(width)}`,
+    { tag: "@webkit" },
+    async ({ page }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        lang,
+      );
+      await open(page, usual);
+      const name = lang === "ru" ? "Строгость" : "Strictness";
+      const row = page.getByRole("region", { name, exact: true });
+      const toggle = row.getByRole("button", { name, exact: true });
+      const capture = async (part: string) => {
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await noSideScroll(page, width);
+        await shot(row, {
+          path: info.outputPath(
+            `ade-1187-${lang}-${String(width)}-${part}.png`,
+          ),
+          animations: "disabled",
+        });
+      };
+      await expect(row.getByRole("combobox")).toHaveCount(1);
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await capture("closed");
+      await toggle.click({ position: { x: 24, y: 24 } });
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect(row.getByRole("combobox")).toHaveCount(1);
+      await capture("open");
+      await changeSteps(page, teamId, careful);
+      await expect(
+        row.getByRole("combobox", { name: "test-server" }),
+      ).toBeVisible();
+      await expect(row.getByRole("combobox")).toHaveCount(2);
+      await capture("exception");
+    },
+  );
