@@ -711,7 +711,7 @@ async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
     // Leave fresh billing evidence so a quota read can only be required for recovery.
     extra_usage::extra_usage_for(&vendor, &mut owner, &pair.first, false).await;
     let next_reset = now() + 60 * MINUTE;
-    let client = Stays::install(&mut core, (100, next_reset), Told::Ago(0));
+    let client = Stays::install(&mut core, (100, next_reset), Told::ExtraUsageOff);
     plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
@@ -729,15 +729,18 @@ async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
     // Age that proof without ageing the separately stored answer about extra charges.
     service.accounts.proofs.age(2 * MINUTE);
     let handle = store(&core);
-    let account = handle
-        .lock()
-        .unwrap()
-        .account(&pair.first.id)
-        .unwrap()
-        .unwrap();
+    let (account, asked, saved) = {
+        let db = handle.lock().unwrap();
+        (
+            db.account(&pair.first.id).unwrap().unwrap(),
+            db.limits_asked_at(&pair.first.id).unwrap(),
+            db.limits_stored_at(&pair.first.id).unwrap(),
+        )
+    };
     assert!(
         !service.extra_charges_need_reading(&account),
-        "the client must have a fresh answer about extra charges before recovery"
+        "the client must have a fresh answer about extra charges before recovery: asked={asked:?} saved={saved:?} program={:?}",
+        account.charges.evidence.program
     );
     {
         let _locked = handle.lock().unwrap();
