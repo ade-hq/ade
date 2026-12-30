@@ -224,6 +224,16 @@ pub(in crate::ipc) fn coarse(
     if matches!(request, Request::TerminalSend(_)) {
         return Err(super::super::dispatch::unsupported(op));
     }
+    if matches!(request, Request::AgentRelaunch(relaunch) if relaunch.args.read_mail.is_some())
+        && (!matches!(caller, Caller::Owner)
+            || !matches!(
+                principal.kind,
+                crate::wire::common::PrincipalKind::Owner
+                    | crate::wire::common::PrincipalKind::Phone
+            ))
+    {
+        return Err(denied(caller.seat(), op, "owner_only"));
+    }
     if matches!(caller, Caller::Owner) {
         use crate::wire::tasks::TaskWaitFor;
         if matches!(request, Request::MailInbox(_))

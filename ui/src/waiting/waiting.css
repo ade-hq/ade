@@ -286,3 +286,37 @@
   margin: 0;
   overflow-wrap: break-word;
 }
+
+.read-waiting-mail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  padding: 0.25rem 0;
+  min-width: 0;
+}
+
+/* The row starts with its inset, an icon and the gap before the words. */
+.ov-row + .read-waiting-mail {
+  padding-inline-start: calc(var(--space-2) + 1.125rem + 0.625rem);
+}
+
+.read-waiting-mail > button {
+  min-height: 2.75rem;
+  max-width: 100%;
+  white-space: normal;
+  word-break: normal;
+}
+
+.ov-row + .read-waiting-mail .read-waiting-mail-status {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.read-waiting-mail-status:empty {
+  position: absolute;
+}
+
+.role-tab-header > .read-waiting-mail {
+  justify-content: flex-start;
+}

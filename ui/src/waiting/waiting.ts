@@ -323,12 +323,51 @@ export function createWaiting(source: ProjectsSource) {
     failed: [],
   });
 
+  const mailWork = createMemo(() =>
+    projects().flatMap((project) =>
+      (core?.terminals(project.id) ?? []).flatMap((terminal) =>
+        terminal.agent && terminal.mail_work_after && !agentWait(terminal)
+          ? [
+              {
+                projectId: project.id,
+                roleId: terminal.agent.role_id,
+                terminal,
+                due: Date.parse(terminal.mail_work_after),
+              },
+            ]
+          : [],
+      ),
+    ),
+  );
+  const [mailNow, setMailNow] = createSignal(Date.now());
+  createEffect(mailWork, (items) => {
+    const deadlines = items.map(({ due }) => due);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = () => {
+      const now = Date.now();
+      setMailNow(now);
+      const next = Math.min(...deadlines.filter((deadline) => deadline > now));
+      if (Number.isFinite(next)) timer = setTimeout(tick, next - now);
+    };
+    tick();
+    return () => clearTimeout(timer);
+  });
+  const stoppedMail = createMemo(() => {
+    const tasks = new Map(
+      (core?.heldWork?.() ?? []).map(({ role_id, task }) => [role_id, task]),
+    );
+    return mailWork()
+      .filter(({ due }) => due <= mailNow())
+      .map((work) => ({ ...work, task: tasks.get(work.roleId) }));
+  });
+
   /** Its tab has a row already that says so and what to do (waiting.md 5). */
   const saidByItsTab = ({ projectId, reader }: UnreadCase) =>
     reader.kind === "role" &&
     (core?.terminals(projectId) ?? []).some(
-      ({ agent, waits }) =>
-        agent?.role_id === reader.role_id && waits?.reason === "unread",
+      ({ agent, waits, mail_work_after }) =>
+        agent?.role_id === reader.role_id &&
+        (waits?.reason === "unread" || mail_work_after !== undefined),
     );
   const runs = (projectId: string, roleId: string) =>
     (core?.terminals(projectId) ?? []).some(
@@ -673,6 +712,7 @@ export function createWaiting(source: ProjectsSource) {
   const stoppedProjects = createMemo(() => {
     const byProject = new Map<string, string[]>();
     for (const work of core?.heldWork?.() ?? []) {
+      if (mailWork().some(({ roleId }) => roleId === work.role_id)) continue;
       const roles = byProject.get(work.project_id) ?? [];
       roles.push(
         partyName(work.project_id, { kind: "role", role_id: work.role_id }),
@@ -704,6 +744,7 @@ export function createWaiting(source: ProjectsSource) {
       }
     },
     stoppedProjects,
+    stoppedMail,
     projectAgents: core?.projectAgents,
     beginCodexStartPress: codexPress.begin,
     refreshCodexStarts: codexStarts.refresh,
@@ -723,7 +764,7 @@ export function createWaiting(source: ProjectsSource) {
     total: createMemo(() =>
       waitingKinds.reduce(
         (sum, kind) => sum + kinds[kind]().rows.length,
-        stoppedProjects().length,
+        stoppedProjects().length + stoppedMail().length,
       ),
     ),
     /** Whether any list is still on its way, also beside one that failed. */
@@ -744,6 +785,7 @@ export function createWaiting(source: ProjectsSource) {
     },
     control,
     client: () => core?.terminalClient(),
+    partyName,
     projectName: (projectId: string) =>
       listedName
         ? listedName(projectId)

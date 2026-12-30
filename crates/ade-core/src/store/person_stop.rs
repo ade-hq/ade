@@ -51,6 +51,17 @@ impl Store {
         )
     }
 
+    /// Time when a mail-only row may appear after the person's own Stop.
+    pub(crate) fn mail_work_after(&self, role: &str) -> Result<Option<Millis>, StoreError> {
+        let Some((_, stopped)) = self.person_stop(role)? else {
+            return Ok(None);
+        };
+        if crate::agents::waits::unread_letters(self, role)?.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(stopped.saturating_add(60_000)))
+    }
+
     pub(crate) fn person_stop(&self, role: &str) -> Result<Option<(String, Millis)>, StoreError> {
         read_one(
             &self.connection,

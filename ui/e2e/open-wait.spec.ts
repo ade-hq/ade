@@ -17,8 +17,7 @@ import {
 const labels = {
   ru: {
     deaf: "не слышит сообщения",
-    advice:
-      "Роль не ждёт сообщений команды. Напишите ей в терминале: после ответа adehq напомнит ей слушать.",
+    read: "Дать прочитать",
     pm: "ПМ",
     lead: "Лид разработки",
     limited: "Лид интеграции",
@@ -26,8 +25,7 @@ const labels = {
   },
   en: {
     deaf: "does not hear messages",
-    advice:
-      "The role is not waiting for team messages. Write to it in the terminal: after its answer adehq reminds it to listen.",
+    read: "Have it read them",
     pm: "PM",
     lead: "Development lead",
     limited: "Integration lead",
@@ -38,6 +36,7 @@ const labels = {
 type Language = keyof typeof labels;
 type Fields = Pick<Common_Terminal, "deaf" | "waits" | "unread_mail"> & {
   unread_mail_count?: number;
+  read_waiting_mail?: true;
 };
 
 /** A verified role that stands at its prompt. */
@@ -58,7 +57,8 @@ function tab(
     agent: {
       ...agent,
       role_id: `01a254bc-f780-7003-8003-5eed0000053${index}`,
-      state: fields.waits ? "at_limit" : "waiting_input",
+      state:
+        fields.waits?.reason === "limit_reset" ? "at_limit" : "waiting_input",
       state_since: ago(4),
       idle_confirmed_at: ago(3),
       session: { ...agent.session, verification: "verified", resumable: true },
@@ -74,6 +74,8 @@ function team(language: Language) {
       deaf: true,
       unread_mail: true,
       unread_mail_count: 3,
+      read_waiting_mail: true as const,
+      waits: { id: "unread:1:1796718330000", reason: "unread", since: ago(4) },
     }),
     // Its own wait comes first in its tab.
     limited: tab(2, text.limited, {
@@ -133,7 +135,7 @@ async function frame(page: Page, info: TestInfo, name: string) {
 }
 
 for (const language of ["ru", "en"] as const) {
-  const { deaf, advice } = labels[language];
+  const { deaf, read } = labels[language];
   for (const width of [390, 1024, 1200, 1440]) {
     test(`both rosters mark a lead or PM that does not hear its messages, ${language}, ${width}px`, async ({
       page,
@@ -176,7 +178,7 @@ for (const language of ["ru", "en"] as const) {
         await expect(row(worker).getByText(deaf)).toHaveCount(0);
         // What to do stands in the role's own tab only, which the page keeps hidden here.
         await expect(
-          page.getByText(advice).filter({ visible: true }),
+          page.getByRole("button", { name: read }).filter({ visible: true }),
         ).toHaveCount(0);
         await frame(page, info, `${place}-${language}-${width}`);
       }
@@ -197,19 +199,24 @@ for (const language of ["ru", "en"] as const) {
         ).toBeAttached();
       };
       const mark = header.getByText(deaf, { exact: true });
-      const note = header.getByText(advice, { exact: true });
-      const marked = async () => {
+      const button = header.getByRole("button", { name: read, exact: true });
+      const marked = async (available: boolean) => {
         await expect(mark).toBeVisible();
-        await expect(note).toBeVisible();
+        if (!available) {
+          await expect(button).toHaveCount(0);
+          return;
+        }
+        await expect(button).toBeVisible();
         const [above, below] = [
           await mark.boundingBox(),
-          await note.boundingBox(),
+          await button.boundingBox(),
         ];
         expect(below!.y).toBeGreaterThanOrEqual(above!.y + above!.height);
+        expect(below!.height).toBeGreaterThanOrEqual(24);
       };
       const unmarked = async () => {
         await expect(mark).toHaveCount(0);
-        await expect(note).toHaveCount(0);
+        await expect(button).toHaveCount(0);
       };
 
       await visit(limited);
@@ -217,10 +224,10 @@ for (const language of ["ru", "en"] as const) {
       await visit(worker);
       await unmarked();
       await visit(lead);
-      await marked();
+      await marked(true);
       await frame(page, info, `tab-lead-${language}-${width}`);
       await visit(pm);
-      await marked();
+      await marked(false);
       await frame(page, info, `tab-pm-${language}-${width}`);
 
       // Claude Code can go on by itself at the reset, so its limit is no wait of the tab yet.
@@ -228,7 +235,7 @@ for (const language of ["ru", "en"] as const) {
         ...pm,
         agent: { ...pm.agent!, state: "at_limit" },
       });
-      await expect(note).toHaveCount(0);
+      await expect(button).toHaveCount(0);
       await expect(mark).toBeVisible();
 
       const { deaf: _, ...hears } = pm;

@@ -2059,6 +2059,8 @@ export type Common_Terminal = {
   unread_mail?: boolean;
   unread_mail_count?: number;
   unread_mail_from_owner?: boolean;
+  read_waiting_mail?: true;
+  mail_work_after?: Common_Timestamp;
   deaf?: true;
   gate_waits_until?: Common_Timestamp;
   limit_goes_on?: boolean;
@@ -2544,6 +2546,7 @@ export type Common_Error = {
 };
 
 export type Common_adapter_relaunch_args = {
+  read_mail?: Common_AdapterVendorSessionId;
   local?: Common_LocalDestination;
   sandbox?: Common_SandboxMode;
   profile?: Common_RoleProfileInput;

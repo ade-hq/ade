@@ -20,6 +20,7 @@ import {
   workerRole,
   workerTerminal,
 } from "./support/control-core";
+import { shot } from "./support/core-build";
 import { everythingWaits, nothingWaits } from "./support/waiting-core";
 
 const words = ru.terminal.role;
@@ -44,9 +45,14 @@ const queued: Common_Terminal = {
   unread_mail_count: 1,
 };
 /** The same letter once the core makes it the person's to see to. */
-const mine: Common_Terminal = {
+const mine = {
   ...queued,
-  waits: { id: "unread:1:1796718330000", reason: "unread", since: ago(2) },
+  read_waiting_mail: true as const,
+  waits: {
+    id: "unread:1:1796718330000",
+    reason: "unread",
+    since: ago(2),
+  } as const,
 };
 
 const holder = { kind: "role", role_id: workerRole } as const;
@@ -115,6 +121,8 @@ async function stand(
 
 const header = (page: Page) =>
   page.locator(".role-tab-header").filter({ visible: true });
+const read = (page: Page) =>
+  header(page).getByRole("button", { name: "Дать прочитать", exact: true });
 const mark = (page: Page) =>
   page.locator(".deaf-mark").filter({ visible: true });
 
@@ -152,10 +160,10 @@ test(
   async ({ page }) => {
     await stand(page, "worker", [task], queued);
     await page.goto(tabUrl);
-    await expect(header(page).getByText(words.deafTeamTold)).toBeVisible();
+    await expect(header(page).getByText(words.deafIdle)).toBeVisible();
     await expectMark(page, "grey");
-    await expect(mark(page)).toHaveAttribute("title", words.deafTeamTold);
-    await expect(header(page).getByText(words.deafAdvice)).toHaveCount(0);
+    await expect(mark(page)).toHaveAttribute("title", words.deafIdle);
+    await expect(read(page)).toHaveCount(0);
 
     await page.goto(rosterUrl);
     await expect(page.locator(".row-fold")).toBeVisible();
@@ -172,8 +180,8 @@ test(
     await expectMark(page, "amber");
     // The page's own way to the tab: a reload would bring the first state back.
     await page.locator(".roster-branch .agent-row").click();
-    await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
-    await expect(header(page).getByText(words.deafTeamTold)).toHaveCount(0);
+    await expect(read(page)).toBeVisible();
+    await expect(header(page).getByText(words.deafIdle)).toHaveCount(0);
     await expectMark(page, "amber");
   },
 );
@@ -192,15 +200,15 @@ test(
     await expect(nested).toBeVisible();
     await expect(attention(page)).toBeVisible();
     await nested.click();
-    await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
+    await expect(read(page)).toBeVisible();
     await expectMark(page, "amber");
   },
 );
 
 test(
-  "a worker that does not listen and stopped without handing its task in is in sight in amber",
+  "a worker that does not listen and stopped without handing its task in is in sight by its task, with a grey mark",
   readToo,
-  async ({ page }) => {
+  async ({ page }, info) => {
     const assignment = task.holder!.assignment_id;
     const stopped: Common_TaskDetail = {
       ...task,
@@ -235,12 +243,14 @@ test(
     const nested = page.locator(".roster-branch .agent-row");
     await expect(nested).toBeVisible();
     await expect(attention(page)).toBeVisible();
-    await expectMark(page, "amber");
+    await expectMark(page, "grey");
+    await expect(mark(page)).toHaveAttribute("title", words.deafIdle);
     // The mark, the task's key and the client's mark are whole, and the name
     // and the reason still to be read: a long one ends in an ellipsis.
     for (const width of [390, 800]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(mark(page)).toBeVisible();
+      await expect(attention(page)).toBeVisible();
       await expect(nested.locator(".roster-task-ended")).toBeVisible();
       const cut = await nested.evaluate((row) =>
         (
@@ -268,10 +278,17 @@ test(
       expect((await nested.boundingBox())!.height).toBeLessThanOrEqual(
         width === 390 ? 84 : 56,
       );
+      if (width === 800) {
+        await shot(page, {
+          path: info.outputPath("ade-1188-ended-ru-800.png"),
+        });
+      }
     }
     await page.setViewportSize({ width: 1200, height: 900 });
     await nested.click();
-    await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
+    await expectMark(page, "grey");
+    await expect(mark(page)).toHaveAttribute("title", words.deafIdle);
+    await expect(read(page)).toHaveCount(0);
   },
 );
 
@@ -281,10 +298,10 @@ test(
   async ({ page }) => {
     await stand(page, "worker", []);
     await page.goto(tabUrl);
-    await expect(header(page).getByText(words.deafTeamTold)).toBeVisible();
-    await expect(header(page).getByText(words.deafAdvice)).toHaveCount(0);
+    await expect(header(page).getByText(words.deafIdle)).toBeVisible();
+    await expect(read(page)).toHaveCount(0);
     await expectMark(page, "grey");
-    await expect(mark(page)).toHaveAttribute("title", words.deafTeamTold);
+    await expect(mark(page)).toHaveAttribute("title", words.deafIdle);
 
     await page.goto(rosterUrl);
     await expect(page.locator(".row-fold")).toBeVisible();
@@ -294,19 +311,20 @@ test(
     await publishTerminal(page, mine);
     await expect(attention(page)).toBeVisible();
     await nested.click();
-    await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
+    await expect(read(page)).toBeVisible();
     await expectMark(page, "amber");
   },
 );
 
 test(
-  "a lead that does not listen asks the person to write to it, whatever it holds",
+  "a lead without waiting letters shows the deaf mark even when it holds a task",
   readToo,
   async ({ page }) => {
     await stand(page, "lead", [task]);
     await page.goto(tabUrl);
-    await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
-    await expectMark(page, "amber");
+    await expect(read(page)).toHaveCount(0);
+    await expectMark(page, "grey");
+    await expect(mark(page)).toHaveAttribute("title", words.deafIdle);
   },
 );
 

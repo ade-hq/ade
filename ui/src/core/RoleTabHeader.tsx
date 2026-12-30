@@ -18,8 +18,8 @@ import { RestartIcon, SwapIcon } from "../team/icons";
 import { createMinuteClock, createStopClock, holderMark } from "../team/stop";
 import { backgroundWords } from "./background";
 import { settingText } from "./settings-registry";
-import { useControlActions } from "./ApprovalRows";
 import { useConsentRoute } from "../actions/consent-route";
+import { ReadWaitingMailButton, type MailProgress } from "./ReadWaitingMail";
 import {
   canAskAboutFullLimit,
   supportsFullLimit,
@@ -618,7 +618,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
       : undefined;
   // control.md section 10: the set, the starter, a keep and the launch.
   const control = useRoleControl(() => props.terminal.agent?.role_id);
-  const controlActions = useControlActions();
   const recovery = useRoleRecovery(() => props.terminal.agent?.role_id);
   const back = () => comesBack(props.terminal, recovery());
   const namesReset = () => {
@@ -3006,20 +3005,55 @@ function createRoleTab(props: RoleTabHeaderProps) {
     () => props.terminal,
     () => props.task,
   );
-  const deafAdvice = () => {
-    const seatPending =
-      props.controls.client()?.welcome.features.includes("control") &&
-      !controlActions()?.rolesReady();
-    return deaf() &&
-      agent().state !== "at_limit" &&
-      !seatPending &&
-      deafConcerns() === "person"
-      ? text.deafAdvice
-      : undefined;
-  };
   /** Nothing to do, so it is said among the notes and not as a warning. */
-  const deafTeamTold = () =>
-    deaf() && deafConcerns() === "team" ? text.deafTeamTold : undefined;
+  const deafQuiet = () =>
+    deaf() &&
+    (deafConcerns() !== "person" || props.terminal.waits?.reason !== "unread");
+  const canReadMail = () =>
+    deaf() && !deafQuiet() && props.terminal.read_waiting_mail;
+  type MailPress = {
+    generation: number;
+    wait: string | undefined;
+    result: MailProgress;
+  };
+  const [mailPress, setMailPress] = createSignal<MailPress>();
+  // The reply and terminal.updated can arrive in either order. Only an accepted
+  // press can follow the replacement, whose unread wait has a new id.
+  const matchesMailPress = (
+    press: MailPress,
+    generation: number,
+    wait: string | undefined,
+  ) => {
+    const result = press.result;
+    const owner =
+      typeof result === "object" &&
+      "sent" in result &&
+      result.sent.generation === generation
+        ? result.sent
+        : press;
+    return owner.generation === generation && (!wait || owner.wait === wait);
+  };
+  let mailStatus: HTMLParagraphElement | undefined;
+  createEffect(
+    () => [props.terminal.generation, props.terminal.waits?.id] as const,
+    ([generation, wait]) => {
+      setMailPress((press) =>
+        press && matchesMailPress(press, generation, wait) ? press : undefined,
+      );
+    },
+  );
+  const mailStatusText = () => {
+    if (canReadMail()) return "";
+    const press = mailPress();
+    if (typeof press?.result === "object" && "refusal" in press.result)
+      return press.result.refusal;
+    if (press?.result === "pending") return strings.waiting.readMail.pending;
+    if (deafQuiet()) return text.deafIdle;
+    if (!press) return "";
+    return props.terminal.unread_mail
+      ? strings.waiting.readMail.waiting
+      : strings.waiting.readMail.read;
+  };
   // Follow roleNotes order within a tone. The launch already has its own chip.
   const warnings = createMemo(() => {
     const lines: { words: string; tone: "danger" | "warn" | "notice" }[] = [];
@@ -3043,8 +3077,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
         words: recovery,
         tone: back()?.kind === "failed" ? "danger" : "warn",
       });
-    const advice = deafAdvice();
-    if (advice) lines.push({ words: advice, tone: "notice" });
     const gate = gateReason();
     if (gate) lines.push({ words: gate, tone: "warn" });
     const kind = hookProblem();
@@ -3098,13 +3130,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
             </Show>
           </p>
         )}
-      </Show>
-      {/* At a limit a message only meets the limit again. */}
-      <Show when={deafAdvice()}>
-        {(advice) => <p class="role-tab-notice">{advice()}</p>}
-      </Show>
-      <Show when={deafTeamTold()}>
-        {(told) => <p class="role-tab-notice muted">{told()}</p>}
       </Show>
       {/* ADE-75: why a ceiling or a project share holds the role. */}
       <Show when={gateReason()}>
@@ -4062,6 +4087,52 @@ function createRoleTab(props: RoleTabHeaderProps) {
           </div>
         </div>
       </div>
+      <ReadWaitingMailButton
+        terminal={canReadMail() ? props.terminal : undefined}
+        onGone={() => {
+          const target = mailStatus?.isConnected ? mailStatus : section;
+          target?.focus({ preventScroll: true });
+        }}
+        onProgress={(tab, result) => {
+          const press = result && {
+            generation: tab.generation,
+            wait: tab.waits?.id,
+            result,
+          };
+          if (!press) {
+            setMailPress((current) =>
+              current?.generation === tab.generation &&
+              current.wait === tab.waits?.id
+                ? undefined
+                : current,
+            );
+          } else if (
+            matchesMailPress(
+              press,
+              props.terminal.generation,
+              props.terminal.waits?.id,
+            )
+          ) {
+            setMailPress(press);
+          }
+        }}
+      />
+      <Show
+        when={(!props.compact && deafQuiet()) || canReadMail() || mailPress()}
+      >
+        <p
+          class={
+            mailStatusText()
+              ? "muted read-waiting-mail-status role-tab-notice"
+              : "muted read-waiting-mail-status"
+          }
+          role="status"
+          tabindex={-1}
+          ref={(element) => (mailStatus = element)}
+        >
+          {mailStatusText()}
+        </p>
+      </Show>
       <Show when={firstWarning()}>
         {(line) => (
           <button

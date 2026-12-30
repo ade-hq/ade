@@ -179,6 +179,7 @@ impl Manager {
                     .and_then(|child| self.stop_role(service, shared, &child, &args, None))
             } else {
                 let args = RelaunchArgs {
+                    read_mail: None,
                     local: None,
                     sandbox: None,
                     profile: None,

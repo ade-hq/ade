@@ -81,6 +81,8 @@ pub struct FakeFaults {
     pub interrupt: InterruptModel,
     /// `ProcessTree::unit` outlives its bound and reports `Unknown`.
     pub unit_check_hangs: bool,
+    /// The final PTY stop report cannot establish whether the unit is empty.
+    pub close_unit_unknown: bool,
     /// `ProcessTree::members` outlives its bound and reports `complete: false`.
     pub members_check_hangs: bool,
     /// The system cannot tell which programs work in a folder (1.5.4), as on macOS. Otherwise the

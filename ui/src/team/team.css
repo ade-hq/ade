@@ -3430,12 +3430,13 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
    nothing gives way to the task, and what asks for the person does not. */
 @container (28rem <= width < 38rem) {
   /* The notice of an unconfirmed start stands under the name, as on a phone:
-     whom the row calls the person to is read whole. So does the task beside a
-     mark that asks for the person. */
+     whom the row calls the person to is read whole. The same space shows a stopped task
+     or a task beside a mark that asks for the person. */
   .roster-table[data-live]
     .roster-branch
     .agent-row[data-under]:is(
       :has(.roster-launch),
+      :has(.roster-task-ended):has(.deaf-mark),
       :has(.roster-task):has(.deaf-mark:not([data-quiet]))
     ) {
     grid-template-areas:
@@ -3451,6 +3452,7 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     .agent-row[data-under]
     .agent-row-line:is(
       :has(.roster-launch),
+      :has(.roster-task-ended):has(.deaf-mark),
       :has(.roster-task):has(.deaf-mark:not([data-quiet]))
     ) {
     display: contents;
@@ -3462,14 +3464,18 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
 
   .roster-table[data-live]
     .roster-branch
-    .agent-row-line:has(.roster-task, .roster-launch)
+    .agent-row-line:has(.roster-task, .roster-launch):not(
+      :has(.roster-task-ended):has(.deaf-mark)
+    )
     .deaf-mark[data-quiet] {
     display: none;
   }
 
   .roster-table[data-live]
     .roster-branch
-    .agent-row-line:has(.roster-task, .roster-launch)
+    .agent-row-line:has(.roster-task, .roster-launch):not(
+      :has(.roster-task-ended):has(.deaf-mark)
+    )
     > .agent-row-title:not(
       :has(> :is(.hook-status-chip, .deaf-mark:not([data-quiet])))
     ) {
@@ -3480,6 +3486,7 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     .roster-branch
     .agent-row-line:is(
       :has(.roster-launch),
+      :has(.roster-task-ended):has(.deaf-mark),
       :has(.roster-task):has(.deaf-mark:not([data-quiet]))
     )
     .role-control,

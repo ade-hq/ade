@@ -16,6 +16,7 @@ import {
   ShieldIcon,
 } from "../shell/icons";
 import { pendingApprovals } from "../core/approvals";
+import { ReadWaitingMailButton } from "../core/ReadWaitingMail";
 import {
   ApprovalRows,
   KeptNotes,
@@ -36,7 +37,12 @@ import {
   waitSentence,
 } from "../waiting/agent-wait";
 import { noAnswer, saysHowLong } from "../waiting/raised";
-import { RowText, keepFocus, unreadAction } from "../waiting/WaitingRows";
+import {
+  RowText,
+  StoppedMailRow,
+  keepFocus,
+  unreadAction,
+} from "../waiting/WaitingRows";
 import {
   answeredInDialogue,
   groupAccountWaits,
@@ -227,6 +233,30 @@ export function WaitingCard(props: {
         newest.has(id) || opened().has(id) || waiting?.answers.has(id),
     );
   };
+  let mailCard: HTMLElement | null;
+  let mailOpener: HTMLElement | null | undefined;
+  const rememberMailRow = (event: FocusEvent) => {
+    const target = event.target as HTMLElement;
+    mailCard = target.closest<HTMLElement>(".ov-card");
+    mailOpener = target
+      .closest("li")
+      ?.querySelector<HTMLElement>(".ov-agent-wait");
+  };
+  const focusMailRow = () => {
+    const target = mailOpener?.isConnected
+      ? mailOpener
+      : mailCard?.querySelector<HTMLElement>(".ov-agent-wait, h3");
+    if (target) {
+      if (target.tabIndex < 0) target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+    }
+  };
+  const stoppedMail = () =>
+    props.onTerminal
+      ? (waiting
+          ?.stoppedMail()
+          .filter(({ projectId }) => projectId === props.projectId) ?? [])
+      : [];
   const unread = () =>
     waiting?.unread().rows.filter((row) => row.projectId === props.projectId) ??
     [];
@@ -262,6 +292,7 @@ export function WaitingCard(props: {
     questions().length +
     unread().length +
     blocked().length +
+    stoppedMail().length +
     waits().length;
   const hasConsents = () => keptNotes(props.projectId).length > 0;
   const shown = () =>
@@ -316,12 +347,12 @@ export function WaitingCard(props: {
             </ul>
           </Show>
           <Show when={waits().length}>
-            <ul class="ov-rows">
+            <ul class="ov-rows" onFocusIn={rememberMailRow}>
               <For each={waits()} keyed={(row) => row.id}>
                 {(row) => (
                   <Show when={agentWait(row())}>
                     {(wait) => (
-                      <li>
+                      <li data-waiting={row().id}>
                         <button
                           type="button"
                           class="ov-row ov-waiting-row ov-agent-wait"
@@ -366,6 +397,12 @@ export function WaitingCard(props: {
                                 : text.openTerminal}
                           </span>
                         </button>
+                        <ReadWaitingMailButton
+                          terminal={
+                            wait().reason === "unread" ? row() : undefined
+                          }
+                          onGone={focusMailRow}
+                        />
                       </li>
                     )}
                   </Show>
@@ -373,6 +410,21 @@ export function WaitingCard(props: {
               </For>
             </ul>
           </Show>
+          <For each={stoppedMail()} keyed={(work) => work.terminal.id}>
+            {(work) => (
+              <StoppedMailRow
+                terminal={work().terminal}
+                task={work().task}
+                role={
+                  waiting?.partyName(props.projectId, {
+                    kind: "role",
+                    role_id: work().roleId,
+                  }) ?? work().terminal.title
+                }
+                start={() => props.onTerminal?.(work().terminal.id)}
+              />
+            )}
+          </For>
           <KeptNotes
             projectId={props.projectId}
             onTerminal={(_, id) => props.onTerminal?.(id)}
@@ -426,7 +478,11 @@ export function WaitingCard(props: {
             )}
           </Show>
           <Show when={unread().length > 0}>
-            <ul class="ov-rows" aria-label={strings.waiting.kinds.unread}>
+            <ul
+              class="ov-rows"
+              aria-label={strings.waiting.kinds.unread}
+              onFocusIn={rememberMailRow}
+            >
               <For each={unread()} keyed={(row) => row.id}>
                 {(row) => {
                   const tab = () => waiting?.readerTab(row());
@@ -461,6 +517,10 @@ export function WaitingCard(props: {
                           {unreadAction(props.onLetters ? tab() : undefined)}
                         </span>
                       </button>
+                      <ReadWaitingMailButton
+                        terminal={tab()}
+                        onGone={focusMailRow}
+                      />
                     </li>
                   );
                 }}

@@ -12,6 +12,7 @@ mod lease_tests;
 mod order;
 pub(super) mod person_stop;
 mod promotion;
+pub(in crate::pty) mod read_mail;
 pub(crate) mod recovery;
 pub(crate) mod window_close;
 
@@ -124,6 +125,7 @@ pub(super) struct RoleLaunch {
     /// the spawn is committed: an owner's edit during the launch planning
     /// refuses it (accounts.md 5.3).
     pub(super) non_metered: bool,
+    mail_payer: Option<read_mail::PayerProof>,
     /// This pin proves the payer for an account named by an agent. The approval
     /// still checks the person's current answer about extra charges.
     named_antigravity_pin: bool,
@@ -3154,6 +3156,9 @@ impl Manager {
         args: &RelaunchArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
+        if args.read_mail.is_some() {
+            read_mail::check_request(receipt, args)?;
+        }
         let mut first = First::default();
         let mut attempt = StartAttempt::default();
         loop {
@@ -3216,6 +3221,7 @@ impl Manager {
         seen: &mut Option<Basis>,
         attempt: &mut StartAttempt,
     ) -> Result<JsonObject> {
+        let reads_mail = args.read_mail.is_some();
         let pressed = &mut attempt.pressed;
         let gates = if let Some(confirmation) = &args.confirm_unknown_limit {
             if args.confirm_full_limit.is_some()
@@ -3362,7 +3368,8 @@ impl Manager {
             {
                 return Err(invalid("/args/wait_ms"));
             }
-            let prepare = client == AccountClient::ClaudeCode
+            let prepare = !reads_mail
+                && client == AccountClient::ClaudeCode
                 && args.managed != Some(false)
                 && (dialogue_resume
                     || role_project_record(&store, &role.project_id)?.origin
@@ -3503,6 +3510,22 @@ impl Manager {
             Ok::<_, Failure>(read)
         };
         let store_handle = store;
+        let initial_mail = if reads_mail {
+            let mut db = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*db)? {
+                return Ok(result);
+            }
+            let role = live_role(&db, &args.role_id)?;
+            let row = role_terminal(&db, &role)?;
+            match read_mail::source(self, service, &db, receipt, args, &role, &row)? {
+                Some(input) => Some(input),
+                None => {
+                    return read_mail::settled(self, service, &mut db, receipt, role, row, false);
+                }
+            }
+        } else {
+            None
+        };
         let (press, person_named_account, threshold_stop) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -3521,7 +3544,8 @@ impl Manager {
             } else {
                 None
             };
-            let press = if promotion.is_none()
+            let press = if !reads_mail
+                && promotion.is_none()
                 && (threshold_stop.is_some()
                     || (!dialogue_resume && route::concerns(&store, args)?))
             {
@@ -3626,7 +3650,8 @@ impl Manager {
                     None
                 } else if let Some(source) = source {
                     // A reset answers the existing wait and sends its message on that account.
-                    if pristine.is_some()
+                    if reads_mail
+                        || pristine.is_some()
                         || (args.go_on.is_some() && binding.client == AccountClient::ClaudeCode)
                     {
                         fixed_account = Some(source.clone());
@@ -3869,7 +3894,7 @@ impl Manager {
         let carries_mail = promotion.is_none() && !core && !switching_running;
         let letter = if person_stop_release.is_some() {
             self.waiting_letter(service, store, (&row, &role), true)?
-        } else if carries_mail && prompt.is_none() && role.local.is_none() {
+        } else if carries_mail && !reads_mail && prompt.is_none() && role.local.is_none() {
             self.waiting_letter(service, store, (&row, &role), false)?
         } else {
             None
@@ -3924,9 +3949,23 @@ impl Manager {
                 && role.client == AccountClient::Antigravity
                 && relaunch_account.is_none_or(|id| *id == preflight.account.account.id)
         });
+        let mail_account = if reads_mail {
+            let id = args.expect_account_id.as_deref().ok_or_else(internal)?;
+            read_mail::read_before_gates(service, store, id, pressed)?;
+            Some(id)
+        } else {
+            None
+        };
         let limit_check = match route.as_ref().filter(|route| route.charge_read) {
             Some(route) => pressed.gate_read(&route.account_id),
-            None => pressed.check(None),
+            None => mail_account.map_or_else(|| pressed.check(None), |id| pressed.gate_read(id)),
+        };
+        let limit_check = gate::StartLimitCheck {
+            person_named_account,
+            threshold_stop: threshold_stop.as_ref(),
+            ..antigravity
+                .as_ref()
+                .map_or(limit_check, |preflight| preflight.launch_read())
         };
         let gates =
             if moved_to.is_some() || route.as_ref().is_some_and(|route| route.pick.is_some()) {
@@ -3934,6 +3973,18 @@ impl Manager {
             } else {
                 gates
             };
+        let mut mail_offer = None;
+        if let Some(id) = mail_account
+            && let Err(cause) =
+                service.check_start_gates_with_read(id, Some(&project), gates, limit_check)
+        {
+            if !gate::has_limit_offer(&cause) {
+                return Err(cause);
+            }
+            // A room offer can only leave this path once the planned executable and payer
+            // have been proved. The source and its writer still stand.
+            mail_offer = Some(cause);
+        }
         let mut mail_prompt = None;
         let mut launch = plan_launch(
             service,
@@ -3955,14 +4006,8 @@ impl Manager {
                 },
                 resume: resume.as_ref(),
                 gated: true,
-                gates_judged: false,
-                limit_check: Some(gate::StartLimitCheck {
-                    person_named_account,
-                    threshold_stop: threshold_stop.as_ref(),
-                    ..antigravity
-                        .as_ref()
-                        .map_or(limit_check, |preflight| preflight.launch_read())
-                }),
+                gates_judged: reads_mail,
+                limit_check: Some(limit_check),
                 // The agent still stands, and the next look tries again.
                 gates: if core && args.go_on.is_some() {
                     Gates::StrictHandover
@@ -4106,6 +4151,36 @@ impl Manager {
             launch.saves_account = false;
         }
         add_promotion_terms(&mut approval);
+        if reads_mail {
+            let proof = read_mail::PayerProof::read(service, store, args, &mut launch);
+            let mut db = store.lock().expect("store poisoned");
+            let role = live_role(&db, &args.role_id)?;
+            let row = role_terminal(&db, &role)?;
+            if read_mail::source(self, service, &db, receipt, args, &role, &row)?.is_none() {
+                return read_mail::settled(self, service, &mut db, receipt, role, row, false);
+            }
+            let proof = proof?;
+            proof
+                .check(
+                    service,
+                    &db,
+                    &project,
+                    &launch.plan,
+                    launch.gates,
+                    launch.person_named_account,
+                )
+                .map_err(|mut cause| {
+                    let fresh = mail_offer
+                        .as_ref()
+                        .and_then(|offer| offer.details.get("confirm_full_limit"))
+                        .filter(|offer| offer["fresh"] == true)
+                        .and_then(|offer| offer["read_at"].as_str());
+                    gate::mark_full_offer_fresh(&mut cause, fresh);
+                    cause
+                })?;
+            launch.mail_payer = Some(proof);
+            launch.non_metered = true;
+        }
         let receipt = role_receipt(receipt, &launch.row, &launch.role, launch.task.clone());
         let sent = reset.map(|reset| HistoryRow {
             role_id: launch.role.id.clone(),
@@ -4222,6 +4297,19 @@ impl Manager {
             {
                 return Err(crate::pty::rest::refused(false));
             }
+            if reads_mail {
+                let role = live_role(&store, &args.role_id)?;
+                let row = role_terminal(&store, &role)?;
+                if read_mail::source(self, service, &store, &receipt, args, &role, &row)?.is_none()
+                {
+                    return read_mail::settled(
+                        self, service, &mut store, &receipt, role, row, false,
+                    );
+                }
+                if launch.plan.generation.launch_mail.is_empty() {
+                    return Err(crate::pty::rest::refused(false));
+                }
+            }
             check_resume(&store, &launch)?;
             check_go_on(&store, &launch)?;
             launch.check_model(service, &store, &receipt.request.principal)?;
@@ -4253,12 +4341,13 @@ impl Manager {
         // What the person had typed when the last check began.
         let position = std::cell::Cell::new(None);
         let brought_back = std::cell::Cell::new(false);
+        let mail_taken = std::cell::Cell::new(false);
         let result = (|| {
             let stop = if dialogue_resume {
                 dialogue_mode::Stop::ModeSwitch {
                     model: launch.plan.generation.binding.model.as_deref(),
                 }
-            } else if pristine.is_some() {
+            } else if reads_mail || pristine.is_some() {
                 dialogue_mode::Stop::Pristine
             } else {
                 dialogue_mode::Stop::Ordinary
@@ -4270,6 +4359,22 @@ impl Manager {
                 (wait_ms, stop),
                 (&operations, &mut order, pause_payer.as_ref()),
                 |store| {
+                    let mail_source = if let Some(input) = initial_mail {
+                        let role = live_role(store, &args.role_id)?;
+                        let row = role_terminal(store, &role)?;
+                        let Some(observed) =
+                            read_mail::source(self, service, store, &receipt, args, &role, &row)?
+                        else {
+                            mail_taken.set(true);
+                            return Ok(());
+                        };
+                        if input != observed {
+                            return Err(crate::pty::rest::refused(false));
+                        }
+                        Some(observed)
+                    } else {
+                        None
+                    };
                     if pause_payer.is_some() {
                         let role = live_role(store, &args.role_id)?;
                         let row = role_terminal(store, &role)?;
@@ -4341,14 +4446,44 @@ impl Manager {
                         );
                     }
                     // The question who pays can have brought new limits since the launch was planned.
-                    launch.check_account_before_stop(
-                        service,
-                        store,
-                        &receipt.request.principal,
-                        session.running().is_some(),
-                    )
+                    if let Some(proof) = &launch.mail_payer {
+                        proof.check(
+                            service,
+                            store,
+                            &project,
+                            &launch.plan,
+                            launch.gates,
+                            launch.person_named_account,
+                        )?;
+                    } else {
+                        launch.check_account_before_stop(
+                            service,
+                            store,
+                            &receipt.request.principal,
+                            session.running().is_some(),
+                        )?;
+                    }
+                    if let Some((position, last_write)) = mail_source {
+                        let _access = service
+                            .lan
+                            .fence
+                            .pass(&receipt.request.principal)
+                            .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+                        if !session.running().is_some_and(|process| {
+                            process.writer.stop_for_dispatch(position, last_write)
+                        }) {
+                            return Err(crate::pty::rest::refused(false));
+                        }
+                    }
+                    Ok(())
                 },
             )?;
+            if mail_taken.get() {
+                let mut db = store.lock().expect("store poisoned");
+                let role = live_role(&db, &args.role_id)?;
+                let row = role_terminal(&db, &role)?;
+                return read_mail::settled(self, service, &mut db, &receipt, role, row, true);
+            }
             if switching_running {
                 launch.plan.generation.brought_back = brought_back.get();
             }
@@ -4366,6 +4501,18 @@ impl Manager {
                 self.stop_to_restart(service, store, &session, position)?;
             } else {
                 self.stop_role_process(service, store, &session, args.grace_ms, None)?;
+            }
+            if reads_mail {
+                let db = store.lock().expect("store poisoned");
+                let gone = db
+                    .generation(&session.id, args.expect_generation)
+                    .map_err(store_failure)?
+                    .is_some_and(|old| {
+                        old.state == GenerationState::Ended && old.survivors == Survivors::None
+                    });
+                if !gone {
+                    return Err(not_resumable("source_not_settled"));
+                }
             }
             #[cfg(test)]
             self.pass_gate(&session.id);
@@ -4853,6 +5000,7 @@ impl Manager {
             threshold_continue: _,
             codex_stop: _,
             non_metered: _,
+            mail_payer,
             named_antigravity_pin: _,
             // Only the question before the start needs it.
             unnamed: _,
@@ -4945,20 +5093,33 @@ impl Manager {
                     return Err(not_found("account", &account.account_id));
                 };
                 service.require_account_home(&record)?;
-                if let Some(proof) = &plan.antigravity_pin {
+                if mail_payer.is_none()
+                    && let Some(proof) = &plan.antigravity_pin
+                {
                     proof
                         .recheck(service, &record, &plan.spec.program)
                         .map_err(|cause| cause.error(&record.account.id))?;
                 }
                 let owner_named = account_check.person_named_account && recovery.is_none();
-                let confirmed = account_check.judge(
-                    service,
-                    &store,
-                    &record,
-                    (&role.project_id, row.project_id.as_deref()),
-                    recovery.as_ref(),
-                    replaces_running,
-                )?;
+                let confirmed = if let Some(proof) = &mail_payer {
+                    proof.check(
+                        service,
+                        &store,
+                        &role.project_id,
+                        &plan,
+                        account_check.gates,
+                        owner_named,
+                    )?
+                } else {
+                    account_check.judge(
+                        service,
+                        &store,
+                        &record,
+                        (&role.project_id, row.project_id.as_deref()),
+                        recovery.as_ref(),
+                        replaces_running,
+                    )?
+                };
                 if owner_named {
                     threshold_permission = gate::threshold::permission(
                         &store,
@@ -6469,6 +6630,7 @@ fn plan_launch(
         codex_stop,
         rollback: false,
         non_metered: false,
+        mail_payer: None,
         named_antigravity_pin: false,
         unnamed: false,
         handover: None,

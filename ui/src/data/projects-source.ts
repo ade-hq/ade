@@ -559,6 +559,11 @@ export interface CoreActions {
   /** Counts the snapshots installed afresh after the first. */
   dialogueSnapshots(): number;
   terminal(id: string): Common_Terminal | undefined;
+  rereadTerminal(
+    client: CoreClient,
+    id: string,
+    projectId: string | null,
+  ): Promise<boolean>;
   terminals(projectId: string): Common_Terminal[];
   /** Whether a role's unread badge describes an idle wait. */
   unreadMailUsesWait(

@@ -1151,3 +1151,78 @@ async fn a_natural_end_queues_approval_for_the_reassigned_lead() {
     assert_eq!(generations[0]["generation"], 2);
     no_launch(&core);
 }
+
+/// ADE-1188. The page uses the role ID to coalesce the dispatch and the queued letter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dispatch_and_a_letter_after_stop_share_the_same_work_deadline() {
+    let core = Core::start(FakeContainment::Cgroup);
+    drop(core.owner().await);
+    let features = [FEATURES, &["unread_wait", "read_waiting_mail"]].concat();
+    let (mut owner, _) = core.hello(core.owner_pid, None, &features).await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let work = planner.returned_worker(&core, &mut owner, "worker").await;
+    stop_now(&mut owner, &work.worker).await;
+    let role = &work.worker["role"]["id"];
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    let (_, stopped) = shared
+        .lock()
+        .unwrap()
+        .person_stop(role.as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    let messages = || {
+        core.trace
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.stage == Stage::Core("notifications.owner_idle_unread"))
+            .count()
+    };
+    let before = messages();
+    let id = Uuid::now_v7();
+    let response = planner
+        .lead_client
+        .mutation(
+            "task.dispatch",
+            dispatch(&work.task, &work.worker, "work", BRIEF),
+            id,
+        )
+        .await;
+    let queued = ok(&response);
+    assert!(queued.get("assignment_id").is_none());
+    assert_eq!(queued["queued_dispatch"]["op_id"], id.to_string());
+    assert_eq!(queued["queued_dispatch"]["attempt"], 2);
+    assert_eq!(queued["queued_dispatch"]["reason"], HELD);
+    let sent = mutate(&mut planner.lead_client,"mail.send",
+        json!({"project_id":planner.project,"task_id":work.task,"to":{"kind":"role","role_id":role},"text":"Read the build result."})).await;
+    assert_eq!(sent["message"]["delivery"]["state"], "queued");
+    let roles = owner
+        .req("role.list", json!({"project_id":planner.project}))
+        .await;
+    assert_eq!(
+        ok(&roles)["held_work"],
+        json!([{"project_id":planner.project,"role_id":role,"task":queued["task"]["key"]}])
+    );
+    let listed = owner.req("terminal.list", json!({})).await;
+    let rows = ok(&listed)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|tab| tab["agent"]["role_id"] == *role)
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0]["mail_work_after"],
+        crate::supervisor::timestamp(stopped + 60_000),
+        "the dispatch and letter share one work deadline: {rows:?}"
+    );
+    assert_eq!(rows[0]["state"], "exited");
+    assert!(rows[0]["waits"].is_null());
+    assert_eq!(messages(), before);
+    assert!(matches!(
+        core.launches.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+}

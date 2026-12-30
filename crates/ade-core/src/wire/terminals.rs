@@ -12,6 +12,7 @@ pub(crate) const FILE_OP: &str = "terminal.file";
 /// A tab can wait with the reason `unread` (docs/contracts/waiting.md 2).
 pub(crate) const UNREAD_WAIT_FEATURE: &str = "unread_wait";
 pub(crate) const UNREAD_WAIT_ROUTING_FEATURE: &str = "unread_wait_routing";
+pub(crate) const READ_WAITING_MAIL_FEATURE: &str = "read_waiting_mail";
 pub(crate) const TRY_FAILED_WAIT_FEATURE: &str = "try_failed_wait";
 pub(crate) const LIMIT_GOES_ON_FEATURE: &str = "limit_goes_on";
 
@@ -21,6 +22,7 @@ pub(crate) const LIMIT_GOES_ON_FEATURE: &str = "limit_goes_on";
 pub(crate) struct LateWaits {
     pub unread: bool,
     pub unread_routing: bool,
+    pub read_waiting_mail: bool,
     pub try_failed: bool,
     pub limit_goes_on: bool,
     pub refused_starts: bool,
@@ -28,7 +30,11 @@ pub(crate) struct LateWaits {
 
 impl LateWaits {
     pub fn all(self) -> bool {
-        self.unread && self.try_failed && self.limit_goes_on && self.refused_starts
+        self.unread
+            && self.try_failed
+            && self.limit_goes_on
+            && self.refused_starts
+            && self.read_waiting_mail
     }
 
     fn knows(self, reason: WaitReason) -> bool {
@@ -229,6 +235,12 @@ pub struct Terminal {
     /// Whether any of the counted messages came from the owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_mail_from_owner: Option<bool>,
+    /// The owner can ask this running terminal to read queued mail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_waiting_mail: bool,
+    /// Stopped mail belongs to the held-work row from this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail_work_after: Option<Timestamp>,
     /// A role whose client wakes it by a wait for its mail has none open in its terminal
     /// (tasks.md 3.3).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -368,6 +380,10 @@ impl Terminal {
         }
         if !agents || !accounts || !late.refused_starts {
             self.refused_starts.clear();
+        }
+        if !agents || !accounts || !late.read_waiting_mail {
+            self.read_waiting_mail = false;
+            self.mail_work_after = None;
         }
         self.waits = (self.waits.take()).filter(|wait| late.knows(wait.reason));
         if !accounts {

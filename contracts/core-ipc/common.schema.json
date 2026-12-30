@@ -2209,6 +2209,15 @@
           "description": "Whether any of the counted letters came from the owner. Absent without unread mail and from a core older than the field.",
           "type": "boolean"
         },
+        "read_waiting_mail": {
+          "description": "The running terminal offers the owner's guarded mailbox press.",
+          "const": true,
+          "examples": [true]
+        },
+        "mail_work_after": {
+          "description": "Time when the stopped agent's pending work may be shown after the owner's Stop.",
+          "$ref": "#/$defs/Timestamp"
+        },
         "deaf": {
           "description": "A role in Claude Code's terminal that keeps a wait for its mail stands in no turn and has none open, so it does not hear its messages (tasks.md 3.3). Present only while that holds.",
           "const": true
@@ -2312,6 +2321,20 @@
         }
       },
       "dependentSchemas": {
+        "read_waiting_mail": {
+          "required": ["deaf", "unread_mail"],
+          "properties": {
+            "state": { "const": "running" },
+            "unread_mail": { "const": true }
+          }
+        },
+        "mail_work_after": {
+          "required": ["unread_mail"],
+          "properties": {
+            "state": { "enum": ["exited", "lost"] },
+            "unread_mail": { "const": true }
+          }
+        },
         "unread_mail_from_owner": {
           "required": ["unread_mail", "unread_mail_count"],
           "properties": { "unread_mail": { "const": true } }
@@ -3581,6 +3604,10 @@
       "type": "object",
       "required": ["role_id", "expect_generation", "session"],
       "properties": {
+        "read_mail": {
+          "description": "Owner mailbox press. The current verified vendor session id, with expect_account_id, session resume and no launch overrides.",
+          "$ref": "#/$defs/AdapterVendorSessionId"
+        },
         "local": { "$ref": "#/$defs/LocalDestination" },
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
         "profile": { "$ref": "#/$defs/RoleProfileInput" },
@@ -3610,6 +3637,18 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200
+        }
+      },
+      "dependentSchemas": {
+        "read_mail": {
+          "required": ["expect_account_id"],
+          "properties": {
+            "session": { "const": "resume" },
+            "local": false, "sandbox": false, "profile": false, "managed": false,
+            "client": false, "account_id": false, "by_plan": { "const": false },
+            "model": false, "effort": false, "prompt": false, "wait_ms": false,
+            "grace_ms": false, "handover": false, "recovery_revision": false, "go_on": false
+          }
         }
       },
       "additionalProperties": false

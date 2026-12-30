@@ -32,6 +32,7 @@ import {
   RowText,
   Rows,
   StrictnessRow,
+  StoppedMailRow,
   UnreadRow,
   keepFocus,
   type WaitingOpeners,
@@ -55,7 +56,12 @@ export function WaitingOverview(props: {
     strings.control.waiting.noProject;
   const rowsOf = (kind: WaitingKind): readonly { id: string }[] =>
     kind === "questions" ? waiting().questionRows() : waiting()[kind]().rows;
-  const ids = () => waitingKinds.flatMap((kind) => rowsOf(kind).map(rowId));
+  const ids = () => [
+    ...waiting()
+      .stoppedMail()
+      .map(({ terminal }) => terminal.id),
+    ...waitingKinds.flatMap((kind) => rowsOf(kind).map(rowId)),
+  ];
   const noteFocus = keepFocus(
     () => page,
     ids,
@@ -94,6 +100,22 @@ export function WaitingOverview(props: {
         projectName={nameOf}
         onTerminal={(projectId, id) => props.open.terminal(projectId, id)}
       />
+      <For each={waiting().stoppedMail()} keyed={(work) => work.terminal.id}>
+        {(work) => (
+          <StoppedMailRow
+            terminal={work().terminal}
+            task={work().task}
+            project={nameOf(work().projectId)}
+            role={waiting().partyName(work().projectId, {
+              kind: "role",
+              role_id: work().roleId,
+            })}
+            start={() =>
+              props.open.terminal(work().projectId, work().terminal.id, true)
+            }
+          />
+        )}
+      </For>
       <For each={waiting().stoppedProjects()}>
         {(project) => (
           <div class="ov-row waiting-row waiting-stopped">
@@ -336,7 +358,8 @@ export function WaitingOverview(props: {
           when={
             waiting().state() === "ready" &&
             shown().length === 0 &&
-            waiting().stoppedProjects().length === 0
+            waiting().stoppedProjects().length === 0 &&
+            waiting().stoppedMail().length === 0
           }
         >
           {props.empty}

@@ -465,7 +465,9 @@ test(
     const header = page.locator(".role-tab-header").filter({ visible: true });
     await expect(header).toBeVisible();
     await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
-    await expect(header.getByText(/Напишите ей в терминале/)).toHaveCount(0);
+    await expect(
+      header.getByRole("button", { name: "Дать прочитать" }),
+    ).toHaveCount(0);
 
     await page.goto("/?section=overview");
     await expect(
@@ -476,7 +478,7 @@ test(
 );
 
 test(
-  "ADE-930 a loaded role without a control set gets the deaf advice",
+  "ADE-930 a loaded role without a control set keeps the deaf status",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     await stand(page, { ...unread, deaf: true }, "unread_wait_routing", null);
@@ -484,10 +486,13 @@ test(
     const header = page.locator(".role-tab-header").filter({ visible: true });
     await expect(
       header
-        .getByText(/Напишите ей в терминале/)
+        .getByText("не слышит сообщения", { exact: true })
         .filter({ visible: true })
         .first(),
     ).toBeVisible();
+    await expect(
+      header.getByRole("button", { name: "Дать прочитать" }),
+    ).toHaveCount(0);
   },
 );
 

@@ -2209,10 +2209,9 @@ export const en = {
       /** A role that should hear the team and has no open wait (docs/contracts/tasks.md 9.2). */
       deaf: "does not hear messages",
       /** Under that mark in the role's own tab: what to do. */
-      deafAdvice: `The role is not waiting for team messages. Write to it in the terminal: after its answer ${appName} reminds it to listen.`,
       /** Nobody has to act: a worker, of whose letters the dispatcher or the PM is told. */
-      deafTeamTold:
-        "The agent is not listening for messages now. If a message lies unread for five minutes, whoever gave the task or the PM is told. You need do nothing for now.",
+      deafIdle:
+        "The agent is not listening for messages now. If a message stays unread, adehq will show it here.",
       unreadMail: "Unread mail",
       unreadWaitMark: (count: number) =>
         `has not read ${numbers.format(count)} ${count === 1 ? "message" : "messages"}`,
@@ -3193,6 +3192,40 @@ export const en = {
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {
+    readMail: {
+      action: "Have it read them",
+      pending: "Asking the agent to read its letters…",
+      sent: "The agent can now read its letters.",
+      waiting: "Waiting for the agent to read its letters.",
+      read: "No letters are waiting for this agent.",
+      draft: "There is unsent text in the terminal. Send it or clear it.",
+      queued:
+        "The terminal still has input waiting. Wait for the agent to take it.",
+      changed:
+        "The letters were already read, or the agent is busy. The list is up to date now.",
+      rereadFailed:
+        "The list could not be updated. Open the agent tab for its current state.",
+      busy: "The agent is busy. Wait for it to finish.",
+      room: "This account has no free limit, or it could not be read. Check its limits and try again.",
+      key: "This account may charge for the turn. Check its payer in Accounts.",
+      payer:
+        "The payer could not be verified. Check the sign-in and billing in Accounts.",
+      signIn: "The account did not confirm its sign-in. Check it in Accounts.",
+      approval:
+        "This action needs the ordinary launch approval. Check the pending request in Overview.",
+      unavailable:
+        "Reading from here is unavailable. Open Letters or use the agent tab.",
+      authority:
+        "This cannot be done from here. Open adehq on the computer or on a paired phone.",
+      account:
+        "This account cannot start the agent. Check the account and its limits.",
+      stopped:
+        "The old process could not be confirmed stopped. Check the agent tab before trying again.",
+      refused:
+        "The agent could not be asked to read its letters. Open its tab for the current state.",
+      work: (role: string) => role + " is stopped and has work waiting.",
+      start: "Start",
+    },
     /** A dispatch that waits for room on its agent's account. */
     letter: {
       unknown: (account: string) =>

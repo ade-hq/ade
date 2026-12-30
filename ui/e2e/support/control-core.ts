@@ -712,6 +712,8 @@ export type ControlSetup = {
   phone?: boolean;
   /** The roles and tabs of this core, in place of the shared ones. */
   roles?: Common_AdapterRole[];
+  heldWork?: Result<"role.list">["held_work"];
+  recordTerminalLists?: boolean;
   terminals?: Common_Terminal[];
   /**
    * What `agent.start` and `agent.relaunch` answer, in order. Without it the
@@ -725,6 +727,7 @@ export type ControlSetup = {
     | "spawn_failed"
     | "package_unavailable"
     | "wait_over"
+    | "draft_possible"
     | "local_server"
     | "no_account"
     | { held: string; account: string }
@@ -732,6 +735,8 @@ export type ControlSetup = {
   )[];
   /** Hold relaunch requests until the case lets the core answer. */
   holdRelaunch?: true;
+  /** Deliver the first half of an accepted mailbox restart and hold the other. */
+  mailRelaunchOrder?: "event-first" | "reply-first";
   /** A saved full Claude window requires the same reading to be confirmed. */
   fullLimit?: {
     account: string;
@@ -986,7 +991,7 @@ function controlBridge(setup: BridgeSetup) {
       },
     });
   const heldRelaunches: (() => void)[] = [];
-  if (setup.holdRelaunch)
+  if (setup.holdRelaunch || setup.mailRelaunchOrder)
     Object.assign(window, {
       ADE_RELEASE_RELAUNCH: (release: boolean) => {
         const count = heldRelaunches.length;
@@ -1851,6 +1856,7 @@ function controlBridge(setup: BridgeSetup) {
       case "events.unsubscribe":
         return reply(id, {});
       case "terminal.list":
+        if (setup.recordTerminalLists) requests.push({ op, args });
         return reply(id, { terminals: setup.terminals });
       case "worktree.list":
         return reply(id, { worktrees: mainFolders(args.project_id) });
@@ -1963,6 +1969,9 @@ function controlBridge(setup: BridgeSetup) {
       }
       case "role.list":
         return reply(id, {
+          held_work: setup.heldWork?.filter(
+            (item) => !args.project_id || item.project_id === args.project_id,
+          ),
           roles: roles.filter(
             (item) => !args.project_id || item.project_id === args.project_id,
           ),
@@ -2143,6 +2152,14 @@ function controlBridge(setup: BridgeSetup) {
             what: "local_role",
             reason: "local_server",
           });
+        if (launch === "draft_possible")
+          return refuse(
+            id,
+            "not_idle",
+            { reason: "draft_possible" },
+            false,
+            true,
+          );
         if (launch === "wait_over")
           return refuse(id, "conflict", { reason: "wait_over" });
         if (launch !== "started" && launch !== "spawn_failed")
@@ -2250,6 +2267,22 @@ function controlBridge(setup: BridgeSetup) {
           publish("role.updated", { role });
           publish("terminal.updated", { terminal });
           return refuse(id, "spawn_failed", { platform_code: "os" }, true);
+        }
+        if (setup.mailRelaunchOrder && args.read_mail && before?.waits) {
+          delete terminal.deaf;
+          delete terminal.read_waiting_mail;
+          terminal.waits = {
+            ...before.waits,
+            id: "unread:" + String(terminal.generation) + ":1796718390000",
+          };
+          const update = () => publish("terminal.updated", { terminal });
+          const accept = () => reply(id, { role, terminal });
+          if (setup.mailRelaunchOrder === "event-first") {
+            heldRelaunches.push(accept);
+            return update();
+          }
+          heldRelaunches.push(update);
+          return accept();
         }
         publish("terminal.updated", { terminal });
         return reply(id, { role, terminal });
