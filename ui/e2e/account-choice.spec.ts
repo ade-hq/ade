@@ -1,5 +1,6 @@
 // ADE-946: «На каких аккаунтах работает проект», the one block of a project's settings that says
 // which accounts its agents work on. The core is a bridge in the page.
+import { writeFile } from "node:fs/promises";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
@@ -2655,4 +2656,231 @@ test("@nightly-webkit ADE-1181 only a dirty threshold stays after the connection
     },
   ]);
   expect(await saves(page)).toEqual([]);
+});
+
+test("@webkit ADE-1181 capture Settings draft states", async ({
+  context,
+}, info) => {
+  test.setTimeout(150_000);
+  const sizes = [
+    { language: "ru", width: 390, height: 844 },
+    { language: "en", width: 1024, height: 900 },
+    { language: "ru", width: 1200, height: 900 },
+  ] as const;
+
+  for (const { language, width, height } of sizes) {
+    await test.step(`${language} ${width} × ${height}`, async () => {
+      const page = await context.newPage();
+      const prefix = `${language}-${width}`;
+      const locale = language === "ru" ? ru : en;
+      const limitWords = locale.accounts.limitPolicy;
+      const planWords = locale.accounts.choice;
+      const draftNotice = locale.overview.settings.unsavedOffline;
+      await prepare(page, {
+        size: { width, height },
+        language,
+        draftReconnect: true,
+        limitPolicy: true,
+        plan: list([row(work), row(studio)]),
+      });
+      await page.goto(`/?project=${teamProject.id}&tab=settings`);
+      const settings = page.locator(".project-settings");
+      const policy = page.locator("#project-limit-policy");
+      const plan = page.locator("#project-account-plan");
+      await expect(
+        plan.getByRole("heading", { name: planWords.title, exact: true }),
+      ).toBeVisible();
+      const percent = policy.getByLabel(limitWords.percent, { exact: true });
+      const homeChoice = tick(plan, home);
+      const limitSave = policy.getByRole("button", {
+        name: limitWords.save,
+        exact: true,
+      });
+      const planSave = plan.getByRole("button", {
+        name: planWords.save,
+        exact: true,
+      });
+      const limitReload = policy.getByRole("button", {
+        name: limitWords.reload,
+        exact: true,
+      });
+      const planReload = plan.getByRole("button", {
+        name: planWords.showNew,
+        exact: true,
+      });
+      const coreStatus = page.locator(".core-status[data-core]");
+      const plain = settings.getByText(locale.handover.disconnected, {
+        exact: true,
+      });
+      const limitOffline = policy
+        .getByRole("status")
+        .filter({ hasText: draftNotice });
+      const planOffline = plan
+        .getByRole("status")
+        .filter({ hasText: draftNotice });
+      const limitAlert = policy.getByRole("alert");
+      const planAlert = plan.getByRole("alert");
+
+      const counts = async () => ({
+        limit: (await limitSeen(page)).saves.length,
+        plan: (await saves(page)).length,
+      });
+      const drafts = async () => {
+        await expect(percent).toHaveValue("73");
+        await expect(homeChoice).toBeChecked();
+      };
+      const disconnect = async () => {
+        await event(page, "settings-link-down");
+        await expect(coreStatus).toBeVisible();
+        // The held settings are discarded after four seconds.
+        await page.waitForTimeout(5_000);
+        await drafts();
+        await expect(limitOffline).toHaveText(draftNotice);
+        await expect(planOffline).toHaveText(draftNotice);
+        await expect(limitSave).toBeDisabled();
+        await expect(planSave).toBeDisabled();
+        await expect(plain).toHaveCount(0);
+        await expect(plan.locator(".ov-limit-ring")).toHaveCount(0);
+        await expect(
+          policy.getByRole("radio", {
+            name: limitWords.commonValue(99, true),
+          }),
+        ).toHaveCount(0);
+      };
+      const reconnect = async () => {
+        await event(page, "settings-link-up");
+        await expect(coreStatus).toHaveCount(0, { timeout: 20_000 });
+      };
+
+      const center = (control: Locator) =>
+        control.evaluate((element) =>
+          element.scrollIntoView({ block: "center", behavior: "instant" }),
+        );
+      const inViewport = (locator: Locator) =>
+        locator.evaluate(
+          (element) =>
+            new Promise<boolean>((resolve) => {
+              const observer = new IntersectionObserver(([entry]) => {
+                observer.disconnect();
+                resolve((entry?.intersectionRatio ?? 0) >= 0.99);
+              });
+              observer.observe(element);
+            }),
+        );
+      const frame = async (
+        phase: "away" | "back" | "conflict",
+        limitControl: Locator,
+        planControl: Locator,
+        limitMessage?: Locator,
+        planMessage?: Locator,
+      ) => {
+        const name = `${prefix}-${phase}`;
+        await center(limitControl);
+        const targets = [limitControl, planControl];
+        if (limitMessage) targets.push(limitMessage);
+        if (planMessage) targets.push(planMessage);
+        const visible = await Promise.all(targets.map(inViewport));
+        if (visible.every(Boolean)) {
+          await shot(page, { path: info.outputPath(`${name}.png`) });
+        } else {
+          const limitView = await shot(page, {
+            path: info.outputPath(`${name}-limit.png`),
+          });
+          await center(planControl);
+          const planView = await shot(page, {
+            path: info.outputPath(`${name}-plan.png`),
+          });
+          const png = await page.evaluate(
+            async (screenshots) => {
+              const images = await Promise.all(
+                screenshots.map(async (base64) => {
+                  const image = new Image();
+                  image.src = `data:image/png;base64,${base64}`;
+                  await image.decode();
+                  return image;
+                }),
+              );
+              const [top, bottom] = images;
+              if (!top || !bottom || top.width !== bottom.width)
+                throw new Error("Expected two full viewports of equal width");
+              const canvas = document.createElement("canvas");
+              canvas.width = top.width;
+              canvas.height = top.height + bottom.height;
+              const drawing = canvas.getContext("2d");
+              if (!drawing) throw new Error("Screenshot canvas is unavailable");
+              drawing.drawImage(top, 0, 0);
+              drawing.drawImage(bottom, 0, top.height);
+              return canvas.toDataURL("image/png").split(",")[1]!;
+            },
+            [limitView.toString("base64"), planView.toString("base64")],
+          );
+          await writeFile(
+            info.outputPath(`${name}.png`),
+            Buffer.from(png, "base64"),
+          );
+        }
+        await writeFile(
+          info.outputPath(`${name}-aria.yml`),
+          `${await policy.ariaSnapshot()}\n${await plan.ariaSnapshot()}\n`,
+        );
+      };
+
+      await policy.getByRole("radio", { name: limitWords.custom }).check();
+      await percent.fill("73");
+      await homeChoice.check();
+      await expect(limitSave).toBeEnabled();
+      await expect(planSave).toBeEnabled();
+      const before = await counts();
+      expect(before).toEqual({ limit: 0, plan: 0 });
+
+      await percent.press("Tab");
+      await limitSave.focus();
+      await disconnect();
+      await expect.soft(policy).toBeFocused();
+      await expect.soft(limitSave).toHaveAccessibleDescription(draftNotice);
+      await expect.soft(planSave).toHaveAccessibleDescription(draftNotice);
+      expect(await counts()).toEqual(before);
+      await frame("away", limitSave, planSave, limitOffline, planOffline);
+
+      await reconnect();
+      await expect(limitSave).toBeEnabled();
+      await expect(planSave).toBeEnabled();
+      await drafts();
+      await expect(limitOffline).toHaveCount(0);
+      await expect(planOffline).toHaveCount(0);
+      await expect(plain).toHaveCount(0);
+      expect(await counts()).toEqual(before);
+      await frame("back", limitSave, planSave);
+
+      await planSave.press("Tab");
+      await planSave.focus();
+      await disconnect();
+      await expect.soft(plan).toBeFocused();
+      await otherLimitWindow(page, {
+        project: true,
+        policy: { used_percent: 82, action: "move" },
+        silent: true,
+      });
+      await event(page, "other-window-saves");
+      await reconnect();
+      await expect(limitAlert).toContainText(limitWords.conflict);
+      await expect(planAlert).toContainText(planWords.conflict);
+      await drafts();
+      await expect(limitSave).toBeDisabled();
+      await expect(planSave).toHaveCount(0);
+      expect(await counts()).toEqual(before);
+      await frame("conflict", limitReload, planReload, limitAlert, planAlert);
+
+      await limitReload.click();
+      await expect.soft(policy).toBeFocused();
+      await expect(percent).toHaveValue("82");
+      await planReload.click();
+      await expect.soft(plan).toBeFocused();
+      await expect(mode(plan, planWords.all)).toBeChecked();
+      await expect(limitAlert).toHaveCount(0);
+      await expect(planAlert).toHaveCount(0);
+      expect(await counts()).toEqual(before);
+      await page.close();
+    });
+  }
 });
