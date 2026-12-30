@@ -504,6 +504,18 @@ export const en = {
       "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
     setupFailed:
       "The sandbox did not start: usually this computer's system does not allow it. Look in the system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. You can also turn the sandbox off.",
+    codexStorage: {
+      title: "Codex was not started: the sandbox cannot open a folder it needs",
+      missing: (folder: string) =>
+        `The folder “${folder}” that this account links to is not on the disk.`,
+      other_place: (folder: string) =>
+        `This account keeps “${folder}” outside ~/.codex, where the sandbox gives no access.`,
+      not_writable: (folder: string) =>
+        `The folder “${folder}” cannot be written to.`,
+      setting: (key: string) =>
+        `Codex keeps its database elsewhere (setting ${key}), where the sandbox gives no access.`,
+      remedy: "Start the agent without the sandbox or on another account.",
+    },
   },
   core: {
     branches: {
@@ -2734,6 +2746,7 @@ export const en = {
       code: (code: number) => `Agent ended with an error (exit code ${code})`,
       signal: (signal: string) =>
         `Agent ended with an error (signal ${signal})`,
+      clientError: (name: string, line: string) => `${name} said: ${line}`,
     },
     endedUnreported: {
       ended: "The new session ended before the agent sent its first report.",

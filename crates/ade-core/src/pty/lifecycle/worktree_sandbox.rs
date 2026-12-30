@@ -306,6 +306,16 @@ pub(super) fn start_proxy(
         .map_err(|_| setup("Check xdg-dbus-proxy and the desktop session bus"))
 }
 
+pub(super) fn codex_config(home: &Path) -> io::Result<Option<toml::Table>> {
+    match fs::read_to_string(home.join("config.toml")) {
+        Ok(text) => toml::from_str(&text)
+            .map(Some)
+            .map_err(|_| setup("Unsupported Codex credential store setting")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn needs_proxy(
     client: AccountClient,
     home: &Path,
@@ -316,10 +326,8 @@ pub(super) fn needs_proxy(
         AccountClient::Antigravity => false,
         AccountClient::Codex => {
             let invalid = || setup("Unsupported Codex credential store setting");
-            let config = match fs::read_to_string(home.join("config.toml")) {
-                Ok(text) => toml::from_str::<toml::Table>(&text).map_err(|_| invalid())?,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-                Err(e) => return Err(e),
+            let Some(config) = codex_config(home)? else {
+                return Ok(false);
             };
             match config
                 .get("cli_auth_credentials_store")

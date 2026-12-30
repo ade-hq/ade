@@ -3,6 +3,7 @@
 
 mod client_prompts;
 mod codex_rights;
+mod codex_storage;
 mod gate_restart;
 mod gates;
 mod handovers;
@@ -2538,9 +2539,13 @@ fn prepare_sandbox(
         return Err(sandbox_error("The selected linked worktree changed"));
     }
     let checkout = sandbox_checkout(service, &project, &tree)?;
-    let storage = match account {
+    let plain_codex = client == crate::wire::agents::AccountClient::Codex
+        && account
+            .as_ref()
+            .is_none_or(|record| crate::accounts::plain_home(&record.account));
+    let mut storage = match &account {
         Some(record) if record.account.client == client => record
-            .sandbox_storage(paths, &spec.env, service.shared_history(&record).as_deref())
+            .sandbox_storage(paths, &spec.env, service.shared_history(record).as_deref())
             .map_err(|_| sandbox_error("The selected client home or shared storage changed"))?,
         Some(_) => {
             return Err(sandbox_error(
@@ -2549,6 +2554,10 @@ fn prepare_sandbox(
         }
         None => vec![default_sandbox_home(paths, client)?],
     };
+    if plain_codex {
+        let linked = codex_storage::linked_grants(platform, &storage[0], spec)?;
+        storage.extend(linked);
+    }
     let ade_platform::EndpointAddress::UnixSocket(socket) =
         platform.ipc.address().map_err(spawn_failure)?
     else {

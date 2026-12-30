@@ -44,6 +44,26 @@ export interface ErrorText {
   detail: string | null;
 }
 
+function codexStorageRefusal(
+  details: Record<string, unknown>,
+): ErrorText | undefined {
+  const { what, reason, storage } = details;
+  if (
+    what !== "codex_sandbox_storage" ||
+    typeof storage !== "string" ||
+    (reason !== "missing" &&
+      reason !== "other_place" &&
+      reason !== "not_writable" &&
+      reason !== "setting")
+  )
+    return undefined;
+  const words = strings.worktreeSandbox.codexStorage;
+  return {
+    text: words.title,
+    detail: `${words[reason](storage)} ${words.remedy}`,
+  };
+}
+
 function what(details: Record<string, unknown>): string | null {
   const value = details.what ?? details.reason;
   return typeof value === "string" ? value : null;
@@ -301,6 +321,8 @@ export function describeError(
 ): ErrorText {
   const details: Record<string, unknown> =
     error instanceof CoreError ? error.payload.details : {};
+  const storage = codexStorageRefusal(details);
+  if (storage) return storage;
   const own = (code: string, of: Record<string, unknown>) =>
     texts?.(code, of) ??
     reasonText(code, of) ??

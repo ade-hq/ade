@@ -1,7 +1,11 @@
 //! The sandbox hook (contract section 7).
 
 use crate::{PtyChild, PtyOutput, PtySize, PtySystem};
-use std::{fs::File, path::PathBuf, sync::Arc};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use crate::error::PlatformError;
 use crate::types::LaunchSpec;
@@ -12,6 +16,11 @@ pub trait SandboxProxy: Send + Sync {
 }
 
 pub trait Sandbox: Send + Sync {
+    /// Whether the launching user may create entries in an existing directory.
+    fn writable_directory(&self, _path: &Path) -> bool {
+        false
+    }
+
     /// The PID of this host process as seen in its private namespace.
     fn namespace_pid(&self, _host: u32) -> Option<u32> {
         None

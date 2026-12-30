@@ -515,8 +515,8 @@ impl Service {
 }
 
 impl AccountRecord {
-    /// Recheck the recorded identity after selection. Only ADE-managed storage may
-    /// extend a writable home. An inherited runtime or SQLite setting is not a grant.
+    /// Recheck the recorded identity after selection and collect the home and its
+    /// ADE-managed storage. An inherited runtime or SQLite setting is not a grant.
     pub fn sandbox_storage(
         &self,
         paths: &dyn ade_platform::Paths,

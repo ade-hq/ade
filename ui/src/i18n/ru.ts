@@ -512,6 +512,17 @@ export const ru: typeof en = {
       "Для запуска в песочнице нужен Bubblewrap (bwrap). Установите Bubblewrap или выключите песочницу.",
     setupFailed:
       "Песочница не запустилась: обычно её не разрешает система этого компьютера. Найдите в справке системы, как разрешить «user namespaces» для bwrap, или попросите администратора. Песочницу можно и выключить.",
+    codexStorage: {
+      title: "Codex не запущен: песочница не открывает нужную ему папку",
+      missing: (folder: string) =>
+        `Папки «${folder}», на которую ссылается аккаунт, нет на диске.`,
+      other_place: (folder: string) =>
+        `Папка «${folder}» этого аккаунта лежит вне ~/.codex, туда песочница не пускает.`,
+      not_writable: (folder: string) => `В папку «${folder}» нельзя писать.`,
+      setting: (key: string) =>
+        `База Codex лежит в другом месте (настройка ${key}), туда песочница не пускает.`,
+      remedy: "Запустите агента без песочницы или на другом аккаунте.",
+    },
   },
   core: {
     branches: {
@@ -2730,6 +2741,7 @@ export const ru: typeof en = {
       code: (code: number) => `Агент завершился с ошибкой (код выхода ${code})`,
       signal: (signal: string) =>
         `Агент завершился с ошибкой (сигнал ${signal})`,
+      clientError: (name: string, line: string) => `${name} сообщил: ${line}`,
     },
     endedUnreported: {
       ended: "Новая сессия закончилась раньше, чем агент прислал первый отчёт.",

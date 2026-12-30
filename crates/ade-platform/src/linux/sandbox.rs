@@ -2,12 +2,13 @@
 //! is an optional system executable. No shell runs on the role's slave before the client.
 
 use std::{
-    ffi::OsString,
+    ffi::{CString, OsString},
     fs::{self, File},
     io::{self, Read},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::{
+            ffi::OsStrExt,
             fs::{FileExt, FileTypeExt, PermissionsExt},
             net::UnixStream,
         },
@@ -136,6 +137,21 @@ fn mount(
 }
 
 impl Sandbox for Bubblewrap {
+    fn writable_directory(&self, path: &Path) -> bool {
+        let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: path is a NUL-terminated string valid for this call.
+        unsafe {
+            libc::faccessat(
+                libc::AT_FDCWD,
+                path.as_ptr(),
+                libc::W_OK | libc::X_OK,
+                libc::AT_EACCESS,
+            ) == 0
+        }
+    }
+
     fn namespace_pid(&self, host: u32) -> Option<u32> {
         let status = fs::read_to_string(format!("/proc/{host}/status")).ok()?;
         let mut pids = status

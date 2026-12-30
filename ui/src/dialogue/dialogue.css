@@ -76,6 +76,12 @@
   font-weight: 400;
 }
 
+.stopped-role > .stopped-role-error {
+  min-inline-size: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* In the head: the pane is taller than a phone's screen, and its end is out of sight. */
 .dialogue-head > .ended-unreported {
   flex: 1 0 100%;

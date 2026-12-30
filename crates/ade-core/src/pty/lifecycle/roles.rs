@@ -623,11 +623,11 @@ impl RoleLaunch {
         mode: SandboxMode,
     ) -> Result<()> {
         sandbox_preflight(service, mode, store, self.row.worktree_id.as_deref())?;
-        sandbox_account_preflight(
+        sandbox_launch_preflight(
             service,
             mode,
             store,
-            self.plan.generation.binding.client,
+            &self.plan,
             self.account
                 .as_ref()
                 .map(|account| account.account_id.as_str()),
@@ -1245,6 +1245,35 @@ pub(super) fn sandbox_account_preflight(
     {
         drop(worktree_sandbox::start_proxy(platform).map_err(sandbox_io)?);
     }
+    Ok(())
+}
+
+fn sandbox_launch_preflight(
+    service: &Service,
+    mode: SandboxMode,
+    store: &Store,
+    plan: &LaunchPlan,
+    account: Option<&str>,
+) -> Result<()> {
+    let client = plan.generation.binding.client;
+    sandbox_account_preflight(service, mode, store, client, account)?;
+    if client != AccountClient::Codex || !real_sandbox(service, mode) {
+        return Ok(());
+    }
+    let home = match account {
+        Some(id) => {
+            let record = store
+                .account(id)
+                .map_err(store_failure)?
+                .ok_or_else(|| sandbox_error("The selected account is missing"))?;
+            if !crate::accounts::plain_home(&record.account) {
+                return Ok(());
+            }
+            record.canonical.as_path().to_owned()
+        }
+        None => default_sandbox_home(service.platform.paths.as_ref(), client)?,
+    };
+    super::codex_storage::linked_grants(&service.platform, &home, &plan.spec)?;
     Ok(())
 }
 
@@ -5175,11 +5204,11 @@ impl Manager {
                 .as_ref()
                 .map_or(sandbox, |preference| preference.mode);
             sandbox_preflight(service, mode, &store, row.worktree_id.as_deref())?;
-            sandbox_account_preflight(
+            sandbox_launch_preflight(
                 service,
                 mode,
                 &store,
-                plan.generation.binding.client,
+                &plan,
                 account.as_ref().map(|binding| binding.account_id.as_str()),
             )?;
             let release =
