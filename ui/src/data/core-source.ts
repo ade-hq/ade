@@ -665,13 +665,32 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         )
           show(undefined);
         restorePending = undefined;
-        // The core says so when the summary is whole.
-        if (current.welcome.features.includes("restore_limit_unknown"))
+        const liveRestoreChecks = current.welcome.features.includes(
+          "restore_next_check_at",
+        );
+        if (
+          liveRestoreChecks ||
+          current.welcome.features.includes("restore_limit_unknown")
+        )
           current.onEvent((event) => {
             if (
               event.name === "core.updated" &&
               event.data.core.state === "ready" &&
-              restorePending !== false
+              (liveRestoreChecks || restorePending !== false)
+            )
+              void readRestored(current);
+          });
+        if (liveRestoreChecks)
+          current.onEvent((event) => {
+            if (event.name !== "terminal.updated") return;
+            const terminal = event.data.terminal;
+            if (
+              restoreSummary().some(
+                (entry) =>
+                  entry.terminal_id === terminal.id &&
+                  entry.generation < terminal.generation &&
+                  entry.next_check_at,
+              )
             )
               void readRestored(current);
           });

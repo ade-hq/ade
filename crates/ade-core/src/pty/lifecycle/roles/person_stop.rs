@@ -127,6 +127,15 @@ impl Manager {
                 return Ok(result);
             }
             crate::tasks::publish(service, &store, since);
+            if stop {
+                for (terminal, role) in &targets {
+                    if store.open_episode(&role.id).is_ok_and(|episode| {
+                        episode.is_some_and(|episode| episode.is_window_restore())
+                    }) {
+                        service.publish_window_retry(&store, &terminal.id);
+                    }
+                }
+            }
             publish_receipt(service, &store, receipt)?;
             targets
         };

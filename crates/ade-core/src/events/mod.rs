@@ -49,6 +49,7 @@ struct StoppedLimitView {
     room: bool,
     block: Option<AccountMoveBlocked>,
     waits: Option<Waits>,
+    next_check_at: Option<String>,
 }
 
 impl StoppedLimitView {
@@ -59,6 +60,7 @@ impl StoppedLimitView {
             room: terminal.limit_room,
             block: terminal.account_move_blocked.clone(),
             waits: terminal.waits.clone(),
+            next_check_at: terminal.next_check_at.clone(),
         })
     }
 }
@@ -77,6 +79,7 @@ struct Subscription {
     account_profile_recovery: bool,
     account_limit_policy: bool,
     window_close: bool,
+    restore_next_check: bool,
     late_waits: LateWaits,
     create_project: bool,
     control: bool,
@@ -157,6 +160,7 @@ struct Outbox {
     accounts: bool,
     account_profile_recovery: bool,
     window_close: bool,
+    restore_next_check: bool,
     late_waits: LateWaits,
     /// The connection negotiated feature `create_project` (projects.md 2).
     create_project: bool,
@@ -305,6 +309,12 @@ impl Hub {
     pub(crate) fn enable_window_close(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.window_close = true;
+        }
+    }
+
+    pub(crate) fn enable_restore_next_check(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.restore_next_check = true;
         }
     }
 
@@ -775,6 +785,7 @@ impl Hub {
             account_profile_recovery: outbox.account_profile_recovery,
             account_limit_policy: outbox.account_limit_policy,
             window_close: outbox.window_close,
+            restore_next_check: outbox.restore_next_check,
             late_waits: outbox.late_waits,
             create_project: outbox.create_project,
             control: outbox.control,
@@ -866,6 +877,7 @@ impl Outbox {
             agents,
             accounts,
             window_close,
+            restore_next_check,
             late_waits,
             create_project,
             control,
@@ -898,17 +910,37 @@ impl Outbox {
                 Some(SubscriptionData::ProjectUpdated { project })
             }
             SubscriptionData::TerminalAdded { terminal }
-                if !agents || !accounts || !window_close || !late_waits.all() =>
+                if !agents
+                    || !accounts
+                    || !window_close
+                    || !late_waits.all()
+                    || (!restore_next_check && terminal.next_check_at.is_some()) =>
             {
                 let mut terminal = terminal.clone();
-                terminal.filter_features((agents, accounts, window_close, late_waits));
+                terminal.filter_features((
+                    agents,
+                    accounts,
+                    window_close,
+                    restore_next_check,
+                    late_waits,
+                ));
                 Some(SubscriptionData::TerminalAdded { terminal })
             }
             SubscriptionData::TerminalUpdated { terminal }
-                if !agents || !accounts || !window_close || !late_waits.all() =>
+                if !agents
+                    || !accounts
+                    || !window_close
+                    || !late_waits.all()
+                    || (!restore_next_check && terminal.next_check_at.is_some()) =>
             {
                 let mut terminal = terminal.clone();
-                terminal.filter_features((agents, accounts, window_close, late_waits));
+                terminal.filter_features((
+                    agents,
+                    accounts,
+                    window_close,
+                    restore_next_check,
+                    late_waits,
+                ));
                 Some(SubscriptionData::TerminalUpdated { terminal })
             }
             SubscriptionData::RoleAdded { role } | SubscriptionData::RoleUpdated { role }

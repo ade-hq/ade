@@ -1,5 +1,7 @@
 //! Persist the deliberate stop before touching a live role.
 
+pub(super) mod retry;
+
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, OnceLock, atomic::Ordering},
@@ -15,15 +17,15 @@ use crate::{
     pty::window_close::{active_limit, capture},
     store::{
         Change, Completion, OperationProgress, Store, StoreError,
-        window_close::{RestoreList, RestoreRole, StopState},
+        window_close::{RestoreList, RestoreRole, SavedRestore, StopState},
     },
     wire::{
         JsonObject,
         common::{CoreState, Error, ErrorCode, Principal},
         events::SubscriptionData,
         session::{
-            CloseBehavior, RestoreEntry, RestoreOutcome, WindowCloseFailure, WindowCloseResult,
-            WindowCloseRole,
+            CloseBehavior, RestoreEntry, RestoreOutcome, RestoreSummaryEntry, WindowCloseFailure,
+            WindowCloseResult, WindowCloseRole,
         },
     },
 };
@@ -47,6 +49,7 @@ struct Restored {
     line: RestoreEntry,
     /// It waits for a reset that another agent's stop has named.
     by_another: bool,
+    retry: Option<RestoreRole>,
 }
 
 /// The agents of a window whose accounts have to be asked first. The core is ready without them.
@@ -123,7 +126,7 @@ impl Service {
         store.set_close_behavior(behavior).map_err(|_| internal())
     }
 
-    pub(crate) fn restore_summary(&self) -> Option<Vec<RestoreEntry>> {
+    pub(crate) fn restore_summary(&self) -> Option<Vec<RestoreSummaryEntry>> {
         let store = self.store_handle()?;
         store.lock().ok()?.restore_summary().ok().flatten()
     }
@@ -213,16 +216,25 @@ impl Service {
                             }
                         }
                     }
+                    let cancelled = retry::end_for_close(&db).map_err(|_| internal())?;
+                    for (episode, history) in &cancelled {
+                        changes.push(Change::PutRecovery(crate::store::RecoveryWrite {
+                            policy: None,
+                            episode: Some(episode),
+                            history: std::slice::from_ref(history),
+                            mail: None,
+                        }));
+                    }
                     let since = db.task_max_event().map_err(|_| internal())?;
                     let replay = receipt.admit(&mut db, &progress, &changes)?;
                     if !restore && replay.is_none() {
                         crate::tasks::publish(self, &db, since);
                     }
-                    Ok((replay, list))
+                    Ok((replay, list, cancelled))
                 });
-            let list = match admitted {
-                Ok((None, list)) => list,
-                Ok((Some(replay), _)) => return Ok(replay),
+            let (list, cancelled) = match admitted {
+                Ok((None, list, cancelled)) => (list, cancelled),
+                Ok((Some(replay), _, _)) => return Ok(replay),
                 Err(mut refusal) => {
                     // Nothing has been stopped, and the window says so before it closes.
                     if refusal.code == ErrorCode::Internal && self.pty.agents_run(&db) {
@@ -232,6 +244,10 @@ impl Service {
                 }
             };
             *pending = Some(connection);
+            drop(pending);
+            for (episode, _) in &cancelled {
+                self.publish_window_retry(&db, &episode.terminal_id);
+            }
             list
         };
         // The wait applies to the group, irrespective of the number of tabs.
@@ -446,7 +462,7 @@ impl Service {
             return Ok((None, self.settle_restored(store, restored, false)?));
         }
         let left: Vec<_> = asked.iter().map(|(place, _)| *place).collect();
-        save_restored(store, &restored, Some((&list, &left)))?;
+        save_restored(self, store, &restored, Some((&list, &left)))?;
         let asked = AskedRestore {
             _step: step,
             list,
@@ -501,7 +517,7 @@ impl Service {
         let (back, left) = back?;
         restored.extend(back);
         if !left.is_empty() {
-            save_restored(&store, &restored, Some((&list, &left)))?;
+            save_restored(self, &store, &restored, Some((&list, &left)))?;
             return Ok(false);
         }
         let lines = self.settle_restored(&store, restored, true)?;
@@ -607,10 +623,18 @@ impl Service {
                                     left.push(*place);
                                     continue;
                                 }
+                                let retry = (!cancel
+                                    && matches!(
+                                        line.outcome,
+                                        RestoreOutcome::WaitingLimit { .. }
+                                            | RestoreOutcome::LimitUnknown
+                                    ))
+                                .then(|| (**entry).clone());
                                 restored.push(Restored {
                                     place: *place,
                                     line,
                                     by_another,
+                                    retry,
                                 });
                             }
                         }
@@ -644,11 +668,11 @@ impl Service {
         shown: bool,
     ) -> std::result::Result<Vec<RestoreEntry>, StoreError> {
         restored.sort_by_key(|agent| agent.place);
-        save_restored(store, &restored, None)?;
+        save_restored(self, store, &restored, None)?;
         if shown {
             let store = store.lock().expect("store poisoned");
-            for Restored { line, .. } in &restored {
-                if matches!(line.outcome, RestoreOutcome::WaitingLimit { .. })
+            for Restored { line, retry, .. } in &restored {
+                if (retry.is_some() || matches!(line.outcome, RestoreOutcome::WaitingLimit { .. }))
                     && let Some(row) = store.terminal(&line.terminal_id)?
                     && self.pty.publish_updated(self, &store, row).is_err()
                 {
@@ -769,13 +793,20 @@ fn left_running(
 
 /// `left`: the list and the places in it of the agents that are still to come back.
 fn save_restored(
+    service: &Service,
     store: &Shared,
     restored: &[Restored],
     left: Option<(&RestoreList, &[usize])>,
 ) -> std::result::Result<(), StoreError> {
     let mut restored: Vec<_> = restored.iter().collect();
     restored.sort_by_key(|agent| agent.place);
-    let summary: Vec<_> = restored.iter().map(|agent| agent.line.clone()).collect();
+    let summary: Vec<_> = restored
+        .iter()
+        .map(|agent| SavedRestore {
+            entry: agent.line.clone(),
+            retry: agent.retry.clone(),
+        })
+        .collect();
     let by_another: Vec<_> = (restored.iter())
         .filter(|agent| agent.by_another)
         .map(|agent| agent.line.terminal_id.clone())
@@ -786,8 +817,11 @@ fn save_restored(
         committed: true,
         person_stop_operation: None,
     });
-    store
-        .lock()
-        .expect("store poisoned")
-        .save_restored(&summary, &by_another, left.as_ref())
+    store.lock().expect("store poisoned").save_restored(
+        &summary,
+        &by_another,
+        left.as_ref(),
+        now(),
+        service.accounts.limits.min_interval_ms,
+    )
 }

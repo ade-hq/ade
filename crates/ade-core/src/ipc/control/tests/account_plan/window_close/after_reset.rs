@@ -5,6 +5,7 @@ use super::*;
 /// The unsent line keeps this agent running until adehq itself has stopped.
 const HAS_A_LINE: &str = "has-a-line";
 const STOPPED: &str = "stopped";
+const RETURN_OFF: &str = "return-off";
 
 async fn recovery(owner: &mut Client, project: &str, worker: &Worker) -> Value {
     let roles = owner.req("role.list", json!({"project_id": project})).await;
@@ -13,9 +14,9 @@ async fn recovery(owner: &mut Client, project: &str, worker: &Worker) -> Value {
     role["recovery"].clone()
 }
 
-/// Event: two agents stand at the limit of their account, and the person closes the window. One of
-/// them has an unsent line, and they close all the same. adehq starts that one after the reset. The
-/// other was stopped by the close, so it waits for its person.
+/// Event: three agents stand at the limit of their account when the person closes the window.
+/// One has an unsent line. adehq brings it and the stopped agent with return enabled back after
+/// the reset. The stopped agent with return switched off waits for its person.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_notice_asks_for_a_press_only_where_adehq_does_not_start_the_agent_itself() {
     for (language, waits, press) in [
@@ -38,10 +39,15 @@ async fn the_notice_asks_for_a_press_only_where_adehq_does_not_start_the_agent_i
         let accounts = [(&pair.first, None), (&pair.second, None)];
         plan(&core, &pair.project, &accounts, &[], false);
         let mut by_adehq = works(&core, &mut owner, &pair.project, &pair.first, HAS_A_LINE).await;
-        let mut by_person = works(&core, &mut owner, &pair.project, &pair.first, STOPPED).await;
-        for worker in [&mut by_adehq, &mut by_person] {
+        let mut stopped = works(&core, &mut owner, &pair.project, &pair.first, STOPPED).await;
+        let mut by_person = works(&core, &mut owner, &pair.project, &pair.first, RETURN_OFF).await;
+        for (worker, on_reset) in [
+            (&mut by_adehq, true),
+            (&mut stopped, true),
+            (&mut by_person, false),
+        ] {
             reaches_its_limit(&core, worker, &pair.first).await;
-            let policy = json!({"role_id": worker.id, "on_reboot": false, "on_reset": true,
+            let policy = json!({"role_id": worker.id, "on_reboot": false, "on_reset": on_reset,
                 "on_crash": false, "authority": "ade", "expect_revision": 0});
             ok(&owner.req("role.recovery.set", policy).await);
         }
@@ -52,6 +58,15 @@ async fn the_notice_asks_for_a_press_only_where_adehq_does_not_start_the_agent_i
         assert_eq!(left.len(), 1, "{closed}");
         assert_eq!(left[0]["role_id"], by_adehq.id, "{closed}");
         assert_eq!(left[0]["reason"], "draft_possible", "{closed}");
+        let stopped_roles = ok(&closed)["stopped"].as_array().unwrap();
+        assert_eq!(stopped_roles.len(), 2, "{closed}");
+        for worker in [&stopped, &by_person] {
+            assert!(
+                stopped_roles
+                    .iter()
+                    .any(|item| item["role_id"] == worker.id)
+            );
+        }
 
         let state = core.service().platform.paths.dirs().state.clone();
         let chosen = json!({"language": language}).to_string();
@@ -69,9 +84,11 @@ async fn the_notice_asks_for_a_press_only_where_adehq_does_not_start_the_agent_i
             let line = text.lines().find(|line| line.starts_with(key));
             line.unwrap_or_else(|| panic!("no line of {key}: {text}"))
         };
-        for (worker, key, adehq_starts) in
-            [(&by_adehq, HAS_A_LINE, true), (&by_person, STOPPED, false)]
-        {
+        for (worker, key, adehq_starts) in [
+            (&by_adehq, HAS_A_LINE, true),
+            (&stopped, STOPPED, true),
+            (&by_person, RETURN_OFF, false),
+        ] {
             let tab = recovery(&mut owner, &pair.project, worker).await;
             assert_eq!(tab["state"] == "waiting", adehq_starts, "{key}: {tab}");
             let line = line(key);
@@ -81,6 +98,9 @@ async fn the_notice_asks_for_a_press_only_where_adehq_does_not_start_the_agent_i
                 !adehq_starts,
                 "the notice and the tab differ on who starts the agent: {line}"
             );
+            if adehq_starts {
+                assert!(!line.contains(press.trim_start_matches(". ")), "{line}");
+            }
         }
         assert_no_launch(&core);
     }

@@ -47,19 +47,23 @@ export function restoreOutcome(
   entry: Session_RestoreEntry,
   returns = false,
 ): string {
+  const next = restoreResetTime(entry.next_check_at);
+  const check = next ? `. ${text.nextCheck(next)}` : "";
   switch (entry.state) {
     case "continued":
       return text.continued;
     case "interrupted":
       return text.interrupted;
     case "waiting_limit":
-      return text.waiting(
-        entry.account_label,
-        restoreResetTime(entry.resets_at),
-        !returns,
+      return (
+        text.waiting(
+          entry.account_label,
+          restoreResetTime(entry.resets_at),
+          !returns && !next,
+        ) + check
       );
     case "limit_unknown":
-      return text.limitUnknown(entry.account_label);
+      return text.limitUnknown(entry.account_label, !next) + check;
     case "started_new":
       return text.startedNew(clientNames[entry.client]);
     case "removed":
