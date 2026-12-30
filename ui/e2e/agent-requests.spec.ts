@@ -574,3 +574,196 @@ test("a half-given answer goes along into the dialogue, and Enter sends nothing"
     },
   ]);
 });
+
+// ADE-1190. Disposable on 011477c78. One hosted browser job, no sharding:
+// bash scripts/browser-e2e.sh ui/e2e/agent-requests.spec.ts --project=webkit \
+//   --grep 'a large command says that it is cut and leaves the sandbox, ru-1440$' \
+//   --workers=4 --repeat-each=400 --retries=0
+// Upload artifacts/browser/**/ade-1190-*.json even on failure. Count rounds
+// 0..399 by arm (200 each), including failed rounds. Keep the original click.
+const probeTitle =
+  "a large command says that it is cut and leaves the sandbox, ru-1440";
+type Sample = {
+  kind: "init" | "frame" | "timer" | "pointerdown" | "click";
+  ms: number;
+  gapMs?: number;
+  sinceFrameMs?: number;
+  node?: number | null;
+  box?: number[] | null;
+};
+type Trace = {
+  arm: "frames" | "timer";
+  start: number;
+  events: { receivedMs: number; sample: Sample }[];
+};
+const traces = new WeakMap<Page, Trace>();
+
+test.beforeEach(async ({ page }, info) => {
+  if (info.project.name !== "webkit" || info.title !== probeTitle) return;
+  const trace: Trace = {
+    arm: info.repeatEachIndex % 2 === 0 ? "frames" : "timer",
+    start: performance.now(),
+    events: [],
+  };
+  traces.set(page, trace);
+  // Keep samples in the worker. A page that stalls need not answer at teardown.
+  const prefix = "ADE1190 ";
+  page.on("console", (message) => {
+    const text = message.text();
+    if (!text.startsWith(prefix)) return;
+    trace.events.push({
+      receivedMs: performance.now() - trace.start,
+      sample: JSON.parse(text.slice(prefix.length)) as Sample,
+    });
+  });
+  await page.addInitScript(
+    ({ id, prefix, arm }) => {
+      if (window !== window.top) return;
+      const selector = `[data-waiting="${id}"] button`;
+      const ids = new WeakMap<Element, number>();
+      let next = 0;
+      const identify = (button: Element) => {
+        if (!ids.has(button)) ids.set(button, ++next);
+        return ids.get(button);
+      };
+      const emit = (data: object) => {
+        console.debug(prefix + JSON.stringify(data));
+      };
+      const start = performance.now();
+      let lastFrame = start;
+      let lastTimer = start;
+      let previous: number | null = null;
+      const sample = (kind: "timer" | "frame", rafMs?: number) => {
+        const ms = performance.now();
+        const gapMs = ms - (kind === "frame" ? lastFrame : lastTimer);
+        if (kind === "frame") lastFrame = ms;
+        else lastTimer = ms;
+        const button = document.querySelector<HTMLButtonElement>(selector);
+        const node = button ? (identify(button) ?? null) : null;
+        const box = button?.getBoundingClientRect();
+        emit({
+          kind,
+          ms,
+          rafMs,
+          gapMs,
+          sinceFrameMs: arm === "frames" ? ms - lastFrame : undefined,
+          visiblePage: !document.hidden,
+          ready: !!document.querySelector("[data-ui-ready]"),
+          node,
+          same: node === null || previous === null ? null : node === previous,
+          box: box ? [box.x, box.y, box.width, box.height] : null,
+          disabled: button?.disabled,
+          expanded: button?.getAttribute("aria-expanded"),
+        });
+        previous = node;
+      };
+      emit({ kind: "init", ms: start, origin: performance.timeOrigin });
+      if (arm === "frames") {
+        const frame = (rafMs: number) => {
+          sample("frame", rafMs);
+          requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      }
+      setInterval(() => sample("timer"), 250);
+      for (const kind of ["pointerdown", "click"]) {
+        document.addEventListener(
+          kind,
+          (event) => {
+            const target = event.target;
+            const button =
+              target instanceof Element && target.closest("button");
+            if (button && button.matches(selector)) {
+              emit({ kind, ms: performance.now(), node: identify(button) });
+            }
+          },
+          true,
+        );
+      }
+    },
+    { id: agentTerminal, prefix, arm: trace.arm },
+  );
+});
+
+test.afterEach(async ({ page }, info) => {
+  const trace = traces.get(page);
+  if (!trace) return;
+  const endMs = performance.now() - trace.start;
+  const round = info.repeatEachIndex;
+  const counts = {
+    init: 0,
+    frame: 0,
+    timer: 0,
+    pointerdown: 0,
+    click: 0,
+    gaps: 0,
+    replacements: 0,
+    disappearances: 0,
+    moves: 0,
+  };
+  let lastNode: number | undefined;
+  let present = false;
+  let lastBox: string | undefined;
+  let maxGapMs = 0;
+  let maxFrameSilenceMs = 0;
+  const tick = trace.arm === "frames" ? "frame" : "timer";
+  let lastTick = 0;
+  for (const { sample, receivedMs } of trace.events) {
+    counts[sample.kind]++;
+    if (sample.kind === "init" || sample.kind === tick) {
+      lastTick = receivedMs;
+    }
+    if (sample.gapMs !== undefined) {
+      // A 250 ms timer is late by 100 ms at 350 ms. A frame gap is raw.
+      const gap = sample.gapMs - (sample.kind === "timer" ? 250 : 0);
+      maxGapMs = Math.max(maxGapMs, gap);
+      if (gap >= 100) counts.gaps++;
+    }
+    maxFrameSilenceMs = Math.max(maxFrameSilenceMs, sample.sinceFrameMs ?? 0);
+    if (sample.node === null) {
+      if (present) counts.disappearances++;
+      present = false;
+    } else if (sample.node !== undefined) {
+      if (lastNode !== undefined && lastNode !== sample.node)
+        counts.replacements++;
+      lastNode = sample.node;
+      present = true;
+    }
+    if (sample.box) {
+      const box = JSON.stringify(sample.box);
+      if (lastBox !== undefined && box !== lastBox) counts.moves++;
+      lastBox = box;
+    }
+  }
+  // The last gap may have no closing frame. Worker receipt time is an
+  // independent clock, not proof of a rendering stall.
+  const tailMs = endMs - lastTick;
+  const keep =
+    info.status !== "passed" ||
+    counts.init !== 1 ||
+    maxFrameSilenceMs >= 100 ||
+    counts.gaps + counts.replacements + counts.moves + counts.disappearances >
+      0 ||
+    tailMs >= (trace.arm === "frames" ? 100 : 350);
+  const body = JSON.stringify({
+    id: info.testId,
+    title: info.title,
+    round,
+    arm: trace.arm,
+    worker: info.workerIndex,
+    slot: info.parallelIndex,
+    retry: info.retry,
+    status: info.status,
+    endMs,
+    counts,
+    maxGapMs,
+    maxFrameSilenceMs: trace.arm === "frames" ? maxFrameSilenceMs : undefined,
+    tailMs,
+    events: keep ? trace.events : undefined,
+  });
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(
+    info.outputPath(`ade-1190-${trace.arm}-${round}.json`),
+    body + "\n",
+  );
+});

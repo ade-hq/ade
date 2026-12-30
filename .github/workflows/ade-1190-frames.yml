@@ -1,0 +1,55 @@
+name: ADE-1190 waiting row before the first click
+on:
+  push:
+    branches: [real/ade-1190-frames]
+permissions:
+  contents: read
+jobs:
+  trace:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ADE_BROWSER_TIMINGS: "1"
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = 011477c789a17f0537d91ed51e7dd49bc93065c5
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Observe the waiting row with and without a frame loop
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' .github/workflows/ade-1190-frames.yml ui/e2e/agent-requests.spec.ts)"
+          bash scripts/browser-e2e.sh ui/e2e/agent-requests.spec.ts --project=webkit \
+            --grep 'a large command says that it is cut and leaves the sandbox, ru-1440$' \
+            --workers=4 --repeat-each=400 --retries=0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-1190-waiting-row
+          path: artifacts/browser/**/ade-1190-*.json
+          if-no-files-found: error
+      - name: Check each round was recorded
+        if: always()
+        run: |
+          set -euo pipefail
+          for round in {0..399}; do
+            arm=timer
+            if ((round % 2 == 0)); then arm=frames; fi
+            test "$(find artifacts/browser -name "ade-1190-$arm-$round.json" | wc -l)" -eq 1
+          done
