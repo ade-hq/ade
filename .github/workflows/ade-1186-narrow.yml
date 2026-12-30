@@ -1,0 +1,54 @@
+name: ADE-1186 resumable Claude controls
+on:
+  push:
+    branches: [real/ade-1186-narrow-new2]
+permissions:
+  contents: read
+jobs:
+  trace:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_BROWSER_TIMINGS: "1"
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = 3929c959c78ea7c67564b23ab24730cf45e356f9
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Capture Dialogue and Letters on each Russian layout
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' .github/workflows/ade-1186-narrow.yml ui/e2e/role-view-header.spec.ts)"
+          bash scripts/browser-e2e.sh ui/e2e/role-view-header.spec.ts --project=webkit --workers=1 --retries=0 --reporter=list \
+            --grep 'ADE-1186 stopped resumable Claude controls fit at (800×900|430×932) \(ru,' | tee cases.log || result=$?
+          grep -E 'Running 4 tests using 1 worker' cases.log
+          for width in 800x900 430x932; do
+            for role in managed unmanaged; do
+              for view in dialogue letters; do
+                test "$(find artifacts/browser -name "ade-1186-resumable-ru-$width-$role-$view.png" | wc -l)" -eq 1
+              done
+            done
+          done
+          exit "${result:-0}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-1186-resumable
+          path: artifacts/browser/
+          if-no-files-found: error
