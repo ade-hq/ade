@@ -203,7 +203,7 @@ impl Source {
         crate::pty::tests_hook::passes("late mailbox proof ready", &session.id);
         let manager = &service.pty;
         let operations = manager.project_role_operations(&project_id);
-        {
+        let _replacing = {
             let _order = operations.lock().expect("role operations poisoned");
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             let process = {
@@ -229,6 +229,8 @@ impl Source {
                 }
                 process
             };
+            // Keep the tab eligible for window restore while its successor is pending.
+            let replacing = session.replace_running(shared);
             manager.finalize_with(
                 service,
                 shared,
@@ -238,7 +240,8 @@ impl Source {
                 EndWriter::Mail,
             )?;
             self.check_stopped(&shared.lock().expect("store poisoned"), session)?;
-        }
+            replacing
+        };
         #[cfg(test)]
         crate::pty::tests_hook::passes("late mailbox source stopped", &session.id);
 

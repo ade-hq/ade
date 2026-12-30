@@ -4130,9 +4130,11 @@ function createRoleTab(props: RoleTabHeaderProps) {
       >
         <p
           class={
-            mailStatusText()
-              ? "muted read-waiting-mail-status role-tab-notice"
-              : "muted read-waiting-mail-status"
+            props.terminal.mail_resume_refusal
+              ? "read-waiting-mail-status role-tab-notice"
+              : mailStatusText()
+                ? "muted read-waiting-mail-status role-tab-notice"
+                : "muted read-waiting-mail-status"
           }
           role="status"
           tabindex={-1}

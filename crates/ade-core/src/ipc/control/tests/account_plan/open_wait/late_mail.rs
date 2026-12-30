@@ -1057,3 +1057,93 @@ async fn late_ci_mail_exposes_stopped_work_after_ade_restarts_before_admission()
     let shared = service.store_handle().unwrap();
     assert!(shared.lock().unwrap().person_stop(role).unwrap().is_none());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_window_close_between_stop_and_admission_restores_the_pm_once() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, peer, launch) = silent_claude_pm(&core, &mut owner, &pair, false).await;
+    let terminal = &source["terminal"];
+    let id = terminal["id"].as_str().unwrap();
+    let role = source["role"]["id"].as_str().unwrap();
+    let generation = terminal["generation"].as_u64().unwrap();
+    establish_quiet(&core, terminal);
+    let stopped = ReleaseOnDrop::at(STOPPED, terminal);
+    let finished = ReleaseOnDrop::at(FINISHED, terminal);
+    let queued = queue_ci_notices(&core, &pair.project, role, 1);
+    regular_look(&core, terminal, 2);
+    stopped.reached(STOPPED).await;
+    let ended_at = source_end(&core, terminal);
+    assert_no_replacement_record(&core, terminal);
+
+    let closed = owner
+        .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&closed)["failures"], json!([]), "{closed}");
+    let list = {
+        let shared = core.service().store_handle().unwrap();
+        shared.lock().unwrap().restore_list().unwrap().unwrap()
+    };
+    let [entry] = list.roles.as_slice() else {
+        panic!("the close must capture the stopped PM for restore: {list:?}");
+    };
+    assert!(list.committed);
+    assert_eq!(entry.role_id, role);
+    assert_eq!(entry.terminal_id, id);
+    assert_eq!(entry.generation, generation);
+    assert_eq!(entry.session.id.as_deref(), Some(launch.session.as_str()));
+    drop(stopped);
+    finished.reached(FINISHED).await;
+    assert_eq!(source_end(&core, terminal), ended_at);
+    assert_no_replacement_record(&core, terminal);
+    assert_no_launch(&core);
+    assert_eq!(queued_ids(&core, role), queued);
+    drop(finished);
+    drop(peer);
+
+    // Disconnecting the closing owner before shutdown cancels the restore.
+    core.restart_with(|service| {
+        service.pty.test_park_periodic_gate_checks();
+        service.pty.test_queue_turn_gates();
+    });
+    drop(owner);
+    let mut reopened = mailbox_window(&core).await;
+    let restored = last_launch(&core);
+    assert_resume(&restored, &pair.first, &launch);
+    assert_eq!(first_message(&restored), None);
+    assert_eq!(launch.input_bytes.load(Ordering::Acquire), 0);
+    let tab = wait("the window restores the PM one generation later", || {
+        terminal_generation(&core, terminal, generation + 1)
+    })
+    .await;
+    let mut peer = verified_claude(&core, &tab, &restored, true).await;
+    idle(&core, &mut peer, &tab, &restored).await;
+    assert_live_source(&core, &tab, &launch.session);
+    assert_eq!(adapter(&core, &tab).unwrap()["brought_back"], true);
+    assert_no_launch(&core);
+    assert_eq!(queued_ids(&core, role), queued);
+    let row = listed_mailbox_pm(&mut reopened, &source).await;
+    assert_eq!(row["state"], "running", "{row}");
+    assert!(row["mail_work_after"].is_null(), "{row}");
+    assert!(row["mail_resume_refusal"].is_null(), "{row}");
+
+    // The same quiet look that normally follows the idle report can wake the restored PM.
+    let service = core.service();
+    service.pty.test_look_for_wait(&service, id, now() + 61_000);
+    let source = json!({"role":source["role"],"terminal":tab});
+    let (tab, resumed) = replacement(
+        &core,
+        &mut reopened,
+        &source,
+        &restored,
+        &pair.first,
+        1,
+        "window restore after a mail stop",
+    )
+    .await;
+    let _replacement_peer =
+        take_late_letters(&core, &mut reopened, &source, &tab, &resumed, &queued).await;
+    assert_live_source(&core, &tab, &launch.session);
+    assert_no_launch(&core);
+}

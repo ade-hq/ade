@@ -605,7 +605,24 @@ for (const [width, height, reason, en, ru] of [
           consents: [],
           terminals: [tab],
           waiting: { ...waiting, terminals: [tab] },
-          roles: [{ ...role, state: "ended" }],
+          roles: [
+            {
+              ...role,
+              state: "ended",
+              control: {
+                ...role.control!,
+                launch:
+                  reason === "start"
+                    ? null
+                    : {
+                        state: "exited",
+                        generation: tab.generation,
+                        spawned_at: tab.created_at,
+                        at,
+                      },
+              },
+            },
+          ],
           heldWork: [],
         });
         await page.goto("/?section=overview");
@@ -628,6 +645,9 @@ for (const [width, height, reason, en, ru] of [
           ".terminal-head .role-tab-header .read-waiting-mail-status",
         );
         await expect(line).toHaveText(language === "ru" ? ru : en);
+        await expect(
+          page.locator('.terminal-head [data-launch="unverified"]'),
+        ).toHaveCount(0);
         await expect(line).toBeVisible();
         await expect(line).toBeInViewport({ ratio: 1 });
         expect(
