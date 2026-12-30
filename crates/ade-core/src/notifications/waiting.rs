@@ -237,16 +237,16 @@ impl Notifications {
         let (title, text, link) = match language {
             Language::Russian if proof_unavailable => (
                 "Codex",
-                "Codex не ответил, подтверждены ли хуки adehq. adehq проверит ещё раз, запуск пока ждёт.".into(),
+                "Codex не ответил, есть ли у adehq разрешение. adehq спросит ещё раз, запуск пока ждёт.".into(),
                 "Открыть запрос",
             ),
             Language::English if proof_unavailable => (
                 "Codex",
-                "Codex didn't say whether the adehq hooks are trusted. adehq will check again; the start is waiting.".into(),
+                "Codex didn't say whether adehq has permission. adehq will ask again; the start is waiting.".into(),
                 "Open the request",
             ),
             Language::Russian => (
-                "Codex ждёт подтверждения хуков adehq.",
+                "Codex ждёт вашего разрешения",
                 account.map_or_else(
                     || "Задания Codex ждут вашего ответа.".into(),
                     |name| format!("Задания на аккаунте „{name}“ ждут вашего ответа."),
@@ -254,7 +254,7 @@ impl Notifications {
                 "Открыть запрос",
             ),
             Language::English => (
-                "Codex needs you to trust the adehq hooks.",
+                "Codex needs your permission",
                 account.map_or_else(
                     || "Codex tasks are waiting for your answer.".into(),
                     |name| format!("Tasks on ‘{name}’ are waiting for your answer."),

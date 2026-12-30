@@ -3263,22 +3263,22 @@ export const en = {
         `Let adehq see what Codex is doing: open the terminal, type /hooks and confirm. Then ${task} starts automatically if the limit allows.`,
       taskTitle: (title: string) => `“${title}”`,
       task: "the task",
-      checking: "Checking whether the adehq hooks are trusted…",
+      checking: "Checking whether adehq has permission in Codex…",
       setup:
         "Type /hooks and confirm. This is how adehq sees what Codex is doing.",
       setupTask: (task: string) => `Waiting to start: ${task}`,
       declined:
         "You didn't give permission. You can still start, but adehq won't see this session: it can't resume it after a restart or stop it by itself.",
       silent:
-        "Codex didn't say whether the adehq hooks are trusted. adehq will check again; the start is waiting.",
+        "Codex didn't say whether adehq has permission. adehq will ask again; the start is waiting.",
       proceedNote:
         "You can start without waiting, but adehq may not see this session: then it can't resume it after a restart or stop it by itself.",
       paymentChanged: "The account’s payment terms changed.",
       reorder: "This start didn't happen. Start Codex again.",
       reorderPayment:
         "This start didn't happen. Check the terms and start Codex again.",
-      decline: "I won't trust them",
-      proceed: "Start without trusting hooks",
+      decline: "I won't allow it",
+      proceed: "Start without permission",
       cancelled: "Start cancelled. The task was not sent to the agent.",
     },
     /** Behind the first thing that a return left out. */

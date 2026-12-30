@@ -333,6 +333,37 @@ test("a Codex hook notice opens the named order and its setup tab @webkit", asyn
   }
   await page.setViewportSize({ width: 390, height: 900 });
 
+  await openSetup(page);
+  await frame(page, info, "ade-1123-setup-ru-390");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expectSetupAligned(page);
+  await expectDesktopTabs(page);
+  await frame(page, info, "ade-1123-setup-resized-ru-1440");
+});
+
+test("ADE-1123 opens a held task on a desktop setup tab @webkit", async ({
+  page,
+}, info) => {
+  info.annotations.push({
+    type: "why-engines",
+    description:
+      "Compare the desktop tab labels with the setup tab resized from a phone.",
+  });
+  await scene(page, [start], "ru", 1440);
+  await openSetup(page);
+  await expectDesktopTabs(page);
+  await frame(page, info, "ade-1123-setup-ru-1440");
+});
+
+async function expectDesktopTabs(page: Page) {
+  const labels = page.locator(".project-tabs > .project-tab > span");
+  await expect(labels.first()).toBeVisible();
+  await expect(page.locator(".project-tabs-scroll-start")).toBeHidden();
+  await expect(page.locator(".project-tabs-scroll-end")).toBeHidden();
+  for (const label of await labels.all()) await expect(label).toBeVisible();
+}
+
+async function openSetup(page: Page) {
   await row(page)
     .getByRole("button", {
       name: ru.overview.waiting.openTerminal,
@@ -369,10 +400,24 @@ test("a Codex hook notice opens the named order and its setup tab @webkit", asyn
       { exact: true },
     ),
   ).toHaveCount(0);
-  await frame(page, info, "ade-1123-setup-ru-390");
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await frame(page, info, "ade-1123-setup-ru-1440");
-});
+  await expectSetupAligned(page);
+}
+
+async function expectSetupAligned(page: Page) {
+  const notice = page.locator(".codex-setup-notice");
+  const instruction = notice.getByText(ru.waiting.codexStarts.setup, {
+    exact: true,
+  });
+  const task = notice.getByText(
+    ru.waiting.codexStarts.setupTask(taskTitle.ru),
+    { exact: true },
+  );
+  await expect(instruction).toBeVisible();
+  await expect(task).toBeVisible();
+  expect(await task.evaluate((el) => el.getBoundingClientRect().left)).toBe(
+    await instruction.evaluate((el) => el.getBoundingClientRect().left),
+  );
+}
 
 test("declining and cancelling a Codex hook request affects only that held order @webkit", async ({
   page,

@@ -651,7 +651,10 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture
         .db()
         .execute_batch(
-            "DROP TABLE project_memory_sources;
+            "DROP TRIGGER codex_task_starts_remove_project;
+             DROP TRIGGER codex_task_starts_remove_role;
+             DROP TABLE codex_task_starts;
+             DROP TABLE project_memory_sources;
              DROP TABLE gate_continuations;
              DROP TABLE project_threshold_stops;
              DROP TABLE project_limit_policy;

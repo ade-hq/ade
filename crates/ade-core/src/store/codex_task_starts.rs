@@ -141,9 +141,9 @@ pub(super) fn put(
            (SELECT setup_terminal_id FROM codex_task_starts WHERE home = ?6 AND hook_revision = ?10
             AND setup_terminal_id IS NOT NULL LIMIT 1),
            EXISTS (SELECT 1 FROM codex_task_starts WHERE home = ?6 AND hook_revision = ?10
-                   AND notified = 1),
+                   AND state <> 'reorder' AND notified = 1),
            EXISTS (SELECT 1 FROM codex_task_starts WHERE home = ?6 AND hook_revision = ?10
-                   AND proof_notified = 1), ?18, ?19, ?20, ?21, ?22)
+                   AND state <> 'reorder' AND proof_notified = 1), ?18, ?19, ?20, ?21, ?22)
          ON CONFLICT(op_id) DO UPDATE SET state = excluded.state,
            hook_revision = excluded.hook_revision, notified = excluded.notified,
            proof_notified = excluded.proof_notified,

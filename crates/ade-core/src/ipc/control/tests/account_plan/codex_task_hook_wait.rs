@@ -1088,6 +1088,332 @@ async fn an_unread_vendor_limit_outside_a_plan_allows_the_held_start_after_trust
     save_hook_approval(&account, CURRENT_HASH, true);
     assert_held_order_starts_once(&core, &mut owner, &launches, &task, args, op).await;
 }
+const LEAD_LETTER: &str = "The lead asks for the complete count";
+
+struct CarriedCodexStart {
+    core: Core,
+    owner: Client,
+    lead: Client,
+    launches: mpsc::Receiver<Launch>,
+    account: Account,
+    project: String,
+    worker: Value,
+    args: Value,
+    op: Uuid,
+    letter: Value,
+}
+
+impl CarriedCodexStart {
+    async fn new() -> Self {
+        use super::super::return_dispatch::mutate;
+
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let launches = fake_codex_with_current_hook(&core);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let claude = core.account(&mut owner).await;
+        let (lead_role, lead_launch) = core
+            .launch(&mut owner, &project, &claude, "lead", "lead")
+            .await;
+        let (mut lead, welcome) = core.capability(&lead_launch).await;
+        assert_eq!(welcome["principal"]["kind"], "role");
+        assert_eq!(welcome["principal"]["set"], "lead");
+        assert_eq!(welcome["principal"]["role_id"], lead_role["role"]["id"]);
+
+        let account = account_with_room(&core, &mut owner).await;
+        let args = json!({"project_id":project,"role":{"key":"worker","title":"Worker"},
+            "client":"codex","account_id":account.id,"model":"gpt-6.2-sol",
+            "cwd":{"kind":"project"},"control":{"set":"worker"}});
+        let worker = mutate(&mut owner, "agent.start", args.clone()).await;
+        launches
+            .recv_timeout(BOUND)
+            .expect("the initial Codex worker");
+        let mut stop_args = stop(&worker);
+        stop_args["stop_now"] = json!(true);
+        let stopped = mutate(&mut owner, "agent.stop", stop_args).await;
+        assert_eq!(stopped["terminal"]["state"], "exited", "{stopped}");
+
+        let letter = queue_lead_letter(
+            &mut lead,
+            &project,
+            &worker,
+            "Count the ledger rows",
+            LEAD_LETTER,
+        )
+        .await;
+        assert_eq!(
+            letter["dispatcher"],
+            json!({"kind":"role","role_id":lead_role["role"]["id"],
+                "terminal_id":lead_role["terminal"]["id"],"generation":lead_role["terminal"]["generation"]})
+        );
+
+        // The owner presses Start with no task or prompt. The lead's queued letter supplies both.
+        let op = Uuid::now_v7();
+        assert_hold(&owner.mutation("agent.start", args.clone(), op).await);
+        let starts = held_starts(&mut owner).await;
+        assert_eq!(starts.as_array().unwrap().len(), 1);
+        assert_eq!(starts[0]["start_id"], op.to_string());
+        assert_eq!(starts[0]["task_id"], letter["task_id"]);
+        assert_eq!(starts[0]["role_id"], worker["role"]["id"]);
+        assert_eq!(starts[0]["state"], "waiting");
+        assert!(
+            launches.try_recv().is_err(),
+            "the owner Start is still held"
+        );
+
+        Self {
+            core,
+            owner,
+            lead,
+            launches,
+            account,
+            project,
+            worker,
+            args,
+            op,
+            letter,
+        }
+    }
+
+    async fn recall_letter(&mut self) {
+        use super::super::return_dispatch::mutate;
+
+        let recalled = mutate(
+            &mut self.lead,
+            "task.recall",
+            json!({"queued_dispatch_id":self.letter["op_id"],"why":"Withdraw the original request"}),
+        )
+        .await;
+        assert_eq!(
+            recalled["queued_dispatch"]["state"], "withdrawn",
+            "{recalled}"
+        );
+    }
+
+    async fn release(&mut self, proceed: bool) -> Result<crate::store::Completion, Value> {
+        use crate::store::{OperationLookup, codex_task_starts::State};
+
+        if proceed {
+            ok(&hook_start_action(&mut self.owner, self.op, "decline").await);
+            ok(&hook_start_action(&mut self.owner, self.op, "proceed").await);
+        } else {
+            save_hook_approval(&self.account, CURRENT_HASH, true);
+        }
+        let store = self.core.service().store_handle().unwrap();
+        let op = self.op.to_string();
+        wait("the carried Codex Start to finish or reorder", || {
+            let db = store.lock().expect("store poisoned");
+            if let Some(start) = db.codex_task_start(&op).unwrap()
+                && start.state == State::Reorder
+            {
+                return Some(Err(json!(start.blocker.unwrap())));
+            }
+            match db.operation(self.op, now()).unwrap() {
+                OperationLookup::Found(row) => row.finished.map(|(_, completion)| Ok(completion)),
+                _ => None,
+            }
+        })
+        .await
+    }
+
+    async fn assert_reordered(&mut self) {
+        let blocker = self
+            .release(false)
+            .await
+            .expect_err("a held Codex Start must reorder when its queued letter changes");
+        assert_eq!(
+            blocker["details"]["reason"], "codex_hook_start_changed",
+            "{blocker}"
+        );
+        assert_eq!(blocker["retryable"], false);
+        let starts = held_starts(&mut self.owner).await;
+        assert_eq!(starts.as_array().unwrap().len(), 1);
+        assert_eq!(starts[0]["start_id"], self.op.to_string());
+        assert_eq!(starts[0]["task_id"], self.letter["task_id"]);
+        assert_eq!(starts[0]["state"], "reorder");
+        assert_eq!(starts[0]["blocker"], blocker);
+        assert!(
+            self.launches.try_recv().is_err(),
+            "a reordered Start launched Codex"
+        );
+    }
+}
+
+async fn queue_lead_letter(
+    lead: &mut Client,
+    project: &str,
+    worker: &Value,
+    title: &str,
+    brief: &str,
+) -> Value {
+    use super::super::return_dispatch::{dispatch, mutate};
+
+    let created = mutate(
+        lead,
+        "task.create",
+        json!({"project_id":project,"kind":"routine","title":title}),
+    )
+    .await;
+    let task = &created["task"]["id"];
+    let sent = mutate(lead, "task.dispatch", dispatch(task, worker, "work", brief)).await;
+    let letter = &sent["queued_dispatch"];
+    assert_eq!(&letter["task_id"], task, "{sent}");
+    assert_eq!(letter["target_role_id"], worker["role"]["id"], "{sent}");
+    assert_eq!(letter["state"], "queued", "{sent}");
+    assert_eq!(letter["reason"], "stopped_by_person", "{sent}");
+    assert!(letter["assignment_id"].is_null(), "{sent}");
+    letter.clone()
+}
+
+async fn carried_task(owner: &mut Client, letter: &Value) -> Value {
+    let listed = owner
+        .req("task.get", json!({"task":{"task_id":letter["task_id"]}}))
+        .await;
+    ok(&listed)["task"].clone()
+}
+
+fn carried_letter<'a>(task: &'a Value, letter: &Value) -> &'a Value {
+    task["queued_dispatches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["op_id"] == letter["op_id"])
+        .expect("the lead's original dispatch in the task detail")
+}
+
+fn carried_work(task: &Value) -> Vec<&Value> {
+    task["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["purpose"] == "work")
+        .collect()
+}
+
+async fn assert_carried_codex_start_releases_once(proceed: bool) {
+    use crate::store::Completion;
+
+    let mut scene = CarriedCodexStart::new().await;
+    let completion = scene
+        .release(proceed)
+        .await
+        .expect("the owner's held Start must release the lead's queued letter");
+    let Completion::Succeeded(result) = completion else {
+        panic!("the carried Start failed after admission: {completion:?}");
+    };
+    let result = Value::Object(result);
+    let assignment_id = &result["assignment_id"];
+    assert!(assignment_id.is_string(), "{result}");
+    assert_eq!(result["role"]["id"], scene.worker["role"]["id"]);
+    assert_eq!(
+        result["terminal"]["generation"],
+        scene.worker["terminal"]["generation"].as_u64().unwrap() + 1
+    );
+    let launch = scene
+        .launches
+        .recv_timeout(BOUND)
+        .expect("one Codex launch");
+    assert_eq!(
+        launch
+            .args
+            .iter()
+            .map(|arg| arg.matches(LEAD_LETTER).count())
+            .sum::<usize>(),
+        1,
+        "the launch must carry the lead's brief once: {:?}",
+        launch.args
+    );
+    let replay = scene
+        .owner
+        .mutation("agent.start", scene.args.clone(), scene.op)
+        .await;
+    assert_eq!(&ok(&replay)["assignment_id"], assignment_id);
+    assert_eq!(held_starts(&mut scene.owner).await, json!([]));
+    let task = carried_task(&mut scene.owner, &scene.letter).await;
+    let queued = carried_letter(&task, &scene.letter);
+    assert_eq!(queued["state"], "admitted");
+    assert_eq!(&queued["assignment_id"], assignment_id);
+    assert_eq!(queued["dispatcher"], scene.letter["dispatcher"]);
+    let work = carried_work(&task);
+    assert_eq!(
+        work.len(),
+        1,
+        "one assignment for the lead's letter: {task}"
+    );
+    assert_eq!(&work[0]["id"], assignment_id);
+    assert_eq!(work[0]["by"], scene.letter["dispatcher"]);
+    assert_eq!(work[0]["holder"]["role_id"], scene.worker["role"]["id"]);
+    assert!(
+        scene.launches.try_recv().is_err(),
+        "the lead's letter launched Codex twice"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hook_approval_releases_the_leads_carried_codex_letter_once() {
+    assert_carried_codex_start_releases_once(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proceed_releases_the_leads_carried_codex_letter_once() {
+    assert_carried_codex_start_releases_once(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_the_carried_codex_start_leaves_the_leads_letter_queued() {
+    let mut scene = CarriedCodexStart::new().await;
+    ok(&hook_start_action(&mut scene.owner, scene.op, "cancel").await);
+    let replay = scene
+        .owner
+        .mutation("agent.start", scene.args.clone(), scene.op)
+        .await;
+    assert_eq!(
+        replay["error"]["details"]["reason"], "codex_hook_start_cancelled",
+        "{replay}"
+    );
+    assert_eq!(held_starts(&mut scene.owner).await, json!([]));
+    let task = carried_task(&mut scene.owner, &scene.letter).await;
+    assert_eq!(carried_letter(&task, &scene.letter), &scene.letter);
+    assert!(carried_work(&task).is_empty());
+    assert!(scene.launches.try_recv().is_err(), "Cancel launched Codex");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn withdrawing_the_carried_codex_letter_leaves_the_start_to_reorder() {
+    let mut scene = CarriedCodexStart::new().await;
+    scene.recall_letter().await;
+    scene.assert_reordered().await;
+    let task = carried_task(&mut scene.owner, &scene.letter).await;
+    assert_eq!(carried_letter(&task, &scene.letter)["state"], "withdrawn");
+    assert!(carried_work(&task).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_task_cannot_replace_the_letter_of_a_held_carried_codex_start() {
+    let mut scene = CarriedCodexStart::new().await;
+    scene.recall_letter().await;
+    let replacement = queue_lead_letter(
+        &mut scene.lead,
+        &scene.project,
+        &scene.worker,
+        "Count the invoice rows",
+        "The lead asks for the invoice count",
+    )
+    .await;
+    assert_ne!(replacement["task_id"], scene.letter["task_id"]);
+    assert_eq!(replacement["dispatcher"], scene.letter["dispatcher"]);
+    scene.assert_reordered().await;
+    let original = carried_task(&mut scene.owner, &scene.letter).await;
+    assert_eq!(
+        carried_letter(&original, &scene.letter)["state"],
+        "withdrawn"
+    );
+    assert!(carried_work(&original).is_empty());
+    let task = carried_task(&mut scene.owner, &replacement).await;
+    assert_eq!(carried_letter(&task, &replacement), &replacement);
+    assert!(carried_work(&task).is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_later_person_stop_blocks_both_codex_hook_release_paths() {
     for proceed in [false, true] {
@@ -1254,4 +1580,80 @@ async fn a_held_unknown_limit_yes_cannot_start_on_a_changed_live_codex_payer() {
             assert_held_order_starts_once(&core, &mut owner, &launches, &task, args, op).await;
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reordered_codex_start_does_not_silence_the_next_order_on_the_same_home() {
+    let mut core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex_with_current_hook(&core);
+    capture_hook_notices(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    let first = owner
+        .mutation(
+            "agent.start",
+            json!({"project_id":project,"role":{"key":"worker","title":"Worker"},
+               "client":"codex","account_id":account.id,"model":"gpt-6.2-sol",
+               "cwd":{"kind":"project"},"control":{"set":"worker"}}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let first = ok(&first);
+    ok(&owner
+        .mutation("agent.stop", stop(first), Uuid::now_v7())
+        .await);
+    let (_, args) = start_request(&mut owner, &project, &account).await;
+    let old = Uuid::now_v7();
+    assert_hold(&owner.mutation("agent.start", args, old).await);
+    wait("the original order's approval notice", || {
+        let notices = core.service().notifications.test_desktop_notices();
+        notices
+            .iter()
+            .any(|n| n.address == Some(crate::remote::waiting_address(&old.to_string())))
+            .then_some(())
+    })
+    .await;
+    drop(owner);
+    core.restart();
+    capture_hook_notices(&core);
+    let mut owner = core.owner().await;
+    let previous = wait("the original prompt was lost at restart", || {
+        let store = core.service().store_handle().unwrap();
+        let db = store.lock().unwrap();
+        db.codex_task_start(&old.to_string())
+            .unwrap()
+            .filter(|row| row.state == crate::store::codex_task_starts::State::Reorder)
+    })
+    .await;
+    assert!(previous.notified);
+    let (_, mut second) = start_request(&mut owner, &project, &account).await;
+    second["role"] = json!({"title":"Second worker","key":"second"});
+    let new = Uuid::now_v7();
+    assert_hold(&owner.mutation("agent.start", second, new).await);
+    let current = core
+        .service()
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .codex_task_start(&new.to_string())
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.home, previous.home);
+    assert_eq!(current.hook_revision, previous.hook_revision);
+    let address = crate::remote::waiting_address(&new.to_string());
+    let notices = wait(
+        "a reordered Codex start must not silence the next approval notice",
+        || {
+            let notices = core.service().notifications.test_desktop_notices();
+            notices
+                .iter()
+                .any(|n| n.address.as_ref() == Some(&address))
+                .then_some(notices)
+        },
+    )
+    .await;
+    assert_eq!(notices.len(), 1);
+    assert_no_child_task(launches.try_iter());
 }

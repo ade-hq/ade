@@ -5333,7 +5333,11 @@ impl Manager {
                 codex_task_start::check_payment(service, &store, held)?;
                 let caller = codex_task_start::held_caller(service, &store, held)?;
                 if held.role_id != role.id
-                    || task_start.as_ref().map(|start| &start.caller) != Some(&caller)
+                    || !task_start.as_ref().is_some_and(|start| {
+                        // A carried letter keeps its own dispatcher, verified above.
+                        start.args.task_id == held.task_id
+                            && (start.carried || start.caller == caller)
+                    })
                 {
                     return Err(codex_task_start::changed());
                 }

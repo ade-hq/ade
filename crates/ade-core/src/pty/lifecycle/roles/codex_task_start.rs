@@ -204,7 +204,7 @@ fn pending(start: Option<&HeldStart>) -> Failure {
     if let Some(start) = start.filter(|start| start.state == HeldState::Checking) {
         return error(
             ErrorCode::NotReady,
-            "Checking saved Codex hook approval",
+            "Checking whether adehq has permission in Codex…",
             true,
             json!({"reason":"codex_hook_proof_pending","op_id":start.op_id,"role_id":start.role_id}),
         );
@@ -240,7 +240,7 @@ pub(in crate::pty::lifecycle) fn changed() -> Failure {
 fn proof_unavailable() -> Failure {
     error(
         ErrorCode::NotReady,
-        "Codex didn't say whether the adehq hooks are trusted. adehq will check again; the start is waiting.",
+        "Codex didn't say whether adehq has permission. adehq will ask again; the start is waiting.",
         true,
         json!({"reason":PROOF_UNAVAILABLE}),
     )
