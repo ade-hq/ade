@@ -1,0 +1,106 @@
+name: ADE-1167 Settle the deferred stop (mutation)
+
+on:
+  push:
+    branches: [real/ade-1167-b1]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Restart settlement (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [native, loopback]
+        arm: [lost-claim, in-flight]
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "40fd5da260ec67715525848764be64cccd37cd81"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Apply one change and run its exact case
+        env:
+          MODE: ${{ matrix.mode }}
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/ade-1167-b1.yml
+          git restore --source=HEAD^ --staged -- .github/workflows/ade-1167-b1.yml
+          case "$ARM" in
+            lost-claim)
+              target=gate_restart_tells_the_stop_after_a_persons_copy_refusal_before_the_claim
+              expected=7d2a1f76f95107c4ff93bd8573ce9119effaaf83
+              git apply --index --unidiff-zero <<'PATCH'
+          diff --git a/crates/ade-core/src/supervisor/gate_restart.rs b/crates/ade-core/src/supervisor/gate_restart.rs
+          index b6364a3dc88a877eedea8295fb1e54db7d596618..d3b9a6a96e64271d1a9f29c3991b3c5b9ae61a6d 100644
+          --- a/crates/ade-core/src/supervisor/gate_restart.rs
+          +++ b/crates/ade-core/src/supervisor/gate_restart.rs
+          @@ -151,0 +152,11 @@ fn recover_one(
+          +        if !claimed {
+          +            if ready(service) {
+          +                service
+          +                    .gate_restarts
+          +                    .lock()
+          +                    .expect("gate restart holds poisoned")
+          +                    .remove(key);
+          +                service.recovery.ended();
+          +            }
+          +            return Ok(());
+          +        }
+          PATCH
+              ;;
+            in-flight)
+              target=gate_restart_keeps_the_stop_until_a_persons_in_flight_move_fails
+              expected=7785bd0253d01b3d3ae58d2ddca2bb6dd8d6e9dc
+              git apply --index --unidiff-zero <<'PATCH'
+          diff --git a/crates/ade-core/src/supervisor/gate_restart.rs b/crates/ade-core/src/supervisor/gate_restart.rs
+          index b6364a3dc88a877eedea8295fb1e54db7d596618..2dc0095e59d56f47b6fe7cdd11f2d02bf63a63f7 100644
+          --- a/crates/ade-core/src/supervisor/gate_restart.rs
+          +++ b/crates/ade-core/src/supervisor/gate_restart.rs
+          @@ -172,7 +171,0 @@ fn recover_one(
+          -    // A person's move can take the stop before the claim or while the choice is under way.
+          -    // The move can still fail without a successor. Keep the notice for the next pass.
+          -    if let Some(role) = &role
+          -        && (db.running_move(role)?.is_some() || db.unfinished_handover(role)?.is_some())
+          -    {
+          -        return Ok(());
+          -    }
+          PATCH
+              ;;
+            *) exit 1 ;;
+          esac
+          test "$(git write-tree)" = "$expected"
+          features=sandbox
+          if [[ "$MODE" == loopback ]]; then features=test-loopback,sandbox; fi
+          prefix=ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::
+          result=0
+          cargo test --locked -p ade-core --lib --features "$features" -- "$prefix$target" --exact --show-output 2>&1 | tee refusal.log || result=$?
+          grep -Fx "running 1 test" refusal.log
+          exit "$result"
