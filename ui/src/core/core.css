@@ -2068,94 +2068,112 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 }
 
 @media (width < 75rem) {
-  @container role-head (width < 34rem) {
-    .terminal-head:not([data-compact]) .role-tab-header[data-view-switch] {
-      .role-tab-actions:where(:has(> .role-tab-lead .dialogue-mode-buttons)) {
-        --role-lead-size: 8rem;
+  .terminal-head:not([data-compact]):has(> .role-tab-header[data-view-switch]) {
+    container: role-controls / inline-size;
+  }
+
+  @container role-controls (width < 34rem) {
+    .terminal-head:not([data-compact]) > .role-tab-header[data-view-switch] {
+      --role-start-room: 8rem;
+      display: flex;
+      flex-flow: row-reverse wrap;
+      row-gap: 0;
+
+      /* Lay out each row from the right edge. The switch gets its space
+         first, leaving the rest of its row for Continue. */
+      &::before {
+        content: "";
+        order: 4;
+        flex-basis: 100%;
+      }
+
+      > .terminals-bar {
+        align-self: start;
+      }
+
+      .role-tab-actions,
+      .role-tab-more {
+        order: 1;
+      }
+
+      .role-tab-row > .role-tab-who {
+        order: 3;
+        flex: 1 1 0;
+      }
+
+      > .role-views {
+        order: 5;
+        flex: none;
+        margin-block-start: var(--space-2);
+      }
+
+      > :not(.role-tab-row, .terminals-bar, .role-views) {
+        order: 7;
+        flex-basis: 100%;
+        margin-block-start: var(--space-2);
       }
 
       .role-tab-actions:has(> .role-tab-lead .dialogue-mode-buttons) {
-        grid-row: 1 / span 3;
-        grid-template-rows: subgrid;
-
-        > .role-tab-lead {
-          display: grid;
-          grid-row: 1 / -1;
-          grid-template-rows: subgrid;
-        }
-
+        &,
+        > .role-tab-lead,
         .role-tab-start-actions {
           display: contents;
         }
 
         .role-tab-start-actions > .role-tab-action {
-          grid-row: 1;
+          order: 2;
+          flex: 0 0 min(8rem, var(--role-start-room));
           align-self: start;
         }
 
         .dialogue-mode-buttons {
-          grid-row: -2;
+          order: 6;
+          flex: 1 1 0;
+          min-inline-size: min-content;
           align-self: start;
+          justify-content: flex-end;
+          margin-block-start: var(--space-2);
+
+          > button {
+            inline-size: auto;
+            padding-block: 0;
+            line-height: 1.25;
+          }
         }
       }
 
-      > .terminals-bar {
-        grid-column: 3 / -1;
+      @container role-controls (width < 24rem) {
+        --role-start-room: calc(
+          100cqi - 3 * var(--touch-target) - 4 * var(--space-1)
+        );
+
+        .role-tab-row > .role-tab-who {
+          order: 7;
+          flex: 0 0 100%;
+          min-block-size: 0;
+          margin-block-start: var(--space-2);
+        }
+
+        .role-tab-actions {
+          --role-lead-size: min(10rem, var(--role-start-room));
+        }
+
+        .role-tab-lead button {
+          line-height: 1.25;
+        }
+
+        .role-tab-start-actions:not([data-start-fresh]) > .role-tab-action {
+          justify-items: end;
+
+          > button.primary {
+            max-inline-size: 8rem;
+          }
+        }
+
+        .role-tab-lead button.primary .role-action-label {
+          white-space: normal;
+        }
       }
-
-      > .role-views {
-        grid-area: 2 / 1 / auto / -1;
-      }
-
-      &:has(.role-tab-start-actions > .dialogue-mode-buttons) > .role-views {
-        position: relative;
-      }
-    }
-  }
-}
-
-@container role-head (width < 24rem) {
-  .terminal-head:not([data-compact]) .role-tab-header[data-view-switch] {
-    row-gap: var(--space-1);
-
-    .role-tab-row > .role-tab-who {
-      grid-area: 3 / 1 / auto / -1;
-      min-block-size: 0;
-    }
-
-    .role-tab-actions {
-      --role-lead-size: min(
-        10rem,
-        calc(100cqi - 3 * var(--touch-target) - 4 * var(--space-1))
-      );
-      min-block-size: var(--touch-target);
-      align-items: center;
-    }
-
-    .role-tab-actions:has(> .role-tab-lead .dialogue-mode-buttons) {
-      grid-row-end: span 4;
-    }
-
-    .role-tab-more {
-      align-self: center;
-    }
-
-    .role-tab-lead button {
-      line-height: 1.25;
-    }
-
-    .role-tab-start-actions:not([data-start-fresh])
-      .role-tab-action
-      > button.primary {
-      max-inline-size: 8rem;
-    }
-
-    .role-tab-lead button.primary .role-action-label {
-      white-space: normal;
-    }
-
-    > .terminals-bar {
-      align-self: stretch;
     }
   }
 }
