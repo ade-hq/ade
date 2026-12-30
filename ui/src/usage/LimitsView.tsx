@@ -57,6 +57,7 @@ import { needsSignIn, readBar } from "./refresh";
 import {
   clientName,
   paceText,
+  projectShareText,
   readingText,
   roomText,
   shareText,
@@ -517,7 +518,7 @@ function AccountDetail(props: {
                   <Show
                     when={
                       project.share &&
-                      shareText("share", project.share, props.account)
+                      projectShareText(project.share, props.account)
                     }
                   >
                     {(said) => (

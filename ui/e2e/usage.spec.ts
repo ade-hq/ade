@@ -2672,10 +2672,70 @@ for (const { locale, width, height } of spendFrames) {
           }),
         ),
       };
+      // The same external usage can contribute to a configured share without
+      // establishing how much work this project used on an uncapped account.
+      fixture.limits.accounts = fixture.limits.accounts.map(
+        (account, index) => {
+          const reading = account.reading;
+          if (reading.state !== "fresh")
+            throw new Error("Expected fresh fixture");
+          const used = index === 0 ? 57 : 45;
+          const week = overviewWindow("week", used);
+          return {
+            ...account,
+            place: "bound",
+            reading: { ...reading, windows: [week] },
+            projects: [
+              {
+                project_id: projectId,
+                name: fixture.project.name,
+                relations: ["bound", "used"],
+                share: {
+                  basis: "observed",
+                  inferred_end: false,
+                  attributed_percent: used,
+                  limit_percent: index === 0 ? 70 : null,
+                  gate: {
+                    state: index === 0 ? "under" : "none",
+                    percent: used,
+                    window: week.name,
+                    resets_at: week.resets_at,
+                  },
+                },
+              },
+            ],
+          };
+        },
+      );
       await addCoreBridge(page, coreBridge, fixture);
       await page.goto(`/?project=${projectId}`);
       await expectColumns(page);
+      const limits = page.locator('.ov-grid > [data-block="limits"]');
+      const capped = limits
+        .locator("[data-account]")
+        .filter({ hasText: "Claude Code 1" });
+      const uncapped = limits
+        .locator("[data-account]")
+        .filter({ hasText: "Codex 2" });
+      const share = ru
+        ? "Занято 57 % недели из 70 %, отведённых проекту. Работа вне adehq тоже считается."
+        : "57% of the week is taken out of the 70% set for this project. Work outside adehq counts too.";
+      await expect(capped.getByText(share, { exact: true })).toBeVisible();
+      await expect(uncapped.locator(".ov-limit-window")).toHaveCount(1);
+      await expect(
+        uncapped.locator(".ov-limit-text").filter({
+          hasText: ru
+            ? /отведённых проекту|Этот проект израсходовал/u
+            : /set for this project|This project used/u,
+        }),
+      ).toHaveCount(0);
       const card = page.locator(".ov-spend");
+      const frame = (state: string) => {
+        const name = "ade-1149-1209-" + locale + "-" + state;
+        return width === 390
+          ? capture(page, info, name)
+          : captureAt(card, info, name);
+      };
       const button = card.locator(".ov-disclosure-hit");
       const summary = card.locator(".ov-spend-summary");
       await expect(button).toHaveAttribute("aria-expanded", "false");
@@ -2686,8 +2746,7 @@ for (const { locale, width, height } of spendFrames) {
       await expect(card.getByRole("table")).toBeHidden();
       await expect(page.locator('[data-block="models"]')).toHaveCount(0);
       if (width > 390) await expect(page.locator("#projects")).toBeVisible();
-      if (width !== 2560)
-        await captureAt(card, info, `ade-1149-${locale}-collapsed`);
+      if (width !== 2560) await frame("collapsed");
       await button.press("Enter");
       const table = card.getByRole("table");
       await expect(table.getByRole("rowheader")).toHaveText([
@@ -2716,7 +2775,23 @@ for (const { locale, width, height } of spendFrames) {
           ".ov-spend-table th, .ov-spend-table td, .ov-price-explanation, .usage-kinds",
         ),
       );
-      await captureAt(card, info, `ade-1149-${locale}-open`);
+      await frame("open");
+
+      if (width === 1440) {
+        await card
+          .getByRole("link", { name: ru ? "Весь расход" : "All usage" })
+          .click();
+        await expect(page).toHaveURL(/[?&]section=limits(&|$)/);
+        const account = page
+          .locator("[data-account]")
+          .filter({ hasText: "Claude Code 1" });
+        await opener(account).click();
+        await expect(
+          page
+            .locator(".usage-account-detail")
+            .getByText(share, { exact: true }),
+        ).toBeVisible();
+      }
     },
   );
 }

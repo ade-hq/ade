@@ -9481,7 +9481,7 @@ test.describe("ADE-1055 quota rounding", () => {
       await expect(left).toBeVisible();
       await expect(
         plan.getByText(
-          "Израсходовано 24 % при пределе проекта 30 % (неделя, Sonnet)",
+          "Занято 24 % недели (Sonnet) из 30 %, отведённых проекту. Работа вне adehq тоже считается.",
           { exact: true },
         ),
       ).toBeVisible();

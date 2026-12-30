@@ -289,6 +289,26 @@ export function paceText(
   }
 }
 
+/** The label of the window selected by the share gate. */
+export function shareWindowName(
+  name: string | null,
+  reading?: Reading,
+): string | null {
+  if (name === null) return null;
+  const windows = reading && "windows" in reading ? reading.windows : [];
+  const window = windows.find((item) => item.name === name);
+  if (window) return windowName(window, windows);
+  const group = windowGroup(name);
+  const label = /^(seven_day|secondary)(?:[._]|$)|\.(secondary|weekly)$/u.test(
+    name,
+  )
+    ? limits.classes.week
+    : /^(five_hour|primary)(?:[._]|$)|\.(primary|session)$/u.test(name)
+      ? limits.classes.five_hour
+      : null;
+  return label && group ? `${label} (${group})` : label;
+}
+
 /** The subscription's ceiling, or a project's limit of it, with when it lifts.
  * Null without a limit: nothing acts on the number then, and where adehq has
  * recorded no use it is the whole account's (docs/contracts/accounts.md 4.4). */
@@ -338,6 +358,25 @@ export function shareText(
   return gate.state === "at"
     ? limits.shareReached(of, said)
     : limits.share(of, said);
+}
+
+/** A measured project share uses the same attribution text as Overview. */
+export function projectShareText(
+  share: Common_UsageLimitShare,
+  account: LimitsAccount,
+): string | null {
+  const { gate, limit_percent: limit } = share;
+  if (
+    share.basis === "observed" &&
+    gate.state === "under" &&
+    gate.percent !== null
+  )
+    return strings.quota.projectUsed(
+      gate.percent,
+      limit,
+      shareWindowName(gate.window, account.reading),
+    );
+  return shareText("share", share, account);
 }
 
 // ------------------------------------------------------ «Расход», «Модели»

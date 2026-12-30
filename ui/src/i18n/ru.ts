@@ -126,14 +126,16 @@ const projectUsed = (
   value: number,
   cap: number | null,
   period: string | null,
-  weekly = false,
+  outside = true,
 ) => {
-  const scope = period ? ` (${period === "Неделя" ? "неделя" : period})` : "";
-  if (cap !== null)
-    return `Израсходовано ${percentOf(value)} при пределе проекта ${percentOf(cap)}${scope}`;
-  return weekly && period?.toLowerCase() === "неделя"
-    ? `Этот проект израсходовал ${percentOf(value)} недельного лимита аккаунта`
-    : `Этот проект израсходовал ${percentOf(value)} лимита аккаунта${scope}`;
+  if (cap === null || cap === 0) return null;
+  const week = period?.match(/^неделя(?:, (.+)| \((.+)\))?$/iu);
+  const group = week?.[1] ?? week?.[2];
+  const label = period?.replace(/^5 часов(?=$|[ ,(])/iu, "5 ч");
+  const detail = week ? group : label;
+  const scope = detail ? ` (${detail})` : "";
+  const used = `Занято ${percentOf(value)} ${week ? "недели" : "лимита"}${scope} из ${percentOf(cap)}, отведённых проекту.`;
+  return outside ? `${used} Работа вне adehq тоже считается.` : used;
 };
 const accountQuotaLeft = (remaining: number, period: string) =>
   remaining > 0
@@ -7328,7 +7330,7 @@ export const ru: typeof en = {
       total: (value: number, period = "неделя", reached = false) =>
         accountQuotaLeft(quotaRemaining(value, reached), period),
       use: (name: string, value: number, cap: number | null) =>
-        projectUsed(value, cap, name || null, true),
+        projectUsed(value, cap, name || null),
       reset: (when: string) => `Сброс: ${when}`,
       blocked: (role: string, why: string) => `${role}: ${why}`,
       worker: (number: string) => `Исполнитель ${number}`,
@@ -7969,8 +7971,11 @@ export const ru: typeof en = {
       /** ADE-710: the stop waits for a command that the agent left running. */
       waitsForCommand: (until: string) =>
         `Агент ждёт свою фоновую команду, ${appName} остановит его не позже ${moment(until)}.`,
-      used: (percent: number, limit: number | null) =>
-        projectUsed(percent, limit, null),
+      used: (
+        percent: number,
+        limit: number | null,
+        period: string | null = null,
+      ) => projectUsed(percent, limit, period, false),
       unknown: "расход неизвестен",
     },
     project: {

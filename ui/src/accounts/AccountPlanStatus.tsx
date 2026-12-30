@@ -478,7 +478,9 @@ export function PlanGate(props: {
     const cap = props.value.limit_percent;
     const window = windowName();
     if (props.value.kind !== "overflow_maximum")
-      return text.use(window, measured, cap);
+      return gate().state === "unknown"
+        ? null
+        : text.use(window, measured, cap);
     return cap === null
       ? text.total(measured, totalWindow())
       : strings.quota.overflowUsed(measured, cap, window);
