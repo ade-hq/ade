@@ -4162,6 +4162,8 @@ export const en = {
         keep: "Save as a note",
         noted:
           "This question is already closed. Your text is kept in the task as a note.",
+        notedWithoutTask:
+          "This question is already closed. Your text was sent as a note.",
       },
       write: {
         label: (holder: string) => `Write to ${holder}`,

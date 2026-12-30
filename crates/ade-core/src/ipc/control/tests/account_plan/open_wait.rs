@@ -931,6 +931,16 @@ fn waiting_role(
     role.id
 }
 
+fn launch_instructions(launch: &Launch) -> &str {
+    let mut instructions = launch
+        .args
+        .windows(2)
+        .filter(|pair| pair[0] == "--append-system-prompt");
+    let text = &instructions.next().unwrap()[1];
+    assert!(instructions.next().is_none());
+    text
+}
+
 fn previous_introduction(kind: &str) -> String {
     let prompts: std::collections::BTreeMap<String, Vec<String>> =
         serde_json::from_str(include_str!("previous_team_introductions.json")).unwrap();
@@ -955,14 +965,19 @@ async fn the_pm_asks_the_owner_in_a_turn_begun_by_team_mail() {
     let started = ok(&started);
     let pm = last_launch(&core);
     assert_eq!(started["role"]["id"], pm_id);
-    let prompt = first_message(&pm).unwrap();
-    assert!(
-        prompt.contains(concat!(
-            "When you need an answer or a decision from the owner, also in a turn that a team letter began, ",
-            "run `ade mail send --to owner --question --text-file FILE`. ",
-            "Text in this tab alone is not seen by the owner.",
-        )),
-        "the actual PM launch must explain how to ask the owner after team mail"
+    let instructions = launch_instructions(&pm);
+    for phrase in [
+        "Ask the owner through adehq, even during a turn started by team mail.",
+        "ade proposal submit --file FILE",
+        "ade mail send --to owner --question --text-file FILE",
+    ] {
+        assert_eq!(instructions.matches(phrase).count(), 1, "{phrase}");
+    }
+    assert_eq!(
+        first_message(&pm).unwrap(),
+        format!(
+            "Inspect read-only, greet the owner, ask once and wait. Until answered, start no roles and change nothing.\n{LINES}"
+        )
     );
 
     let terminal = &started["terminal"];
@@ -1091,12 +1106,23 @@ async fn a_saved_lead_default_is_updated_and_a_custom_pm_brief_is_kept() {
         assert_eq!(ok(&response)["role"]["id"], id);
         let launch = last_launch(&core);
         let prompt = first_message(&launch).unwrap();
+        let instructions = launch_instructions(&launch);
         if key == "lead" {
-            assert!(prompt.contains(
+            assert!(instructions.contains(
                 "Ask your PM quick questions through mail. Use a proposal for choices the owner must make."
             ));
+            assert_eq!(
+                prompt,
+                format!("Read your tasks now. With no tasks, wait with `ade event wait`.\n{LINES}")
+            );
         } else {
-            assert_eq!(prompt, format!("{custom}\n{LINES}"));
+            let (body, closing) = previous_introduction("pm")
+                .rsplit_once("\n\n")
+                .map(|(body, closing)| (body.to_owned(), closing.to_owned()))
+                .unwrap();
+            assert!(instructions.contains(&format!("{body}\nRead the release checklist first.")));
+            assert!(!instructions.contains(&closing));
+            assert_eq!(prompt, format!("{closing}\n{LINES}"));
         }
         let store = core.service().store_handle().unwrap();
         assert_eq!(
@@ -1139,8 +1165,14 @@ async fn a_waiting_role_sends_the_english_brief_without_rewriting_the_saved_one(
         )
         .await;
     assert_eq!(ok(&response)["role"]["id"], id);
-    let expected = format!("{english}\n{LINES}");
-    assert_eq!(first_message(&last_launch(&core)), Some(expected.as_str()));
+    let (body, closing) = english.rsplit_once("\n\n").unwrap();
+    let launch = last_launch(&core);
+    assert!(launch_instructions(&launch).contains(body));
+    assert!(!launch_instructions(&launch).contains(closing));
+    assert_eq!(
+        first_message(&launch).unwrap(),
+        format!("{closing}\n{LINES}")
+    );
     let store = core.service().store_handle().unwrap();
     assert_eq!(
         store.lock().unwrap().first_prompt(&id).unwrap().as_deref(),

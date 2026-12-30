@@ -375,12 +375,14 @@ export function ProjectPage(props: {
         active={props.active && tabs.selected() === "agents"}
         canImport={ownerPages().canImport}
         section={agentSection()}
+        team={team}
         roles={roles}
         href={(section) => props.navigation.href(projectId, "agents", section)}
         select={(section) =>
           props.navigation.selectTab(projectId, "agents", section)
         }
         openTerminal={openTerminal}
+        openTask={links.onTask}
       />
     );
   }

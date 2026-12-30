@@ -4188,6 +4188,7 @@ export const ru: typeof en = {
         closed: "Вопрос уже закрыт. Ваш текст ещё не отправлен.",
         keep: "Сохранить как заметку",
         noted: "Вопрос уже закрыт. Ваш текст сохранён в задаче как заметка.",
+        notedWithoutTask: "Вопрос уже закрыт. Ваш текст отправлен как заметка.",
       },
       write: {
         // A role's name cannot be declined after a verb, so it is addressed.

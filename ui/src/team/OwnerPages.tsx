@@ -7,6 +7,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   onCleanup,
   untrack,
 } from "solid-js";
@@ -23,10 +24,13 @@ import { ownerSections, type AgentSection } from "../navigation";
 import { recoveryStatus } from "../core/RoleRecovery";
 import { roleStateLabel } from "../core/RoleTabHeader";
 import { headlineNotes, headlineRun } from "../overview/CiCard";
+import { QuestionRows, createQuestionRows } from "../overview/QuestionRows";
 import { en } from "../i18n/en";
 import { strings } from "../strings";
 import { createReadPacer } from "../usage/refresh";
 import { OwnerPagesImport } from "./OwnerPagesImport";
+import { offersTasks } from "./core-team-source";
+import type { ProjectTeam } from "./project-team";
 import {
   ProposalCard,
   OwnerLinks,
@@ -47,12 +51,15 @@ export function OwnerPages(props: {
   active: boolean;
   canImport: boolean;
   section: AgentSection;
+  team: ProjectTeam;
   roles(): JSX.Element;
   href(section: AgentSection): string;
   select(section: AgentSection): void;
   openTerminal(id: string): void;
+  openTask(id: string): void;
 }) {
   const showingRecords = () => props.active && props.section !== "roles";
+  const showingProposals = () => props.active && props.section === "proposals";
   const client = createMemo(() => {
     if (!showingRecords()) return;
     const live = props.core.terminalClient();
@@ -76,6 +83,32 @@ export function OwnerPages(props: {
   const [proposalVersion, proposalsChanged] = createSignal(0);
   const [decisionVersion, decisionsChanged] = createSignal(0);
   const [statusVersion, statusChanged] = createSignal(0);
+  const session = () => props.team.settled();
+  const questions = () => session()?.team.questions ?? [];
+  const questionRows = createQuestionRows(() => props.project, questions);
+  const questionsAvailable = () => {
+    const live = client();
+    return live ? offersTasks(live) : false;
+  };
+  const questionsFailed = () =>
+    props.team.failed() || session()?.team.questionsFailed === true;
+  const [retryingQuestions, setRetryingQuestions] = createSignal(false);
+  const questionsPending = () =>
+    retryingQuestions() || (!questionsFailed() && !session()?.team.ready);
+  const showQuestionStatus = () =>
+    Boolean(feed()) &&
+    questionsAvailable() &&
+    (questionsPending() || questionsFailed());
+  const questionsTitle = createUniqueId();
+  async function retryQuestions() {
+    const retry = session()?.retryQuestions;
+    if (!retry) {
+      props.team.retry();
+      return;
+    }
+    setRetryingQuestions(true);
+    await retry().finally(() => setRetryingQuestions(false));
+  }
   let nav: HTMLElement | undefined;
   function revealSection() {
     const link = nav?.querySelector('[aria-current="page"]');
@@ -195,6 +228,44 @@ export function OwnerPages(props: {
             />
           </Show>
         </div>
+        <Show when={showingProposals()}>
+          <section
+            class="owner-pages-stack owner-page-card owner-questions"
+            aria-labelledby={questionsTitle}
+            hidden={questionRows().length === 0 && !showQuestionStatus()}
+          >
+            <h2 id={questionsTitle}>{strings.overview.waiting.questions}</h2>
+            <Show when={showQuestionStatus()}>
+              <Show when={questionsPending() && questionRows().length === 0}>
+                <p role="status" class="muted">
+                  {text.loading}
+                </p>
+              </Show>
+              <Show when={questionsFailed()}>
+                <div class="owner-pages-row" role="alert">
+                  {text.loadFailed}
+                  <button
+                    type="button"
+                    class="owner-page-button"
+                    disabled={retryingQuestions()}
+                    onClick={() => void retryQuestions()}
+                  >
+                    {text.retry}
+                  </button>
+                </div>
+              </Show>
+            </Show>
+            <QuestionRows
+              session={session()}
+              questions={questions}
+              rows={questionRows()}
+              onOpen={props.openTask}
+              focusFallback={() =>
+                nav?.querySelector<HTMLElement>('[aria-current="page"]')
+              }
+            />
+          </section>
+        </Show>
         <Show when={showingRecords()}>
           <Show when={problem()}>
             <div class="owner-pages-row" role="alert">
@@ -220,6 +291,11 @@ export function OwnerPages(props: {
                     client={connection}
                     version={proposalVersion}
                     canImport={props.canImport}
+                    showEmpty={
+                      questionRows().length === 0 &&
+                      (!questionsAvailable() ||
+                        (!questionsPending() && !questionsFailed()))
+                    }
                     draft={draft}
                     pending={pending}
                     setPending={setPendingFor}
@@ -328,6 +404,7 @@ function ProposalList(props: {
   client(): CoreClient;
   version(): number;
   canImport: boolean;
+  showEmpty: boolean;
   draft: Map<string, Draft>;
   pending(): ReadonlyMap<string, VerdictOperation>;
   setPending(id: string, operation: VerdictOperation | undefined): void;
@@ -376,21 +453,17 @@ function ProposalList(props: {
   }
   return (
     <div class="owner-pages-stack">
-      <Show
-        when={open.empty() && answered.empty()}
-        fallback={
-          <>
-            <section class="owner-pages-stack">
-              <h2>{text.open}</h2>
-              {cards(open)}
-            </section>
-            <section class="owner-pages-stack">
-              <h2>{text.answered}</h2>
-              {cards(answered)}
-            </section>
-          </>
-        }
-      >
+      <Show when={!open.empty() || !answered.empty()}>
+        <section class="owner-pages-stack">
+          <h2>{text.open}</h2>
+          {cards(open)}
+        </section>
+        <section class="owner-pages-stack">
+          <h2>{text.answered}</h2>
+          {cards(answered)}
+        </section>
+      </Show>
+      <Show when={open.empty() && answered.empty() && props.showEmpty}>
         <p class="muted">{text.emptyProposalsHelp}</p>
         <Show when={props.canImport}>
           <p class="muted">{text.importEmptyHint(text.importTitle)}</p>
