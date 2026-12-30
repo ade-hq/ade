@@ -1,0 +1,161 @@
+name: ADE-1211 linked Codex payer baseline
+
+on:
+  push:
+    branches: [real/ade-1211-payer-red]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  types:
+    name: Compile payer cases (${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the assigned base and cases-only tree
+        run: |
+          test "$(git rev-parse HEAD^)" = 7d4229f1d3de0a2e16ff4ff8c3ace6c83a285aa4
+          fixture=crates/ade-core/src/ipc/control/tests/account_plan/shared_codex_home.rs
+          test "$(git hash-object "$fixture")" = e26f786317af5cf4dcaf2ff757ac3b9d95407fce
+          git diff --exit-code HEAD^ HEAD -- . ":(exclude)$fixture" ':(exclude).github/workflows/ade-1211-payer-red.yml'
+          git diff --check HEAD^ HEAD
+      - name: Prepare hosted dependencies and the embedded test asset
+        run: |
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          mkdir -p ui/dist
+          printf '%s\n' '<!doctype html><title>ADE core fixture</title>' > ui/dist/index.html
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check test types and warnings
+        env:
+          ADE_TEST_FEATURES: ${{ matrix.features }}
+        run: cargo clippy --locked -p ade-core --features "$ADE_TEST_FEATURES" --tests -- -D warnings
+
+  baseline:
+    name: Run payer baseline (${{ matrix.mode }})
+    needs: types
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the assigned base and cases-only tree
+        run: |
+          test "$(git rev-parse HEAD^)" = 7d4229f1d3de0a2e16ff4ff8c3ace6c83a285aa4
+          fixture=crates/ade-core/src/ipc/control/tests/account_plan/shared_codex_home.rs
+          test "$(git hash-object "$fixture")" = e26f786317af5cf4dcaf2ff757ac3b9d95407fce
+          git diff --exit-code HEAD^ HEAD -- . ":(exclude)$fixture" ':(exclude).github/workflows/ade-1211-payer-red.yml'
+          git diff --check HEAD^ HEAD
+      - name: Prepare hosted dependencies and the embedded test asset
+        run: |
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          mkdir -p ui/dist
+          printf '%s\n' '<!doctype html><title>ADE core fixture</title>' > ui/dist/index.html
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Run each selected case once and retain every result
+        env:
+          ADE_TEST_FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          module=ipc::control::tests::account_plan::shared_codex_home
+          cases=(
+            linked_payer::linked_openai_history_omits_the_payer_at_a_full_limit
+            linked_payer::linked_openai_history_omits_the_payer_at_an_unknown_limit
+            linked_payer::linked_history_keeps_the_foreign_rollout_payer_over_an_openai_row
+            linked_payer::linked_history_keeps_the_foreign_row_over_an_openai_rollout
+            linked_payer::linked_history_keeps_the_foreign_row_without_a_rollout
+            linked_payer::linked_history_does_not_prove_the_payer_from_a_third_directory
+            linked_payer::linked_history_does_not_prove_the_payer_through_a_rollout_link
+            linked_payer::linked_history_does_not_prove_the_payer_without_a_rollout
+            linked_payer::linked_history_does_not_prove_the_payer_with_the_wrong_rollout_id
+            linked_payer::unlinked_openai_history_keeps_its_payer_at_a_full_limit
+            linked_payer::linked_openai_history_can_continue_when_the_readable_database_has_no_row
+            linked_payer::linked_openai_history_warns_and_refuses_when_the_database_cannot_be_read
+            linked_payer::linked_history_keeps_the_agent_when_the_rollout_payer_changes_at_a_pause
+            linked_payer::linked_history_replaces_once_when_the_rollout_payer_holds_at_a_pause
+            the_codex_preview_keeps_quiet_before_a_fresh_session_is_verified
+          )
+          mkdir -p payer-baseline
+          receipt=payer-baseline/results.tsv
+          printf 'case\tstatus\tcargo_exit\n' > "$receipt"
+          passed=0
+          failed=0
+          incomplete=0
+          for case_name in "${cases[@]}"; do
+            test_name="$module::$case_name"
+            log="payer-baseline/${case_name##*::}.log"
+            status=0
+            cargo test --locked -p ade-core --features "$ADE_TEST_FEATURES" --lib \
+              "$test_name" -- --exact --show-output > "$log" 2>&1 || status=$?
+            printf '\n%s\n' "$test_name"
+            cat "$log"
+            if [[ "$status" = 0 ]] \
+              && grep -Fxq "test $test_name ... ok" "$log" \
+              && grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"; then
+              result=passed
+              passed=$((passed + 1))
+            elif [[ "$status" = 101 ]] \
+              && grep -Fxq "test $test_name ... FAILED" "$log" \
+              && grep -Fq 'test result: FAILED. 0 passed; 1 failed; 0 ignored;' "$log"; then
+              result=failed
+              failed=$((failed + 1))
+            else
+              result=incomplete
+              incomplete=$((incomplete + 1))
+            fi
+            printf '%s\t%s\t%s\n' "$test_name" "$result" "$status" >> "$receipt"
+          done
+          cat "$receipt"
+          printf '%s passed, %s failed, %s incomplete (%s selected)\n' \
+            "$passed" "$failed" "$incomplete" "${#cases[@]}"
+          test "$incomplete" -eq 0 && test "$failed" -eq 0
+      - name: Upload raw logs and case results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1211-payer-baseline-${{ matrix.mode }}
+          path: payer-baseline/
+          if-no-files-found: warn
