@@ -1,0 +1,54 @@
+name: ADE-1186 running layout and overlays
+on:
+  push:
+    branches: [real/ade-1186-metrics-old]
+permissions:
+  contents: read
+jobs:
+  trace:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_BROWSER_TIMINGS: "1"
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = 3929c959c78ea7c67564b23ab24730cf45e356f9
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Running layout and overlays
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' .github/workflows/ade-1186-metrics.yml ui/e2e/recovery-start.spec.ts ui/e2e/role-view-header.spec.ts)"
+          filter='ADE-1186 F3 running boxes RU'
+          cases=4 pngs=12 jsons=4
+          result=0
+          bash scripts/browser-e2e.sh ui/e2e/role-view-header.spec.ts \
+            --project=chromium --project=webkit --workers=1 --retries=0 \
+            --reporter=list --trace=retain-on-failure --grep "$filter" \
+            | tee f3-cases.log || result=$?
+          grep -E "Running $cases tests? using 1 worker" f3-cases.log
+          test "$(find artifacts/browser -name 'ade-1186-f3-*.png' | wc -l)" -eq "$pngs" || result=1
+          test "$(find artifacts/browser -name 'ade-1186-f3-*.json' | wc -l)" -eq "$jsons" || result=1
+          exit "$result"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-1186-metrics-old
+          path: artifacts/
+          if-no-files-found: error

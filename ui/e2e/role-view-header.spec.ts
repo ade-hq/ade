@@ -1,4 +1,12 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { shot } from "./support/core-build";
+import { writeFile } from "node:fs/promises";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import type { Result, ServerFrame } from "../src/ipc/wire";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
 import { en } from "../src/i18n/en";
@@ -721,7 +729,7 @@ async function expectResumableControlsFit(
   selectors: string,
   context: string,
 ) {
-  const layout = await surface.evaluate((element, selectors) => {
+  const { layout, boxes } = await surface.evaluate((element, selectors) => {
     const inside = (part: DOMRect, room: DOMRect) =>
       part.left >= room.left &&
       part.right <= room.right &&
@@ -803,16 +811,33 @@ async function expectResumableControlsFit(
         }
       }
     }
+    const terminal =
+      element.closest(".terminal-head") ??
+      element.querySelector(".terminal-head");
+    const boxes = {
+      compact: terminal?.hasAttribute("data-compact"),
+      room: room.toJSON(),
+      viewportWidth,
+      group: element
+        .querySelector(".role-views")
+        ?.getBoundingClientRect()
+        .toJSON(),
+      controls: parts.map(({ name, box }) => [name, box.toJSON()]),
+    };
     return {
-      horizontalOverflow: element.scrollWidth - element.clientWidth,
-      outside,
-      collisions,
-      crowdedTitle,
-      clippedIcons,
-      clippedLabels,
-      brokenWords,
+      boxes,
+      layout: {
+        horizontalOverflow: element.scrollWidth - element.clientWidth,
+        outside,
+        collisions,
+        crowdedTitle,
+        clippedIcons,
+        clippedLabels,
+        brokenWords,
+      },
     };
   }, selectors);
+  console.log("ADE1186 HEADER", context, JSON.stringify(boxes));
 
   expect.soft(layout, context).toEqual({
     horizontalOverflow: 0,
@@ -1188,4 +1213,408 @@ test("ADE-1186 compact launch warning clears after exit @webkit", async ({
   await expect(state).not.toHaveAttribute("data-launch", "unverified");
   await expect(buttons.getByRole("button")).toHaveCount(2);
   await expectResumableControlsFit(header, layoutParts, "after role update");
+});
+
+const f3Viewports = [
+  { width: 800, height: 900 },
+  { width: 430, height: 932 },
+] as const;
+const f3Compact = { width: 800, height: 600 };
+const f3DialogueLine = "Проверка завершена. Результаты готовы.";
+const f3Account = "Claude, основной";
+const f3Labels = ru.terminal;
+
+async function openF3RunningRole(
+  page: Page,
+  viewport: { width: number; height: number },
+) {
+  await page.setViewportSize(viewport);
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
+  const { running } = roleStates();
+  const agent = running.agent!;
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    terminals: [
+      {
+        ...running,
+        agent: {
+          ...agent,
+          session: { ...agent.session, verification: "verified" },
+        },
+      },
+    ],
+    roles: roles.map((role) =>
+      role.id === workerRole
+        ? {
+            ...role,
+            state: "running",
+            ...(role.control
+              ? { control: { ...role.control, launch: null } }
+              : {}),
+          }
+        : role,
+    ),
+    dialogueTurn: null,
+    dialogueItems: [
+      {
+        kind: "message",
+        offset: 0,
+        n: 0,
+        at: ago(1),
+        role: "assistant",
+        text: f3DialogueLine,
+        truncated: false,
+      },
+    ],
+  });
+  await page.goto(
+    "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+  );
+
+  const header = page.locator(".terminal-head[data-role]");
+  const views = header.getByRole("group", {
+    name: f3Labels.dialogue.views,
+    exact: true,
+  });
+  const dialogue = page.locator(".role-view-dialogue");
+  const selectView = async (name: string) => {
+    const button = views.getByRole("button", { name, exact: true });
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    if (name === f3Labels.dialogue.dialogueView) {
+      await expect(dialogue.getByRole("log")).toContainText(f3DialogueLine);
+      await expect(dialogue).toBeVisible();
+    } else {
+      await expect(dialogue).toBeHidden();
+    }
+    await f3Paint(page);
+  };
+  await expect(
+    header.locator(".terminal-tab[aria-selected=true]"),
+  ).toHaveAttribute("data-terminal", workerTerminal);
+  await expect(
+    header.getByRole("button", { name: f3Labels.role.stop, exact: true }),
+  ).toBeEnabled();
+  await expect(views.getByRole("button")).toHaveCount(3);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  return { header, selectView };
+}
+
+async function f3Paint(page: Page) {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+}
+
+const f3RunningParts = {
+  header: ".role-tab-header",
+  selectedTab: ".terminal-tab[aria-selected=true]",
+  accounts: ".tab-accounts-menu > button",
+  client: ".role-tab-title > .client-name",
+  state: ".role-tab-title > .role-tab-state",
+  facts: ".role-tab-metadata",
+  stop: ".role-tab-lead .role-tab-action > button",
+  more: ".role-tab-more",
+  plus: ".terminals-bar > .terminal-new",
+  chevron: ".terminals-bar > .more-menu > button",
+  switch: ".role-views",
+  terminal: '.role-views > [data-view="terminal"]',
+  dialogue: '.role-views > [data-view="dialogue"]',
+  letters: '.role-views > [data-view="letters"]',
+};
+const f3HitParts = [
+  "accounts",
+  "stop",
+  "more",
+  "plus",
+  "chevron",
+  "terminal",
+  "dialogue",
+  "letters",
+];
+
+function f3RunningLayout(header: Locator) {
+  return header.evaluate(
+    (head, { parts, hitParts }) => {
+      const origin = head.getBoundingClientRect();
+      const hitFailures: string[] = [];
+      const boxes: Record<
+        string,
+        { x: number; y: number; width: number; height: number } | null
+      > = {
+        terminalHead: {
+          x: origin.x + window.scrollX,
+          y: origin.y + window.scrollY,
+          width: origin.width,
+          height: origin.height,
+        },
+      };
+      for (const [name, selector] of Object.entries(parts)) {
+        const element = head.querySelector(selector);
+        const rect = element?.getBoundingClientRect();
+        boxes[name] =
+          rect?.width && rect.height
+            ? {
+                x: rect.x - origin.x,
+                y: rect.y - origin.y,
+                width: rect.width,
+                height: rect.height,
+              }
+            : null;
+        if (rect && hitParts.includes(name)) {
+          const hit = document.elementFromPoint(
+            rect.x + rect.width / 2,
+            rect.y + rect.height / 2,
+          );
+          if (!element?.contains(hit))
+            hitFailures.push(name + " hit " + (hit?.tagName ?? "nothing"));
+        }
+      }
+      return { boxes, hitFailures };
+    },
+    { parts: f3RunningParts, hitParts: f3HitParts },
+  );
+}
+
+function f3Stem(info: TestInfo, viewport: { width: number; height: number }) {
+  const size = viewport.width + "x" + viewport.height;
+  return ["ade-1186-f3", info.project.name, size].join("-");
+}
+
+async function f3Frame(page: Page, info: TestInfo, stem: string) {
+  await shot(page, {
+    path: info.outputPath(stem + ".png"),
+    animations: "disabled",
+    scale: "css",
+  });
+}
+
+async function checkF3Popup(
+  page: Page,
+  info: TestInfo,
+  stem: string,
+  trigger: Locator,
+  popup: Locator,
+  targetSelector: string,
+) {
+  await expect(trigger).toBeInViewport({ ratio: 1 });
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  const panelId = await trigger.getAttribute("aria-controls");
+  expect(panelId).toBeTruthy();
+  await expect(popup).toHaveAttribute("id", panelId!);
+  await expect(popup).toBeVisible();
+  await expect(popup.locator(targetSelector).first()).toBeVisible();
+  await f3Paint(page);
+
+  const proof = await popup.evaluate((panel, selector) => {
+    const bounds = panel.getBoundingClientRect();
+    const pane = document
+      .querySelector(".role-view-dialogue:not([hidden])")
+      ?.getBoundingClientRect();
+    const target = panel.querySelector(selector);
+    const content = target?.getBoundingClientRect();
+    const style = (panel as HTMLElement).style;
+    const overlap = pane
+      ? {
+          left: Math.max(bounds.left, pane.left, 0),
+          top: Math.max(bounds.top, pane.top, 0),
+          right: Math.min(bounds.right, pane.right, window.innerWidth),
+          bottom: Math.min(bounds.bottom, pane.bottom, window.innerHeight),
+        }
+      : null;
+    const overDialogue =
+      overlap && overlap.left < overlap.right && overlap.top < overlap.bottom
+        ? overlap
+        : null;
+    return {
+      bounds: bounds.toJSON(),
+      placed: { x: parseFloat(style.left), y: parseFloat(style.top) },
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      dialogue: pane?.toJSON() ?? null,
+      overDialogue,
+      dialogueHits: overDialogue
+        ? [0.25, 0.5, 0.75].map((fraction) =>
+            panel.contains(
+              document.elementFromPoint(
+                (overDialogue.left + overDialogue.right) / 2,
+                overDialogue.top +
+                  (overDialogue.bottom - overDialogue.top) * fraction,
+              ),
+            ),
+          )
+        : [],
+      contentHit: content
+        ? target?.contains(
+            document.elementFromPoint(
+              content.x + content.width / 2,
+              content.y + content.height / 2,
+            ),
+          )
+        : false,
+    };
+  }, targetSelector);
+  await writeFile(
+    info.outputPath(stem + ".json"),
+    JSON.stringify(proof, null, 2),
+  );
+  await f3Frame(page, info, stem);
+
+  expect.soft(proof.dialogue).not.toBeNull();
+  expect
+    .soft(proof.contentHit, "the panel content receives a pointer")
+    .toBe(true);
+  expect
+    .soft(proof.dialogueHits, "the panel wins the hit test over Dialogue")
+    .not.toContain(false);
+  expect
+    .soft(
+      Math.abs(proof.bounds.x - proof.placed.x),
+      "viewport x from placeUnder",
+    )
+    .toBeLessThanOrEqual(1);
+  expect
+    .soft(
+      Math.abs(proof.bounds.y - proof.placed.y),
+      "viewport y from placeUnder",
+    )
+    .toBeLessThanOrEqual(1);
+  expect.soft(proof.bounds.left).toBeGreaterThanOrEqual(7);
+  expect.soft(proof.bounds.top).toBeGreaterThanOrEqual(7);
+  expect.soft(proof.bounds.right).toBeLessThanOrEqual(proof.viewport.width - 7);
+  expect
+    .soft(proof.bounds.bottom)
+    .toBeLessThanOrEqual(proof.viewport.height - 7);
+}
+
+for (const viewport of f3Viewports) {
+  const size = viewport.width + "x" + viewport.height;
+
+  test("ADE-1186 F3 running boxes RU " + size, async ({ page }, info) => {
+    const { header, selectView } = await openF3RunningRole(page, viewport);
+    await expect(header).not.toHaveAttribute("data-compact", "");
+    const stem = f3Stem(info, viewport);
+    const frames = [];
+    for (const [view, name] of [
+      ["terminal", f3Labels.dialogue.terminalView],
+      ["dialogue", f3Labels.dialogue.dialogueView],
+      ["letters", f3Labels.letters.title],
+    ] as const) {
+      await selectView(name);
+      const viewportYBeforeReveal = (await header.boundingBox())?.y;
+      // Letters may scroll to the switch on a phone. Reveal the whole header
+      // for the hit test and retain the pre-scroll viewport position as well.
+      await header.scrollIntoViewIfNeeded();
+      frames.push({
+        view,
+        viewportYBeforeReveal,
+        ...(await f3RunningLayout(header)),
+      });
+      await writeFile(
+        info.outputPath(stem + "-running.json"),
+        JSON.stringify(frames, null, 2),
+      );
+      await f3Frame(page, info, stem + "-running-" + view);
+    }
+    const reference = frames[0]!.boxes;
+    for (const { view, boxes, hitFailures } of frames) {
+      expect.soft(hitFailures, view + " obstructed controls").toEqual([]);
+      for (const [name, box] of Object.entries(boxes)) {
+        expect.soft(box, view + " has " + name).not.toBeNull();
+        expect
+          .soft(box, view + " " + name + " keeps its box")
+          .toEqual(reference[name]);
+      }
+    }
+  });
+
+  for (const [name, label, triggerSelector, panelSelector, targetSelector] of [
+    [
+      "more",
+      f3Labels.role.more,
+      ".role-tab-more",
+      ".role-tab-menu",
+      ".role-menu-group .role-tab-action > button",
+    ],
+    [
+      "chevron",
+      f3Labels.withClient,
+      ".terminals-bar > .more-menu > button",
+      ".terminals-bar > .more-menu > .more-menu-list",
+      ".terminal-checkout .dropdown-button",
+    ],
+    [
+      "accounts",
+      ru.accounts.tabToggle,
+      ".tab-accounts-menu > button",
+      ".tab-accounts-menu > .more-menu-list",
+      ".tab-accounts",
+    ],
+  ] as const) {
+    test(
+      "ADE-1186 F3 Dialogue " + name + " RU " + size,
+      async ({ page }, info) => {
+        const { header, selectView } = await openF3RunningRole(page, viewport);
+        await expect(header).not.toHaveAttribute("data-compact", "");
+        await selectView(f3Labels.dialogue.dialogueView);
+        await header.scrollIntoViewIfNeeded();
+        const trigger = header.locator(triggerSelector);
+        await expect(trigger).toHaveAccessibleName(label);
+        const popup = header.locator(panelSelector);
+        await checkF3Popup(
+          page,
+          info,
+          f3Stem(info, viewport) + "-" + name,
+          trigger,
+          popup,
+          targetSelector,
+        );
+        if (name === "accounts")
+          await expect(popup.locator(".tab-accounts")).toContainText(f3Account);
+      },
+    );
+  }
+
+  test(
+    "ADE-1186 F3 Dialogue inline details RU " + size,
+    async ({ page }, info) => {
+      const { header, selectView } = await openF3RunningRole(page, viewport);
+      await expect(header).not.toHaveAttribute("data-compact", "");
+      await selectView(f3Labels.dialogue.dialogueView);
+      await expect(header.locator(".role-details")).toHaveCount(0);
+      await header.scrollIntoViewIfNeeded();
+      const facts = header.locator(
+        ".role-tab-row > .role-tab-who .role-tab-facts",
+      );
+      await expect(facts).toBeVisible();
+      await f3Frame(page, info, f3Stem(info, viewport) + "-inline-details");
+      await expect(facts).toBeInViewport({ ratio: 1 });
+      await expect(facts.locator(".role-tab-account dd")).toHaveText(f3Account);
+    },
+  );
+}
+
+test("ADE-1186 F3 Dialogue compact details RU 800x600", async ({
+  page,
+}, info) => {
+  const { header, selectView } = await openF3RunningRole(page, f3Compact);
+  await expect(header).toHaveAttribute("data-compact", "");
+  await selectView(f3Labels.dialogue.dialogueView);
+  await header.scrollIntoViewIfNeeded();
+  await checkF3Popup(
+    page,
+    info,
+    f3Stem(info, f3Compact) + "-compact-details",
+    header.getByRole("button", { name: f3Labels.role.details, exact: true }),
+    header.locator(".role-details > .more-menu-list"),
+    ".role-tab-account dd",
+  );
 });
