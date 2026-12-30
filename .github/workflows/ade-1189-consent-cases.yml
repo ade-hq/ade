@@ -1,0 +1,84 @@
+name: ADE-1189 Payer on confirmed start
+
+on:
+  push:
+    branches: [real/ade-1189-consent-cases]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Payer on confirmed start (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: baseline
+            mode: native
+            features: sandbox
+          - arm: baseline
+            mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "af7743db1a37ce090ac72679c692ac3a161f2b93"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Check the named cases once each
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          names=(
+            consent_first_codex_full_yes_refuses_a_changed_identity
+            consent_first_codex_unknown_yes_refuses_a_changed_plan
+            consent_saved_codex_full_yes_refuses_a_changed_plan
+            consent_saved_codex_unknown_yes_checks_the_same_payer_once
+            consent_unplanned_codex_full_yes_refuses_a_key
+            consent_unplanned_codex_unknown_yes_checks_the_same_payer_once
+            consent_plan_codex_unknown_yes_refuses_a_silent_payer
+            consent_plan_codex_full_yes_checks_the_same_payer_once
+            consent_plan_codex_full_yes_refuses_a_change_already_saved
+            consent_plan_codex_full_yes_starts_once_for_a_saved_payer_with_new_room
+            consent_codex_new_person_can_confirm_the_charge_warning_without_settings
+            consent_codex_returning_person_can_confirm_after_a_second_refusal_without_settings
+            consent_codex_same_person_back_checks_sign_in_before_a_new_yes
+            consent_codex_new_person_stays_answers_top_up_before_a_new_yes
+            consent_claude_full_yes_refuses_a_live_key
+            consent_saved_codex_unknown_yes_refuses_a_change_already_saved
+            consent_phone_full_yes_fences_the_owners_old_generation
+          )
+          expected=17
+          result=0
+          cargo test --locked -p ade-core --lib --features "$FEATURES" -- "${names[@]}" --show-output 2>&1 | tee cases.log || result=$?
+          grep -Ex "running $expected tests?" cases.log
+          for name in "${names[@]}"; do
+            test "$(grep -Fc "::$name ... " cases.log)" -eq 1
+          done
+          exit "$result"
