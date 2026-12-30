@@ -51,7 +51,10 @@ async fn inherited_limits_and_explicit_wait_survive_upgrade() {
         let db = Connection::open(path).unwrap();
         // Re-create the step 46 schema, before project thresholds.
         db.execute_batch(
-            "DROP TABLE IF EXISTS project_memory_sources;
+            "DROP TRIGGER IF EXISTS codex_task_starts_remove_project;
+             DROP TRIGGER IF EXISTS codex_task_starts_remove_role;
+             DROP TABLE IF EXISTS codex_task_starts;
+             DROP TABLE IF EXISTS project_memory_sources;
              DROP TABLE IF EXISTS gate_continuations;
              DROP TABLE IF EXISTS project_threshold_stops;
              DROP TABLE IF EXISTS project_limit_policy;

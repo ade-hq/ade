@@ -46,6 +46,7 @@ pub(crate) use wait::WaitSlot;
 
 pub(crate) use lifecycle::GateScope;
 pub(crate) use lifecycle::watch_dispatch_queue;
+pub(crate) use lifecycle::{list_codex_task_starts, watch_codex_task_starts};
 
 use std::{
     collections::HashMap,
@@ -143,6 +144,8 @@ pub(crate) struct Manager {
     unanswered: Mutex<HashMap<String, lifecycle::Unanswered>>,
     /// The agents of the queued tasks, as the first pass read each.
     seen_dispatches: Mutex<HashMap<String, lifecycle::First>>,
+    codex_task_orders: Mutex<HashMap<String, lifecycle::roles::codex_task_start::Runtime>>,
+    codex_hook_proof: crate::homes::codex_hooks::task_start::Cache,
     kept_off: Mutex<lifecycle::KeptOff>,
 }
 
@@ -1387,6 +1390,8 @@ impl Manager {
             standing: Default::default(),
             unanswered: Mutex::default(),
             seen_dispatches: Mutex::default(),
+            codex_task_orders: Mutex::default(),
+            codex_hook_proof: Default::default(),
             kept_off: Mutex::default(),
         }
     }

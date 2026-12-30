@@ -646,6 +646,37 @@ export type Wire = {
       result: Record<string, never>;
       idempotent: false;
     };
+    "agent.codex_task_starts": {
+      args: Record<string, never>;
+      result: {
+        starts: {
+          start_id: Common_Uuid7;
+          project_id: Common_Uuid7;
+          role_id: Common_Uuid7;
+          task_id: Common_Uuid7;
+          account_id?: Common_Uuid7;
+          setup_terminal_id?: Common_Uuid7;
+          state: "checking" | "waiting" | "declined" | "starting" | "reorder";
+          blocker?: Common_Error;
+        }[];
+      };
+      idempotent: false;
+    };
+    "agent.codex_task_start_action": {
+      args: {
+        start_id: Common_Uuid7;
+        action: "decline" | "proceed" | "cancel";
+      };
+      result: Record<string, never>;
+      idempotent: false;
+    };
+    "agent.codex_task_setup": {
+      args: {
+        start_id: Common_Uuid7;
+      };
+      result: Terminals_TerminalResult;
+      idempotent: true;
+    };
     "agent.relaunch": {
       args: Common_adapter_relaunch_args;
       result: Common_adapter_relaunch_result;
@@ -2503,6 +2534,14 @@ export type Common_refused_start_intent = {
   task?: Common_refused_start_task;
 };
 
+export type Common_Error = {
+  code: Common_ErrorCodeSyntax;
+  message: string;
+  retryable: boolean;
+  admitted: boolean;
+  details: Record<string, unknown>;
+};
+
 export type Common_adapter_relaunch_args = {
   local?: Common_LocalDestination;
   sandbox?: Common_SandboxMode;
@@ -4294,14 +4333,6 @@ export type Common_adapter_report_args = {
   };
 };
 
-export type Common_Error = {
-  code: Common_ErrorCodeSyntax;
-  message: string;
-  retryable: boolean;
-  admitted: boolean;
-  details: Record<string, unknown>;
-};
-
 export type Common_ErrorCode =
   | "bad_frame"
   | "frame_too_large"
@@ -5080,6 +5111,8 @@ export type Common_refused_start_task = {
   note?: Common_TaskText;
   continues?: Common_TaskContinues;
 };
+
+export type Common_ErrorCodeSyntax = string;
 
 export type Common_AdapterSessionMode = "new" | "resume";
 
@@ -6972,8 +7005,6 @@ export type Common_Grant = {
   ops: ("*" | Common_OpNameSyntax)[];
   scope: Common_Scope;
 };
-
-export type Common_ErrorCodeSyntax = string;
 
 export type Common_DetailsByCode = unknown &
   unknown &
