@@ -3792,7 +3792,6 @@ impl Run {
                 return Err(Exit::Rollback(not_resumable("unverified")));
             }
         } else {
-            self.target_is_live(target, &adapter).map_err(rollback)?;
         }
         let (row, role) = {
             let mut store = self.store.lock().expect("store poisoned");
