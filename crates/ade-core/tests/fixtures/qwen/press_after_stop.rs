@@ -81,6 +81,9 @@ fn says_yes(setup: &mut Setup, asked: &Value, cleared: bool) {
     assert_eq!(answer["ok"], true, "a fair yes was refused: {answer}");
     let (tab, record) = (setup.tab(), setup.record());
     setup.fixture.qw_wait_generation(&tab, first + 1);
+    poll("the second Qwen start", || {
+        (setup.launches.lock().unwrap().len() == 2).then_some(())
+    });
     setup.resumed(first + 1, &record);
     poll("the resumed session", || {
         let listed = setup.fixture.qw_tab(&tab);
@@ -359,6 +362,9 @@ fn a_press_after_a_yes_and_no_turn_asks_again() {
         assert_eq!(started["ok"], true, "a fair yes was refused: {started}");
         let tab = setup.tab();
         setup.fixture.qw_wait_generation(&tab, second + 1);
+        poll("the third Qwen start", || {
+            (setup.launches.lock().unwrap().len() >= 3).then_some(())
+        });
         assert_eq!(setup.launches.lock().unwrap().len(), 3, "{started}");
     }
 }
