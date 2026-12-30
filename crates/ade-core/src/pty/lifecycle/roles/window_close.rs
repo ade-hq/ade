@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::{
     store::{
-        StoreError,
+        Episode, StoreError,
         window_close::{RestoreList, RestoreRole, StopState},
     },
     wire::{
@@ -407,8 +407,19 @@ impl Manager {
         entry: &RestoreRole,
     ) -> Result<Option<(RestoreOutcome, bool)>> {
         let mut by_another = false;
-        let outcome = self.restore_role(service, store, entry, &mut by_another)?;
+        let outcome = self.restore_role(service, store, entry, &mut by_another, None)?;
         Ok(outcome.map(|outcome| (outcome, by_another)))
+    }
+
+    pub(crate) fn restore_window_retry(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        entry: &RestoreRole,
+        episode: &Episode,
+    ) -> Result<Option<RestoreOutcome>> {
+        let mut by_another = false;
+        self.restore_role(service, store, entry, &mut by_another, Some(episode))
     }
 
     fn restore_role(
@@ -417,6 +428,7 @@ impl Manager {
         store: &SharedStore,
         entry: &RestoreRole,
         by_another: &mut bool,
+        retry: Option<&Episode>,
     ) -> Result<Option<RestoreOutcome>> {
         if store
             .lock()
@@ -470,6 +482,13 @@ impl Manager {
             {
                 return Ok(Some(RestoreOutcome::Unavailable));
             }
+            if let Some(retry) = retry
+                && !service
+                    .window_retry_valid(&store, retry)
+                    .map_err(store_failure)?
+            {
+                return Ok(None);
+            }
             let location = role_location(service, &store, &project.id, &role_cwd(&row))?;
             if location.cwd != row.cwd_canonical {
                 return Ok(Some(RestoreOutcome::Unavailable));
@@ -501,7 +520,6 @@ impl Manager {
         let turn = repository_turn(service, store, &entry.project_id)?;
         let session = self.session(&row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        // Nothing tries again after this, so the start is left to the person.
         let mut waits = |cause: Failure| {
             if !super::super::queued_dispatch::held_by_limit(&cause) {
                 return Err(cause);
@@ -523,6 +541,13 @@ impl Manager {
                 },
             ))
         };
+        // Before its named reset, judge the retry from the stored reading without another question.
+        let limit_check = retry
+            .filter(|episode| episode.wait_due_at.is_some_and(|reset| reset > now()))
+            .map(|episode| gate::StartLimitCheck {
+                account: episode.account_id.as_deref(),
+                ..Default::default()
+            });
         let planned = plan_role(
             service,
             role,
@@ -538,7 +563,7 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
-                limit_check: None,
+                limit_check,
                 gates: Gates::StrictRestore,
                 codex_rights: None,
             },
@@ -547,14 +572,61 @@ impl Manager {
             Ok(launch) => launch,
             Err(cause) => return waits(cause),
         };
+        #[cfg(test)]
+        if retry.is_some() {
+            crate::pty::tests_hook::passes(
+                "after the window retry launch plan",
+                &entry.terminal_id,
+            );
+        }
         // Reusing the actual account need not change the role's saved preference.
         launch.saves_account = false;
-        // The person closed the window with this agent in it and has opened it again.
-        launch.by_person = true;
+        // The opening restore belongs to the person. A later check is unattended.
+        launch.by_person = retry.is_none();
+        if let Some(episode) = retry {
+            let (admission, account) = {
+                let db = store.lock().expect("store poisoned");
+                let admission = super::recovery::Admission::window_restore(&db, episode)?;
+                let id = admission.account_id();
+                let account = db
+                    .account(id)
+                    .map_err(store_failure)?
+                    .ok_or_else(|| not_found("account", id))?;
+                (admission, account)
+            };
+            let id = &account.account.id;
+            let billing_refused = || super::super::managed_plan::billing_unverified(id);
+            if account.account.has_no_plan() {
+                return Err(billing_refused());
+            }
+            // Antigravity still needs the dedicated proof enforced by launch_role.
+            if account.account.client != AccountClient::Antigravity {
+                let codex = super::recovery::continuation_billing(
+                    service,
+                    &account,
+                    resume.as_ref().and_then(|binding| binding.id.as_deref()),
+                )
+                .ok_or_else(billing_refused)?;
+                if !super::super::moves::pin_window_retry_billing_route(
+                    service,
+                    &account,
+                    &mut launch.plan,
+                    codex,
+                ) {
+                    return Err(billing_refused());
+                }
+            }
+            launch.recovery = Some(admission);
+            launch.plan.generation.continuation =
+                Some(crate::agents::continuation::Choice::NothingOpen);
+        }
         // Nobody has asked this agent for anything yet.
         launch.plan.generation.brought_back = true;
         if let Err(cause) = self.launch_role(service, store, None, &session, (launch, turn), false)
         {
+            if retry.is_some() {
+                return Err(cause);
+            }
             return waits(cause);
         }
         Ok(Some(if resume.is_none() {

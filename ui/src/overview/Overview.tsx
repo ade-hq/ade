@@ -251,6 +251,7 @@ function Blocks(props: {
         roles={props.coreTeam?.roster.roles() ?? []}
         terminals={props.coreTeam?.roster.terminals() ?? []}
         alone={Boolean(props.teamless)}
+        hasGit={props.project.state !== "not_a_repository"}
         ci={props.ci?.state}
       />
     ),

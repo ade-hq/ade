@@ -59,9 +59,9 @@ pub(crate) const MAX_ATTEMPTS: u32 = 3;
 const CRASH_EPISODES: u32 = 3;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// The absolute episode deadline after the qualifying stop.
-const DEADLINE_MS: i64 = 8 * DAY_MS;
+pub(crate) const DEADLINE_MS: i64 = 8 * DAY_MS;
 /// Probe delays while room stays unknown, each subject to the reader's interval.
-const PROBE_DELAYS_MS: [i64; 3] = [60_000, 300_000, 900_000];
+pub(crate) const PROBE_DELAYS_MS: [i64; 3] = [60_000, 300_000, 900_000];
 const FIRST_CHARGE_RECHECK_MS: i64 = 60_000;
 const CHARGE_RECHECK_MS: i64 = 300_000;
 const CHARGE_WAIT_NOTICE_MS: i64 = 30 * 60_000;
@@ -280,6 +280,7 @@ pub(crate) fn tick(service: &Arc<Service>) {
     };
     let mut stepped = false;
     let mut charge_waiters = false;
+    let mut restore_accounts = HashSet::new();
     for episode in episodes {
         if service.gate_restart_covers(&episode.terminal_id) {
             let guard = store.lock().expect("store poisoned");
@@ -291,6 +292,20 @@ pub(crate) fn tick(service: &Arc<Service>) {
                     continue;
                 }
             }
+        }
+        if episode.is_window_restore() && episode.state == EpisodeState::Waiting {
+            use super::window_close::retry;
+            let result = retry::ready(service, &store, &episode, at).and_then(|ready| {
+                if ready {
+                    stepped = true;
+                    retry::step(service, &store, episode, &mut restore_accounts)?;
+                }
+                Ok(())
+            });
+            if result.is_err() {
+                service.trace("window_close.retry_failed");
+            }
+            continue;
         }
         charge_waiters |= episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED);
         let due = match episode.state {
@@ -519,7 +534,12 @@ pub(crate) fn look_again_waiting(
 ) -> Result<()> {
     let at = now();
     for mut episode in store.open_episodes()? {
-        if episode.state == EpisodeState::Waiting && concerns(store, &episode) {
+        let window_before_reset =
+            episode.is_window_restore() && episode.wait_due_at.is_some_and(|reset| reset > at);
+        if episode.state == EpisodeState::Waiting
+            && !window_before_reset
+            && concerns(store, &episode)
+        {
             episode.due_at = Some(at);
             write(store, &episode, Vec::new())?;
         }
@@ -545,11 +565,18 @@ fn scan(
     settling: Option<&crate::store::gate_continuations::GateKey>,
 ) -> Result<Vec<(String, String)>> {
     let mut opened = Vec::new();
+    let restoring: HashSet<_> = store
+        .restore_list()?
+        .filter(|list| list.committed)
+        .into_iter()
+        .flat_map(|list| list.roles)
+        .map(|entry| entry.role_id)
+        .collect();
     for policy in store.recovery_policies()? {
         if policy.writer().is_none() || !(policy.on_reboot || policy.on_reset || policy.on_crash) {
             continue;
         }
-        if store.open_episode(&policy.role_id)?.is_some() {
+        if store.open_episode(&policy.role_id)?.is_some() || restoring.contains(&policy.role_id) {
             continue;
         }
         let Some(role) = store.role(&policy.role_id)? else {
@@ -806,6 +833,12 @@ pub(crate) fn brings_back(
     role: &str,
     generation: &GenerationRecord,
 ) -> Result<bool> {
+    if let Some(episode) = store.open_episode(role)?.filter(Episode::is_window_restore) {
+        return Ok(episode.state == EpisodeState::Waiting
+            && episode.current_generation == generation.n
+            && store.person_stop(role)?.is_none()
+            && store.window_restore_revision(role)? == Some(episode.revision));
+    }
     let Some(policy) = store
         .recovery_policy(role)?
         .filter(|policy| policy.authority == RecoveryAuthority::Ade)
@@ -1052,7 +1085,10 @@ fn settle_after_restart(
             }
             let policy = store.recovery_policy(&episode.role_id)?;
             let again = match &policy {
-                Some(policy) => classify(store, policy, &generation, drains, false)?,
+                Some(policy) if !episode.is_window_restore() => {
+                    classify(store, policy, &generation, drains, false)?
+                }
+                Some(_) => None,
                 None => None,
             };
             match again {
@@ -1829,6 +1865,16 @@ fn attempt_failed(
         return Ok(());
     }
     service.trace("recovery.attempt_failed");
+    if episode.is_window_restore() {
+        return finish_failed(
+            service,
+            store,
+            &mut episode,
+            &RecoveryEndReason::Unverified,
+            Vec::new(),
+            at,
+        );
+    }
     let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Proof, at);
     row.reason = Some(reason.into());
     row.op_id = episode.op_id.clone();
@@ -2585,7 +2631,9 @@ fn watch(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) ->
         return Ok(());
     };
     if generation.ended_at.is_some() {
-        if ends_again(&guard, &episode, &generation, &HashMap::new(), false)? {
+        if !episode.is_window_restore()
+            && ends_again(&guard, &episode, &generation, &HashMap::new(), false)?
+        {
             current.current_generation = target;
             current.state = EpisodeState::Waiting;
             current.confirmed_at = None;
@@ -2771,7 +2819,7 @@ fn write_recovered(
     })])
 }
 
-fn finish_failed(
+pub(super) fn finish_failed(
     service: &Service,
     store: &mut Store,
     episode: &mut Episode,
@@ -2945,6 +2993,9 @@ pub(super) fn commit_quit(
 /// Shows the work whose record changed with the end of this episode. A hold that stands without
 /// the recovery still has its end.
 pub(crate) fn called_off(service: &Service, store: &mut Store, episode: &Episode) {
+    if episode.is_window_restore() {
+        service.publish_window_retry(store, &episode.terminal_id);
+    }
     account_follows(service, store, &episode.terminal_id);
     if let Ok(Some((task, _))) = open_work(store, &episode.role_id) {
         crate::tasks::ended::show(service, store, &task);

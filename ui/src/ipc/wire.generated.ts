@@ -2064,6 +2064,7 @@ export type Common_Terminal = {
         };
   };
   waits?: Common_Waits;
+  next_check_at?: Common_Timestamp;
   restore_limit?: {
     resets_at: Common_Timestamp | null;
   };
@@ -4530,6 +4531,7 @@ export type Session_RestoreEntry = {
     | "started_new"
     | "removed"
     | "unavailable";
+  next_check_at?: Common_Timestamp;
   resets_at?: Common_Timestamp | null;
 };
 

@@ -133,13 +133,13 @@ export function StrictnessCard(props: {
   terminals: readonly Common_Terminal[];
   /** The project has one agent. */
   alone: boolean;
+  hasGit: boolean;
   ci?: CiReadState;
 }) {
   const notice = useNotice();
   const away = useAway();
   const core = useCore();
   const client = () => core?.terminalClient();
-  const allId = createUniqueId();
   const fieldId = createUniqueId();
   const hintId = createUniqueId();
   const rowId = createUniqueId();
@@ -186,13 +186,6 @@ export function StrictnessCard(props: {
       ? [...own, { branch: name }]
       : own;
   });
-  /** Who chose the project's step, where the closed line does not say it. */
-  const chosenBy = (held: Common_Strictness) => {
-    const read = shown();
-    return read && strictnessSummary(read, props.alone) !== whoChose(held, true)
-      ? whoChose(held)
-      : undefined;
-  };
   const lost = createMemo(() =>
     lostPlaces(shown() ?? { places: [], makers: [] }, props.alone),
   );
@@ -293,11 +286,10 @@ export function StrictnessCard(props: {
       props.terminals,
     );
 
-  const projectPicker = (label: string, id?: string) => (
+  const projectPicker = () => (
     <Dropdown<StepChoice>
       class="ov-strictness-steps"
-      id={id}
-      label={label}
+      label={props.alone || !props.hasGit ? text.title : text.allBranchesLabel}
       value={project()?.step ?? ""}
       options={stepOptions(project()?.step, facts())}
       disabled={away()}
@@ -334,14 +326,16 @@ export function StrictnessCard(props: {
       title={text.title}
       summary={(() => {
         const read = shown();
-        return read ? strictnessSummary(read, props.alone) : noValue;
+        return read
+          ? strictnessSummary(read, props.alone, props.hasGit)
+          : noValue;
       })()}
       expanded={expanded()}
       onToggle={() => {
         if (expanded()) setAdding(false);
         setExpanded(!expanded());
       }}
-      end={<Show when={shown()}>{projectPicker(text.title)}</Show>}
+      end={<Show when={shown()}>{projectPicker()}</Show>}
       outside={
         <>
           {/* Over an older reading too: it can be out of date. While the core
@@ -411,13 +405,15 @@ export function StrictnessCard(props: {
         <Show when={away()}>
           <p class="muted">{text.away}</p>
         </Show>
+        <Show when={project()} fallback={<p>{text.notChosenText}</p>}>
+          {(held) => (
+            <>
+              <p>{describeStep(held().step, facts(), "long")}</p>
+              <p class="muted">{checks(held())}</p>
+            </>
+          )}
+        </Show>
         <section class="ov-strictness-branches" aria-label={text.branches}>
-          <div class="settings-row">
-            <label class="settings-row-text" for={allId}>
-              {pickerText.all}
-            </label>
-            {projectPicker(pickerText.all, allId)}
-          </div>
           <For each={branches()} keyed={(row) => row.branch}>
             {(row) => (
               <>
@@ -563,25 +559,14 @@ export function StrictnessCard(props: {
             </div>
           </Show>
         </section>
-        <Show when={project()} fallback={<p>{text.notChosenText}</p>}>
-          {(held) => (
-            <>
-              <p>{describeStep(held().step, facts(), "long")}</p>
-              <p class="muted">{checks(held())}</p>
-              <Show when={chosenBy(held())}>
-                {(who) => <p class="muted">{who()}</p>}
-              </Show>
-              <Show
-                when={
-                  held().step === "careful" &&
-                  !props.alone &&
-                  (props.ci === "connect_github" || props.ci === "not_github")
-                }
-              >
-                <p class="muted">{text.noCi}</p>
-              </Show>
-            </>
-          )}
+        <Show
+          when={
+            project()?.step === "careful" &&
+            !props.alone &&
+            (props.ci === "connect_github" || props.ci === "not_github")
+          }
+        >
+          <p class="muted">{text.noCi}</p>
         </Show>
         <Show when={unread()}>{(line) => <p>{line()}</p>}</Show>
         {/* The list skips a step that cannot be chosen, for the keyboard and a

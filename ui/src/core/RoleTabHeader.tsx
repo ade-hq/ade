@@ -1632,6 +1632,22 @@ function createRoleTab(props: RoleTabHeaderProps) {
   const limitNoteId = createUniqueId();
   const limitNote = () => {
     if (props.sandbox) return undefined;
+    const next = restoreResetTime(props.terminal.next_check_at);
+    if (next) {
+      const copy = strings.windowClose;
+      const about = restoreLimit()
+        ? copy.waiting(
+            currentAccountLabel(),
+            restoreResetTime(restoreLimit()?.resets_at),
+          )
+        : copy.limitUnknown(currentAccountLabel(), false);
+      return {
+        line: `${about}. ${copy.nextCheck(next)}`,
+        restore: true,
+        limit: false,
+        describes: false,
+      };
+    }
     const wait = props.terminal.waits;
     if (wait && (undatedLimitWait(wait) || heldDispatchWait(wait))) {
       const reset = props.terminal.agent?.limit?.resets_at;
@@ -1650,6 +1666,21 @@ function createRoleTab(props: RoleTabHeaderProps) {
       return {
         line: letterLine(props.terminal),
         restore: false,
+        limit: false,
+        describes: false,
+      };
+    const unknownRestore = props.controls
+      .restoredRoles()
+      .find(
+        (entry) =>
+          entry.state === "limit_unknown" &&
+          entry.terminal_id === props.terminal.id &&
+          entry.generation === props.terminal.generation,
+      );
+    if (unknownRestore && !props.heldTask)
+      return {
+        line: strings.windowClose.limitUnknown(unknownRestore.account_label),
+        restore: true,
         limit: false,
         describes: false,
       };

@@ -440,6 +440,21 @@ impl Service {
         self.prepare_billing(row, cwd, env, codex, whose)
     }
 
+    /// Pin the payer of an idle window retry whose gates require fresh room.
+    pub(crate) fn prepare_window_retry_billing(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &mut Environment,
+        codex: CodexBilling<'_>,
+    ) -> bool {
+        !row.account.has_no_plan()
+            && !self.accounts.proofs.names_a_key(row)
+            && self
+                .route_shown(row, cwd, env, codex, Whose::AgentsOwn)
+                .is_ok()
+    }
+
     pub(crate) fn codex_resume_billing<'a>(
         &self,
         row: &AccountRecord,
