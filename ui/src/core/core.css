@@ -1910,9 +1910,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
     &:has(.role-summary > .deaf-mark) {
       /* Keep Details, the mark and the full state together before the actions. */
       .role-tab-row > .role-summary {
-        --summary-start: 0px;
         grid-area: 1 / 1 / auto / -1;
-        row-gap: var(--space-2);
 
         > :is(.deaf-mark, .role-tab-state) {
           margin-block: 0;
@@ -1920,6 +1918,8 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
         > .role-tab-state {
           flex-shrink: 0;
+          max-inline-size: 100%;
+          white-space: normal;
         }
       }
 

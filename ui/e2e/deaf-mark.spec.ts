@@ -366,6 +366,9 @@ test.describe("the low header", () => {
       },
       async ({ page }) => {
         const labels = catalog.terminal.role;
+        const minutes = 12_345;
+        const now = Date.now();
+        await page.clock.setFixedTime(now);
         await stand(page, "worker", [task], deaf, false, language);
         await page.goto(tabUrl);
 
@@ -414,8 +417,15 @@ test.describe("the low header", () => {
             };
             const markSelector = ".role-summary > .deaf-mark";
             const stateSelector = ".role-summary > .role-tab-state";
+            const summaryBox = card.querySelector(".role-summary")!;
+            const summaryStyle = getComputedStyle(summaryBox);
             return {
               card: bounds(card),
+              roomRight:
+                summaryBox.getBoundingClientRect().right -
+                parseFloat(summaryStyle.paddingRight) -
+                parseFloat(summaryStyle.borderRightWidth),
+              gap: parseFloat(summaryStyle.columnGap),
               details: box(".role-summary > .role-details > button"),
               upper: box(markSelector),
               lower: box(stateSelector),
@@ -477,6 +487,35 @@ test.describe("the low header", () => {
         const idle = await measure();
         whole(idle);
         alongside(idle);
+
+        // A command can keep running after the agent's turn ends.
+        await publishTerminal(page, {
+          ...deaf,
+          background: {
+            kind: "command",
+            since: new Date(now - minutes * 60_000).toISOString(),
+          },
+        });
+        await expect(state).toHaveText(labels.background.commandFor(minutes));
+        await expectReadable();
+        const long = await measure();
+        whole(long);
+        const { upper, lower, controls } = long;
+        const wrapped = lower.y >= upper.bottom;
+        expect(wrapped).toBe(
+          lower.width > long.roomRight - upper.right - long.gap,
+        );
+        if (wrapped) {
+          const firstControl = Math.min(...controls.map(({ y }) => y));
+          const between = lower.y - upper.bottom;
+          const below = firstControl - lower.bottom;
+          expect(between).toBeGreaterThan(0);
+          expect(Math.abs(lower.x - upper.x)).toBeLessThanOrEqual(1);
+          expect(below).toBeGreaterThanOrEqual(between - 3);
+          expect(below).toBeLessThanOrEqual(between + 3);
+        } else {
+          alongside(long);
+        }
       },
     );
   }
