@@ -2556,7 +2556,10 @@ fn prepare_sandbox(
     };
     if plain_codex {
         let linked = codex_storage::linked_grants(platform, &storage[0], spec)?;
-        storage.extend(linked);
+        storage.extend(linked.directories);
+        if let Some(setting) = linked.sqlite_override {
+            spec.args.splice(0..0, ["-c".into(), setting.into()]);
+        }
     }
     let ade_platform::EndpointAddress::UnixSocket(socket) =
         platform.ipc.address().map_err(spawn_failure)?

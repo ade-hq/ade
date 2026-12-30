@@ -7,13 +7,20 @@ use std::{
 use ade_platform::{LaunchSpec, Platform};
 use serde_json::json;
 
-use crate::wire::common::ErrorCode;
+use crate::{
+    accounts::{CODEX_SQLITE_VARIABLE, codex::linked_directory},
+    wire::common::ErrorCode,
+};
 
 use super::{Failure, Result, error, worktree_sandbox::codex_config};
 
 const LINK_NAMES: [&str; 3] = ["sessions", "archived_sessions", "thread-writer-locks"];
 const SQLITE_SETTING: &str = "sqlite_home";
-const SQLITE_ENV: &str = "CODEX_SQLITE_HOME";
+
+pub(super) struct LinkedStorage {
+    pub directories: Vec<PathBuf>,
+    pub sqlite_override: Option<String>,
+}
 
 fn refused(reason: &str, storage: &str, detail: String) -> Failure {
     error(
@@ -58,7 +65,7 @@ pub(super) fn linked_grants(
     platform: &Platform,
     home: &Path,
     spec: &LaunchSpec,
-) -> Result<Vec<PathBuf>> {
+) -> Result<LinkedStorage> {
     let default_home = platform.paths.home().join(".codex");
     let mut grants = Vec::new();
     for name in LINK_NAMES {
@@ -74,48 +81,51 @@ pub(super) fn linked_grants(
         if !metadata.is_symlink() {
             return Err(not_writable(name));
         }
-        let target_error = |err: io::Error| match err.kind() {
-            io::ErrorKind::NotFound => missing(name),
-            io::ErrorKind::PermissionDenied => not_writable(name),
-            _ => other_place(name),
-        };
-        let target = link.canonicalize().map_err(target_error)?;
-        if target != default_home.join(name) {
-            return Err(other_place(name));
-        }
-        if !target.symlink_metadata().map_err(target_error)?.is_dir()
-            || !platform.sandbox.writable_directory(&target)
-        {
+        let target =
+            linked_directory(home, &default_home, name).map_err(|err| match err.kind() {
+                io::ErrorKind::NotFound => missing(name),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory => {
+                    not_writable(name)
+                }
+                _ => other_place(name),
+            })?;
+        if !platform.sandbox.writable_directory(&target) {
             return Err(not_writable(name));
         }
         grants.push(target);
     }
-    if !grants.is_empty() {
-        check_sqlite(platform, home, &grants, spec)?;
-    }
-    Ok(grants)
+    let sqlite_override = if grants.is_empty() {
+        None
+    } else {
+        check_sqlite(platform, home, &default_home, &grants, spec)?
+    };
+    Ok(LinkedStorage {
+        directories: grants,
+        sqlite_override,
+    })
 }
 
 fn check_sqlite(
     platform: &Platform,
     home: &Path,
+    default_home: &Path,
     grants: &[PathBuf],
     spec: &LaunchSpec,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let config = codex_config(home).ok().flatten();
     let setting = config
         .as_ref()
         .and_then(|config| config.get(SQLITE_SETTING));
-    let inherited = spec.env.get(OsStr::new(SQLITE_ENV));
+    let inherited = spec.env.get(OsStr::new(CODEX_SQLITE_VARIABLE));
     let (name, path, relative_to) = if let Some(setting) = setting {
         let Some(path) = setting.as_str().filter(|path| !path.is_empty()) else {
-            return Ok(());
+            return Ok(None);
         };
         (SQLITE_SETTING, Path::new(path), home)
     } else if let Some(path) = inherited.filter(|path| !path.is_empty()) {
-        (SQLITE_ENV, Path::new(path), spec.cwd.as_path())
+        (CODEX_SQLITE_VARIABLE, Path::new(path), spec.cwd.as_path())
     } else {
-        return Ok(());
+        return Ok(None);
     };
     let path = match path.strip_prefix("~") {
         Ok(suffix) => platform.paths.home().join(suffix),
@@ -133,20 +143,31 @@ fn check_sqlite(
         }
     }
     let Ok(path) = platform.paths.canonicalize(&normalized) else {
-        return Ok(());
+        return Ok(None);
     };
     if [home, &spec.cwd]
         .into_iter()
         .chain(grants.iter().map(PathBuf::as_path))
         .any(|root| path.as_path().starts_with(root))
     {
-        return Ok(());
+        return Ok(None);
     }
-    Err(refused(
-        "setting",
-        name,
-        format!(
-            "Codex keeps its database elsewhere (setting {name}), where the sandbox gives no access."
-        ),
-    ))
+    let outside = || {
+        refused(
+            "setting",
+            name,
+            format!(
+                "Codex keeps its database elsewhere (setting {name}), where the sandbox gives no access."
+            ),
+        )
+    };
+    if path.as_path() != default_home {
+        return Err(outside());
+    }
+    // The CLI override wins over both config.toml and the environment fallback.
+    let home = home.to_str().ok_or_else(outside)?;
+    Ok(Some(format!(
+        "{SQLITE_SETTING}={}",
+        toml::Value::String(home.into())
+    )))
 }
