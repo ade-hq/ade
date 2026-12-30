@@ -327,7 +327,9 @@ impl Stopped<'_> {
             Self::Gate(Gate::OverflowMaximum, limit, label) => {
                 format!("{label} exceeded the {limit}% overflow maximum")
             }
-            Self::Gate(Gate::ProjectThreshold, used, _) => format!("{used}% used"),
+            Self::Gate(Gate::ProjectThreshold, used, label) => {
+                format!("{label} reached the project's threshold, {used}%")
+            }
             Self::Gate(Gate::VendorLimit, _, label) => format!("{label} reached its vendor limit"),
             Self::Removed(Some(label)) => format!("{label} left the project account plan"),
             Self::Removed(None) => "this role's account was removed from adehq".into(),
@@ -365,7 +367,9 @@ impl Stopped<'_> {
             Self::Gate(Gate::OverflowMaximum, limit, label) => {
                 format!("на резервном аккаунте {label} превышен порог {limit}\u{a0}%")
             }
-            Self::Gate(Gate::ProjectThreshold, used, _) => format!("израсходовано {used}\u{a0}%"),
+            Self::Gate(Gate::ProjectThreshold, used, label) => {
+                format!("аккаунт {label} дошёл до порога проекта, {used}\u{a0}%")
+            }
             Self::Gate(Gate::VendorLimit, _, label) => {
                 format!("лимит аккаунта {label} исчерпан")
             }

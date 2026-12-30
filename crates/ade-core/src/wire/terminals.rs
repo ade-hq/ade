@@ -284,13 +284,19 @@ impl Terminal {
             });
     }
 
-    pub(crate) fn stopped_at_vendor_limit(&self) -> bool {
+    pub(crate) fn stopped_at_limit(&self) -> bool {
+        self.agent
+            .as_ref()
+            .is_some_and(|agent| self.stopped_at_limit_with(&agent.binding))
+    }
+
+    pub(crate) fn stopped_at_limit_with(&self, binding: &super::agents::AdapterBinding) -> bool {
+        use super::accounts::LimitGateKind::{ProjectThreshold, VendorLimit};
         matches!(self.state, State::Exited | State::Lost)
-            && self
-                .agent
+            && binding
+                .gate_stop
                 .as_ref()
-                .and_then(|agent| agent.binding.gate_stop.as_ref())
-                .is_some_and(|stop| stop.gate == super::accounts::LimitGateKind::VendorLimit)
+                .is_some_and(|stop| matches!(stop.gate, VendorLimit | ProjectThreshold))
     }
 }
 

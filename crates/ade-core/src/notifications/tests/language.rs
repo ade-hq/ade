@@ -290,6 +290,14 @@ fn a_stop_of_the_core_says_why() {
             again,
         ),
         (
+            Stopped::Gate(LimitGateKind::ProjectThreshold, 99, "Work"),
+            [
+                "Stopped at the end of its turn: Work reached the project's threshold, 99%",
+                "Остановлен в конце хода: аккаунт Work дошёл до порога проекта, 99\u{a0}%",
+            ],
+            again,
+        ),
+        (
             Stopped::Gate(VendorLimit, 100, "Work"),
             [
                 "Stopped at the end of its turn: Work reached its vendor limit",

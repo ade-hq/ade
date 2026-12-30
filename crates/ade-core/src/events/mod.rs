@@ -54,7 +54,7 @@ struct StoppedLimitView {
 
 impl StoppedLimitView {
     fn of(terminal: &Terminal) -> Option<Self> {
-        terminal.stopped_at_vendor_limit().then(|| Self {
+        terminal.stopped_at_limit().then(|| Self {
             generation: terminal.generation,
             answer: terminal.limit_goes_on,
             room: terminal.limit_room,

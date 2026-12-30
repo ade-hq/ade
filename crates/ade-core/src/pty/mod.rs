@@ -1931,15 +1931,7 @@ impl Manager {
             terminal.restore_limit = store
                 .restore_limit(&terminal.id, terminal.generation)?
                 .map(|resets_at| crate::wire::terminals::RestoreLimit { resets_at });
-            if matches!(terminal.state, State::Exited | State::Lost)
-                && binding.gate_stop.as_ref().is_some_and(|stop| {
-                    matches!(
-                        stop.gate,
-                        crate::wire::accounts::LimitGateKind::VendorLimit
-                            | crate::wire::accounts::LimitGateKind::ProjectThreshold
-                    )
-                })
-            {
+            if terminal.stopped_at_limit_with(binding) {
                 let account = terminal
                     .accounts
                     .as_deref()
@@ -2585,7 +2577,7 @@ impl Manager {
             return Ok(None);
         }
         let view = self.load_view(service, store, row.clone())?;
-        Ok(view.stopped_at_vendor_limit().then_some(view))
+        Ok(view.stopped_at_limit().then_some(view))
     }
 
     pub(crate) fn publish_limit_answer_change(
