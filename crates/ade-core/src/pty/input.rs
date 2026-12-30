@@ -351,6 +351,14 @@ impl Writer {
         queue.line.report(report);
     }
 
+    #[cfg(test)]
+    pub(super) fn test_clear_mail_draft(&self) {
+        let mut queue = self.state.lock().expect("PTY input poisoned");
+        assert!(queue.line.stands());
+        assert_eq!(queue.bytes, 0);
+        queue.line = Line::default();
+    }
+
     pub fn stop_after_return(&self, position: u64) -> bool {
         self.stop_at_position(position, None)
     }
