@@ -3,6 +3,7 @@
 use super::*;
 
 mod after_reset;
+mod antigravity_retry;
 mod brought_back;
 mod vendor_cutoff;
 
@@ -1289,6 +1290,49 @@ mod refusals {
         window.tick().await;
         assert_eq!(window.questions(), 2, "nobody tried again");
         window.back_once("nobody tried again").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claude_window_retry_is_only_brought_back_until_the_person_writes() {
+        if !can_ask_claude() {
+            return;
+        }
+        let window = Window::reopen(&["worker"], false, None).await;
+        let worker = &window.workers[0];
+        assert!(!payer_files::is_only_brought_back(
+            &window.core,
+            &worker.terminal
+        ));
+
+        window.room();
+        window.make_due();
+        window.tick().await;
+        let back = terminal_generation(&window.core, &worker.terminal, 2)
+            .expect("the window retry did not start Claude");
+        let launch = last_launch(&window.core);
+        assert_resume(&launch, &window.pair.first, &worker.launch);
+        assert!(
+            first_message(&launch).is_none(),
+            "the window return typed a line"
+        );
+        let mut peer = verified_claude(&window.core, &back, &launch, true).await;
+        assert!(
+            payer_files::is_only_brought_back(&window.core, &back),
+            "the unattended retry lost brought_back before the person wrote"
+        );
+
+        window
+            .core
+            .service()
+            .pty
+            .test_type(back["id"].as_str().unwrap(), b"Go on\r");
+        let prompt = json!({"hook_event_name":"UserPromptSubmit", "prompt":"Go on",
+            "session_id":launch.session});
+        hook(&mut peer, &back, "UserPromptSubmit", prompt).await;
+        wait("the person's write clears brought_back", || {
+            (!payer_files::is_only_brought_back(&window.core, &back)).then_some(())
+        })
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
