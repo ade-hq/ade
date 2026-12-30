@@ -22,6 +22,9 @@ import {
   workerRole,
   workerTerminal,
 } from "./support/control-core";
+import { expectColumns } from "./support/columns";
+import { shot } from "./support/core-build";
+import { nothingWaits } from "./support/waiting-core";
 
 function roleStates() {
   const source = terminals.find((terminal) => terminal.id === workerTerminal)!;
@@ -711,6 +714,150 @@ for (const [language, catalog] of [
         // A visible box can still be underneath another control.
         await details.click({ trial: true });
       }
+    },
+  );
+}
+
+// Disposable hosted capture for ADE-1186 v7.
+const captureViewports = [
+  { locale: "ru", width: 800, height: 600 },
+  { locale: "en", width: 800, height: 600 },
+  { locale: "ru", width: 1200, height: 950 },
+  { locale: "ru", width: 1440, height: 950 },
+] as const;
+
+for (const { locale, width, height } of captureViewports) {
+  test(
+    `ADE-1186 capture ${locale} ${width}x${height}`,
+    { tag: "@webkit" },
+    async ({ page }, info) => {
+      await page.setViewportSize({ width, height });
+      await page.addInitScript((language) => {
+        localStorage.setItem("ade.ui.language.v1", language);
+      }, locale);
+
+      const { running, stopped } = roleStates();
+      const states =
+        height === 600
+          ? (["stopped"] as const)
+          : (["running", "stopped"] as const);
+      const initial = height === 600 ? stopped : running;
+      const labels = locale === "ru" ? ru : en;
+      const prompt =
+        locale === "ru"
+          ? "Проверь поиск по архиву."
+          : "Check the archive search.";
+      const reply =
+        locale === "ru"
+          ? "Проверил поиск по архиву. Дубликатов больше нет."
+          : "I checked the archive search. There are no duplicates.";
+      const letter =
+        locale === "ru"
+          ? "Результаты проверки можно передать на ревью."
+          : "The results are ready for review.";
+      const { waiting, approvals } = nothingWaits();
+      await addControlCore(page, {
+        available: true,
+        approvals,
+        sessions: [],
+        consents: [],
+        waiting: {
+          ...waiting,
+          terminals: [initial],
+          roleMail: { pageSize: 30, updates: [] },
+          thread: [
+            {
+              id: "01a254bc-f780-7041-8041-000000001186",
+              project_id: teamId,
+              origin: {
+                installation_id: "01a254bc-f780-7041-8041-000000000001",
+              },
+              task_id: null,
+              kind: "note",
+              notice: null,
+              from: { kind: "role", role_id: leadRole },
+              to: { kind: "role", role_id: workerRole },
+              text: letter,
+              sent_at: ago(1),
+              reply_to: null,
+              delivery: {
+                state: "delivered",
+                reach: "on_read",
+                deliveries: 1,
+                delivered_at: ago(1),
+                acked_at: null,
+                failed: null,
+                nudge: null,
+              },
+            },
+          ],
+        },
+        terminalSnapshot: "$ git status --short\r\n M src/search.ts\r\n$ ",
+        dialogueTurn: null,
+        dialogueItems: [prompt, reply].map((text, index) => ({
+          kind: "message",
+          role: index === 0 ? "user" : "assistant",
+          text,
+          offset: index * 100,
+          n: 0,
+          at: ago(3 - index),
+          truncated: false,
+        })),
+      });
+      await page.goto(
+        "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+      );
+
+      const header = page.locator(".terminal-head");
+      await expect(
+        header.locator(".terminal-tab[aria-selected=true]"),
+      ).toHaveAttribute("data-terminal", workerTerminal);
+      const stop = header.getByRole("button", {
+        name: labels.terminal.role.stop,
+        exact: true,
+      });
+      const terminal = page.locator(".role-view-terminal");
+      const dialogue = page.locator(".role-view-dialogue");
+      const mail = page.locator(".agent-letters");
+      for (const state of states) {
+        if (state === "running") {
+          await expect(stop).toBeVisible();
+        } else if (initial !== stopped) {
+          await publishTerminal(page, stopped);
+          await expect(stop).toHaveCount(0);
+        }
+
+        for (const view of ["terminal", "dialogue", "letters"] as const) {
+          const button = header.locator(`.role-views > [data-view="${view}"]`);
+          await button.click();
+          await expect(button).toHaveAttribute("aria-pressed", "true");
+
+          if (view === "terminal") {
+            await expect(dialogue).toBeHidden();
+            if (state === "running")
+              await expect(
+                terminal.locator(".terminal-screen"),
+              ).toHaveAttribute("data-attachment", "attached");
+            else await expect(terminal.locator(".stopped-role")).toBeVisible();
+          } else if (view === "dialogue") {
+            await expect(
+              dialogue.getByText(reply, { exact: true }),
+            ).toBeVisible();
+          } else {
+            await expect(mail.getByText(letter, { exact: true })).toBeVisible();
+          }
+
+          await header.scrollIntoViewIfNeeded();
+          await page.evaluate(() => document.fonts.ready);
+          await shot(page, {
+            path: info.outputPath(
+              `ade-1186-${locale}-${width}x${height}-${state}-${view}.png`,
+            ),
+            animations: "disabled",
+          });
+        }
+      }
+      await expectColumns(page);
     },
   );
 }

@@ -699,6 +699,8 @@ export type ControlSetup = {
   /** The roles and tabs of this core, in place of the shared ones. */
   roles?: Common_AdapterRole[];
   terminals?: Common_Terminal[];
+  /** Optional terminal output for the disposable ADE-1186 capture. */
+  terminalSnapshot?: string;
   /**
    * What `agent.start` and `agent.relaunch` answer, in order. Without it the
    * bridge refuses both. The requests are recorded with the control ones.
@@ -955,6 +957,7 @@ function controlBridge(setup: BridgeSetup) {
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
   let ev = 1;
+  let captureStream = 0;
   // While true the window's reconnects fail.
   let offline = false;
   const requests: { op: string; args: unknown }[] = [];
@@ -1799,6 +1802,55 @@ function controlBridge(setup: BridgeSetup) {
         });
       case "events.unsubscribe":
         return reply(id, {});
+      case "terminal.attach": {
+        if (setup.terminalSnapshot === undefined) break;
+        const terminal = setup.terminals.find(
+          ({ id }) => id === args.terminal_id,
+        );
+        if (!terminal) return refuse(id, "not_found");
+        const stream = ++captureStream;
+        const bytes = encoder.encode(setup.terminalSnapshot);
+        reply(id, {
+          stream,
+          mode: args.mode ?? "control",
+          mode_used: "snapshot",
+          generation: terminal.generation,
+          state: terminal.state,
+          size: terminal.size,
+          output_epoch: terminal.output_epoch,
+          seq_head: bytes.length,
+        });
+        send({
+          t: "evt",
+          stream,
+          name: "stream.snapshot",
+          data: {
+            snap: 1,
+            seq: bytes.length,
+            generation: terminal.generation,
+            ...terminal.size,
+            encoding: "vt-replay-1",
+            bytes: bytes.length,
+          },
+        });
+        // Match the snapshot framing in role-tab.spec.ts.
+        const message = new Uint8Array(17 + bytes.length);
+        message[0] = 1;
+        const header = new DataView(message.buffer, 1);
+        header.setUint8(0, 2);
+        header.setUint8(1, 1);
+        header.setUint32(4, stream);
+        header.setBigUint64(8, BigInt(bytes.length));
+        message.set(bytes, 17);
+        channel?.({ index: index++, message });
+        return;
+      }
+      case "terminal.detach":
+        if (setup.terminalSnapshot === undefined) break;
+        return reply(id, {});
+      case "terminal.resize":
+        if (setup.terminalSnapshot === undefined) break;
+        return reply(id, { size: { cols: args.cols, rows: args.rows } });
       case "terminal.list":
         return reply(id, { terminals: setup.terminals });
       case "worktree.list":

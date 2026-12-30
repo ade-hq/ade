@@ -20,6 +20,7 @@ import {
   workerRole,
   workerTerminal,
 } from "./support/control-core";
+import { shot } from "./support/core-build";
 import { everythingWaits, nothingWaits } from "./support/waiting-core";
 
 const words = ru.terminal.role;
@@ -364,8 +365,11 @@ test.describe("the low header", () => {
           description: "The localized mark and state have different widths.",
         },
       },
-      async ({ page }) => {
+      async ({ page }, info) => {
         const labels = catalog.terminal.role;
+        const minutes = 12_345;
+        const now = Date.now();
+        await page.clock.setFixedTime(now);
         await stand(page, "worker", [task], deaf, false, language);
         await page.goto(tabUrl);
 
@@ -414,8 +418,15 @@ test.describe("the low header", () => {
             };
             const markSelector = ".role-summary > .deaf-mark";
             const stateSelector = ".role-summary > .role-tab-state";
+            const summaryBox = card.querySelector(".role-summary")!;
+            const summaryStyle = getComputedStyle(summaryBox);
             return {
               card: bounds(card),
+              roomRight:
+                summaryBox.getBoundingClientRect().right -
+                parseFloat(summaryStyle.paddingRight) -
+                parseFloat(summaryStyle.borderRightWidth),
+              gap: parseFloat(summaryStyle.columnGap),
               details: box(".role-summary > .role-details > button"),
               upper: box(markSelector),
               lower: box(stateSelector),
@@ -474,9 +485,49 @@ test.describe("the low header", () => {
         await expect(state).toHaveText(labels.state.waiting_input);
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await expectReadable();
+        await shot(page, {
+          path: info.outputPath(`ade-1186-mark-deaf-${language}-800x600.png`),
+          animations: "disabled",
+          scale: "css",
+        });
         const idle = await measure();
         whole(idle);
         alongside(idle);
+        // A command can keep running after the agent's turn ends.
+        await publishTerminal(page, {
+          ...deaf,
+          background: {
+            kind: "command",
+            since: new Date(now - minutes * 60_000).toISOString(),
+          },
+        });
+        const longText = labels.background.commandFor(minutes);
+        await expect(state).toHaveText(longText);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const long = await measure();
+        console.log("ADE-1186 800×600 marked state", {
+          language,
+          text: longText,
+          stateWidth: long.lower.width,
+          markWidth: long.upper.width,
+          gap: long.gap,
+          roomAfterMark: long.roomRight - long.upper.right - long.gap,
+          stateOnOwnRow: long.lower.y >= long.upper.bottom,
+        });
+        await expectReadable();
+        whole(long);
+        const { upper, lower, controls } = long;
+        const firstControl = Math.min(...controls.map(({ y }) => y));
+        const between = lower!.y - (upper!.y + upper!.height);
+        const below = firstControl - (lower!.y + lower!.height);
+        if (lower.y >= upper.bottom) {
+          expect(between).toBeGreaterThan(0);
+          expect(Math.abs(lower!.x - upper!.x)).toBeLessThanOrEqual(1);
+          expect(below).toBeGreaterThanOrEqual(between - 3);
+          expect(below).toBeLessThanOrEqual(between + 3);
+        } else {
+          alongside(long);
+        }
       },
     );
   }
