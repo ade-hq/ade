@@ -356,7 +356,7 @@ test.describe("the low header", () => {
     ["en", en],
   ] as const) {
     test(
-      `the mark and state fit before the header controls (${language})`,
+      `the mark and state fit below the header controls (${language})`,
       {
         tag: "@webkit",
         annotation: {
@@ -456,16 +456,17 @@ test.describe("the low header", () => {
             expect(item.y).toBeGreaterThanOrEqual(card.y);
             expect(item.bottom).toBeLessThanOrEqual(card.bottom);
           }
-          expect(details.right).toBeLessThanOrEqual(upper.x);
-          expect(details.y).toBeLessThan(upper.bottom);
-          expect(upper.y).toBeLessThan(details.bottom);
-          const summaryBottom = Math.max(
+          for (const control of controls) {
+            expect(details.right).toBeLessThanOrEqual(control.x);
+            expect(details.y).toBeLessThan(control.bottom);
+            expect(control.y).toBeLessThan(details.bottom);
+          }
+          const rowBottom = Math.max(
             details.bottom,
-            upper.bottom,
-            lower.bottom,
+            ...controls.map(({ bottom }) => bottom),
           );
-          for (const control of controls)
-            expect(control.y).toBeGreaterThanOrEqual(summaryBottom);
+          expect(upper.y).toBeGreaterThanOrEqual(rowBottom);
+          expect(lower.y).toBeGreaterThanOrEqual(rowBottom);
         }
         function alongside({ upper, lower }: Layout) {
           expect(lower.x - upper.right).toBeGreaterThanOrEqual(0);
@@ -500,15 +501,14 @@ test.describe("the low header", () => {
         await expectReadable();
         const long = await measure();
         whole(long);
-        const { upper, lower, controls } = long;
+        const { upper, lower, card } = long;
         const wrapped = lower.y >= upper.bottom;
         expect(wrapped).toBe(
           lower.width > long.roomRight - upper.right - long.gap,
         );
         if (wrapped) {
-          const firstControl = Math.min(...controls.map(({ y }) => y));
           const between = lower.y - upper.bottom;
-          const below = firstControl - lower.bottom;
+          const below = card.bottom - lower.bottom;
           expect(between).toBeGreaterThan(0);
           expect(Math.abs(lower.x - upper.x)).toBeLessThanOrEqual(1);
           expect(below).toBeGreaterThanOrEqual(between - 3);

@@ -801,8 +801,18 @@ async function expectResumableControlsFit(
       const label = part.querySelector(".role-action-label") ?? part;
       const labelBox = label.getBoundingClientRect();
       if (label !== part) {
-        if (!inside(labelBox, box)) clippedLabels.push(name);
-        const icon = part.querySelector("svg.icon")?.getBoundingClientRect();
+        const image = part.querySelector(
+          "svg.icon, svg.role-action-short-icon",
+        );
+        const icon = image?.getBoundingClientRect();
+        const iconOnly =
+          image?.matches(".role-action-short-icon") &&
+          icon &&
+          icon.width > 0 &&
+          icon.height > 0 &&
+          getComputedStyle(image).visibility === "visible" &&
+          getComputedStyle(label).display === "none";
+        if (!iconOnly && !inside(labelBox, box)) clippedLabels.push(name);
         if (icon && (!inside(icon, box) || overlaps(icon, labelBox))) {
           clippedIcons.push(name);
         }
@@ -1228,11 +1238,13 @@ for (const [language, catalog] of [
     "managed",
     "attached",
     "unconfirmed",
+    "deaf",
   ] as const) {
     const warning = mode === "unconfirmed";
-    if (warning && language !== "ru") continue;
+    const deaf = mode === "deaf";
+    if ((warning || deaf) && language !== "ru") continue;
     const managed = mode === "managed";
-    const attached = mode === "attached" || warning;
+    const attached = mode === "attached" || warning || deaf;
     test(`ADE-1186 F4 running role header fits at 800×600 (${language}, ${mode}) @webkit`, async ({
       page,
     }, info) => {
@@ -1260,7 +1272,13 @@ for (const [language, catalog] of [
         approvals: [],
         sessions: [],
         consents: [],
-        terminals: [{ ...running, agent: { ...agent, session } }],
+        terminals: [
+          {
+            ...running,
+            ...(deaf ? { deaf: true as const } : {}),
+            agent: { ...agent, session },
+          },
+        ],
         roles: roles.map((role) =>
           role.id === workerRole ? currentRole : role,
         ),
@@ -1300,6 +1318,7 @@ for (const [language, catalog] of [
       const roleParts = [
         stopSelector,
         ".terminal-tools-slot .terminal-toolbar > button",
+        ".role-summary > .deaf-mark",
         ".role-summary > .role-tab-state",
         ".role-summary > .role-details > button",
         ".role-tab-more",
@@ -1336,9 +1355,15 @@ for (const [language, catalog] of [
         await expect(dot).toBeVisible();
         await expect(details).toHaveAccessibleName(title);
         await expect(details).toHaveAttribute("title", title);
-        const colour = await state.evaluate(
-          (chip) => getComputedStyle(chip).color,
-        );
+        const colour = await state.evaluate((chip, approval) => {
+          if (!approval) return getComputedStyle(chip).color;
+          const warn = document.createElement("span");
+          warn.style.color = "var(--warn)";
+          chip.parentElement!.append(warn);
+          const expected = getComputedStyle(warn).color;
+          warn.remove();
+          return expected;
+        }, value === "waiting_approval");
         await expect(dot).toHaveCSS("background-color", colour);
         const area = (await details.boundingBox())!;
         const mark = (await dot.boundingBox())!;
@@ -1348,6 +1373,7 @@ for (const [language, catalog] of [
         expect(mark.y).toBeGreaterThanOrEqual(area.y);
         expect(mark.x + mark.width).toBeLessThanOrEqual(area.x + area.width);
         expect(mark.y + mark.height).toBeLessThanOrEqual(area.y + area.height);
+        return colour;
       }
       async function expectWords() {
         await expect(dot).toBeHidden();
@@ -1355,7 +1381,7 @@ for (const [language, catalog] of [
         await expect(state).toHaveAttribute("data-state", "running");
         await expect(state).toBeVisible();
         await expect(state).toHaveText(
-          warning ? catalog.control.role.unverified : labels.role.state.running,
+          deaf ? labels.role.state.running : catalog.control.role.unverified,
         );
       }
       const tour = attached ? [...availableViews, views[0]] : availableViews;
@@ -1394,9 +1420,13 @@ for (const [language, catalog] of [
           } else {
             await expect(tools).toHaveCount(0);
           }
-          if (mode === "attached" && view === "terminal")
-            await expectDot("running");
-          else await expectWords();
+          if (deaf) {
+            const mark = roleHeader.locator(".role-summary > .deaf-mark");
+            await expect(mark).toBeVisible();
+            await expect(mark).toHaveText(labels.role.deaf);
+          }
+          if (warning || deaf) await expectWords();
+          else await expectDot("running");
           await expect(stop).toBeEnabled();
           await expect(stop).toHaveAccessibleName(labels.role.stop);
           await expect(
@@ -1443,9 +1473,25 @@ for (const [language, catalog] of [
             !returning &&
             view !== "letters"
           ) {
-            await frame(view + "-" + (warning ? "unconfirmed" : "running"));
+            await frame(
+              view +
+                "-" +
+                (deaf ? "deaf" : warning ? "unconfirmed" : "running"),
+            );
           }
-          if (attached && view === "terminal" && !returning) {
+          if (deaf && returning) {
+            const marked = await details.boundingBox();
+            await publishTerminal(page, {
+              ...running,
+              agent: { ...agent, session },
+            });
+            await expect(
+              roleHeader.locator(".role-summary > .deaf-mark"),
+            ).toHaveCount(0);
+            await expectDot("running");
+            expect(await details.boundingBox()).toEqual(marked);
+          }
+          if (attached && !deaf && view === "terminal" && !returning) {
             if (warning) {
               for (const launch of [null, unverified]) {
                 await publishRole(page, {
@@ -1466,6 +1512,7 @@ for (const [language, catalog] of [
             } else {
               const height = (await header.boundingBox())!.height;
               const screen = await terminal.boundingBox();
+              let freeColour: string | undefined;
               for (const value of [
                 "waiting_input",
                 "waiting_approval",
@@ -1475,7 +1522,10 @@ for (const [language, catalog] of [
                   ...running,
                   agent: { ...agent, session, state: value },
                 });
-                await expectDot(value);
+                const colour = await expectDot(value);
+                if (value === "waiting_input") freeColour = colour;
+                if (value === "waiting_approval")
+                  expect(colour).not.toBe(freeColour);
                 expect((await header.boundingBox())!.height).toBe(height);
                 expect(await terminal.boundingBox()).toEqual(screen);
                 if (language === "ru" && value !== "running")

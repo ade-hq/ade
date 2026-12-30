@@ -2586,6 +2586,8 @@ test("ADE-800 shows twelve complete terminal rows at 800×600 @webkit", async ({
   await openRunningRole(page, 800, 600);
   await expect(page.locator(".role-warning")).toHaveCount(0);
   const chip = page.locator(".role-summary > .role-tab-state");
+  await expect(chip).toBeVisible();
+  await expect(chip).toHaveText("Запуск не подтверждён");
   expect(
     await chip.evaluate((item) => item.scrollWidth <= item.clientWidth),
   ).toBe(true);
@@ -2606,6 +2608,10 @@ test("ADE-791 keeps twelve terminal rows under the words of a person's own serve
     "Работает",
   );
   await expect(page.locator(".role-tab-local:visible")).toHaveCount(0);
+  const details = page.locator(".role-summary > .role-details > button");
+  await expect(details.locator(".role-details-state-dot")).toBeVisible();
+  await expect(details).toHaveAccessibleName("Об агенте, Работает");
+  await expect(details).toHaveAttribute("title", "Об агенте, Работает");
   await shot(page, info, "ade-791-ru-own-server-800");
   // The letters are no smaller than without a warning.
   await expect(page.locator(".xterm-rows")).toHaveCSS("font-size", "13.5px");

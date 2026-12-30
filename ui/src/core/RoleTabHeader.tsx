@@ -517,7 +517,6 @@ type RoleTabHeaderProps = {
   compact?: boolean;
   launchers?: JSX.Element;
   terminalTools?: JSX.Element;
-  toolsInHeader?: boolean;
   viewSwitch?: () => JSX.Element;
   /**
    * ADE-266 B2: the short state of the notice the role's Dialogue blocks
@@ -3677,10 +3676,9 @@ function createRoleTab(props: RoleTabHeaderProps) {
       <Show when={!folded()}>{roleNotes()}</Show>
     </div>
   );
-  const canShowStateDot = createMemo(
+  const showStateDot = createMemo(
     () =>
       props.compact === true &&
-      props.viewSwitch !== undefined &&
       [
         "starting",
         "running",
@@ -3695,9 +3693,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
       !limitNote(),
   );
   const detailsLabel = () =>
-    props.toolsInHeader && canShowStateDot()
-      ? text.details + ", " + summary()
-      : text.details;
+    showStateDot() ? text.details + ", " + summary() : text.details;
 
   const header = (
     <section
@@ -3708,7 +3704,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
       data-single={props.single ? "" : undefined}
       data-folded={folded() ? "" : undefined}
       data-view-switch={props.viewSwitch ? "" : undefined}
-      data-tools-in-header={props.toolsInHeader ? "" : undefined}
     >
       <Show when={managedFallback()}>
         <span id={managedNoteId} class="visually-hidden">
@@ -3728,7 +3723,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
         <Show when={props.compact} fallback={details()}>
           <div
             class="role-summary"
-            data-state-dot={canShowStateDot() ? "" : undefined}
+            data-state-dot={showStateDot() ? "" : undefined}
           >
             <MoreMenu
               class="role-details"

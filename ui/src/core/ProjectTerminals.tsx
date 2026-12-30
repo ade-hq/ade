@@ -1867,7 +1867,6 @@ export function ProjectTerminals(props: {
   const short = createMedia(SHORT_TERMINALS);
   const compact = () => !props.sandbox && short();
   const [toolbarHost, setToolbarHost] = createSignal<HTMLDivElement>();
-  const [toolsInHeader, setToolsInHeader] = createSignal(false);
   const revealInStrip = () => {
     const tab = tablist?.querySelector('[aria-selected="true"]');
     if (!tablist || !tab) return;
@@ -2640,7 +2639,6 @@ export function ProjectTerminals(props: {
             terminalTools={
               compact() && hasRoleViewSwitch() ? terminalTools() : undefined
             }
-            toolsInHeader={toolsInHeader()}
             viewSwitch={hasRoleViewSwitch() ? roleViewSwitch : undefined}
             notice={headerNotice(id)}
             codexNoticeShown={codexNoticeShown(id)}
@@ -3143,7 +3141,6 @@ export function ProjectTerminals(props: {
                           ? toolbarHost()
                           : undefined
                       }
-                      onToolsInHeaderChange={setToolsInHeader}
                       waits={terminal()?.waits}
                       agentState={terminal()?.agent?.state}
                       label={text.screen}

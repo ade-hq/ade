@@ -1869,8 +1869,9 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
     }
   }
 
-  &[data-tools-in-header]
-    .role-tab-actions:has(> .role-tab-lead .role-action-short-icon) {
+  .role-tab-actions:has(> .role-tab-lead .role-action-short-icon):has(
+      > .terminal-tools-slot:not(:empty)
+    ) {
     grid-template-columns: max-content repeat(2, var(--touch-target));
 
     > .role-tab-lead {
@@ -1880,10 +1881,6 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
     > .role-tab-more {
       grid-column: 3;
     }
-  }
-
-  .role-summary[data-state-dot] > .role-tab-state {
-    padding-inline: var(--space-1);
   }
 
   /* A stopped role uses the space left by the attached terminal's tools. */
@@ -1942,10 +1939,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
     /* Keep the switch ahead of any state line that can appear under Stop. */
     &:has(.role-tab-lead .role-action-short-icon) {
       --role-state-row: 3;
-
-      &:is([data-tools-in-header], :not(:has(.role-summary > .deaf-mark))) {
-        --role-wrapped-switch-row: 2;
-      }
+      --role-wrapped-switch-row: 2;
     }
 
     @media (pointer: fine) {
@@ -1964,8 +1958,9 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 @container role-head (width < 37rem) {
   .terminal-head[data-compact] .role-tab-header[data-view-switch] {
-    &:has(.role-summary > .deaf-mark) {
-      /* Keep Details, the mark and the full state together before the actions. */
+    &:has(.role-summary > .deaf-mark):not(
+        :has(.role-tab-lead .role-action-short-icon)
+      ) {
       .role-tab-row > .role-summary {
         grid-area: 1 / 1 / auto / -1;
 
@@ -2087,32 +2082,49 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   }
 }
 
-/* The attachment that places the toolbar here also names the Details button. */
-.terminal-head[data-compact]
-  .role-tab-header[data-view-switch][data-tools-in-header] {
-  .role-summary[data-state-dot] {
-    > .role-tab-state {
-      display: none;
-    }
-
-    > .role-details > .more-menu-toggle {
-      position: relative;
-    }
-
-    .role-details-state-dot {
-      display: block;
-      position: absolute;
-      inset-block-start: var(--space-1);
-      inset-inline-end: var(--space-1);
-      inline-size: 0.5rem;
-      block-size: 0.5rem;
-      border-radius: 50%;
-      background: var(--chip, var(--text-muted));
-    }
+.terminal-head[data-compact] .role-summary[data-state-dot] {
+  > .role-tab-state {
+    display: none;
   }
 
-  /* Keep states that need their words on a full line below the controls. */
-  &:has(.role-summary:not([data-state-dot])) {
+  > .role-details > .more-menu-toggle {
+    position: relative;
+  }
+
+  .role-details-state-dot {
+    display: block;
+    position: absolute;
+    inset-block-start: var(--space-1);
+    inset-inline-end: var(--space-1);
+    inline-size: 0.5rem;
+    block-size: 0.5rem;
+    border-radius: 50%;
+    background: var(--chip, var(--text-muted));
+
+    &[data-state="waiting_approval"] {
+      --chip: var(--warn);
+    }
+  }
+}
+
+.terminal-head[data-compact]
+  .role-tab-header:has(.role-summary:not([data-state-dot])) {
+  /* A warning occupies the line below all controls in every view. */
+  &:has(
+    .terminal-tools-slot:not(:empty),
+    .role-tab-lead .role-action-short-icon
+  ) {
+    &:not([data-view-switch]) {
+      > .role-tab-row {
+        display: contents;
+      }
+
+      .role-tab-actions {
+        grid-area: 1 / 1;
+        justify-self: end;
+      }
+    }
+
     .role-tab-row > .role-summary {
       display: grid;
       grid-area: 1 / 1 / span var(--role-state-row, 2) / -1;
@@ -2131,26 +2143,20 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
         pointer-events: auto;
       }
 
-      > .deaf-mark,
       > .role-tab-state {
         grid-row: var(--role-state-row, 2);
         align-self: center;
         justify-self: start;
         margin-block: 0;
-      }
-
-      > .deaf-mark {
-        grid-column: 1;
-        pointer-events: auto;
-      }
-
-      > .role-tab-state {
         grid-column: 1 / -1;
-        white-space: normal;
+
+        &:not([data-comes-back="starting"]) {
+          white-space: normal;
+        }
       }
 
-      &:has(> .deaf-mark) > .role-tab-state {
-        grid-column: 2;
+      > :is(.role-tab-state, .role-tab-facts) {
+        pointer-events: auto;
       }
     }
 
@@ -2171,6 +2177,36 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
         > .role-tab-facts {
           grid-area: var(--role-facts-row) / 1 / auto / -1;
+        }
+      }
+    }
+
+    /* The mark and the state wrap as whole items. Details stays in the
+       first cell reserved by the header, above this full-width line. */
+    &:has(.role-summary > .deaf-mark) {
+      position: relative;
+
+      .role-tab-row > .role-summary {
+        display: flex;
+        grid-area: var(--role-state-row, 2) / 1 / auto / -1;
+        min-block-size: 0;
+        row-gap: 0.375rem;
+        pointer-events: auto;
+
+        > .role-details {
+          position: absolute;
+          inset-block-start: 0;
+          inset-inline-start: 0;
+        }
+
+        > :is(.deaf-mark, .role-tab-state) {
+          margin-block: 0;
+          flex-shrink: 0;
+          max-inline-size: 100%;
+        }
+
+        > .role-tab-facts {
+          flex-basis: 100%;
         }
       }
     }
