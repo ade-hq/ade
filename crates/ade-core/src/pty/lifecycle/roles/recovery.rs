@@ -1300,7 +1300,18 @@ impl Manager {
                     return Ok(attempt);
                 }
             }
+            #[cfg(test)]
+            let routes_before = heard.routes;
             heard.answer(service, store, episode, duty.is_none(), question);
+            #[cfg(test)]
+            if heard.routes != routes_before
+                && heard
+                    .route
+                    .as_ref()
+                    .is_some_and(|answer| answer.told.is_ok())
+            {
+                self.pass_gate(&format!("{}/recovery-route", episode.role_id));
+            }
             // The stop of the core cut the question off: the next core puts it again.
             if self.check_stopping().is_err() {
                 return Ok(Attempt::Later);

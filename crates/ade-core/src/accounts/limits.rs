@@ -505,7 +505,7 @@ impl Service {
         }
         let lock = self.accounts.limits.probe_lock(id);
         let _probe = lock.lock().expect("account probe poisoned");
-        let (row, source) = {
+        let (row, source, quota_scope) = {
             let store = handle.lock().expect("store poisoned");
             let row = get(&store, id)?;
             let at = now();
@@ -542,6 +542,17 @@ impl Service {
                 .flatten()
                 .map(|(_, failed)| at.saturating_sub(failed));
             let interval = self.accounts.limits.min_interval_ms;
+            // A broken payer cannot accept quota evidence, but its probes still use the interval.
+            if source == LimitSource::CodexAppServer
+                && row.charges.codex_scope_broken()
+                && let Some(until) = store
+                    .discarded_codex_quota_asked_at(id)
+                    .map(|asked| asked.saturating_add(interval))
+                    .filter(|until| *until > at)
+            {
+                read.floor_until = Some(until);
+                return Ok(self.limit_result(id, row.account.limits, at));
+            }
             // A press needs its own Antigravity proof. Other reads keep the interval.
             if !(source == LimitSource::AgyUsage && proof.is_some())
                 && if let Some(stop) = read.after_stop {
@@ -560,7 +571,12 @@ impl Service {
             {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
-            (row, source)
+            let quota_scope = if source == LimitSource::CodexAppServer {
+                store.codex_quota_scope(&row)
+            } else {
+                None
+            };
+            (row, source, quota_scope)
         };
 
         if source == LimitSource::OpenCode2Console {
@@ -594,16 +610,25 @@ impl Service {
         let current = get(&store, id)?;
         self.require_account_home(&row)?;
         self.require_account_home(&current)?;
+        if current.charges.codex_scope_broken() && current.file_id == row.file_id {
+            store.note_discarded_codex_quota(id, asked_at);
+        }
         // A reading taken across a sign-in change belongs to neither sign-in.
         if super::codex_reset::same_account(&row, &current) {
-            let answer = self
-                .record_codex_limit_answer(&mut store, current, source, answer, asked_at, false)?;
-            read.fresh = answer.fresh;
-            read.codex_unanswered_at = answer.unanswered_at;
-            Ok(answer.result)
-        } else {
-            Ok(self.limit_result(id, current.account.limits, now()))
+            if store.codex_quota_scope_matches(&current, quota_scope) {
+                let answer = self.record_codex_limit_answer(
+                    &mut store, current, source, answer, asked_at, false,
+                )?;
+                read.fresh = answer.fresh;
+                read.codex_unanswered_at = answer.unanswered_at;
+                return Ok(answer.result);
+            }
+            // The usage-account inventory can still settle a reset receipt.
+            if let Some(answer) = &answer.0 {
+                super::codex_reset::reconcile(&store, answer).map_err(store_error)?;
+            }
         }
+        Ok(self.limit_result(id, current.account.limits, now()))
     }
 
     pub(super) fn record_codex_limit_answer(

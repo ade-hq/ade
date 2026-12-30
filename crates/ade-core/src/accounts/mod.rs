@@ -899,7 +899,6 @@ impl Service {
         }
         let original = row.account.clone();
         let original_charges = row.charges.clone();
-        let limit_terms = crate::tasks::ended::limit_account_terms(&row);
         if let Some(label) = &args.label {
             row.account.label.clone_from(label);
         }
@@ -935,12 +934,7 @@ impl Service {
             {
                 return Err(invalid("/args/codex_top_up", "not_a_codex_subscription"));
             }
-            if answer == crate::wire::accounts::CodexTopUp::DontKnow
-                && row.charges.person(&row.account) == AccountOverage::None
-            {
-                row.set_person_overage(AccountOverage::Unknown);
-            }
-            row.charges.codex_top_up = Some(answer);
+            row.charges.set_codex_top_up(&row.account, answer);
         }
         if row.account.client == AccountClient::Antigravity
             && row.account.kind == AccountKind::Subscription
@@ -994,16 +988,25 @@ impl Service {
                         .map(|baseline| (baseline, inputs))
                 })
                 .transpose()?;
-            store
-                .change_accounts(&[Change::PutAccount(&row)])
-                .map_err(store_error)?;
+            let healed_codex_payer = row.account.client == AccountClient::Codex
+                && original_charges.codex_scope_broken()
+                && !row.charges.codex_scope_broken();
+            if healed_codex_payer {
+                store
+                    .save_codex_payer(&mut row, true)
+                    .map_err(store_error)?;
+            } else {
+                store
+                    .change_accounts(&[Change::PutAccount(&row)])
+                    .map_err(store_error)?;
+            }
             let canonical = row.canonical.clone();
             let mut account = if let Some(tabs) = departing_tabs {
                 let account = self.publish_account(row, false);
                 self.pty.refresh_limit_tabs(self, &store, &tabs);
                 account
             } else {
-                self.publish_account_with_limit_answer(&store, row, limit_terms)
+                self.publish_account_after_limit_answer(&store, row)
             };
             if adoption.is_some() {
                 self.clear_generator_review(&account.id);
@@ -1213,6 +1216,11 @@ impl Service {
         );
         if !lost && let Some(live) = self.accounts.proofs.named_key(row) {
             row.account.sign_in = live;
+            if row.account.client == AccountClient::Codex
+                && let Some(charges) = &mut row.account.extra_charges
+            {
+                charges.ask_codex_top_up = false;
+            }
         }
     }
 
@@ -1247,25 +1255,12 @@ impl Service {
         account
     }
 
-    fn publish_account_with_limit_answer(
-        &self,
-        store: &Store,
-        row: AccountRecord,
-        before: (Option<bool>, bool),
-    ) -> Account {
-        let after = crate::tasks::ended::limit_account_terms(&row);
-        let account = self.publish_account(row, false);
-        if before != after {
-            self.pty.follow_limit_account(self, store, &account.id);
-        }
-        account
-    }
-
-    fn publish_account_after_limit_answer(&self, store: &Store, row: AccountRecord) {
+    fn publish_account_after_limit_answer(&self, store: &Store, row: AccountRecord) -> Account {
         let account = self.publish_account(row, false);
         // The prior answer can age while reading the stored row. Compare the resulting view
         // with the last one the hub sent, not with a newly reconciled account.
         self.pty.follow_limit_account(self, store, &account.id);
+        account
     }
 
     fn publish_account(&self, mut row: AccountRecord, added: bool) -> Account {

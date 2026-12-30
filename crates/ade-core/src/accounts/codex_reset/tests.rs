@@ -624,3 +624,78 @@ fn codex_reset_keeps_recovery_behind_fresh_reading_and_preserves_charges() {
         );
     });
 }
+
+#[test]
+fn codex_reset_retry_keeps_receipt_but_discards_quota_across_payer_break() {
+    for break_scope in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let vendor = Vendor::new();
+        let service = open(root.path(), &vendor);
+        let id = account(&service, root.path(), "reset-retry");
+        let owner = principal(PrincipalKind::Owner);
+        let operation = Uuid::now_v7();
+        let sign_in = with_store(&service, |store| {
+            let mut row = store.account(&id).unwrap().unwrap();
+            row.account.sign_in.method = Some("chatgpt".into());
+            store.change_accounts(&[Change::PutAccount(&row)]).unwrap();
+            let pending = Attempt {
+                operation_id: operation,
+                account_id: id.clone(),
+                usage_account_id: "usage-a".into(),
+                grant: Grant {
+                    id: "used-grant".into(),
+                    expires_at: None,
+                },
+                key: Uuid::now_v7(),
+                outcome: None,
+            };
+            assert!(store.admit_codex_reset(&pending).unwrap());
+            row.account.sign_in
+        });
+
+        let (arrived, read_started) = mpsc::sync_channel(1);
+        let (resume, proceed) = mpsc::sync_channel(1);
+        {
+            let mut vendor = vendor.lock().unwrap();
+            vendor.report = report("usage-a", 25, Some(true), "next-grant");
+            vendor.pause_read = Some((arrived, proceed));
+        }
+        let result = thread::scope(|scope| {
+            let retry = scope.spawn(|| service.retry_codex_reset(&owner, &id, operation));
+            read_started.recv_timeout(Duration::from_secs(5)).unwrap();
+            if break_scope {
+                with_store(&service, |store| {
+                    let mut row = store.account(&id).unwrap().unwrap();
+                    store.retire_codex_charge_scope(&mut row, now()).unwrap();
+                    assert!(row.charges.codex_scope_broken());
+                    assert!(
+                        store
+                            .save_account_sign_in(&mut row, sign_in.clone(), now())
+                            .unwrap()
+                    );
+                    assert!(!row.charges.codex_scope_broken());
+                    assert_eq!(row.account.sign_in, sign_in);
+                });
+            }
+            resume.send(()).unwrap();
+            retry.join().unwrap().unwrap()
+        });
+
+        assert_eq!(result.outcome, Outcome::Reset);
+        with_store(&service, |store| {
+            let attempt = store.codex_reset_attempt(operation).unwrap().unwrap();
+            assert_eq!(attempt.outcome, Some(Outcome::Reset));
+            let row = store.account(&id).unwrap().unwrap();
+            assert_eq!(
+                result.reading.is_some(),
+                !break_scope,
+                "a reset retry reply must not write across a payer scope break"
+            );
+            assert_eq!(row.account.limits.is_some(), !break_scope);
+            assert_eq!(row.charges.evidence.program.is_some(), !break_scope);
+        });
+        let vendor = vendor.lock().unwrap();
+        assert_eq!(vendor.reads, 1);
+        assert!(vendor.consumes.is_empty());
+    }
+}

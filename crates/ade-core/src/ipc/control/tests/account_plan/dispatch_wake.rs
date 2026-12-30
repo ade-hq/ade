@@ -1543,10 +1543,19 @@ async fn codex_resume_at_its_limit_with_a_late_account_answer() {
     let (asked, first_question) = mpsc::channel();
     let (release, held_answer) = mpsc::channel();
     let held_answer = Mutex::new(held_answer);
-    let launches = fake_codex_with_requests(&core, move |_, method| {
-        if method == "account/rateLimits/read" && hold_once.swap(false, Ordering::SeqCst) {
+    let released = AtomicBool::new(false);
+    let launches = fake_codex_with_requests(&core, move |ctx, method| {
+        if method != "account/rateLimits/read" {
+            return;
+        }
+        if hold_once.swap(false, Ordering::SeqCst) {
             asked.send(now()).unwrap();
             held_answer.lock().unwrap().recv_timeout(BOUND).unwrap();
+            released.store(true, Ordering::SeqCst);
+        } else if released.load(Ordering::SeqCst) {
+            // The account clock can ask again before the test thread joins the held reader.
+            let home = ctx.environment().get(OsStr::new("CODEX_HOME")).unwrap();
+            fs::write(Path::new(home).join(TELLS_NO_LIMITS), "").unwrap();
         }
     });
     let mut team = Team::start(&core).await;
@@ -1597,7 +1606,6 @@ async fn codex_resume_at_its_limit_with_a_late_account_answer() {
     .await;
     release.send(()).unwrap();
     let answered = reading.join().unwrap().reading.unwrap();
-    fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
     {
         let store = shared.lock().unwrap();
         let saved_at = store.limits_stored_at(&account.id).unwrap().unwrap();

@@ -11,7 +11,9 @@ use chrono::DateTime;
 use serde::Deserialize;
 
 use super::{
-    Result, agy_usage, claude_question, codex, detection, get, invalid, new_account,
+    Result, agy_usage, claude_question, codex, detection,
+    extra_usage::same_codex_payer,
+    get, invalid, new_account,
     sign_in_mark::Mark,
     store_error, unusable,
     whole_run::{self, Output, Run, Turn},
@@ -384,9 +386,16 @@ impl Service {
         let rebinds =
             snapshot.canonical != registered.canonical || snapshot.file_id != registered.file_id;
         self.require_account_home(&snapshot)?;
+        let client = snapshot.account.client;
+        let payer_revision = if client == AccountClient::Codex {
+            let handle = self.store_handle().ok_or_else(internal)?;
+            let store = handle.lock().expect("store poisoned");
+            Some(store.codex_payer_revision(&snapshot.account.id))
+        } else {
+            None
+        };
         let started = now();
         // Antigravity's one run gives the sign-in and the windows together (accounts.md 1.5).
-        let client = snapshot.account.client;
         let mut inspection = agy_usage::LaunchInspection::default();
         let (answer, windows) = if client == AccountClient::Antigravity {
             agy_probe(
@@ -445,7 +454,9 @@ impl Service {
         let at = now();
         // Keep observations from the current home and auth kind, in probe-start order.
         // A restoration resets the observation before starting its own check.
-        if row.account.kind != snapshot.account.kind
+        if payer_revision
+            .is_some_and(|before| before != store.codex_payer_revision(&row.account.id))
+            || row.account.kind != snapshot.account.kind
             || row.canonical != registered.canonical
             || !row.file_id.same_object(&registered.file_id)
             || if rebinds {
@@ -486,9 +497,14 @@ impl Service {
         // reading may be another sign-in's, so the gates wait for a new one
         // (accounts.md 4.3, 4.4).
         let tab_ended = matches!(after, After::Tab | After::SignIn);
-        let changed = row.account.sign_in.state != sign_in.state
-            || row.account.sign_in.identity != sign_in.identity
-            || row.account.sign_in.method != sign_in.method
+        let different_payer = if client == AccountClient::Codex {
+            !same_codex_payer(&row.account.sign_in, &sign_in)
+        } else {
+            row.account.sign_in.state != sign_in.state
+                || row.account.sign_in.identity != sign_in.identity
+                || row.account.sign_in.method != sign_in.method
+        };
+        let changed = different_payer
             || client == AccountClient::ClaudeCode && tab_ended && !fresh
             // A matching method alone cannot identify the person who logged in.
             || client == AccountClient::Codex
@@ -500,7 +516,6 @@ impl Service {
                     row.limit_failure,
                     Some((UsageNoneWhy::ClaudePlanUnsupported, _))
                 );
-        let limit_terms = crate::tasks::ended::limit_account_terms(&row);
         let silent = sign_in.state == SignInState::Unknown
             && (!replied || client == AccountClient::ClaudeCode);
         let claude_login = client == AccountClient::ClaudeCode
@@ -513,6 +528,7 @@ impl Service {
             || sign_in.state == SignInState::SignedIn
                 && (prior_sign_in.identity.is_some() && prior_sign_in.identity != sign_in.identity
                     || prior_sign_in.method.is_some() && prior_sign_in.method != sign_in.method);
+        let was_broken = row.charges.codex_scope_broken();
         row.charges
             .observe_sign_in(&row.account, &sign_in, silent, rebinds || claude_login);
         row.account.sign_in = sign_in;
@@ -547,7 +563,7 @@ impl Service {
                     .save_account_limits(&mut row, None, at)
                     .map_err(store_error)?;
             }
-        } else if changed {
+        } else if changed && client != AccountClient::Codex {
             store
                 .save_account_limits(&mut row, None, at)
                 .map_err(store_error)?;
@@ -555,9 +571,16 @@ impl Service {
         row.charges
             .reconcile(&mut row.account, at, self.accounts.limits.fresh_ms);
         row.touch(now());
-        store
-            .change_accounts(&[Change::PutAccount(&row)])
-            .map_err(store_error)?;
+        if client == AccountClient::Codex {
+            let healed = was_broken && !row.charges.codex_scope_broken();
+            store
+                .save_codex_payer(&mut row, changed || healed)
+                .map_err(store_error)?;
+        } else {
+            store
+                .change_accounts(&[Change::PutAccount(&row)])
+                .map_err(store_error)?;
+        }
         if pace_binding_changed || crate::pick::pace::signed_out(&row, at) {
             store.discard_account_pace(&row.account.id);
         }
@@ -568,7 +591,7 @@ impl Service {
             *keep = inspection;
         }
         Ok(Some(AccountResult {
-            account: self.publish_account_with_limit_answer(&store, row, limit_terms),
+            account: self.publish_account_after_limit_answer(&store, row),
         }))
     }
 

@@ -101,6 +101,7 @@ impl World {
         row.account.sign_in.source = SignInSource::VendorStatus;
         row.account.sign_in.method = Some("chatgpt".into());
         row.account.sign_in.identity = Some(PERSON.into());
+        row.account.sign_in.plan = Some("pro".into());
         self.put(&row);
         let reading: AccountLimitReading = serde_json::from_value(json!({
             "source": "codex_app_server", "read_at": "2026-01-01T00:00:00.000Z", "verdict": "room",
