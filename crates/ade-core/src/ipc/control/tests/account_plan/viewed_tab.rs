@@ -39,11 +39,17 @@ impl Worker {
         .await;
     }
 
-    async fn end_turn(&mut self, owner: &mut Client, client: AccountClient, core: &Core) -> bool {
+    async fn end_turn(
+        &mut self,
+        owner: &mut Client,
+        client: AccountClient,
+        core: &Core,
+        stop_free: bool,
+    ) -> bool {
         let idle = match client {
             AccountClient::ClaudeCode => {
                 self.claude_stop().await;
-                self.confirm_claude_idle(core).await
+                self.confirm_claude_idle(core, stop_free).await
             }
             AccountClient::Codex => {
                 let report = codex_notify(owner, self.terminal(), &self.launch.session).await;
@@ -69,7 +75,7 @@ impl Worker {
         idle
     }
 
-    async fn confirm_claude_idle(&mut self, core: &Core) -> bool {
+    async fn confirm_claude_idle(&mut self, core: &Core, stop_free: bool) -> bool {
         let terminal = &self.role["terminal"];
         let id = terminal["id"].as_str().unwrap();
         // Claude rejects idle notifications within five seconds of a write.
@@ -82,9 +88,39 @@ impl Worker {
                 .then_some(())
         })
         .await;
-        self.claude_idle_report().await;
+        if stop_free {
+            self.idle_before_stop().await;
+        } else {
+            self.claude_idle_report().await;
+        }
         adapter(core, self.terminal()).unwrap_or_default()["binding"]["idle_confirmed_at"]
             .is_string()
+    }
+
+    // This idle report can let the pending stop finish. Revocation
+    // precedes the store write. The bounded check below still requires generation 1 closed.
+    async fn idle_before_stop(&mut self) {
+        use crate::ipc::{Carrier, Local};
+
+        let peer = self.hook.as_mut().unwrap();
+        report_idle(peer, &self.role["terminal"], &self.launch).await;
+        peer.id += 1;
+        let request = json!({"t":"req","id":peer.id,"op":"core.status","args":{}});
+        let sent = Local::new(&mut peer.stream)
+            .send(&request.to_string())
+            .await;
+        let reply = peer.read().await;
+        if reply["t"] == "bye" {
+            assert_eq!(reply["code"], "capability_revoked", "{reply}");
+            if let Err(error) = sent {
+                assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+            }
+        } else {
+            sent.unwrap();
+            assert_eq!(reply["t"], "res", "{reply}");
+            assert_eq!(reply["id"], peer.id, "{reply}");
+            reason(&reply, "capability_required");
+        }
     }
 
     async fn claude_idle_report(&mut self) {
@@ -435,7 +471,7 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterIn
                 .await
                 .unwrap()
                 .unwrap();
-            assert!(worker.end_turn(&mut owner, client, &core).await);
+            assert!(worker.end_turn(&mut owner, client, &core, false).await);
             visit_tab(&core, &terminal, chunks).await;
             release.send(()).unwrap();
             fence.await.unwrap();
@@ -481,7 +517,13 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterIn
             .await;
             false
         }
-        _ => worker.end_turn(&mut owner, client, &core).await,
+        _ => {
+            let stop_free = matches!(
+                after,
+                AfterInput::Stops | AfterInput::DismissQuestion | AfterInput::ReportPrompt(_)
+            );
+            worker.end_turn(&mut owner, client, &core, stop_free).await
+        }
     };
     let launches = launches.as_ref().unwrap_or(&core.launches);
     let holds = matches!(
@@ -611,7 +653,7 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterIn
             .pty
             .test_repeat_return_stop_warning(&service, &op_id.to_string());
         if !holds {
-            idle = worker.confirm_claude_idle(&core).await;
+            idle = worker.confirm_claude_idle(&core, true).await;
         }
         let notices: i64 = core
             .db()
