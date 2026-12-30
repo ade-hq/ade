@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::gate_continuations::GateContinuationStop;
 
 /// The current plan and the stopped generation must still call for a gate move. All callers
 /// reusing a startup claim check this under the same store guard as their admission or launch.
@@ -16,7 +17,7 @@ pub(super) fn still_eligible(
     {
         return Ok(false);
     }
-    let Some((role, _)) = store
+    let Some((role, stop)) = store
         .gate_continuation_source(terminal, generation)
         .map_err(store_failure)?
     else {
@@ -24,6 +25,9 @@ pub(super) fn still_eligible(
     };
     if managed_plan::paused(service, store, &role.project_id)? {
         return Ok(false);
+    }
+    if matches!(stop, GateContinuationStop::RemovedFromPlan) {
+        return Ok(true);
     }
     let Some(account) = store
         .claude_account(terminal, generation)
