@@ -98,7 +98,12 @@ function refusalWords(cause: unknown): string {
   return words.refused;
 }
 
-type Press = { generation: number; busy: boolean; message: string };
+type Press = {
+  generation: number;
+  wait: string | undefined;
+  busy: boolean;
+  message: string;
+};
 type Action = {
   status(tab: Common_Terminal): Press | undefined;
   run(
@@ -123,7 +128,9 @@ export function ReadWaitingMailProvider(
     props.accounts()?.find((row) => row.id === id);
   const status = (tab: Common_Terminal) => {
     const press = tab.agent && presses().get(tab.agent.role_id);
-    return press?.generation === tab.generation ? press : undefined;
+    return press?.generation === tab.generation && press.wait === tab.waits?.id
+      ? press
+      : undefined;
   };
   const run: Action["run"] = async (tab, stillHere, announceWhenGone) => {
     const client = props.client();
@@ -136,6 +143,7 @@ export function ReadWaitingMailProvider(
       setPresses((old) =>
         new Map(old).set(args.role_id, {
           generation: tab.generation,
+          wait: tab.waits?.id,
           busy,
           message,
         }),
@@ -199,14 +207,13 @@ export function ReadWaitingMailProvider(
       }
       set(false, "");
     } catch (cause) {
+      let message = refusalWords(cause);
       if (changedSincePress(cause)) {
         const reread = await props.reread(client, tab).catch(() => false);
-        const message = reread ? words.changed : words.rereadFailed;
-        set(false, message);
-        if (!here()) announceWhenGone(message);
-      } else {
-        set(false, refusalWords(cause));
+        message = reread ? words.changed : words.rereadFailed;
       }
+      set(false, message);
+      if (!here()) announceWhenGone(message);
     } finally {
       abort.abort();
     }
@@ -216,7 +223,9 @@ export function ReadWaitingMailProvider(
 
 export function ReadWaitingMailButton(props: {
   terminal: Common_Terminal | undefined;
-  onGone?: (button: HTMLButtonElement) => void;
+  onGone?: () => void;
+  onPress?: () => void;
+  onRefusalAfterRemoval?: (message: string) => void;
 }) {
   const action = useContext(MailAction);
   const consentRoute = useConsentRoute();
@@ -237,20 +246,21 @@ export function ReadWaitingMailButton(props: {
           if (removed && document.activeElement === removed)
             queueMicrotask(() => {
               if (document.activeElement !== document.body) return;
-              props.onGone?.(removed);
+              props.onGone?.();
             });
         });
         return (
           <div class="read-waiting-mail">
             <button
               type="button"
-              class="ov-button quiet"
+              class="ov-button"
               ref={(element) => (button = element)}
               aria-disabled={status()?.busy ? "true" : undefined}
               onClick={(event) => {
                 event.currentTarget.focus({ preventScroll: true });
                 const sameVisit = consentRoute();
                 const selected = current();
+                props.onPress?.();
                 void action
                   ?.run(
                     selected,
@@ -258,10 +268,13 @@ export function ReadWaitingMailButton(props: {
                       mounted &&
                       sameVisit() &&
                       props.terminal?.generation === selected.generation &&
+                      props.terminal?.waits?.id === selected.waits?.id &&
                       props.terminal?.agent?.role_id ===
                         selected.agent?.role_id,
                     (message) => {
-                      if (sameVisit()) notice.say(message);
+                      if (!sameVisit()) return;
+                      notice.say(message);
+                      if (!mounted) props.onRefusalAfterRemoval?.(message);
                     },
                   )
                   .finally(() => {

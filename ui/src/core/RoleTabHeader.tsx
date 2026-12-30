@@ -2980,14 +2980,24 @@ function createRoleTab(props: RoleTabHeaderProps) {
     (deafConcerns() !== "person" || props.terminal.waits?.reason !== "unread");
   const canReadMail = () =>
     deaf() && !deafQuiet() && props.terminal.read_waiting_mail;
-  const [showMailResult, setShowMailResult] = createSignal(false);
+  const [mailPress, setMailPress] = createSignal<{
+    wait: string | undefined;
+    refusal?: string;
+  }>();
   let mailStatus: HTMLParagraphElement | undefined;
-  createEffect(canReadMail, (available) => {
-    if (available) setShowMailResult(true);
-  });
+  createEffect(
+    () => props.terminal.waits?.id,
+    (wait) => {
+      if (wait)
+        setMailPress((press) => (press?.wait === wait ? press : undefined));
+    },
+  );
   const mailStatusText = () => {
+    if (canReadMail()) return "";
+    const press = mailPress();
+    if (press?.refusal) return press.refusal;
     if (deafQuiet()) return text.deafIdle;
-    if (!showMailResult() || canReadMail()) return "";
+    if (!press) return "";
     return props.terminal.unread_mail
       ? strings.waiting.readMail.waiting
       : strings.waiting.readMail.read;
@@ -4028,19 +4038,27 @@ function createRoleTab(props: RoleTabHeaderProps) {
       <ReadWaitingMailButton
         terminal={canReadMail() ? props.terminal : undefined}
         onGone={() => mailStatus?.focus({ preventScroll: true })}
-      />
-      <p
-        class={
-          mailStatusText()
-            ? "muted read-waiting-mail-status role-tab-notice"
-            : "muted read-waiting-mail-status"
+        onPress={() => setMailPress({ wait: props.terminal.waits?.id })}
+        onRefusalAfterRemoval={(refusal) =>
+          setMailPress((press) => press && { ...press, refusal })
         }
-        role="status"
-        tabindex={-1}
-        ref={(element) => (mailStatus = element)}
+      />
+      <Show
+        when={(!props.compact && deafQuiet()) || canReadMail() || mailPress()}
       >
-        {mailStatusText()}
-      </p>
+        <p
+          class={
+            mailStatusText()
+              ? "muted read-waiting-mail-status role-tab-notice"
+              : "muted read-waiting-mail-status"
+          }
+          role="status"
+          tabindex={-1}
+          ref={(element) => (mailStatus = element)}
+        >
+          {mailStatusText()}
+        </p>
+      </Show>
       <Show when={firstWarning()}>
         {(line) => (
           <button

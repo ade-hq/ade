@@ -234,13 +234,18 @@ export function WaitingCard(props: {
     );
   };
   let mailCard: HTMLElement | null;
+  let mailOpener: HTMLElement | null | undefined;
   const rememberMailRow = (event: FocusEvent) => {
-    mailCard = (event.target as HTMLElement).closest<HTMLElement>(".ov-card");
+    const target = event.target as HTMLElement;
+    mailCard = target.closest<HTMLElement>(".ov-card");
+    mailOpener = target
+      .closest("li")
+      ?.querySelector<HTMLElement>(".ov-agent-wait");
   };
-  const focusMailRow = (button: HTMLButtonElement) => {
-    const target =
-      button.closest("li")?.querySelector<HTMLElement>("button") ??
-      mailCard?.querySelector<HTMLElement>(".ov-agent-wait, h3");
+  const focusMailRow = () => {
+    const target = mailOpener?.isConnected
+      ? mailOpener
+      : mailCard?.querySelector<HTMLElement>(".ov-agent-wait, h3");
     if (target) {
       if (target.tabIndex < 0) target.tabIndex = -1;
       target.focus({ preventScroll: true });

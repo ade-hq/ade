@@ -173,6 +173,49 @@ pub(super) fn settled(
     Ok(result)
 }
 
+fn payer_account(store: &SharedStore, id: &str) -> Result<AccountRecord> {
+    store
+        .lock()
+        .expect("store poisoned")
+        .account(id)
+        .map_err(store_failure)?
+        .ok_or_else(|| not_found("account", id))
+}
+
+fn refuse_metered(account: &AccountRecord) -> Result<()> {
+    // The pin supplies Antigravity's evidence. A known key or possible overage still refuses.
+    if (account.account.client != AccountClient::Antigravity
+        || account.account.has_no_plan()
+        || account.account.overage == crate::wire::accounts::AccountOverage::Possible)
+        && let Some(refusal) = crate::accounts::moves::metered_refusal(account)
+    {
+        return Err(refusal);
+    }
+    Ok(())
+}
+
+/// Use the ordinary press's budget and reading when Claude's evidence needs renewal.
+pub(super) fn read_before_gates(
+    service: &Service,
+    store: &SharedStore,
+    id: &str,
+    pressed: &mut managed_plan::PressedCharges,
+) -> Result<()> {
+    let mut account = payer_account(store, id)?;
+    if account.account.client == AccountClient::ClaudeCode
+        && !account.account.has_no_plan()
+        && account.account.overage != crate::wire::accounts::AccountOverage::Possible
+        && crate::accounts::moves::metered_refusal(&account).is_some()
+        && !pressed.read(id)
+        && let Some(wait) = pressed.check(None).wait
+    {
+        let _ = wait.ask_after(service, id.to_owned(), None);
+        pressed.note_gate_read(id);
+        account = payer_account(store, id)?;
+    }
+    refuse_metered(&account)
+}
+
 /// The proof is taken without the store or lifecycle lock. It applies only to the account and
 /// executable the replacement was planned with. Room is judged again before touching the writer.
 pub(super) struct PayerProof {
@@ -192,15 +235,8 @@ impl PayerProof {
             Some(id),
             launch.account.as_ref().map(|held| held.account_id.as_str()),
         )?;
-        let account = shared
-            .lock()
-            .expect("store poisoned")
-            .account(id)
-            .map_err(store_failure)?
-            .ok_or_else(|| not_found("account", id))?;
-        if let Some(refusal) = crate::accounts::moves::metered_refusal(&account) {
-            return Err(refusal);
-        }
+        let account = payer_account(shared, id)?;
+        refuse_metered(&account)?;
         let client = account.account.client;
         let cwd = launch.plan.spec.cwd.clone();
         let mark = (client == AccountClient::ClaudeCode).then(|| service.sign_in_mark(&account));
@@ -240,15 +276,14 @@ impl PayerProof {
         project: &str,
         plan: &LaunchPlan,
         gates: Gates,
-    ) -> Result<()> {
+        owner_named: bool,
+    ) -> Result<Option<i64>> {
         let id = &self.account.account.id;
-        let current = store
+        let mut current = store
             .account(id)
             .map_err(store_failure)?
             .ok_or_else(|| not_found("account", id))?;
-        if let Some(refusal) = crate::accounts::moves::metered_refusal(&current) {
-            return Err(refusal);
-        }
+        refuse_metered(&current)?;
         if !self.account.file_id.same_object(&current.file_id)
             || self.account.canonical != current.canonical
             || self.account.account.kind != current.account.kind
@@ -260,9 +295,15 @@ impl PayerProof {
         {
             return Err(managed_plan::billing_unverified(id));
         }
-        if let Some(pin) = &plan.antigravity_pin {
+        if current.account.client == AccountClient::Antigravity {
+            let pin = plan
+                .antigravity_pin
+                .as_ref()
+                .ok_or_else(|| managed_plan::billing_unverified(id))?;
             pin.recheck(service, &current, &plan.spec.program)
                 .map_err(|cause| cause.error(id))?;
+            // The pin proves credits off for this launch. The stored account is unchanged.
+            current.account.overage = crate::wire::accounts::AccountOverage::None;
         } else {
             service
                 .recovery_route_stands(
@@ -273,14 +314,13 @@ impl PayerProof {
                 )
                 .map_err(|_| managed_plan::billing_unverified(id))?;
         }
-        // Keep a same-account confirmation only when the ordinary launch gate validates it.
-        // An ordinary press still requires positive room before the writer can be closed.
-        let room = if matches!(gates, Gates::PressedAtFull(_) | Gates::PressedAtUnknown(_)) {
-            gates
-        } else {
-            Gates::Strict
-        };
-        gate::check_person_start(service, store, &current, Some(project), room, true)?;
-        Ok(())
+        gate::check_person_start_with_account(
+            service,
+            store,
+            &current,
+            Some(project),
+            gates,
+            (true, owner_named),
+        )
     }
 }

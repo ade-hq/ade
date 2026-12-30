@@ -3897,9 +3897,23 @@ impl Manager {
                 && role.client == AccountClient::Antigravity
                 && relaunch_account.is_none_or(|id| *id == preflight.account.account.id)
         });
+        let mail_account = if reads_mail {
+            let id = args.expect_account_id.as_deref().ok_or_else(internal)?;
+            read_mail::read_before_gates(service, store, id, pressed)?;
+            Some(id)
+        } else {
+            None
+        };
         let limit_check = match route.as_ref().filter(|route| route.charge_read) {
             Some(route) => pressed.gate_read(&route.account_id),
-            None => pressed.check(None),
+            None => mail_account.map_or_else(|| pressed.check(None), |id| pressed.gate_read(id)),
+        };
+        let limit_check = gate::StartLimitCheck {
+            person_named_account,
+            threshold_stop: threshold_stop.as_ref(),
+            ..antigravity
+                .as_ref()
+                .map_or(limit_check, |preflight| preflight.launch_read())
         };
         let gates =
             if moved_to.is_some() || route.as_ref().is_some_and(|route| route.pick.is_some()) {
@@ -3907,6 +3921,18 @@ impl Manager {
             } else {
                 gates
             };
+        let mut mail_offer = None;
+        if let Some(id) = mail_account
+            && let Err(cause) =
+                service.check_start_gates_with_read(id, Some(&project), gates, limit_check)
+        {
+            if !gate::has_limit_offer(&cause) {
+                return Err(cause);
+            }
+            // A room offer can only leave this path once the planned executable and payer
+            // have been proved. The source and its writer still stand.
+            mail_offer = Some(cause);
+        }
         let mut mail_prompt = None;
         let mut launch = plan_launch(
             service,
@@ -3928,14 +3954,8 @@ impl Manager {
                 },
                 resume: resume.as_ref(),
                 gated: true,
-                gates_judged: false,
-                limit_check: Some(gate::StartLimitCheck {
-                    person_named_account,
-                    threshold_stop: threshold_stop.as_ref(),
-                    ..antigravity
-                        .as_ref()
-                        .map_or(limit_check, |preflight| preflight.launch_read())
-                }),
+                gates_judged: reads_mail,
+                limit_check: Some(limit_check),
                 // The agent still stands, and the next look tries again.
                 gates: if core && args.go_on.is_some() {
                     Gates::StrictHandover
@@ -4088,7 +4108,24 @@ impl Manager {
                 return read_mail::settled(self, service, &mut db, receipt, role, row, false);
             }
             let proof = proof?;
-            proof.check(service, &db, &project, &launch.plan, launch.gates)?;
+            proof
+                .check(
+                    service,
+                    &db,
+                    &project,
+                    &launch.plan,
+                    launch.gates,
+                    launch.person_named_account,
+                )
+                .map_err(|mut cause| {
+                    let fresh = mail_offer
+                        .as_ref()
+                        .and_then(|offer| offer.details.get("confirm_full_limit"))
+                        .filter(|offer| offer["fresh"] == true)
+                        .and_then(|offer| offer["read_at"].as_str());
+                    gate::mark_full_offer_fresh(&mut cause, fresh);
+                    cause
+                })?;
             launch.mail_payer = Some(proof);
             launch.non_metered = true;
         }
@@ -4217,6 +4254,9 @@ impl Manager {
                         self, service, &mut store, &receipt, role, row, false,
                     );
                 }
+                if launch.plan.generation.launch_mail.is_empty() {
+                    return Err(crate::pty::rest::refused(false));
+                }
             }
             check_resume(&store, &launch)?;
             check_go_on(&store, &launch)?;
@@ -4276,7 +4316,7 @@ impl Manager {
                             mail_taken.set(true);
                             return Ok(());
                         };
-                        if input != observed || launch.plan.generation.launch_mail.is_empty() {
+                        if input != observed {
                             return Err(crate::pty::rest::refused(false));
                         }
                         Some(observed)
@@ -4354,14 +4394,22 @@ impl Manager {
                         );
                     }
                     // The question who pays can have brought new limits since the launch was planned.
-                    launch.check_account_before_stop(
-                        service,
-                        store,
-                        &receipt.request.principal,
-                        session.running().is_some(),
-                    )?;
                     if let Some(proof) = &launch.mail_payer {
-                        proof.check(service, store, &project, &launch.plan, launch.gates)?;
+                        proof.check(
+                            service,
+                            store,
+                            &project,
+                            &launch.plan,
+                            launch.gates,
+                            launch.person_named_account,
+                        )?;
+                    } else {
+                        launch.check_account_before_stop(
+                            service,
+                            store,
+                            &receipt.request.principal,
+                            session.running().is_some(),
+                        )?;
                     }
                     if let Some((position, last_write)) = mail_source {
                         let _access = service
@@ -4992,29 +5040,33 @@ impl Manager {
                     return Err(not_found("account", &account.account_id));
                 };
                 service.require_account_home(&record)?;
-                if let Some(proof) = &mail_payer {
+                if mail_payer.is_none()
+                    && let Some(proof) = &plan.antigravity_pin
+                {
+                    proof
+                        .recheck(service, &record, &plan.spec.program)
+                        .map_err(|cause| cause.error(&record.account.id))?;
+                }
+                let owner_named = account_check.person_named_account && recovery.is_none();
+                let confirmed = if let Some(proof) = &mail_payer {
                     proof.check(
                         service,
                         &store,
                         &role.project_id,
                         &plan,
                         account_check.gates,
-                    )?;
-                }
-                if let Some(proof) = &plan.antigravity_pin {
-                    proof
-                        .recheck(service, &record, &plan.spec.program)
-                        .map_err(|cause| cause.error(&record.account.id))?;
-                }
-                let owner_named = account_check.person_named_account && recovery.is_none();
-                let confirmed = account_check.judge(
-                    service,
-                    &store,
-                    &record,
-                    (&role.project_id, row.project_id.as_deref()),
-                    recovery.as_ref(),
-                    replaces_running,
-                )?;
+                        owner_named,
+                    )?
+                } else {
+                    account_check.judge(
+                        service,
+                        &store,
+                        &record,
+                        (&role.project_id, row.project_id.as_deref()),
+                        recovery.as_ref(),
+                        replaces_running,
+                    )?
+                };
                 if owner_named {
                     threshold_permission = gate::threshold::permission(
                         &store,

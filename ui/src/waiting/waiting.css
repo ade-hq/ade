@@ -275,6 +275,11 @@
   min-width: 0;
 }
 
+/* The row starts with its inset, an icon and the gap before the words. */
+.ov-row + .read-waiting-mail {
+  padding-inline-start: calc(var(--space-2) + 1.125rem + 0.625rem);
+}
+
 .read-waiting-mail > button {
   min-height: 2.75rem;
   max-width: 100%;

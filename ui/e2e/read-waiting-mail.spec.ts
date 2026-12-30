@@ -4,6 +4,7 @@ import {
   addControlCore,
   ago,
   controlRequests,
+  heldRelaunches,
   leadRole,
   mainAccount,
   publishTerminal,
@@ -47,7 +48,11 @@ const candidate = {
   ],
 };
 
-async function setup(page: Page, older = false, success = false) {
+async function setup(
+  page: Page,
+  older = false,
+  result: "started" | "wait_over" | "no_account" = "wait_over",
+) {
   await page.setViewportSize({ width: 1200, height: 900 });
   await page.addInitScript(() =>
     localStorage.setItem("ade.ui.language.v1", "en"),
@@ -63,7 +68,8 @@ async function setup(page: Page, older = false, success = false) {
     consents: [],
     terminals: [tab],
     waiting: { ...waiting, terminals: [tab] },
-    launches: success ? ["started"] : ["wait_over"],
+    launches: [result],
+    ...(result === "no_account" ? { holdRelaunch: true as const } : {}),
     roles: roles.map((role) =>
       role.id === workerRole
         ? { ...role, control: { ...role.control!, set: "lead" } }
@@ -149,7 +155,7 @@ test(
     tag: "@webkit",
   },
   async ({ page }) => {
-    await setup(page, false, true);
+    await setup(page, false, "started");
     await page.goto(
       "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
     );
@@ -202,6 +208,66 @@ test(
     await page.locator('[data-opener="roster:' + workerTerminal + '"]').click();
     await expect(terminal).toHaveAttribute("aria-pressed", "true");
     await expect(inbox).toBeHidden();
+  },
+);
+
+test(
+  "ADE-1188 the compact header keeps a quiet mark and reports a refusal after the action disappears",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await setup(page, false, "no_account");
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page.goto(
+      "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+    );
+    const header = page.locator(
+      ".terminal-head[data-compact] .role-tab-header",
+    );
+    const read = header.getByRole("button", { name: action, exact: true });
+    await expect(read).toBeVisible();
+    const quiet = {
+      ...candidate,
+      unread_mail: undefined,
+      unread_mail_from_owner: undefined,
+      unread_mail_count: undefined,
+      waits: undefined,
+      read_waiting_mail: undefined,
+    };
+    await publishTerminal(page, quiet);
+    const mark = header.locator(".deaf-mark").filter({ visible: true });
+    const idle =
+      "The agent is not listening for messages now. If a message stays unread, adehq will show it here.";
+    await expect(mark).toHaveAttribute("data-quiet", "");
+    await expect(mark).toHaveAttribute("title", idle);
+    await expect(header.getByText(idle, { exact: true })).toHaveCount(0);
+    await expect(header.locator("p.read-waiting-mail-status")).toHaveCount(0);
+    await publishTerminal(page, candidate);
+    await read.click();
+    await expect.poll(() => heldRelaunches(page)).toBe(1);
+    await publishTerminal(page, { ...candidate, read_waiting_mail: undefined });
+    await expect(read).toHaveCount(0);
+    const result = header.locator("p.read-waiting-mail-status");
+    await expect(result).toBeFocused();
+    expect(await heldRelaunches(page, true)).toBe(1);
+    const refused =
+      "This account cannot start the agent. Check the account and its limits.";
+    await expect(page.locator(".notice-region .notice")).toHaveText(refused);
+    await expect(result).toHaveText(refused);
+    await expect(result).toBeVisible();
+    await expect(result).toBeFocused();
+    await publishTerminal(page, {
+      ...candidate,
+      waits: {
+        ...candidate.waits,
+        id: "unread:1:1796718390000",
+        since: ago(1),
+      },
+    });
+    await expect(read).toBeVisible();
+    await expect(header.locator(".read-waiting-mail [role=status]")).toHaveText(
+      "",
+    );
+    await expect(result).toHaveText("");
   },
 );
 
