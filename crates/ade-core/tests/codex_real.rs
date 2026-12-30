@@ -277,7 +277,10 @@ fn linked_home() -> (Bench, PathBuf, Value, Value) {
         home,
         provider: model(),
     };
-    bench.own_settings("cli_auth_credentials_store = 'file'\n");
+    bench.own_settings(&format!(
+        "cli_auth_credentials_store = 'file'\nsqlite_home = {}\n",
+        toml::Value::String(default.to_str().unwrap().to_owned())
+    ));
     bench.account = bench.core.write(
         "account.register",
         json!({"client": "codex", "path": bench.home, "kind": "subscription"}),
@@ -310,6 +313,83 @@ fn linked_start(bench: &mut Bench, project: &Value, tree: &Value) -> Value {
 }
 
 #[cfg(target_os = "linux")]
+fn sqlite_thread(database: &Path, session: &str) -> Option<(String, String)> {
+    use rusqlite::{Connection, OpenFlags, OptionalExtension};
+
+    if !database.is_file() {
+        return None;
+    }
+    let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap_or_else(|error| panic!("open {}: {error}", database.display()));
+    connection
+        .query_row(
+            "SELECT rollout_path, model_provider FROM threads WHERE id = ?1",
+            [session],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .unwrap_or_else(|error| panic!("read {}: {error}", database.display()))
+}
+
+#[cfg(target_os = "linux")]
+fn linked_history(
+    bench: &mut Bench,
+    default: &Path,
+    turn: &Turn,
+    number: usize,
+    sandbox: &str,
+) -> PathBuf {
+    const DATABASE: &str = "state_5.sqlite";
+    let own_db = bench.home.join(DATABASE);
+    let default_db = default.join(DATABASE);
+    let active_db = if sandbox == "worktree" {
+        &own_db
+    } else {
+        &default_db
+    };
+    let (own, shared) = bench.core.until(
+        "Codex indexed this thread in the active SQLite home",
+        |_| {
+            let own = sqlite_thread(&own_db, &turn.session);
+            let shared = sqlite_thread(&default_db, &turn.session);
+            let active = if sandbox == "worktree" { &own } else { &shared };
+            active.is_some().then_some((own, shared))
+        },
+    );
+    println!(
+        "turn {number} ({sandbox}), thread {}: active DB {}; {} => {own:?}; {} => {shared:?}",
+        turn.session,
+        active_db.display(),
+        own_db.display(),
+        default_db.display(),
+    );
+    if number <= 2 {
+        assert!(
+            shared.is_none(),
+            "sandbox recorded the thread in the default SQLite home"
+        );
+    }
+    let mut rollout = None;
+    for (path, provider) in own.into_iter().chain(shared) {
+        assert_eq!(provider, "standin");
+        let path = Path::new(&path).canonicalize().unwrap();
+        assert!(
+            path.starts_with(default.join("sessions")),
+            "{}",
+            path.display()
+        );
+        if let Some(previous) = &rollout {
+            assert_eq!(
+                &path, previous,
+                "the two databases describe different rollouts"
+            );
+        }
+        rollout = Some(path);
+    }
+    rollout.unwrap()
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs the official Codex build and Bubblewrap; codex-real.yml runs it"]
 fn codex_linked_home_starts_and_resumes_in_real_worktree_sandbox() {
@@ -321,16 +401,28 @@ fn codex_linked_home_starts_and_resumes_in_real_worktree_sandbox() {
         bench.home.join("sessions").canonicalize().unwrap(),
         default.join("sessions")
     );
-    let stopped = json!({"role_id": first.started["role"]["id"],
-        "expect_generation": first.started["terminal"]["generation"]});
-    bench.core.write("agent.stop", stopped.clone());
-    let mut resume = stopped;
-    resume["session"] = json!("resume");
-    resume["prompt"] = json!("Go on");
-    let started = bench.core.write("agent.relaunch", resume);
-    assert_eq!(started["terminal"]["agent"]["sandbox"], "worktree");
-    let next = bench.turn(started, 2);
-    assert_eq!(next.session, first.session);
+    let rollout = linked_history(&mut bench, &default, &first, 1, "worktree");
+    let session = first.session.clone();
+    let mut last = first;
+    for (number, sandbox) in [(2, "worktree"), (3, "off"), (4, "worktree")] {
+        let stopped = json!({"role_id": last.started["role"]["id"],
+            "expect_generation": last.started["terminal"]["generation"]});
+        bench.core.write("agent.stop", stopped.clone());
+        let mut resume = stopped;
+        resume["session"] = json!("resume");
+        resume["prompt"] = json!("Go on");
+        if number > 2 {
+            resume["sandbox"] = json!(sandbox);
+        }
+        let started = bench.core.write("agent.relaunch", resume);
+        assert_eq!(started["terminal"]["agent"]["sandbox"], sandbox);
+        last = bench.turn(started, number);
+        assert_eq!(last.session, session);
+        assert_eq!(
+            linked_history(&mut bench, &default, &last, number, sandbox),
+            rollout
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -345,6 +437,7 @@ fn codex_linked_storage_protects_parent_and_other_accounts() {
         "hooks.json",
         "auth-marker",
         "other-account/marker",
+        "state_5.sqlite",
     ];
     for name in protected {
         fs::write(default.join(name), "synthetic marker").unwrap();

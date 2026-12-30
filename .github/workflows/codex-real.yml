@@ -134,7 +134,6 @@ jobs:
         timeout-minutes: 10
         env:
           VERSION: ${{ matrix.version }}
-          ADE_CODEX_RED: ${{ endsWith(github.ref, '/ade-1207-red') }}
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
@@ -151,20 +150,13 @@ jobs:
           # A case that is not built or not marked any more must not pass for one that ran.
           found=$("$CASES" --ignored --list | grep -c ': test$') || true
           [[ $found == 8 ]] || { echo "::error title=Wrong cases::$found cases found, 8 belong here"; exit 1; }
-          if [[ $ADE_CODEX_RED == true ]]; then
-            case=codex_linked_home_starts_and_resumes_in_real_worktree_sandbox
-            [[ $("$CASES" --ignored --exact "$case" --list | grep -c ': test$') == 1 ]]
-            "$CASES" --ignored --exact "$case" --nocapture
-          else
-            "$CASES" --ignored --nocapture --test-threads=2
-          fi
+          "$CASES" --ignored --nocapture --test-threads=2
           EOS
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
             CI=true HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
             XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
             CASES="$CASES" RUST_BACKTRACE=1 VERSION="$VERSION" ADE_CODEX="$RUNNER_TEMP/codex/codex" \
-            ADE_CODEX_RED="$ADE_CODEX_RED" \
             systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
             bash "$RUNNER_TEMP/cases.sh" 2>&1 | tee "$RUNNER_TEMP/codex-cases.log"
 
