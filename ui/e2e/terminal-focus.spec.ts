@@ -1,3 +1,4 @@
+import { tracePhone, dumpPhone } from "./support/phone-positions";
 // ADE-506: where the keyboard goes. A press anywhere in the terminal's field
 // takes the focus, and so does an agent a person starts, unless the person has
 // moved on. The core holds each start's reply, so a case acts in between.
@@ -1088,13 +1089,168 @@ test.describe("the keys under a question on a phone", () => {
       expect(await answers()).toHaveLength(4);
       await press("Показать целиком");
       await expect(button("Показать целиком")).toHaveCount(0);
-      await press("Отклонить");
-      await expect(line).toHaveText(
-        "Отказ отправлен, агент остановился. В терминале мог остаться закрытый вопрос: нажмите Enter ниже, потом пишите.",
-      );
-      await publish(page, stands);
-      await expect(strip).toHaveCount(0);
-      await expect(keys).toBeInViewport({ ratio: 1 });
+      await tracePhone(page);
+      type TraceWindow = Window & {
+        __ade1186PhoneKeys?: {
+          mark: (source: string, details?: object) => void;
+          finish: () => unknown[];
+        };
+      };
+      await page.evaluate(() => {
+        const traceWindow = window as TraceWindow;
+        const scope = document.querySelector(".project-terminals")!;
+        const selectors = {
+          header: ".terminal-head",
+          strip: ".terminal-answer",
+          status: ".terminal-answer-line",
+          keys: ".terminal-keys",
+        };
+        const box = (selector: string) => {
+          const rect = scope.querySelector(selector)?.getBoundingClientRect();
+          return rect ? { top: rect.top, height: rect.height } : null;
+        };
+        const viewport = window.visualViewport;
+        const entries: unknown[] = [];
+        let previous = "";
+        const sample = (
+          source: string,
+          details?: object,
+          onlyChange = false,
+        ) => {
+          const at = performance.timeOrigin + performance.now();
+          const geometry = {
+            header: box(selectors.header),
+            strip: box(selectors.strip),
+            status: box(selectors.status),
+            keys: box(selectors.keys),
+            scrollY: window.scrollY,
+            documentHeight: document.scrollingElement?.scrollHeight,
+            innerHeight: window.innerHeight,
+            visualViewport: viewport && {
+              width: viewport.width,
+              height: viewport.height,
+              offsetLeft: viewport.offsetLeft,
+              offsetTop: viewport.offsetTop,
+              pageLeft: viewport.pageLeft,
+              pageTop: viewport.pageTop,
+              scale: viewport.scale,
+            },
+          };
+          const signature = JSON.stringify(geometry);
+          if (onlyChange && signature === previous) return;
+          previous = signature;
+          entries.push({ at, source, ...geometry, details });
+        };
+        const listeners = new AbortController();
+        const options = {
+          capture: true,
+          passive: true,
+          signal: listeners.signal,
+        };
+        const atPress = (event: Event) => {
+          if (
+            event.target instanceof Element &&
+            event.target.closest(".terminal-answer button")
+          )
+            sample(event.type);
+        };
+        scope.addEventListener("pointerdown", atPress, options);
+        scope.addEventListener("click", atPress, options);
+        window.addEventListener(
+          "scroll",
+          () => sample("scroll", undefined, true),
+          options,
+        );
+        window.addEventListener(
+          "resize",
+          () => sample("resize", undefined, true),
+          options,
+        );
+        viewport?.addEventListener(
+          "scroll",
+          () => sample("viewport-scroll", undefined, true),
+          options,
+        );
+        viewport?.addEventListener(
+          "resize",
+          () => sample("viewport-resize", undefined, true),
+          options,
+        );
+        const resize = new ResizeObserver(() =>
+          sample("box-resize", undefined, true),
+        );
+        const observed = new WeakSet<Element>();
+        const observeBoxes = () => {
+          for (const selector of Object.values(selectors)) {
+            const element = scope.querySelector(selector);
+            if (!element || observed.has(element)) continue;
+            observed.add(element);
+            resize.observe(element);
+          }
+        };
+        resize.observe(scope);
+        resize.observe(document.documentElement);
+        observeBoxes();
+        const mutations = new MutationObserver(() => {
+          observeBoxes();
+          sample("mutation", undefined, true);
+        });
+        mutations.observe(scope, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ["class", "style", "hidden", "data-compact"],
+        });
+        traceWindow.__ade1186PhoneKeys = {
+          mark: sample,
+          finish: () => {
+            sample("after-viewport-check");
+            listeners.abort();
+            resize.disconnect();
+            mutations.disconnect();
+            delete traceWindow.__ade1186PhoneKeys;
+            return entries;
+          },
+        };
+        sample("before-refusal");
+      });
+      let checkStartedAt: number | undefined;
+      let checkPassed = false;
+      try {
+        await press("Отклонить");
+        await expect(line).toHaveText(
+          "Отказ отправлен, агент остановился. В терминале мог остаться закрытый вопрос: нажмите Enter ниже, потом пишите.",
+        );
+        await page.evaluate((value) => {
+          const traceWindow = window as unknown as TraceWindow & {
+            ADE_FOCUS_FIXTURE: Fixture;
+          };
+          traceWindow.__ade1186PhoneKeys?.mark("publish-waiting-input");
+          traceWindow.ADE_FOCUS_FIXTURE.publish(value);
+        }, stands);
+        await expect(strip).toHaveCount(0);
+        checkStartedAt = Date.now();
+        await expect(keys).toBeInViewport({ ratio: 1 });
+        checkPassed = true;
+      } finally {
+        await dumpPhone(page, "REFUSE");
+        const checkFinishedAt = Date.now();
+        const entries = await page
+          .evaluate(() => (window as TraceWindow).__ade1186PhoneKeys?.finish())
+          .catch(() => undefined);
+        console.log(
+          "ADE-1186-KEYS",
+          JSON.stringify({
+            checkStartedAt,
+            checkFinishedAt,
+            checkPassed,
+            traceAvailable: entries !== undefined,
+          }),
+        );
+        for (const entry of entries ?? [])
+          console.log("ADE-1186-KEYS", JSON.stringify(entry));
+      }
       await frame("refused-several");
       // Enter keeps to the half second after the answer as well.
       await page.waitForTimeout(600);

@@ -1,3 +1,4 @@
+import { tracePhone, dumpPhone } from "./support/phone-positions";
 import { expect, test, type Page } from "@playwright/test";
 import { shot } from "./support/core-build";
 import {
@@ -163,9 +164,14 @@ test("ADE-800 keeps the phone page below the tabs after a title update @webkit",
     window.scrollTo(0, document.documentElement.scrollHeight),
   );
   await expect(tab.selected).not.toBeInViewport({ ratio: 1 });
-  const before = await page.evaluate(() => window.scrollY);
-  await tab.rename();
-  expect(await page.evaluate(() => window.scrollY)).toBe(before);
+  await tracePhone(page);
+  try {
+    const before = await page.evaluate(() => window.scrollY);
+    await tab.rename();
+    expect(await page.evaluate(() => window.scrollY)).toBe(before);
+  } finally {
+    await dumpPhone(page, "RENAME");
+  }
 });
 
 test("ADE-800 keeps the strip at its start after a title update at 800×600 @webkit", async ({
