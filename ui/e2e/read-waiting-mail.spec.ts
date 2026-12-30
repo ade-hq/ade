@@ -54,7 +54,7 @@ async function setup(
   result:
     "started" | "wait_over" | "no_account" | "draft_possible" = "wait_over",
   full = false,
-  mailRelaunchOrder?: "event-first" | "reply-first",
+  mailRelaunchOrder?: "event-first" | "reply-first" | "settled-first",
 ) {
   await page.setViewportSize({ width: 1200, height: 900 });
   await page.addInitScript(() =>
@@ -521,3 +521,27 @@ for (const order of ["event-first", "reply-first"] as const) {
     },
   );
 }
+
+test("ADE-1188 a settled mailbox reply before the clearing event ends asking on the same generation @webkit", async ({
+  page,
+}) => {
+  await setup(page, false, "started", false, "settled-first");
+  await page.goto(
+    "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+  );
+  const header = page.locator(".role-tab-header");
+  const read = header.getByRole("button", { name: action, exact: true });
+  await read.click();
+  await expect.poll(() => heldRelaunches(page)).toBe(1);
+  await expect(header.locator(".read-waiting-mail [role=status]")).toHaveText(
+    "The agent can now read its letters.",
+  );
+  expect(await heldRelaunches(page, true)).toBe(1);
+  await expect(read).toHaveCount(0);
+  await expect(header.locator("p.read-waiting-mail-status")).toHaveText(
+    "The agent is not listening for messages now. If a message stays unread, adehq will show it here.",
+  );
+  expect(
+    (await controlRequests(page)).filter(({ op }) => op === "agent.relaunch"),
+  ).toHaveLength(1);
+});

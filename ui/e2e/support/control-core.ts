@@ -736,7 +736,7 @@ export type ControlSetup = {
   /** Hold relaunch requests until the case lets the core answer. */
   holdRelaunch?: true;
   /** Deliver the first half of an accepted mailbox restart and hold the other. */
-  mailRelaunchOrder?: "event-first" | "reply-first";
+  mailRelaunchOrder?: "event-first" | "reply-first" | "settled-first";
   /** A saved full Claude window requires the same reading to be confirmed. */
   fullLimit?: {
     account: string;
@@ -2193,6 +2193,23 @@ function controlBridge(setup: BridgeSetup) {
             }
           : roles.find((item) => item.id === args.role_id);
         if (!role) return refuse(id, "not_found");
+        if (
+          setup.mailRelaunchOrder === "settled-first" &&
+          args.read_mail &&
+          before?.waits
+        ) {
+          // The last letter is taken before the stop. The reply carries the
+          // original generation and the clearing event follows it.
+          const terminal = { ...before };
+          delete terminal.waits;
+          delete terminal.unread_mail;
+          delete terminal.unread_mail_count;
+          delete terminal.unread_mail_from_owner;
+          delete terminal.read_waiting_mail;
+          setup.terminals[setup.terminals.indexOf(before)] = terminal;
+          heldRelaunches.push(() => publish("terminal.updated", { terminal }));
+          return reply(id, { role, terminal });
+        }
         if (start && setup.available) {
           const key = start.role.key;
           const existing = roles.find(
