@@ -1,0 +1,86 @@
+name: ADE-1123 Held Codex starts
+
+on:
+  push:
+    branches: [real/ade-1123-step50-controls]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Held Codex starts (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: payer
+            mode: native
+            features: sandbox
+          - arm: payer
+            mode: loopback
+            features: test-loopback,sandbox
+          - arm: retain
+            mode: native
+            features: sandbox
+          - arm: retain
+            mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "1fc8f2d70cedeec13fb50fdef2d8497647d296d5"
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Remove exactly one protection and run its case
+        env:
+          ARM: ${{ matrix.arm }}
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          root=crates/ade-core/src
+          case "$ARM" in
+            retain)
+              file=$root/store/schema-v50.sql
+              sed -i '/setup_terminal_id TEXT REFERENCES terminals(id)/s/ ON DELETE SET NULL,/,/' "$file"
+              test_name=retention_removes_an_expired_codex_setup_tab_without_removing_the_held_start
+              ;;
+            payer)
+              file=$root/pty/lifecycle/roles/codex_task_start.rs
+              sed -i '/if let Err(cause) = check_live_payment(service, store, \&start)/s/if let/if false \&\& let/' "$file"
+              test_name=a_held_unknown_limit_yes_cannot_start_on_a_changed_live_codex_payer
+              ;;
+            *) exit 2 ;;
+          esac
+          git diff -- "$file"
+          test "$(git diff --numstat)" = "$(printf '1\t1\t%s' "$file")"
+          name=ipc::control::tests::account_plan::codex_task_hook_wait::$test_name
+          result=0
+          cargo test --locked -p ade-core --lib --features "$FEATURES" -- --exact "$name" --show-output 2>&1 | tee case.log || result=$?
+          grep -Fx 'running 1 test' case.log
+          test "$(grep -Fc "test $name ... " case.log)" -eq 1
+          exit "$result"
