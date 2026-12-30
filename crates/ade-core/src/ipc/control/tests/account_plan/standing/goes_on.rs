@@ -706,21 +706,76 @@ async fn room_read_after_a_dated_reset_does_not_need_another_limits_answer() {
     dated_recovery_after_reset(true, 30).await;
 }
 
+async fn force_standing_read(core: &Core, client: &Stays, account: &Account, live: bool) {
+    client.leaves(core);
+    let service = core.service();
+    let handle = store(core);
+    let snapshot = |stage: &str| {
+        let store = handle.lock().unwrap();
+        let row = store.account(&account.id).unwrap().unwrap();
+        let alive = store.has_live_claude_account(&account.id).unwrap();
+        let asked = store.limits_asked_at(&account.id).unwrap();
+        let saved = store.limits_stored_at(&account.id).unwrap();
+        let count = client.received.load(Ordering::SeqCst);
+        println!(
+            "ADE-1192 {stage} live={alive} count={count} asked={asked:?} saved={saved:?} program={:?} failure={:?} needs_reading={}",
+            row.charges.evidence.program,
+            row.limit_failure,
+            service.extra_charges_need_reading(&row)
+        );
+        (alive, saved, count, asked)
+    };
+    let before = snapshot("before");
+    assert_eq!(before.0, live);
+    service.accounts.proofs.age(2 * MINUTE);
+    service.accounts.limits.age_beside(2 * MINUTE);
+    wait("past the saved millisecond", || {
+        (now() > before.1.unwrap() + 1).then_some(())
+    })
+    .await;
+    let since = now();
+    service.read_limits_beside_session(&account.id).unwrap();
+    client.leaves(core);
+    let after = snapshot("after");
+    assert_eq!(after.0, live);
+    assert!(
+        after.2 > before.2,
+        "the first client received the forced question"
+    );
+    assert!(
+        after.3.is_some_and(|asked| asked >= since),
+        "the forced answer was stored"
+    );
+}
+
 async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
     let (mut core, vendor, mut owner, pair) = extra_usage::with_extra_usage().await;
     // Leave fresh billing evidence so a quota read can only be required for recovery.
     extra_usage::extra_usage_for(&vendor, &mut owner, &pair.first, false).await;
     let next_reset = now() + 60 * MINUTE;
-    let client = Stays::install(&mut core, (100, next_reset), Told::Ago(0));
+    let arm = std::env::var("ADE_1192_REPLY").unwrap();
+    let stage = std::env::var("ADE_1192_STAGE").unwrap();
+    let told = match arm.as_str() {
+        "old" => Told::Ago(0),
+        "fixed" => Told::ExtraUsageOff,
+        _ => panic!("unexpected arm"),
+    };
+    let client = Stays::install(&mut core, (100, next_reset), told);
     plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     let terminal = role.terminal["id"].as_str().unwrap();
     five_hour(&core, &pair.first, (100, next_reset), now());
+    if stage == "live" {
+        force_standing_read(&core, &client, &pair.first, true).await;
+    }
     two_looks(&core).await;
     core.service().pty.test_type(terminal, b"exit\r");
     waits_with(&core, &role, "limit").await;
     assert_eq!(recovery(&core, &role, "wait_due_at"), Some(next_reset));
+    if stage == "stopped" {
+        force_standing_read(&core, &client, &pair.first, false).await;
+    }
     client.leaves(&core);
 
     let client = Stays::install(&mut core, (vendor_used, next_reset), Told::ExtraUsageOff);
@@ -737,7 +792,9 @@ async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
         .unwrap();
     assert!(
         !service.extra_charges_need_reading(&account),
-        "the client must have a fresh answer about extra charges before recovery"
+        "the client must have a fresh answer about extra charges before recovery: evidence={:?} failure={:?}",
+        account.charges.evidence.program,
+        account.limit_failure
     );
     {
         let _locked = handle.lock().unwrap();

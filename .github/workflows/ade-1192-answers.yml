@@ -1,0 +1,75 @@
+name: ADE-1192 Charge answer across a standing read
+
+on:
+  push:
+    branches: [real/ade-1192-answers]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Dated recovery (${{ matrix.os }}, ${{ matrix.mode }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        mode: [native, loopback]
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check the measured tree and prepare fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "20bdc6a34d5c90346f4a882a8694eec34dbc17f2"
+          git show -s --format="%H %T"
+          if [[ $RUNNER_OS == Linux ]]; then
+            bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+          else
+            bash scripts/ci/hosted-setup.sh bun
+          fi
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Compare both first replies during the session and after the stop
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          features=sandbox
+          if [[ $MODE == loopback ]]; then features=test-loopback,sandbox; fi
+          names=(
+            a_passed_reset_needs_a_new_limits_answer_when_room_predates_the_stop
+            room_read_after_a_dated_reset_does_not_need_another_limits_answer
+          )
+          result=0
+          for stage in live stopped; do
+            for arm in old fixed; do
+              echo "ADE-1192 stage=$stage reply=$arm"
+              log="$stage-$arm.log"
+              ADE_1192_REPLY="$arm" ADE_1192_STAGE="$stage" cargo test --locked -p ade-core --lib --features "$features" -- "${names[@]}" --show-output 2>&1 | tee "$log" || result=1
+              grep -Fx "running 2 tests" "$log"
+              for name in "${names[@]}"; do
+                test "$(grep -Fc "::$name ... " "$log")" -eq 1
+              done
+            done
+          done
+          exit "$result"
