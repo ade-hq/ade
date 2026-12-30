@@ -310,21 +310,13 @@ async fn a_person_continues_a_stopped_claude_pm_with_a_queued_ci_notice() {
     })
     .await;
 
-    let task = owner
-        .mutation(
-            "task.create",
-            json!({"project_id": pair.project, "kind": "routine", "title": "Check the build"}),
-            Uuid::now_v7(),
-        )
-        .await;
-    let task_id = ok(&task)["task"]["id"].as_str().unwrap().to_owned();
     let shared = core.service().store_handle().unwrap();
     {
         let mut store = shared.lock().unwrap();
         store
             .apply(&[Change::PutPlainNotice(&PlainNotice {
                 project_id: pair.project.clone(),
-                task_id: Some(task_id),
+                task_id: None,
                 at: now(),
                 notice: Notice {
                     to: Some(TaskHolder::Role {
