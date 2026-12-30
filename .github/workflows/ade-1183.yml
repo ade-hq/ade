@@ -1,0 +1,67 @@
+name: ADE-1183 Idle report and a pending stop
+
+on:
+  push:
+    branches: [real/ade-1183-status]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Idle report (${{ matrix.mode }}, ${{ matrix.arm }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [red, held, live]
+        mode: [native, loopback]
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare Linux fixtures
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "96ca39ced60337c0c6b6804a0bfb49b2cd55c748"
+          git apply .github/ade-1183-${{ matrix.arm }}.patch
+          git show -s --format="%H %T"
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Read the actual revocation after a pending stop
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          prefix=ipc::control::tests::account_plan::viewed_tab
+          names=("$prefix::a_click_after_the_last_claude_idle_report_warns_once")
+          if [[ "${{ matrix.arm }}" != live ]]; then
+            names+=("$prefix::a_viewed_claude_tab_does_not_hold_the_workers_stop")
+          fi
+          result=0
+          cargo test --locked -p ade-core --lib --features "$FEATURES" -- "${names[@]}" --exact --show-output 2>&1 | tee idle.log || result=$?
+          grep -E "^running ${#names[@]} tests?$" idle.log
+          exit "$result"
