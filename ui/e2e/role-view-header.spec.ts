@@ -1,3 +1,4 @@
+import { shot } from "./support/core-build";
 import { expect, test, type Locator } from "@playwright/test";
 import type { Result, ServerFrame } from "../src/ipc/wire";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
@@ -833,6 +834,12 @@ for (const [language, catalog] of [
       [800, 600],
       [1024, 950],
       [1200, 900],
+      ...(language === "ru"
+        ? [
+            [800, 900],
+            [430, 932],
+          ]
+        : []),
     ] as const) {
       test(
         `ADE-1186 stopped resumable Claude controls fit at ${width}×${height} (${language}, ${managed ? "managed" : "unmanaged"})`,
@@ -842,7 +849,7 @@ for (const [language, catalog] of [
             {
               type: "why-widths",
               description:
-                "The short header at 800, the project rail at 1024, and the split at 1200 leave different room for the actions.",
+                "The compact header at 800×600, narrow rows at 430 and 800×900, project rail at 1024 and split at 1200 leave different room for the actions.",
             },
             {
               type: "why-languages",
@@ -851,7 +858,7 @@ for (const [language, catalog] of [
             },
           ],
         },
-        async ({ page }) => {
+        async ({ page }, info) => {
           await page.setViewportSize({ width, height });
           await page.addInitScript(
             (value) => localStorage.setItem("ade.ui.language.v1", value),
@@ -894,7 +901,7 @@ for (const [language, catalog] of [
           await expect(tabName).toHaveText(
             labels.option(stopped.title, stopped.position),
           );
-          if (width === 800) {
+          if (width === 800 && height === 600) {
             await expect(header).toHaveAttribute("data-compact", "");
             await expect(
               roleHeader.getByRole("button", {
@@ -1060,6 +1067,16 @@ for (const [language, catalog] of [
                   actionButtons,
                   `${view} stopped terminal card`,
                 );
+              }
+              if (language === "ru" && view !== "terminal") {
+                const kind = managed ? "managed" : "unmanaged";
+                await shot(page, {
+                  path: info.outputPath(
+                    `ade-1186-resumable-ru-${width}x${height}-${kind}-${view}.png`,
+                  ),
+                  animations: "disabled",
+                  scale: "css",
+                });
               }
             });
           }
