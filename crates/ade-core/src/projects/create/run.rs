@@ -15,7 +15,7 @@ use crate::git::{CommandResult, GitContext, GitOutput, read_isolated};
 use crate::ipc::{Receipt, internal as ipc_internal, module_error};
 use crate::store::{
     Change, Completion, CreationRecord, EndReason, OperationLookup, OperationProgress,
-    OperationRequest, OperationTarget, Store, Substep, UnitKind,
+    OperationRequest, OperationTarget, Store, StoreError, Substep, UnitKind,
 };
 use crate::supervisor::{Service, now};
 use crate::wire::JsonObject;
@@ -272,6 +272,14 @@ fn broken(failure: Error) -> Stop {
     Stop::Broken(failure)
 }
 
+fn memory_project_changed(project_id: &str) -> Error {
+    error(
+        "conflict",
+        "The new project moved or was removed",
+        json!({"project_id": project_id}),
+    )
+}
+
 /// The admission's answer: a run, or the stored result of the request admitted first.
 enum Admit<'a, 'c> {
     Running(Box<Run<'a, 'c>>),
@@ -442,6 +450,7 @@ impl<'a, 'c> Run<'a, 'c> {
         self.repository()?;
         self.register()?;
         self.roles()?;
+        self.memory()?;
         self.start()?;
         Ok(())
     }
@@ -451,6 +460,15 @@ impl<'a, 'c> Run<'a, 'c> {
     /// Persist the journal with the operation's phase, and the changes that belong to the same
     /// transaction, unless a cancel has committed (projects.md 7.4).
     fn persist(&mut self, step: CreationStepName, extra: &[Change<'_>]) -> Outcome<()> {
+        self.persist_record(step, extra, None)
+    }
+
+    fn persist_record(
+        &mut self,
+        step: CreationStepName,
+        extra: &[Change<'_>],
+        mut staged: Option<CreationRecord>,
+    ) -> Outcome<()> {
         let at = now();
         {
             let mut guard = lock(self.store).map_err(broken)?;
@@ -458,19 +476,36 @@ impl<'a, 'c> Run<'a, 'c> {
                 .creation(&self.record.id)
                 .map_err(store_error)
                 .map_err(broken)?;
-            match current.map(|row| row.state) {
+            match current.as_ref().map(|row| row.state) {
                 Some(CreationState::Running) => {}
                 Some(CreationState::Cancelling) => return Err(Stop::Cancelled { step }),
+                Some(CreationState::Failed)
+                    if step == CreationStepName::Roles
+                        && !self.record.plan.memory_files.is_empty()
+                        && let Some(failure) =
+                            current.as_ref().and_then(|row| row.failure.as_ref())
+                        && failure.error.details.get("removed") == Some(&Value::Bool(true)) =>
+                {
+                    return Err(Self::failed(step, failure.error.clone()));
+                }
                 _ => return Err(broken(internal("The creation is no longer running"))),
             }
-            self.record.updated_at = at;
+            let record = staged.as_mut().unwrap_or(&mut self.record);
+            record.updated_at = at;
             self.progress.phase = Some(step_text(step));
-            let mut changes = vec![Change::PutCreation(&self.record)];
+            let mut changes = vec![Change::PutCreation(record)];
             changes.extend_from_slice(extra);
             guard
                 .update_operation(self.request.op_id, &self.progress, None, at, &changes)
-                .map_err(store_error)
-                .map_err(broken)?;
+                .map_err(|cause| match cause {
+                    StoreError::CreationProjectChanged { project_id } => {
+                        Self::failed(step, memory_project_changed(&project_id))
+                    }
+                    cause => broken(store_error(cause)),
+                })?;
+        }
+        if let Some(record) = staged {
+            self.record = record;
         }
         publish_updated(self.service, &self.record);
         Ok(())
@@ -1061,6 +1096,100 @@ impl<'a, 'c> Run<'a, 'c> {
             if let Some(role) = written {
                 self.service.hub.publish(
                     SubscriptionData::RoleAdded { role },
+                    Some(project_id.clone()),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn memory(&mut self) -> Outcome<()> {
+        let files = self.record.plan.memory_files.clone();
+        if self.record.kind != CreationKind::New
+            || files.is_empty()
+            || self.record.steps.done("memory:connected")
+        {
+            return Ok(());
+        }
+        let step = CreationStepName::Roles;
+        let project_id = self
+            .record
+            .project_id
+            .clone()
+            .ok_or_else(|| broken(internal("The creation has no project")))?;
+        let project = lock(self.store)
+            .map_err(broken)?
+            .project(&project_id)
+            .map_err(store_error)
+            .map_err(broken)?
+            .filter(|project| {
+                project.removed_at.is_none()
+                    && project.canonical_path.as_str() == self.record.plan.target.canonical
+            })
+            .ok_or_else(|| Self::failed(step, memory_project_changed(&project_id)))?;
+        let paths = self.service.platform.paths.as_ref();
+        for file in &files {
+            let key = format!("memory:{}", file.path);
+            let entered = self.record.steps.entered(&key);
+            let done = self.record.steps.done(&key);
+            self.enter(&key, step)?;
+            let result = if paths
+                .file_id(project.canonical_path.as_path())
+                .ok()
+                .as_ref()
+                == Some(&project.file_id)
+            {
+                super::memory::write(paths, &project.canonical_path, file, entered, done)
+            } else {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            };
+            if let Err(cause) = result {
+                let mut failure = os_error(&cause);
+                failure.details.insert("path".into(), json!(file.path));
+                return Err(Self::failed(step, failure));
+            }
+            fault::point("memory_file_written");
+            self.done(&key, step)?;
+        }
+
+        fault::point("before_memory_connect");
+        if paths
+            .file_id(project.canonical_path.as_path())
+            .ok()
+            .as_ref()
+            != Some(&project.file_id)
+        {
+            return Err(Self::failed(step, memory_project_changed(&project_id)));
+        }
+        let mut staged = self.record.clone();
+        staged
+            .steps
+            .substeps
+            .insert("memory:connected".into(), Substep::Done);
+        let roles = self.record.steps.roles.clone();
+        self.persist_record(
+            step,
+            &[Change::PutCreatedMemory {
+                project: &project,
+                roles: &roles,
+                files: &files,
+            }],
+            Some(staged),
+        )?;
+        let updated = {
+            let store = lock(self.store).map_err(broken)?;
+            store
+                .roles(Some(&project_id), false)
+                .map_err(store_error)
+                .map_err(broken)?
+        };
+        for role in updated {
+            if files
+                .iter()
+                .any(|file| file.role_key.as_deref() == Some(&role.key))
+            {
+                self.service.hub.publish(
+                    SubscriptionData::RoleUpdated { role },
                     Some(project_id.clone()),
                 );
             }

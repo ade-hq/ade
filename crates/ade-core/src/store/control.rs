@@ -45,10 +45,155 @@ pub(super) fn put_compaction_settings(
             settings.records_directory
         ],
     )?;
+    connection.execute(
+        "DELETE FROM project_memory_sources
+         WHERE project_id = ?1 AND role_id IS NULL AND path IS NOT ?2
+         AND path NOT IN (SELECT value FROM json_each(?3))",
+        params![
+            project,
+            settings.decisions_path,
+            serde_json::to_string(&settings.rule_paths)?
+        ],
+    )?;
     Ok(())
 }
 
+pub(super) fn retain_role_memory_sources(
+    connection: &Connection,
+    project: &str,
+    role: &str,
+    control: &ControlRole,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "DELETE FROM project_memory_sources
+         WHERE project_id = ?1 AND role_id = ?2 AND path IS NOT ?3 AND path IS NOT ?4",
+        params![
+            project,
+            role,
+            control.restart_path,
+            control.corrections_path
+        ],
+    )?;
+    Ok(())
+}
+
+fn put_memory_sources<'a>(
+    connection: &Connection,
+    project: &str,
+    role: Option<&str>,
+    confirmed: impl IntoIterator<Item = &'a String>,
+    created: bool,
+) -> Result<(), StoreError> {
+    for path in confirmed {
+        connection.execute(
+            "INSERT OR IGNORE INTO project_memory_sources (project_id, role_id, path, created)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![project, role, path, created],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn connect_created_memory(
+    connection: &Connection,
+    project: &super::ProjectRecord,
+    roles: &std::collections::BTreeMap<String, String>,
+    files: &[crate::wire::projects::PlanMemoryFile],
+) -> Result<(), StoreError> {
+    use crate::wire::projects::MemoryKind;
+
+    let present: bool = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM projects
+         WHERE id = ?1 AND removed_at IS NULL AND canonical_path = ?2 AND file_id = ?3)",
+        params![
+            project.id,
+            project.canonical_path.as_str(),
+            project.file_id.as_str()
+        ],
+        |row| row.get(0),
+    )?;
+    if !present {
+        return Err(StoreError::CreationProjectChanged {
+            project_id: project.id.clone(),
+        });
+    }
+    let invalid_plan = || StoreError::InvalidData("The approved memory plan is incomplete");
+    let rules = files
+        .iter()
+        .find(|file| file.kind == MemoryKind::Rules)
+        .ok_or_else(invalid_plan)?;
+    let mut settings = compaction_settings(connection, &project.id)?;
+    if !settings.rule_paths.contains(&rules.path) {
+        settings.rule_paths.push(rules.path.clone());
+        put_compaction_settings(connection, &project.id, &settings)?;
+        put_memory_sources(connection, &project.id, None, [&rules.path], true)?;
+    }
+    for file in files
+        .iter()
+        .filter(|file| file.kind == MemoryKind::Corrections)
+    {
+        let key = file.role_key.as_ref().ok_or_else(invalid_plan)?;
+        let Some(role_id) = roles.get(key) else {
+            continue;
+        };
+        let restart = files
+            .iter()
+            .find(|item| item.kind == MemoryKind::Restart && item.role_key.as_ref() == Some(key))
+            .ok_or_else(invalid_plan)?;
+        let changed = connection.execute(
+            "UPDATE roles SET idle_compaction = 1, corrections_path = ?3, restart_path = ?4
+             WHERE id = ?1 AND project_id = ?2 AND removed_at IS NULL AND client = 'claude_code'
+             AND corrections_path IS NULL AND restart_path IS NULL",
+            params![role_id, project.id, file.path, restart.path],
+        )?;
+        if changed == 1 {
+            put_memory_sources(
+                connection,
+                &project.id,
+                Some(role_id),
+                [&file.path, &restart.path],
+                true,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn compaction_settings(
+    connection: &Connection,
+    project: &str,
+) -> Result<ProjectCompactionSettings, StoreError> {
+    Ok(read_one(
+        connection,
+        "SELECT rule_paths, decisions_path, records_directory
+         FROM project_compaction_settings WHERE project_id = ?1",
+        [project],
+        |row| {
+            Ok(ProjectCompactionSettings {
+                rule_paths: super::entities::from_json(row, "rule_paths")?,
+                decisions_path: row.get("decisions_path")?,
+                records_directory: row.get("records_directory")?,
+            })
+        },
+    )?
+    .unwrap_or_default())
+}
+
 impl Store {
+    pub(crate) fn created_role_memory(
+        &self,
+        project: &str,
+        role: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT path FROM project_memory_sources WHERE project_id = ?1 AND role_id = ?2
+             AND created = 1 ORDER BY path",
+            [project, role],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
     pub(crate) fn control_session_by_proof(
         &self,
         digest: &[u8; 32],
@@ -136,11 +281,14 @@ impl Store {
 
     pub(crate) fn set_role_control(
         &self,
+        project: &str,
         role: &str,
         control: &ControlRole,
         at: Millis,
+        confirmed: &[String],
     ) -> Result<(), StoreError> {
-        self.connection.execute(
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute(
             "UPDATE roles SET seat = ?2, keep = ?3, updated_at = ?4,
              idle_compaction = ?5, restart_path = ?6, corrections_path = ?7 WHERE id = ?1",
             params![
@@ -153,27 +301,30 @@ impl Store {
                 control.corrections_path
             ],
         )?;
+        retain_role_memory_sources(&transaction, project, role, control)?;
+        put_memory_sources(&transaction, project, Some(role), confirmed, false)?;
+        transaction.commit()?;
         Ok(())
+    }
+
+    pub(crate) fn memory_sources(
+        &self,
+        project: &str,
+        role: Option<&str>,
+    ) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT path FROM project_memory_sources WHERE project_id = ?1 AND role_id IS ?2 ORDER BY path",
+            params![project, role],
+            |row| Ok(row.get(0)?),
+        )
     }
 
     pub(crate) fn compaction_settings(
         &self,
         project: &str,
     ) -> Result<ProjectCompactionSettings, StoreError> {
-        Ok(read_one(
-            &self.connection,
-            "SELECT rule_paths, decisions_path, records_directory
-             FROM project_compaction_settings WHERE project_id = ?1",
-            [project],
-            |row| {
-                Ok(ProjectCompactionSettings {
-                    rule_paths: super::entities::from_json(row, "rule_paths")?,
-                    decisions_path: row.get("decisions_path")?,
-                    records_directory: row.get("records_directory")?,
-                })
-            },
-        )?
-        .unwrap_or_default())
+        compaction_settings(&self.connection, project)
     }
 
     pub(crate) fn set_compaction_settings(
@@ -181,7 +332,20 @@ impl Store {
         project: &str,
         settings: &ProjectCompactionSettings,
     ) -> Result<(), StoreError> {
-        put_compaction_settings(&self.connection, project, settings)
+        self.confirm_project_memory(project, settings, &[])
+    }
+
+    pub(crate) fn confirm_project_memory(
+        &self,
+        project: &str,
+        settings: &ProjectCompactionSettings,
+        confirmed: &[String],
+    ) -> Result<(), StoreError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        put_compaction_settings(&transaction, project, settings)?;
+        put_memory_sources(&transaction, project, None, confirmed, false)?;
+        transaction.commit()?;
+        Ok(())
     }
 
     pub(crate) fn control_consents(

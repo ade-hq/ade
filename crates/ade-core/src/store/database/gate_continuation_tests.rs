@@ -128,13 +128,22 @@ fn upgrade_preserves_gate_stops_and_interrupted_moves() {
 
     let guard = platform.lifetime.acquire_instance().unwrap();
     let upgraded = Store::open(paths, &guard).unwrap();
-    assert_table_rows(&upgraded.connection, 48, &prior);
-    let backups = assert_migration_backups(&upgraded, &[(47, 48)]);
+    assert_table_rows(&upgraded.connection, 49, &prior);
+    let backups = assert_migration_backups(&upgraded, &[(47, 48), (48, 49)]);
     assert!(matches!(
         verify_backup(&backups[0], Some(47)).unwrap(),
         Verdict::Valid
     ));
     assert_stored_rows(&backups[0], 47, &prior);
+    assert_stored_rows(&backups[1], 48, &prior);
+    let v48 = connect(&backups[1], OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let gate_rows: i64 = v48
+        .query_row("SELECT count(*) FROM gate_continuations", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(gate_rows, 0);
+    drop(v48);
     let count: i64 = upgraded
         .connection
         .query_row("SELECT count(*) FROM gate_continuations", [], |row| {
@@ -154,5 +163,5 @@ fn upgrade_preserves_gate_stops_and_interrupted_moves() {
     upgraded.import_interrupted_gate_moves(6).unwrap();
     assert!(upgraded.pending_gate_continuations().unwrap().is_empty());
     assert!(!upgraded.gate_continuation_claimed("t-move", 1).unwrap());
-    assert_table_rows(&upgraded.connection, 48, &prior);
+    assert_table_rows(&upgraded.connection, 49, &prior);
 }

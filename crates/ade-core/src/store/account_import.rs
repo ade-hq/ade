@@ -286,9 +286,9 @@ pub(crate) fn apply(
     }
     for SeatWrite {
         role_id,
+        project_id,
         control,
         standing,
-        ..
     } in seats
     {
         connection.execute(
@@ -303,6 +303,7 @@ pub(crate) fn apply(
                 at
             ],
         )?;
+        super::control::retain_role_memory_sources(connection, project_id, role_id, control)?;
     }
     for (project, settings) in project_rereads {
         put_compaction_settings(connection, project, settings)?;

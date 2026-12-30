@@ -854,13 +854,13 @@ impl Manager {
             .filter(|process| process.generation == args.generation)
             .ok_or_else(refused)?;
         let store = service.store_handle().ok_or_else(internal)?;
-        let mut store = store.lock().expect("store poisoned");
-        let row = store
+        let guard = store.lock().expect("store poisoned");
+        let row = guard
             .terminal(&args.terminal_id)
             .map_err(|_| internal())?
             .filter(|row| row.state == State::Running && row.generation == args.generation)
             .ok_or_else(refused)?;
-        let mut state = store
+        let state = guard
             .claude_generation(&row.id, row.generation)
             .map_err(|_| internal())?
             .filter(|state| {
@@ -870,7 +870,7 @@ impl Manager {
                     && state.binding.session.id.as_deref() == Some(args.session_id.as_str())
             })
             .ok_or_else(refused)?;
-        let role = store
+        let role = guard
             .role(&state.binding.role_id)
             .map_err(|_| internal())?
             .filter(|role| role.terminal_id.as_ref() == Some(&row.id))
@@ -893,40 +893,129 @@ impl Manager {
             host: None,
         };
         let at = now();
-        if !state.report(&report, at) || !state.profile.current() {
-            return Err(refused());
-        }
-        if args.event == CompactionEvent::PreCompact {
-            store.save_claude(&row.id, &state).map_err(|_| internal())?;
-            service.trace("compaction.keep.prepared");
-            return Ok(CompactionContextResult {
-                status: CompactionStatus::Prepared,
-                text: Some(compaction::KEEP.into()),
-            });
-        }
-        let project = store
-            .project(&role.project_id)
-            .map_err(|_| internal())?
-            .filter(|project| project.removed_at.is_none())
-            .ok_or_else(refused)?;
-        let settings = store
-            .compaction_settings(&role.project_id)
-            .map_err(|_| internal())?;
-        state.compaction_observed_at = Some(at);
-        state.compaction_reread = None;
-        store.save_claude(&row.id, &state).map_err(|_| internal())?;
-        let result = compaction::reread(
-            service.platform.paths.as_ref(),
-            &project.canonical_path,
-            &settings,
-            control,
-        );
+        let inputs = if args.event == CompactionEvent::SessionStart {
+            let project = guard
+                .project(&role.project_id)
+                .map_err(|_| internal())?
+                .filter(|project| project.removed_at.is_none())
+                .ok_or_else(refused)?;
+            let settings = guard
+                .compaction_settings(&role.project_id)
+                .map_err(|_| internal())?;
+            let project_sources = guard
+                .memory_sources(&role.project_id, None)
+                .map_err(|_| internal())?;
+            let role_sources = guard
+                .memory_sources(&role.project_id, Some(&role.id))
+                .map_err(|_| internal())?;
+            Some((project, settings, project_sources, role_sources))
+        } else {
+            None
+        };
+        drop(guard);
         if !state.profile.current() {
             return Err(refused());
         }
-        state.compaction_reread = Some(result.status.into());
-        compaction::hook_answered(&mut state.compaction_half);
-        store.save_claude(&row.id, &state).map_err(|_| internal())?;
+        let result = if let Some((project, settings, shared, own)) = &inputs {
+            let paths = service.platform.paths.as_ref();
+            if paths
+                .file_id(project.canonical_path.as_path())
+                .ok()
+                .as_ref()
+                != Some(&project.file_id)
+            {
+                return Err(refused());
+            }
+            let result = compaction::reread(
+                paths,
+                &project.canonical_path,
+                settings,
+                control,
+                (shared, own),
+            );
+            if !state.profile.current() {
+                return Err(refused());
+            }
+            result
+        } else {
+            CompactionContextResult {
+                status: CompactionStatus::Prepared,
+                text: Some(compaction::KEEP.into()),
+            }
+        };
+
+        let mut guard = store.lock().expect("store poisoned");
+        if guard
+            .terminal(&row.id)
+            .map_err(|_| internal())?
+            .is_none_or(|fresh| fresh.generation != row.generation || fresh.state != State::Running)
+        {
+            return Err(refused());
+        }
+        // Other reports can advance while the files are read. Apply the hook to
+        // the latest adapter state only if it still has the admitted binding.
+        let mut fresh = guard
+            .claude_generation(&row.id, row.generation)
+            .map_err(|_| internal())?
+            .filter(|fresh| {
+                fresh.compaction_hooks
+                    && fresh.binding.client == AccountClient::ClaudeCode
+                    && fresh.binding.role_id == role.id
+                    && fresh.binding.session.id == state.binding.session.id
+                    && fresh.binding.session.verification == AdapterVerification::Verified
+                    && fresh.profile == state.profile
+            })
+            .ok_or_else(refused)?;
+        let current_role = guard
+            .role(&role.id)
+            .map_err(|_| internal())?
+            .ok_or_else(refused)?;
+        let current_control = current_role.control.as_ref().ok_or_else(refused)?;
+        if current_role.terminal_id.as_ref() != Some(&row.id)
+            || !current_control.idle_compaction
+            || !compaction::standing(current_control, current_role.standing.is_some())
+            || current_control.set != control.set
+            || current_control.restart_path != control.restart_path
+            || current_control.corrections_path != control.corrections_path
+        {
+            return Err(refused());
+        }
+        if let Some((project, settings, shared, own)) = inputs
+            && (guard
+                .project(&role.project_id)
+                .map_err(|_| internal())?
+                .is_none_or(|current| {
+                    current.removed_at.is_some()
+                        || current.canonical_path != project.canonical_path
+                        || current.file_id != project.file_id
+                })
+                || guard
+                    .compaction_settings(&role.project_id)
+                    .map_err(|_| internal())?
+                    != settings
+                || guard
+                    .memory_sources(&role.project_id, None)
+                    .map_err(|_| internal())?
+                    != shared
+                || guard
+                    .memory_sources(&role.project_id, Some(&role.id))
+                    .map_err(|_| internal())?
+                    != own)
+        {
+            return Err(refused());
+        }
+        if !fresh.report_after_profile_check(&report, at, None) {
+            return Err(refused());
+        }
+        if args.event == CompactionEvent::PreCompact {
+            guard.save_claude(&row.id, &fresh).map_err(|_| internal())?;
+            service.trace("compaction.keep.prepared");
+            return Ok(result);
+        }
+        fresh.compaction_observed_at = Some(at);
+        fresh.compaction_reread = Some(result.status.into());
+        compaction::hook_answered(&mut fresh.compaction_half);
+        guard.save_claude(&row.id, &fresh).map_err(|_| internal())?;
         process.adapter_dirty.store(true, Ordering::Release);
         service.trace(match result.status {
             CompactionStatus::Prepared => "compaction.reread.prepared",

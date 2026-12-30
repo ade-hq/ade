@@ -50,6 +50,7 @@ import {
   type ClientId,
   type RoleOptions,
 } from "../team/team-source";
+import { memoryAvailable } from "../core/MemoryDiscovery";
 import { CoreAgentsStep, CorePlanStep } from "./CoreCreate";
 import {
   changeDraft,
@@ -660,6 +661,7 @@ export function NewProject(props: {
               {(actions) => (
                 <CorePlanStep
                   creation={actions()}
+                  memorySetup={memoryAvailable(core)}
                   accounts={core?.accounts() ?? null}
                   hold={press.hold}
                   register={(path) => core!.registerProject(path)}
@@ -675,7 +677,10 @@ export function NewProject(props: {
                   }}
                   onBack={back}
                   onOpenProject={props.onOpenProject}
-                  onDone={props.onOpenProject}
+                  onDone={(id, tab) => {
+                    props.onOpenProject(id, tab);
+                    core!.offerMemory?.(id);
+                  }}
                   onClose={() => props.nav.close()}
                 />
               )}

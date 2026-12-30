@@ -33,6 +33,7 @@ import { storeDiagnosticsText } from "./core/store-diagnostics-strings";
 import { syncPreferences } from "./core/settings-preferences";
 import { CreateSandbox } from "./core/SettingsPanel";
 import { BackButton, ProjectPage } from "./components/ProjectPage";
+import { ProjectMemoryOffer } from "./core/MemoryDiscovery";
 import { ProjectsRail } from "./components/ProjectsRail";
 import type { DataChoice } from "./data/source-choice";
 import { ProjectsSourceContext } from "./data/projects-source";
@@ -624,6 +625,9 @@ export function App(props: {
               }
             />
           )}
+        </Show>
+        <Show when={core}>
+          {(actions) => <ProjectMemoryOffer core={actions()} />}
         </Show>
         <SectionsRail
           entries={sections.entries}

@@ -99,6 +99,9 @@ pub enum StoreError {
     Io(std::io::Error),
     Json(serde_json::Error),
     InvalidData(&'static str),
+    CreationProjectChanged {
+        project_id: String,
+    },
     InvalidOperationId,
     OperationNotRunning(Uuid),
     AccountPlanConflict {
@@ -135,6 +138,9 @@ impl std::fmt::Display for StoreError {
             Self::Io(error) => error.fmt(formatter),
             Self::Json(error) => error.fmt(formatter),
             Self::InvalidData(reason) => formatter.write_str(reason),
+            Self::CreationProjectChanged { .. } => {
+                formatter.write_str("the new project moved or was removed")
+            }
             Self::InvalidOperationId => formatter.write_str("operation id must be a UUIDv7"),
             Self::OperationNotRunning(id) => write!(formatter, "operation {id} is not running"),
             Self::AccountPlanConflict { revision } => {
@@ -164,6 +170,7 @@ impl std::error::Error for StoreError {
             Self::Json(error) => Some(error),
             Self::InvalidData(_) | Self::InvalidOperationId | Self::OperationNotRunning(_) => None,
             Self::AccountPlanConflict { .. }
+            | Self::CreationProjectChanged { .. }
             | Self::AccountPlanEmpty
             | Self::ManagedAccountPlan => None,
         }
@@ -534,6 +541,12 @@ pub enum Change<'a> {
         standing: Option<&'a crate::wire::projects::CreateStanding>,
         first_prompt: Option<&'a str>,
         at: Millis,
+    },
+    /// Connect the approved files and the creation journal in one transaction.
+    PutCreatedMemory {
+        project: &'a ProjectRecord,
+        roles: &'a std::collections::BTreeMap<String, String>,
+        files: &'a [crate::wire::projects::PlanMemoryFile],
     },
     /// The introduction of a project's one agent, written with its role (projects.md 1.2).
     PutRoleIntroduction {

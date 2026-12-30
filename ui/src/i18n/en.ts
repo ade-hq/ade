@@ -8913,7 +8913,43 @@ export const en = {
       rereadPartial: (time: string, settings: string) =>
         `${capitalized(at(time))}, after the conversation was summarized, the agent received only part of the selected material. A file could not be opened or some text did not fit. Check the files under “${settings}” in the role’s menu.`,
     },
+    memoryDiscovery: {
+      advanced: "Advanced",
+      foundProject:
+        "Found team files. Choose which ones to bring back after a summary.",
+      foundRole:
+        "Found files for this role. Choose the files to bring back after a summary.",
+      empty:
+        "No memory files found. They are optional: the agent works without them.",
+      setup: "Set up memory files",
+      setupConsent:
+        "Create writes these files and connects them before agents start. Git will show them as untracked.",
+      states: {
+        suggested: "",
+        connected: "Connected",
+        sensitive:
+          "This file seems to contain a key or a password. adehq does not pass it to the agent.",
+        unavailable: "File unavailable. The agent continues without it.",
+        too_large:
+          "This file is too large to check. Review it yourself before adding it under Advanced.",
+      },
+      pair: "Choose both the corrections and the file that says where the role left off.",
+      confirm: "Use selected files",
+      finding: "Looking for memory files…",
+      saving: "Saving selected files…",
+      readFailed: "Could not check for memory files.",
+      saveFailed: "Could not save these files. Check for them again.",
+      continue: "Continue to project",
+      kinds: {
+        rules: "Team rules",
+        decisions: "Decisions",
+        corrections: "Your corrections",
+        restart: "Where the role left off",
+      },
+    },
     projectCompaction: {
+      skipFiles:
+        "You can skip these files. Claude Code reloads CLAUDE.md from the working folder's root on its own.",
       intro:
         "When a conversation gets too long, the program shortens it to a summary, and some of what was agreed can be lost. If memory is on, adehq gives Claude Code excerpts from the selected files after the summary to help the agent remember the rules and where it left off.",
       optional:

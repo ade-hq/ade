@@ -231,6 +231,8 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `worktree_commits` adds the operation `worktree.commits` (4.4.11). The same callers can negotiate it.
 
+`project_memory_discovery` adds `project.memory_preview` and `project.memory_confirm` for the local peer owner with `control`. The requests and results are specified in [control 7.4.1](control.md#741-project-memory-discovery-ade-1058). This feature also advertises [the memory setup choice in project creation](projects.md#memory-files-in-a-creation-plan).
+
 `project_branches` adds `project.branches`, `project.branch.prepare`, and `project.branches.updated` (4.3). The local owner and paired phones can negotiate it. Preparation also requires the task-policy write grant.
 
 `terminal_files` adds the operation `terminal.file` (4.5.14). Only the local owner can negotiate it: the file opens in an editor on that computer.
@@ -498,6 +500,8 @@ Columns: Class is `read` (changes nothing), `write` (changes stored state), `inp
 | `events.unsubscribe` | session | read | subscription | connection | `unsubscribe_request` / `unsubscribe_response` |
 | `operation.get` | session | read | operation | none needed | `operation_get_request` / `operation_get_response` |
 | `project.list` | projects | read | none | none needed | `list_request` / `list_response` |
+| `project.memory_preview` | projects | read | project or role | local peer owner | `memory_preview_request` / `memory_preview_response` |
+| `project.memory_confirm` | projects | write | project or role | local peer owner | `memory_confirm_request` / `memory_confirm_response` |
 | `project.branches` | projects | read | project | none needed | `branches_request` / `branches_response` |
 | `project.branch.prepare` | projects | write | project | by value | `branch_prepare_request` / `branch_prepare_response` |
 | `project.ci` | projects | read | project | none needed | `ci_request` / `ci_response` |

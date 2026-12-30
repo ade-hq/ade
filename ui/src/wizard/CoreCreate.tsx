@@ -40,6 +40,7 @@ import type {
   CreationActions,
   Project,
 } from "../data/projects-source";
+import { PathSegments } from "../core/parts";
 import { CoreError, newOpId } from "../ipc/client";
 import type { Args } from "../ipc/wire";
 import type {
@@ -968,6 +969,23 @@ function PlanCard(props: {
           )}
         </For>
       </ol>
+      <Show when={props.planned.plan.memory_files?.length}>
+        <p>{strings.control.memoryDiscovery.setupConsent}</p>
+        <ul class="role-steps">
+          <For each={props.planned.plan.memory_files}>
+            {(file) => (
+              <li>
+                <details>
+                  <summary class="memory-path" translate="no">
+                    <PathSegments path={file.path} />
+                  </summary>
+                  <p class="wizard-memory-contents">{file.contents}</p>
+                </details>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
     </section>
   );
 }
@@ -1193,6 +1211,7 @@ function Progress(props: {
 /** The plan step on the real core, and the creation it starts. */
 export function CorePlanStep(props: {
   creation: CreationActions;
+  memorySetup?: boolean;
   accounts: AccountActions | null;
   /** The wizard's press: what the core answers stands over its buttons. */
   hold: Hold;
@@ -1352,8 +1371,21 @@ export function CorePlanStep(props: {
     focusAfterPlan = null;
   });
 
-  const answers = () =>
+  const setUpMemory = () => draft().setUpMemory !== false;
+  const draftAnswers = () =>
     draftArgs(draft(), props.creation.roleControl(), props.accounts?.list());
+  const canSetUpMemory = () =>
+    props.memorySetup &&
+    draftAnswers().code.kind === "new" &&
+    draftAnswers().roles.some(
+      (role) =>
+        role.client === "claude_code" &&
+        (role.standing || ["agent", "pm", "lead"].includes(role.key)),
+    );
+  const answers = () => ({
+    ...draftAnswers(),
+    ...(canSetUpMemory() && setUpMemory() && { set_up_memory: true }),
+  });
   // A memo, since an effect runs again for an equal value too: an account's
   // update or an opened panel changes no answer, and asks for no plan.
   const planRequest = createMemo(() => {
@@ -1864,6 +1896,29 @@ export function CorePlanStep(props: {
                     <ChangeList lines={lines()} />
                   </div>
                 )}
+              </Show>
+              <Show
+                when={
+                  !bound() &&
+                  !reviewing() &&
+                  canSetUpMemory() &&
+                  shown().plan.found === "none"
+                }
+              >
+                <label class="role-reread-toggle">
+                  <input
+                    type="checkbox"
+                    checked={setUpMemory()}
+                    onChange={(event) =>
+                      changeDraft({
+                        setUpMemory: event.currentTarget.checked
+                          ? undefined
+                          : false,
+                      })
+                    }
+                  />
+                  <span>{strings.control.memoryDiscovery.setup}</span>
+                </label>
               </Show>
               <PlanCard
                 planned={shown()}

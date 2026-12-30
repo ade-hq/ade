@@ -651,7 +651,8 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture
         .db()
         .execute_batch(
-            "DROP TABLE gate_continuations;
+            "DROP TABLE project_memory_sources;
+             DROP TABLE gate_continuations;
              DROP TABLE project_threshold_stops;
              DROP TABLE project_limit_policy;
              DROP TABLE default_limit_policy;
@@ -724,7 +725,7 @@ fn an_older_store_migrates_with_every_role_off() {
         .unwrap();
     let platform = fixture.machine.another_instance();
     (fixture.core, fixture.connection) = connect(platform, &fixture.machine, &fixture.bin);
-    assert_eq!(fixture.count("PRAGMA user_version"), 48);
+    assert_eq!(fixture.count("PRAGMA user_version"), 49);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM role_recovery"), 0);
     assert!(fixture.role_view(&role).get("recovery").is_none());
 

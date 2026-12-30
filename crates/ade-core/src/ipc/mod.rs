@@ -410,6 +410,7 @@ struct Features {
     worktree_changes: bool,
     worktree_commits: bool,
     project_branches: bool,
+    project_memory: bool,
     terminal_files: bool,
     agent_answer: bool,
     late_waits: LateWaits,
@@ -450,6 +451,7 @@ impl Features {
             worktree_changes: has(crate::wire::worktrees::CHANGES_FEATURE),
             worktree_commits: has(crate::wire::worktrees::COMMITS_FEATURE),
             project_branches: has(crate::wire::projects::BRANCHES_FEATURE),
+            project_memory: has(crate::wire::projects::MEMORY_FEATURE),
             terminal_files: has(crate::wire::terminals::FILE_FEATURE),
             agent_answer: has(crate::wire::agents::ANSWER_FEATURE),
             late_waits: LateWaits {
@@ -494,6 +496,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         worktree_changes,
         worktree_commits,
         project_branches,
+        project_memory: _,
         terminal_files: _,
         agent_answer,
         late_waits: _,
@@ -683,6 +686,10 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
         && agents
         && accounts
         && (service.control_availability.available || principal.via == AuthScheme::LoopbackToken);
+    let project_memory = principal.kind == PrincipalKind::Owner
+        && principal.via == AuthScheme::Peer
+        && control
+        && requested.project_memory;
     let owner_pages = requested.owner_pages
         && (owner
             || (control
@@ -741,6 +748,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(worktree_changes.then(|| crate::wire::worktrees::CHANGES_FEATURE.to_owned()))
             .chain(worktree_commits.then(|| crate::wire::worktrees::COMMITS_FEATURE.to_owned()))
             .chain(project_branches.then(|| crate::wire::projects::BRANCHES_FEATURE.to_owned()))
+            .chain(project_memory.then(|| crate::wire::projects::MEMORY_FEATURE.to_owned()))
             .chain(terminal_files.then(|| crate::wire::terminals::FILE_FEATURE.to_owned()))
             .chain(agent_answer.then(|| crate::wire::agents::ANSWER_FEATURE.to_owned()))
             .chain(
@@ -804,6 +812,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 worktree_changes,
                 worktree_commits,
                 project_branches,
+                project_memory,
                 terminal_files,
                 agent_answer,
                 late_waits,

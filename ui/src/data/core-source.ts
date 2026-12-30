@@ -1287,7 +1287,42 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           .map((role) => ownerStandingMail(role, connected.welcome.features))
       : null;
   };
+  const [memoryOffer, setMemoryOffer] = createSignal<{
+    projectId: string;
+    preview: Result<"project.memory_preview">;
+  }>();
+  let memoryOfferTurn = 0;
+  function offerMemory(projectId: string) {
+    const turn = ++memoryOfferTurn;
+    setMemoryOffer(undefined);
+    const connection = shown();
+    if (
+      connection?.welcome.principal.kind !== "owner" ||
+      !connection.welcome.features.includes("project_memory_discovery")
+    )
+      return;
+    void connection
+      .request("project.memory_preview", { project_id: projectId })
+      .then((preview) => {
+        if (
+          turn === memoryOfferTurn &&
+          shown() === connection &&
+          preview.files.some((file) => file.state === "suggested")
+        ) {
+          setMemoryOffer({ projectId, preview });
+        }
+      })
+      .catch(() => {
+        // The project's Settings can retry this optional search.
+      });
+  }
   const core: CoreActions = {
+    memoryOffer,
+    offerMemory,
+    dismissMemoryOffer: (projectId) =>
+      setMemoryOffer((open) =>
+        open?.projectId === projectId ? undefined : open,
+      ),
     unreadMailUsesWait: (roleId, state) =>
       usesUnreadWait(features(), unreadSets().get(roleId ?? ""), state),
     localModels: () => ask("local_models.get", {}),
@@ -1496,6 +1531,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     async registerProject(path, track, as) {
       const result = await perform("project.register", { path, ...as }, track);
+      if (result.outcome === "registered" && !result.project.sandbox)
+        offerMemory(result.project.id);
       return toProject(result.project);
     },
     async removeProject(projectId, track) {

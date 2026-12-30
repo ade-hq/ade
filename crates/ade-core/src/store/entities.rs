@@ -602,6 +602,13 @@ pub(super) fn apply_changes(
             } => {
                 super::creations::put_waiting_role(connection, role, *standing, *first_prompt, *at)?
             }
+            Change::PutCreatedMemory {
+                project,
+                roles,
+                files,
+            } => {
+                super::control::connect_created_memory(connection, project, roles, files)?;
+            }
             Change::PutRoleIntroduction { role, text } => {
                 super::creations::put_introduction(connection, role, text)?
             }

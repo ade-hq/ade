@@ -350,3 +350,31 @@ Card S5a-3, clone from a URL:
 - The earlier new-project design behind the wizard: one «Да» bound to a plan fingerprint, a changed plan needing a new «Да», continue without duplicates, a cancel that deletes no folder. Its tooling outside ADE does not carry over: ADE does not depend on Orca, and the PM's own setup is S5b.
 - The review of this contract, round 1 (findings B1-B7, N1-N2) and the lead's decisions on them.
 - [git-init](https://git-scm.com/docs/git-init) (`-b`, `--template`), [git-commit](https://git-scm.com/docs/git-commit) (`--allow-empty`, `-m` paragraphs as trailers), [git environment variables](https://git-scm.com/docs/git#_environment_variables) (`GIT_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`, `GIT_TERMINAL_PROMPT`), [gitcredentials](https://git-scm.com/docs/gitcredentials#_requesting_credentials) (`GIT_ASKPASS`, `core.askPass`, `SSH_ASKPASS`).
+
+### Memory files in a creation plan
+
+An owner connection with `project_memory_discovery` can pass `args.set_up_memory: true` to
+`project.plan` and `project.create`. Without the negotiated feature, either request refuses a
+true value with `invalid_argument` at `/args/args/set_up_memory`. An omitted or false value
+preserves the existing behavior. For a new checkout created by ADE with eligible Claude Code
+roles, the plan lists `team/TEAM.md`, `team/<role>/CORRECTIONS.md` and
+`team/<role>/SESSION-STATE.md` in `memory_files` before
+approval. Each row contains the project-relative path, exact UTF-8 template contents, kind and,
+for a role file, its role key. The list participates in the plan hash. An existing checkout,
+pre-existing target or clone receives no memory writes.
+
+Approving Create authorizes the listed paths and templates. Continue and
+`project.create_choose_account` use the exact memory paths and contents stored in that approved
+plan, including when called from a connection without `project_memory_discovery`. Answers to
+such a connection omit `memory_files` and use the hash of the complete plan.
+
+After the new repository's usual empty initial commit and before starting roles, ADE
+exclusively creates the files. The roles
+step journals that progress and saves the project and role paths with their provenance in one
+transaction before the starts. It adds the rules path once and fills a live role's paths only
+when both are empty. Existing settings and removed roles keep their saved state. If the project
+moves or is removed before connection, the creation finishes as failed. The files remain
+untracked. A retry accepts an already journaled file only if its bytes still equal the approved
+template. A collision or changed file stops the
+creation with the affected path. Existing files are preserved. Generated roles with memory on
+get the paths for recording corrections and current work in their launch instructions.

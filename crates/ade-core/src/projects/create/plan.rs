@@ -486,6 +486,19 @@ pub(crate) fn build(
         (Some(_), CreationKind::Folder) => evidence_branch(&evidence),
         _ => branch,
     };
+    // A pre-existing target (including an empty folder) gets the same
+    // read-only discovery as an added checkout.
+    let memory_files = if let Some(record) = record {
+        record.plan.memory_files.clone()
+    } else if kind == CreationKind::New
+        && key_ok
+        && args.set_up_memory
+        && evidence.found == PlanFound::None
+    {
+        super::memory::plan(&valid_roles)
+    } else {
+        Vec::new()
+    };
     Ok(CreatePlan {
         creation_id: record.map(|record| record.id.clone()),
         root: root_path,
@@ -502,6 +515,7 @@ pub(crate) fn build(
         agent_mode: args.agent_mode,
         roles,
         writes,
+        memory_files,
         problems,
     })
 }

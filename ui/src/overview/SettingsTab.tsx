@@ -186,7 +186,11 @@ export function SettingsTab(props: {
         )}
       </Show>
       <Show when={props.core && control()?.localRoleSettings()}>
-        <ProjectCompaction projectId={props.project.id} core={props.core!} />
+        <ProjectCompaction
+          projectId={props.project.id}
+          core={props.core!}
+          sandbox={props.project.sandbox}
+        />
       </Show>
       {/* S3-T6: the merge policy, on the core and on demo data alike. */}
       <MergePolicySettings projectId={props.project.id} open={props.open} />
