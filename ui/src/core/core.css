@@ -1782,6 +1782,8 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
   .role-tab-more {
     grid-column: 2;
+    /* A taller launch choice must leave More on the launchers' line. */
+    align-self: start;
   }
 
   > .terminals-bar {
@@ -1867,6 +1869,15 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
     white-space: normal;
   }
 
+  .role-tab-lead .dialogue-mode-buttons {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+
+    > button {
+      padding-inline: var(--space-2);
+    }
+  }
+
   .terminal-tools-slot {
     grid-area: 1 / 1;
     justify-self: end;
@@ -1892,14 +1903,61 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 }
 
 @container role-head (width < 34rem) {
-  .terminal-head[data-compact]
-    .role-tab-header[data-view-switch]
+  .terminal-head .role-tab-header[data-view-switch] {
+    /* Leave a separate row for Continue when the view switch wraps. */
+    .role-tab-actions:has(> .role-tab-lead .dialogue-mode-buttons) {
+      grid-row-end: span var(--role-launch-rows, 2);
+      grid-template-rows: subgrid;
+
+      > .role-tab-lead,
+      .role-tab-start-actions {
+        display: contents;
+      }
+
+      .role-tab-start-actions > .role-tab-action {
+        grid-area: 1 / 1;
+      }
+
+      .dialogue-mode-buttons {
+        grid-area: -2 / 1;
+      }
+    }
+  }
+
+  .terminal-head[data-compact] .role-tab-header[data-view-switch] {
+    .role-tab-actions {
+      --role-launch-rows: calc(3 + var(--role-warning-rows, 0));
+    }
+
     > .role-views {
-    --role-switch-area: auto / 1 / auto / -1;
+      --role-switch-area: var(--role-wrapped-switch-row, auto) / 1 / auto / -1;
+    }
+
+    &:has(.role-tab-start-actions > .dialogue-mode-buttons) > .role-views {
+      --role-wrapped-switch-row: calc(
+        var(--role-switch-row, 1) + 1 + var(--role-warning-rows, 0)
+      );
+      position: relative;
+    }
+
+    &:has(.role-summary > .role-tab-state[data-launch="unverified"]):not(
+        :has(.role-summary > :is(.deaf-mark, .role-tab-facts))
+      ) {
+      .role-tab-actions,
+      > .role-views {
+        --role-warning-rows: 1;
+      }
+    }
 
     @media (pointer: fine) {
       @container role-head (width >= 29rem) {
-        --role-switch-area: initial;
+        .role-tab-actions {
+          --role-launch-rows: calc(2 + var(--role-warning-rows, 0));
+        }
+
+        > .role-views {
+          --role-switch-area: initial;
+        }
       }
     }
   }
@@ -1925,7 +1983,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
       .role-tab-actions,
       > .terminals-bar {
-        grid-row: 2;
+        grid-row-start: 2;
       }
 
       > .role-views {
@@ -1960,15 +2018,43 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   }
 }
 
+/* On a narrower header the two launch choices share the lead column. */
+@container role-head (width < 52rem) {
+  .terminal-head:not([data-compact])
+    .role-tab-header[data-view-switch]
+    .role-tab-lead
+    .role-tab-start-actions:has(> .dialogue-mode-buttons) {
+    flex-direction: column;
+    align-items: stretch;
+
+    .dialogue-mode-buttons {
+      min-inline-size: 0;
+
+      > button {
+        padding-inline: var(--space-2);
+      }
+    }
+  }
+}
+
 @media (width < 75rem) {
   @container role-head (width < 34rem) {
     .terminal-head:not([data-compact]) .role-tab-header[data-view-switch] {
+      .role-tab-actions:where(:has(.dialogue-mode-buttons)) {
+        --role-lead-size: 8rem;
+        --role-launch-rows: 3;
+      }
+
       > .terminals-bar {
         grid-column: 3 / -1;
       }
 
       > .role-views {
         grid-area: 2 / 1 / auto / -1;
+      }
+
+      &:has(.role-tab-start-actions > .dialogue-mode-buttons) > .role-views {
+        position: relative;
       }
     }
   }
@@ -1990,6 +2076,14 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
       );
       min-block-size: var(--touch-target);
       align-items: center;
+    }
+
+    .role-tab-actions:has(.dialogue-mode-buttons) {
+      --role-launch-rows: 4;
+    }
+
+    .role-tab-more {
+      align-self: center;
     }
 
     .role-tab-lead button {
