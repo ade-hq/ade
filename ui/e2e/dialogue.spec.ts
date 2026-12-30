@@ -236,6 +236,21 @@ function recorded(client: "claude" | "codex"): Line[] {
   return lines;
 }
 
+type PtyGrid = { cols: number; rows: number };
+
+type PtyGridTrace = {
+  operation: "attach" | "resize";
+  at: number;
+  stream: number;
+  requested?: PtyGrid;
+  applied: PtyGrid;
+};
+
+type PtyProbeWindow = Window & {
+  ADE_1186_PTY_GRID?: PtyGridTrace[];
+  ADE_1186_FIRST_ATTACHED?: PtyGrid & { at: number };
+};
+
 function coreBridge({
   project,
   terminal,
@@ -322,6 +337,7 @@ function coreBridge({
   let stream = 0;
   let sequence = 0;
   let grid = { cols: 32, rows: 14 };
+  const ptyGridTrace: PtyGridTrace[] = [];
   if (sizeOwner) terminal.size = grid;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
@@ -559,6 +575,14 @@ function coreBridge({
       case "terminal.attach": {
         if (output === undefined) return unsupported();
         const first = ++stream === 1;
+        if (sizeOwner) {
+          ptyGridTrace.push({
+            operation: "attach",
+            at: performance.now(),
+            stream,
+            applied: grid,
+          });
+        }
         reply(frame.id, {
           stream,
           mode: "control",
@@ -594,6 +618,15 @@ function coreBridge({
             data: { seq: sequence, ...grid },
           });
           publishTerminal();
+        }
+        if (sizeOwner && typeof cols === "number" && typeof rows === "number") {
+          ptyGridTrace.push({
+            operation: "resize",
+            at: performance.now(),
+            stream,
+            requested: { cols, rows },
+            applied: grid,
+          });
         }
         reply(frame.id, { size: grid });
         break;
@@ -684,6 +717,7 @@ function coreBridge({
     Object.assign(window, {
       isTauri: true,
       ADE_DIALOGUE_REQUESTS: requests,
+      ADE_1186_PTY_GRID: ptyGridTrace,
       ADE_DIALOGUE_EDITORS: editors,
       ADE_DIALOGUE_CODEX_CHANGES: codexChanges,
       ADE_DIALOGUE_APPROVE_HOOKS() {
@@ -3193,3 +3227,151 @@ test("ADE-800 closes agent details before focusing the terminal from Dialogue at
   await expect(page.locator(".role-details .more-menu-list")).toBeHidden();
   await expect(page.locator(".terminal-mount textarea")).toBeFocused();
 });
+
+// Disposable comparison of the default desktop split at the review frame height.
+for (const width of [1200, 1440]) {
+  test(
+    `ADE-1186 default Dialogue PTY rows at ${width}x950`,
+    { tag: "@webkit" },
+    async ({ page }) => {
+      await page.addInitScript(() => {
+        localStorage.setItem("ade.ui.language.v1", "ru");
+        const observer = new MutationObserver(() => {
+          const screen = document.querySelector(
+            '.role-view-terminal .terminal-screen[data-attachment="attached"]',
+          );
+          const cols = Number(screen?.getAttribute("data-cols"));
+          const rows = Number(screen?.getAttribute("data-rows"));
+          if (cols > 0 && rows > 0) {
+            (window as PtyProbeWindow).ADE_1186_FIRST_ATTACHED = {
+              at: performance.now(),
+              cols,
+              rows,
+            };
+            observer.disconnect();
+          }
+        });
+        observer.observe(document, {
+          attributes: true,
+          attributeFilter: ["data-attachment", "data-cols", "data-rows"],
+          childList: true,
+          subtree: true,
+        });
+      });
+      const worker = roles.find((role) => role.id === workerRole);
+      if (!worker?.control) throw new Error("Missing role fixture");
+      const read = () =>
+        page.evaluate(() => {
+          const fixture = window as PtyProbeWindow;
+          const trace = fixture.ADE_1186_PTY_GRID ?? [];
+          const screen = document.querySelector(
+            ".role-view-terminal .terminal-screen",
+          );
+          const terminal = screen?.getBoundingClientRect();
+          const dialogue = document
+            .querySelector(".role-view-dialogue")
+            ?.getBoundingClientRect();
+          const mount = screen
+            ?.querySelector(".terminal-mount")
+            ?.getBoundingClientRect();
+          const header = document
+            .querySelector(".terminal-head")
+            ?.getBoundingClientRect();
+          const facts = document
+            .querySelector(".terminal-head .role-tab-facts")
+            ?.getBoundingClientRect();
+          const firstResize = trace.find(
+            (entry, index) =>
+              entry.operation === "resize" &&
+              (entry.applied.cols !== trace[index - 1]?.applied.cols ||
+                entry.applied.rows !== trace[index - 1]?.applied.rows),
+          );
+          return {
+            viewport: { width: innerWidth, height: innerHeight },
+            firstAttached: fixture.ADE_1186_FIRST_ATTACHED,
+            firstResize,
+            trace,
+            at: performance.now(),
+            attachment: screen?.getAttribute("data-attachment"),
+            owner: screen?.getAttribute("data-size-owner"),
+            renderer: screen?.getAttribute("data-renderer"),
+            cols: Number(screen?.getAttribute("data-cols")),
+            rows: Number(screen?.getAttribute("data-rows")),
+            renderedRows: screen?.querySelectorAll(".xterm-rows > div").length,
+            mountHeight: mount?.height,
+            headerHeight: header?.height,
+            factsHeight: facts?.height,
+            beside: !!(
+              terminal?.height &&
+              dialogue?.height &&
+              terminal.right < dialogue.left
+            ),
+          };
+        });
+      let sample: Awaited<ReturnType<typeof read>> | undefined;
+      let settled = false;
+      try {
+        await open(page, {
+          width,
+          height: 950,
+          lines: conversation(2),
+          output: lowWindowOutput,
+          sizeOwner: true,
+          role: {
+            ...worker,
+            id: roleId,
+            project_id: projectId,
+            terminal_id: terminalId,
+            state: "running",
+            control: {
+              ...worker.control,
+              started_by: { kind: "owner" },
+              launch: null,
+            },
+          },
+        });
+        await expect(page.getByText("Готово (1): всё зелёное.")).toBeVisible();
+        await expect(
+          page.locator(".terminal-head .role-tab-facts"),
+        ).toBeVisible();
+        await expect(
+          page.locator(".role-view-terminal .terminal-screen"),
+        ).toHaveAttribute("data-attachment", "attached");
+        await page.evaluate(() => document.fonts.ready);
+        await expect
+          .poll(
+            async () => {
+              sample = await read();
+              const last = sample.trace.at(-1);
+              return !!(
+                sample.viewport.width === width &&
+                sample.viewport.height === 950 &&
+                sample.beside &&
+                sample.firstAttached &&
+                sample.firstResize &&
+                sample.attachment === "attached" &&
+                sample.owner === "true" &&
+                sample.renderer === "dom" &&
+                last?.operation === "resize" &&
+                sample.at - last.at >= 400 &&
+                sample.cols === last.applied.cols &&
+                sample.rows === last.applied.rows &&
+                sample.renderedRows === sample.rows
+              );
+            },
+            {
+              timeout: 5000,
+              message: "attached grid matches the settled PTY size",
+            },
+          )
+          .toBe(true);
+        settled = true;
+      } finally {
+        sample ??= await read().catch(() => undefined);
+        console.log(
+          "ADE-1186 PTY rows " + JSON.stringify({ width, settled, sample }),
+        );
+      }
+    },
+  );
+}
