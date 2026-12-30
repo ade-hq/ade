@@ -1,5 +1,7 @@
 //! What a team's role in Claude Code's terminal is told about its open wait at a launch
 //! (docs/contracts/tasks.md 2.3, handover.md 2.2, recovery.md, going on with the work).
+mod late_mail;
+
 use super::*;
 use crate::{
     agents::continuation,
