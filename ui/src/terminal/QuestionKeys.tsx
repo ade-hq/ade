@@ -1,5 +1,5 @@
 import { createEffect, For, onSettled } from "solid-js";
-import { revealQuietly } from "../actions/arrival";
+import { arriving, revealQuietly } from "../actions/arrival";
 import { strings } from "../strings";
 import { questionKeys, type QuestionKey } from "./keys";
 
@@ -23,15 +23,43 @@ export function QuestionKeys(props: {
   let row!: HTMLDivElement;
   createEffect(
     () => props.afterRefusal,
-    () =>
+    (afterRefusal) =>
       onSettled(() => {
         // The refusal can put a status message above a row that is already open.
         // Keep the keys within reach while the person is at the terminal's end.
         const { top, height } = row.getBoundingClientRect();
         const view = window.visualViewport;
         const end = view ? view.offsetTop + view.height : window.innerHeight;
-        if (height && top - height < end)
-          revealQuietly(row, { block: "nearest" });
+        const trace = (
+          window as Window & {
+            __ade1186PhoneKeys?: {
+              mark: (source: string, details: object) => void;
+            };
+          }
+        ).__ade1186PhoneKeys;
+        const guardPassed = Boolean(height && top - height < end);
+        const arrivalQuiet = guardPassed ? arriving() : null;
+        const scrollYBefore = trace ? window.scrollY : undefined;
+        const pageTopBefore = trace ? view?.pageTop : undefined;
+        if (arrivalQuiet !== null)
+          revealQuietly(row, { block: "nearest" }, arrivalQuiet);
+        const scrollIntoViewCalled = arrivalQuiet === false;
+        trace?.mark("keys-reveal", {
+          afterRefusal,
+          top,
+          height,
+          end,
+          guardPassed,
+          arrivalQuiet,
+          scrollIntoViewCalled,
+          scrollYBefore,
+          pageTopBefore,
+          scrolled:
+            scrollIntoViewCalled &&
+            (window.scrollY !== scrollYBefore ||
+              view?.pageTop !== pageTopBefore ||
+              row.getBoundingClientRect().top !== top),
+        });
       }),
   );
   return (
