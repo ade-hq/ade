@@ -55,6 +55,7 @@ pub(super) const CODEX_VERSION_BUDGET: Duration = Duration::from_secs(10);
 #[derive(Clone, PartialEq, Eq)]
 struct Snapshot {
     rows: Vec<AccountModelOption>,
+    codex_image_input: HashMap<String, bool>,
     source: Source,
     fetched_at: Option<i64>,
 }
@@ -411,6 +412,7 @@ impl RefreshState {
             Ok(rows) => {
                 self.snapshot = Some(Snapshot {
                     rows,
+                    codex_image_input: HashMap::new(),
                     source: Source::VendorApi,
                     fetched_at: Some(now()),
                 });
@@ -781,6 +783,18 @@ impl Service {
         let (_, catalogue) = self.model_catalog_local(row);
         let snapshot = catalogue.snapshot?;
         matches!(snapshot.source, Source::VendorClient | Source::VendorApi).then_some(snapshot.rows)
+    }
+
+    /// The exact running Codex model's declaration in the selected account catalogue.
+    pub(crate) fn codex_image_input(
+        &self,
+        args: &ResolveArgs,
+        cwd: &Path,
+        model: &str,
+    ) -> Option<bool> {
+        let row = self.model_catalog_account(args).ok()??;
+        let (_, catalogue, _) = codex::read(self, args, &row, false, Some(cwd), None).ok()?;
+        catalogue.snapshot?.codex_image_input.get(model).copied()
     }
 
     /// Reread local sources without starting or waiting for a Codex version probe.
@@ -1269,6 +1283,7 @@ impl Service {
         let snapshot = match kept {
             Some(kept) => Snapshot {
                 rows: kept.models,
+                codex_image_input: HashMap::new(),
                 source: Source::VendorClient,
                 fetched_at: Some(kept.read_at),
             },
@@ -1280,6 +1295,7 @@ impl Service {
                 }
                 Snapshot {
                     rows,
+                    codex_image_input: HashMap::new(),
                     source: Source::Documented,
                     fetched_at: None,
                 }

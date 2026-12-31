@@ -523,6 +523,65 @@ export type Wire = {
       result: Terminals_TerminalResult;
       idempotent: false;
     };
+    "attachment.put": {
+      args:
+        | {
+            action: "begin";
+            project_id: Common_Uuid7;
+            terminal_id: Common_Uuid7;
+            expect_generation: number;
+            surface: "terminal" | "dialogue";
+            files: {
+              name: string;
+              size: number;
+            }[];
+          }
+        | {
+            action: "part";
+            upload_id: Common_Uuid7;
+            index: number;
+            offset: number;
+            data: string;
+          }
+        | {
+            action: "finish";
+            upload_id: Common_Uuid7;
+            index: number;
+          }
+        | {
+            action: "cancel";
+            upload_id: Common_Uuid7;
+            index?: number;
+          }
+        | {
+            action: "insert";
+            upload_id: Common_Uuid7;
+            index: number;
+            stream: number;
+            expect_generation: number;
+            path_only?: boolean;
+            explicit?: boolean;
+          };
+      result:
+        | {
+            upload_id: Common_Uuid7;
+          }
+        | {
+            next_offset: number;
+          }
+        | {
+            file_id: Common_Uuid7;
+            name: string;
+            size: number;
+            media_type: string;
+            path: Common_AbsPath;
+          }
+        | Record<string, never>
+        | {
+            written: number;
+          };
+      idempotent: false;
+    };
     "terminal.file": {
       args: {
         terminal_id: Common_Uuid7;

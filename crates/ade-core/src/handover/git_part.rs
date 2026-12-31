@@ -10,10 +10,11 @@ use crate::{
 
 type Failure = AdapterHandoverUnavailable;
 
-pub(super) struct ReadGit<'a> {
-    pub(super) runner: &'a GitRunner,
-    pub(super) root: &'a Path,
-    pub(super) deadline: Instant,
+#[derive(Clone, Copy)]
+pub(crate) struct ReadGit<'a> {
+    pub(crate) runner: &'a GitRunner,
+    pub(crate) root: &'a Path,
+    pub(crate) deadline: Instant,
 }
 
 impl ReadGit<'_> {

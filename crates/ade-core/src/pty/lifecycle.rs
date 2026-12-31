@@ -2193,6 +2193,7 @@ impl Manager {
         if run.is_some() {
             crate::tasks::mail::flush(service, &store);
         }
+        service.attachments.ended(service, &row.id, generation.n);
         self.remember(session, &generation, process);
         if generation.survivors == Survivors::None {
             store.clean_claude_directory(

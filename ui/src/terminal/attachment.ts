@@ -511,6 +511,40 @@ export class TerminalAttachment {
     );
   }
 
+  insertFile(
+    uploadId: string,
+    index: number,
+    generation: number,
+    pathOnly: boolean,
+    automatic: boolean,
+    current: () => boolean,
+    writing: () => void,
+  ): Promise<boolean> {
+    const target = this.writable();
+    return this.writer.afterInput(async () => {
+      if (
+        !current() ||
+        !target ||
+        target !== this.writable() ||
+        target.generation !== generation
+      )
+        return false;
+      writing();
+      const result = await target.client.request("attachment.put", {
+        action: "insert",
+        upload_id: uploadId,
+        index,
+        stream: target.server.stream,
+        expect_generation: generation,
+        ...(pathOnly ? { path_only: true } : {}),
+        ...(automatic ? {} : { explicit: true }),
+      });
+      if (!("written" in result) || !integer(result.written, 1))
+        throw new Error("The core did not confirm attachment insertion");
+      return true;
+    });
+  }
+
   /** Tell the core the size this view wants. `claim` also makes it the size owner. */
   async resize(size: Wire["size"], claim = false): Promise<void> {
     const active = this.writable();

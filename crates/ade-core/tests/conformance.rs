@@ -744,6 +744,9 @@ fn response(example: &Example) -> Value {
         "control.schema.json#/$defs/terminal_send_response" => {
             round_trip::<Success<control::SendResult>>(example)
         }
+        "terminals.schema.json#/$defs/attachment_put_response" => {
+            round_trip::<Success<ade_core::wire::attachments::PutResult>>(example)
+        }
         "control.schema.json#/$defs/terminal_wait_response" => {
             round_trip::<Success<control::WaitResult>>(example)
         }
