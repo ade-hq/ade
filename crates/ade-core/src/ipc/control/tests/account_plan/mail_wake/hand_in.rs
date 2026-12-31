@@ -222,6 +222,21 @@ async fn an_unsent_line_leaves_an_opencode_worker_running() {
     assert!(at.lead.listed_as_running_on());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_middle_press_leaves_an_opencode_worker_running() {
+    if !starts() {
+        return;
+    }
+    let at = HandedIn::after(|lead| {
+        lead.types(b"\x1b[<1;7;9M");
+        lead.later(QUIET);
+    })
+    .await;
+    at.lead.ends("succeeded").await;
+    at.lead.runs_on().await;
+    assert!(at.lead.listed_as_running_on());
+}
+
 /// Event: the person sends a line just before the hand-in. OpenCode can take it up after the
 /// turn, so the stop waits until they have done nothing for ten seconds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

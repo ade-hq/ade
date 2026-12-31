@@ -1163,7 +1163,29 @@ async fn codex_reset_with(
     owner: &mut Client,
     pair: &Pair,
     launches: &mpsc::Receiver<Launch>,
-    before_the_limit: impl FnOnce(&Launch),
+    before_the_limit: impl FnOnce(&Role),
+) -> Role {
+    let role = codex_before_limit(core, owner, pair, launches).await;
+    before_the_limit(&role);
+    codex_meets_limit(core, owner, pair, &role).await;
+    // The first look asks Codex. Its answer has room and must not come over the full reading below,
+    // or no look would see a reset to wait for.
+    two_looks(core).await;
+    // Codex answers at once that there is room, so the proof can be there before the case's own.
+    two_hours_ago(core, pair, &[&role], now() - 30 * MINUTE);
+    two_looks(core).await;
+    room(core, pair, MINUTE + 1000);
+    two_looks(core).await;
+    print_seen(core, owner, pair, &role, "the first look is over").await;
+    core.service().pty.age_reset_proofs(MINUTE);
+    role
+}
+
+async fn codex_before_limit(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    launches: &mpsc::Receiver<Launch>,
 ) -> Role {
     core.service().pty.test_queue_turn_gates();
     for account in [&pair.first, &pair.second] {
@@ -1185,7 +1207,10 @@ async fn codex_reset_with(
         peer: core.owner().await,
     };
     allow(owner, &role, "ade", &["reset"], 0).await;
-    before_the_limit(&role.launch);
+    role
+}
+
+async fn codex_meets_limit(core: &Core, owner: &mut Client, pair: &Pair, role: &Role) {
     // Codex's own record of a turn that ended at the limit.
     let limit = json!({"message": "Fixture limit", "codex_error_info": "usage_limit_exceeded"});
     for (event, error, state) in [
@@ -1205,22 +1230,112 @@ async fn codex_reset_with(
     while adapter(core, &role.terminal).unwrap()["turn"]["end"]["processes"] != "nothing" {
         if Instant::now() >= until {
             let when = "the turn's end says nothing of its processes";
-            print_seen(core, owner, pair, &role, when).await;
+            print_seen(core, owner, pair, role, when).await;
             panic!("{when}");
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    // The first look asks Codex. Its answer has room and must not come over the full reading below,
-    // or no look would see a reset to wait for.
-    two_looks(core).await;
-    // Codex answers at once that there is room, so the proof can be there before the case's own.
-    two_hours_ago(core, pair, &[&role], now() - 30 * MINUTE);
-    two_looks(core).await;
-    room(core, pair, MINUTE + 1000);
-    two_looks(core).await;
-    print_seen(core, owner, pair, &role, "the first look is over").await;
-    core.service().pty.age_reset_proofs(MINUTE);
-    role
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_right_press_before_the_limit_holds_the_codex_restart_back() {
+    let core = looks_often("");
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let pair = Pair {
+        project: core.project("team"),
+        first: Account::create_codex(&mut owner, "first").await,
+        second: Account::create_codex(&mut owner, "second").await,
+    };
+    let role = codex_reset_with(&core, &mut owner, &pair, &launches, |role| {
+        types(&core, role, b"\x1b[<2;7;9M");
+    })
+    .await;
+    held_back(&core, &mut owner, &pair, &role, "unsent").await;
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_settled_message_after_a_right_press_allows_the_codex_restart() {
+    use super::super::dispatch_wake::terminal_call;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::io::Write as _;
+
+    let core = looks_often("");
+    let launches = fake_codex_with(
+        &core,
+        |_, _| {},
+        RebootCodexProcesses::observe(&core).on_launch(),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair {
+        project: core.project("team"),
+        first: Account::create_codex(&mut owner, "first").await,
+        second: Account::create_codex(&mut owner, "second").await,
+    };
+    let role = codex_before_limit(&core, &mut owner, &pair, &launches).await;
+    let mut window = core.owner().await;
+    let attached = terminal_call(
+        &mut window,
+        "terminal.attach",
+        json!({"terminal_id":role.terminal["id"],"mode":"control"}),
+    )
+    .await;
+    let press_and_release = b"\x1b[<2;7;9M\x1b[<2;7;9m";
+    let message = "Run the check";
+    for bytes in [press_and_release.as_slice(), message.as_bytes(), b"\r"] {
+        let written = terminal_call(
+            &mut window,
+            "terminal.input",
+            json!({"stream":attached["stream"],"expect_generation":1,"data":STANDARD.encode(bytes)}),
+        )
+        .await;
+        assert_eq!(written["written"], bytes.len());
+    }
+    let after_enter = now();
+    let turn_started = wait("the turn can be dated after Enter", || {
+        let at = now();
+        (at > after_enter).then_some(at)
+    })
+    .await;
+    let rollout = pair.first.home.join(format!(
+        "sessions/2026/12/18/rollout-2026-12-18T00-00-00-{}.jsonl",
+        role.launch.session
+    ));
+    let turn = "prompt-after-right-press";
+    let mut record = fs::OpenOptions::new().append(true).open(rollout).unwrap();
+    for event in ["task_started", "task_complete"] {
+        let row = json!({"type":"event_msg","timestamp":timestamp(turn_started),
+            "payload":{"type":event,"turn_id":turn}});
+        writeln!(record, "{row}").unwrap();
+    }
+    drop(record);
+    let payload = json!({"type":"agent-turn-complete","thread-id":role.launch.session,
+        "turn-id":turn,"input-messages":[message]});
+    owner
+        .send(&json!({"t":"ntf","op":"adapter.report","args":{
+            "terminal_id":role.terminal["id"],"generation":1,"source":"codex_notify","event":null,
+            "payload":payload,"truncated":false,"payload_bytes":payload.to_string().len(),
+        }}))
+        .await;
+    let idle = codex_wait(&mut owner, &role.terminal, json!(["turn_ended"])).await;
+    assert_eq!(idle["met"][0]["condition"], "turn_ended");
+    assert_eq!(idle["tabs"][0]["agent_state"], "waiting_input");
+
+    codex_meets_limit(&core, &mut owner, &pair, &role).await;
+    let again = codex_goes_on(&core, &pair, &launches).await;
+    assert_eq!(again.session, role.launch.session);
+    assert!(
+        again
+            .args
+            .windows(2)
+            .any(|args| args[0] == "resume" && args[1] == role.launch.session)
+    );
+    wait("the same terminal resumed as generation 2", || {
+        terminal_generation(&core, &role.terminal, 2)
+    })
+    .await;
+    assert_eq!(ended(&core, &role, 1).as_deref(), Some("core_stop"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1234,10 +1349,10 @@ async fn a_standing_letter_checks_the_thread_in_an_adopted_codex_home() {
             first: Account::register(&core, &mut owner, "first", AccountClient::Codex, false).await,
             second: Account::create_codex(&mut owner, "second").await,
         };
-        let role = codex_reset_with(&core, &mut owner, &pair, &launches, |launch| {
+        let role = codex_reset_with(&core, &mut owner, &pair, &launches, |role| {
             super::super::shared_codex_home::put_thread(
                 &pair.first.home.join("state_5.sqlite"),
-                &launch.session,
+                &role.launch.session,
                 provider,
             );
         })

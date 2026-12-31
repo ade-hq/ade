@@ -45,6 +45,7 @@ struct Queue {
     unsettled: bool,
     handover_hold: bool,
     owner: OwnerInput,
+    last_paste_press: Option<u64>,
     draft: Sha256,
     edited: bool,
     entered: Option<i64>,
@@ -73,19 +74,22 @@ impl Queue {
         if input.escape && !self.line.stands() {
             self.owner.submitted = None;
         } else {
-            self.account_input(&input.bytes);
+            self.account_input(&input.bytes, input.after_paste_click);
         }
         input.activity
     }
 
-    fn account_input(&mut self, data: &[u8]) {
-        if data.is_empty() {
+    fn account_input(&mut self, data: &[u8], after_paste_click: Option<usize>) {
+        if data.is_empty() && after_paste_click.is_none() {
             return;
         }
         self.owner.person_position += 1;
         self.owner.submitted = None;
-        // Escape and Enter together make a new line, not a message.
-        if presses_enter(data) {
+        if after_paste_click.is_some() {
+            self.last_paste_press = Some(self.owner.person_position);
+        }
+        // Only the bytes after the last press can form a trailing Enter or Escape+Enter.
+        if presses_enter(&data[after_paste_click.unwrap_or(0)..]) {
             self.entered = Some(crate::supervisor::now());
         }
         for (index, &byte) in data.iter().enumerate() {
@@ -93,7 +97,12 @@ impl Queue {
                 b'\r' | b'\n' => {
                     self.owner.submissions += 1;
                     let digest = std::mem::take(&mut self.draft).finalize();
-                    if byte == b'\r' && !self.edited && index + 1 == data.len() {
+                    // Input in the same request as a paste press cannot prove a submission.
+                    if byte == b'\r'
+                        && !self.edited
+                        && index + 1 == data.len()
+                        && after_paste_click.is_none()
+                    {
                         self.owner.submitted = Some((digest.into(), crate::supervisor::now()));
                     }
                     self.edited = false;
@@ -334,6 +343,14 @@ impl Writer {
 
     pub fn owner_input(&self) -> OwnerInput {
         self.state.lock().expect("PTY input poisoned").owner
+    }
+
+    /// The personal input position of the last press that could paste inside the client.
+    pub fn last_paste_press(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .expect("PTY input poisoned")
+            .last_paste_press
     }
 
     /// When the person last pressed Enter, also after a line edited beyond `submitted`.
@@ -592,6 +609,25 @@ mod return_stop_tests {
         queue.owner_input(b"\r\x1b[<2;2;2M");
         assert_eq!(queue.owner.submissions, 1);
         assert!(queue.owner.submitted.is_none());
+    }
+
+    #[test]
+    fn a_paste_inside_a_typed_draft_cannot_settle_the_different_text() {
+        use crate::pty::return_stop::test_codex_clear_input;
+
+        let mut queue = Queue::default();
+        queue.owner_input(b"Run the check");
+        queue.owner_input(b"\x1b[<2;2;2M");
+        queue.owner_input(b"\r");
+        assert_eq!(queue.owner.submissions, 1);
+        assert_eq!(
+            test_codex_clear_input(queue.owner, "Run the check now"),
+            None
+        );
+        assert_eq!(
+            test_codex_clear_input(queue.owner, "Run the check"),
+            Some(queue.owner.position),
+        );
     }
 
     #[test]
