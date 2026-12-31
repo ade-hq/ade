@@ -2105,6 +2105,9 @@
 }
 
 .roster-start > .role-tab-action > button:is(.primary, [data-settled]) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   max-inline-size: 100%;
 }
 
