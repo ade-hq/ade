@@ -878,6 +878,76 @@ for (const width of [390, 1024, 1200, 1440]) {
   });
 }
 
+for (const width of [390, 1440]) {
+  test(
+    `ADE-77 search keeps ordered cards and counts across columns at ${width}px`,
+    {
+      annotation: [
+        {
+          type: "why-widths",
+          description:
+            "The stacked phone board and the desktop columns share the query.",
+        },
+        {
+          type: "why-engines",
+          description:
+            "Check the same live search and clear sequence in the window and phone engines.",
+        },
+      ],
+    },
+    async ({ page }) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await open(page, teamProject, "en", [
+        task(7, "Refund receipt", "todo"),
+        task(6, "Payment history", "done"),
+        task(5, "Refund receipt", "backlog"),
+        task(4, "Refund review", "in_progress"),
+        task(3, "Refund review", "todo"),
+        task(2, "Bank transfer", "backlog"),
+        task(1, "Refund receipt", "backlog"),
+      ]);
+      const board = page.locator(".board-columns");
+      const search = page.getByRole("searchbox", {
+        name: "Search by title or key",
+        exact: true,
+      });
+      const expectBoard = async (keys: number[][]) => {
+        const columns = board.locator("[data-column]");
+        await expect(columns).toHaveCount(4);
+        for (const [index, expected] of keys.entries()) {
+          const column = columns.nth(index);
+          const count = column.locator(".board-column-head .count");
+          if (expected.length)
+            await expect(count).toHaveText(String(expected.length));
+          else await expect(count).toHaveCount(0);
+          const cards = column.locator("[data-board-card]");
+          await expect(cards).toHaveCount(expected.length);
+          for (const [position, key] of expected.entries()) {
+            await expect(cards.nth(position)).toHaveAttribute(
+              "data-board-card",
+              `PAY-${key}`,
+            );
+          }
+        }
+      };
+
+      const whole = [[1, 2, 5], [3, 7], [4], [6]];
+      await expectBoard(whole);
+      await search.fill("refund");
+      await expectBoard([[1, 5], [3, 7], [4], []]);
+      await search.pressSequentially(" receipt");
+      await expectBoard([[1, 5], [7], [], []]);
+      await search.pressSequentially(" missing");
+      await expect(
+        page.getByText("No tasks match these filters."),
+      ).toBeVisible();
+      await expectBoard([[], [], [], []]);
+      await search.clear();
+      await expectBoard(whole);
+    },
+  );
+}
+
 test("moves with the keyboard and keeps the execution state on the card", async ({
   page,
 }) => {
