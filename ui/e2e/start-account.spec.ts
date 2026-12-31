@@ -9049,7 +9049,9 @@ test(
     const line = page.locator(".stopped-role [data-launch-account]");
     await expect(line).toContainText(planned.label);
     await start.click();
-    await expect(line).toHaveText(view.words.byPlanNoneUntil(today.next));
+    await expect(line).toHaveText(
+      `No account of the project has room now.${startable.en}`,
+    );
     await expect(start).toBeEnabled();
     await start.click();
     await expect(page.locator("dialog.full-limit-dialog[open]")).toContainText(
@@ -9100,7 +9102,9 @@ test(
       page.locator(".stopped-role [data-launch-account]"),
     ).toHaveCount(0);
     await start.click();
-    await expect(page.locator(".launch-refusal")).toBeVisible();
+    await expect(page.getByRole("alert")).toContainText(
+      "Response code: conflict · refused · account_changed",
+    );
     const first = { session: "new" };
     expect(await view.relaunches()).toMatchObject([first]);
     const reads = await receivedTimes(page, "account.resolve");
@@ -9184,9 +9188,10 @@ test(
       false,
     );
     const card = page.locator(".stopped-role");
-    const start = card
-      .getByRole("button", { name: view.role.resume, exact: true })
-      .or(card.getByRole("button", { name: view.role.start, exact: true }));
+    const start = card.getByRole("button", {
+      name: view.role.resume,
+      exact: true,
+    });
     const line = card.locator("[data-launch-account]");
     await expect(line).toContainText(legacyIncluded.label);
     await start.click();
