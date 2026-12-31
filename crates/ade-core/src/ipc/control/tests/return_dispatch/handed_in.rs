@@ -424,13 +424,8 @@ async fn a_persons_stop_hides_the_hand_in() {
     let core = start();
     let mut owner = core.owner().await;
     let mut planner = Planner::start(&core, &mut owner).await;
-    let work = finished(&core, &mut owner, &mut planner).await;
-    assert!(
-        tab(&mut owner, &work.worker)
-            .await
-            .get("handed_in")
-            .is_some()
-    );
+    // Stopped while it still ran, after its return.
+    let work = planner.returned_worker(&core, &mut owner, "worker").await;
     owner_stop(&mut owner, &work.worker).await;
     let stopped = tab(&mut owner, &work.worker).await;
     assert!(stopped.get("handed_in").is_none(), "{stopped}");
@@ -588,8 +583,9 @@ async fn terminal_updated_follows_the_exit_and_each_change() {
 
     owner_stop(&mut owner, &work.worker).await;
     let events = told(&mut page, &work.worker).await;
-    assert!(
-        last_update(&events).get("handed_in").is_none(),
+    assert_eq!(
+        last_update(&events)["handed_in"]["person_stop"],
+        true,
         "{events:?}"
     );
 }
