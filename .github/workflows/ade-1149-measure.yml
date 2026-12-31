@@ -1,0 +1,157 @@
+name: ADE-1149 temporary overview measurements
+
+on:
+  push:
+    branches: [real/ade-1149-height]
+
+permissions:
+  contents: read
+
+jobs:
+  types:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [before, after, after-old-share]
+    env:
+      BEFORE_SHA: 22addb96033458b084c145f2a17c75dc044fd68f
+      BEFORE_SHARE_SHA: 55f9066956353f34d948e4422fa4995117319f1b
+      SHARE_SHA: 50d07c9f6bffb0eaef06557fc6a8f343ed86be94
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: node scripts/check-public.mjs
+      - name: Select exact source and add the temporary observations
+        shell: bash
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          case "$ARM" in
+            before)
+              git cat-file -e "${BEFORE_SHA}^{commit}"
+              probe_files=(scripts/ci/ade-1149-instrument.mjs ui/e2e/overview-measure.spec.ts ui/e2e/support/overview-measurement.ts)
+              for file in "${probe_files[@]}"; do
+                cp "$file" "$RUNNER_TEMP/${file##*/}"
+              done
+              git restore --source="$BEFORE_SHA" -- ui/src ui/e2e
+              for file in "${probe_files[@]}"; do
+                cp "$RUNNER_TEMP/${file##*/}" "$file"
+              done
+              ;;
+            after-old-share)
+              git cat-file -e "${SHARE_SHA}^{commit}"
+              git diff --binary "$BEFORE_SHARE_SHA" "$SHARE_SHA" -- ui/src | git apply --reverse
+              ;;
+          esac
+          printf 'arm=%s checkout=%s before=%s old_share=%s\n' "$ARM" "$(git rev-parse HEAD)" "$BEFORE_SHA" "$BEFORE_SHARE_SHA"
+          git diff --stat
+          node scripts/ci/ade-1149-instrument.mjs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run types
+
+  boxes:
+    if: github.repository == 'ade-hq/ade'
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [before, after, after-old-share]
+        engine: [chromium, webkit]
+    env:
+      BEFORE_SHA: 22addb96033458b084c145f2a17c75dc044fd68f
+      BEFORE_SHARE_SHA: 55f9066956353f34d948e4422fa4995117319f1b
+      SHARE_SHA: 50d07c9f6bffb0eaef06557fc6a8f343ed86be94
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      ADE_BROWSER_TIMINGS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: node scripts/check-public.mjs
+      - name: Select exact source and add the temporary observations
+        shell: bash
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          case "$ARM" in
+            before)
+              git cat-file -e "${BEFORE_SHA}^{commit}"
+              probe_files=(scripts/ci/ade-1149-instrument.mjs ui/e2e/overview-measure.spec.ts ui/e2e/support/overview-measurement.ts)
+              for file in "${probe_files[@]}"; do
+                cp "$file" "$RUNNER_TEMP/${file##*/}"
+              done
+              git restore --source="$BEFORE_SHA" -- ui/src ui/e2e
+              for file in "${probe_files[@]}"; do
+                cp "$RUNNER_TEMP/${file##*/}" "$file"
+              done
+              ;;
+            after-old-share)
+              git cat-file -e "${SHARE_SHA}^{commit}"
+              git diff --binary "$BEFORE_SHARE_SHA" "$SHARE_SHA" -- ui/src | git apply --reverse
+              ;;
+          esac
+          printf 'arm=%s checkout=%s before=%s old_share=%s\n' "$ARM" "$(git rev-parse HEAD)" "$BEFORE_SHA" "$BEFORE_SHARE_SHA"
+          git diff --stat
+          node scripts/ci/ade-1149-instrument.mjs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Capture boxes, pointer hits and current Usage frames
+        continue-on-error: ${{ matrix.arm == 'before' }}
+        shell: bash
+        env:
+          ARM: ${{ matrix.arm }}
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          mkdir -p artifacts/ade-1149
+          status=0
+          measure() {
+            local label="$1"
+            shift
+            bun run e2e:browser --project="$ENGINE" --workers=2 --reporter=line "$@" 2>&1 |
+              tee "artifacts/ade-1149/$label.log" || status=1
+            if [[ -d artifacts/browser ]]; then
+              mv artifacts/browser "artifacts/ade-1149/$label"
+            fi
+          }
+          measure boxes ui/e2e/overview-measure.spec.ts
+          measure heights ui/e2e/team.spec.ts --grep "the overview keeps its height"
+          if [[ "$ARM" != after-old-share ]]; then
+            measure pointer ui/e2e/shell.spec.ts --grep "hover and focus follow the block's rounded outline"
+            if [[ "$ENGINE" == webkit ]]; then
+              measure usage-frames ui/e2e/usage.spec.ts --grep "ADE-1149 Overview Usage"
+            fi
+          fi
+          if [[ "$ARM" == after ]]; then
+            measure projects ui/e2e/projects.spec.ts
+            measure changed ui/e2e/shell.spec.ts ui/e2e/usage.spec.ts --grep "fits when collapsed|stacks in one column|card details and revealed|every reading, window and basis|the overview's Usage and Limits cards|two folded rows end level|quota rows.*content height|new layout with only Usage hidden survives reload"
+          fi
+          exit "$status"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: overview-${{ matrix.arm }}-${{ matrix.engine }}-${{ github.run_attempt }}
+          path: artifacts/ade-1149/
+          if-no-files-found: warn
+          retention-days: 7
