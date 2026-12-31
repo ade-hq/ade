@@ -123,24 +123,35 @@ fn read_note(request: &Value) -> Option<Value> {
     {
         return None;
     }
-    // Use the tool this release actually advertises. Its command runs inside Codex's sandbox.
-    let tools = request["tools"].as_array()?;
-    let name = ["shell_command", "exec_command"]
-        .into_iter()
-        .find(|name| tools.iter().any(|tool| tool["name"] == *name))?;
-    let args = json!({"command": format!("cat -- {}", quoted(NOTE))});
+    // Responses Lite advertises the entry point in a developer additional_tools item.
+    inputs(request)
+        .iter()
+        .filter(|item| item["type"] == "additional_tools")
+        .filter_map(|item| item["tools"].as_array())
+        .flatten()
+        .filter(|tool| tool["type"] == "namespace" && tool["name"] == "functions")
+        .filter_map(|namespace| namespace["tools"].as_array())
+        .flatten()
+        .find(|tool| tool["type"] == "custom" && tool["name"] == "exec")?;
+
+    // Encode the shell command as a JavaScript string. Codex runs it in its own sandbox.
+    let cmd = json!(format!("cat -- {}", quoted(NOTE)));
+    let source =
+        format!("const result = await tools.exec_command({{ cmd: {cmd} }});\ntext(result.output);");
     Some(json!({
-        "type": "function_call", "id": "fc_ade1206", "call_id": CALL_ID,
-        "name": name, "arguments": args.to_string()
+        "type": "custom_tool_call",
+        "namespace": "functions",
+        "name": "exec",
+        "call_id": CALL_ID,
+        "input": source
     }))
 }
 
-fn has_note_result(request: &Value) -> bool {
-    request["input"].as_array().is_some_and(|items| {
-        items
-            .iter()
-            .any(|item| item["type"] == "function_call_output" && item["call_id"] == CALL_ID)
-    })
+fn note_result(request: &Value) -> Option<&Value> {
+    request["input"]
+        .as_array()?
+        .iter()
+        .find(|item| item["type"] == "custom_tool_call_output" && item["call_id"] == CALL_ID)
 }
 
 type CapturedRequest = (Instant, Result<Value, serde_json::Error>);
@@ -249,7 +260,7 @@ impl Draft {
         let images = image_parts(&request);
         let markers = draft_markers(&request);
         let warmup = contains_text(&request, WARMUP);
-        let note_result = has_note_result(&request);
+        let note_result = note_result(&request).is_some();
         println!(
             "Responses request #{number} {phase}: images={images}, draft_markers={markers:?}, warmup={warmup}, note_result={note_result}"
         );
@@ -317,7 +328,15 @@ impl Draft {
             if !after_enter {
                 continue;
             }
-            if contains_text(&request, marker) {
+            // A continuation may replay the user turn in its input history.
+            if marker == READ && submitted.is_some() && note_result(&request).is_some() {
+                assert!(
+                    followup.is_none(),
+                    "multiple Responses continuations carried the output for {CALL_ID}"
+                );
+                followup = Some(request);
+                deadline = Instant::now() + OBSERVE;
+            } else if contains_text(&request, marker) {
                 assert!(
                     submitted.is_none(),
                     "multiple Responses requests carried the draft marker after Enter"
@@ -329,13 +348,6 @@ impl Draft {
                     } else {
                         OBSERVE
                     };
-            } else if marker == READ
-                && submitted.is_some()
-                && followup.is_none()
-                && has_note_result(&request)
-            {
-                followup = Some(request);
-                deadline = Instant::now() + OBSERVE;
             }
         }
         let submitted = submitted.expect("one Responses request with the draft marker after Enter");
@@ -459,20 +471,28 @@ fn quoted_ignored_note_is_read_by_codex_after_enter() {
     assert!(parts.iter().all(|part| part["type"] != "input_image"));
     assert!(
         read_note(&request).is_some(),
-        "Codex must offer a shell tool"
+        "Codex must offer the custom functions.exec tool in additional_tools"
     );
     let followup = followup.expect("Codex's matching note read result");
+    let result = note_result(&followup).expect("matching custom_tool_call_output");
+    let has_full_note = match &result["output"] {
+        Value::String(text) => text.contains(NOTE_TEXT),
+        Value::Array(items) => items
+            .iter()
+            .filter(|item| item["type"] == "input_text")
+            .filter_map(|item| item["text"].as_str())
+            .collect::<String>()
+            .contains(NOTE_TEXT),
+        _ => false,
+    };
     assert!(
-        inputs(&followup).iter().any(|item| {
-            item["type"] == "function_call_output"
-                && item["call_id"] == CALL_ID
-                && item["output"]
-                    .as_str()
-                    .is_some_and(|text| text.contains(NOTE_TEXT))
-        }),
-        "the matching Codex tool output must carry the UTF-8 fixture"
+        has_full_note,
+        "custom_tool_call_output for {CALL_ID} must carry the entire UTF-8 fixture"
     );
-    println!("Responses received the UTF-8 fixture through {CALL_ID}");
+    println!(
+        "Responses received the full {}-byte UTF-8 fixture in custom_tool_call_output for {CALL_ID}",
+        NOTE_TEXT.len()
+    );
 }
 
 #[test]

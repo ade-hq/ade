@@ -132,6 +132,11 @@ impl Core {
         if fs::hard_link(vendor, bin.join(client)).is_err() {
             fs::copy(vendor, bin.join(client)).unwrap();
         }
+        if client == "codex" && std::env::var("CODEX_ATTACHMENT_PROOF").is_ok_and(|v| v == "true") {
+            let host = "codex-code-mode-host";
+            fs::copy(vendor.with_file_name(host), bin.join(host))
+                .expect("codex-real.yml must stage the matching Code Mode host next to Codex");
+        }
         // The core reads the person's PATH from their login shell.
         let profile = format!("export PATH=\"{}:$PATH\"\n", bin.display());
         fs::write(home.join(".profile"), profile).unwrap();

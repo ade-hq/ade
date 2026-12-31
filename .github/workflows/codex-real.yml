@@ -80,12 +80,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The digests of codex-x86_64-unknown-linux-musl.tar.gz in the vendor's own release records.
+        # SHA-256 digests of the CLI and Code Mode host linux-musl archives from each release.
         include:
           - version: "0.178.0"
             sha256: 0509630fd2a65c6dd96b3bb6fdd7e3922c78899b324be86748f6fc3535b8705f
+            host_sha256: 66685c35e777bb019458795df0a1ac4865dd3e3e7c489fc703d45c2198108112
           - version: "0.180.0"
             sha256: 5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008
+            host_sha256: 2de8c46ca180946201e04e0ccbdadc595c859b95a4530310ae07b9e6a9636c98
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
@@ -108,6 +110,22 @@ jobs:
           mkdir "$RUNNER_TEMP/codex"
           tar -xzf "$RUNNER_TEMP/codex.tar.gz" -C "$RUNNER_TEMP/codex" "$name"
           mv "$RUNNER_TEMP/codex/$name" "$RUNNER_TEMP/codex/codex"
+
+      - name: Stage the matching official Code Mode host
+        if: env.CODEX_ATTACHMENT_PROOF == 'true'
+        timeout-minutes: 5
+        env:
+          VERSION: ${{ matrix.version }}
+          SHA256: ${{ matrix.host_sha256 }}
+        run: |
+          name=codex-code-mode-host-x86_64-unknown-linux-musl
+          url=https://github.com/openai/codex/releases/download/rust-v$VERSION/$name.tar.gz
+          archive="$RUNNER_TEMP/$name.tar.gz"
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' "$url" -o "$archive"
+          echo "$SHA256  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP/codex" "$name"
+          mv "$RUNNER_TEMP/codex/$name" "$RUNNER_TEMP/codex/codex-code-mode-host"
+          [[ -x "$RUNNER_TEMP/codex/codex-code-mode-host" ]]
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         timeout-minutes: 5
