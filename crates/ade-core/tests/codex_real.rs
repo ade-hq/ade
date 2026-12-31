@@ -875,6 +875,25 @@ fn codex_plain_home_keeps_sqlite_in_the_account() {
     let started = linked_start(&mut bench, &project, &tree);
     let first = bench.turn(started, 1);
     assert!(sqlite_thread(&bench.home.join("state_5.sqlite"), &first.session).is_some());
+    let database = default.join("state_5.sqlite");
+    if database.is_file() {
+        use rusqlite::{Connection, OpenFlags};
+        let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("the default database must be readable");
+        let mut query = connection
+            .prepare("SELECT id, model_provider FROM threads ORDER BY id")
+            .expect("the default database must expose its threads");
+        let threads: Vec<(String, String)> = query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let session_rows = threads
+            .iter()
+            .filter(|(id, _)| id == &first.session)
+            .count();
+        eprintln!("ADE-1207 default threads={threads:?} session_rows={session_rows}");
+    }
     assert!(!default.join("state_5.sqlite").exists());
 }
 

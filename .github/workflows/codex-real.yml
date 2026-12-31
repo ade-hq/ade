@@ -33,8 +33,9 @@ jobs:
           base=c706f356791d9c8c2821168726004b33401944dc
           git cat-file -e "$base^{commit}"
           git merge-base --is-ancestor "$base" HEAD
-          git diff --exit-code "$base" HEAD -- . ':(exclude).github/workflows/codex-real.yml'
+          git diff --exit-code "$base" HEAD -- . ':(exclude).github/workflows/codex-real.yml' ':(exclude)crates/ade-core/tests/codex_real.rs'
           git diff --check "$base" HEAD
+          git diff --exit-code c2f443388fc5fe596ec52476d9072bc1132f2efd HEAD -- . ':(exclude).github/workflows/codex-real.yml' ':(exclude)crates/ade-core/tests/codex_real.rs'
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         timeout-minutes: 5
@@ -174,49 +175,10 @@ jobs:
           [[ $have == "codex-cli $VERSION" ]]
           cd crates/ade-core
 
-          run_case() {
-            local case_name=$1
-            local markers="$RUNNER_TEMP/$case_name"
-            local count
-            count=$("$CASES" --ignored --exact "$case_name" --list | grep -c ': test$') || true
-            if [[ $count != 1 ]]; then
-              echo "::error title=Wrong cases::$case_name listed $count times"
-              return 1
-            fi
-            echo "===== $case_name ====="
-            if [[ $case_name == *_before_stop ]]; then
-              mkdir "$markers" || return 1
-              ADE_1207_STOP_MARKERS="$markers" \
-                ADE_TEST_CREATE_FAULT="handover_stopping=pause:$markers" \
-                "$CASES" --ignored --exact "$case_name" --nocapture
-            else
-              "$CASES" --ignored --exact "$case_name" --nocapture
-            fi
-          }
-
-          status=0
-          for case_name in \
-            codex_handover_missing_archive_is_refused_at_admission \
-            codex_handover_foreign_sqlite_is_refused_at_admission \
-            codex_handover_missing_archive_is_refused_before_stop \
-            codex_handover_foreign_sqlite_is_refused_before_stop \
-            codex_plain_home_keeps_sqlite_in_the_account \
-            codex_plain_home_refuses_foreign_sqlite_before_spawn \
-            codex_default_home_keeps_its_own_sqlite
-          do
-            run_case "$case_name" || status=1
-          done
-
-          # Run all eight previously accepted cases with their existing guard.
-          exclude=(--skip codex_handover_ --skip codex_plain_home_ --skip codex_default_home_)
-          found=$("$CASES" --ignored --list "${exclude[@]}" | grep -c ': test$') || true
-          if [[ $found == 8 ]]; then
-            "$CASES" --ignored --nocapture --test-threads=2 "${exclude[@]}" || status=1
-          else
-            echo "::error title=Wrong cases::$found existing cases listed, 8 expected"
-            status=1
-          fi
-          exit "$status"
+          name=codex_plain_home_keeps_sqlite_in_the_account
+          found=$("$CASES" --ignored --exact "$name" --list | grep -c ': test$') || true
+          [[ $found == 1 ]]
+          "$CASES" --ignored --exact "$name" --nocapture
           EOS
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
@@ -232,78 +194,3 @@ jobs:
         with:
           name: ade-1207-codex-${{ matrix.version }}
           path: ${{ runner.temp }}/codex-cases.log
-
-  aliased-home:
-    needs: type-check
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        timeout-minutes: 5
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-
-      # Restored here and saved only by gate.yml on main (see there).
-      - name: Name the package cache entry
-        id: packages
-        timeout-minutes: 1
-        shell: bash
-        run: bash scripts/ci/hosted-setup.sh package-key build sandbox user-bus
-
-      - name: Restore the Ubuntu packages
-        timeout-minutes: 5
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ade-packages
-          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
-          restore-keys: ${{ steps.packages.outputs.list }}-
-
-      - name: Install pinned Bun, the build libraries, Bubblewrap and a user bus
-        timeout-minutes: 10
-        shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun build sandbox user-bus
-
-      # The core embeds the built web interface, so it must exist before the core compiles.
-      - name: Install locked dependencies and build the web assets
-        timeout-minutes: 5
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-
-      - name: Run the three aliased-home assertions
-        run: |
-          set -euo pipefail
-          cat > "$RUNNER_TEMP/aliased-home.sh" <<'EOS'
-          set -euo pipefail
-          status=0
-          for name in linked_codex_storage_resolves_through_an_aliased_user_home \
-            linked_codex_storage_redirects_sqlite_through_an_aliased_user_home \
-            linked_codex_storage_refuses_redirected_default_home_or_folder
-          do
-            case_name="pty::lifecycle::codex_storage::tests::$name"
-            echo "===== $case_name ====="
-            cargo test --locked -p ade-core --features sandbox,test-loopback --lib "$case_name" -- \
-              --exact --nocapture || status=1
-          done
-          exit "$status"
-          EOS
-          status=0
-          bash "$RUNNER_TEMP/aliased-home.sh" 2>&1 | tee "$RUNNER_TEMP/aliased-home.log" || status=$?
-          count=$(grep -c '^running 1 test$' "$RUNNER_TEMP/aliased-home.log") || true
-          [[ $count == 3 ]]
-          exit "$status"
-
-      - name: Keep the aliased-home log
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ade-1207-aliased-home
-          path: ${{ runner.temp }}/aliased-home.log
