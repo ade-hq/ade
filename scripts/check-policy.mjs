@@ -1413,6 +1413,9 @@ const unitSuites = {
     "node scripts/ci/rust-tests.mjs library-control-account-plan",
   ],
   "core-standing": ["node scripts/ci/rust-tests.mjs library-standing"],
+  "core-standing-stopped-work": [
+    "node scripts/ci/rust-tests.mjs library-standing-stopped-work",
+  ],
   "loopback-library": ["bun run test:rust:loopback:library"],
   "loopback-tasks": ["bun run test:rust:loopback:tasks"],
   "loopback-account-plan": [
@@ -1457,6 +1460,8 @@ function requireUnitSuites(jobs, aggregate) {
   for (const [suite, limit] of Object.entries({
     "core-control": 20,
     "core-control-account-plan": 20,
+    "core-standing": 20,
+    "core-standing-stopped-work": 20,
     "loopback-tasks": 20,
     "loopback-account-plan": 20,
     "loopback-standing": 20,
@@ -1505,6 +1510,7 @@ function checkUnitSuites(file, jobs, aggregate) {
     "core-control",
     "core-control-account-plan",
     "core-standing",
+    "core-standing-stopped-work",
     "loopback-library",
     "loopback-tasks",
     "loopback-account-plan",
