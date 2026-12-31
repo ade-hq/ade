@@ -559,6 +559,11 @@ pub enum Change<'a> {
         roles: &'a std::collections::BTreeMap<String, String>,
         files: &'a [crate::wire::projects::PlanMemoryFile],
     },
+    /// The owner's Add Role form, saved in the same transaction as PutRole.
+    PutTeamRules {
+        role: &'a str,
+        text: &'a str,
+    },
     /// The introduction of a project's one agent, written with its role (projects.md 1.2).
     PutRoleIntroduction {
         role: &'a str,

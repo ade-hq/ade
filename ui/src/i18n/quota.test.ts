@@ -21,21 +21,30 @@ test.each([
   [
     "en",
     "week",
-    "This project used 17% of the account's weekly limit",
-    "24% used against the project's 30% limit (week)",
+    "5 hours, Sonnet",
+    "24% of the week is taken out of the 30% set for this project.",
+    "24% of the limit (5h, Sonnet) is taken out of the 30% set for this project.",
+    "Work outside adehq counts too.",
   ],
   [
     "ru",
     "неделя",
-    "Этот проект израсходовал 17\u00a0% недельного лимита аккаунта",
-    "Израсходовано 24\u00a0% при пределе проекта 30\u00a0% (неделя)",
+    "5 часов, Sonnet",
+    "Занято 24\u00a0% недели из 30\u00a0%, отведённых проекту.",
+    "Занято 24\u00a0% лимита (5 ч, Sonnet) из 30\u00a0%, отведённых проекту.",
+    "Работа вне adehq тоже считается.",
   ],
 ] as const)(
-  "keeps project spending visible with and without a cap in %s",
-  (locale, week, uncapped, capped) => {
-    const { quota } = catalogs[locale];
+  "explains the configured share and omits the attribution when uncapped in %s",
+  (locale, week, scoped, capped, short, outside) => {
+    const { quota, accounts } = catalogs[locale];
+    const { plan, gate } = accounts;
 
-    expect(quota.projectUsed(17, null, week, true)).toBe(uncapped);
-    expect(quota.projectUsed(24, 30, week, true)).toBe(capped);
+    expect(quota.projectUsed(17, null, week)).toBeNull();
+    expect(plan.use(week, 17, null)).toBeNull();
+    expect(gate.used(17, null, week)).toBeNull();
+    expect(quota.projectUsed(24, 30, week)).toBe(capped + " " + outside);
+    expect(plan.use(scoped, 24, 30)).toBe(short + " " + outside);
+    expect(gate.used(24, 30, week)).toBe(capped);
   },
 );

@@ -533,7 +533,12 @@ export function ProjectAccounts(props: {
                   accounts={listed(settings().allowed)}
                   limit={settings().limit_share_percent ?? null}
                 />
-                <Show when={shares().length > 0}>
+                <Show
+                  when={
+                    settings().limit_share_percent != null &&
+                    shares().length > 0
+                  }
+                >
                   <div class="project-accounts-shares">
                     <dl class="account-facts" aria-label={text.shares}>
                       <For each={shares()}>

@@ -229,6 +229,8 @@ export function AnswerForm(props: {
   asker: string;
   /** Move focus into the field once shown. */
   focus?: boolean;
+  /** Read the shared draft again when a kept panel is shown. */
+  active?: boolean;
 }) {
   const notice = useNotice();
   const waiting = useWaiting();
@@ -248,15 +250,18 @@ export function AnswerForm(props: {
   onSettled(() => {
     if (props.focus) field?.focus();
   });
-  // Sent from this field or from another one: it shows what is left to send.
-  createEffect(sending, (busy) => {
-    if (busy || !field) return;
-    const text = answers.text(props.questionId);
-    if (field.value !== text) field.value = text;
-  });
+  createEffect(
+    () => [sending(), props.active],
+    () => {
+      if (!field) return;
+      const text = answers.text(props.questionId);
+      if (field.value !== text) field.value = text;
+    },
+  );
   const send = async () => {
     // Another page may be open by the time the core has answered.
     const { questionId, session, asker } = props;
+    const mail = session.questionMail(questionId) ?? answers.mail(questionId);
     answer.pressed();
     const kept = await answers.send(
       questionId,
@@ -265,10 +270,13 @@ export function AnswerForm(props: {
         (await session.answer(questionId, body)) ??
         (await waiting?.answerDraft(questionId, body)),
     );
-    if (kept)
+    if (kept === "noted")
       notice.say(
-        kept === "noted" ? detail.answer.noted : detail.answer.sent(asker),
+        mail?.task_id === null
+          ? detail.answer.notedWithoutTask
+          : detail.answer.noted,
       );
+    else if (kept) notice.say(detail.answer.sent(asker));
   };
   return (
     <form

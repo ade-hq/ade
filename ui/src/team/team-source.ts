@@ -629,6 +629,8 @@ export interface Team {
   costs?: StandingCost[];
   /** Questions to the owner without an answer, newest first. */
   questions?: OwnerQuestion[];
+  /** The last read failed. Keep the rows from any previous successful read. */
+  questionsFailed?: boolean;
   /** Names of parties that are no agent on this team: the core's roles. */
   names?: Record<Party, string>;
   boardRoles?: readonly string[];
@@ -650,6 +652,7 @@ export type TeamChange =
   | { kind: "task"; task: Task }
   | { kind: "sprintsChanged" }
   | { kind: "questions"; questions: OwnerQuestion[] }
+  | { kind: "questionsFailed" }
   | {
       kind: "names";
       names: Record<Party, string>;
@@ -724,6 +727,7 @@ export interface TeamLink {
   ): Promise<AnswerKept>;
   /** A question the window has read, as the core gave it, closed or not. */
   question(questionId: string): Common_TaskMail | undefined;
+  retryQuestions?(): Promise<void>;
   /** A note from the owner to the task's holder. */
   write(taskId: string, text: string): Promise<void>;
   close(

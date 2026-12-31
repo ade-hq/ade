@@ -239,6 +239,13 @@ impl Service {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_codex_processes(
+        &self,
+    ) -> Option<&(dyn crate::homes::codex_process::Procs + Send + Sync)> {
+        self.codex_processes.get().map(Arc::as_ref)
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_test_codex_processes(
         &self,
         processes: Arc<dyn crate::homes::codex_process::Procs + Send + Sync>,

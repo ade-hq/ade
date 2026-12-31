@@ -39,6 +39,7 @@ describe("model names", () => {
     ["gemini-4-carbon", "Gemini 4 Carbon"],
     ["gemini-4-hydrogen", "Gemini 4 Hydrogen"],
     ["gemini-4-neon", "Gemini 4 Neon"],
+    ["gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"],
   ])("names %s as %s", (id, label) => {
     expect(modelName(id)).toBe(label);
   });
@@ -49,6 +50,7 @@ describe("model names", () => {
       "gpt-6.2-private",
       "provider/claude-opus-4-8",
       "gemini-3-custom",
+      "unlisted-vendor-model-v5",
       "qwen3-coder-custom",
       "claude-3-opus",
       "claude-unknown-5-5",
