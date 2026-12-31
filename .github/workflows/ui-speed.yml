@@ -29,7 +29,7 @@ jobs:
         run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 4
           persist-credentials: false
       - name: Check out the base
         if: inputs.base != ''
@@ -59,6 +59,6 @@ jobs:
       - name: Alternate main, control and join in one browser job
         timeout-minutes: 20
         run: |
-          test "$(git rev-parse HEAD^)" = 42466febd0528e9b1c7a8378d3a5dadd1eb7aa18
+          test "$(git rev-parse HEAD^^^)" = 42466febd0528e9b1c7a8378d3a5dadd1eb7aa18
           test "$(git -C base rev-parse HEAD)" = 1529636fd05af62bd24623760c7c386ff0f0ec64
           node node_modules/@playwright/test/cli.js test --config ui/playwright.config.ts research-ui-speed --project chromium --reporter=list --workers=1 --retries=0

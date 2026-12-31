@@ -353,7 +353,9 @@ for (const count of [500, 2000]) {
         await prepare(page, count);
       }
       for (let run = 0; run < 42; run++) {
-        for (const [index, build] of builds.entries()) {
+        for (let offset = 0; offset < builds.length; offset++) {
+          const index = (run + offset) % builds.length;
+          const build = builds[index]!;
           const page = pages[index]!;
           await page.goto(`/?project=${teamId}&tab=tasks`);
           const { ready, board } = await startTimes(page);
