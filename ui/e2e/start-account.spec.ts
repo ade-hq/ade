@@ -4993,6 +4993,53 @@ test.describe("a picked client", () => {
       },
     );
 
+  test(
+    "ADE-1174 a held press on a client icon survives account news, new role 390",
+    {
+      annotation: {
+        type: "why-engines",
+        description:
+          "each engine decides whether a click survives a replaced press target",
+      },
+    },
+    async ({ page }) => {
+      const form = await openPlanForm(page, "new role", "ru", {
+        previews: { ...byPlan, new: claudeByPlan },
+        byClient: {
+          codex: { ...preview(null, "start"), retry_at: today.next },
+          claude_code: claudeByPlan,
+        },
+      });
+      const { client, account, view } = form;
+      await form.pick(client, "Codex");
+      await expect(account).toContainText(view.words.byPlanNone);
+      const spare = page.locator(`.start-account [data-value="${chosen.id}"]`);
+      await expect(spare).toContainText(chosen.label);
+      await client.click();
+      const list = page.getByRole("listbox", {
+        name: ru.terminal.single.client,
+        exact: true,
+      });
+      const row = list.getByRole("option", {
+        name: "Claude Code",
+        exact: true,
+      });
+      const icon = row.locator(".dropdown-icon");
+      await expect(icon).toBeVisible();
+      const box = (await icon.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      const renamed = { ...chosen, label: "Codex 3 renamed" };
+      await publishEvent(page, "account.updated", 2, { account: renamed });
+      await expect(spare).toContainText(renamed.label);
+      await page.mouse.up();
+
+      await expect(client).toHaveText("Claude Code");
+      await expect(list).toBeHidden();
+      expect(await view.changed()).toEqual([]);
+    },
+  );
+
   // The list keeps the order in which the accounts came: one removed and added again goes last in
   // its client's group. The sheet of a phone stands on its bottom edge.
   for (const [news, outcome] of [
