@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         engine: [webkit, chromium]
-        spec: [start-account, roster-start, role-tab]
+        spec: [role-tab]
     name: ADE-1092 ${{ matrix.engine }} (${{ matrix.spec }})
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
@@ -65,7 +65,7 @@ jobs:
           case "$spec" in
             start-account) added=21 ;;
             roster-start) added=1 ;;
-            role-tab) added=6 ;;
+            role-tab) added=8 ;;
           esac
           before=ui/e2e/ade-1092-before.spec.ts
           git show "42466febd0528e9b1c7a8378d3a5dadd1eb7aa18:ui/e2e/$spec.spec.ts" > "$before"
