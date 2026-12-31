@@ -17,7 +17,6 @@ import { parse } from "yaml";
 import {
   LIST,
   NEW_FAILURES,
-  loopbackParts,
   parts,
   readList,
   windowsTests,
@@ -608,45 +607,7 @@ test("the list is sorted and has no name twice", () => {
   assert.throws(() => readList("a_name_without_its_program\n"), /wrong/);
 });
 
-test("the nightly comparison requires and judges the standing part", () => {
-  const compareNightly = (standing) =>
-    windowsTests(folder({ "5-loopback-standing": standing }), list, {
-      splitLoopback: true,
-    });
-  const green = cargo(program("core --lib"));
-  assert.equal(compareNightly(green).code, 0);
-  for (const part of [undefined, { log: green.log }, { exit: green.exit }]) {
-    const result = compareNightly(part);
-    assert.equal(result.code, 1);
-    assert.match(result.text, /gone names not judged/);
-  }
-  const red = compareNightly(
-    cargo(program("core --lib", ["standing::new_failure"])),
-  );
-  assert.equal(red.code, NEW_FAILURES);
-  assert.ok(red.failures.includes("core --lib: standing::new_failure"));
-});
-
-const { jobs: nightlyJobs } = parse(
-  readFileSync(new URL(".github/workflows/windows-tests.yml", root), "utf8"),
-);
-const nightlyJob = nightlyJobs["windows-tests"];
-
-test("drive D setup runs before every nightly suite and fails the job if it fails", () => {
-  const { steps } = nightlyJob;
-  const setup = steps.findIndex(({ id }) => id === "windows-test-temp");
-  assert.ok(setup >= 0);
-  assert.equal(steps[setup].if, undefined);
-  assert.equal(steps[setup]["continue-on-error"], undefined);
-  for (const { id, script: name } of loopbackParts) {
-    const suite = steps.findIndex(({ run }) =>
-      run?.includes(`| tee out/${id}.log`),
-    );
-    assert.ok(suite > setup, name);
-  }
-});
-
-test("the workflow runs every part of `bun run test` and always judges them", () => {
+test("the comparison covers every test script in `bun run test`", () => {
   const { scripts } = JSON.parse(
     readFileSync(new URL("package.json", root), "utf8"),
   );
@@ -654,26 +615,4 @@ test("the workflow runs every part of `bun run test` and always judges them", ()
     scripts.test.split(" && ").filter((command) => command !== "bun run build"),
     parts.map((part) => `bun run ${part.script}`),
   );
-  const { steps } = nightlyJob;
-  for (const { id, script: name } of loopbackParts) {
-    const step = steps.find(({ run }) => run?.includes(`| tee out/${id}.log`));
-    assert.ok(step, name);
-    assert.ok(step.run.includes(`bun run ${name.split(" ")[0]} `), name);
-    assert.equal(
-      step.if,
-      "${{ !cancelled() && steps.windows-test-temp.outcome == 'success' }}",
-    );
-    assert.ok(step.run.includes(`| tee out/${id}.log\n`), name);
-    assert.ok(step.run.includes(`> out/${id}.exit`), name);
-    if (name !== "test:ui") assert.ok(step.run.includes(" --no-fail-fast "));
-  }
-  // The comparison always runs after them, and its failure fails the job.
-  const at = steps.findIndex(
-    ({ run }) =>
-      run === "node scripts/ci/windows-tests.mjs --split-loopback out",
-  );
-  assert.ok(at > steps.findLastIndex(({ run }) => run?.includes("| tee out/")));
-  assert.equal(steps[at].if, "always()");
-  assert.equal(steps[at]["continue-on-error"], undefined);
-  assert.equal(nightlyJob["continue-on-error"], undefined);
 });

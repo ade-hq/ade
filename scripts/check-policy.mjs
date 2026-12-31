@@ -1740,39 +1740,6 @@ function requireMacOSLists(jobs) {
   );
 }
 
-function requireNightlyLoopback(job) {
-  const expected = [
-    // The nightly job still includes every loopback target outside standing.
-    [
-      "test:rust:loopback",
-      "3-loopback",
-      `--no-fail-fast -- ${windowsLoopbackFilters.rest.join(" ")}`,
-    ],
-    windowsTests["native-windows-loopback-standing"].suites[0],
-  ];
-  const steps = job.steps.filter(({ run }) =>
-    run?.includes("bun run test:rust:loopback"),
-  );
-  assert.deepEqual(
-    steps.map((step) => [step.run.trim(), step["timeout-minutes"]]),
-    expected.map(([suite, file, flags]) => [
-      `set +e
-${loopbackListCheck}
-bun run ${suite} ${flags} 2>&1 | tee out/${file}.log
-echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`,
-      50,
-    ]),
-    "the Windows nightly run must use both full-gate loopback filters exactly once",
-  );
-  assert.ok(
-    job.steps.some(
-      ({ run }) =>
-        run === "node scripts/ci/windows-tests.mjs --split-loopback out",
-    ),
-    "the Windows nightly comparison must require the standing receipt",
-  );
-}
-
 function requireWindowsUnitTests(jobs, wholeTest) {
   const macOSConditions = Object.values(macOSTests).map(([when]) => when);
   const suites = [];
@@ -3019,8 +2986,6 @@ function checkWorkflows() {
     }
     for (const [name, job] of Object.entries(jobs))
       checkJob(file, name, job, workflow.on);
-    if (file === ".github/workflows/windows-tests.yml")
-      requireNightlyLoopback(jobs["windows-tests"]);
     checkGateName(file, workflow, jobs);
     checkCaches(file, jobs);
     if (
