@@ -6876,6 +6876,116 @@ function savedLegacyRole(terminal: Common_Terminal) {
   } satisfies Common_AdapterRole;
 }
 
+for (const [language, width] of [
+  ["ru", 390],
+  ["ru", 1440],
+  ["en", 390],
+] as const) {
+  test(`ADE-1226 Show output stays under the pointer ${language} ${width}`, async ({
+    page,
+  }, info) => {
+    const account: Common_Account = {
+      ...legacyIncluded,
+      overage: "possible",
+    };
+    await addLateAnswers(page, "account.resolve");
+    const saved = legacyStopped(false);
+    const terminal = {
+      ...saved,
+      agent: { ...saved.agent, state: "ended" },
+    } satisfies Common_Terminal;
+    const view = await open(
+      page,
+      language,
+      width,
+      {
+        previews: byPlan,
+        unplanned: true,
+        terminal,
+        accounts: [account],
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    const tab = page.locator(".project-terminals");
+    const card = tab.locator(".role-view-terminal .stopped-role");
+    const output = card.getByRole("button", {
+      name: catalogs[language].terminal.transcript.show,
+      exact: true,
+    });
+    const start = card.getByRole("button", {
+      name: view.role.start,
+      exact: true,
+    });
+    const accountLine = tab.locator("[data-launch-account]");
+    const cost = tab.locator(".role-launch-cost");
+    await expect(accountLine).toHaveCount(0);
+    await expect(cost).toHaveCount(0);
+    await output.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready);
+    const box = (button: Locator) =>
+      button.evaluate((element: HTMLButtonElement) => {
+        // The press scales the button about its centre. Measure the layout box.
+        const bounds = element.getBoundingClientRect();
+        return {
+          x: bounds.x + bounds.width / 2,
+          y: bounds.y + bounds.height / 2,
+          width: element.offsetWidth,
+          height: element.offsetHeight,
+        };
+      });
+    const before = await box(output);
+    const startBefore = await box(start);
+    const frame = (stage: string) =>
+      shot(page, {
+        path: info.outputPath(`ade-1226-${language}-${width}-${stage}.png`),
+      });
+    await frame("before");
+    await page.mouse.move(before.x, before.y);
+    await page.mouse.down();
+    try {
+      await answerWith(
+        page,
+        "account.resolve",
+        resolvedLaunch(account, "client_default"),
+      );
+      await releaseAnswers(page);
+      await expect(accountLine).toContainText(account.label);
+      await expect(cost).toHaveText(view.words.overagePossible(account.label));
+      await frame("known");
+      expect
+        .soft(await box(output), "Show output stays under the pointer")
+        .toEqual(before);
+      expect
+        .soft(await box(start), "Start stays in place")
+        .toEqual(startBefore);
+    } finally {
+      await page.mouse.up();
+    }
+    await expect
+      .soft(
+        card.getByRole("button", {
+          name: catalogs[language].terminal.transcript.hide,
+          exact: true,
+        }),
+      )
+      .toHaveAttribute("aria-expanded", "true");
+    expect(await view.relaunches()).toEqual([]);
+    await expect(card.locator("[data-launch-account]")).toHaveCount(1);
+    await expect(card.locator(".role-launch-cost")).toHaveCount(1);
+    await expect(
+      tab
+        .locator(".role-tab-header")
+        .locator("[data-launch-account], .role-launch-cost"),
+    ).toHaveCount(0);
+    await expect(start).toHaveAccessibleDescription(
+      new RegExp(view.words.overagePossible(account.label)),
+    );
+  });
+}
+
 test(
   "ADE-1021 opens a project terminal without a surcharge notice",
   { tag: "@webkit" },
