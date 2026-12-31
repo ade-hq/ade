@@ -239,6 +239,37 @@ impl WinPaths {
     }
 }
 
+pub(crate) fn file_id(path: &Path) -> Result<FileId, PlatformError> {
+    absolute("file id path", path)?;
+    let handle = open(path, FILE_READ_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS).map_err(|e| {
+        if missing(&e) {
+            PlatformError::NotFound {
+                what: "file",
+                detail: path.display().to_string(),
+            }
+        } else {
+            PlatformError::io("open for a file id", e)
+        }
+    })?;
+    // SAFETY: an all-zero FILE_ID_INFO is a valid output buffer.
+    let mut info: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: the buffer and its size match the information class.
+    check(unsafe {
+        GetFileInformationByHandleEx(
+            raw(&handle),
+            FileIdInfo,
+            &mut info as *mut FILE_ID_INFO as *mut c_void,
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    })
+    .map_err(|e| PlatformError::io("read a file id", e))?;
+    Ok(FileId::new(format!(
+        "{:016x}:{:032x}",
+        info.VolumeSerialNumber,
+        u128::from_le_bytes(info.FileId.Identifier)
+    )))
+}
+
 impl Paths for WinPaths {
     fn home(&self) -> &Path {
         &self.home
@@ -366,34 +397,7 @@ impl Paths for WinPaths {
     }
 
     fn file_id(&self, path: &Path) -> Result<FileId, PlatformError> {
-        absolute("file id path", path)?;
-        let handle = open(path, FILE_READ_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS).map_err(|e| {
-            if missing(&e) {
-                PlatformError::NotFound {
-                    what: "file",
-                    detail: path.display().to_string(),
-                }
-            } else {
-                PlatformError::io("open for a file id", e)
-            }
-        })?;
-        // SAFETY: an all-zero FILE_ID_INFO is a valid output buffer.
-        let mut info: FILE_ID_INFO = unsafe { std::mem::zeroed() };
-        // SAFETY: the buffer and its size match the information class.
-        check(unsafe {
-            GetFileInformationByHandleEx(
-                raw(&handle),
-                FileIdInfo,
-                &mut info as *mut FILE_ID_INFO as *mut c_void,
-                std::mem::size_of::<FILE_ID_INFO>() as u32,
-            )
-        })
-        .map_err(|e| PlatformError::io("read a file id", e))?;
-        Ok(FileId::new(format!(
-            "{:016x}:{:032x}",
-            info.VolumeSerialNumber,
-            u128::from_le_bytes(info.FileId.Identifier)
-        )))
+        file_id(path)
     }
 
     fn case_sensitivity(&self, dir: &Path) -> Result<CaseSensitivity, PlatformError> {
