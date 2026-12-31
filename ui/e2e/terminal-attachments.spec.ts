@@ -417,6 +417,9 @@ for (const language of ["en", "ru"] as const) {
     page,
   }, info) => {
     const words = copy[language];
+    page.on("console", (line) => {
+      if (line.text().startsWith("ADE-1206 transfer")) console.log(line.text());
+    });
     await watchPhoto(page);
     await open(page, language);
     const attach = page.getByRole("button", {

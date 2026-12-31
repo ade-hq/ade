@@ -365,6 +365,19 @@ export function OwnerAttachments(props: {
           status === "totalLarge")
       );
     });
+    console.log(
+      "ADE-1206 transfer",
+      JSON.stringify({
+        pending: pending.length,
+        rows: current.rows.map((item) => ({
+          file: Boolean(item.file()),
+          removed: item.removed(),
+          published: Boolean(item.published()),
+          notice: item.notice() ?? null,
+        })),
+        sameClient: client === props.client,
+      }),
+    );
     if (!pending.length) return;
     if (
       pending.reduce((total, item) => total + (item.file()?.size ?? 0), 0) >
