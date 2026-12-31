@@ -230,7 +230,7 @@ function StoppedCard(props: {
             <time class="stopped-role-round" datetime={done().at}>
               {handedInRound(done())}
             </time>
-            <Show when={!done().dispatch_queued}>
+            <Show when={!done().dispatch_queued && !done().person_stop}>
               <p class="stopped-role-note">{text.handedIn.quiet}</p>
             </Show>
           </>
