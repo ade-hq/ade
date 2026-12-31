@@ -510,7 +510,14 @@ async fn a_held_new_roles_prompt_survives_core_restart_and_the_home_gets_one_not
         "{second:?}"
     );
     assert_eq!(launched["role"]["id"], role);
-    assert_eq!(launches.try_iter().filter(task_launch).count(), 2);
+    let mut task_launches = Vec::new();
+    wait("both held task launches", || {
+        task_launches.extend(launches.try_iter().filter(task_launch));
+        (task_launches.len() >= 2).then_some(())
+    })
+    .await;
+    assert_eq!(task_launches.len(), 2);
+    assert!(!launches.try_iter().any(|launch| task_launch(&launch)));
     assert!(
         core.service()
             .notifications
