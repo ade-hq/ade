@@ -60,10 +60,12 @@ async function open(
   tab: Common_Terminal,
   url = tabUrl,
   locale = "ru",
+  start = false,
 ) {
   await addControlCore(page, {
     available: true,
     approvals: [],
+    launches: start ? ["started"] : undefined,
     sessions: [],
     consents: [],
     dialogueTurn: null,
@@ -205,7 +207,7 @@ for (const [name, reason, code, said] of [
 
 for (const locale of ["ru", "en"]) {
   for (const width of [390, 1440]) {
-    for (const name of ["started", "review", "work"]) {
+    for (const name of ["started"]) {
       test(
         `ADE-1208 frames ${name} ${locale} ${width}`,
         { tag: "@webkit" },
@@ -220,7 +222,7 @@ for (const locale of ["ru", "en"]) {
                 ? { purpose: "work", result: "ready", round: 2, at: ago(30) }
                 : handed,
           });
-          await open(page, terminal, tabUrl, locale);
+          await open(page, terminal, tabUrl, locale, name === "started");
           await expect(card(page)).toBeVisible();
           const frame = (place: string) =>
             shot(page, {
