@@ -144,6 +144,8 @@ jobs:
             name: Unit tests (core library control, account plan)
           - suite: core-standing
             name: Unit tests (core library standing)
+          - suite: core-standing-stopped-work
+            name: Unit tests (core library standing, stopped work)
           - suite: loopback-library
             name: Unit tests (core library, loopback)
           - suite: loopback-tasks
@@ -205,7 +207,7 @@ jobs:
       - name: Keep the files of the Rust tests in memory
         shell: bash
         run: bash scripts/ci/tests-in-memory.sh
-      # `test:rust` and `test:rust:loopback` run in five parts each, every test in one of them. The
+      # `test:rust` runs in six parts and `test:rust:loopback` in five, every test in one of them. The
       # loopback library's first part also runs claude_adapter (scripts/ci/rust-tests.mjs).
       - name: Run the core library's Rust tests
         if: matrix.suite == 'core-library'
@@ -223,6 +225,10 @@ jobs:
         if: matrix.suite == 'core-standing'
         timeout-minutes: 20
         run: node scripts/ci/rust-tests.mjs library-standing
+      - name: Run the core library's Rust tests of stopped work
+        if: matrix.suite == 'core-standing-stopped-work'
+        timeout-minutes: 20
+        run: node scripts/ci/rust-tests.mjs library-standing-stopped-work
       - name: Run the other Rust workspace tests
         if: matrix.suite == 'workspace'
         timeout-minutes: 17

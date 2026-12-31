@@ -42,6 +42,10 @@ const jobs = Object.entries({
     "Build web assets",
     "Run the core library's Rust tests of standing",
   ],
+  "Unit tests (core library standing, stopped work)": [
+    "Build web assets",
+    "Run the core library's Rust tests of stopped work",
+  ],
   "Unit tests": [
     "Run Vitest",
     "Build web assets",
@@ -123,6 +127,7 @@ test("reused quick checks and full checks have the same commands and step limits
         "Run the core library's Rust tests of control",
         "Run the core library's Rust tests of the selected account plan modules",
         "Run the core library's Rust tests of standing",
+        "Run the core library's Rust tests of stopped work",
         "Run the other Rust workspace tests",
         "Run the core library's Rust loopback tests",
         "Run the core library's Rust loopback tests of tasks",
@@ -171,7 +176,7 @@ test("require a successful push from the exact branch, commit and workflow", () 
 test("a docs-only result, missing job, skipped step or partial listing cannot replace checks", () => {
   assert.equal(evidence(run, jobs, jobs.length + 1), "");
   const units = jobs.filter(({ name }) => name.startsWith("Unit tests"));
-  assert.equal(units.length, 10);
+  assert.equal(units.length, 11);
   for (const unit of units) {
     assert.equal(
       evidence(
@@ -200,6 +205,7 @@ test("a docs-only result, missing job, skipped step or partial listing cannot re
 
 for (const share of [
   "Unit tests (core library standing)",
+  "Unit tests (core library standing, stopped work)",
   "Unit tests (core library standing, loopback)",
 ]) {
   test(`refuse quick evidence without ${share}`, () => {
@@ -327,7 +333,16 @@ test("the parts of the Rust tests cover each target once", () => {
       ],
     ],
     "library-standing": [
-      [...library, "--", "ipc::control::tests::account_plan::standing::"],
+      [
+        ...library,
+        "--",
+        `${accountPlan}standing::`,
+        "--skip",
+        `${accountPlan}standing::stopped_work::`,
+      ],
+    ],
+    "library-standing-stopped-work": [
+      [...library, "--", `${accountPlan}standing::stopped_work::`],
     ],
     rest: [
       [
@@ -481,6 +496,7 @@ test("Linux integration targets run once per build and a missing target is refus
         "library-control",
         "library-control-account-plan",
         "library-standing",
+        "library-standing-stopped-work",
       ],
     ],
     [
@@ -625,28 +641,40 @@ test("the library shares run each test of the whole list once, and the rest take
     "ipc::dispatch::tests::a_call",
     "store::control::tests::a_row",
     "ipc::control::tests::account_plan::paid_sign_in::a_paid_plan",
+    "ipc::control::tests::account_plan::standing::stopped_work::a_stop",
+    "ipc::control::tests::account_plan::standing::stopped_work::after_close::a_stop",
+    "ipc::control::tests::account_plan::standing::stopped_work_later::a_turn",
   ];
   const commands = rustTestCommands({
     packages: [{ name: "ade-core", targets: [] }],
   });
-  const [rest, control, standing, controlAccountPlan] = [
+  const [rest, control, standing, controlAccountPlan, stoppedWork] = [
     "library",
     "library-control",
     "library-standing",
     "library-control-account-plan",
+    "library-standing-stopped-work",
   ].map((part) => {
     assert.equal(commands[part].length, 1);
     return selected(whole, commands[part][0]);
   });
   assert.deepEqual(rest, [whole[0], whole[4], whole[5]]);
   assert.deepEqual(control, [whole[1], whole[2]]);
-  assert.deepEqual(standing, [whole[3]]);
+  assert.deepEqual(standing, [whole[3], whole[9]]);
   assert.deepEqual(controlAccountPlan, [whole[6]]);
-  const check = (first, second, third = controlAccountPlan) =>
+  assert.deepEqual(stoppedWork, [whole[7], whole[8]]);
+  const check = (
+    first,
+    second,
+    third = controlAccountPlan,
+    otherStanding = standing,
+    stopped = stoppedWork,
+  ) =>
     requireEachTestOnce(whole, {
       library: first,
       "library-control": second,
-      "library-standing": standing,
+      "library-standing": otherStanding,
+      "library-standing-stopped-work": stopped,
       "library-control-account-plan": third,
     });
   check(rest, control);
@@ -662,4 +690,12 @@ test("the library shares run each test of the whole list once, and the rest take
   assert.throws(() => check(rest, control, []), {
     message: `no test in library-control-account-plan\nin neither part: ${whole[6]}`,
   });
+  assert.throws(() => check(rest, control, controlAccountPlan, standing, []), {
+    message: `no test in library-standing-stopped-work\nin neither part: ${whole[7]}\nin neither part: ${whole[8]}`,
+  });
+  assert.throws(
+    () =>
+      check(rest, control, controlAccountPlan, [...standing, ...stoppedWork]),
+    { message: `in both parts: ${whole[7]}\nin both parts: ${whole[8]}` },
+  );
 });

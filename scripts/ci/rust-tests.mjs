@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs `test:rust` and `test:rust:loopback` in parts, so that CI can run them side by side: the
 // unit tests of the ade-core library and everything else.
-//   node scripts/ci/rust-tests.mjs library|library-control|library-control-account-plan|library-standing|rest
+//   node scripts/ci/rust-tests.mjs library|library-control|library-control-account-plan|library-standing|library-standing-stopped-work|rest
 //   node scripts/ci/rust-tests.mjs loopback-library|loopback-tasks|loopback-account-plan|loopback-standing|loopback-rest
 // The Windows comparison collects a separate log and exit code for each workspace command.
 //   node scripts/ci/rust-tests.mjs windows-core-library|windows-core-accounts|windows-workspace-targets|windows-workspace-libraries|windows-workspace-docs
@@ -35,6 +35,7 @@ const windowsLibrary = {
   paths: [...standingPaths, `${accountPlan}paid_sign_in::`],
 };
 // `paths` selects the tests in `chosen`, its second share if present, and `standing`.
+// `standingSplit` takes a subtree out of `standing`, which runs its complement.
 // The rest run in `others`.
 // `beside` names integration tests of ade-core that run after the part `others` and not in the rest,
 // which took the longest. A target that is renamed is in the rest again.
@@ -49,6 +50,10 @@ const libraryParts = [
     },
     standing: "library-standing",
     standingPaths,
+    standingSplit: {
+      name: "library-standing-stopped-work",
+      path: `${accountPlan}standing::stopped_work::`,
+    },
     beside: [],
   },
   {
@@ -91,9 +96,10 @@ const standingInSecond = ({ second, standingPaths }) =>
 const standingFilter = (parts) => [
   ...parts.standingPaths,
   ...skipped(standingInSecond(parts)),
+  ...(parts.standingSplit ? skipped([parts.standingSplit.path]) : []),
 ];
 const splitLibrary = (parts, args, core) => {
-  const { others, chosen, second, standing, standingPaths, paths } = parts;
+  const { others, chosen, second, standing, standingSplit, paths } = parts;
   const library = [...args, "--lib", "--"];
   const own = named(core.targets.filter((target) => isBeside(parts, target)));
   return {
@@ -105,20 +111,25 @@ const splitLibrary = (parts, args, core) => {
       [
         ...library,
         ...paths,
-        ...skipped([...standingPaths, ...(second?.paths ?? [])]),
+        ...skipped([...parts.standingPaths, ...(second?.paths ?? [])]),
       ],
     ],
     ...(second ? { [second.name]: [[...library, ...second.paths]] } : {}),
     [standing]: [[...library, ...standingFilter(parts)]],
+    ...(standingSplit
+      ? { [standingSplit.name]: [[...library, standingSplit.path]] }
+      : {}),
   };
 };
 
-const libraryPartNames = ({ others, chosen, second, standing }) => [
+const libraryPartNames = ({
   others,
   chosen,
-  ...(second ? [second.name] : []),
-  ...(standing ? [standing] : []),
-];
+  second,
+  standing,
+  standingSplit,
+}) =>
+  [others, chosen, second?.name, standing, standingSplit?.name].filter(Boolean);
 const isLibrary = ({ kind }) => !kind.some((name) => otherKinds.has(name));
 const needsLoopback = (target) =>
   target["required-features"]?.includes("test-loopback");
