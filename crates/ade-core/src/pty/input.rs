@@ -537,6 +537,71 @@ mod return_stop_tests {
     use super::*;
 
     #[test]
+    fn mouse_paste_presses_invalidate_a_submission_stamp() {
+        let presses: &[&[u8]] = &[
+            b"\x1b[<1;2;2M",
+            b"\x1b[<2;2;2M",
+            b"\x1b[<18;2;2M",
+            b"\x1b[M\x21\x22\x22",
+            b"\x1b[M\x22\x22\x22",
+        ];
+        for press in presses {
+            let mut queue = Queue::default();
+            queue.owner_input(b"prompt");
+            queue.owner_input(b"\r");
+            let submitted = queue.owner;
+            assert!(submitted.submitted.is_some());
+
+            assert!(queue.owner_input(press));
+            assert_eq!(
+                queue.owner.person_position,
+                submitted.person_position + 1,
+                "{press:?}"
+            );
+            assert_eq!(queue.owner.submissions, submitted.submissions, "{press:?}");
+            assert!(queue.owner.submitted.is_none(), "{press:?}");
+            assert!(!queue.line.begun(), "{press:?}");
+        }
+    }
+
+    #[test]
+    fn enter_in_the_same_write_as_a_mouse_paste_press_proves_no_submission() {
+        let mut queue = Queue::default();
+        queue.owner_input(b"prompt");
+        queue.owner_input(b"\r\x1b[<2;2;2M");
+        assert_eq!(queue.owner.submissions, 1);
+        assert!(queue.owner.submitted.is_none());
+    }
+
+    #[test]
+    fn viewing_the_terminal_keeps_the_persons_submission_stamp() {
+        let gestures: &[&[u8]] = &[
+            b"\x1b[<0;2;2M",
+            b"\x1b[<1;2;2m",
+            b"\x1b[<2;2;2m",
+            b"\x1b[<34;2;2M",
+            b"\x1b[<64;2;2M",
+            b"\x1b[M\x20\x22\x22",
+            b"\x1b[M\x23\x22\x22",
+            b"\x1b[M\x42\x22\x22",
+            b"\x1b[M\x60\x22\x22",
+        ];
+        for gesture in gestures {
+            let mut queue = Queue::default();
+            queue.owner_input(b"prompt\r");
+            let submitted = queue.owner;
+            queue.owner_input(gesture);
+            assert_eq!(queue.owner.position, submitted.position + 1, "{gesture:?}");
+            assert_eq!(
+                queue.owner.person_position, submitted.person_position,
+                "{gesture:?}"
+            );
+            assert_eq!(queue.owner.submitted, submitted.submitted, "{gesture:?}");
+            assert!(!queue.line.begun(), "{gesture:?}");
+        }
+    }
+
+    #[test]
     fn an_answer_that_is_not_written_yet_keeps_the_terminal_busy() {
         // Nothing empties this writer's queue.
         let writer = Writer {

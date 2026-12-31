@@ -50,6 +50,8 @@ enum Key {
     Silent,
     Report,
     Click,
+    /// A press that can paste clipboard text inside the client.
+    PasteClick,
 }
 
 pub(super) struct Input<'a> {
@@ -97,6 +99,12 @@ impl Line {
                 kept_from = offset;
                 continue;
             }
+            if matches!(key, Key::PasteClick) {
+                // Keep these bytes for the writer's input proof. Mouse coordinates
+                // themselves say nothing about what stands in the composer.
+                offset += length;
+                continue;
+            }
             escape |= matches!(key, Key::Escape) && length == data.len();
             typed |= !(matches!(key, Key::Silent) && data[offset] == 0x1b);
             self.backslash = data[offset] == b'\\';
@@ -111,7 +119,7 @@ impl Line {
                 Key::Text | Key::Digit => self.text = true,
                 Key::Enter => self.sent |= std::mem::take(&mut self.text),
                 Key::Escape | Key::Silent => {}
-                Key::Report | Key::Click => unreachable!(),
+                Key::Report | Key::Click | Key::PasteClick => unreachable!(),
             }
         }
         let bytes = match owner {
@@ -169,7 +177,7 @@ impl Line {
             // The old mouse report carries its place in three bytes after the letter.
             (b"", b'M') => match &rest[1..] {
                 [first, x, y, ..] if [first, x, y].into_iter().all(|byte| *byte >= 32) => {
-                    (mouse(*first - 32), length + 3)
+                    (mouse(*first - 32, false), length + 3)
                 }
                 _ => (Key::Silent, length),
             },
@@ -237,7 +245,10 @@ fn terminal_report(params: &[u8], final_byte: u8) -> Option<Key> {
             if fields.split(|byte| *byte == b';').count() == 3 && report_numbers(fields) =>
         {
             let button = fields.split(|byte| *byte == b';').next()?;
-            Some(mouse(std::str::from_utf8(button).ok()?.parse().ok()?))
+            Some(mouse(
+                std::str::from_utf8(button).ok()?.parse().ok()?,
+                final_byte == b'm',
+            ))
         }
         ([b'?' | b'>', fields @ ..], b'c') if report_numbers(fields) => Some(Key::Report),
         (_, b'R') => {
@@ -260,12 +271,15 @@ fn terminal_report(params: &[u8], final_byte: u8) -> Option<Key> {
     }
 }
 
-fn mouse(button: u8) -> Key {
+fn mouse(button: u8, released: bool) -> Key {
     // The mouse protocol's motion and wheel bits. Press and release can answer a prompt.
-    if button & (32 | 64) == 0 {
-        Key::Click
-    } else {
+    if button & (32 | 64) != 0 {
         Key::Report
+    } else if !released && matches!(button & !(4 | 8 | 16), 1 | 2) {
+        // Strip Shift, Alt and Ctrl. A legacy release uses button code 3.
+        Key::PasteClick
+    } else {
+        Key::Click
     }
 }
 
