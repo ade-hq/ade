@@ -56,6 +56,7 @@ pub(crate) fn close_with_receipt(
     const OP: &str = "task.close";
     chain::planner_in_chain(store, caller, OP, task)?;
     record::require_open(task)?;
+    chain::succeed(store, caller, task, at)?;
     let children = store
         .task_open_children(&task.summary.id)
         .map_err(|_| internal())?;
@@ -562,7 +563,9 @@ pub(crate) fn reopen(
                     .is_some_and(|end| end.reason == TaskAssignmentEndReason::Closed)
         })
         .collect::<Vec<_>>();
+    let taken = chain::may_succeed(store, caller, &task.summary.id)?;
     if let Some(holder) = caller_holder(caller)
+        && !taken
         && !last_chain.iter().any(|assignment| {
             assignment.holder == holder
                 && millis(&assignment.started_at).is_ok_and(|started| started >= task.opened_at)
@@ -636,6 +639,29 @@ pub(crate) fn reopen(
         assignment.as_ref(),
         chain::working(store, assignment.as_ref())?,
     );
+    if taken {
+        // Its planners are all removed roles, so the loop above gave the task to the caller.
+        let taken = assignment.as_ref().ok_or_else(internal)?;
+        let from = list
+            .iter()
+            .rev()
+            .find(|a| matches!(a.purpose, TaskPurpose::Plan | TaskPurpose::Lead))
+            .ok_or_else(internal)?;
+        chain::event(
+            task,
+            &mut mutation,
+            TaskEventKind::Reassigned,
+            by.clone(),
+            at,
+            TaskEventData {
+                assignment_id: Some(taken.id.clone()),
+                from: Some(from.holder.clone()),
+                to: Some(taken.holder.clone()),
+                cause: Some(TaskEventDataCause::NoPlanner),
+                ..Default::default()
+            },
+        );
+    }
     chain::event(
         task,
         &mut mutation,

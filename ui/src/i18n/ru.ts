@@ -4173,6 +4173,7 @@ export const ru: typeof en = {
         limit: "кончился лимит",
         exited: "процесс завершился",
         replaced: "агента заменили",
+        no_planner: "На задаче не осталось ни PM, ни лида.",
       } satisfies Record<ReplaceCause, string>,
       tookOver: (to: string, from: string) => `${to} продолжил за ${from}`,
       dispatchAuthorRunning: "Назначение ждёт остановки текущей сессии",

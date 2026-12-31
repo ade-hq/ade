@@ -233,6 +233,7 @@ export function handoffsOf(
           step: detail.step,
           kind: "assign",
           note: event.data.note ?? "",
+          ...(event.data.cause ? { cause: event.data.cause } : {}),
         });
         break;
       case "merged":

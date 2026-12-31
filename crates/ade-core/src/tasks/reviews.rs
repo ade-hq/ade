@@ -118,6 +118,7 @@ pub(crate) fn planning_holder(
             current.holder == holder
                 && matches!(current.purpose, TaskPurpose::Plan | TaskPurpose::Lead)
         })
+        && !chain::may_succeed(store, caller, &task.summary.id)?
     {
         return Err(chain::not_holder(task));
     }
@@ -450,6 +451,7 @@ pub(crate) fn resolve(
     {
         return Ok(TaskMutation::default());
     }
+    chain::succeed(store, caller, task, at)?;
     let by = record::actor(caller)?;
     let mut mutation = TaskMutation::default();
     mutation.writes.push(TaskWrite::Resolve(
@@ -850,6 +852,7 @@ pub(crate) fn allow_same_maker(
     pool: &Pool,
     at: Millis,
 ) -> Result<(TaskMutation, TaskResult), TaskFault> {
+    chain::succeed(store, caller, task, at)?;
     let reviews = store
         .task_reviews(&task.summary.id)
         .map_err(|_| internal())?;

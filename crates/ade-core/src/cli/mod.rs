@@ -307,6 +307,14 @@ impl Failure {
 
     fn wire(error: Error) -> Self {
         let (exit, hint) = match error.code.as_str() {
+            // The task's chain shut the caller out, and the core's message says what helps.
+            "permission_denied" if error.details.contains_key("task_key") => {
+                if error.message.contains(": ade ") {
+                    (3, "Use the command in the message.")
+                } else {
+                    (3, "Ask the owner.")
+                }
+            }
             "permission_denied" | "unauthenticated" | "capability_revoked" | "session_expired" => {
                 (3, "Ask a role whose set allows this operation.")
             }

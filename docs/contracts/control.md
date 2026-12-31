@@ -357,7 +357,7 @@ A session has no role and no tab: S is the session itself there, which only the 
 
 `team`, `role`, `leads` and `requester` are new kinds of `Scope`. Two leads of one project cannot stop each other's workers. A session of set `lead` has the team whose starter is a caller from outside, which is how a lead that moves into ADE later takes its workers over: they are in its team as well.
 
-The core computes grants from the store for each request, in the two places core-ipc 2.6 already has. Step 5 asks only whether the caller's set has the operation. Step 7 asks whether the target is in scope, after step 6 has answered a retry from its stored receipt. Event: the connection drops after a removal or a task's return was committed; the resend must get the stored success, although the target has left the scope by then. A target outside the scope and a target that does not exist get the same `permission_denied` with `reason: "outside_scope"`. `welcome.grants` shows the grants at the moment of connecting.
+The core computes grants from the store for each request, in the two places core-ipc 2.6 already has. Step 5 asks only whether the caller's set has the operation. Step 7 asks whether the target is in scope, after step 6 has answered a retry from its stored receipt. Event: the connection drops after a removal or a task's return was committed; the resend must get the stored success, although the target has left the scope by then. A target outside the scope and a target that does not exist get the same `permission_denied` with `reason: "outside_scope"`, with one exception. When a `pm` or `lead` has the operation and the task is in its own project, but its chain does not include the caller (the scope H of tasks 7.3), the refusal adds what helps, as 6.3 says. `welcome.grants` shows the grants at the moment of connecting.
 
 A caller never stops, relaunches, removes or reaps itself, sends to itself, or sets its own sandbox. Return `permission_denied` with `reason: "self"`. Events include an agent cleaning up its own live session and a role turning its sandbox off after a write was refused.
 
@@ -568,6 +568,8 @@ No new code. The reserved codes of core-ipc 2.9 come into use, and `DetailsByCod
 | `approval_invalid` | `approval_id`, `reason`: `pending`, `denied`, `expired`, `used`, `mismatch` (another caller, operation or arguments), `terms_changed` (with `changed`, the field names), `unknown` |
 | `session_expired` (`bye`) | `name` |
 | `not_idle` | optional `reason`: `working`, `draft_possible`, `needs_owner`, `no_source` (7.1) |
+
+A planner shut out of a task by its chain gets `outside_scope` with more `details`. `task_key` is the task's key, and `holder` is its `TaskHolder` when the task has a planner: the open `plan` holder, else the open `lead` holder. The message names that holder and one command: `ade task reassign <key> --from <holder> --to <caller>` when a PM meets another PM's `plan`, else `ade mail send --to <holder> --task <key> --text-file <file>`. On a task with no planner (tasks 2.2) there is no `holder`, and a `lead` is told to ask a PM, or, without one, that only the owner can act. Any other task with no open planning assignment keeps the plain refusal. The CLI's hint for a refusal with `task_key` is to use the command in the message, or to ask the owner when it names none.
 
 ### 6.4 The result of a launch
 

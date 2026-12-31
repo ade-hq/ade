@@ -100,10 +100,18 @@ export type HandoffKind =
 /**
  * Why another session or agent goes on with the same work: a new session
  * of the same role (`restart`, `resume`, `move`, `handover`), or another
- * agent that took over (`limit`, `exited`, `replaced`).
+ * agent that took over (`limit`, `exited`, `replaced`). `no_planner`: a PM
+ * took over a task whose PM and lead were all removed.
  */
 export type ReplaceCause =
-  "restart" | "resume" | "move" | "handover" | "limit" | "exited" | "replaced";
+  | "restart"
+  | "resume"
+  | "move"
+  | "handover"
+  | "limit"
+  | "exited"
+  | "replaced"
+  | "no_planner";
 
 export interface Handoff {
   /** Local time, `HH:MM`. */

@@ -723,7 +723,8 @@ wire_enum!(TaskEventDataCause {
     Handover,
     Limit,
     Exited,
-    Replaced
+    Replaced,
+    NoPlanner
 });
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

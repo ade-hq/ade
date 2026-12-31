@@ -6517,7 +6517,8 @@ export type Common_TaskEvent = {
       | "handover"
       | "limit"
       | "exited"
-      | "replaced";
+      | "replaced"
+      | "no_planner";
     from?: Common_TaskHolder;
     to?: Common_TaskHolder;
     note?: Common_TaskText;

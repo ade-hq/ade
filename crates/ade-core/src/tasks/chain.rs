@@ -7,8 +7,10 @@ use super::{
 use crate::{
     ipc::{Caller, error, internal},
     store::{
-        GenerationState, Millis, Store, TerminalRecord,
-        tasks::{Notice, TaskJournalEntry, TaskMutation, TaskRecord, TaskWrite, step},
+        GenerationState, Millis, Store, StoreError, TerminalRecord,
+        tasks::{
+            Notice, Succession, TaskJournalEntry, TaskMutation, TaskRecord, TaskWrite, millis, step,
+        },
     },
     strictness::{self, InForce, text},
     supervisor::timestamp,
@@ -35,9 +37,15 @@ pub(crate) fn assignments(
     store: &Store,
     task: &TaskRecord,
 ) -> Result<Vec<TaskAssignment>, TaskFault> {
-    store
+    let mut list = store
         .task_assignments(&task.summary.id)
-        .map_err(|_| internal())
+        .map_err(|_| internal())?;
+    list.extend(
+        task.succession
+            .iter()
+            .map(|succession| succession.assignment.clone()),
+    );
+    Ok(list)
 }
 
 pub(crate) fn planner_in_chain(
@@ -51,9 +59,97 @@ pub(crate) fn planner_in_chain(
         && !store
             .task_has_planning_assignment(&task.summary.id, &holder)
             .map_err(|_| internal())?
+        && !may_succeed(store, caller, &task.summary.id)?
     {
         return Err(not_holder(task));
     }
+    Ok(())
+}
+
+/// A PM may act as the holder of a task on which nobody is left to act (tasks.md 2.2).
+pub(crate) fn may_succeed(store: &Store, caller: &Caller, task: &str) -> Result<bool, TaskFault> {
+    Ok(caller.seat() == Some(ControlSet::Pm)
+        && store.task_has_no_planner(task).map_err(|_| internal())?)
+}
+
+/// Gives such a PM the task's `plan` assignment, ahead of what it does with the open task. On any
+/// other task, and for any other caller, this does nothing.
+pub(crate) fn succeed(
+    store: &Store,
+    caller: &Caller,
+    task: &mut TaskRecord,
+    at: Millis,
+) -> Result<(), TaskFault> {
+    if task.summary.state != TaskState::Open || !may_succeed(store, caller, &task.summary.id)? {
+        return Ok(());
+    }
+    let holder = caller_holder(caller).ok_or_else(internal)?;
+    let succession = succession(store, caller, task, holder, TaskPurpose::Plan, at)?;
+    let held = Some(&succession.assignment);
+    project_holder(task, held, working(store, held)?);
+    task.summary.updated_at = timestamp(at);
+    task.succession = Some(Box::new(succession));
+    Ok(())
+}
+
+/// The planning assignment `to` gets on a task with no planner, and whose it follows.
+fn succession(
+    store: &Store,
+    caller: &Caller,
+    task: &TaskRecord,
+    to: TaskHolder,
+    purpose: TaskPurpose,
+    at: Millis,
+) -> Result<Succession, TaskFault> {
+    let from = assignments(store, task)?
+        .into_iter()
+        .rev()
+        .find(|assignment| planning(assignment.purpose))
+        .ok_or_else(internal)?
+        .holder;
+    let assignment = TaskAssignment {
+        id: Uuid::now_v7().to_string(),
+        task_id: task.summary.id.clone(),
+        parent_id: None,
+        holder: to,
+        purpose,
+        attempt: 1,
+        by: record::actor(caller)?,
+        note: None,
+        subject: None,
+        continues: None,
+        same_maker_id: None,
+        state: TaskAssignmentState::Open,
+        end: None,
+        worker_ended: None,
+        worker_warning: None,
+        generations: Vec::new(),
+        started_at: timestamp(at),
+    };
+    Ok(Succession { assignment, from })
+}
+
+/// The new assignment and the journal line that says who took the task over.
+pub(crate) fn succession_rows(
+    mutation: &mut TaskMutation,
+    succession: &Succession,
+) -> Result<(), StoreError> {
+    let assignment = &succession.assignment;
+    mutation
+        .writes
+        .push(TaskWrite::Assign(Box::new(assignment.clone())));
+    mutation.events.push(TaskJournalEntry {
+        kind: TaskEventKind::Reassigned,
+        by: assignment.by.clone(),
+        at: millis(&assignment.started_at)?,
+        data: TaskEventData {
+            assignment_id: Some(assignment.id.clone()),
+            from: Some(succession.from.clone()),
+            to: Some(assignment.holder.clone()),
+            cause: Some(TaskEventDataCause::NoPlanner),
+            ..Default::default()
+        },
+    });
     Ok(())
 }
 
@@ -176,6 +272,7 @@ pub(crate) fn dispatch(
     };
     planner_in_chain(store, caller, op, task)?;
     record::require_open(task)?;
+    succeed(store, caller, task, at)?;
     let list = assignments(store, task)?;
     let current = task.summary.holder.as_ref();
     let continued = args
@@ -945,9 +1042,14 @@ pub(crate) fn reassign(
     }
     let mut changes = Vec::new();
     let mut notified = false;
+    let own = args.task_ids.is_some() && caller_holder(caller).as_ref() == Some(&args.from);
     for id in selected {
         if !ids.contains(id) {
-            return Err(missing(caller, OP, "task", id));
+            if !(own && may_succeed(store, caller, id)?) {
+                return Err(missing(caller, OP, "task", id));
+            }
+            changes.push(hand_over(store, caller, args, seat, id, &mut notified, at)?);
+            continue;
         }
         let mut task = find(store, caller, OP, id)?;
         let mut list = assignments(store, &task)?;
@@ -986,14 +1088,7 @@ pub(crate) fn reassign(
                 },
             );
             if !notified {
-                notice(
-                    &mut mutation,
-                    Some(args.to.clone()),
-                    TaskNoticeEvent::Reassigned,
-                    &assignment.id,
-                    None,
-                    format!("{} was reassigned to you.", task.summary.key),
-                );
+                reassigned(&mut mutation, &args.to, &assignment.id, &task);
                 notified = true;
             }
         }
@@ -1006,4 +1101,54 @@ pub(crate) fn reassign(
         .task_unread_for(&args.project_id, &args.from, args.task_ids.as_ref())
         .map_err(|_| internal())?;
     Ok((changes, messages))
+}
+
+fn reassigned(mutation: &mut TaskMutation, to: &TaskHolder, assignment: &str, task: &TaskRecord) {
+    notice(
+        mutation,
+        Some(to.clone()),
+        TaskNoticeEvent::Reassigned,
+        assignment,
+        None,
+        format!("{} was reassigned to you.", task.summary.key),
+    );
+}
+
+/// The take-over of a task with no planner for somebody else: `to` gets the planning assignment.
+fn hand_over(
+    store: &Store,
+    caller: &Caller,
+    args: &TaskReassignArgs,
+    seat: ControlSet,
+    id: &str,
+    notified: &mut bool,
+    at: Millis,
+) -> Result<(TaskRecord, TaskMutation), TaskFault> {
+    let mut task = find(store, caller, "task.reassign", id)?;
+    if task.summary.project_id != args.project_id {
+        return Err(missing(caller, "task.reassign", "task", id));
+    }
+    record::require_open(&task)?;
+    let purpose = if seat == ControlSet::Pm {
+        TaskPurpose::Plan
+    } else {
+        TaskPurpose::Lead
+    };
+    if !fits(purpose, seat, &args.to) {
+        return Err(invalid(
+            "/args/to",
+            "The receiver's set does not fit the assignment",
+        ));
+    }
+    let succession = succession(store, caller, &task, args.to.clone(), purpose, at)?;
+    let mut mutation = TaskMutation::default();
+    succession_rows(&mut mutation, &succession).map_err(|_| internal())?;
+    task.summary.updated_at = timestamp(at);
+    let held = Some(&succession.assignment);
+    project_holder(&mut task, held, working(store, held)?);
+    if !*notified {
+        reassigned(&mut mutation, &args.to, &succession.assignment.id, &task);
+        *notified = true;
+    }
+    Ok((task, mutation))
 }

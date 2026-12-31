@@ -130,7 +130,7 @@ impl Service {
                     if let Mode::Check = mode {
                         return Ok(object(MergeCheckResult { check: check.wire }));
                     }
-                    fresh.approve(caller, check, at)?
+                    fresh.approve(&store, caller, check, at)?
                 }
                 Observation::Record(recorded) => fresh.record(&store, caller, recorded, at)?,
             };

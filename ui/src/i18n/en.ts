@@ -4145,6 +4145,7 @@ export const en = {
         limit: "usage limit reached",
         exited: "process exited",
         replaced: "agent replaced",
+        no_planner: "No PM or lead was left on the task.",
       } satisfies Record<ReplaceCause, string>,
       tookOver: (to: string, from: string) => `${to} took over from ${from}`,
       dispatchAuthorRunning:
