@@ -812,6 +812,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
           );
       });
     };
+  const confirmationBusy = () => busyReason() || props.controls.busy();
   const confirmationBlock = () => {
     if (
       checkingPayer() ||
@@ -820,11 +821,12 @@ function createRoleTab(props: RoleTabHeaderProps) {
       readConfirmCost() !== confirmCost()
     )
       return "checking";
-    if (busyReason() || props.controls.busy()) return "busy";
+    if (confirmationBusy()) return "busy";
   };
-  // Keep an already focused Yes focusable while its displayed terms catch up.
+  // The menu press can still hold the old terms when Yes first takes focus.
   const keepConfirmFocus = () =>
-    confirmFocused() && confirmationBlock() === "checking";
+    confirmationBlock() === "checking" &&
+    (confirmFocused() || (!checkingPayer() && !confirmationBusy()));
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
     if (confirmationBlock()) return;
     if (action.here?.() === false) {
