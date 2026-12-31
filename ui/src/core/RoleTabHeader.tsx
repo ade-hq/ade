@@ -762,6 +762,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
   );
   let confirmButton: HTMLButtonElement | undefined;
   let confirmCancel: HTMLButtonElement | undefined;
+  const [confirmFocused, setConfirmFocused] = createSignal(false);
   const guarded =
     (
       label: string,
@@ -811,15 +812,21 @@ function createRoleTab(props: RoleTabHeaderProps) {
           );
       });
     };
-  const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
+  const confirmationBlock = () => {
     if (
-      props.controls.busy() ||
       checkingPayer() ||
       readConfirmationAccount() !== confirmationAccount() ||
       readPlanAccount() !== confirmPlanAccount() ||
       readConfirmCost() !== confirmCost()
     )
-      return;
+      return "checking";
+    if (busyReason() || props.controls.busy()) return "busy";
+  };
+  // Keep an already focused Yes focusable while its displayed terms catch up.
+  const keepConfirmFocus = () =>
+    confirmFocused() && confirmationBlock() === "checking";
+  const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
+    if (confirmationBlock()) return;
     if (action.here?.() === false) {
       setPending(undefined);
       return;
@@ -3295,16 +3302,30 @@ function createRoleTab(props: RoleTabHeaderProps) {
           <button
             type="button"
             class="danger"
-            ref={(element) => (confirmButton = element)}
+            ref={(element) => {
+              confirmButton = element;
+              setConfirmFocused(false);
+            }}
             aria-describedby={
               confirmCost()
                 ? `${confirmNoteId} ${confirmCloudId}`
                 : confirmNoteId
             }
-            disabled={Boolean(busyReason() || checkingPayer())}
+            disabled={Boolean(confirmationBlock()) && !keepConfirmFocus()}
+            aria-disabled={keepConfirmFocus() ? "true" : undefined}
+            onFocus={() => setConfirmFocused(true)}
+            onBlur={() => setConfirmFocused(false)}
+            onKeyDown={(event) => {
+              if (
+                keepConfirmFocus() &&
+                (event.key === "Enter" || event.key === " ")
+              )
+                event.preventDefault();
+            }}
             onClick={() => confirm(action())}
           >
-            {checkingPayer() || (confirmedCharge() && chargeProgress.active())
+            {confirmationBlock() === "checking" ||
+            (confirmedCharge() && chargeProgress.active())
               ? strings.core.launchAccount.checkingCharges
               : text.confirmYes(action().label)}
           </button>
