@@ -643,7 +643,10 @@ impl Core {
     fn write_pick_policy(&self, text: &str) {
         let config = self.service().platform.paths.dirs().config.clone();
         fs::create_dir_all(&config).unwrap();
-        fs::write(config.join(crate::pick::POLICY_FILE), text).unwrap();
+        // The held-start watcher may read the policy while the fixture replaces it.
+        let next = config.join(format!(".pick-policy-{}.tmp", Uuid::now_v7()));
+        fs::write(&next, text).unwrap();
+        fs::rename(next, config.join(crate::pick::POLICY_FILE)).unwrap();
     }
 
     async fn account(&self, owner: &mut Client) -> String {

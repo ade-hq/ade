@@ -569,7 +569,21 @@ async fn an_existing_roles_explicit_prompt_requires_a_new_order_after_restart() 
 
 async fn wait_blocker(core: &Core, op: Uuid, expected: &str) -> Value {
     let store = core.service().store_handle().unwrap();
-    wait("the held Codex order reports its blocker", || {
+    let message = std::fmt::from_fn(|f| {
+        let order = store
+            .lock()
+            .expect("store poisoned")
+            .codex_task_start(&op.to_string())
+            .unwrap();
+        let state = order.as_ref().map(|start| start.state);
+        let blocker = order.as_ref().and_then(|start| start.blocker.as_ref());
+        let (passes, next) = core.service().pty.test_codex_task_attempt(op).unzip();
+        write!(
+            f,
+            "the held Codex order reports its blocker {expected}: state={state:?}, blocker={blocker:?}, passes={passes:?}, next attempt={next:?}"
+        )
+    });
+    wait(message, || {
         let db = store.lock().expect("store poisoned");
         let start = db.codex_task_start(&op.to_string()).unwrap()?;
         let blocker = start.blocker?;
