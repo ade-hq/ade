@@ -17,7 +17,8 @@ export function handedIn(
   recovery?: Common_RoleRecovery,
 ): Common_HandedIn | undefined {
   const { handed_in: hand, waits } = terminal;
-  if (!hand || terminal.restore_limit || terminal.refused_starts?.length)
+  if (!hand || terminal.state !== "exited") return undefined;
+  if (terminal.restore_limit || terminal.refused_starts?.length)
     return undefined;
   if (waits && waits.reason !== "unread") return undefined;
   const back = comesBack(terminal, recovery);

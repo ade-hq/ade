@@ -2244,6 +2244,8 @@ function controlBridge(setup: BridgeSetup) {
           exit: null,
           generation: before ? before.generation + 1 : 1,
           waits: undefined,
+          // The core says it of a stopped tab only (tasks.md 2.8).
+          handed_in: undefined,
           unread_mail: before?.unread_mail,
           unread_mail_count: before?.unread_mail_count,
           agent: {

@@ -113,6 +113,7 @@ test("a limit, a refused start and a wait keep today's words; unread letters do 
       roleStateLabel({ ...tab, handed_in: undefined }),
     );
   }
+  expect(handedIn(stopped({ state: "running" }))).toBeUndefined();
   expect(roleStateLabel(stopped(waits("unread")))).toBe(
     "Ревью сдано: одобрено",
   );
