@@ -3,7 +3,7 @@
 use super::*;
 use crate::wire::accounts::LimitVerdict;
 
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 enum Late {
     Room,
     NoNumbers,
@@ -54,15 +54,37 @@ async fn resume_after_a_late_answer(late: Late) {
     );
     let service = core.service();
     service.pty.test_queue_turn_gates();
+    // Force one call to the clock's reader at the same point in both arms.
+    service.pty.test_park_periodic_gate_checks();
+    let arm = std::env::var("ADE1212_LATE_ARM").unwrap();
+    let fixed = match arm.as_str() {
+        "old" => false,
+        "fixed" => true,
+        _ => panic!("unknown ADE1212_LATE_ARM: {arm}"),
+    };
+    let later_questions = Arc::new(AtomicUsize::new(0));
+    let questions = later_questions.clone();
     let armed = Arc::new(AtomicBool::new(false));
     let hold_once = armed.clone();
     let (asked, first_question) = mpsc::channel();
     let (release, held_answer) = mpsc::channel();
     let held_answer = Mutex::new(held_answer);
-    let launches = fake_codex_with_requests(&core, move |_, method| {
-        if method == "account/rateLimits/read" && hold_once.swap(false, Ordering::SeqCst) {
+    let released = AtomicBool::new(false);
+    let launches = fake_codex_with_requests(&core, move |ctx, method| {
+        if method != "account/rateLimits/read" {
+            return;
+        }
+        if hold_once.swap(false, Ordering::SeqCst) {
             asked.send(now()).unwrap();
             held_answer.lock().unwrap().recv_timeout(BOUND).unwrap();
+            released.store(true, Ordering::SeqCst);
+        } else if released.load(Ordering::SeqCst) {
+            questions.fetch_add(1, Ordering::SeqCst);
+            if fixed {
+                let home = ctx.environment().get(OsStr::new("CODEX_HOME")).unwrap();
+                fs::write(Path::new(home).join(TELLS_NO_LIMITS), "").unwrap();
+            }
+            eprintln!("ADE1212 later request fixed={fixed} at={}", now());
         }
     });
     let mut team = Team::start(&core).await;
@@ -92,10 +114,20 @@ async fn resume_after_a_late_answer(late: Late) {
     if late == Late::NoNumbers {
         fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
     }
+    eprintln!("ADE1212 {arm} {late:?} held_request_at={question} full_at={full_at} RELEASE");
     release.send(()).unwrap();
     reading.join().unwrap();
-    // Nothing that is asked from here on brings numbers.
-    fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+    eprintln!("ADE1212 after held answer {}", stored(&core, &account));
+    service.read_account_limits(&account.id).unwrap();
+    eprintln!("ADE1212 after forced answer {}", stored(&core, &account));
+    assert_eq!(
+        later_questions.load(Ordering::SeqCst),
+        1,
+        "one post-release question must reach the fixture before the resume"
+    );
+    if !fixed {
+        fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+    }
 
     press_at_the_used_up_window(&core, team, (&account, &worker, &first), &launches, full_at).await;
 }

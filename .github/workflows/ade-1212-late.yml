@@ -1,0 +1,83 @@
+name: ADE-1212 late Codex answer
+
+on:
+  push:
+    branches: [real/ade-1212-late]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Late Codex reply (${{ matrix.mode }}, ${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [old, fixed]
+        mode: [native, loopback]
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the assigned base and cases-only tree
+        run: |
+          git merge-base --is-ancestor 1b6c0823c63b0ca9038504256c7236f5edc8a0e3 HEAD
+          fixture=crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/late_press.rs
+          test "$(git hash-object "$fixture")" = 76480f90bd45cc2d60fa76b31451c987e832f305
+          git diff --exit-code 1b6c0823c63b0ca9038504256c7236f5edc8a0e3 HEAD -- . ":(exclude)$fixture" ':(exclude).github/workflows/ade-1212-late.yml'
+          git diff --check 1b6c0823c63b0ca9038504256c7236f5edc8a0e3 HEAD
+      - name: Prepare hosted dependencies and the embedded test asset
+        run: |
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          mkdir -p ui/dist
+          printf '%s\n' '<!doctype html><title>ADE core fixture</title>' > ui/dist/index.html
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check test types and warnings
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: cargo clippy --locked -p ade-core --tests --features "$FEATURES" -- -D warnings
+      - name: Run each late answer once
+        env:
+          FEATURES: ${{ matrix.features }}
+          ADE1212_LATE_ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          status=0
+          for form in with_room without_numbers; do
+            test_name="ipc::control::tests::account_plan::dispatch_wake::late_press::a_late_answer_${form}_does_not_open_a_used_up_codex_account_to_a_resume"
+            log="evidence/$form.log"
+            if ! cargo test --locked -p ade-core --lib --features "$FEATURES" "$test_name" -- --exact --show-output 2>&1 | tee "$log"; then
+              status=1
+            fi
+            grep -Fxq 'running 1 test' "$log" || status=1
+            grep -Fq "test $test_name ... " "$log" || status=1
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: late-${{ matrix.mode }}-${{ matrix.arm }}
+          path: evidence/
+          if-no-files-found: error
