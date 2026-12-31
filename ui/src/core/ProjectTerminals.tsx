@@ -184,6 +184,7 @@ function StoppedCard(props: {
   onToggle: () => void;
   buttonRef: (element: HTMLButtonElement) => void;
   startRef: (element: HTMLDivElement) => void;
+  notesRef: (element: HTMLDivElement) => void;
 }) {
   const recovery = useRoleRecovery(() => props.terminal.agent?.role_id);
   const failedGeneration = () => {
@@ -279,6 +280,7 @@ function StoppedCard(props: {
       <Show when={hand()}>{transcriptButton()}</Show>
       <div ref={(element) => props.startRef(element)} />
       <Show when={!hand()}>{transcriptButton()}</Show>
+      <div class="stopped-role-notes" ref={props.notesRef} />
     </div>
   );
 }
@@ -2482,6 +2484,7 @@ export function ProjectTerminals(props: {
     transcriptButton?.focus();
   };
   const [stoppedStart, setStoppedStart] = createSignal<HTMLDivElement>();
+  const [stoppedNotes, setStoppedNotes] = createSignal<HTMLDivElement>();
   /**
    * The refused start of the stopped role on the screen. It stands under the role's card: above
    * the tabs it would push the pressed button off a phone's screen.
@@ -2545,6 +2548,7 @@ export function ProjectTerminals(props: {
           onToggle={toggleTranscript}
           buttonRef={(element) => (transcriptButton = element)}
           startRef={setStoppedStart}
+          notesRef={setStoppedNotes}
         />
       )}
     </Show>
@@ -2735,6 +2739,9 @@ export function ProjectTerminals(props: {
                 : (mode) => switchDialogueMode(id, mode)
             }
             modeSwitchBusy={modeBusy()}
+            stoppedNotesMount={
+              stoppedRole() && terminalShown() ? stoppedNotes() : undefined
+            }
             stoppedStartMount={
               stoppedRole() && terminalShown() ? stoppedStart() : undefined
             }
