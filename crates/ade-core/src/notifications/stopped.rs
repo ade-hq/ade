@@ -117,7 +117,7 @@ impl Notifications {
     }
 
     /// The notice opens the agent's tab.
-    pub(super) fn agent_stopped(
+    pub(crate) fn agent_stopped(
         &self,
         service: &Arc<Service>,
         (project, agent): (&str, &str),

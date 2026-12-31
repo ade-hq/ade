@@ -1247,7 +1247,11 @@ impl Manager {
                         }
                     }
                 }
-                if continue_gate && self.check_stopping().is_ok() {
+                // The core that settles the continuation also sends the stop notice.
+                #[cfg(test)]
+                crate::pty::tests_hook::passes("before gate settles the stop", &session.id);
+                let settles_here = !continue_gate || self.check_stopping().is_ok();
+                if continue_gate && settles_here {
                     store
                         .lock()
                         .expect("store poisoned")
@@ -1259,6 +1263,9 @@ impl Manager {
                     let db = store.lock().expect("store poisoned");
                     drop(moving);
                     self.publish_limit_answer_change(service, &db, &session.id);
+                }
+                if !settles_here {
+                    return Ok(());
                 }
                 let after = self.told_down(service, store, &session.id, none_free);
                 if let Some(agent) = &process.agent {

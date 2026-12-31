@@ -204,8 +204,24 @@ impl Store {
         Ok(())
     }
 
-    /// Identify the stopped role, guarding against later person intervention and a return to plan.
     pub(crate) fn gate_continuation_source(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<Option<(AdapterRole, GateContinuationStop)>, StoreError> {
+        let Some((role, stop)) = self.gate_notice_source(terminal, generation)? else {
+            return Ok(None);
+        };
+        if matches!(stop, GateContinuationStop::RemovedFromPlan)
+            && !self.moves_from_limit_prompt(&role.project_id)?
+        {
+            return Ok(None);
+        }
+        Ok(Some((role, stop)))
+    }
+
+    /// Identify the stopped role, guarding against later person intervention and a return to plan.
+    pub(crate) fn gate_notice_source(
         &self,
         terminal: &str,
         generation: u64,
@@ -276,7 +292,6 @@ impl Store {
         // A limit on an account that is back in the plan cannot continue a removal stop.
         let saved = self.project_account_plan_in_snapshot(&role.project_id)?;
         Ok((saved.mode == AccountPlanMode::Managed
-            && saved.plan.auto_move
             && self.outside_plan(&saved.plan, &role.id, &source.account_id)?)
         .then_some((role, GateContinuationStop::RemovedFromPlan)))
     }
