@@ -1123,6 +1123,8 @@ pub enum NameProblem { Empty, TooLong { max: usize }, BadChar(char), EdgeHyphen,
 pub enum LongPathSupport { NotLimited, Enabled, Disabled { limit: usize } }
 ```
 
+`recorded_home()`, a free function beside the traits, returns the current user's home as the system's account record spells it (`pw_dir` through `getpwuid_r`), links unresolved. `Paths::home()` stays `$HOME` as written. The function returns None when the lookup fails and outside Linux. The worktree sandbox compares the two (adapters.md 2.1.1).
+
 ### 4.2 Directories
 
 | | Linux | Windows | macOS |

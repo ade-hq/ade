@@ -47,6 +47,19 @@ pub fn covering_mount(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The current user's home folder as the system's account record spells it, links unresolved.
+/// None when the lookup fails, and outside Linux, where no sandbox asks.
+pub fn recorded_home() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::recorded_home()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 #[derive(Default)]
 pub struct InferenceMemory {
     pub ram_available_bytes: Option<u64>,

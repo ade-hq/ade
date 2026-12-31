@@ -65,12 +65,24 @@ mod linux {
         fn closed(&self, _: OutputEnd) {}
     }
 
+    /// Where the fixture's home and project are.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Layout {
+        Plain,
+        /// The home is reached through a link above it, as on Fedora Atomic.
+        Linked,
+        /// As `Linked`, with the project and the launch's own folders outside the home.
+        LinkedProjectOutside,
+    }
+
     struct Fixture {
         _root: tempfile::TempDir,
         _owner: tempfile::TempDir,
         platform: Arc<Platform>,
         runner: GitRunner,
         home: PathBuf,
+        /// The home as the system record and HOME spell it, when that leads through a link.
+        recorded: Option<PathBuf>,
         main: PathBuf,
         common: PathBuf,
         work: PathBuf,
@@ -110,18 +122,42 @@ mod linux {
 
     impl Fixture {
         fn new() -> Self {
+            Self::build(Layout::Plain)
+        }
+
+        fn build(layout: Layout) -> Self {
             let root = tempfile::tempdir_in("/tmp").unwrap();
             let base = root.path();
             let owner = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
-            let home = owner.path().canonicalize().unwrap();
-            let main = home.join("project/main");
-            let work = home.join("project/assigned");
+            let top = owner.path().canonicalize().unwrap();
+            let (home, recorded) = if layout == Layout::Plain {
+                (top.clone(), None)
+            } else {
+                let home = top.join("var/home/user");
+                fs::create_dir_all(&home).unwrap();
+                ade_platform::fixture_fs::link_directory(Path::new("var/home"), &top.join("home"))
+                    .unwrap();
+                (home, Some(top.join("home/user")))
+            };
+            let projects = if layout == Layout::LinkedProjectOutside {
+                top.join("project")
+            } else {
+                home.join("project")
+            };
+            let main = projects.join("main");
+            let work = projects.join("assigned");
             let common = main.join(".git");
             let admin = common.join("worktrees/assigned");
             let runtime = base.join("runtime");
             let socket = runtime.join("ade/core.sock");
-            let generation = base.join("generation");
-            let state = base.join("private");
+            let (generation, state) = match (layout, &recorded) {
+                (Layout::Linked, Some(written)) => (
+                    written.join(".local/state/ade/generation"),
+                    written.join(".local/state/ade/private"),
+                ),
+                (Layout::LinkedProjectOutside, _) => (top.join("generation"), top.join("private")),
+                _ => (base.join("generation"), base.join("private")),
+            };
             for dir in [
                 &main,
                 socket.parent().unwrap(),
@@ -194,6 +230,7 @@ mod linux {
                 platform,
                 runner,
                 home,
+                recorded,
                 main,
                 common,
                 work,
@@ -207,6 +244,10 @@ mod linux {
             }
         }
 
+        /// The home as HOME and the core spell it.
+        fn written(&self) -> &Path {
+            self.recorded.as_deref().unwrap_or(&self.home)
+        }
         fn checkout(&self) -> Checkout<'_> {
             Checkout {
                 project: &self.main,
@@ -218,7 +259,7 @@ mod linux {
         }
         fn spec(&self, script: &str) -> LaunchSpec {
             let mut env = Environment::new();
-            env.set("HOME", &self.home);
+            env.set("HOME", self.written());
             env.set("PATH", "/usr/bin:/bin");
             env.set("XDG_RUNTIME_DIR", &self.runtime);
             env.set("ADE_CLI", CORE);
@@ -230,7 +271,7 @@ mod linux {
             env.set("COMMON", &self.common);
             env.set("ADMIN", &self.admin);
             LaunchSpec {
-                program: self.home.join("bin/client"),
+                program: self.written().join("bin/client"),
                 args: vec![script.into()],
                 env,
                 cwd: self.work.clone(),
@@ -248,16 +289,25 @@ mod linux {
         fn client(&self, client: AccountClient, mut spec: LaunchSpec, storage: Vec<PathBuf>) {
             let bindings = Bindings {
                 client,
-                owner: &self.home,
+                owner: self.written(),
                 storage: &storage,
                 generation: &self.generation,
                 state: &self.state,
                 socket: &self.socket,
                 executables: &[CORE.into()],
             };
-            let prepared = bindings
-                .prepare(&self.platform, &self.runner, &self.checkout(), &mut spec)
-                .unwrap();
+            let checkout = self.checkout();
+            let prepared = match &self.recorded {
+                Some(recorded) => bindings.prepare_recorded(
+                    Some(recorded),
+                    &self.platform,
+                    &self.runner,
+                    &checkout,
+                    &mut spec,
+                ),
+                None => bindings.prepare(&self.platform, &self.runner, &checkout, &mut spec),
+            }
+            .unwrap();
             assert_eq!(
                 prepared.proxy.is_some(),
                 sandbox::needs_proxy(client, &storage[0], || self.platform.secrets.status())
@@ -285,11 +335,40 @@ mod linux {
             sandbox::recover(
                 self.platform.paths.as_ref(),
                 &Mutex::new(()),
-                &self.home,
+                self.written(),
                 &self.state,
                 Language::English,
             )
             .unwrap()
+        }
+        /// What the preparation of a Claude Code launch refuses one arrangement with.
+        fn refusal(
+            &self,
+            recorded: Option<&Path>,
+            project: &Path,
+            config: Option<&Path>,
+            storage: &[PathBuf],
+        ) -> Option<String> {
+            let mut spec = self.spec("exit 0");
+            if let Some(config) = config {
+                spec.env.set("CLAUDE_CONFIG_DIR", config);
+            }
+            let checkout = Checkout {
+                project,
+                ..self.checkout()
+            };
+            Bindings {
+                client: AccountClient::ClaudeCode,
+                owner: self.written(),
+                storage,
+                generation: &self.generation,
+                state: &self.state,
+                socket: &self.socket,
+                executables: &[],
+            }
+            .prepare_recorded(recorded, &self.platform, &self.runner, &checkout, &mut spec)
+            .err()
+            .map(|error| error.to_string())
         }
     }
 
@@ -827,5 +906,108 @@ mod linux {
         fs::remove_file(&target).unwrap();
         git(&f.work, &["checkout", "--detach"]);
         assert!(f.checkout().validate(&f.runner).is_err());
+    }
+
+    #[test]
+    fn claude_default_home_starts_behind_a_linked_home() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
+        let f = Fixture::build(Layout::Linked);
+        f.run(&format!(
+            r#"
+        test "$HOME" = "{written}"; test "$(cd "$HOME" && pwd -P)" = "{home}"
+        touch "$HOME/only-private" "$HOME/.claude/saved"
+        test "$(cat "$SETTINGS")" = fixture
+    "#,
+            written = f.written().display(),
+            home = f.home.display(),
+        ));
+        assert!(!f.home.join("only-private").exists());
+        assert!(f.home.join(".claude/saved").exists());
+        assert_eq!(f.reconcile(), None);
+    }
+
+    #[test]
+    fn codex_home_starts_behind_a_linked_home() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
+        let f = Fixture::build(Layout::Linked);
+        let storage = f.home.join(".codex");
+        fs::create_dir(&storage).unwrap();
+        let spec = f.spec(r#"touch "$HOME/.codex/saved""#);
+        f.client(AccountClient::Codex, spec, vec![storage.clone()]);
+        assert!(storage.join("saved").exists());
+    }
+
+    #[test]
+    fn linked_home_still_refuses_redirected_paths() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
+        const MOVED: Option<&str> = Some("A sandbox path was moved or redirected");
+        const OTHER_HOME: Option<&str> =
+            Some("The client home does not match the selected account or overlaps the repository");
+        let link = |target: &str, path: &Path| {
+            ade_platform::fixture_fs::link_directory(Path::new(target), path).unwrap();
+        };
+        let f = Fixture::build(Layout::Linked);
+        let record = Some(f.written());
+        let claude = [f.home.join(".claude")];
+        assert_eq!(f.refusal(record, &f.main, None, &claude), None);
+
+        let project = f.home.join("project-link");
+        link("project/main", &project);
+        assert_eq!(f.refusal(record, &project, None, &claude).as_deref(), MOVED);
+        // The exception stops at the home.
+        let spelled = f.written().join("project/main");
+        assert_eq!(f.refusal(record, &spelled, None, &claude).as_deref(), MOVED);
+
+        let account = f.home.join("account-link");
+        fs::create_dir(f.home.join("account-real")).unwrap();
+        link("account-real", &account);
+        assert_eq!(
+            f.refusal(
+                record,
+                &f.main,
+                Some(&account),
+                std::slice::from_ref(&account)
+            )
+            .as_deref(),
+            OTHER_HOME
+        );
+
+        let grant = f.home.join("grant-link");
+        link(".claude", &grant);
+        let grants = [claude[0].clone(), grant];
+        assert_eq!(f.refusal(record, &f.main, None, &grants).as_deref(), MOVED);
+
+        // Another record, and a lookup that failed.
+        let another = f.home.join("project");
+        for record in [Some(another.as_path()), None] {
+            assert_eq!(f.refusal(record, &f.main, None, &claude).as_deref(), MOVED);
+        }
+
+        // A link below the home, on the way to the launch's own folders.
+        fs::rename(f.home.join(".local"), f.home.join("elsewhere")).unwrap();
+        link("elsewhere", &f.home.join(".local"));
+        assert_eq!(f.refusal(record, &f.main, None, &claude).as_deref(), MOVED);
+
+        // A writable home is refused when nothing else the launch protects is inside it.
+        let f = Fixture::build(Layout::LinkedProjectOutside);
+        let record = Some(f.written());
+        let claude = [f.home.join(".claude")];
+        assert_eq!(f.refusal(record, &f.main, None, &claude), None);
+        assert_eq!(
+            f.refusal(
+                record,
+                &f.main,
+                Some(&f.home),
+                std::slice::from_ref(&f.home)
+            )
+            .as_deref(),
+            OTHER_HOME
+        );
     }
 }

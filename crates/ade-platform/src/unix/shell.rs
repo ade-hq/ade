@@ -14,8 +14,9 @@ use crate::{
     ProcessSupervisor, ShellInfo, ShellKind, Signal,
 };
 
-pub(crate) fn login_shell() -> Result<ShellInfo, PlatformError> {
-    let decode = |e| PlatformError::io("read the login shell", e);
+/// Reads the current user's entry of the password database. None when it has none. The entry's
+/// strings live only while `read` runs, so it copies what it keeps.
+pub(crate) fn user_record<T>(read: impl FnOnce(&libc::passwd) -> T) -> io::Result<Option<T>> {
     let mut size = 4096;
     loop {
         let mut buffer = vec![0; size];
@@ -36,30 +37,39 @@ pub(crate) fn login_shell() -> Result<ShellInfo, PlatformError> {
             continue;
         }
         if status != 0 {
-            return Err(decode(io::Error::from_raw_os_error(status)));
+            return Err(io::Error::from_raw_os_error(status));
         }
         if result.is_null() {
-            return Err(PlatformError::NotFound {
-                what: "login shell",
-                detail: "no passwd entry for the current user".into(),
-            });
+            return Ok(None);
         }
         // SAFETY: a successful lookup with a non-null result filled user and put
         // the NUL-terminated fields in buffer, which is still live.
-        let login = unsafe { CStr::from_ptr((*user.as_ptr()).pw_shell) }.to_bytes();
-        let program = if login.is_empty() {
-            PathBuf::from("/bin/sh")
-        } else {
-            PathBuf::from(OsStr::from_bytes(login))
-        };
-        if !program.is_absolute() || !executable(&program) {
-            return Err(PlatformError::NotFound {
-                what: "login shell",
-                detail: program.display().to_string(),
-            });
-        }
-        return Ok(shell_info(program));
+        return Ok(Some(read(unsafe { &*user.as_ptr() })));
     }
+}
+
+pub(crate) fn login_shell() -> Result<ShellInfo, PlatformError> {
+    let login = user_record(|user| {
+        // SAFETY: the entry's strings are NUL-terminated and live during this call.
+        unsafe { CStr::from_ptr(user.pw_shell) }.to_bytes().to_vec()
+    })
+    .map_err(|e| PlatformError::io("read the login shell", e))?
+    .ok_or_else(|| PlatformError::NotFound {
+        what: "login shell",
+        detail: "no passwd entry for the current user".into(),
+    })?;
+    let program = if login.is_empty() {
+        PathBuf::from("/bin/sh")
+    } else {
+        PathBuf::from(OsStr::from_bytes(&login))
+    };
+    if !program.is_absolute() || !executable(&program) {
+        return Err(PlatformError::NotFound {
+            what: "login shell",
+            detail: program.display().to_string(),
+        });
+    }
+    Ok(shell_info(program))
 }
 
 pub(crate) fn shell_info(program: PathBuf) -> ShellInfo {

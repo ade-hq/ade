@@ -53,6 +53,15 @@ pub(super) struct Bindings<'a> {
     pub executables: &'a [PathBuf],
 }
 
+/// The launch's own folders as the mounts spell them.
+struct Places {
+    home: PathBuf,
+    generation: PathBuf,
+    state: PathBuf,
+    /// The default Claude Code home, which runs on a private view.
+    private: bool,
+}
+
 pub(super) struct Prepared {
     pub profile: SandboxProfile,
     pub proxy: Option<Box<dyn ade_platform::SandboxProxy>>,
@@ -63,6 +72,25 @@ fn canonical(path: &Path) -> io::Result<()> {
         return Err(setup("A sandbox path was moved or redirected"));
     }
     Ok(())
+}
+
+/// The home the mounts use. The user's own home may be reached through a link, as /home is on
+/// Fedora Atomic, only when it is spelled as the system's account record spells it. Under any
+/// other record it must be its own canonical path, as every other path must.
+fn real_home(owner: &Path, recorded: Option<&Path>) -> io::Result<PathBuf> {
+    let home = if recorded == Some(owner) && owner.is_absolute() {
+        owner.canonicalize()?
+    } else {
+        owner.into()
+    };
+    canonical(&home)?;
+    Ok(home)
+}
+
+/// A path spelled below the written home, spelled below the real one.
+fn below(path: &Path, written: &Path, home: &Path) -> PathBuf {
+    path.strip_prefix(written)
+        .map_or_else(|_| path.into(), |rest| home.join(rest))
 }
 
 fn bind(mounts: &mut Vec<SandboxMount>, path: &Path, access: MountAccess) -> io::Result<()> {
@@ -179,7 +207,12 @@ fn variable<'a>(spec: &'a LaunchSpec, name: &str) -> Option<&'a Path> {
 }
 
 impl Bindings<'_> {
-    fn validate(&self, spec: &LaunchSpec, checkout: &Checkout<'_>) -> io::Result<bool> {
+    fn validate(
+        &self,
+        spec: &LaunchSpec,
+        checkout: &Checkout<'_>,
+        recorded: Option<&Path>,
+    ) -> io::Result<Places> {
         let key = match self.client {
             AccountClient::ClaudeCode => "CLAUDE_CONFIG_DIR",
             AccountClient::Codex => "CODEX_HOME",
@@ -195,7 +228,9 @@ impl Bindings<'_> {
         let invalid = || {
             setup("The client home does not match the selected account or overlaps the repository")
         };
-        canonical(self.owner)?;
+        let home = real_home(self.owner, recorded)?;
+        let [generation, state] =
+            [self.generation, self.state].map(|path| below(path, self.owner, &home));
         if variable(spec, "HOME") != Some(self.owner)
             || effective.canonicalize()? != *self.storage.first().ok_or_else(invalid)?
             || spec.cwd != checkout.path
@@ -206,12 +241,14 @@ impl Bindings<'_> {
             canonical(grant)?;
             if !grant.is_dir()
                 || [
+                    // A grant holding the written spelling could redirect its link.
                     self.owner,
+                    &home,
                     checkout.project,
                     checkout.path,
                     checkout.common,
-                    self.generation,
-                    self.state,
+                    &generation,
+                    &state,
                 ]
                 .iter()
                 .any(|p| p.starts_with(grant))
@@ -222,7 +259,13 @@ impl Bindings<'_> {
                 return Err(invalid());
             }
         }
-        Ok(self.client == AccountClient::ClaudeCode && selected.is_none())
+        let private = self.client == AccountClient::ClaudeCode && selected.is_none();
+        Ok(Places {
+            home,
+            generation,
+            state,
+            private,
+        })
     }
 
     pub fn prepare(
@@ -232,15 +275,28 @@ impl Bindings<'_> {
         checkout: &Checkout<'_>,
         spec: &mut LaunchSpec,
     ) -> io::Result<Prepared> {
+        let recorded = ade_platform::recorded_home();
+        self.prepare_recorded(recorded.as_deref(), platform, runner, checkout, spec)
+    }
+
+    /// `prepare` under a given account record, so that a case can set it.
+    pub fn prepare_recorded(
+        &self,
+        recorded: Option<&Path>,
+        platform: &ade_platform::Platform,
+        runner: &GitRunner,
+        checkout: &Checkout<'_>,
+        spec: &mut LaunchSpec,
+    ) -> io::Result<Prepared> {
         checkout.validate(runner)?;
-        let private = self.validate(spec, checkout)?;
+        let places = self.validate(spec, checkout, recorded)?;
         let mut mounts = Vec::new();
-        if private {
+        if places.private {
             let paths = platform.paths.as_ref();
-            seed(paths, self.owner, self.state, &mut mounts)?;
+            seed(paths, &places.home, &places.state, &mut mounts)?;
             write_private(
                 paths,
-                &self.state.join("projects.json"),
+                &places.state.join("projects.json"),
                 &serde_json::to_vec(&[checkout.project, checkout.path])?,
             )?;
         }
@@ -262,7 +318,7 @@ impl Bindings<'_> {
             return Err(setup("ADE socket unavailable"));
         }
         bind(&mut mounts, self.socket, ReadOnly)?;
-        bind(&mut mounts, self.generation, ReadOnly)?;
+        bind(&mut mounts, &places.generation, ReadOnly)?;
         for exe in self
             .executables
             .iter()
