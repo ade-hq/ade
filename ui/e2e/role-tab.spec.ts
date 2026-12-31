@@ -1017,9 +1017,9 @@ for (const scene of ["unproven", "openai", "new"] as const) {
       const start = page
         .locator(".stopped-role")
         .getByRole("button", { name: "Запустить", exact: true });
-      await expect(tab.locator("[data-launch-account]")).toContainText(
-        `Продолжится на «${account.label}»`,
-      );
+      await expect(
+        page.locator(".role-view-terminal .stopped-role [data-launch-account]"),
+      ).toContainText(`Продолжится на «${account.label}»`);
       if (scene === "new") {
         await tab.getByRole("button", { name: "Ещё действия" }).click();
         const menu = tab.getByRole("group", { name: "Ещё действия" });
@@ -1037,7 +1037,11 @@ for (const scene of ["unproven", "openai", "new"] as const) {
       } else if (scene === "unproven") {
         const warning =
           "Не удалось подтвердить, что работа спишется с подписки. Проверьте вход в «Аккаунтах» или начните новый разговор.";
-        await expect(tab.getByText(warning, { exact: true })).toBeVisible();
+        await expect(
+          page
+            .locator(".role-view-terminal .stopped-role")
+            .getByText(warning, { exact: true }),
+        ).toBeVisible();
         await expect(start).toHaveAccessibleDescription(
           `Продолжится на «${account.label}», это аккаунт агента ${warning}`,
         );
@@ -1045,6 +1049,11 @@ for (const scene of ["unproven", "openai", "new"] as const) {
       } else {
         await expect(start).toBeEnabled();
         await expect(tab.getByText(firstSentence)).toHaveCount(0);
+        await expect(
+          page
+            .locator(".role-view-terminal .stopped-role")
+            .getByText(firstSentence),
+        ).toHaveCount(0);
       }
       expect(await sentTimes(page, "agent.relaunch")).toBe(0);
     },
@@ -1113,12 +1122,19 @@ test(
     const start = page
       .locator(".stopped-role")
       .getByRole("button", { name: "Запустить", exact: true });
-    await expect(tab.locator("[data-launch-account]")).toContainText(
-      `Продолжится на «${account.label}»`,
-    );
+    await expect(
+      page.locator(".role-view-terminal .stopped-role [data-launch-account]"),
+    ).toContainText(`Продолжится на «${account.label}»`);
     await expect(start).toBeEnabled();
-    await expect(tab).toContainText("Аккаунт платный: работа тратит деньги.");
+    await expect(
+      page.locator(".role-view-terminal .stopped-role"),
+    ).toContainText("Аккаунт платный: работа тратит деньги.");
     await expect(tab).not.toContainText(
+      "Не удалось подтвердить, что работа спишется с подписки.",
+    );
+    await expect(
+      page.locator(".role-view-terminal .stopped-role"),
+    ).not.toContainText(
       "Не удалось подтвердить, что работа спишется с подписки.",
     );
     expect(await sentTimes(page, "agent.relaunch")).toBe(0);

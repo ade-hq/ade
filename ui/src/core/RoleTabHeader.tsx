@@ -501,6 +501,7 @@ type RoleTabHeaderProps = {
   onModeSwitch?: (managed: boolean) => boolean;
   modeSwitchBusy?: boolean;
   stoppedStartMount?: HTMLDivElement;
+  stoppedNotesMount?: HTMLDivElement;
   /** A refusal already answers beneath the action on this screen. */
   startRefused?: boolean;
   /** The palette's Terminal action selects the terminal view. */
@@ -2932,6 +2933,25 @@ function createRoleTab(props: RoleTabHeaderProps) {
     },
   });
   if (props.startOnly) return { startLine };
+  const launchNotes = () => (
+    <>
+      <Show when={startHint()}>
+        {(line) => (
+          <p id={startAccountId} class="role-tab-notice" data-launch-account="">
+            {line()}
+          </p>
+        )}
+      </Show>
+      <Show when={startCost()}>
+        {(line) => (
+          <p id={startCostId} class="role-tab-notice role-launch-cost">
+            {line()}
+          </p>
+        )}
+      </Show>
+      {checkChargesAction()}
+    </>
+  );
   const startAction = () => <RoleAction {...startActionProps()} />;
   const stoppedRefusalId = () =>
     props.terminal.state === "exited" || props.terminal.state === "lost"
@@ -4213,21 +4233,9 @@ function createRoleTab(props: RoleTabHeaderProps) {
         <Show when={!managedInForm()}>{versionNote()}</Show>
         <Show when={!props.compact}>{roleNotes()}</Show>
       </Show>
-      <Show when={startHint()}>
-        {(line) => (
-          <p id={startAccountId} class="role-tab-notice" data-launch-account="">
-            {line()}
-          </p>
-        )}
+      <Show when={props.stoppedNotesMount} keyed fallback={launchNotes()}>
+        {(mount) => <Portal mount={mount}>{launchNotes()}</Portal>}
       </Show>
-      <Show when={startCost()}>
-        {(line) => (
-          <p id={startCostId} class="role-tab-notice role-launch-cost">
-            {line()}
-          </p>
-        )}
-      </Show>
-      {checkChargesAction()}
       <Show when={props.terminal.state === "exited" && props.heldTask}>
         {(task) => (
           <div class="role-tab-limit">

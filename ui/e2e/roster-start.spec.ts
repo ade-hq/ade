@@ -499,7 +499,7 @@ for (const language of ["en", "ru"] as const) {
         "agents",
         language,
       );
-      const heading = page.locator(".role-tab-header");
+      const heading = page.locator(".role-view-terminal .stopped-role");
       const rosterTab = projectTab(page, copy.team.roster.title);
       const startOnTab = page.locator(".stopped-role").getByRole("button", {
         name: copy.terminal.role.start,
@@ -533,11 +533,18 @@ for (const language of ["en", "ru"] as const) {
         await expect(heading.locator("[data-launch-account]")).toContainText(
           account.label,
         );
-        for (const [words, count] of lines)
+        for (const [words, count] of lines) {
           await expect(
             heading.getByText(words, { exact: true }),
             "the tab gives the same cost hint",
           ).toHaveCount(count);
+          if (!count)
+            await expect(
+              page
+                .locator(".role-tab-header")
+                .getByText(words, { exact: true }),
+            ).toHaveCount(0);
+        }
         if (warning)
           await expect(startOnTab).toHaveAccessibleDescription(
             new RegExp(warning),
@@ -704,7 +711,7 @@ test(
         ),
       },
     );
-    const header = page.locator(".role-tab-header");
+    const header = page.locator(".role-view-terminal .stopped-role");
     for (const { tab, account, warning } of targets) {
       await expect(start(page, tab)).toHaveAccessibleDescription(
         new RegExp(account.label),
@@ -738,6 +745,10 @@ test(
           header.getByText(line, { exact: true }),
           `${tab.title}: the tab uses the model for the next launch`,
         ).toHaveCount(count);
+        if (!count)
+          await expect(
+            page.locator(".role-tab-header").getByText(line, { exact: true }),
+          ).toHaveCount(0);
       }
       await projectTab(page, ru.team.roster.title).click();
     }
@@ -811,14 +822,14 @@ for (const [width, height] of [
       });
       if (width === 390) {
         await opener(page, tab).click();
-        const heading = page.locator(".role-tab-header");
+        const heading = page.locator(".role-view-terminal .stopped-role");
         const cost = heading.getByText(paid, { exact: true });
         await expect(cost).toBeVisible();
         await expectWholeRowWords(
           heading.locator("[data-launch-account]"),
-          ".role-tab-header",
+          ".role-view-terminal .stopped-role",
         );
-        await expectWholeRowWords(cost, ".role-tab-header");
+        await expectWholeRowWords(cost, ".role-view-terminal .stopped-role");
         const tabStart = page.locator(".stopped-role").getByRole("button", {
           name: ru.terminal.role.start,
           exact: true,

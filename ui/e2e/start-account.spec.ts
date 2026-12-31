@@ -6876,6 +6876,134 @@ function savedLegacyRole(terminal: Common_Terminal) {
   } satisfies Common_AdapterRole;
 }
 
+for (const [language, width, overage] of [
+  ["ru", 390, "possible"],
+  ["ru", 1440, "possible"],
+  ["en", 390, "possible"],
+  ["ru", 390, "unknown"],
+] as const) {
+  test(`ADE-1226 Show output stays under the pointer ${language} ${width} ${overage}`, async ({
+    page,
+  }, info) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const account: Common_Account = {
+      ...legacyIncluded,
+      label:
+        width === 1440
+          ? "Подписка для длительной работы над проектом и проверки изменений во всех рабочих ветках"
+          : legacyIncluded.label,
+      overage,
+    };
+    await addLateAnswers(page, "account.resolve");
+    const saved = legacyStopped(false);
+    const terminal = {
+      ...saved,
+      agent: { ...saved.agent, state: "ended" },
+    } satisfies Common_Terminal;
+    const view = await open(
+      page,
+      language,
+      width,
+      {
+        previews: byPlan,
+        unplanned: true,
+        terminal,
+        accounts: [account],
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    const tab = page.locator(".project-terminals");
+    const card = tab.locator(".role-view-terminal .stopped-role");
+    const output = card.getByRole("button", {
+      name: catalogs[language].terminal.transcript.show,
+      exact: true,
+    });
+    const start = card.getByRole("button", {
+      name: view.role.start,
+      exact: true,
+    });
+    const accountLine = tab.locator("[data-launch-account]");
+    const cost = tab.locator(".role-launch-cost");
+    const check = tab.getByRole("button", {
+      name: catalogs[language].accounts.extraCharges.check,
+      exact: true,
+    });
+    const warning =
+      overage === "unknown"
+        ? view.words.overageUnknown(account.label)
+        : view.words.overagePossible(account.label);
+    await expect(accountLine).toHaveCount(0);
+    await expect(cost).toHaveCount(0);
+    await expect(check).toHaveCount(0);
+    await output.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready);
+    const box = (button: Locator) =>
+      button.evaluate((element: HTMLButtonElement) => {
+        const bounds = element.getBoundingClientRect();
+        return {
+          x: bounds.x + bounds.width / 2,
+          y: bounds.y + bounds.height / 2,
+          width: element.offsetWidth,
+          height: element.offsetHeight,
+        };
+      });
+    const before = await box(output);
+    const startBefore = await box(start);
+    const frame = (stage: string) =>
+      shot(page, {
+        path: info.outputPath(
+          `ade-1226-${language}-${width}-${overage}-${stage}.png`,
+        ),
+      });
+    await frame("before");
+    await page.mouse.move(before.x, before.y);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(account, "client_default"),
+    );
+    await releaseAnswers(page);
+    await expect(accountLine).toContainText(account.label);
+    await expect(cost).toHaveText(warning);
+    await expect(check).toHaveCount(overage === "unknown" ? 1 : 0);
+    await frame(width === 1440 ? "long-account" : "known");
+    expect
+      .soft(await box(output), "Show output stays under the pointer")
+      .toEqual(before);
+    expect.soft(await box(start), "Start stays in place").toEqual(startBefore);
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect
+      .soft(
+        card.getByRole("button", {
+          name: catalogs[language].terminal.transcript.hide,
+          exact: true,
+        }),
+      )
+      .toHaveAttribute("aria-expanded", "true");
+    expect(await view.relaunches()).toEqual([]);
+    await expect.soft(card.locator("[data-launch-account]")).toHaveCount(1);
+    await expect.soft(card.locator(".role-launch-cost")).toHaveCount(1);
+    if (overage === "unknown") {
+      await expect
+        .soft(card.locator(".role-launch-cost + button").and(check))
+        .toBeVisible();
+      await expect
+        .soft(tab.locator(".role-tab-header").and(check))
+        .toHaveCount(0);
+    }
+    await expect(
+      tab
+        .locator(".role-tab-header")
+        .locator("[data-launch-account], .role-launch-cost"),
+    ).toHaveCount(0);
+    await expect(start).toHaveAccessibleDescription(new RegExp(warning));
+  });
+}
+
 test(
   "ADE-1021 opens a project terminal without a surcharge notice",
   { tag: "@webkit" },
@@ -6895,6 +7023,14 @@ test(
       }),
     ).toHaveCount(0);
     await expect(header.locator(".role-launch-cost")).toHaveCount(0);
+    const card = page.locator(".role-view-terminal .stopped-role");
+    await expect(
+      card.getByRole("button", {
+        name: en.accounts.extraCharges.check,
+        exact: true,
+      }),
+    ).toHaveCount(0);
+    await expect(card.locator(".role-launch-cost")).toHaveCount(0);
   },
 );
 
@@ -7011,7 +7147,9 @@ test(
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     const header = page.locator(".role-tab-header");
-    const cost = header.locator(".role-launch-cost");
+    const cost = page.locator(
+      ".role-view-terminal .stopped-role .role-launch-cost",
+    );
     await expect(cost).toHaveText(view.words.overagePossible(unchecked.label));
     await expect(header).toBeFocused();
 
