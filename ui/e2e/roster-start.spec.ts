@@ -834,7 +834,42 @@ for (const [width, height] of [
           name: ru.terminal.role.start,
           exact: true,
         });
+        const boxes = () =>
+          tabStart.evaluate((button) => {
+            const card = button.closest(".stopped-role")!;
+            const box = (element: Element) => {
+              const { top, bottom } = element.getBoundingClientRect();
+              return [top, bottom];
+            };
+            const scroll = [];
+            for (
+              let node = card.parentElement;
+              node;
+              node = node.parentElement
+            ) {
+              if (node.scrollHeight > node.clientHeight)
+                scroll.push([
+                  node.className,
+                  box(node),
+                  node.scrollTop,
+                  node.scrollHeight,
+                  node.clientHeight,
+                ]);
+            }
+            return {
+              height: innerHeight,
+              scrollY,
+              card: box(card),
+              start: box(button),
+              margin: getComputedStyle(button).scrollMarginBlockEnd,
+              cost: box(card.querySelector(".role-launch-cost")!),
+              account: box(card.querySelector("[data-launch-account]")!),
+              scroll,
+            };
+          });
+        console.log("ADE-1226 before", JSON.stringify(await boxes()));
         await tabStart.scrollIntoViewIfNeeded();
+        console.log("ADE-1226 after", JSON.stringify(await boxes()));
         await expect(tabStart).toBeInViewport({ ratio: 1 });
         await expect(cost).toBeInViewport({ ratio: 1 });
         await shot(page, {

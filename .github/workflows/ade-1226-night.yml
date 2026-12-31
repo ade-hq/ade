@@ -1,0 +1,71 @@
+name: ADE-1226 stopped card boxes
+
+on:
+  push:
+    branches: [real/ade-1226-boxes-chromium]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  SPEC: ui/e2e/roster-start.spec.ts
+  BASE: a9a099d9c1cb8b6811425129949564dde04f3a83
+
+jobs:
+  payer:
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium]
+    name: ADE-1226 payer and stopped card (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_BROWSER_NIGHT: "true"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the source matches the assigned base
+        run: |
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          git diff --check "$BASE" HEAD
+          git diff --exit-code "$BASE" HEAD -- . ':(exclude).github/workflows/ade-1226-night.yml' ':(exclude)ui/e2e/roster-start.spec.ts'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public tree
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Check types
+        run: bun run types
+      - name: Build selected page
+        run: bun run build
+      - name: Install Playwright
+        run: node node_modules/@playwright/test/cli.js install --with-deps ${{ matrix.engine }}
+      - name: Measure the stopped card before and after scrolling
+        run: |
+          mkdir -p artifacts/ade-1226
+          sed '/grepInvert: .*@webkit/d' ui/playwright.config.ts > ui/ade-1226-night.config.ts
+          node node_modules/@playwright/test/cli.js test "$SPEC" --config=ui/ade-1226-night.config.ts --project=${{ matrix.engine }} \
+            --grep 'the paid Start hint fits a long account name at 390px' --workers=1 --retries=0 --reporter=line --trace=retain-on-failure \
+            --output=artifacts/ade-1226/frames |& tee artifacts/ade-1226/payer.log
+          grep -F '1 passed' artifacts/ade-1226/payer.log
+      - name: Upload full probe logs and failure traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1226-night-${{ matrix.engine }}
+          path: artifacts/ade-1226/
+          if-no-files-found: ignore
