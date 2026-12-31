@@ -3,6 +3,7 @@
 // (docs/contracts/tasks.md 2.8). The words of each outcome and of each language
 // are in handed-in.test.ts.
 import { expect, test, type Page } from "@playwright/test";
+import { shot } from "./support/core-build";
 import type {
   Common_HandedIn,
   Common_Terminal,
@@ -54,10 +55,17 @@ function stopped(
   };
 }
 
-async function open(page: Page, tab: Common_Terminal, url = tabUrl) {
+async function open(
+  page: Page,
+  tab: Common_Terminal,
+  url = tabUrl,
+  locale = "ru",
+  start = false,
+) {
   await addControlCore(page, {
     available: true,
     approvals: [],
+    launches: start ? ["started"] : undefined,
     sessions: [],
     consents: [],
     dialogueTurn: null,
@@ -82,8 +90,9 @@ async function open(page: Page, tab: Common_Terminal, url = tabUrl) {
         : role,
     ),
   });
-  await page.addInitScript(() =>
-    localStorage.setItem("ade.ui.language.v1", "ru"),
+  await page.addInitScript(
+    (value) => localStorage.setItem("ade.ui.language.v1", value),
+    locale,
   );
   await page.goto(url);
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
@@ -194,4 +203,75 @@ for (const [name, reason, code, said] of [
       card(page).getByRole("button", { name: "Запустить", exact: true }),
     ).toHaveClass("primary");
   });
+}
+
+for (const locale of ["ru", "en"]) {
+  for (const width of [390, 1440]) {
+    for (const name of ["started"]) {
+      test(
+        `ADE-1208 frames ${name} ${locale} ${width}`,
+        { tag: "@webkit" },
+        async ({ page }, info) => {
+          await page.setViewportSize({
+            width,
+            height: width === 390 ? 844 : 900,
+          });
+          const terminal = stopped({
+            handed_in:
+              name === "work"
+                ? { purpose: "work", result: "ready", round: 2, at: ago(30) }
+                : handed,
+          });
+          await open(page, terminal, tabUrl, locale, name === "started");
+          await expect(card(page)).toBeVisible();
+          const frame = (place: string) =>
+            shot(page, {
+              path: info.outputPath(
+                `ade-1208-${name}-${place}-${locale}-${width}.png`,
+              ),
+              animations: "disabled",
+              fullPage: true,
+            });
+          if (name === "started") {
+            await card(page)
+              .getByRole("button", {
+                name: locale === "ru" ? "Запустить" : "Start",
+                exact: true,
+              })
+              .click();
+            await expect(card(page)).toHaveCount(0);
+            await expect(chip(page)).not.toContainText(
+              /Нужны правки|changes requested/i,
+            );
+            await frame("tab");
+            return;
+          }
+          if (name === "review") {
+            await page.goto(`/?project=${teamId}&tab=agents`);
+            const row = page.locator(".roster-item").filter({
+              has: page.locator(`[data-opener="roster:${workerTerminal}"]`),
+            });
+            await expect(
+              row.locator(".roster-start .role-tab-action > button"),
+            ).toHaveClass("quiet");
+            await frame("agents");
+          }
+          await page.goto("/");
+          const state = page.locator(
+            `.project-item[data-project-id="${teamId}"] .project-item-state`,
+          );
+          const word =
+            name === "review"
+              ? locale === "ru"
+                ? "ревью сдано"
+                : "review handed in"
+              : locale === "ru"
+                ? "работа сдана"
+                : "work handed in";
+          await expect(state).toContainText(word);
+          await frame("projects");
+        },
+      );
+    }
+  }
 }
