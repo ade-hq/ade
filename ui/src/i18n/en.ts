@@ -263,13 +263,16 @@ const paidWork = {
 const quoted = (names: readonly string[]): string =>
   new Intl.ListFormat("en").format(names.map((name) => `“${name}”`));
 
-/** The first half of the sentence, up to who pays. */
-function payerUnknown({ kind, path, variable }: Common_PaidElsewhere): string {
+const subscriptionUnconfirmed =
+  "Could not confirm that this work is paid by the subscription.";
+
+/** The payer explanation when a file or variable can be named. */
+function payerDetails({ kind, path, variable }: Common_PaidElsewhere) {
   const so = "adehq does not know who pays for the work";
   const place = path
     ? `The settings file ${path}`
     : variable && `The computer's environment (${variable})`;
-  if (!place) return so;
+  if (!place) return;
   if (kind === "unreadable") return `${place} cannot be read, so ${so}`;
   const other =
     kind === "address"
@@ -2169,6 +2172,8 @@ export const en = {
       /** The role's state while its limit has reset and it stands (ADE-529). */
       limitWasReset: "Limit reset",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
+      limitPayer: (account: string | null, room: boolean) =>
+        `The limit of ${account ? `account “${account}”` : "the account"} ${room ? "has room again" : "has reset"}.`,
       limitReset: (account: string | null, restart: boolean) =>
         `The limit of ${account ? `account “${account}”` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
       /** The same where the account shows room and no announced reset is over (ADE-987). */
@@ -2600,6 +2605,8 @@ export const en = {
         resumed_idle: "Session resumed, write to the agent",
         limit_reset: "Limit reset, write to the agent",
         limit_room: "The limit has room again, write to the agent",
+        limit_reset_payer: "Limit reset, start the agent",
+        limit_room_payer: "The limit has room again, start the agent",
         limit_refused: "The limit refused again, write to the agent",
         try_failed: "the try after the limit reset failed, start the agent",
       },
@@ -3367,6 +3374,8 @@ export const en = {
     limitReset: (role: string) => `${role}: limit reset, write to the agent`,
     limitRoom: (role: string) =>
       `${role}: the limit has room again, write to the agent`,
+    limitResetPayer: (role: string) => `${role}: limit reset`,
+    limitRoomPayer: (role: string) => `${role}: limit has room again`,
     limitRefused: (role: string) =>
       `${role}: the limit refused again, write to the agent`,
     tryFailed: (role: string) => `${role}: the try failed, start the agent`,
@@ -3377,9 +3386,24 @@ export const en = {
      * names the file or the variable, never a value from there.
      */
     payer: {
-      unknown: (named: Common_PaidElsewhere) => `${payerUnknown(named)}.`,
-      notStarted: (named: Common_PaidElsewhere) =>
-        `${payerUnknown(named)} and does not start the agent itself. ${named.kind === "unreadable" ? "Check the file or start the agent yourself." : "Start it yourself."}`,
+      unknown: (payer: Common_PaidElsewhere) => {
+        const details = payerDetails(payer);
+        return details ? `${details}.` : subscriptionUnconfirmed;
+      },
+      resumeCodex: "Check the sign-in in Accounts or start a new conversation.",
+      retry: "Check the sign-in in Accounts and try again.",
+      signInClaude: "Sign in to Claude Code with a subscription.",
+      notStarted: (payer: Common_PaidElsewhere) => {
+        const details = payerDetails(payer);
+        const why = details
+          ? `${details} and`
+          : subscriptionUnconfirmed + " adehq";
+        const action =
+          payer.kind === "unreadable"
+            ? "Check the file or start the agent yourself."
+            : "Start it yourself.";
+        return `${why} does not start the agent itself. ${action}`;
+      },
       letterKept: (role: string) => `${role}: there is a letter`,
       letterByKey:
         "A key pays for the work here, so the agent will read the letter when you write to it or start it.",
@@ -5421,6 +5445,8 @@ export const en = {
         resumed_idle: "session resumed, needs a message",
         limit_reset: "limit reset, needs a message",
         limit_room: "the limit has room again, needs a message",
+        limit_reset_payer: "limit reset, waiting for you",
+        limit_room_payer: "limit has room again, waiting for you",
         limit_refused: "the limit refused again, needs a message",
         try_failed: "the try failed, start the agent",
         unread: "has unread messages",
@@ -8826,7 +8852,6 @@ export const en = {
       reapList: "Agents to remove",
       reasons: {
         api_account: "account paid per use",
-        payer_unknown: "it is not known who pays for the work",
         overage_account: paidWork.title,
         unmeasured_limit:
           "subscription use cannot be measured, and the project has a limit",
@@ -8837,7 +8862,10 @@ export const en = {
         local_server: "your model server",
         cli_session: "command line access for a week",
         strictness: "changes how strictly agents work",
-      } satisfies Record<Common_ControlApprovalReason, string>,
+      } satisfies Record<
+        Exclude<Common_ControlApprovalReason, "payer_unknown">,
+        string
+      >,
       /** The reasons as the closed row names them, beside who asks. */
       tags: {
         api_account: "paid per use",

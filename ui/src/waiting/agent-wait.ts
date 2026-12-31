@@ -54,19 +54,19 @@ export function undatedTabLine(
     : text.tab(program);
 }
 
-const titles: Record<
+const titles = {
+  permission: "asksPermission",
+  question: "asksAnswer",
+  hooks_question: "asksAboutHooks",
+  limit: "atLimit",
+  start_unconfirmed: "startUnconfirmed",
+  resumed_idle: "resumedIdle",
+  limit_reset: "limitReset",
+  try_failed: "tryFailed",
+} as const satisfies Record<
   Exclude<Common_Waits["reason"], "move_blocked" | "unread">,
-  (role: string, letters: number) => string
-> = {
-  permission: strings.waiting.asksPermission,
-  question: strings.waiting.asksAnswer,
-  hooks_question: strings.waiting.asksAboutHooks,
-  limit: strings.waiting.atLimit,
-  start_unconfirmed: strings.waiting.startUnconfirmed,
-  resumed_idle: strings.waiting.resumedIdle,
-  limit_reset: strings.waiting.limitReset,
-  try_failed: strings.waiting.tryFailed,
-};
+  keyof typeof strings.waiting
+>;
 
 /** Nobody can say who pays there: the whole sentence, with what to do. */
 export function payerUnknown(wait: Common_Waits): string | undefined {
@@ -105,6 +105,10 @@ export function waitTitle(terminal: Common_Terminal, wait: Common_Waits) {
   if (terminal.agent?.notes.includes("ownership_question"))
     return `${terminal.title}: ${strings.terminal.role.copyQuestion}`;
   if (refusedAgain(wait)) return strings.waiting.limitRefused(terminal.title);
+  if (wait.reason === "limit_reset" && payerUnknown(wait))
+    return wait.by_room
+      ? strings.waiting.limitRoomPayer(terminal.title)
+      : strings.waiting.limitResetPayer(terminal.title);
   if (wait.by_room) return strings.waiting.limitRoom(terminal.title);
   if (keptLetter(wait)) return strings.waiting.payer.letterKept(terminal.title);
   if (wait.reason === "unread")
@@ -113,7 +117,7 @@ export function waitTitle(terminal: Common_Terminal, wait: Common_Waits) {
       terminal.unread_mail_count ?? 1,
       terminal.unread_mail_from_owner === false,
     );
-  return titles[wait.reason](terminal.title, terminal.unread_mail_count ?? 1);
+  return strings.waiting[titles[wait.reason]](terminal.title);
 }
 
 /** A letter that adehq does not hand over, since the plan does not pay there. */

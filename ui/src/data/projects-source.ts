@@ -11,6 +11,7 @@ import {
   overloadEnded,
   stoppedByPlan,
 } from "../core/moves";
+import { payerUnknown } from "../waiting/agent-wait";
 import type { StoreStartup } from "../core/store-diagnostics";
 import type { ShutdownReady } from "../ipc/carriers";
 import type { CoreClient } from "../ipc/client";
@@ -77,6 +78,8 @@ export interface ProjectAgent {
     | "model_overloaded"
     | "plan_stop"
     | "limit_room"
+    | "limit_reset_payer"
+    | "limit_room_payer"
     | "limit_refused"
     | "hold_ended";
 }
@@ -169,12 +172,14 @@ export const runsByHand = (terminal: Common_Terminal): boolean =>
 
 /** The short word for what a tab waits with; a refused move may be a hold or an overloaded model. */
 export function waitWord(terminal: Common_Terminal): ProjectAgent["waits"] {
-  const reason = terminal.waits?.reason;
-  if (reason === "limit_reset") {
-    if (terminal.waits?.obstacle === "limit_refused_again")
-      return "limit_refused";
+  const wait = terminal.waits;
+  const reason = wait?.reason;
+  if (wait?.reason === "limit_reset") {
+    if (wait.obstacle === "limit_refused_again") return "limit_refused";
+    if (payerUnknown(wait))
+      return wait.by_room ? "limit_room_payer" : "limit_reset_payer";
     // Room ended the limit: nothing was reset there.
-    if (terminal.waits?.by_room) return "limit_room";
+    if (wait.by_room) return "limit_room";
   }
   if (reason !== "move_blocked") return reason;
   if (holdEnded(terminal) || overloadEnded(terminal)) return "hold_ended";

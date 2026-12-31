@@ -269,6 +269,74 @@ for (const width of [390, 1024, 1200, 1440] as const)
       await frame(page, info, "single");
     });
 
+    if (width === 390 || width === 1440)
+      test(
+        `ADE-1211 the limit ended with an unconfirmed payer, ${at}`,
+        { tag: "@webkit" },
+        async ({ page }, info) => {
+          const ru = language === "ru";
+          const reason = ru
+            ? "Не удалось подтвердить, что работа спишется с подписки. adehq сам агента не запускает. Запустите его сами."
+            : "Could not confirm that this work is paid by the subscription. adehq does not start the agent itself. Start it yourself.";
+          for (const room of [false, true]) {
+            const status = ru
+              ? room
+                ? "лимит снова свободен"
+                : "лимит сброшен"
+              : room
+                ? "limit has room again"
+                : "limit reset";
+            const label = ru
+              ? room
+                ? "Лимит снова свободен, запустите агента"
+                : "Лимит сброшен, запустите агента"
+              : room
+                ? "The limit has room again, start the agent"
+                : "Limit reset, start the agent";
+            const account = ru
+              ? `Лимит аккаунта «Claude, основной» ${room ? "снова свободен" : "сброшен"}.`
+              : `The limit of account “Claude, основной” ${room ? "has room again" : "has reset"}.`;
+            const waits = {
+              ...stands().waits!,
+              obstacle: "metered" as const,
+              paid_elsewhere: { kind: "way" } as const,
+              ...(room && { by_room: true as const }),
+            };
+            const tab = { ...stands(), waits };
+            const name = room ? "room" : "reset";
+            await open(page, "/?section=overview", [tab]);
+            const row = page.locator(`[data-waiting="${workerTerminal}"]`);
+            await expect(row.locator(".waiting-title")).toHaveText(
+              `Разработчик 2: ${status}`,
+            );
+            await expect(row).toContainText(reason);
+            await expect(
+              page.locator(".project-now-why").filter({
+                hasText: `${status}, ${ru ? "ждёт вас" : "waiting for you"}`,
+              }),
+            ).toBeVisible();
+            await frame(page, info, `payer-${name}-overview`);
+            await openTab(page);
+            await expect(offer(page).locator("p")).toHaveText(
+              `${account} ${reason}`,
+            );
+            await expect(
+              offer(page).getByRole("button", { name: text.button }),
+            ).toBeVisible();
+            await frame(page, info, `payer-${name}-tab`);
+            await open(page, `/?project=${singleId}`, [
+              { ...stands(agentTerminal), waits },
+            ]);
+            await expect(
+              page.locator(
+                ".project-panel-overview .ov-agent-waiting .ov-row-main",
+              ),
+            ).toHaveText(label);
+            await frame(page, info, `payer-${name}-single`);
+          }
+        },
+      );
+
     // What neither a width nor a language changes runs once.
     if (language === "ru" && width === 390)
       test(

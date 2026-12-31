@@ -189,7 +189,10 @@ export function ReadWaitingMailProvider(
                 ? { accountName: choice?.label }
                 : {}),
               resume: true,
-              payer: conversationPayerWarning(refusal.paidElsewhere, choice),
+              payer: conversationPayerWarning(refusal.paidElsewhere, choice, {
+                client: refusal.client ?? tab.agent?.session.client,
+                resume: true,
+              }),
               cost: refusal.mayChargeExtra
                 ? (accountCostHint(choice, "full-limit") ??
                   strings.core.launchAccount.overageStart)

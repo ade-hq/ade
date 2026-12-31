@@ -7,8 +7,8 @@ import { language, setLanguage } from "../strings";
 import { waitReason } from "./agent-wait";
 
 const unknown = {
-  ru: "adehq не знает, кто оплачивает работу, и сам агента не запускает. Запустите его сами.",
-  en: "adehq does not know who pays for the work and does not start the agent itself. Start it yourself.",
+  ru: "Не удалось подтвердить, что работа спишется с подписки. adehq сам агента не запускает. Запустите его сами.",
+  en: "Could not confirm that this work is paid by the subscription. adehq does not start the agent itself. Start it yourself.",
 };
 
 test("a payer that nobody can name is told as unknown, not as a key or a cost", () => {

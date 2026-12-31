@@ -220,6 +220,7 @@ export const antigravityCloudWarning = (account: Common_Account | undefined) =>
 export function conversationPayerWarning(
   payer: Common_PaidElsewhere | undefined,
   account: Common_Account | undefined,
+  start: { client?: Common_AccountClient; resume: boolean },
 ): string | undefined {
   if (!payer) return;
   if (
@@ -230,7 +231,17 @@ export function conversationPayerWarning(
     usesPaidBilling(account)
   )
     return;
-  return strings.waiting.payer.unknown(payer);
+  const words = strings.waiting.payer;
+  const warning = words.unknown(payer);
+  if (payer.path || payer.variable) return warning;
+  const client = account?.client ?? start.client;
+  const advice =
+    client === "codex" && start.resume
+      ? words.resumeCodex
+      : client === "claude_code" && payer.kind === "way"
+        ? words.signInClaude
+        : words.retry;
+  return `${warning} ${advice}`;
 }
 
 export function accountCostHint(

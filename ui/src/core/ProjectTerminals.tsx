@@ -965,7 +965,10 @@ export function createProjectTerminals(
         const question = { abort, client: connected, project };
         setFullLimitQuestion(question);
         const payer = resume
-          ? conversationPayerWarning(refusal.paidElsewhere, account)
+          ? conversationPayerWarning(refusal.paidElsewhere, account, {
+              client: refusal.client ?? sent.client,
+              resume,
+            })
           : undefined;
         const offer =
           refusal.kind === "full"

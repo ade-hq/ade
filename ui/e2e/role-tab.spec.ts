@@ -1012,7 +1012,8 @@ for (const scene of ["unproven", "openai", "new"] as const) {
       });
       await releaseAnswers(page);
       const tab = page.getByRole("region", { name: "Агент", exact: true });
-      const warning = "adehq не знает, кто оплачивает работу.";
+      const firstSentence =
+        "Не удалось подтвердить, что работа спишется с подписки.";
       const start = page
         .locator(".stopped-role")
         .getByRole("button", { name: "Запустить", exact: true });
@@ -1032,14 +1033,18 @@ for (const scene of ["unproven", "openai", "new"] as const) {
           }),
         });
         await expect(action).toContainText(account.label);
-        await expect(action.getByText(warning, { exact: true })).toHaveCount(0);
+        await expect(action.getByText(firstSentence)).toHaveCount(0);
       } else if (scene === "unproven") {
+        const warning =
+          "Не удалось подтвердить, что работа спишется с подписки. Проверьте вход в «Аккаунтах» или начните новый разговор.";
         await expect(tab.getByText(warning, { exact: true })).toBeVisible();
-        await expect(start).toHaveAccessibleDescription(new RegExp(warning));
+        await expect(start).toHaveAccessibleDescription(
+          `Продолжится на «${account.label}», это аккаунт агента ${warning}`,
+        );
         await expect(start).toBeEnabled();
       } else {
         await expect(start).toBeEnabled();
-        await expect(tab.getByText(warning, { exact: true })).toHaveCount(0);
+        await expect(tab.getByText(firstSentence)).toHaveCount(0);
       }
       expect(await sentTimes(page, "agent.relaunch")).toBe(0);
     },
@@ -1114,7 +1119,7 @@ test(
     await expect(start).toBeEnabled();
     await expect(tab).toContainText("Аккаунт платный: работа тратит деньги.");
     await expect(tab).not.toContainText(
-      "adehq не знает, кто оплачивает работу.",
+      "Не удалось подтвердить, что работа спишется с подписки.",
     );
     expect(await sentTimes(page, "agent.relaunch")).toBe(0);
   },

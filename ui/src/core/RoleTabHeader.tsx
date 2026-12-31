@@ -1094,7 +1094,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
     const warning =
       unknown && !payerPending()
         ? strings.core.launchAccount.maybePaidStart
-        : conversationPayerWarning(payer, account);
+        : conversationPayerWarning(payer, account, {
+            client: "codex",
+            resume: true,
+          });
     return (
       [warning, warning !== accountCost ? accountCost : undefined]
         .filter(Boolean)
@@ -1707,14 +1710,17 @@ function createRoleTab(props: RoleTabHeaderProps) {
     if (reset) {
       // That the limit refused again is the whole line; any other obstacle follows it.
       const refused = refusedAgain(reset);
+      const payer = payerUnknown(reset);
       const line = refused
         ? text.limitRefusedAgain(canGoOn())
-        : (reset.by_room ? text.limitRoom : text.limitReset)(
-            currentAccountLabel(),
-            canGoOn(),
-          );
+        : payer
+          ? text.limitPayer(currentAccountLabel(), reset.by_room === true)
+          : (reset.by_room ? text.limitRoom : text.limitReset)(
+              currentAccountLabel(),
+              canGoOn(),
+            );
       const why = refused ? undefined : restartObstacle(reset, agent().client);
-      const more = payerUnknown(reset) ?? (why && text.notRestarted(why));
+      const more = payer ?? (why && text.notRestarted(why));
       return {
         line: more ? `${line} ${more}` : line,
         restore: false,
@@ -2755,7 +2761,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
       accountPlan.mode() === "none"
         ? resolutions.resume.shown()?.resolution.paid_elsewhere
         : launchPreviews.resume.preview()?.paid_elsewhere;
-    return conversationPayerWarning(payer, sessionCostAccount(session));
+    return conversationPayerWarning(payer, sessionCostAccount(session), {
+      client: agent().session.client,
+      resume: true,
+    });
   };
   const sessionCost = (session: LaunchSession) =>
     [payerWarning(session), accountCostHint(sessionCostAccount(session))]

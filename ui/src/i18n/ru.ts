@@ -271,13 +271,16 @@ const paidWork = {
 const quoted = (names: readonly string[]): string =>
   new Intl.ListFormat("ru").format(names.map((name) => `«${name}»`));
 
-/** The first half of the sentence, up to who pays. */
-function payerUnknown({ kind, path, variable }: Common_PaidElsewhere): string {
+const subscriptionUnconfirmed =
+  "Не удалось подтвердить, что работа спишется с подписки.";
+
+/** The payer explanation when a file or variable can be named. */
+function payerDetails({ kind, path, variable }: Common_PaidElsewhere) {
   const so = "adehq не знает, кто оплачивает работу";
   const place = path
     ? `В файле настроек ${path}`
     : variable && `В окружении компьютера (${variable})`;
-  if (!place) return so;
+  if (!place) return;
   if (kind === "unreadable")
     return `Файл настроек ${path} не читается, поэтому ${so}`;
   const other = kind === "address" ? "адрес сервиса" : "способ оплаты";
@@ -2167,6 +2170,8 @@ export const ru: typeof en = {
       /** The role's state while its limit has reset and it stands (ADE-529). */
       limitWasReset: "Лимит сброшен",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
+      limitPayer: (account: string | null, room: boolean) =>
+        `Лимит аккаунта${account ? ` «${account}»` : ""} ${room ? "снова свободен" : "сброшен"}.`,
       limitReset: (account: string | null, restart: boolean) =>
         `Лимит аккаунта${account ? ` «${account}»` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
       /** The same where the account shows room and no announced reset is over (ADE-987). */
@@ -2601,6 +2606,8 @@ export const ru: typeof en = {
         resumed_idle: "Сессия возобновлена, напишите агенту",
         limit_reset: "Лимит сброшен, напишите агенту",
         limit_room: "Лимит снова свободен, напишите агенту",
+        limit_reset_payer: "Лимит сброшен, запустите агента",
+        limit_room_payer: "Лимит снова свободен, запустите агента",
         limit_refused: "Лимит отказал снова, напишите агенту",
         try_failed: "попытка после сброса лимита не удалась, запустите агента",
       },
@@ -3343,6 +3350,8 @@ export const ru: typeof en = {
     limitReset: (role: string) => `${role}: лимит сброшен, напишите агенту`,
     limitRoom: (role: string) =>
       `${role}: лимит снова свободен, напишите агенту`,
+    limitResetPayer: (role: string) => `${role}: лимит сброшен`,
+    limitRoomPayer: (role: string) => `${role}: лимит снова свободен`,
     limitRefused: (role: string) =>
       `${role}: лимит отказал снова, напишите агенту`,
     tryFailed: (role: string) =>
@@ -3359,9 +3368,24 @@ export const ru: typeof en = {
      * names the file or the variable, never a value from there.
      */
     payer: {
-      unknown: (named: Common_PaidElsewhere) => `${payerUnknown(named)}.`,
-      notStarted: (named: Common_PaidElsewhere) =>
-        `${payerUnknown(named)}, и сам агента не запускает. ${named.kind === "unreadable" ? "Проверьте файл или запустите агента сами." : "Запустите его сами."}`,
+      unknown: (payer: Common_PaidElsewhere) => {
+        const details = payerDetails(payer);
+        return details ? `${details}.` : subscriptionUnconfirmed;
+      },
+      resumeCodex: "Проверьте вход в «Аккаунтах» или начните новый разговор.",
+      retry: "Проверьте вход в «Аккаунтах» и повторите.",
+      signInClaude: "Войдите в Claude Code с подпиской.",
+      notStarted: (payer: Common_PaidElsewhere) => {
+        const details = payerDetails(payer);
+        const why = details
+          ? `${details}, и`
+          : subscriptionUnconfirmed + " adehq";
+        const action =
+          payer.kind === "unreadable"
+            ? "Проверьте файл или запустите агента сами."
+            : "Запустите его сами.";
+        return `${why} сам агента не запускает. ${action}`;
+      },
       letterKept: (role: string) => `${role}: есть письмо`,
       letterByKey:
         "Работу здесь оплачивает ключ, поэтому агент прочитает письмо, когда вы ему напишете или запустите его.",
@@ -5450,6 +5474,8 @@ export const ru: typeof en = {
         resumed_idle: "сессия возобновлена, нужно сообщение",
         limit_reset: "лимит сброшен, нужно сообщение",
         limit_room: "лимит снова свободен, нужно сообщение",
+        limit_reset_payer: "лимит сброшен, ждёт вас",
+        limit_room_payer: "лимит снова свободен, ждёт вас",
         limit_refused: "лимит отказал снова, нужно сообщение",
         try_failed: "попытка не удалась, запустите агента",
         unread: "есть непрочитанные письма",
@@ -8845,7 +8871,6 @@ export const ru: typeof en = {
       reapList: "Кого убрать",
       reasons: {
         api_account: "аккаунт с оплатой за использование",
-        payer_unknown: "неизвестно, кто оплачивает работу",
         overage_account: paidWork.title,
         unmeasured_limit:
           "расход подписки не измерить, а у проекта стоит предел",
@@ -8856,7 +8881,10 @@ export const ru: typeof en = {
         local_server: "ваш сервер моделей",
         cli_session: "доступ из командной строки на неделю",
         strictness: "меняет, как строго работают агенты",
-      } satisfies Record<Common_ControlApprovalReason, string>,
+      } satisfies Record<
+        Exclude<Common_ControlApprovalReason, "payer_unknown">,
+        string
+      >,
       /** The reasons as the closed row names them, beside who asks. */
       tags: {
         api_account: "оплата за использование",
