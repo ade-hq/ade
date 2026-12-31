@@ -262,6 +262,12 @@
   background: var(--tone);
 }
 
+/* ADE-1208: the round and the time of a hand-in, under its words. */
+.agent-row-round {
+  display: block;
+  font-size: var(--text-xs);
+}
+
 .agent-state:is([data-tone="warn"], [data-tone="danger"]) {
   color: var(--tone);
 }
@@ -2098,11 +2104,14 @@
   row-gap: var(--space-1);
 }
 
-.roster-start > .role-tab-action > button.primary {
+.roster-start > .role-tab-action > button:is(.primary, [data-settled]) {
   max-inline-size: 100%;
 }
 
-.roster-start > .role-tab-action > button.primary .role-action-label {
+.roster-start
+  > .role-tab-action
+  > button:is(.primary, [data-settled])
+  .role-action-label {
   white-space: normal;
 }
 

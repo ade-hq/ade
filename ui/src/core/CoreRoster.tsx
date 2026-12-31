@@ -57,6 +57,7 @@ import {
   RoleTabHeader,
   roleStateLabel,
 } from "./RoleTabHeader";
+import { handedIn, handedInRound } from "./handed-in";
 import { ownerStandingMail } from "../waiting/unread";
 import { DeafMark } from "./DeafMark";
 import { useControlActions } from "./ApprovalRows";
@@ -320,6 +321,8 @@ function RoleRow(props: {
       back && back.kind === "held" && back.reason === "claude_copy_approval"
     );
   };
+  const hand = () =>
+    props.gone ? undefined : handedIn(props.terminal, recovery());
   const stateCell = () => (
     <span id={stateId} class="agent-row-state">
       <span
@@ -339,6 +342,9 @@ function RoleRow(props: {
           </Show>
         </span>
       </span>
+      <Show when={hand()}>
+        {(done) => <span class="agent-row-round">{handedInRound(done())}</span>}
+      </Show>
     </span>
   );
   const runsOnCells = () => (

@@ -196,7 +196,10 @@
   cursor: not-allowed;
 }
 
-.global-roster-relaunch > .role-tab-action > button.primary .role-action-label {
+.global-roster-relaunch
+  > .role-tab-action
+  > button:is(.primary, [data-settled])
+  .role-action-label {
   white-space: normal;
 }
 
