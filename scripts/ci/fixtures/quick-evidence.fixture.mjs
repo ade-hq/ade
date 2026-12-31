@@ -518,6 +518,10 @@ test("Linux integration targets run once per build and a missing target is refus
     "--test=search",
     "--test=claude_adapter",
   ]);
+  assert.deepEqual(
+    [flags(renamed["loopback-library"]), flags(renamed["loopback-rest"])],
+    [[], ["--test=claude_adapters", "--test=search"]],
+  );
   assert.deepEqual(flags(partsOf(names, ["claude_adapter"]).rest), [
     "--test=ade_cli",
     "--test=claude_adapter",
