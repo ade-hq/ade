@@ -2285,7 +2285,8 @@ test(
 test(
   "the start hint yields to its refusal and returns when it clears in the row and tab",
   { tag: "@webkit" },
-  async ({ page }) => {
+  async ({ page }, info) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
     const tab = stopped(1, "Разработчик");
     const accountWords = ru.core.launchAccount;
     const hint = "Нажмите, чтобы отдать выбор adehq или сменить аккаунт.";
@@ -2334,6 +2335,7 @@ test(
       .click();
     await expect(tabRefusal).toContainText(accountWords.reasons.ceiling);
     await expect(tabHint).toHaveCount(0);
+    await shot(page, { path: info.outputPath("ade-1226-ru-1440-refusal.png") });
     await tabRefusal
       .getByRole("button", { name: accountWords.chooseAnother })
       .click();

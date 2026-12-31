@@ -6885,6 +6885,23 @@ for (const [language, width, overage] of [
   test(`ADE-1226 Show output stays under the pointer ${language} ${width} ${overage}`, async ({
     page,
   }, info) => {
+    info.annotations.push(
+      {
+        type: "why-widths",
+        description:
+          "A narrow card wraps the cost, a wide one wraps a long account name.",
+      },
+      {
+        type: "why-languages",
+        description:
+          "Russian and English have different line breaks under the buttons.",
+      },
+      {
+        type: "why-engines",
+        description:
+          "The pointer must hit Show output after the late answer in both engines.",
+      },
+    );
     await page.emulateMedia({ reducedMotion: "reduce" });
     const account: Common_Account = {
       ...legacyIncluded,
@@ -6992,7 +7009,12 @@ for (const [language, width, overage] of [
         .soft(card.locator(".role-launch-cost + button").and(check))
         .toBeVisible();
       await expect
-        .soft(tab.locator(".role-tab-header").locator(check))
+        .soft(
+          tab.locator(".role-tab-header").getByRole("button", {
+            name: catalogs[language].accounts.extraCharges.check,
+            exact: true,
+          }),
+        )
         .toHaveCount(0);
     }
     await expect(
@@ -8154,16 +8176,12 @@ test("ADE-1170 Continue checks charges on the threshold-stopped account at 390 @
     .or(card.getByRole("button", { name: view.role.start, exact: true }));
   await expect(press).toBeEnabled();
   const warning = view.words.overageUnknown(account.label);
-  const worker = page.getByRole("region", {
-    name: "Saved worker",
-    exact: true,
-  });
-  await expect(worker.getByText(warning, { exact: true })).toBeVisible();
+  await expect(card.getByText(warning, { exact: true })).toBeVisible();
   await expect(press).toHaveAccessibleDescription(
     /Not checked: whether “Codex 1” charges extra/,
   );
   await expect(
-    worker.getByRole("button", {
+    card.getByRole("button", {
       name: en.accounts.extraCharges.check,
       exact: true,
     }),

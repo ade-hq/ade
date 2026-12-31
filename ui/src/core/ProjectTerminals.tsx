@@ -187,9 +187,13 @@ function StoppedCard(props: {
   disabled: boolean;
   onToggle: () => void;
   buttonRef: (element: HTMLButtonElement) => void;
-  startRef: (element: HTMLDivElement) => void;
-  notesRef: (element: HTMLDivElement) => void;
+  startRef: (element: HTMLDivElement | undefined) => void;
+  notesRef: (element: HTMLDivElement | undefined) => void;
 }) {
+  onCleanup(() => {
+    props.startRef(undefined);
+    props.notesRef(undefined);
+  });
   const recovery = useRoleRecovery(() => props.terminal.agent?.role_id);
   const failedGeneration = () => {
     const { exit, agent, id, generation } = props.terminal;

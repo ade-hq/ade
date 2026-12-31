@@ -2804,39 +2804,39 @@ function createRoleTab(props: RoleTabHeaderProps) {
     setCheckingCharges(accountId);
   };
   const checkChargesAction = () => (
-    <>
-      <Show when={!moveNotice() ? checkStartCharges() : undefined}>
-        {(id) => (
-          <button
-            type="button"
-            class={[
-              "ov-button",
-              { "roster-charge-check": Boolean(props.rosterStart) },
-            ]}
-            aria-haspopup="dialog"
-            onClick={({ currentTarget }) => openCharges(currentTarget, id())}
-          >
-            {strings.accounts.extraCharges.check}
-          </button>
-        )}
-      </Show>
-      <Show when={checkingCharges() ? props.controls.accounts() : undefined}>
-        {(actions) => (
-          <ExtraChargesDialog
-            actions={actions()}
-            accountId={checkingCharges()}
-            onClose={() => {
-              setCheckingCharges(undefined);
-              onSettled(() =>
-                (chargesOpener?.isConnected ? chargesOpener : section)?.focus({
-                  preventScroll: true,
-                }),
-              );
-            }}
-          />
-        )}
-      </Show>
-    </>
+    <Show when={!moveNotice() ? checkStartCharges() : undefined}>
+      {(id) => (
+        <button
+          type="button"
+          class={[
+            "ov-button",
+            { "roster-charge-check": Boolean(props.rosterStart) },
+          ]}
+          aria-haspopup="dialog"
+          onClick={({ currentTarget }) => openCharges(currentTarget, id())}
+        >
+          {strings.accounts.extraCharges.check}
+        </button>
+      )}
+    </Show>
+  );
+  const chargesDialog = () => (
+    <Show when={checkingCharges() ? props.controls.accounts() : undefined}>
+      {(actions) => (
+        <ExtraChargesDialog
+          actions={actions()}
+          accountId={checkingCharges()}
+          onClose={() => {
+            setCheckingCharges(undefined);
+            onSettled(() =>
+              (chargesOpener?.isConnected ? chargesOpener : section)?.focus({
+                preventScroll: true,
+              }),
+            );
+          }}
+        />
+      )}
+    </Show>
   );
   const startDescription = (includeAccount = true) =>
     [
@@ -2915,7 +2915,12 @@ function createRoleTab(props: RoleTabHeaderProps) {
   const startLine = () => ({
     action: startActionProps(),
     primaryStartsFresh,
-    checkCharges: checkChargesAction,
+    checkCharges: () => (
+      <>
+        {checkChargesAction()}
+        {chargesDialog()}
+      </>
+    ),
     selectedAccount() {
       const line = startHint();
       if (!line || startReason()) return undefined;
@@ -4236,6 +4241,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
       <Show when={props.stoppedNotesMount} keyed fallback={launchNotes()}>
         {(mount) => <Portal mount={mount}>{launchNotes()}</Portal>}
       </Show>
+      {chargesDialog()}
       <Show when={props.terminal.state === "exited" && props.heldTask}>
         {(task) => (
           <div class="role-tab-limit">

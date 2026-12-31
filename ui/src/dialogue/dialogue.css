@@ -122,6 +122,16 @@
   margin-block: 0;
 }
 
+/* A column uses align-self across the pane. Keep both blocks on the same axis. */
+@media (min-width: 64rem), (min-width: 44rem) and (max-height: 42rem) {
+  .terminal-panel
+    > .role-view
+    > .role-view-terminal:not(:has(> .transcript-drawer))
+    > .stopped-role {
+    align-self: center;
+  }
+}
+
 .stopped-answer {
   min-inline-size: 0;
 }
@@ -163,6 +173,7 @@
 
 .role-view-terminal:has(> .stopped-answer):not(:has(> .transcript-drawer))
   > .stopped-role {
+  align-self: center;
   margin-block: 0;
 }
 
