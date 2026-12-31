@@ -677,6 +677,14 @@ for (const language of ["en", "ru"] as const) {
         await expect(transcript).toContainText("Earlier error");
         await expect(transcript).toContainText("os error 30");
         await expect(transcript).toContainText("Neutral final line");
+        if (width === 390) {
+          const pane = page.locator(".role-view-terminal:visible");
+          const cardBox = (await card.boundingBox())!;
+          const paneBox = (await pane.boundingBox())!;
+          expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(
+            Math.min(width, paneBox.x + paneBox.width),
+          );
+        }
         if (browserName === "webkit") {
           await shot(page, {
             path: info.outputPath(`ade-1207-output-${language}-${width}.png`),

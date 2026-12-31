@@ -104,7 +104,7 @@ pub const PROJECTS: &str = "z-projects";
 /// The core of a scratch home. It stops with this value.
 pub struct Core {
     child: Child,
-    platform: Platform,
+    pub platform: Platform,
     link: Option<Link>,
     pub root: PathBuf,
     _scratch: TempDir,

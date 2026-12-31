@@ -180,6 +180,11 @@
   font-size: var(--text-xs);
 }
 
+/* A long line in the transcript must not widen the stopped card's grid track. */
+.role-view-terminal:has(> .transcript-drawer) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .role-view-terminal > .transcript-drawer {
   display: flex;
   flex-direction: column;
