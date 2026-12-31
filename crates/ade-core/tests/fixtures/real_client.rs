@@ -181,6 +181,53 @@ impl Core {
         core
     }
 
+    /// ADE-1216 probe: the core as installed for the user who runs the case, with nothing
+    /// overridden: HOME as the account record spells it, the XDG folders below it and the user's
+    /// own runtime directory. Only for a disposable user.
+    pub fn start_installed(client: &str, vendor: &Path) -> Self {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert_ne!(
+            home.canonicalize().unwrap(),
+            home,
+            "HOME is not behind a link"
+        );
+        assert_eq!(ade_platform::recorded_home().as_ref(), Some(&home));
+        let platform = ade_platform::native(PlatformConfig::default()).unwrap();
+        let (bin, projects) = (home.join("bin"), home.join(PROJECTS));
+        for dir in [&bin, &projects, &platform.paths.dirs().config] {
+            platform.paths.ensure_private_dir(dir).unwrap();
+        }
+        let config = format!("config_version = 1\nprojects_root = {}\n", json!(projects));
+        fs::write(platform.paths.dirs().config.join("config.toml"), config).unwrap();
+        fs::copy(vendor, bin.join(client)).unwrap();
+        let profile = format!("export PATH=\"{}:$PATH\"\n", bin.display());
+        fs::write(home.join(".profile"), profile).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_ade-core"))
+            .arg("--service")
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .env("SHELL", "/bin/bash")
+            .stdin(Stdio::null())
+            .stderr(File::create(home.join("core.log")).unwrap())
+            .spawn()
+            .unwrap();
+        let mut core = Self {
+            child,
+            platform,
+            link: None,
+            root: home,
+            _scratch: tempfile::tempdir().unwrap(),
+        };
+        core.link = Some(Link::open(&core.platform));
+        core.until("the core is ready", |core| {
+            let status = core.read("core.status", json!({}));
+            (status["core"]["state"] == "ready").then(|| {
+                assert_eq!(status["control"]["available"], true, "no unit: {status}");
+            })
+        });
+        core
+    }
+
     pub fn read(&mut self, op: &str, args: Value) -> Value {
         self.link.as_mut().unwrap().call(op, args, None)
     }

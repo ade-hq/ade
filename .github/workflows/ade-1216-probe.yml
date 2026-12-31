@@ -1,0 +1,177 @@
+name: ADE-1216 probe
+
+# One-off, never merged. The linked-home sandbox cases and one Codex start through the real core,
+# on the head and on the same head with the rule removed. A stand-in model provider on loopback:
+# no account, no sign-in, nothing to pay.
+on:
+  push:
+    branches: ["real/ade-1216-**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  check:
+    name: Compile ${{ matrix.arm }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [head, red]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Make the arm
+        run: bash .github/ade-1216/arm.sh ${{ matrix.arm }}
+      - name: Install the build tools
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build sandbox user-bus
+      - name: Build the web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Check the types of both case files
+        run: >-
+          cargo clippy --locked -p ade-core --features test-loopback,sandbox
+          --test worktree_sandbox --test codex_real -- -D warnings
+
+  run:
+    name: Run ${{ matrix.arm }}
+    needs: check
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [head, red]
+    env:
+      ARM: ${{ matrix.arm }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Make the arm
+        run: bash .github/ade-1216/arm.sh "$ARM"
+      - name: Download the official Codex build and check its hash
+        env:
+          VERSION: "0.180.0"
+          SHA256: 5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008
+        run: |
+          name=codex-x86_64-unknown-linux-musl
+          url=https://github.com/openai/codex/releases/download/rust-v$VERSION/$name.tar.gz
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' "$url" -o "$RUNNER_TEMP/codex.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/codex.tar.gz" | sha256sum --check --strict
+          sudo install -d -o "$(id -un)" -m 755 /opt/ade-probe /opt/ade-probe-target
+          mkdir "$RUNNER_TEMP/codex"
+          tar -xzf "$RUNNER_TEMP/codex.tar.gz" -C "$RUNNER_TEMP/codex" "$name"
+          install -m 755 "$RUNNER_TEMP/codex/$name" /opt/ade-probe/codex
+      - name: Install the build tools
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build sandbox user-bus
+      - name: Build the web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      # Outside the runner's home, which the second user cannot read: the core's path is built in.
+      - name: Build the core and the cases
+        env:
+          CARGO_TARGET_DIR: /opt/ade-probe-target
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox \
+            --test worktree_sandbox --test codex_real --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          for name in worktree_sandbox codex_real; do
+            path=$(jq -r --arg name "$name" \
+              'select(.target.name? == $name and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+            [[ -x $path ]]
+            echo "${name^^}=$path" >> "$GITHUB_ENV"
+          done
+
+      - name: Run the sandbox cases
+        shell: bash
+        run: |
+          cd crates/ade-core
+          names=(linux::claude_default_home_starts_behind_a_linked_home
+            linux::codex_home_starts_behind_a_linked_home)
+          # Without the rule the first line of the check answers every arm of this one.
+          [[ $ARM != head ]] || names+=(linux::linked_home_still_refuses_redirected_paths)
+          wrong=0
+          for name in "${names[@]}"; do
+            log="$RUNNER_TEMP/$ARM-${name##*::}.log"
+            status=0
+            CI=true RUST_BACKTRACE=1 "$WORKTREE_SANDBOX" --exact "$name" --nocapture > "$log" 2>&1 || status=$?
+            cat "$log"
+            if [[ $ARM == head ]]; then
+              { [[ $status == 0 ]] && grep -qF 'test result: ok. 1 passed' "$log"; } || wrong=1
+            else
+              { [[ $status != 0 ]] && grep -qF 'SetupError("A sandbox path was moved or redirected")' "$log"; } || wrong=1
+            fi
+          done
+          exit "$wrong"
+
+      - name: Start Codex through the core as a user with a linked home
+        if: ${{ !cancelled() && env.CODEX_REAL != '' }}
+        shell: bash
+        run: |
+          sudo install -d -m 755 /var/ade-homes
+          sudo ln -s var/ade-homes /ade-homes
+          sudo useradd --create-home --home-dir /ade-homes/linked --shell /bin/bash adelinked
+          getent passwd adelinked
+          readlink -f /ade-homes/linked
+          uid=$(id -u adelinked)
+          runtime=/run/user/$uid
+          sudo loginctl enable-linger adelinked
+          for ((attempt = 0; attempt < 100; attempt++)); do
+            ! sudo test -S "$runtime/bus" || break
+            sleep 0.1
+          done
+          sudo test -S "$runtime/bus"
+          cat > /opt/ade-probe/cases.sh <<'EOS'
+          set -euo pipefail
+          cd "$HOME"
+          if curl --silent --max-time 5 https://github.com > /dev/null; then
+            echo '::error title=Wrong setup::the case can reach the network'
+            exit 1
+          fi
+          "$CASES" --ignored --exact codex_starts_behind_a_linked_recorded_home_in_real_worktree_sandbox --nocapture
+          EOS
+          log="$RUNNER_TEMP/$ARM-core.log"
+          status=0
+          sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u adelinked -H -- env "$@"' probe \
+            CI=true PATH=/usr/local/bin:/usr/bin:/bin \
+            XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
+            CASES="$CODEX_REAL" ADE_CODEX=/opt/ade-probe/codex RUST_BACKTRACE=1 \
+            systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
+            bash /opt/ade-probe/cases.sh 2>&1 | tee "$log" || status=$?
+          if [[ $ARM == head ]]; then
+            [[ $status == 0 ]] && grep -qF 'test result: ok. 1 passed' "$log"
+          else
+            [[ $status != 0 ]]
+            grep -qF 'tests/fixtures/real_client.rs:95:9' "$log"
+            grep -qF 'A sandbox path was moved or redirected' "$log"
+            grep -qF 'sandbox_setup_failed' "$log"
+          fi
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1216-${{ matrix.arm }}
+          path: ${{ runner.temp }}/${{ matrix.arm }}-*.log
+          if-no-files-found: ignore

@@ -504,6 +504,38 @@ fn codex_linked_storage_protects_parent_and_other_accounts() {
     }
 }
 
+#[test]
+#[ignore = "ADE-1216 probe: needs a disposable user whose recorded home is behind a link"]
+fn codex_starts_behind_a_linked_recorded_home_in_real_worktree_sandbox() {
+    assert_eq!(ade_platform::host_os(), ade_platform::HostOs::Linux);
+    let vendor = std::env::var("ADE_CODEX").expect("ADE_CODEX is set by the probe workflow");
+    let core = Core::start_installed("codex", Path::new(&vendor));
+    let home = core.root.join("codex-home");
+    fs::create_dir(&home).unwrap();
+    let mut bench = Bench {
+        core,
+        account: Value::Null,
+        home,
+        provider: model(),
+    };
+    bench.own_settings("cli_auth_credentials_store = 'file'\n");
+    bench.account = bench.core.write(
+        "account.register",
+        json!({"client": "codex", "path": bench.home, "kind": "subscription"}),
+    )["account"]["id"]
+        .clone();
+    let project = bench.core.project("linked");
+    let tree = bench.core.write(
+        "worktree.create",
+        json!({"project_id": project, "task": "linked-home",
+            "branch": {"name": "linked-home", "mode": "new"}, "base": {"ref": "main"}}),
+    )["worktree"]
+        .clone();
+    let started = linked_start(&mut bench, &project, &tree);
+    assert_eq!(started["terminal"]["agent"]["sandbox"], "worktree");
+    bench.turn(started, 1);
+}
+
 fn refused(core: &Core, op: &str, args: Value) -> Value {
     let reply = request(core, op, args);
     assert_eq!(reply["ok"], false, "{op}: {reply}");
