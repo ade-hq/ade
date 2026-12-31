@@ -32,7 +32,6 @@ const tests = macOSTests({
       targets: [
         target("ade_core", "lib"),
         target("ade-core", "bin"),
-        // Linux runs these two beside the library; macOS has no such part.
         target("claude_adapter", "test"),
         target("ade_cli", "test"),
         target("search", "test"),
@@ -144,13 +143,11 @@ const listsOf = (builds) =>
 
 test("the four macOS jobs share the library tests, and a new module runs without the loopback", () => {
   const lists = listsOf(built);
-  assert.deepEqual(lists.loopback.run, [ordinary]);
+  assert.deepEqual(lists.loopback.run, [ordinary, move, restart]);
   assert.deepEqual(lists["loopback-rest"].run, [
     both[2],
     both[3],
     paid,
-    move,
-    restart,
     loopbackOnly,
   ]);
   assert.deepEqual(lists.control.run, [both[4]]);

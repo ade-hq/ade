@@ -223,12 +223,12 @@ export function macOSTests({ packages }) {
     },
     loopback: {
       build: coreWithLoopback,
-      filter: standingFilter(loopback),
+      filter: loopback.standingPaths,
       rest: [],
     },
     "loopback-rest": {
       build: coreWithLoopback,
-      filter: [...macOSLoopbackPaths, ...standingInSecond(loopback)],
+      filter: macOSLoopbackPaths,
       rest: loopbackRest(coreOf(packages)),
     },
   };
