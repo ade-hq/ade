@@ -1257,6 +1257,17 @@ fn sandbox_launch_preflight(
 ) -> Result<()> {
     let client = plan.generation.binding.client;
     sandbox_account_preflight(service, mode, store, client, account)?;
+    sandbox_storage_preflight(service, mode, store, plan, account)
+}
+
+pub(super) fn sandbox_storage_preflight(
+    service: &Service,
+    mode: SandboxMode,
+    store: &Store,
+    plan: &LaunchPlan,
+    account: Option<&str>,
+) -> Result<()> {
+    let client = plan.generation.binding.client;
     if client != AccountClient::Codex || !real_sandbox(service, mode) {
         return Ok(());
     }

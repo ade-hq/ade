@@ -501,6 +501,12 @@ fn codex_linked_storage_protects_parent_and_other_accounts() {
 }
 
 fn refused(core: &Core, op: &str, args: Value) -> Value {
+    let reply = request(core, op, args);
+    assert_eq!(reply["ok"], false, "{op}: {reply}");
+    reply["error"].clone()
+}
+
+fn request(core: &Core, op: &str, args: Value) -> Value {
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         runtime::Builder,
@@ -544,10 +550,8 @@ fn refused(core: &Core, op: &str, args: Value) -> Value {
         "client": {"name": "real-client", "version": "1"},
         "features": ["agents", "accounts", "control", "tasks"]}));
     assert_eq!(welcome["t"], "welcome", "{welcome}");
-    let reply = exchange(json!({"t": "req", "id": 1, "op": op,
-        "op_id": uuid::Uuid::now_v7(), "args": args}));
-    assert_eq!(reply["ok"], false, "{op}: {reply}");
-    reply["error"].clone()
+    exchange(json!({"t": "req", "id": 1, "op": op,
+        "op_id": uuid::Uuid::now_v7(), "args": args}))
 }
 
 #[test]
@@ -637,6 +641,294 @@ fn codex_linked_storage_refuses_before_vendor_spawn() {
             _ => unreachable!(),
         }
     }
+}
+
+enum HandoverStorage {
+    MissingArchive,
+    ForeignSqlite,
+}
+
+fn handover_storage_refusal(storage: HandoverStorage, after_admission: bool) {
+    let (mut bench, default, project, tree) = linked_home();
+    bench.core.read(
+        "project.set_agent_mode",
+        json!({"project_id": project, "mode": "team"}),
+    );
+    let source_home = bench.core.root.join("home/codex-outgoing");
+    fs::create_dir(&source_home).unwrap();
+    let settings = fs::read_to_string(bench.home.join("config.toml")).unwrap();
+    let mut settings: toml::Table = toml::from_str(&settings).unwrap();
+    settings.remove("sqlite_home");
+    fs::write(source_home.join("config.toml"), settings.to_string()).unwrap();
+    let source_account = bench.core.write(
+        "account.register",
+        json!({"client": "codex", "path": source_home, "kind": "subscription"}),
+    )["account"]["id"]
+        .clone();
+    let task = bench.core.write(
+        "task.create",
+        json!({"project_id": project, "kind": "research", "title": "Handover task"}),
+    )["task"]
+        .clone();
+    let task_id = &task["id"];
+    let mut start = linked_start_args(&bench, &project, &tree);
+    start["account_id"] = source_account;
+    start["sandbox"] = json!("off");
+    let started = bench.core.write("agent.start", start);
+    let mut source = Bench {
+        core: bench.core,
+        account: bench.account,
+        home: source_home,
+        provider: bench.provider,
+    };
+    let first = source.turn(started, 1);
+    let assignment = source.core.write(
+        "task.dispatch",
+        json!({"task_id": task_id, "purpose": "work",
+            "to": {"kind": "role", "role_id": first.started["role"]["id"]}}),
+    );
+    let terminal = &first.started["terminal"];
+    let before = source.core.tab(&terminal["id"]);
+    assert_eq!(before["state"], "running", "{before}");
+    assert!(!before["process"].is_null(), "{before}");
+    let events_args = json!({"task_id": task_id});
+    let task_args = json!({"task": {"task_id": task_id}});
+    let approval_args = json!({"project_id": project});
+    let task_before = source.core.read("task.get", task_args.clone());
+    assert_eq!(
+        task_before["task"]["holder"]["assignment_id"], assignment["assignment_id"],
+        "{task_before}"
+    );
+    assert!(!assignment["assignment_id"].is_null());
+    let events_before = source.core.read("task.events", events_args.clone());
+    let approvals_before = source
+        .core
+        .read("control.approval.list", approval_args.clone());
+
+    let foreign = source.core.root.join("foreign-sqlite");
+    fs::create_dir(&foreign).unwrap();
+    let target_home = bench.home;
+    let break_storage = || match storage {
+        HandoverStorage::MissingArchive => {
+            fs::rename(
+                default.join("archived_sessions"),
+                default.join("saved-archive"),
+            )
+            .unwrap();
+        }
+        HandoverStorage::ForeignSqlite => {
+            // Change the successor's config without changing the running account.
+            let mut settings: toml::Table =
+                toml::from_str(&fs::read_to_string(target_home.join("config.toml")).unwrap())
+                    .unwrap();
+            settings.insert(
+                "sqlite_home".into(),
+                toml::Value::String(foreign.display().to_string()),
+            );
+            fs::write(target_home.join("config.toml"), settings.to_string()).unwrap();
+        }
+    };
+    let args = json!({
+        "role_id": first.started["role"]["id"], "expect_generation": terminal["generation"],
+        "session": "new", "client": "codex", "account_id": source.account,
+        "sandbox": "worktree", "handover": {"confirm": true, "note": "skip"}
+    });
+    let reply = if after_admission {
+        let markers = PathBuf::from(
+            std::env::var_os("ADE_1207_STOP_MARKERS").expect("carrier configures the stop pause"),
+        );
+        let reached = markers.join("handover_stopping.reached");
+        let go = markers.join("handover_stopping.go");
+        assert!(!reached.exists() && !go.exists(), "stale stop markers");
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                while !reached.exists() {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "pre-stop pause was never reached"
+                    );
+                    thread::sleep(Duration::from_millis(20));
+                }
+                break_storage();
+                fs::write(&go, []).unwrap();
+            });
+            let reply = request(&source.core, "agent.relaunch", args);
+            worker.join().unwrap();
+            reply
+        })
+    } else {
+        break_storage();
+        request(&source.core, "agent.relaunch", args)
+    };
+    let after = source.core.tab(&terminal["id"]);
+    let events_after = source.core.read("task.events", events_args);
+    let task_after = source.core.read("task.get", task_args);
+    let approvals_after = source.core.read("control.approval.list", approval_args);
+    let roles = source
+        .core
+        .read("role.list", json!({"project_id": project}));
+    let role = roles["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["id"] == first.started["role"]["id"])
+        .unwrap();
+    let handover = &role["handover"];
+    let (reason, name, wording) = match storage {
+        HandoverStorage::MissingArchive => (
+            "missing",
+            "archived_sessions",
+            "The folder “archived_sessions” that this account links to is not on the disk.",
+        ),
+        HandoverStorage::ForeignSqlite => (
+            "setting",
+            "sqlite_home",
+            "Codex keeps its database elsewhere (setting sqlite_home), where the sandbox gives no access.",
+        ),
+    };
+    eprintln!(
+        "handover storage: stage={} reason={reason} reply_ok={} code={} admitted={} phase={} generation={} state={} same_process={} same_task={} same_task_events={} same_approvals={}",
+        if after_admission {
+            "pre-stop"
+        } else {
+            "admission"
+        },
+        reply["ok"],
+        reply["error"]["code"],
+        reply["error"]["admitted"],
+        handover["phase"],
+        after["generation"],
+        after["state"],
+        after["process"] == before["process"],
+        task_after == task_before,
+        events_after == events_before,
+        approvals_after == approvals_before,
+    );
+    assert_eq!(
+        reply["ok"], false,
+        "handover must refuse at the storage check"
+    );
+    let error = &reply["error"];
+    assert_eq!(error["code"], "spawn_failed", "{error}");
+    assert_eq!(error["admitted"], after_admission, "{error}");
+    assert_eq!(error["details"]["what"], "codex_sandbox_storage", "{error}");
+    assert_eq!(error["details"]["reason"], reason, "{error}");
+    assert_eq!(error["details"]["storage"], name, "{error}");
+    assert_eq!(
+        error["message"],
+        format!("{wording} Start the agent with --sandbox off or on another account.")
+    );
+    if after_admission {
+        assert_eq!(handover["phase"], "failed", "{handover}");
+        assert_eq!(handover["failure"]["phase"], "stopping", "{handover}");
+        assert_eq!(handover["running"], "outgoing", "{handover}");
+        assert_eq!(handover["input_held"], false, "{handover}");
+    } else {
+        assert!(handover.is_null(), "{handover}");
+    }
+    assert_eq!(after["generation"], before["generation"]);
+    assert_eq!(after["state"], "running");
+    assert_eq!(after["process"], before["process"]);
+    assert_eq!(task_after, task_before);
+    assert_eq!(events_after, events_before);
+    assert_eq!(approvals_after, approvals_before);
+}
+
+#[test]
+#[ignore = "needs the official Codex build and Bubblewrap; ADE-1207 carrier runs it"]
+fn codex_handover_missing_archive_is_refused_at_admission() {
+    handover_storage_refusal(HandoverStorage::MissingArchive, false);
+}
+
+#[test]
+#[ignore = "needs the official Codex build and Bubblewrap; ADE-1207 carrier runs it"]
+fn codex_handover_foreign_sqlite_is_refused_at_admission() {
+    handover_storage_refusal(HandoverStorage::ForeignSqlite, false);
+}
+
+#[test]
+#[ignore = "needs the official Codex build and Bubblewrap; ADE-1207 carrier runs it"]
+fn codex_handover_missing_archive_is_refused_before_stop() {
+    handover_storage_refusal(HandoverStorage::MissingArchive, true);
+}
+
+#[test]
+#[ignore = "needs the official Codex build and Bubblewrap; ADE-1207 carrier runs it"]
+fn codex_handover_foreign_sqlite_is_refused_before_stop() {
+    handover_storage_refusal(HandoverStorage::ForeignSqlite, true);
+}
+
+fn ordinary_storage(bench: &Bench) {
+    for name in LINKED_STORAGE.into_iter().chain(READ_ONLY_LINKS) {
+        let path = bench.home.join(name);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(path).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "needs the official Codex build and Bubblewrap; ADE-1207 carrier runs it"]
+fn codex_plain_home_keeps_sqlite_in_the_account() {
+    let (mut bench, default, project, tree) = linked_home();
+    ordinary_storage(&bench);
+    let started = linked_start(&mut bench, &project, &tree);
+    let first = bench.turn(started, 1);
+    assert!(sqlite_thread(&bench.home.join("state_5.sqlite"), &first.session).is_some());
+    assert!(!default.join("state_5.sqlite").exists());
+}
+
+#[test]
+#[ignore = "needs the official Codex build and Bubblewrap; ADE-1207 carrier runs it"]
+fn codex_plain_home_refuses_foreign_sqlite_before_spawn() {
+    let (mut bench, _default, project, tree) = linked_home();
+    ordinary_storage(&bench);
+    let foreign = bench.core.root.join("foreign-sqlite");
+    fs::create_dir(&foreign).unwrap();
+    // Clear the config value so the actual login environment supplies the setting.
+    let file = bench.home.join("config.toml");
+    let mut settings: toml::Table = toml::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    settings.remove("sqlite_home");
+    fs::write(file, settings.to_string()).unwrap();
+    let mut profile = fs::OpenOptions::new()
+        .append(true)
+        .open(bench.core.root.join("home/.profile"))
+        .unwrap();
+    writeln!(
+        profile,
+        "export CODEX_SQLITE_HOME=\"{}\"",
+        foreign.display()
+    )
+    .unwrap();
+    bench.core.read("core.reload_environment", json!({}));
+    let args = linked_start_args(&bench, &project, &tree);
+    let error = refused(&bench.core, "agent.start", args);
+    assert_eq!(error["code"], "spawn_failed", "{error}");
+    assert_eq!(error["admitted"], false, "{error}");
+    assert_eq!(error["details"]["what"], "codex_sandbox_storage", "{error}");
+    assert_eq!(error["details"]["reason"], "setting", "{error}");
+    assert_eq!(error["details"]["storage"], "CODEX_SQLITE_HOME", "{error}");
+    assert_eq!(
+        bench.core.read("terminal.list", json!({}))["terminals"],
+        json!([])
+    );
+}
+
+#[test]
+#[ignore = "needs the official Codex build and Bubblewrap; ADE-1207 carrier runs it"]
+fn codex_default_home_keeps_its_own_sqlite() {
+    let (mut bench, default, project, tree) = linked_home();
+    fs::copy(bench.home.join("config.toml"), default.join("config.toml")).unwrap();
+    let external = std::mem::replace(&mut bench.home, default);
+    bench.account = bench.core.write(
+        "account.register",
+        json!({"client": "codex", "path": bench.home, "kind": "subscription"}),
+    )["account"]["id"]
+        .clone();
+    let started = linked_start(&mut bench, &project, &tree);
+    let first = bench.turn(started, 1);
+    assert!(sqlite_thread(&bench.home.join("state_5.sqlite"), &first.session).is_some());
+    assert!(!external.join("state_5.sqlite").exists());
 }
 
 /// A role begins with full access, the person takes it back and has `own` in their settings. The

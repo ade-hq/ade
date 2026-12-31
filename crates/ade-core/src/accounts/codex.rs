@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{LaunchSpec, PipedStdio, Platform, Signal};
+use ade_platform::{LaunchSpec, Paths, PipedStdio, Platform, PlatformError, Signal, is_link};
 use chrono::{DateTime, Datelike};
 use serde::Deserialize;
 use serde_json::{Number, Value, json};
@@ -40,23 +40,35 @@ const LIMITS_READ: &str = "{\"id\":1,\"method\":\"account/rateLimits/read\"}\n";
 const OUTPUT_BYTES: usize = 1024 * 1024;
 
 /// Resolves a storage link to the same-named directory directly in the default home.
-pub(crate) fn linked_directory(
-    home: &Path,
-    default_home: &Path,
-    name: &str,
-) -> io::Result<PathBuf> {
+pub(crate) fn linked_directory(paths: &dyn Paths, home: &Path, name: &str) -> io::Result<PathBuf> {
     let link = home.join(name);
-    if !link.symlink_metadata()?.is_symlink() {
+    if !is_link(&link.symlink_metadata()?) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let target = link.canonicalize()?;
-    if target != default_home.join(name) {
+    // Platform canonicalization can accept missing path components.
+    link.metadata()?;
+    let target = paths.canonicalize(&link).map_err(storage_path_error)?;
+    let owner = paths
+        .canonicalize(paths.home())
+        .map_err(storage_path_error)?;
+    let target = target.as_path();
+    if target != owner.as_path().join(".codex").join(name) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    if !target.symlink_metadata()?.is_dir() {
+    let metadata = target.symlink_metadata()?;
+    if !metadata.is_dir() || is_link(&metadata) {
         return Err(io::ErrorKind::NotADirectory.into());
     }
-    Ok(target)
+    Ok(target.to_owned())
+}
+
+fn storage_path_error(error: PlatformError) -> io::Error {
+    match error {
+        PlatformError::Io { source, .. } => source,
+        PlatformError::NotFound { .. } => io::ErrorKind::NotFound.into(),
+        PlatformError::PermissionDenied { .. } => io::ErrorKind::PermissionDenied.into(),
+        error => io::Error::new(io::ErrorKind::InvalidInput, error),
+    }
 }
 
 #[cfg(test)]
