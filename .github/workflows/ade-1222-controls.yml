@@ -1,0 +1,73 @@
+name: ADE-1222 team control size
+
+on:
+  push:
+    branches: [real/ade-1222-controls]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  SPEC: ui/e2e/team.spec.ts
+  CASE: "Team work at 1440px.*ADE-1222 measure the dialogue tab after the return$"
+  WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+
+jobs:
+  measure:
+    name: Size during the return (${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [old, fixed]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Check the assigned base and the probe paths
+        run: |
+          base=330e158fed87945c7d03013a96aa6dbc8759165b
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" HEAD -- . ":(exclude)$SPEC" ':(exclude).github/workflows/ade-1222-controls.yml'
+          git diff --check "$base" HEAD
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Use the original measurement for the control
+        if: matrix.arm == 'old'
+        run: |
+          node <<'JS'
+          const fs = require("fs");
+          const file = process.env.SPEC;
+          const source = fs.readFileSync(file, "utf8");
+          const original = require("node:child_process").execFileSync(
+            "git", ["show", "330e158fed87945c7d03013a96aa6dbc8759165b:" + file], { encoding: "utf8" },
+          );
+          const helper = /function smallControls\(root: Locator\) \{[\s\S]*?\n\}/;
+          if (!helper.test(source) || !helper.test(original)) throw Error("Missing helper");
+          fs.writeFileSync(file, source.replace(helper, original.match(helper)[0]));
+          JS
+      - name: Check types
+        run: bun run types
+      - name: Build unchanged product
+        run: bun run build
+      - name: Install Playwright engines
+        run: node node_modules/@playwright/test/cli.js install --with-deps webkit
+      - name: Check the returning tab once
+        run: |
+          node node_modules/@playwright/test/cli.js test "$SPEC" --project=webkit \
+            --grep "$CASE" --workers=1 --retries=0 --reporter=line

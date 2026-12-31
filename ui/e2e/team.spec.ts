@@ -257,8 +257,19 @@ async function tabWalk(page: Page, root: Locator) {
 
 /** Visible controls in `root` smaller than 44 by 44 CSS pixels. */
 function smallControls(root: Locator) {
-  return root.evaluate((element) =>
-    [
+  return root.evaluate(async (element) => {
+    // The pressed tab can still be returning to its full size.
+    const transitions = element
+      .getAnimations({ subtree: true })
+      .filter(
+        (animation) =>
+          animation instanceof CSSTransition &&
+          animation.playState === "running",
+      );
+    await Promise.allSettled(
+      transitions.map((animation) => animation.finished),
+    );
+    return [
       ...element.querySelectorAll<HTMLElement>(
         "a[href], button, textarea, label.choice",
       ),
@@ -278,8 +289,8 @@ function smallControls(root: Locator) {
           height: box.height,
         };
       })
-      .filter((control) => control.width < 44 || control.height < 44),
-  );
+      .filter((control) => control.width < 44 || control.height < 44);
+  });
 }
 
 /** Heading levels on the page that skip one, in order. */
@@ -874,6 +885,61 @@ for (const { width, height } of [
       expect(errors, "browser console errors and uncaught exceptions").toEqual(
         [],
       );
+    });
+
+    test("ADE-1222 measure the dialogue tab after the return", async ({
+      page,
+    }) => {
+      await openPage(page, "/?project=demo-lotos");
+      const agent = await openAgent(page, "Воркер 1");
+      const tab = agent.getByRole("tab", { name: "Диалог" });
+      const root = agentsPanel(page);
+      await tab.hover();
+      await page.mouse.down();
+      await tab.evaluate(async (button) => {
+        await Promise.all(
+          button.getAnimations().map((motion) => motion.finished),
+        );
+        button.style.transition = "transform 2s linear";
+      });
+      await page.mouse.up();
+      await expect(agent.getByRole("textbox")).toBeVisible();
+      const held = await tab.evaluate((button) => {
+        const returning = button
+          .getAnimations()
+          .find(
+            (motion) =>
+              motion instanceof CSSTransition &&
+              motion.transitionProperty === "transform",
+          );
+        if (!returning)
+          throw new Error("The tab must be returning from a real press");
+        returning.currentTime = 0;
+        return {
+          state: returning.playState,
+          height: button.getBoundingClientRect().height,
+        };
+      });
+      console.log("ADE-1222 returning", held);
+      expect(held.state).toBe("running");
+      expect(held.height).toBeLessThan(44);
+      expect(
+        await smallControls(root),
+        "ADE-1222 dialogue during return",
+      ).toEqual([]);
+      expect((await tab.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+
+      await tab.evaluate((button) => {
+        button.style.transition = "none";
+        button.style.minHeight = "0";
+        button.style.height = "40px";
+        button.style.paddingBlock = "0";
+      });
+      const small = await smallControls(root);
+      console.log("ADE-1222 undersized", small);
+      expect(small).toEqual([
+        expect.objectContaining({ name: "Диалог", height: 40 }),
+      ]);
     });
 
     test("team controls are 44 px or more and headings keep their order", async ({
