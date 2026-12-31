@@ -113,7 +113,7 @@ jobs:
           failed=0
           for case_name in \
             ignored_png_is_in_gemini_after_enter \
-            quoted_ignored_note_is_read_by_antigravity_after_enter \
+            quoted_ignored_note_is_read_by_antigravity_after_enter_including_numbered_lines \
             missing_png_path_stays_text_after_enter \
             file_completion_reports_whether_ignored_files_are_offered
           do

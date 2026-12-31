@@ -236,7 +236,7 @@ fn commit_completion_control(checkout: &Path, home: &Path) {
 }
 
 impl Draft {
-    fn open(read_note: bool, completion: bool) -> Self {
+    fn open(read: Option<&str>, completion: bool) -> Self {
         let vendor = std::env::var_os("ADE_ANTIGRAVITY").expect("the hosted carrier sets it");
         let mut core = Core::start("agy", Path::new(&vendor));
         // Same API-key mode and onboarded scratch settings as antigravity_real.rs.
@@ -285,27 +285,34 @@ impl Draft {
         }
         assert!(!checkout.join(MISSING).exists());
 
-        let note = checkout.join(NOTE).into_os_string().into_string().unwrap();
-        let quoted_note = quoted(&note);
+        let target = read.map(|file| checkout.join(file).into_os_string().into_string().unwrap());
         let (send, requests) = mpsc::channel();
         let entered_at = Arc::new(OnceLock::<Instant>::new());
         let entered_at_for_model = Arc::clone(&entered_at);
         let read_sent = AtomicBool::new(false);
         stand_in::start(move |request| {
-            let call = (read_note
-                && entered_at_for_model
+            let call = target.as_deref().and_then(|path| {
+                let marker = if path.ends_with(PHOTO) {
+                    IMAGE_AFTER
+                } else {
+                    READ_NOTE
+                };
+                (entered_at_for_model
                     .get()
                     .is_some_and(|at| request.at >= *at)
-                && generate(&request)
-                && user_text_contains(&request.body, READ_NOTE)
-                && user_text_contains(&request.body, &quoted_note))
-            .then(|| read_call(&request.body, &note))
-            .flatten();
+                    && generate(&request)
+                    && user_text_contains(&request.body, marker)
+                    && user_text_contains(&request.body, path))
+                .then(|| read_call(&request.body, path))
+                .flatten()
+            });
             let _ = send.send(request);
             if let Some(call) = call
                 && !read_sent.swap(true, Ordering::Relaxed)
             {
-                println!("Gemini stand-in emitted one {READ_TOOL} call for the synthetic note");
+                println!(
+                    "Gemini stand-in emitted one {READ_TOOL} call for the synthetic attachment"
+                );
                 json!({"functionCall": call})
             } else {
                 json!({"text": "the attachment stand-in's answer"})
@@ -542,14 +549,31 @@ fn check_png_pixels(png: &[u8]) {
 #[ignore = "needs the two official Antigravity CLI builds and the ADE-1206 hosted carrier"]
 fn ignored_png_is_in_gemini_after_enter() {
     println!("Through the real ADE core: Antigravity ignored PNG paste");
-    let mut draft = Draft::open(false, false);
+    let mut draft = Draft::open(Some(PHOTO), false);
     draft.paste(&format!("{IMAGE_BEFORE} "));
     let photo = draft.path(PHOTO);
     draft.paste(&photo);
     draft.paste(&format!(" {IMAGE_AFTER}"));
     draft.show("image draft", &[IMAGE_BEFORE, IMAGE_AFTER]);
 
-    let (first, _) = draft.submit(IMAGE_AFTER, None);
+    let (first, response) = draft.submit(IMAGE_AFTER, Some(&photo));
+    if let Some(result) = response {
+        println!(
+            "Gemini read_file returned {} media parts, PNG bytes={}, PNG data URL={}",
+            media_count(&result),
+            contains_text(&result, PNG),
+            contains_text(&result, "data:image/png;base64,")
+        );
+        println!(
+            "Gemini read_file response keys: {:?}",
+            result["response"]
+                .as_object()
+                .map(|obj| obj.keys().collect::<Vec<_>>())
+        );
+    } else {
+        println!("No matching read_file response for the PNG");
+    }
+
     assert!(user_text_contains(&first, IMAGE_BEFORE));
     assert!(user_text_contains(&first, IMAGE_AFTER));
     let media: Vec<_> = user_parts(&first)
@@ -581,9 +605,9 @@ fn ignored_png_is_in_gemini_after_enter() {
 
 #[test]
 #[ignore = "needs the two official Antigravity CLI builds and the ADE-1206 hosted carrier"]
-fn quoted_ignored_note_is_read_by_antigravity_after_enter() {
+fn quoted_ignored_note_is_read_by_antigravity_after_enter_including_numbered_lines() {
     println!("Through the real ADE core: Antigravity read of an ignored UTF-8 note");
-    let mut draft = Draft::open(true, false);
+    let mut draft = Draft::open(Some(NOTE), false);
     let note = draft.path(NOTE);
     let quoted_note = quoted(&note);
     draft.paste(&quoted_note);
@@ -611,8 +635,25 @@ fn quoted_ignored_note_is_read_by_antigravity_after_enter() {
         payload["error"].is_null() && payload["isError"] != true && payload["is_error"] != true,
         "Antigravity returned an error from read_file: {payload}"
     );
+    let complete = if std::env::var("VERSION").as_deref() == Ok("1.5.32") {
+        let output = payload["output"].as_str().expect("numbered note output");
+        let mut lines = output.lines();
+        assert_eq!(lines.next(), Some("Showing lines 1-2 of 2"));
+        for (index, expected) in NOTE_TEXT.lines().enumerate() {
+            let prefix = format!("{}: ", index + 1);
+            assert_eq!(
+                lines.next().and_then(|line| line.strip_prefix(&prefix)),
+                Some(expected)
+            );
+        }
+        assert_eq!(lines.next(), Some("(no newline at end of file)"));
+        assert!(lines.next().is_none());
+        true
+    } else {
+        contains_text(payload, NOTE_TEXT)
+    };
     assert!(
-        contains_text(payload, NOTE_TEXT),
+        complete,
         "read_file did not return the complete UTF-8 fixture: {payload}"
     );
     println!(
@@ -625,7 +666,7 @@ fn quoted_ignored_note_is_read_by_antigravity_after_enter() {
 #[ignore = "needs the two official Antigravity CLI builds and the ADE-1206 hosted carrier"]
 fn missing_png_path_stays_text_after_enter() {
     println!("Through the real ADE core: Antigravity missing PNG path");
-    let mut draft = Draft::open(false, false);
+    let mut draft = Draft::open(None, false);
     let missing = draft.path(MISSING);
     draft.paste(&missing);
     draft.paste(&format!(" {MISSING_AFTER}"));
@@ -644,7 +685,7 @@ fn missing_png_path_stays_text_after_enter() {
 #[ignore = "needs the two official Antigravity CLI builds and the ADE-1206 hosted carrier"]
 fn file_completion_reports_whether_ignored_files_are_offered() {
     println!("Through the real ADE core: Antigravity @ completion of ignored paths");
-    let mut draft = Draft::open(false, true);
+    let mut draft = Draft::open(None, true);
     let ignore_status = Command::new("git")
         .current_dir(&draft.checkout)
         .args(["check-ignore", "-q", "--", VISIBLE])
