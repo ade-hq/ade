@@ -7038,6 +7038,73 @@ for (const [language, width, overage] of [
 }
 
 test(
+  "ADE-1226 the stopped tab opens with room for a late cost and account at 390px",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Both engines must leave the controls in place as the price arrives.",
+    },
+  },
+  async ({ page }) => {
+    const account = {
+      ...legacyKey,
+      label:
+        "Ключ для работы над проектом и проверки изменений во всех рабочих ветках",
+    };
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: byPlan,
+        unplanned: true,
+        terminal,
+        accounts: [account],
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    const card = page.locator(".role-view-terminal .stopped-role");
+    const start = card.getByRole("button", {
+      name: view.role.start,
+      exact: true,
+    });
+    const cost = card.locator(".role-launch-cost");
+    const line = card.locator("[data-launch-account]");
+    await expect(page.getByText(ru.accounts.plan.checking)).toHaveCount(0);
+    await expect(cost).toHaveCount(0);
+    await expect(line).toHaveCount(0);
+    await page.evaluate(() => document.fonts.ready);
+    await expect(start).toBeInViewport({ ratio: 1 });
+    const position = () =>
+      start.evaluate((button) => ({
+        scrollY,
+        top: button.getBoundingClientRect().top,
+        left: button.getBoundingClientRect().left,
+      }));
+    const before = await position();
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(account, "client_default"),
+    );
+    await releaseAnswers(page);
+    await expect(cost).toHaveText(view.words.paidStart);
+    await expect(line).toContainText(account.label);
+    await expect(start).toBeInViewport({ ratio: 1 });
+    await expect(cost).toBeInViewport({ ratio: 1 });
+    await expect(line).toBeInViewport({ ratio: 1 });
+    expect(await position()).toEqual(before);
+    expect(await view.relaunches()).toEqual([]);
+  },
+);
+
+test(
   "ADE-1021 opens a project terminal without a surcharge notice",
   { tag: "@webkit" },
   async ({ page }) => {
@@ -7442,7 +7509,7 @@ test(
 );
 
 test(
-  "ADE-913 a held account refresh explains the refusal and keeps the shown account on retry",
+  "ADE-913 a held account refresh explains the refusal and holds Start until the new account stands",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
@@ -7457,10 +7524,7 @@ test(
         terminal,
         accounts: [legacyIncluded, legacyKey],
         roles: [savedLegacyRole(terminal)],
-        refusals: [
-          accountChanged(legacyIncluded, legacyKey),
-          accountChanged(legacyIncluded, legacyKey),
-        ],
+        refusals: [accountChanged(legacyIncluded, legacyKey)],
       },
       "terminals",
       false,
@@ -7483,16 +7547,35 @@ test(
     await expect(page.locator(".launch-refusal")).toContainText(
       view.words.changed(legacyIncluded.label, legacyKey.label),
     );
+    await expect(start).toHaveAttribute("aria-disabled", "true");
+    await expect(start).toBeFocused();
+    await expect(start).not.toHaveAccessibleDescription(/the default account/);
+    const card = page.locator(".stopped-role");
+    await expect(card).not.toContainText(legacyIncluded.label);
+    await page.keyboard.press("Enter");
+    expect(await view.relaunches()).toMatchObject([
+      { expect_account_id: legacyIncluded.id },
+    ]);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(legacyKey, "project"),
+    );
+    await releaseAnswers(page);
+    await expect(card.locator("[data-launch-account]")).toContainText(
+      legacyKey.label,
+    );
+    await expect(card.locator(".role-launch-cost")).toHaveText(
+      view.words.paidStart,
+    );
     await expect(start).toBeEnabled();
-    await expect(start).toHaveAccessibleDescription(/the default account/);
-    await expect(start).not.toHaveAccessibleDescription(/This account is paid/);
-    await answerIsLate(page);
+    expect(await view.relaunches()).toHaveLength(1);
     await start.click();
     await expect
       .poll(view.relaunches)
       .toMatchObject([
         { expect_account_id: legacyIncluded.id },
-        { expect_account_id: legacyIncluded.id },
+        { expect_account_id: legacyKey.id },
       ]);
   },
 );

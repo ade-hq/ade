@@ -120,6 +120,7 @@ import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
 import { createMedia, PHONE_QUERY, SHORT_TERMINALS } from "../shell/phone";
+import { projectScroller } from "../shell/project-scroller";
 
 const TerminalView = lazy(async () => ({
   default: (await import("../terminal/view")).TerminalView,
@@ -177,6 +178,25 @@ function stoppedRoleLabel(terminal: Common_Terminal) {
   if (exit.reason === "spawn_failed" || exit.reason === "core_crash")
     return text.stoppedRole.failed;
   return text.stoppedRole.at(exit.at);
+}
+
+function revealStoppedCard(card: HTMLElement) {
+  const scroller = projectScroller();
+  if (!scroller || !card.isConnected) return;
+  const style = getComputedStyle(scroller);
+  const space =
+    scroller.clientHeight -
+    (parseFloat(style.scrollPaddingBlockStart) || 0) -
+    (parseFloat(style.scrollPaddingBlockEnd) || 0);
+  const room = parseFloat(getComputedStyle(card).scrollMarginBlockEnd);
+  const start = card.querySelector(".role-tab-action > button");
+  const target =
+    card.getBoundingClientRect().height + room <= space ? card : start;
+  target?.scrollIntoView({
+    block: "nearest",
+    inline: "nearest",
+    behavior: "instant",
+  });
 }
 
 function StoppedCard(props: {
@@ -2496,6 +2516,34 @@ export function ProjectTerminals(props: {
   };
   const [stoppedStart, setStoppedStart] = createSignal<HTMLDivElement>();
   const [stoppedNotes, setStoppedNotes] = createSignal<HTMLDivElement>();
+  // Once on entry, including a direct link. A late payer, a resize or an exit
+  // while reading the terminal must not take the page away from the reader.
+  createChangeEffect(
+    () =>
+      props.open && !props.sandbox && terminalShown()
+        ? terminal()?.id
+        : undefined,
+    (id) => {
+      if (!id || !stoppedRole() || wide()) return;
+      const input = new AbortController();
+      const cancel = () => {
+        cancelAnimationFrame(frame);
+        input.abort();
+      };
+      const frame = requestAnimationFrame(() => {
+        input.abort();
+        const card = stoppedNotes()?.closest<HTMLElement>(".stopped-role");
+        if (card && !wide()) revealStoppedCard(card);
+      });
+      for (const event of ["pointerdown", "wheel", "touchstart", "keydown"])
+        window.addEventListener(event, cancel, {
+          capture: true,
+          passive: true,
+          signal: input.signal,
+        });
+      return cancel;
+    },
+  );
   /**
    * The refused start of the stopped role on the screen. It stands under the role's card: above
    * the tabs it would push the pressed button off a phone's screen.

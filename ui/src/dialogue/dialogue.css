@@ -152,8 +152,24 @@
     margin-block-start: var(--space-2);
   }
 
-  .stopped-role:has(.role-launch-cost) .role-tab-action > button {
-    scroll-margin-block-end: calc(2lh + var(--space-1));
+  /* The opening scroll includes the lines that have yet to arrive. Existing
+     lines take their actual height, including a long account name. */
+  .stopped-role {
+    --account-room: 4lh;
+    --cost-room: 2lh;
+    scroll-margin-block-end: calc(var(--account-room) + var(--cost-room));
+  }
+
+  .stopped-role:has([data-launch-account]) {
+    --account-room: 0px;
+  }
+
+  .stopped-role:has(.role-launch-cost) {
+    --cost-room: 0px;
+  }
+
+  .stopped-role .role-tab-action > button {
+    scroll-margin-block-end: calc(6lh + var(--space-1));
   }
 
   .role-view[data-role]
