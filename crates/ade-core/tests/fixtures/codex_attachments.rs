@@ -37,6 +37,97 @@ fn inputs(request: &Value) -> &[Value] {
     request["input"].as_array().expect("Responses input array")
 }
 
+fn marker_labels(value: &Value) -> Vec<&'static str> {
+    fn contains(value: &Value, marker: &str) -> bool {
+        match value {
+            Value::String(text) => text.contains(marker),
+            Value::Array(items) => items.iter().any(|item| contains(item, marker)),
+            Value::Object(fields) => fields.values().any(|item| contains(item, marker)),
+            _ => false,
+        }
+    }
+
+    let note_base64 = STANDARD.encode(NOTE_TEXT);
+    [
+        ("warmup", WARMUP),
+        ("photo_path", PHOTO),
+        ("note_path", NOTE),
+        ("missing_path", MISSING),
+        ("note_payload", NOTE_TEXT),
+        ("note_payload_marker", "ADE-1206 payload"),
+        ("exact_note_base64", note_base64.as_str()),
+        ("exact_photo_base64", PNG),
+        ("image_before", "ADE1206_IMAGE_BEFORE"),
+        ("image_after", IMAGE_AFTER),
+        ("read_file", READ),
+        ("missing_after", MISSING_AFTER),
+        ("completion_query", "@ade1206"),
+        ("completion_control_file", "ade1206-visible.txt"),
+        ("read_call_id", CALL_ID),
+    ]
+    .into_iter()
+    .filter_map(|(label, marker)| contains(value, marker).then_some(label))
+    .collect()
+}
+
+fn log_request_shape(label: &str, request: &Value) {
+    fn image_parts(item: &Value) -> usize {
+        item["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|part| part["type"] == "input_image")
+            .count()
+    }
+
+    let input = request.get("input");
+    let input_kind = match input {
+        Some(Value::Array(_)) => "array",
+        Some(Value::String(_)) => "string",
+        None => "missing",
+        _ => "other",
+    };
+    let items = input
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let item_kinds: Vec<_> = items
+        .iter()
+        .map(
+            |item| match (item["role"].as_str(), item["type"].as_str()) {
+                (Some("user"), _) => "user",
+                (Some("developer"), _) => "developer",
+                (Some("system"), _) => "system",
+                (Some("assistant"), _) => "assistant",
+                (_, Some("function_call")) => "function_call",
+                (_, Some("function_call_output")) => "function_call_output",
+                (_, Some("reasoning")) => "reasoning",
+                _ => "other",
+            },
+        )
+        .collect();
+    let mut user_turns: Vec<_> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item["role"] == "user")
+        .map(|(index, item)| {
+            json!({"index": index, "markers": marker_labels(item), "image_parts": image_parts(item)})
+        })
+        .collect();
+    if let Some(input @ Value::String(_)) = input {
+        user_turns.push(json!({"index": 0, "markers": marker_labels(input), "image_parts": 0}));
+    }
+    let summary = json!({
+        "input_kind": input_kind,
+        "item_kinds": item_kinds,
+        "has_previous_response_id": request["previous_response_id"].is_string(),
+        "user_turn_count": user_turns.len(),
+        "user_turns": user_turns,
+        "markers": marker_labels(request),
+        "image_parts": items.iter().map(image_parts).sum::<usize>(),
+    });
+    println!("Codex Responses {label}: {summary}");
+}
+
 fn user_parts<'a>(request: &'a Value, marker: &str) -> Option<&'a [Value]> {
     request["input"].as_array()?.iter().rev().find_map(|item| {
         let parts = item["content"].as_array()?;
@@ -139,16 +230,21 @@ impl Draft {
             requests,
         };
         let warmup = draft.request("warmup");
-        assert_eq!(warmup["model"], "gpt-6-sol");
-        assert!(user_parts(&warmup, WARMUP).is_some(), "{warmup}");
+        assert!(warmup["model"] == "gpt-6-sol", "warmup must use gpt-6-sol");
+        assert!(user_parts(&warmup, WARMUP).is_some(), "warmup user turn");
         draft
     }
 
     fn request(&self, label: &str) -> Value {
-        self.requests
+        let request = self
+            .requests
             .recv_timeout(Duration::from_secs(30))
             .unwrap_or_else(|error| panic!("{label}: no Responses request: {error}"))
-            .unwrap_or_else(|error| panic!("{label}: invalid Responses JSON: {error}"))
+            .unwrap_or_else(|error| {
+                panic!("{label}: invalid Responses JSON ({:?})", error.classify())
+            });
+        log_request_shape(label, &request);
+        request
     }
 
     fn paste_path(&mut self, path: &str) {
@@ -168,11 +264,17 @@ impl Draft {
     }
 
     fn still_a_draft(&self) {
-        assert!(
-            matches!(
-                self.requests.recv_timeout(Duration::from_secs(1)),
-                Err(RecvTimeoutError::Timeout)
+        let received = self.requests.recv_timeout(Duration::from_secs(1));
+        match &received {
+            Ok(Ok(request)) => log_request_shape("extra request before Enter", request),
+            Ok(Err(error)) => println!(
+                "Codex Responses extra request before Enter: invalid JSON ({:?})",
+                error.classify()
             ),
+            Err(_) => {}
+        }
+        assert!(
+            matches!(received, Err(RecvTimeoutError::Timeout)),
             "the provider received a request before the person's Enter"
         );
         println!("no Responses request while the draft was visible");
@@ -307,7 +409,7 @@ fn quoted_ignored_note_is_read_by_codex_after_enter() {
                     .as_str()
                     .is_some_and(|text| text.contains(NOTE_TEXT))
         }),
-        "the matching Codex tool output must carry the UTF-8 fixture: {followup}"
+        "the matching Codex tool output must carry the UTF-8 fixture"
     );
     println!("Responses received the UTF-8 fixture through {CALL_ID}");
 }
