@@ -3329,4 +3329,303 @@ mod linked_payer {
     async fn linked_history_replaces_once_when_the_rollout_payer_holds_at_a_pause() {
         replacement_at_a_pause(false).await;
     }
+
+    async fn resume_linked_history_by_plan(history: History, subscription: bool) {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let launches = fake_codex(&core);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let account =
+            Account::register(&core, &mut owner, "adopted", AccountClient::Codex, false).await;
+        let (mut pm, args, session) =
+            stopped_session(&core, &mut owner, &launches, &account, &project).await;
+        linked_history(&core, &account, &session, history);
+        plan(&core, &project, &[(&account, None)], &[], false);
+
+        let reply = pm.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+        if subscription {
+            assert_eq!(reply["ok"], true, "{history:?}: {reply}");
+            assert_account(ok(&reply), &account);
+            let resumed = launches.recv_timeout(BOUND).unwrap();
+            assert_eq!(resumed.session, session);
+            assert_eq!(
+                resumed.env.get(OsStr::new("CODEX_HOME")),
+                Some(account.home.as_os_str())
+            );
+        } else {
+            assert_eq!(reply["error"]["code"], "no_account", "{history:?}: {reply}");
+        }
+        assert!(launches.try_recv().is_err(), "{history:?}: {reply}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_plan_refuses_a_linked_foreign_rollout_with_an_openai_row() {
+        resume_linked_history_by_plan(History::ForeignRollout, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_plan_resumes_linked_history_with_openai_in_both_databases() {
+        resume_linked_history_by_plan(History::BothOpenAi, true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_plan_resumes_linked_history_with_openai_only_in_the_own_database() {
+        resume_linked_history_by_plan(History::OnlyOwnOpenAi, true).await;
+    }
+}
+
+mod configured_sqlite_payer {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Home {
+        Adopted,
+        Assigned,
+        Legacy,
+    }
+
+    async fn account_with_home(core: &Core, owner: &mut Client, home: Home) -> Account {
+        if matches!(home, Home::Adopted) {
+            return Account::register(core, owner, "adopted", AccountClient::Codex, false).await;
+        }
+        let account = Account::create_codex(owner, "created").await;
+        let store = core.service().ensure_codex_store().unwrap();
+        let marker = store.join("homes").join(&account.id);
+        assert!(marker.is_dir(), "created Codex store marker is missing");
+        for name in ["sessions", "archived_sessions"] {
+            let link = account.home.join(name);
+            assert!(link.symlink_metadata().unwrap().is_symlink());
+            assert_eq!(
+                link.canonicalize().unwrap(),
+                store.join(name).canonicalize().unwrap()
+            );
+            if matches!(home, Home::Legacy) {
+                fs::rename(&link, core.root.path().join(format!("former-{name}"))).unwrap();
+                fs::create_dir(&link).unwrap();
+            }
+        }
+        if matches!(home, Home::Legacy) {
+            // Pre-store created homes have real history directories and no list entry.
+            fs::remove_dir(marker).unwrap();
+        }
+        account
+    }
+
+    fn rollout_path(account: &Account, session: &str) -> PathBuf {
+        account.home.join(format!(
+            "sessions/2026/12/18/rollout-2026-12-18T00-00-00-{session}.jsonl"
+        ))
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum History {
+        OpenAi,
+        Foreign,
+        Unreadable,
+        MissingProvider,
+    }
+
+    async fn check_payer(home: Home, history: History) {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let launches = fake_codex(&core);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let account = account_with_home(&core, &mut owner, home).await;
+        let (mut pm, automatic, session) =
+            stopped_session(&core, &mut owner, &launches, &account, &project).await;
+        plan(&core, &project, &[(&account, None)], &[], false);
+        write_config(&account, CATALOGUE);
+        put_thread(
+            &account.home.join("shared-state/state_5.sqlite"),
+            &session,
+            "openai",
+        );
+        let rollout = rollout_path(&account, &session);
+        assert!(rollout.is_file());
+        let record = match history {
+            History::OpenAi => None,
+            History::Foreign => Some(
+                json!({"type":"session_meta","payload":{
+                    "id":session,"model_provider":"local-ollama",
+                }})
+                .to_string(),
+            ),
+            History::Unreadable => Some("not-json".to_owned()),
+            History::MissingProvider => Some(
+                json!({"type":"session_meta","payload":{
+                    "id":session,
+                }})
+                .to_string(),
+            ),
+        };
+        if let Some(record) = record {
+            fs::write(rollout, format!("{record}\n")).unwrap();
+        }
+
+        let mut picker = directory_test_picker(&core).await;
+        let named_preview = picker
+            .req(
+                "account.resolve",
+                json!({"project_id":project,"role_id":automatic["role_id"],
+                    "client":"codex","account_id":account.id}),
+            )
+            .await;
+        let plan_preview = picker
+            .req(
+                "account.plan.preview",
+                json!({"project_id":project,"role_id":automatic["role_id"],
+                    "client":"codex","session":"resume"}),
+            )
+            .await;
+        assert_eq!(ok(&named_preview)["binding"]["account_id"], account.id);
+
+        assert_eq!(
+            core.db()
+                .execute(
+                    "UPDATE project_account_settings SET plan_mode = 'legacy' WHERE project_id = ?1",
+                    [&project],
+                )
+                .unwrap(),
+            1
+        );
+        let at = now() - FIVE_HOURS;
+        account.reading_at(&core, 20, at + FIVE_HOURS, at);
+        let limit_file = account.home.join(CODEX_LIMIT_ANSWER);
+        fs::write(
+            &limit_file,
+            json!({"rateLimits":{
+                "limitId":"codex","rateLimitReachedType":"primary",
+                "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":now()/1000+3600},
+                "credits":{"hasCredits":false,"balance":"0","unlimited":false},
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let read = owner
+            .req("account.read_limits", json!({"account_id":account.id}))
+            .await;
+        assert_eq!(ok(&read)["reading"]["verdict"], "full", "{read}");
+
+        let mut named = automatic.clone();
+        named.as_object_mut().unwrap().remove("by_plan");
+        named["account_id"] = json!(account.id);
+        let offer_reply = owner
+            .mutation("agent.relaunch", named, Uuid::now_v7())
+            .await;
+        let details = &offer_reply["error"]["details"];
+        let offer = &details["confirm_full_limit"];
+        assert_eq!(offer_reply["error"]["admitted"], false, "{offer_reply}");
+        assert_eq!(details["account_id"], account.id, "{offer_reply}");
+        assert!(offer["read_at"].is_string(), "{offer_reply}");
+        assert!(
+            launches.try_recv().is_err(),
+            "the limit offer launched Codex"
+        );
+
+        fs::remove_file(&limit_file).unwrap();
+        account.reading(&core, 20, now() + FIVE_HOURS);
+        plan(&core, &project, &[(&account, None)], &[], false);
+        let reply = pm
+            .mutation("agent.relaunch", automatic, Uuid::now_v7())
+            .await;
+        let launched = if reply["ok"] == true {
+            Some(launches.recv_timeout(BOUND).unwrap())
+        } else {
+            launches.try_recv().ok()
+        };
+        let unknown = json!({"kind":"way"});
+        let blocked = !matches!(history, History::OpenAi);
+        let expected_payer = blocked.then_some(&unknown);
+        assert_eq!(
+            (
+                ok(&named_preview).get("paid_elsewhere"),
+                ok(&plan_preview).get("paid_elsewhere"),
+                offer.get("paid_elsewhere"),
+                reply["ok"].as_bool(),
+                launched.as_ref().map(|launch| launch.session.as_str()),
+            ),
+            (
+                expected_payer,
+                expected_payer,
+                expected_payer,
+                Some(!blocked),
+                (!blocked).then_some(session.as_str()),
+            ),
+            "{home:?} {history:?} session {session}: named preview={named_preview}; plan preview={plan_preview}; limit offer={offer_reply}; unattended reply={reply}"
+        );
+        if blocked {
+            assert_eq!(reply["error"]["code"], "no_account", "{reply}");
+        } else {
+            assert_account(ok(&reply), &account);
+        }
+        assert!(
+            launches.try_recv().is_err(),
+            "unexpected Codex launch: {reply}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_adopted_home_with_configured_sqlite_rejects_a_foreign_rollout() {
+        check_payer(Home::Adopted, History::Foreign).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_assigned_home_with_configured_sqlite_rejects_a_foreign_rollout() {
+        check_payer(Home::Assigned, History::Foreign).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_legacy_home_with_configured_sqlite_rejects_a_foreign_rollout() {
+        check_payer(Home::Legacy, History::Foreign).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_adopted_home_with_configured_sqlite_resumes_an_openai_rollout_silently() {
+        check_payer(Home::Adopted, History::OpenAi).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_assigned_home_with_configured_sqlite_resumes_an_openai_rollout_silently() {
+        check_payer(Home::Assigned, History::OpenAi).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_legacy_home_with_configured_sqlite_resumes_an_openai_rollout_silently() {
+        check_payer(Home::Legacy, History::OpenAi).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_adopted_home_with_configured_sqlite_rejects_an_unreadable_rollout() {
+        check_payer(Home::Adopted, History::Unreadable).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_adopted_home_with_configured_sqlite_rejects_a_rollout_without_a_provider() {
+        check_payer(Home::Adopted, History::MissingProvider).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_adopted_home_with_configured_sqlite_cannot_resume_a_missing_rollout() {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let launches = fake_codex(&core);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let account = account_with_home(&core, &mut owner, Home::Adopted).await;
+        let (_, mut args, session) =
+            stopped_session(&core, &mut owner, &launches, &account, &project).await;
+        write_config(&account, CATALOGUE);
+        put_thread(
+            &account.home.join("shared-state/state_5.sqlite"),
+            &session,
+            "openai",
+        );
+        fs::remove_file(rollout_path(&account, &session)).unwrap();
+
+        args.as_object_mut().unwrap().remove("by_plan");
+        args["account_id"] = json!(account.id);
+        let reply = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+        assert_eq!(reply["error"]["code"], "not_resumable", "{reply}");
+        assert_eq!(reply["error"]["details"]["reason"], "missing", "{reply}");
+        assert!(launches.try_recv().is_err(), "{reply}");
+    }
 }

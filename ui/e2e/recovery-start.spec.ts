@@ -172,7 +172,9 @@ for (const [title, resumable, reason, session] of [
       await expect(header).toContainText(
         "Не восстановлен: прежний разговор не удалось прочитать.",
       );
-    const line = header.locator("[data-launch-account]");
+    const line = page.locator(
+      ".role-view-terminal .stopped-role [data-launch-account]",
+    );
     await expect(line).toContainText(account.label);
     const accountText = await line.innerText();
     const start = page.locator(".stopped-role").getByRole("button", {

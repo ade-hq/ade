@@ -15,7 +15,8 @@ const config = JSON.parse(readFileSync(".tmp/phone-e2e.json", "utf8")) as {
     | "size-owner"
     | "owner-pages"
     | "return"
-    | "windows";
+    | "windows"
+    | "attachments";
 };
 const suite = config.suite ?? (config.realCore ? "real-core" : "connection");
 

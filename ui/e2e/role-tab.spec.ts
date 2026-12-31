@@ -1017,9 +1017,9 @@ for (const scene of ["unproven", "openai", "new"] as const) {
       const start = page
         .locator(".stopped-role")
         .getByRole("button", { name: "Запустить", exact: true });
-      await expect(tab.locator("[data-launch-account]")).toContainText(
-        `Продолжится на «${account.label}»`,
-      );
+      await expect(
+        page.locator(".role-view-terminal .stopped-role [data-launch-account]"),
+      ).toContainText(`Продолжится на «${account.label}»`);
       if (scene === "new") {
         await tab.getByRole("button", { name: "Ещё действия" }).click();
         const menu = tab.getByRole("group", { name: "Ещё действия" });
@@ -1037,7 +1037,11 @@ for (const scene of ["unproven", "openai", "new"] as const) {
       } else if (scene === "unproven") {
         const warning =
           "Не удалось подтвердить, что работа спишется с подписки. Проверьте вход в «Аккаунтах» или начните новый разговор.";
-        await expect(tab.getByText(warning, { exact: true })).toBeVisible();
+        await expect(
+          page
+            .locator(".role-view-terminal .stopped-role")
+            .getByText(warning, { exact: true }),
+        ).toBeVisible();
         await expect(start).toHaveAccessibleDescription(
           `Продолжится на «${account.label}», это аккаунт агента ${warning}`,
         );
@@ -1045,6 +1049,11 @@ for (const scene of ["unproven", "openai", "new"] as const) {
       } else {
         await expect(start).toBeEnabled();
         await expect(tab.getByText(firstSentence)).toHaveCount(0);
+        await expect(
+          page
+            .locator(".role-view-terminal .stopped-role")
+            .getByText(firstSentence),
+        ).toHaveCount(0);
       }
       expect(await sentTimes(page, "agent.relaunch")).toBe(0);
     },
@@ -1113,12 +1122,19 @@ test(
     const start = page
       .locator(".stopped-role")
       .getByRole("button", { name: "Запустить", exact: true });
-    await expect(tab.locator("[data-launch-account]")).toContainText(
-      `Продолжится на «${account.label}»`,
-    );
+    await expect(
+      page.locator(".role-view-terminal .stopped-role [data-launch-account]"),
+    ).toContainText(`Продолжится на «${account.label}»`);
     await expect(start).toBeEnabled();
-    await expect(tab).toContainText("Аккаунт платный: работа тратит деньги.");
+    await expect(
+      page.locator(".role-view-terminal .stopped-role"),
+    ).toContainText("Аккаунт платный: работа тратит деньги.");
     await expect(tab).not.toContainText(
+      "Не удалось подтвердить, что работа спишется с подписки.",
+    );
+    await expect(
+      page.locator(".role-view-terminal .stopped-role"),
+    ).not.toContainText(
       "Не удалось подтвердить, что работа спишется с подписки.",
     );
     expect(await sentTimes(page, "agent.relaunch")).toBe(0);
@@ -2221,11 +2237,8 @@ for (const width of [390, 1440]) {
       animations: "disabled",
     });
 
-    // On a phone the open menu can cover the stopped card.
-    if (width === 390)
-      await header
-        .getByRole("button", { name: "Ещё действия" })
-        .press("Escape");
+    // The open menu can cover the stopped card at either width.
+    await header.getByRole("button", { name: "Ещё действия" }).press("Escape");
 
     // ADE-183: «Запустить» starts a new session when Resume is unavailable.
     await page
@@ -2304,6 +2317,7 @@ test.describe("role menu during a state change", () => {
   test("the opening frame follows the toggle on the same side, then the menu stays still @webkit", async ({
     page,
   }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await page.setViewportSize({ width: 390, height: 844 });
     await addCoreBridge(page, coreBridge, {
       project,
@@ -6674,7 +6688,7 @@ for (const language of ["ru", "en"] as const) {
         }
         if (width < 1120) await terminalTab.click();
         await expect(stopped).toBeVisible();
-        // ADE-835: the narrow Terminal card stands at the top of its pane.
+        // ADE-1226: keep the controls at the top as the lines below them change.
         await expect
           .poll(async () => {
             const [pane, card] = await Promise.all([
@@ -6682,9 +6696,11 @@ for (const language of ["ru", "en"] as const) {
               stoppedCard.boundingBox(),
             ]);
             if (!pane || !card) return Number.POSITIVE_INFINITY;
-            if (width < 1120) return Math.abs(card.y - pane.y);
-            return Math.abs(
-              card.y + card.height / 2 - (pane.y + pane.height / 2),
+            const top = Math.abs(card.y - pane.y);
+            if (width < 1120) return top;
+            return Math.max(
+              top,
+              Math.abs(card.x + card.width / 2 - (pane.x + pane.width / 2)),
             );
           })
           .toBeLessThanOrEqual(1);

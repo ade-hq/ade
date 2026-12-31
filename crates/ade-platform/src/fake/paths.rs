@@ -320,9 +320,10 @@ impl Paths for FakePaths {
         }
         #[cfg(not(unix))]
         {
-            // Without a stable file index in std, the fakes use the canonical path: links and
-            // case aliases agree, hard links do not.
-            let _ = meta;
+            // A published file and its staging name can be hard links to the same object.
+            if meta.is_file() {
+                return crate::windows::file_id(path);
+            }
             let canonical =
                 std::fs::canonicalize(path).map_err(|e| PlatformError::io("read a file id", e))?;
             Ok(FileId::new(format!("path:{}", canonical.display())))

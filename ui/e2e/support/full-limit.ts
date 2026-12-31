@@ -142,7 +142,7 @@ export async function openFullLimit(
       await expect.poll(() => heldRelaunches(page)).toBe(1);
       if (place === "terminals") {
         await expect(press).toBeDisabled();
-        await expect(press).not.toBeFocused();
+        await expect(press).toBeFocused();
       }
       expect(await heldRelaunches(page, true)).toBe(1);
     }

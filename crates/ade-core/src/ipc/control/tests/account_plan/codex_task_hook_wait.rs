@@ -510,7 +510,14 @@ async fn a_held_new_roles_prompt_survives_core_restart_and_the_home_gets_one_not
         "{second:?}"
     );
     assert_eq!(launched["role"]["id"], role);
-    assert_eq!(launches.try_iter().filter(task_launch).count(), 2);
+    let mut task_launches = Vec::new();
+    wait("both held task launches", || {
+        task_launches.extend(launches.try_iter().filter(task_launch));
+        (task_launches.len() >= 2).then_some(())
+    })
+    .await;
+    assert_eq!(task_launches.len(), 2);
+    assert!(!launches.try_iter().any(|launch| task_launch(&launch)));
     assert!(
         core.service()
             .notifications
@@ -569,7 +576,21 @@ async fn an_existing_roles_explicit_prompt_requires_a_new_order_after_restart() 
 
 async fn wait_blocker(core: &Core, op: Uuid, expected: &str) -> Value {
     let store = core.service().store_handle().unwrap();
-    wait("the held Codex order reports its blocker", || {
+    let message = std::fmt::from_fn(|f| {
+        let order = store
+            .lock()
+            .expect("store poisoned")
+            .codex_task_start(&op.to_string())
+            .unwrap();
+        let state = order.as_ref().map(|start| start.state);
+        let blocker = order.as_ref().and_then(|start| start.blocker.as_ref());
+        let (passes, next) = core.service().pty.test_codex_task_attempt(op).unzip();
+        write!(
+            f,
+            "the held Codex order reports its blocker {expected}: state={state:?}, blocker={blocker:?}, passes={passes:?}, next attempt={next:?}"
+        )
+    });
+    wait(message, || {
         let db = store.lock().expect("store poisoned");
         let start = db.codex_task_start(&op.to_string()).unwrap()?;
         let blocker = start.blocker?;

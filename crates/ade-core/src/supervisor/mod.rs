@@ -179,6 +179,7 @@ pub(crate) struct Service {
     pub(crate) self_weak: std::sync::OnceLock<std::sync::Weak<Service>>,
     pub(crate) runtime_handle: std::sync::OnceLock<tokio::runtime::Handle>,
     pub(crate) mail: crate::tasks::mail::Mail,
+    pub(crate) attachments: crate::ipc::dispatch::attachments::Uploads,
     pub(crate) owner_pages_previews: crate::ipc::dispatch::owner_pages::import::Previews,
     pub(crate) git: GitRunner,
     pub(crate) project_branches: crate::git::project_branches::Catalogue,
@@ -363,6 +364,7 @@ impl Service {
             ci: crate::ci::Cache::default(),
             ci_receipts: crate::tasks::ci_receipts::Reader::default(),
             task_status: crate::tasks::status::Coalescer::default(),
+            attachments: Default::default(),
             owner_pages_previews: Default::default(),
             task_status_last: Mutex::new(std::collections::HashMap::new()),
             self_weak: std::sync::OnceLock::new(),
@@ -616,6 +618,8 @@ impl Service {
         {
             self.trace("store.retention_failed");
         }
+        drop(slot);
+        self.attachments.reclaim(self, false);
     }
 
     /// Try a store that another connection holds until it opens or fails in another way, or give
@@ -744,6 +748,7 @@ impl Service {
                 if consumed.is_err() {
                     self.trace("recovery.reconcile_failed");
                 }
+                self.attachments.reclaim(self, true);
                 if self.set_state(CoreState::Ready, Some(status), Some(installation_id)) {
                     self.trace("core.ready");
                     self.pty.wait_changed.notify_waiters();

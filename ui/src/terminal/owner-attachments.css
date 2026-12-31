@@ -1,0 +1,60 @@
+.owner-attachments {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  margin-block-end: var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.owner-attachment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.owner-attachment-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  inline-size: min(100%, 30rem);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) / 2);
+}
+
+.owner-attachments p {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.owner-attachment-row img {
+  inline-size: 2.5rem;
+  block-size: 2.5rem;
+  object-fit: cover;
+  border-radius: calc(var(--radius) / 2);
+}
+
+.owner-attachment-file {
+  display: grid;
+  flex: 1;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.owner-attachment-file > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.owner-attachment-file progress,
+.owner-attachment-file input {
+  max-inline-size: 100%;
+}
+
+.owner-attachment-row > button {
+  flex: none;
+}

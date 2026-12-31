@@ -499,7 +499,7 @@ for (const language of ["en", "ru"] as const) {
         "agents",
         language,
       );
-      const heading = page.locator(".role-tab-header");
+      const heading = page.locator(".role-view-terminal .stopped-role");
       const rosterTab = projectTab(page, copy.team.roster.title);
       const startOnTab = page.locator(".stopped-role").getByRole("button", {
         name: copy.terminal.role.start,
@@ -533,11 +533,18 @@ for (const language of ["en", "ru"] as const) {
         await expect(heading.locator("[data-launch-account]")).toContainText(
           account.label,
         );
-        for (const [words, count] of lines)
+        for (const [words, count] of lines) {
           await expect(
             heading.getByText(words, { exact: true }),
             "the tab gives the same cost hint",
           ).toHaveCount(count);
+          if (!count)
+            await expect(
+              page
+                .locator(".role-tab-header")
+                .getByText(words, { exact: true }),
+            ).toHaveCount(0);
+        }
         if (warning)
           await expect(startOnTab).toHaveAccessibleDescription(
             new RegExp(warning),
@@ -704,7 +711,7 @@ test(
         ),
       },
     );
-    const header = page.locator(".role-tab-header");
+    const header = page.locator(".role-view-terminal .stopped-role");
     for (const { tab, account, warning } of targets) {
       await expect(start(page, tab)).toHaveAccessibleDescription(
         new RegExp(account.label),
@@ -738,6 +745,10 @@ test(
           header.getByText(line, { exact: true }),
           `${tab.title}: the tab uses the model for the next launch`,
         ).toHaveCount(count);
+        if (!count)
+          await expect(
+            page.locator(".role-tab-header").getByText(line, { exact: true }),
+          ).toHaveCount(0);
       }
       await projectTab(page, ru.team.roster.title).click();
     }
@@ -809,16 +820,16 @@ for (const [width, height] of [
         path: info.outputPath(`ade-906-ru-${width}-paid-start.png`),
         animations: "disabled",
       });
-      if (width === 390) {
+      if (width === 390 || width === 800) {
         await opener(page, tab).click();
-        const heading = page.locator(".role-tab-header");
+        const heading = page.locator(".role-view-terminal .stopped-role");
         const cost = heading.getByText(paid, { exact: true });
         await expect(cost).toBeVisible();
         await expectWholeRowWords(
           heading.locator("[data-launch-account]"),
-          ".role-tab-header",
+          ".role-view-terminal .stopped-role",
         );
-        await expectWholeRowWords(cost, ".role-tab-header");
+        await expectWholeRowWords(cost, ".role-view-terminal .stopped-role");
         const tabStart = page.locator(".stopped-role").getByRole("button", {
           name: ru.terminal.role.start,
           exact: true,
@@ -827,10 +838,11 @@ for (const [width, height] of [
         await expect(tabStart).toBeInViewport({ ratio: 1 });
         await expect(cost).toBeInViewport({ ratio: 1 });
         await shot(page, {
-          path: info.outputPath("ade-906-ru-390-paid-start-tab.png"),
+          path: info.outputPath(`ade-906-ru-${width}-paid-start-tab.png`),
           animations: "disabled",
         });
 
+        if (width === 800) return;
         const extraPage = await context.newPage();
         try {
           await extraPage.setViewportSize({ width, height });
@@ -2274,7 +2286,8 @@ test(
 test(
   "the start hint yields to its refusal and returns when it clears in the row and tab",
   { tag: "@webkit" },
-  async ({ page }) => {
+  async ({ page }, info) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
     const tab = stopped(1, "Разработчик");
     const accountWords = ru.core.launchAccount;
     const hint = "Нажмите, чтобы отдать выбор adehq или сменить аккаунт.";
@@ -2323,6 +2336,7 @@ test(
       .click();
     await expect(tabRefusal).toContainText(accountWords.reasons.ceiling);
     await expect(tabHint).toHaveCount(0);
+    await shot(page, { path: info.outputPath("ade-1226-ru-1440-refusal.png") });
     await tabRefusal
       .getByRole("button", { name: accountWords.chooseAnother })
       .click();

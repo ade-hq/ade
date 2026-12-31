@@ -337,6 +337,277 @@
       "$ref": "envelope.schema.json#/$defs/response_ok",
       "properties": { "result": { "$ref": "#/$defs/TerminalResult" } }
     },
+    "attachment_put_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "attachment.put"
+        },
+        "args": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "action",
+                "project_id",
+                "terminal_id",
+                "expect_generation",
+                "surface",
+                "files"
+              ],
+              "properties": {
+                "action": {
+                  "const": "begin"
+                },
+                "project_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "terminal_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "expect_generation": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "surface": {
+                  "enum": [
+                    "terminal",
+                    "dialogue"
+                  ]
+                },
+                "files": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "name",
+                      "size"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "size": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 33554432
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "action",
+                "upload_id",
+                "index",
+                "offset",
+                "data"
+              ],
+              "properties": {
+                "action": {
+                  "const": "part"
+                },
+                "upload_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "index": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 7
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 33554432
+                },
+                "data": {
+                  "type": "string",
+                  "minLength": 4,
+                  "maxLength": 1398104
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "action",
+                "upload_id",
+                "index"
+              ],
+              "properties": {
+                "action": {
+                  "const": "finish"
+                },
+                "upload_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "index": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 7
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "action",
+                "upload_id"
+              ],
+              "properties": {
+                "action": {
+                  "const": "cancel"
+                },
+                "upload_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "index": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 7
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "action",
+                "upload_id",
+                "index",
+                "stream",
+                "expect_generation"
+              ],
+              "properties": {
+                "action": {
+                  "const": "insert"
+                },
+                "upload_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "index": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 7
+                },
+                "stream": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                },
+                "expect_generation": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "path_only": {
+                  "type": "boolean"
+                },
+                "explicit": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "attachment_put_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "upload_id"
+              ],
+              "properties": {
+                "upload_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "next_offset"
+              ],
+              "properties": {
+                "next_offset": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 33554432
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "file_id",
+                "name",
+                "size",
+                "media_type",
+                "path"
+              ],
+              "properties": {
+                "file_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "size": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 33554432
+                },
+                "media_type": {
+                  "type": "string"
+                },
+                "path": {
+                  "$ref": "common.schema.json#/$defs/AbsPath"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "maxProperties": 0
+            },
+            {
+              "type": "object",
+              "required": [
+                "written"
+              ],
+              "properties": {
+                "written": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65536
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        }
+      }
+    },
     "file_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {

@@ -1,9 +1,9 @@
 //! Build a handover pack, or inspect the exact bytes of a retained pack.
 
 mod dialogue_part;
-mod files;
+pub(crate) mod files;
 pub(crate) mod filter;
-mod git_part;
+pub(crate) mod git_part;
 mod instructions;
 mod preview;
 

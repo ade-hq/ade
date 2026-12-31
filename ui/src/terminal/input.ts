@@ -13,6 +13,7 @@ type Write = {
   isCurrent: (target: InputTarget) => boolean;
   /** Only text may share a request. */
   text: boolean;
+  batch: number;
   done: ReturnType<typeof deferred<void>>;
 };
 
@@ -77,9 +78,20 @@ export class InputWriter {
   /** Accepted, and in no request yet. */
   private readonly waiting: Write[] = [];
   private queued = 0;
+  private batch = 0;
 
   drained(): Promise<void> {
     return this.tail;
+  }
+
+  afterInput<T>(action: () => Promise<T>): Promise<T> {
+    this.batch++;
+    const result = this.tail.then(action);
+    this.tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
   }
 
   write(
@@ -101,6 +113,7 @@ export class InputWriter {
       bytes,
       isCurrent,
       text: isText(bytes),
+      batch: this.batch,
       done,
     });
     // One turn for each write, so the tail ends after all of them. A write that
@@ -125,6 +138,7 @@ export class InputWriter {
       return (
         index > 0 &&
         !(
+          first.batch === next.batch &&
           first.text &&
           next.text &&
           size <= room &&

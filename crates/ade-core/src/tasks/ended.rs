@@ -703,17 +703,6 @@ fn write(
     assignment: &TaskAssignment,
     ended: Option<TaskWorkerEnded>,
 ) -> Result<(), TaskFault> {
-    write_stop(service, store, task, assignment, ended, None)
-}
-
-fn write_stop(
-    service: &Service,
-    store: &mut Store,
-    task: &TaskRecord,
-    assignment: &TaskAssignment,
-    ended: Option<TaskWorkerEnded>,
-    settle_gate: Option<(&str, u64)>,
-) -> Result<(), TaskFault> {
     // A record with a time to come has not failed, and a failed one promises nothing.
     let ended = ended.map(|mut ended| {
         if ended.try_failed == Some(true) {
@@ -728,11 +717,9 @@ fn write_stop(
         writes: vec![TaskWrite::WorkerEnded(assignment.id.clone(), ended)],
         ..Default::default()
     };
-    let mut changes = vec![Change::MutateTask(task, &mutation)];
-    if let Some((terminal, generation)) = settle_gate {
-        changes.push(Change::SettleLiveGateContinuation(terminal, generation));
-    }
-    store.apply(&changes).map_err(|_| internal())?;
+    store
+        .apply(&[Change::MutateTask(task, &mutation)])
+        .map_err(|_| internal())?;
     show(service, store, &task.summary.id);
     Ok(())
 }
@@ -771,7 +758,6 @@ fn tell(
         cause: None,
         failed_start: None,
         move_refusal: None,
-        settle_gate: None,
     };
     tell_record(service, store, task, assignments, assignment, told, at)
 }
@@ -786,7 +772,6 @@ struct Told<'a> {
     failed_start: Option<&'a str>,
     /// None when the letter is reading a previously recorded stop.
     move_refusal: Option<(&'a [AccountMoveSkip], &'a MoveLetter)>,
-    settle_gate: Option<(&'a str, u64)>,
 }
 
 fn tell_record(
@@ -805,7 +790,6 @@ fn tell_record(
         cause,
         failed_start,
         move_refusal,
-        settle_gate,
     } = told;
     let role = match &assignment.holder {
         TaskHolder::Role { role_id } => store.role(role_id).map_err(|_| internal())?,
@@ -903,11 +887,9 @@ fn tell_record(
         notice.data.subject = Some(subject_ref(subject));
     }
     let since = store.task_max_event().map_err(|_| internal())?;
-    let mut changes = vec![Change::MutateTask(&task, &mutation)];
-    if let Some((terminal, generation)) = settle_gate {
-        changes.push(Change::SettleLiveGateContinuation(terminal, generation));
-    }
-    store.apply(&changes).map_err(|_| internal())?;
+    store
+        .apply(&[Change::MutateTask(&task, &mutation)])
+        .map_err(|_| internal())?;
     super::publish(service, store, since);
     Ok(())
 }
@@ -962,6 +944,26 @@ pub(crate) enum MoveDecision<'a> {
     GateNoWait(&'a [AccountMoveSkip], &'a MoveLetter),
 }
 
+/// The closing core can record a refusal and tell the lead before it can tell the person.
+pub(crate) fn gate_no_account_recorded(
+    store: &Store,
+    role: &str,
+    terminal: &str,
+    generation: u64,
+) -> Result<bool, StoreError> {
+    for id in store.task_open_for_role(role)? {
+        if store.task_assignments(&id)?.iter().any(|assignment| {
+            held_by(assignment, role, terminal, generation)
+                && assignment.worker_ended.as_ref().is_some_and(|end| {
+                    end.reason == TaskWorkerEndedReason::NoAccount && end.wait.is_none()
+                })
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// No account can take the agent (waiting.md 1). It is told as the block is written: the core stops
 /// an agent at its limit right after that, and a stopped one is not looked at. The block that a hold
 /// then leaves on the stopped agent is still the same stop. An agent that the plan stopped first has
@@ -976,25 +978,17 @@ pub(crate) fn no_account(
     questions_over: bool,
     at: Millis,
 ) -> Result<(), TaskFault> {
-    let (block, skipped, letter, settle_gate) = match decision {
-        MoveDecision::Waiting(block, letter) => {
-            (Some(block), block.skipped.as_slice(), letter, None)
-        }
-        MoveDecision::GateNoWait(skipped, letter) => {
-            (None, skipped, letter, Some((terminal, generation)))
-        }
+    let (block, skipped, letter) = match decision {
+        MoveDecision::Waiting(block, letter) => (Some(block), block.skipped.as_slice(), letter),
+        MoveDecision::GateNoWait(skipped, letter) => (None, skipped, letter),
     };
     for id in store.task_open_for_role(role).map_err(|_| internal())? {
         let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
         let assignments = chain::assignments(store, &task)?;
-        let Some(assignment) = assignments.iter().find(|assignment| {
-            assignment.state == TaskAssignmentState::Open
-                && matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
-                && matches!(&assignment.holder, TaskHolder::Role { role_id } if role_id == role)
-                && assignment.generations.last().is_some_and(|last| {
-                    last.terminal_id == terminal && last.generation == generation
-                })
-        }) else {
+        let Some(assignment) = assignments
+            .iter()
+            .find(|assignment| held_by(assignment, role, terminal, generation))
+        else {
             continue;
         };
         let way = WayOn::of(store, role, terminal, block, at).map_err(|_| internal())?;
@@ -1026,7 +1020,7 @@ pub(crate) fn no_account(
                     try_failed: previous.try_failed,
                     ..stop.record(at)
                 };
-                write_stop(service, store, &task, assignment, Some(now), settle_gate)?;
+                write(service, store, &task, assignment, Some(now))?;
             }
             _ => {
                 let told = Told {
@@ -1036,7 +1030,6 @@ pub(crate) fn no_account(
                     cause: None,
                     failed_start: None,
                     move_refusal: Some((skipped, letter)),
-                    settle_gate,
                 };
                 tell_record(service, store, task, &assignments, assignment, told, at)?;
             }

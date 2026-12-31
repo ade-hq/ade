@@ -39,6 +39,7 @@
 
 .stopped-role {
   display: flex;
+  inline-size: min(100%, 36rem);
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-2);
@@ -49,6 +50,21 @@
   border-radius: var(--radius);
   background: var(--surface);
   overflow-wrap: normal;
+}
+
+/* Keep the controls at the top of the card when the account and charge arrive. */
+.stopped-role-notes {
+  flex: 1 0 100%;
+  min-inline-size: 0;
+  font-size: var(--text-sm);
+}
+
+.stopped-role .stopped-role-notes p {
+  font-weight: 400;
+}
+
+.stopped-role-notes .role-launch-cost + button {
+  margin-block-start: var(--space-2);
 }
 
 .stopped-role time {
@@ -96,14 +112,24 @@
 }
 
 .role-view-terminal:has(> .stopped-role):not(:has(> .transcript-drawer)) {
-  align-content: center;
+  align-content: start;
   min-block-size: 18rem;
 }
 
 .role-view-terminal:not(:has(> .transcript-drawer)) > .stopped-role {
-  align-self: center;
+  align-self: start;
   justify-self: center;
-  margin-block: auto;
+  margin-block: 0;
+}
+
+/* A column uses align-self across the pane. Keep both blocks on the same axis. */
+@media (min-width: 64rem), (min-width: 44rem) and (max-height: 42rem) {
+  .terminal-panel
+    > .role-view
+    > .role-view-terminal:not(:has(> .transcript-drawer))
+    > .stopped-role {
+    align-self: center;
+  }
 }
 
 .stopped-answer {
@@ -112,16 +138,43 @@
 
 /* ADE-835: on narrow windows the stopped agent's Start stays at the top. */
 @media (width < 70rem) {
-  .role-view[data-role]
-    > .role-view-terminal:has(> .stopped-role):not(:has(> .transcript-drawer)) {
-    align-content: start;
+  .stopped-role-notes {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .stopped-role-notes .role-launch-cost {
+    order: -1;
+  }
+
+  .stopped-role-notes .role-launch-cost ~ button {
+    margin-block-start: var(--space-2);
+  }
+
+  /* The opening scroll includes the lines that have yet to arrive. Existing
+     lines take their actual height, including a long account name. */
+  .stopped-role {
+    --account-room: 4lh;
+    --cost-room: 2lh;
+    scroll-margin-block-end: calc(var(--account-room) + var(--cost-room));
+  }
+
+  .stopped-role:has([data-launch-account]) {
+    --account-room: 0px;
+  }
+
+  .stopped-role:has(.role-launch-cost) {
+    --cost-room: 0px;
+  }
+
+  .stopped-role .role-tab-action > button {
+    scroll-margin-block-end: calc(6lh + var(--space-1));
   }
 
   .role-view[data-role]
-    > .role-view-terminal:not(:has(> .transcript-drawer))
-    > .stopped-role {
-    align-self: start;
-    margin-block: 0;
+    > .role-view-terminal:has(> .stopped-role):not(:has(> .transcript-drawer)) {
+    align-content: start;
   }
 
   .role-view[data-role]
@@ -139,21 +192,15 @@
   }
 }
 
-/* ADE-515: the card keeps the middle of the pane, and the refusal takes the room below it. */
+/* The refusal takes the room below the stopped card. */
 .role-view-terminal:has(> .stopped-answer):not(:has(> .transcript-drawer)) {
   display: flex;
   flex-direction: column;
 }
 
-.role-view-terminal:has(> .stopped-answer):not(
-    :has(> .transcript-drawer)
-  )::before {
-  content: "";
-  flex: 1 1 0;
-}
-
 .role-view-terminal:has(> .stopped-answer):not(:has(> .transcript-drawer))
   > .stopped-role {
+  align-self: center;
   margin-block: 0;
 }
 

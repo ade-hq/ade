@@ -205,6 +205,7 @@ pub(super) fn read_until(
         .ok_or(Why::SourceFailed)?;
     models(code, &bytes).map(|rows| Snapshot {
         rows,
+        codex_image_input: Default::default(),
         source: Source::VendorClient,
         fetched_at: Some(now()),
     })

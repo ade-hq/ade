@@ -27,6 +27,10 @@ import { Dropdown } from "../shell/Dropdown";
 import { MoreMenu } from "../shell/MoreMenu";
 import { ChevronDown, PlusIcon, StopIcon } from "../shell/icons";
 import { createReplaceDraft } from "./start-draft";
+import {
+  OwnerAttachments,
+  type AttachmentInsert,
+} from "../terminal/OwnerAttachments";
 import { submittedAt } from "../terminal/submitted";
 import { awaitsFirstMessage, takesOver } from "../data/projects-source";
 import { requireFreshEnter } from "../shell/press";
@@ -112,10 +116,16 @@ import { CodexStartActions } from "../waiting/CodexStartRow";
 import { useWaiting } from "../waiting/waiting";
 import { endedUnreported } from "./ended-unreported";
 import { handedIn, handedInRound, handedInTitle } from "./handed-in";
-import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
+import {
+  arriving,
+  focusQuietly,
+  noteMove,
+  revealQuietly,
+} from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
 import { createMedia, PHONE_QUERY, SHORT_TERMINALS } from "../shell/phone";
+import { projectScroller } from "../shell/project-scroller";
 
 const TerminalView = lazy(async () => ({
   default: (await import("../terminal/view")).TerminalView,
@@ -175,6 +185,25 @@ function stoppedRoleLabel(terminal: Common_Terminal) {
   return text.stoppedRole.at(exit.at);
 }
 
+function revealStoppedCard(card: HTMLElement) {
+  const scroller = projectScroller();
+  if (!scroller || !card.isConnected) return;
+  const style = getComputedStyle(scroller);
+  const space =
+    scroller.clientHeight -
+    (parseFloat(style.scrollPaddingBlockStart) || 0) -
+    (parseFloat(style.scrollPaddingBlockEnd) || 0);
+  const room = parseFloat(getComputedStyle(card).scrollMarginBlockEnd);
+  const start = card.querySelector(".role-tab-action > button");
+  const target =
+    card.getBoundingClientRect().height + room <= space ? card : start;
+  revealQuietly(target, {
+    block: "nearest",
+    inline: "nearest",
+    behavior: "instant",
+  });
+}
+
 function StoppedCard(props: {
   terminal: Common_Terminal;
   client: CoreClient | undefined;
@@ -183,8 +212,13 @@ function StoppedCard(props: {
   disabled: boolean;
   onToggle: () => void;
   buttonRef: (element: HTMLButtonElement) => void;
-  startRef: (element: HTMLDivElement) => void;
+  startRef: (element: HTMLDivElement | undefined) => void;
+  notesRef: (element: HTMLDivElement | undefined) => void;
 }) {
+  onCleanup(() => {
+    props.startRef(undefined);
+    props.notesRef(undefined);
+  });
   const recovery = useRoleRecovery(() => props.terminal.agent?.role_id);
   const failedGeneration = () => {
     const { exit, agent, id, generation } = props.terminal;
@@ -279,6 +313,7 @@ function StoppedCard(props: {
       <Show when={hand()}>{transcriptButton()}</Show>
       <div ref={(element) => props.startRef(element)} />
       <Show when={!hand()}>{transcriptButton()}</Show>
+      <div class="stopped-role-notes" ref={props.notesRef} />
     </div>
   );
 }
@@ -1512,6 +1547,7 @@ export function createProjectTerminals(
     attemptedAgent,
     attemptedLaunch,
     launchResolutionRetry,
+    refreshLaunchResolution,
     relaunch,
     relaunchMode(
       args: Args<"agent.relaunch">,
@@ -1867,6 +1903,8 @@ export function ProjectTerminals(props: {
       ? current
       : null;
   };
+  const [attachmentInput, setAttachmentInput] =
+    createSignal<AttachmentInsert>();
   const view = createMemo(
     () => {
       const current = terminal();
@@ -2482,6 +2520,35 @@ export function ProjectTerminals(props: {
     transcriptButton?.focus();
   };
   const [stoppedStart, setStoppedStart] = createSignal<HTMLDivElement>();
+  const [stoppedNotes, setStoppedNotes] = createSignal<HTMLDivElement>();
+  // Once on entry, including a direct link. A late payer, a resize or an exit
+  // while reading the terminal must not take the page away from the reader.
+  createChangeEffect(
+    () =>
+      props.open && !props.sandbox && terminalShown()
+        ? terminal()?.id
+        : undefined,
+    (id) => {
+      if (!id || !stoppedRole() || wide() || arriving()) return;
+      const input = new AbortController();
+      const cancel = () => {
+        cancelAnimationFrame(frame);
+        input.abort();
+      };
+      const frame = requestAnimationFrame(() => {
+        input.abort();
+        const card = stoppedNotes()?.closest<HTMLElement>(".stopped-role");
+        if (card && !wide()) revealStoppedCard(card);
+      });
+      for (const event of ["pointerdown", "wheel", "touchstart", "keydown"])
+        window.addEventListener(event, cancel, {
+          capture: true,
+          passive: true,
+          signal: input.signal,
+        });
+      return cancel;
+    },
+  );
   /**
    * The refused start of the stopped role on the screen. It stands under the role's card: above
    * the tabs it would push the pressed button off a phone's screen.
@@ -2545,6 +2612,7 @@ export function ProjectTerminals(props: {
           onToggle={toggleTranscript}
           buttonRef={(element) => (transcriptButton = element)}
           startRef={setStoppedStart}
+          notesRef={setStoppedNotes}
         />
       )}
     </Show>
@@ -2735,6 +2803,9 @@ export function ProjectTerminals(props: {
                 : (mode) => switchDialogueMode(id, mode)
             }
             modeSwitchBusy={modeBusy()}
+            stoppedNotesMount={
+              stoppedRole() && terminalShown() ? stoppedNotes() : undefined
+            }
             stoppedStartMount={
               stoppedRole() && terminalShown() ? stoppedStart() : undefined
             }
@@ -3159,6 +3230,18 @@ export function ProjectTerminals(props: {
             ref={(element) => (screenRegion = element)}
           >
             {stoppedCard()}
+            <OwnerAttachments
+              project={props.controls.projectId()}
+              terminal={terminal()}
+              client={client()}
+              active={Boolean(
+                props.open &&
+                terminalShown() &&
+                !stoppedRole() &&
+                !props.sandbox,
+              )}
+              insert={attachmentInput()}
+            />
             <Show when={waiting && codexSetup().length > 0 && terminal()}>
               {(tab) => (
                 <div class="codex-setup-notice">
@@ -3291,6 +3374,13 @@ export function ProjectTerminals(props: {
                         detachedTerminals.get(current().id) ===
                         (isRole() ? current().generation : 0)
                       }
+                      onAttachmentInput={(insert) => {
+                        setAttachmentInput(() => insert);
+                        return () =>
+                          setAttachmentInput((current) =>
+                            current === insert ? undefined : current,
+                          );
+                      }}
                       onDetachChange={(detached) => {
                         if (detached)
                           detachedTerminals.set(
