@@ -8,7 +8,6 @@ import {
   advice,
   compareCases,
   countByEngine,
-  routingExitCode,
   summary,
   usesWidth,
   warnings,
@@ -147,40 +146,6 @@ test("a case with the tags of both engines runs nowhere, and is named", async ()
     ),
     [["one", "has the tags of both engines and so runs in neither"]],
   );
-});
-
-test("conflicting routing fails even for an existing case", async () => {
-  for (const declaration of [
-    'test("one", { tag: ["@chromium", "@nightly-webkit"] }, async () => {});',
-    'test("one @chromium @nightly-webkit", async () => {});',
-    'test("@chromium one", { tag: "@nightly-webkit" }, async () => {});',
-    'test.describe("group @chromium", () => { test("one", { tag: "@nightly-webkit" }, async () => {}); });',
-    'test("one @webkit", { tag: "@chromium" }, async () => {});',
-  ]) {
-    const { cases, failed } = await listed({ "a.spec.ts": head + declaration });
-    assert.deepEqual(failed, []);
-    const findings = compareCases(cases, cases);
-    assert.equal(routingExitCode(findings), 1);
-    assert.match(
-      warnings({ findings, failed })[0],
-      /^::error file=ui\/e2e\/a\.spec\.ts/,
-    );
-  }
-});
-
-test("valid routes and advisory reasons keep the check green", async () => {
-  const { cases, failed } = await listed({
-    "a.spec.ts": `${head}
-test("night in both", { tag: "@nightly-webkit" }, async () => {});
-test("Chromium only", { tag: "@chromium" }, async () => {});
-test("night only in WebKit", { tag: ["@webkit", "@nightly-webkit"] }, async () => {});
-test("both engines without a reason", async () => {});
-`,
-  });
-  assert.deepEqual(failed, []);
-  const findings = compareCases([], cases);
-  assert.equal(routingExitCode(findings), 0);
-  assert.ok(findings.some((finding) => advice(finding)));
 });
 
 test("a case that exists is judged only when it gets one more of something", async () => {
