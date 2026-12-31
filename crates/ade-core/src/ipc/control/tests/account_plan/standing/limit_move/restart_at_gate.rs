@@ -2304,19 +2304,19 @@ async fn gate_restart_tells_once_when_moves_are_disabled_after_a_plan_removal() 
         &[],
         false,
     );
-    scene.core.service().test_tick_gate_restarts();
-    scene.stays(&[1]).await;
-    let notices = scene.stop_notices();
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(
-        notices[0].contains("left the project account plan"),
-        "{notices:?}"
-    );
-    assert!(scene.moves().is_empty());
-    scene.reopen_and_listen().await;
-    scene.core.service().test_tick_gate_restarts();
-    assert!(scene.stop_notices().is_empty());
-    assert!(scene.moves().is_empty());
+    // This fixture parks periodic recovery. Check both explicit passes on the same core.
+    for _ in 0..2 {
+        scene.core.service().test_tick_gate_restarts();
+        assert_eq!(scene.generations(), [1]);
+        assert_no_launch(&scene.core);
+        assert!(scene.moves().is_empty());
+        let notices = scene.stop_notices();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(
+            notices[0].contains("left the project account plan"),
+            "{notices:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
