@@ -2,8 +2,8 @@ import {
   For,
   Show,
   createEffect,
+  createOptimistic,
   createSignal,
-  flush,
   onCleanup,
 } from "solid-js";
 import { CoreError, type CoreClient } from "../ipc/client";
@@ -38,30 +38,41 @@ type Published = {
 };
 type Notice = keyof ReturnType<typeof text>;
 
+function attachmentState<T extends object>(initial: T) {
+  let current = initial;
+  const [committed, setCommitted] = createSignal({ state: initial });
+  const [visible, setVisible] = createOptimistic<{ state: T }>();
+  return {
+    current: () => current,
+    view: () => (visible() ?? committed()).state,
+    update(changes: Partial<T>) {
+      current = { ...current, ...changes };
+      // A pending page read can hold the commit. Show the same snapshot meanwhile.
+      const snapshot = { state: current };
+      setCommitted(snapshot);
+      setVisible(snapshot);
+    },
+  };
+}
+
+type RowState = {
+  progress: number;
+  notice?: Notice;
+  preview?: string;
+  published?: Published;
+  writing: boolean;
+  removed: boolean;
+  file?: File;
+};
+
 function row(source: File) {
-  const [progress, setProgress] = createSignal(0);
-  const [notice, setNotice] = createSignal<Notice>();
-  const [preview, setPreview] = createSignal<string>();
-  const [published, setPublished] = createSignal<Published>();
-  const [writing, setWriting] = createSignal(false);
-  const [removed, setRemoved] = createSignal(false);
-  const [file, setFile] = createSignal<File>();
   return {
     source,
-    progress,
-    setProgress,
-    notice,
-    setNotice,
-    preview,
-    setPreview,
-    published,
-    setPublished,
-    writing,
-    setWriting,
-    removed,
-    setRemoved,
-    file,
-    setFile,
+    ...attachmentState<RowState>({
+      progress: 0,
+      writing: false,
+      removed: false,
+    }),
   };
 }
 
@@ -146,14 +157,13 @@ export function OwnerAttachments(props: {
   active: boolean;
   insert?: AttachmentInsert;
 }) {
-  const [selection, setSelection] = createSignal<Selection>();
-  const [transferring, setTransferring] = createSignal(false);
-  const [inserting, setInserting] = createSignal(false);
+  const panel = attachmentState<{
+    selection?: Selection;
+    transferring: boolean;
+    inserting: boolean;
+    feedback?: { target: Target; notice: Notice };
+  }>({ transferring: false, inserting: false });
   const [menu, setMenu] = createSignal(false);
-  const [feedback, setFeedback] = createSignal<{
-    target: Target;
-    notice: Notice;
-  }>();
   let files!: HTMLInputElement;
   let photos!: HTMLInputElement;
   let camera!: HTMLInputElement;
@@ -171,7 +181,7 @@ export function OwnerAttachments(props: {
   };
 
   const notice = () => {
-    const message = feedback();
+    const message = panel.view().feedback;
     return message && sameTarget(message.target, target())
       ? message.notice
       : undefined;
@@ -191,23 +201,27 @@ export function OwnerAttachments(props: {
   };
 
   const shownSelection = () => {
-    const current = selection();
+    const current = panel.view().selection;
     return current?.target.project === props.project &&
       current.target.terminal === props.terminal?.id
       ? current
       : undefined;
   };
   const rows = () =>
-    shownSelection()?.rows.filter((item) => !item.removed()) ?? [];
-  const busy = () => transferring() || inserting();
+    shownSelection()?.rows.filter((item) => !item.view().removed) ?? [];
+  const busy = (state: ReturnType<typeof panel.current>) =>
+    state.transferring || state.inserting;
   const phone = () => permitted()?.welcome.principal.kind === "phone";
-  const canChoose = () =>
+  const canChoose = (
+    state: ReturnType<typeof panel.current>,
+    readRow: (item: Row) => RowState,
+  ) =>
     Boolean(
       permitted() &&
       props.insert &&
       target() &&
-      !busy() &&
-      !selection()?.rows.some((item) => !item.removed()),
+      !busy(state) &&
+      !state.selection?.rows.some((item) => !readRow(item).removed),
     );
 
   const cancel = (upload: Upload, index?: number) =>
@@ -220,57 +234,68 @@ export function OwnerAttachments(props: {
       .catch(() => undefined);
 
   function dismiss(item: Row) {
-    item.setRemoved(true);
-    const preview = item.preview();
+    const { preview } = item.current();
+    item.update({ removed: true, preview: undefined });
     if (preview) URL.revokeObjectURL(preview);
-    item.setPreview(undefined);
   }
 
   function remove(item: Row) {
-    if (item.writing()) return;
+    const { removed, writing } = item.current();
+    if (removed || writing) return;
     dismiss(item);
-    const upload = selection()?.upload;
+    const upload = panel.current().selection?.upload;
     const index = upload?.rows.indexOf(item);
     if (upload && index !== undefined && index >= 0) void cancel(upload, index);
   }
 
+  function checkBinding(
+    current: Selection,
+    shown: Target | undefined,
+    tab: Common_Terminal | undefined,
+    client: CoreClient | undefined,
+    allowed: CoreClient | undefined,
+  ) {
+    if (
+      !sameTarget(current.target, shown) ||
+      allowed?.welcome.core.instance_id !== current.instance ||
+      (current.upload && current.upload.client !== client)
+    ) {
+      current.autoInsert = false;
+    }
+    if (
+      tab?.id === current.target.terminal &&
+      (tab.generation !== current.target.generation ||
+        (client && client.welcome.core.instance_id !== current.instance))
+    ) {
+      for (const item of current.rows) {
+        const { removed, writing } = item.current();
+        if (!removed && !writing) item.update({ notice: "restarted" });
+      }
+      if (current.upload) void cancel(current.upload);
+    }
+  }
+
   createEffect(
     () => ({
-      current: selection(),
       shown: target(),
       tab: props.terminal,
       client: props.client,
       allowed: permitted(),
     }),
-    ({ current, shown, tab, client, allowed }) => {
+    ({ shown, tab, client, allowed }) => {
       if (!shown) setMenu(false);
       if (
         choosing &&
         (!sameTarget(choosing.target, shown) || choosing.client !== allowed)
       )
         choosing.stayed = false;
-      if (!current) return;
-      if (
-        !sameTarget(current.target, shown) ||
-        allowed?.welcome.core.instance_id !== current.instance ||
-        (current.upload && current.upload.client !== client)
-      ) {
-        current.autoInsert = false;
-      }
-      if (
-        tab?.id === current.target.terminal &&
-        (tab.generation !== current.target.generation ||
-          (client && client.welcome.core.instance_id !== current.instance))
-      ) {
-        for (const item of current.rows)
-          if (!item.removed() && !item.writing()) item.setNotice("restarted");
-        if (current.upload) void cancel(current.upload);
-      }
+      const current = panel.current().selection;
+      if (current) checkBinding(current, shown, tab, client, allowed);
     },
   );
 
   onCleanup(() => {
-    const current = selection();
+    const current = panel.current().selection;
     if (!current) return;
     current.autoInsert = false;
     for (const item of current.rows) dismiss(item);
@@ -280,10 +305,20 @@ export function OwnerAttachments(props: {
   function choose(input: HTMLInputElement) {
     const current = target();
     const client = permitted();
-    if (!current || !client || !canChoose()) return;
-    choosing = { target: current, client, phone: phone(), stayed: true };
+    if (
+      !current ||
+      !client ||
+      !canChoose(panel.current(), (item) => item.current())
+    )
+      return;
+    choosing = {
+      target: current,
+      client,
+      phone: client.welcome.principal.kind === "phone",
+      stayed: true,
+    };
     setMenu(false);
-    setFeedback(undefined);
+    panel.update({ feedback: undefined });
     input.value = "";
     input.click();
   }
@@ -295,7 +330,7 @@ export function OwnerAttachments(props: {
     input.value = "";
     if (!chosen || selectedFiles.length === 0) return;
     if (selectedFiles.length > 8) {
-      setFeedback({ target: chosen.target, notice: "tooMany" });
+      panel.update({ feedback: { target: chosen.target, notice: "tooMany" } });
       return;
     }
     const current: Selection = {
@@ -303,97 +338,100 @@ export function OwnerAttachments(props: {
       instance: chosen.client.welcome.core.instance_id,
       rows: selectedFiles.map(row),
       phone: chosen.phone,
-      autoInsert:
-        chosen.stayed &&
-        sameTarget(chosen.target, target()) &&
-        chosen.client === props.client,
+      autoInsert: chosen.stayed && chosen.client === props.client,
     };
-    setSelection(current);
-    setTransferring(true);
+    checkBinding(current, target(), props.terminal, props.client, permitted());
+    panel.update({ selection: current, transferring: true });
     try {
       for (const item of current.rows) {
-        if (item.removed()) continue;
+        if (item.current().removed) continue;
         try {
           const file = await preparePhoto(item.source, current.phone);
-          if (item.removed()) continue;
-          item.setFile(file);
-          if (photoFile(file)) item.setPreview(URL.createObjectURL(file));
-          if (photoFile(file) && file.size > 10 * MIB)
-            item.setNotice("photoLarge");
-          else if (file.size > 32 * MIB) item.setNotice("fileLarge");
+          if (item.current().removed) continue;
+          const photo = photoFile(file);
+          let notice: Notice | undefined;
+          if (photo && file.size > 10 * MIB) notice = "photoLarge";
+          else if (file.size > 32 * MIB) notice = "fileLarge";
+          item.update({
+            file,
+            preview: photo ? URL.createObjectURL(file) : undefined,
+            ...(notice === undefined ? {} : { notice }),
+          });
         } catch {
-          if (!item.removed()) item.setNotice("photoFormat");
+          if (!item.current().removed) item.update({ notice: "photoFormat" });
         }
       }
-      // The last prepared file and its size notice must be visible together.
-      flush();
       await transfer(current, chosen.client);
     } finally {
-      setTransferring(false);
+      panel.update({ transferring: false });
     }
   }
 
-  function canRetry(current: Selection) {
+  function canRetry(
+    current: Selection,
+    state: ReturnType<typeof panel.current>,
+    readRow: (item: Row) => RowState,
+    client = permitted(),
+  ) {
     return (
-      !busy() &&
+      !busy(state) &&
       sameTarget(current.target, target()) &&
-      permitted()?.welcome.core.instance_id === current.instance &&
-      current.rows.some(
-        (item) =>
-          !item.removed() &&
-          !item.published() &&
-          (item.notice() === "connectionLost" ||
-            item.notice() === "totalLarge"),
-      )
+      client?.welcome.core.instance_id === current.instance &&
+      current.rows.some((item) => {
+        const { removed, published, notice } = readRow(item);
+        return (
+          !removed &&
+          !published &&
+          (notice === "connectionLost" || notice === "totalLarge")
+        );
+      })
     );
   }
 
-  async function retry(current: Selection) {
+  async function retry() {
     const client = permitted();
-    if (!client || !canRetry(current)) return;
+    const state = panel.current();
+    const current = state.selection;
+    if (
+      !client ||
+      !current ||
+      !canRetry(current, state, (item) => item.current(), client)
+    )
+      return;
     current.autoInsert = true;
-    setTransferring(true);
+    panel.update({ transferring: true });
     try {
       await transfer(current, client);
     } finally {
-      setTransferring(false);
+      panel.update({ transferring: false });
     }
   }
 
   async function transfer(current: Selection, client: CoreClient) {
-    const pending = current.rows.filter((item) => {
-      const status = item.notice();
-      return (
-        !item.removed() &&
-        !item.published() &&
-        item.file() &&
-        (status === undefined ||
-          status === "connectionLost" ||
-          status === "totalLarge")
-      );
-    });
-    if (!pending.length) {
-      for (const item of current.rows) {
-        if (!item.removed() && !item.published() && !item.notice())
-          item.setNotice("connectionLost");
-      }
-      return;
+    const pending: { item: Row; file: File }[] = [];
+    for (const item of current.rows) {
+      const { file, removed, published, notice } = item.current();
+      if (
+        file &&
+        !removed &&
+        !published &&
+        (notice === undefined ||
+          notice === "connectionLost" ||
+          notice === "totalLarge")
+      )
+        pending.push({ item, file });
     }
-    if (
-      pending.reduce((total, item) => total + (item.file()?.size ?? 0), 0) >
-      64 * MIB
-    ) {
-      for (const item of pending) item.setNotice("totalLarge");
+    if (!pending.length) return;
+    if (pending.reduce((total, { file }) => total + file.size, 0) > 64 * MIB) {
+      for (const { item } of pending) item.update({ notice: "totalLarge" });
       return;
     }
     if (client !== props.client) {
-      for (const item of pending) item.setNotice("connectionLost");
+      for (const { item } of pending) item.update({ notice: "connectionLost" });
       return;
     }
-    for (const item of pending) {
-      item.setNotice(undefined);
-      item.setProgress(0);
-    }
+    for (const { item } of pending)
+      item.update({ notice: undefined, progress: 0 });
     let upload: Upload | undefined;
     try {
       const begin = await client.request("attachment.put", {
@@ -402,26 +440,28 @@ export function OwnerAttachments(props: {
         terminal_id: current.target.terminal,
         expect_generation: current.target.generation,
         surface: "terminal",
-        files: pending.map(({ file, source }) => ({
-          name: wireName(file()?.name ?? source.name),
-          size: file()?.size ?? 0,
+        files: pending.map(({ file }) => ({
+          name: wireName(file.name),
+          size: file.size,
         })),
       });
       if (!("upload_id" in begin) || typeof begin.upload_id !== "string")
         throw new Error("Invalid attachment upload response");
-      upload = { client, id: begin.upload_id, rows: pending };
+      upload = {
+        client,
+        id: begin.upload_id,
+        rows: pending.map(({ item }) => item),
+      };
       current.upload = upload;
-      for (const [index, item] of pending.entries()) {
-        if (item.removed()) {
+      for (const [index, { item, file }] of pending.entries()) {
+        if (item.current().removed) {
           await cancel(upload, index);
           continue;
         }
         try {
-          const published = await sendFile(upload, item, index);
+          const published = await sendFile(upload, item, index, file);
           if (!published) continue;
-          flush();
-          if (current.autoInsert && props.insert)
-            await insert(current, item, false, true);
+          if (current.autoInsert) await insert(item, true);
         } catch (error) {
           if (
             !(error instanceof CoreError) ||
@@ -430,7 +470,7 @@ export function OwnerAttachments(props: {
             client !== props.client
           )
             throw error;
-          if (!item.removed()) item.setNotice(reason(error));
+          if (!item.current().removed) item.update({ notice: reason(error) });
           await cancel(upload, index);
         }
       }
@@ -440,17 +480,21 @@ export function OwnerAttachments(props: {
           ? "connectionLost"
           : reason(error);
       current.autoInsert = false;
-      for (const item of pending) {
-        if (!item.removed() && !item.published() && item.notice() === undefined)
-          item.setNotice(status);
+      for (const { item } of pending) {
+        const { removed, published, notice } = item.current();
+        if (!removed && !published && notice === undefined)
+          item.update({ notice: status });
       }
       if (upload) await cancel(upload);
     }
   }
 
-  async function sendFile(upload: Upload, item: Row, index: number) {
-    const file = item.file();
-    if (!file) throw new Error("Missing attachment file");
+  async function sendFile(
+    upload: Upload,
+    item: Row,
+    index: number,
+    file: File,
+  ) {
     const chunk = Math.min(
       MIB,
       Math.floor((upload.client.welcome.limits.max_frame_bytes - 512) / 4) * 3,
@@ -459,7 +503,7 @@ export function OwnerAttachments(props: {
     for (let offset = 0; offset < file.size;) {
       const expected = Math.min(offset + chunk, file.size);
       const bytes = await file.slice(offset, expected).arrayBuffer();
-      if (item.removed()) return false;
+      if (item.current().removed) return false;
       const part = await upload.client.request("attachment.put", {
         action: "part",
         upload_id: upload.id,
@@ -470,60 +514,69 @@ export function OwnerAttachments(props: {
       if (!("next_offset" in part) || part.next_offset !== expected)
         throw new Error("Invalid attachment offset");
       offset = expected;
-      item.setProgress(offset);
+      item.update({ progress: offset });
     }
-    if (item.removed()) return false;
+    if (item.current().removed) return false;
     const receipt = await upload.client.request("attachment.put", {
       action: "finish",
       upload_id: upload.id,
       index,
     });
     if (!isReceipt(receipt)) throw new Error("Invalid attachment receipt");
-    if (item.removed()) return false;
-    item.setPublished({
-      receipt,
-      client: upload.client,
-      upload: upload.id,
-      index,
+    if (item.current().removed) return false;
+    item.update({
+      published: { receipt, client: upload.client, upload: upload.id, index },
     });
     return true;
   }
 
-  function canInsert(current: Selection, item: Row) {
+  function canInsert(current: Selection, state: RowState) {
     return (
-      !item.removed() &&
+      !state.removed &&
+      state.published &&
       props.insert &&
       sameTarget(current.target, target()) &&
-      permitted() === item.published()?.client
+      permitted() === state.published.client
     );
   }
 
-  async function insert(
-    current: Selection,
-    item: Row,
-    pathOnly: boolean,
-    automatic: boolean,
-  ) {
+  const pathOnly = (notice: Notice | undefined) =>
+    notice === "imageUnsupported" || notice === "imageFormat";
+
+  async function insert(item: Row, automatic: boolean) {
     const send = props.insert;
-    const published = item.published();
-    if (!send || !published || !canInsert(current, item) || inserting()) return;
-    setInserting(true);
+    const state = item.current();
+    const { published } = state;
+    const { selection: current, inserting, transferring } = panel.current();
+    if (
+      !send ||
+      !published ||
+      !current?.rows.includes(item) ||
+      inserting ||
+      (!automatic && transferring) ||
+      !canInsert(current, state)
+    )
+      return;
+    panel.update({ inserting: true });
     try {
       const inserted = await send(
         published.upload,
         published.index,
         current.target.generation,
-        pathOnly,
+        !automatic && pathOnly(state.notice),
         automatic,
         () =>
           Boolean(
-            canInsert(current, item) && (!automatic || current.autoInsert),
+            canInsert(current, item.current()) &&
+            (!automatic || current.autoInsert),
           ),
-        () => item.setWriting(true),
+        () => item.update({ writing: true }),
       );
       if (inserted) {
         dismiss(item);
-        setFeedback({ target: current.target, notice: "inserted" });
+        panel.update({
+          feedback: { target: current.target, notice: "inserted" },
+        });
       }
     } catch (error) {
       const detail = error instanceof CoreError ? reason(error) : "uncertain";
@@ -538,27 +591,30 @@ export function OwnerAttachments(props: {
       if (
         detail === "uncertain" ||
         partial ||
-        (item.writing() && props.client !== published.client)
+        (item.current().writing && props.client !== published.client)
       ) {
         dismiss(item);
-        setFeedback({ target: current.target, notice: "uncertain" });
-      } else if (!item.removed()) {
-        item.setNotice(detail);
+        panel.update({
+          feedback: { target: current.target, notice: "uncertain" },
+        });
+      } else if (!item.current().removed) {
+        item.update({ notice: detail });
       }
     } finally {
-      item.setWriting(false);
-      setInserting(false);
+      item.update({ writing: false });
+      panel.update({ inserting: false });
     }
   }
 
   async function copyPath(item: Row) {
-    const path = item.published()?.receipt.path;
-    if (!path) return;
+    const { removed, published } = item.current();
+    const path = published?.receipt.path;
+    if (removed || !path) return;
     try {
       await navigator.clipboard.writeText(path);
-      item.setNotice("copied");
+      item.update({ notice: "copied" });
     } catch {
-      item.setNotice("copyFailed");
+      item.update({ notice: "copyFailed" });
     }
   }
 
@@ -594,11 +650,13 @@ export function OwnerAttachments(props: {
               <button
                 type="button"
                 class="quiet"
-                disabled={!canChoose()}
+                disabled={!canChoose(panel.view(), (item) => item.view())}
                 aria-expanded={
                   phone() ? (menu() ? "true" : "false") : undefined
                 }
-                onClick={() => (phone() ? setMenu(!menu()) : choose(files))}
+                onClick={() =>
+                  phone() ? setMenu((open) => !open) : choose(files)
+                }
               >
                 {text().attach}
               </button>
@@ -635,40 +693,40 @@ export function OwnerAttachments(props: {
               <>
                 <For each={rows()}>
                   {(item) => {
-                    const pathOnly = () =>
-                      item.notice() === "imageUnsupported" ||
-                      item.notice() === "imageFormat";
+                    const rowView = item.view;
                     return (
                       <div class="owner-attachment-row">
-                        <Show when={item.preview()}>
+                        <Show when={rowView().preview}>
                           {(src) => <img src={src()} alt="" />}
                         </Show>
                         <div class="owner-attachment-file">
                           <span dir="auto" title={item.source.name}>
                             {item.source.name}
                           </span>
-                          <Show when={item.notice()}>
+                          <Show when={rowView().notice}>
                             {(message) => (
                               <p role="status">{text()[message()]}</p>
                             )}
                           </Show>
-                          <Show when={!item.published() && !item.notice()}>
+                          <Show
+                            when={!rowView().published && !rowView().notice}
+                          >
                             <progress
                               aria-label={text().progress}
-                              max={Math.max(1, item.file()?.size ?? 1)}
-                              value={item.progress()}
+                              max={Math.max(1, rowView().file?.size ?? 1)}
+                              value={rowView().progress}
                             />
                           </Show>
                           <Show
                             when={
-                              item.published() &&
-                              !item.writing() &&
-                              item.notice() !== "restarted"
+                              rowView().published &&
+                              !rowView().writing &&
+                              rowView().notice !== "restarted"
                             }
                           >
                             <div class="owner-attachment-actions">
                               <Show
-                                when={canInsert(current(), item)}
+                                when={canInsert(current(), rowView())}
                                 fallback={
                                   <button
                                     type="button"
@@ -682,21 +740,14 @@ export function OwnerAttachments(props: {
                                 <button
                                   type="button"
                                   class="quiet"
-                                  disabled={busy()}
-                                  onClick={() =>
-                                    void insert(
-                                      current(),
-                                      item,
-                                      pathOnly(),
-                                      false,
-                                    )
-                                  }
+                                  disabled={busy(panel.view())}
+                                  onClick={() => void insert(item, false)}
                                 >
-                                  {pathOnly()
+                                  {pathOnly(rowView().notice)
                                     ? text().insertPath
                                     : text().insert}
                                 </button>
-                                <Show when={item.notice() === "refused"}>
+                                <Show when={rowView().notice === "refused"}>
                                   <button
                                     type="button"
                                     class="quiet"
@@ -706,11 +757,11 @@ export function OwnerAttachments(props: {
                                   </button>
                                 </Show>
                               </Show>
-                              <Show when={item.notice() === "copyFailed"}>
+                              <Show when={rowView().notice === "copyFailed"}>
                                 <input
                                   type="text"
                                   readonly
-                                  value={item.published()?.receipt.path}
+                                  value={rowView().published?.receipt.path}
                                   aria-label={text().copyPath}
                                   onFocus={(event) =>
                                     event.currentTarget.select()
@@ -719,11 +770,11 @@ export function OwnerAttachments(props: {
                               </Show>
                             </div>
                           </Show>
-                          <Show when={item.writing()}>
+                          <Show when={rowView().writing}>
                             <p role="status">{text().writing}</p>
                           </Show>
                         </div>
-                        <Show when={!item.writing()}>
+                        <Show when={!rowView().writing}>
                           <button
                             class="quiet icon-button"
                             type="button"
@@ -737,11 +788,15 @@ export function OwnerAttachments(props: {
                     );
                   }}
                 </For>
-                <Show when={canRetry(current())}>
+                <Show
+                  when={canRetry(current(), panel.view(), (item) =>
+                    item.view(),
+                  )}
+                >
                   <button
                     type="button"
                     class="quiet"
-                    onClick={() => void retry(current())}
+                    onClick={() => void retry()}
                   >
                     {text().retry}
                   </button>

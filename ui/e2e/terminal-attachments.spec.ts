@@ -6,6 +6,9 @@ import { epoch, roles, teamProject, terminals } from "./support/control-core";
 type Put = Args<"attachment.put">;
 type Outcome = "accept" | "disconnect" | "draft-changed" | "text-only";
 type UploadProbe = {
+  publishUpdates(holdAccounts: boolean): void;
+  accountReads(): { requested: number; held: number };
+  releaseAccounts(): void;
   release(outcome: Outcome): void;
   requests: Put[];
   keys: string[];
@@ -23,11 +26,14 @@ function bridge(setup: Setup) {
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
   let stream = 0;
-  const ev = 1;
+  let ev = 1;
   const enc = new TextEncoder();
   const dec = new TextDecoder();
   const terminal = setup.terminal;
   const screen = enc.encode("\x1b[?2004hCodex fixture\r\n");
+  let holdAccounts = false;
+  let accountRequests = 0;
+  const pendingAccounts: number[] = [];
   const requests: Put[] = [];
   const keys: string[] = [];
   let release: (outcome: Outcome) => void = () => {};
@@ -43,6 +49,8 @@ function bridge(setup: Setup) {
   };
   const reply = (id: number, result: object) =>
     send({ t: "res", id, ev, ok: true, result });
+  const publish = (name: string, data: object) =>
+    send({ t: "evt", sub: 1, ev: ++ev, name, data });
   const refuse = (id: number, reason: string) =>
     send({
       t: "res",
@@ -142,6 +150,29 @@ function bridge(setup: Setup) {
     isTauri: true,
     ADE_RENDERER: "dom",
     attachmentProbe: {
+      publishUpdates(hold: boolean) {
+        const role = setup.roles.find(
+          (role) => role.terminal_id === terminal.id,
+        );
+        if (!role) throw new Error("Missing fixture role for the terminal");
+        holdAccounts = hold;
+        accountRequests = 0;
+        const updated_at = new Date(
+          Date.parse(role.updated_at) + 1000,
+        ).toISOString();
+        publish("role.updated", { role: { ...role, updated_at } });
+        publish("terminal.updated", {
+          terminal: { ...terminal, title_program: "Codex fixture" },
+        });
+      },
+      accountReads: () => ({
+        requested: accountRequests,
+        held: pendingAccounts.length,
+      }),
+      releaseAccounts() {
+        holdAccounts = false;
+        for (const id of pendingAccounts.splice(0)) reply(id, { accounts: [] });
+      },
       release: (value: Outcome) => release(value),
       requests,
       keys,
@@ -208,6 +239,13 @@ function bridge(setup: Setup) {
           case "worktree.list":
             return reply(id, { worktrees: [] });
           case "account.list":
+            if ((frame.args as Args<"account.list">).client === "codex") {
+              accountRequests++;
+              if (holdAccounts) {
+                pendingAccounts.push(id);
+                return null;
+              }
+            }
             return reply(id, { accounts: [] });
           case "terminal.attach": {
             ++stream;
@@ -345,6 +383,40 @@ const count = (page: Page, action: Put["action"], times: number) =>
         (await history(page)).filter((args) => args.action === action).length,
     )
     .toBe(times);
+
+const accountReads = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as WindowProbe).attachmentProbe.accountReads(),
+  );
+const releaseAccounts = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as WindowProbe).attachmentProbe.releaseAccounts(),
+  );
+
+async function chooseDuringAccountRefresh(page: Page, hold: boolean) {
+  const attach = page.getByRole("button", {
+    name: copy.en.attach,
+    exact: true,
+  });
+  const picker = page.waitForEvent("filechooser");
+  await attach.click();
+  const choice = await picker;
+  await page.evaluate(
+    (hold) =>
+      (window as unknown as WindowProbe).attachmentProbe.publishUpdates(hold),
+    hold,
+  );
+  await expect
+    .poll(
+      async () => {
+        const reads = await accountReads(page);
+        return hold ? reads.held : reads.requested;
+      },
+      { message: "The terminal update prompts a Codex account.list read" },
+    )
+    .toBeGreaterThan(0);
+  return choice;
+}
 
 async function frames(
   page: Page,
@@ -545,4 +617,63 @@ test("two chosen files share one begin and an oversized neighbour stays out @chr
   expect(
     requests.filter((args) => args.action === "part").map((args) => args.index),
   ).toEqual([0, 1, 0]);
+});
+
+for (const hold of [false, true]) {
+  test(`a photo is added with account.list ${hold ? "held" : "answered immediately"}`, async ({
+    page,
+  }) => {
+    await open(page, "en");
+    try {
+      const choice = await chooseDuringAccountRefresh(page, hold);
+      await choice.setFiles(file);
+      await count(page, "begin", 1);
+      await count(page, "part", 1);
+      await releaseCore(page, "accept");
+      const inserted = page.getByText(copy.en.inserted, { exact: true });
+      await expect(inserted).toBeVisible();
+      expect(
+        (await history(page)).filter(({ action }) => action === "begin"),
+      ).toHaveLength(1);
+      if (hold) {
+        expect((await accountReads(page)).held).toBeGreaterThan(0);
+        const row = page.locator(".owner-attachments .owner-attachment-row");
+        await expect(row).toHaveCount(0);
+        await releaseAccounts(page);
+        await expect.poll(async () => (await accountReads(page)).held).toBe(0);
+        await expect(inserted).toBeVisible();
+        await expect(row).toHaveCount(0);
+      }
+    } finally {
+      await releaseAccounts(page);
+    }
+  });
+}
+
+test("an oversized photo shows its size notice with account.list held", async ({
+  page,
+}) => {
+  await open(page, "en");
+  try {
+    const choice = await chooseDuringAccountRefresh(page, true);
+    await choice.element().evaluate((element, png) => {
+      if (!(element instanceof HTMLInputElement))
+        throw new Error("Missing file input");
+      const bytes = new Uint8Array(10 * 1024 * 1024 + 1);
+      bytes.set(Uint8Array.from(atob(png), (byte) => byte.charCodeAt(0)));
+      const files = new DataTransfer();
+      files.items.add(new File([bytes], "large.png", { type: "image/png" }));
+      element.files = files.files;
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    }, file.buffer.toString("base64"));
+    await expect(
+      page.getByText("The photo exceeds 10 MB", { exact: true }),
+    ).toBeVisible();
+    expect(
+      (await history(page)).filter(({ action }) => action === "begin"),
+    ).toHaveLength(0);
+    expect((await accountReads(page)).held).toBeGreaterThan(0);
+  } finally {
+    await releaseAccounts(page);
+  }
 });
