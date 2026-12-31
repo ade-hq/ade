@@ -1325,7 +1325,12 @@ async fn a_settled_message_after_a_right_press_allows_the_codex_restart() {
     codex_meets_limit(&core, &mut owner, &pair, &role).await;
     let again = codex_goes_on(&core, &pair, &launches).await;
     assert_eq!(again.session, role.launch.session);
-    assert!(again.args.iter().any(|arg| arg == "--resume"));
+    assert!(
+        again
+            .args
+            .windows(2)
+            .any(|args| args[0] == "resume" && args[1] == role.launch.session)
+    );
     wait("the same terminal resumed as generation 2", || {
         terminal_generation(&core, &role.terminal, 2)
     })
