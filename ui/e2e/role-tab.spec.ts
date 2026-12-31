@@ -8,9 +8,11 @@ import {
   holdAnswers,
   pressThroughAnswer,
   publishEvent,
+  receivedTimes,
   refuseFromLoad,
   refuseNoMore,
   releaseAnswers,
+  releaseNextAnswer,
   sentTimes,
 } from "./support/late-answer";
 import { pressInPlace } from "./support/press";
@@ -3777,6 +3779,156 @@ test.describe("account move", () => {
     label: "Третья подписка",
   };
   const movePreview = "account.move.preview";
+
+  for (const reply of ["out of order", "during a press", "failed"] as const) {
+    test(
+      `ADE-1092 move preview belongs to the selected account (${reply})`,
+      {
+        annotation: {
+          type: "why-engines",
+          description:
+            "The picker and the held submit gesture must agree in both engines.",
+        },
+      },
+      async ({ page }) => {
+        const fourth = {
+          ...third,
+          id: "01a254bc-f780-7007-8007-5eed00000008",
+          label: "Четвёртая подписка",
+        };
+        await page.setViewportSize({ width: 390, height: 844 });
+        await addLateAnswers(page);
+        if (reply === "failed") await refuseFromLoad(page, [movePreview]);
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: restored,
+          epoch,
+          at,
+          accounts: [subscription, second, third, fourth],
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+        );
+        await page
+          .locator(".role-tab-limit")
+          .getByRole("button", {
+            name: "Перенести сессию на другой аккаунт…",
+            exact: true,
+          })
+          .click();
+        const form = page.getByRole("form", {
+          name: "Перенести на другой аккаунт",
+        });
+        const picker = form.getByRole("combobox", { name: "Аккаунт" });
+        const warning = form.getByText(/Перенос может повлечь расходы на API/);
+        const retry = form.getByRole("button", {
+          name: "Повторить",
+          exact: true,
+        });
+        const move = form.getByRole("button", {
+          name: "Перенести",
+          exact: true,
+        });
+        const pick = async (account: Common_Account) => {
+          await picker.click();
+          await page
+            .getByRole("option", { name: account.label, exact: true })
+            .click();
+        };
+        await expect(picker).toHaveText(second.label);
+        await expect.poll(() => receivedTimes(page, movePreview)).toBe(1);
+        await expect(warning).toBeVisible();
+        if (reply === "failed") await expect(retry).toBeVisible();
+
+        await holdAnswers(page, movePreview);
+        await pick(third);
+        await answerIsLate(page);
+        await expect
+          .soft(picker, "The new target is drawn before its preview replies")
+          .toHaveText(third.label, { timeout: 1_000 });
+        await expect
+          .soft(
+            warning,
+            "The previous account's warning is absent from the current target",
+          )
+          .toHaveCount(0, { timeout: 1_000 });
+        await expect.soft(retry).toHaveCount(0, { timeout: 1_000 });
+        await move.scrollIntoViewIfNeeded();
+        const bounds = (await move.boundingBox())!;
+        const point = {
+          x: bounds.x + bounds.width / 2,
+          y: bounds.y + bounds.height / 2,
+        };
+        await page.mouse.click(point.x, point.y);
+        expect(
+          await sentTimes(page, "account.move"),
+          "A press while the selected target is pending sends nothing",
+        ).toBe(0);
+
+        let target = third;
+        if (reply === "during a press") {
+          await answerWith(page, movePreview, { billing_route_verified: true });
+          await page.mouse.move(point.x, point.y);
+          await page.mouse.down();
+          try {
+            await releaseAnswers(page);
+            await expect.poll(() => receivedTimes(page, movePreview)).toBe(2);
+          } finally {
+            await page.mouse.up();
+          }
+          expect(
+            await sentTimes(page, "account.move"),
+            "An answer arriving during the press cannot authorize it",
+          ).toBe(0);
+        } else if (reply === "out of order") {
+          // Leave B queued while C goes through the existing bridge.
+          await holdAnswers(page, "account.read_limits");
+          await answerWith(page, movePreview, { billing_route_verified: true });
+          target = fourth;
+          await pick(target);
+          await expect(picker).toHaveText(target.label);
+          await expect.poll(() => receivedTimes(page, movePreview)).toBe(2);
+          await answerWith(page, movePreview, {
+            billing_route_verified: false,
+          });
+          await releaseNextAnswer(page);
+          await expect.poll(() => receivedTimes(page, movePreview)).toBe(3);
+        } else {
+          await releaseAnswers(page);
+          await expect(picker).toHaveText(third.label);
+          await expect(retry).toBeVisible();
+          await expect(warning).toContainText("Не удалось проверить");
+          expect(await sentTimes(page, "account.move")).toBe(0);
+          await refuseNoMore(page, movePreview);
+          await answerWith(page, movePreview, { billing_route_verified: true });
+          await retry.click();
+          await expect.poll(() => receivedTimes(page, movePreview)).toBe(3);
+        }
+
+        await expect(picker).toHaveText(target.label);
+        await expect(warning).toHaveCount(0);
+        await expect(retry).toHaveCount(0);
+        expect(await sentTimes(page, "account.move")).toBe(0);
+        await move.click();
+        await expect
+          .poll(() =>
+            page.evaluate(
+              () =>
+                (window as unknown as { ADE_ROLE_REQUESTS: unknown[] })
+                  .ADE_ROLE_REQUESTS,
+            ),
+          )
+          .toEqual([
+            {
+              terminal_id: terminalId,
+              expect_generation: restored.generation,
+              to_account_id: target.id,
+              expect_billing_route_verified: true,
+            },
+          ]);
+      },
+    );
+  }
 
   /** The move form of a restored role, with no charge on its first target. */
   const openRestoredMove = async (
