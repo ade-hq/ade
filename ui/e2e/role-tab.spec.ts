@@ -7891,7 +7891,12 @@ for (const width of [390, 1440]) {
         const tab = page.getByRole("region", { name: title, exact: true });
 
         const line = words.waiting.payer.unknown({ kind: "way" });
-        await expect(tab.locator("[data-launch-account]")).toContainText(line);
+        await expect(tab.locator("[data-launch-account]")).toContainText(
+          account.label,
+        );
+        await expect(tab.locator(".role-launch-cost")).toHaveText(
+          `${line} ${words.waiting.payer.resumeCodex}`,
+        );
         await expect(tab.getByText(line)).toBeVisible();
         expect(await sentTimes(page, "agent.relaunch")).toBe(0);
 
