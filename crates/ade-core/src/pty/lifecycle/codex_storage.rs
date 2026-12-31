@@ -25,7 +25,7 @@ pub(super) struct LinkedStorage {
 fn refused(reason: &str, storage: &str, detail: String) -> Failure {
     error(
         ErrorCode::SpawnFailed,
-        format!("{detail} Start the agent with --sandbox off or on another account."),
+        &format!("{detail} Start the agent with --sandbox off or on another account."),
         false,
         json!({
             "platform_code": "sandbox_setup_failed",
