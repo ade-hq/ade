@@ -161,7 +161,11 @@ impl Scene {
             Some(SAFE_CLAUDE_MANAGED_SETTINGS),
         );
         core.service().pty.test_queue_turn_gates();
-        let (program, launches) = Program::start(&core, failure);
+        let (program, launches) = Program::start_with(
+            &core,
+            failure,
+            RebootCodexProcesses::observe(&core).on_launch(),
+        );
         let team = Team::start(&core).await;
         (core, program, launches, team)
     }

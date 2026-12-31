@@ -439,20 +439,24 @@ fn fake_claude(core: &mut Core, answer: Answer) {
 /// A Codex that says it is signed in with ChatGPT and how much is used, or ends before it says
 /// either.
 fn codex_that_says(core: &Core, answer: Answer) -> mpsc::Receiver<Launch> {
-    fake_codex_with_requests(core, move |ctx, method| {
-        if method == "account/read"
-            && let Some(home) = ctx.environment().get(OsStr::new("CODEX_HOME"))
-        {
-            let asked = Path::new(home).join(ASKED_WHO);
-            let mut all = fs::read(&asked).unwrap_or_default();
-            all.push(b'.');
-            fs::write(asked, all).unwrap();
-        }
-        let asked = matches!(method, "account/read" | "account/rateLimits/read");
-        if asked && answer.lock().unwrap().is_none() {
-            ctx.exit(1);
-        }
-    })
+    fake_codex_with(
+        core,
+        move |ctx, method| {
+            if method == "account/read"
+                && let Some(home) = ctx.environment().get(OsStr::new("CODEX_HOME"))
+            {
+                let asked = Path::new(home).join(ASKED_WHO);
+                let mut all = fs::read(&asked).unwrap_or_default();
+                all.push(b'.');
+                fs::write(asked, all).unwrap();
+            }
+            let asked = matches!(method, "account/read" | "account/rateLimits/read");
+            if asked && answer.lock().unwrap().is_none() {
+                ctx.exit(1);
+            }
+        },
+        RebootCodexProcesses::observe(core).on_launch(),
+    )
 }
 
 fn reasons(response: &Value) -> Value {

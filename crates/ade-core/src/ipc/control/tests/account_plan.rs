@@ -2197,6 +2197,31 @@ struct RebootCodexProcesses {
 }
 
 impl RebootCodexProcesses {
+    // A real observer must see the exact executable and start stamp even when
+    // the scene deliberately leaves a launched tab pending before its hook.
+    fn observe(core: &Core) -> Arc<Self> {
+        let processes = Arc::new(Self {
+            machine: core.machine.clone(),
+            program: core.root.path().canonicalize().unwrap().join("bin/codex"),
+            interactive: Mutex::default(),
+        });
+        core.service().set_test_codex_processes(processes.clone());
+        processes
+    }
+
+    fn on_launch(self: &Arc<Self>) -> impl Fn(u32, bool) + Send + Sync + 'static {
+        let processes = Arc::downgrade(self);
+        move |pid, _| {
+            let processes = processes.upgrade().unwrap();
+            let stamp = processes.live_stamp(pid).unwrap();
+            processes
+                .interactive
+                .lock()
+                .unwrap()
+                .insert(pid, stamp.start);
+        }
+    }
+
     fn live_stamp(&self, pid: u32) -> Option<ProcessStamp> {
         let identity = self.machine.identity_of(pid)?;
         Some(ProcessStamp {
@@ -2841,20 +2866,34 @@ fn pack_git_on_check(
 }
 
 async fn prove_codex(core: &Core, terminal: &Value, launch: &Launch, resume: bool) {
-    let host = ProcessStamp {
-        pid: launch.pid,
-        start: 1,
-    };
     // The fake process can announce its launch before the core installs the
     // running generation. The hook's parent is observed after that boundary.
     let id = terminal["id"].as_str().unwrap();
     let generation = terminal["generation"].as_u64().unwrap();
-    wait("the running Codex generation", || {
+    let stage = Cell::new("running terminal in store");
+    let message =
+        std::fmt::from_fn(|f| write!(f, "Codex generation {generation}: missing {}", stage.get()));
+    let host = wait(message, || {
+        stage.set("running terminal in store");
         terminal_generation(core, terminal, generation)?;
-        core.service()
+        stage.set("live session or vacant native host slot");
+        let service = core.service();
+        if let Some(processes) = service.test_codex_processes() {
+            let host = ProcessStamp {
+                pid: launch.pid,
+                start: processes.start_time(launch.pid)?,
+            };
+            return (service.pty.test_prompt_codex_host(id) == Some(Recorded::Native(host)))
+                .then_some(host);
+        }
+        let host = ProcessStamp {
+            pid: launch.pid,
+            start: 1,
+        };
+        service
             .pty
             .test_set_prompt_codex_host(id, Recorded::Native(host))
-            .then_some(())
+            .then_some(host)
     })
     .await;
     report_codex(core, terminal, launch, host, resume).await;
@@ -2950,10 +2989,11 @@ async fn codex_notify(owner: &mut Client, terminal: &Value, thread: &str) -> Val
 
 fn codex_native_event(core: &Core, terminal: &Value, launch: &Launch, event: &str, payload: Value) {
     use crate::{agents::ReportOutcome, wire::agents::ReportArgs};
-    let host = ProcessStamp {
-        pid: launch.pid,
-        start: 1,
+    let id = terminal["id"].as_str().unwrap();
+    let Some(Recorded::Native(host)) = core.service().pty.test_prompt_codex_host(id) else {
+        panic!("missing authenticated Codex host");
     };
+    assert_eq!(host.pid, launch.pid);
     let report: ReportArgs = serde_json::from_value(json!({
         "terminal_id":terminal["id"], "generation":terminal["generation"],
         "source":"codex_hook", "event":event, "payload":payload,
@@ -3073,7 +3113,11 @@ async fn codex_notify_uses_the_current_verified_thread_and_rechecks_return_stop(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pending_codex_resume_requires_its_expected_thread_without_promoting_the_turn() {
     let core = Core::start(FakeContainment::Cgroup);
-    let launches = fake_codex(&core);
+    let launches = fake_codex_with(
+        &core,
+        |_, _| {},
+        RebootCodexProcesses::observe(&core).on_launch(),
+    );
     let mut owner = core.owner().await;
     let project = core.project("team");
     let account = Account::create_codex(&mut owner, "codex-one").await;

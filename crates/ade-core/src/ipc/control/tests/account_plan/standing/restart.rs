@@ -1553,7 +1553,11 @@ async fn codex_goes_on(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_done_codex_turn_lifts_the_mark_past_the_cut_one() {
     let core = looks_often("");
-    let launches = fake_codex(&core);
+    let launches = fake_codex_with(
+        &core,
+        |_, _| {},
+        RebootCodexProcesses::observe(&core).on_launch(),
+    );
     core.service().pty.test_queue_turn_gates();
     let mut owner = core.owner().await;
     let pair = Pair {
