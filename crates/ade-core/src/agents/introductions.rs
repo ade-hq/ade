@@ -33,8 +33,8 @@ pub(crate) fn single(text: &str) -> Cow<'_, str> {
     english(text, true)
 }
 
-pub(crate) fn lead() -> String {
-    ENGLISH["lead"].join("\n")
+pub(crate) fn lead_assignment() -> &'static str {
+    ENGLISH["lead"].last().expect("lead closing paragraph")
 }
 
 fn english(text: &str, single: bool) -> Cow<'_, str> {

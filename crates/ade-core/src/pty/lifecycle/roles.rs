@@ -3889,12 +3889,11 @@ impl Manager {
             None
         };
         let mut prompt = if promotion.is_some() {
-            let lead = crate::agents::introductions::lead();
-            Some(
-                task_start
-                    .as_ref()
-                    .map_or_else(|| lead.clone(), |task| format!("{lead}\n\n{}", task.prompt)),
-            )
+            let lead = crate::agents::introductions::lead_assignment();
+            Some(task_start.as_ref().map_or_else(
+                || lead.to_owned(),
+                |task| format!("{lead}\n\n{}", task.prompt),
+            ))
         } else {
             args.prompt.clone().or(line)
         };

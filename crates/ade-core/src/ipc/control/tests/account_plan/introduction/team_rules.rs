@@ -914,3 +914,97 @@ async fn an_older_qwen_worker_gets_rules_before_the_task_brief() {
             .any(|arg| arg.starts_with("--append-system-prompt="))
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_promoted_worker_gets_lead_rules_once_without_rewriting_its_saved_text() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    start_pm(
+        &mut owner,
+        &pair.project,
+        json!({"client":"claude_code", "account_id":pair.first.id}),
+    )
+    .await;
+    let (mut pm, _) = core.capability(&last_launch(&core)).await;
+    let note = "Check the worker queue before taking the next issue.";
+    let saved = format!("{}\n\n{note}", rule_text("worker"));
+    let started = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":pair.project, "role":{"key":"development","title":"Development"},
+                "client":"claude_code", "account_id":pair.first.id, "cwd":{"kind":"project"},
+                "control":{"set":"worker"}, "prompt":saved,
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let worker = ok(&started);
+    let original = last_launch(&core);
+    assert!(told(&original).contains(note));
+    assert_eq!(saved_text(&core, worker).as_deref(), Some(saved.as_str()));
+    let terminal = &worker["terminal"];
+    let mut peer = verified_claude(&core, terminal, &original, false).await;
+    idle(&core, &mut peer, terminal, &original).await;
+    let service = core.service();
+    service
+        .pty
+        .test_look_for_wait(&service, terminal["id"].as_str().unwrap(), now() + 61_000);
+    let task = pm
+        .mutation(
+            "task.create",
+            json!({"project_id":pair.project, "kind":"routine", "title":"Coordinate the next task"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let args = json!({
+        "project_id":pair.project, "role":{"key":"development","title":"Development"},
+        "control":{"set":"lead"}, "task":{"task_id":ok(&task)["task"]["id"],"purpose":"lead"},
+    });
+    let op_id = Uuid::now_v7();
+    let requested = pm.mutation("agent.start", args.clone(), op_id).await;
+    assert_eq!(
+        requested["error"]["code"], "approval_required",
+        "{requested}"
+    );
+    let approval = &requested["error"]["details"]["approval_id"];
+    let decision = owner
+        .req(
+            "control.approval.decide",
+            json!({"approval_id":approval,"decision":"approve"}),
+        )
+        .await;
+    assert_eq!(
+        ok(&decision)["approval"]["reasons"],
+        json!(["standing_role"])
+    );
+    pm.id += 1;
+    pm.send(
+        &json!({"t":"req","id":pm.id,"op":"agent.start","op_id":op_id,
+        "approval":{"approval_id":approval},"args":args}),
+    )
+    .await;
+    let response = pm.read().await;
+    let lead = ok(&response);
+    let resumed = last_launch(&core);
+    assert_resume(&resumed, &pair.first, &original);
+    assert_eq!(lead["role"]["id"], worker["role"]["id"]);
+    assert_eq!(lead["role"]["control"]["set"], "lead");
+    assert_eq!(lead["terminal"]["id"], terminal["id"]);
+    assert_eq!(lead["terminal"]["generation"], 2);
+    let text = rule_text("lead");
+    let (rules, closing) = text.rsplit_once("\n\n").unwrap();
+    let instructions = told(&resumed);
+    assert_eq!(instructions.matches(rules).count(), 1);
+    assert!(!instructions.contains(closing));
+    assert!(!instructions.contains(note));
+    let worker_text = rule_text("worker");
+    let (worker_rules, _) = worker_text.rsplit_once("\n\n").unwrap();
+    assert!(!instructions.contains(worker_rules));
+    let message = first_message(&resumed).unwrap();
+    assert!(message.starts_with(&format!("{closing}\n\n")));
+    assert!(message.contains("Coordinate the next task"));
+    assert!(!message.contains(rules));
+    assert_eq!(saved_text(&core, lead).as_deref(), Some(saved.as_str()));
+}
