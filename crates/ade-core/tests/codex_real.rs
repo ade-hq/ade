@@ -463,7 +463,11 @@ fn codex_linked_storage_protects_parent_and_other_accounts() {
     let started = linked_start(&mut bench, &project, &tree);
     let first = bench.turn(started, 1);
     let id = &first.started["terminal"]["id"];
-    bench.core.types(id, "!sh probe.sh\r");
+    bench.core.types(id, "!sh probe.sh");
+    bench.core.until("Codex shows the shell command", |core| {
+        core.screen(id).contains("! sh probe.sh").then_some(())
+    });
+    bench.core.types(id, "\r");
     let proof = bench
         .core
         .until("Codex's shell finished the write checks", |_| {
@@ -497,22 +501,16 @@ fn codex_linked_storage_protects_parent_and_other_accounts() {
 }
 
 fn refused(core: &Core, op: &str, args: Value) -> Value {
-    use ade_platform::PlatformConfig;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         runtime::Builder,
         time::timeout,
     };
 
-    let platform = ade_platform::native(PlatformConfig {
-        root_override: Some(core.root.clone()),
-        ..PlatformConfig::default()
-    })
-    .unwrap();
     let bound = Duration::from_secs(60);
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let mut socket = runtime
-        .block_on(platform.ipc.connect(bound))
+        .block_on(core.platform.ipc.connect(bound))
         .unwrap()
         .stream;
     let mut exchange = |frame: Value| -> Value {
