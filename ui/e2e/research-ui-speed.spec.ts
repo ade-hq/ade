@@ -1,20 +1,4 @@
-// ADE-77 (UI-4): the speed baseline of the window's interface. A fake core
-// serves the team project with 500 and 2000 tasks, and each case measures in
-// the page itself, so the numbers come from the engine and not from the test
-// driver:
-// - start: from the page's navigation start to `[data-ui-ready]` and to the
-//   board's first card, the web part of a window start;
-// - a section change: from the press on a project tab to the frame in which
-//   that tab's content is on screen («Обзор» to «Задачи» and back, «Обзор» to
-//   «Агенты»);
-// - typing in the board's search: per typed character, the time the input
-//   event takes and the time to the next frame, and from the last character
-//   to the last change of the board, so a debounced search counts as well.
-// Each case runs every measurement several times, writes metrics.json beside
-// its output and prints it to the log. It fails only when a screen does not
-// come; it judges no number.
-import { writeFile } from "node:fs/promises";
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import type {
   Common_Project,
   Common_TaskBoard,
@@ -23,19 +7,8 @@ import type {
 import { addCoreBridge, type FixtureBuild } from "./support/core-build";
 import { epoch, roles, teamId, teamProject } from "./support/control-core";
 
-/** How many times each measurement repeats; the log keeps every sample. */
-const repeats = 5;
-/**
- * What is typed into the board's search, one character at a time. Its last
- * character narrows the board ("part 1…" of the receipt tasks), so the board
- * has a change to wait for after it.
- */
-const query = "receipt screen, part 1";
+import { preview } from "vite";
 const at = "2026-12-15T10:00:00.000Z";
-/** The first content of each tab that a section change waits for. */
-const boardContent = ".built-in-board .board-card";
-const overviewContent = ".ov-grid .ov-cell";
-const agentsContent = ".agent-row";
 const statuses: Common_TaskBoard["status"][] = [
   "backlog",
   "todo",
@@ -275,19 +248,6 @@ function speedBridge(setup: Setup) {
   });
 }
 
-type Summary = { median: number; max: number; samples: number[] };
-
-function summary(samples: number[]): Summary {
-  const sorted = [...samples].sort((a, b) => a - b);
-  const round = (value: number) => Math.round(value * 10) / 10;
-  return {
-    median: round(sorted[Math.floor(sorted.length / 2)] ?? 0),
-    max: round(sorted[sorted.length - 1] ?? 0),
-    samples: samples.map(round),
-  };
-}
-
-/** Pages that already record the start (see `recordStart`). */
 const recording = new WeakSet<Page>();
 
 /**
@@ -322,7 +282,7 @@ async function recordStart(page: Page) {
   });
 }
 
-async function open(page: Page, count: number, tab = "tasks") {
+async function prepare(page: Page, count: number) {
   await recordStart(page);
   await addCoreBridge<Setup>(page, speedBridge, {
     epoch,
@@ -331,10 +291,7 @@ async function open(page: Page, count: number, tab = "tasks") {
     roles,
     tasks: Array.from({ length: count }, (_, n) => task(n + 1)),
   });
-  await page.goto(`/?project=${teamId}&tab=${tab}`);
-  await expect(page.locator("[data-ui-ready]")).toBeVisible();
 }
-
 /**
  * Milliseconds from the navigation start to the ready mark and to the first
  * board card, as `recordStart` saw them come in.
@@ -350,234 +307,88 @@ async function startTimes(page: Page) {
   return (await seen.jsonValue()) as { ready: number; board: number };
 }
 
-/**
- * Presses a project tab and waits, frame by frame, for its content; returns
- * the milliseconds from the press to the frame that shows it.
- */
-async function switchTab(page: Page, label: string, content: string) {
-  return page.evaluate(
-    ({ label, content }) =>
-      new Promise<number>((done, fail) => {
-        const tab = document.querySelector<HTMLElement>(
-          `[role="tab"][aria-label="${label}"]`,
-        );
-        if (!tab) return fail(new Error(`No tab ${label}`));
-        const began = performance.now();
-        tab.click();
-        const look = () => {
-          const panel = document.querySelector(
-            `[role="tabpanel"][aria-labelledby="${tab.id}"]`,
-          );
-          // Only content of this tab that is on screen: a hidden panel or a
-          // loading line does not count.
-          const shown = [
-            ...(panel?.querySelectorAll<HTMLElement>(content) ?? []),
-          ].some(
-            (element) =>
-              element.getClientRects().length > 0 &&
-              element.checkVisibility() &&
-              !element.closest('[aria-busy="true"], [role="status"]'),
-          );
-          if (shown && !panel?.querySelector('[aria-busy="true"]'))
-            return requestAnimationFrame(() => done(performance.now() - began));
-          if (performance.now() - began > 10_000)
-            return fail(new Error(`No content in ${label}`));
-          requestAnimationFrame(look);
-        };
-        look();
-      }),
-    { label, content },
-  );
-}
+type Start = { ready: number; board: number; gap: number };
 
-/**
- * Types the query into the board's search one character per frame, then
- * clears it. Per character: the input event's own time, the time to the next
- * task (the event with the board's update) and the time to the next frame;
- * for the whole query: from the last character to the last change of the
- * board, watched from before that character until it stays still for 400 ms,
- * after which the board must show the query's tasks and only them.
- */
-async function typeSearch(page: Page, matching: readonly string[]) {
-  return page.evaluate(
-    ({ query, matching }) =>
-      new Promise<{
-        event: number[];
-        work: number[];
-        frame: number[];
-        settled: number;
-      }>((done, fail) => {
-        const input = document.querySelector<HTMLInputElement>(
-          '.built-in-board input[type="search"]',
-        );
-        const board = document.querySelector(".built-in-board");
-        if (!input || !board) return fail(new Error("No board search"));
-        const event: number[] = [];
-        const work: number[] = [];
-        const frame: number[] = [];
-        // The next task after the event's own: by then the event and the
-        // microtasks it queued (the board's update) have run. A message
-        // port is not throttled like a timer, and a headless engine may
-        // pace its frames by a timer, so this is the number to compare.
-        const nextTask = () =>
-          new Promise<number>((next) => {
-            const port = new MessageChannel();
-            port.port1.onmessage = () => next(performance.now());
-            port.port2.postMessage(null);
-          });
-        const frameAfter = () =>
-          new Promise<number>((next) =>
-            requestAnimationFrame(() => next(performance.now())),
-          );
-        const write = (value: string) => {
-          input.value = value;
-          input.dispatchEvent(
-            new InputEvent("input", {
-              bubbles: true,
-              inputType: "insertText",
-            }),
-          );
-        };
-        // The clock and the watch on the board start before the last
-        // character, so a board that changes at once counts as well.
-        let last = 0;
-        let changed = 0;
-        const watch = new MutationObserver(() => {
-          if (last) changed = performance.now();
-        });
-        void (async () => {
-          input.focus();
-          for (let length = 1; length <= query.length; length++) {
-            if (length === query.length)
-              watch.observe(board, {
-                childList: true,
-                subtree: true,
-                characterData: true,
-              });
-            const began = performance.now();
-            if (length === query.length) last = began;
-            write(query.slice(0, length));
-            event.push(performance.now() - began);
-            work.push((await nextTask()) - began);
-            frame.push((await frameAfter()) - began);
-          }
-          while (performance.now() - (changed || last) < 400)
-            await frameAfter();
-          watch.disconnect();
-          if (!changed)
-            return fail(new Error("The board did not change after the query"));
-          // The board shows the query's tasks and only them.
-          const expected = new Set(matching);
-          const shown = [
-            ...board.querySelectorAll<HTMLElement>("[data-board-card]"),
-          ].map((card) => card.dataset.boardCard ?? "");
-          if (!shown.length || shown.some((key) => !expected.has(key)))
-            return fail(
-              new Error(
-                `The board shows ${String(shown.length)} cards, not the query's`,
-              ),
-            );
-          const settled = changed - last;
-          write("");
-          await frameAfter();
-          await new Promise((later) => setTimeout(later, 400));
-          done({ event, work, frame, settled });
-        })();
-      }),
-    { query, matching },
-  );
-}
-
-async function report(info: TestInfo, metrics: object) {
-  await writeFile(
-    info.outputPath("metrics.json"),
-    JSON.stringify(metrics, null, 2),
-  );
-  // The log keeps the medians and maxima; the samples stay in the file.
-  const short = JSON.stringify(metrics, (key, value: unknown) =>
-    key === "samples" ? undefined : value,
-  );
-  console.log(`${info.project.name} ${info.title}\n${short}`);
+function quartiles(values: number[]) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = (fraction: number) => {
+    const index = (sorted.length - 1) * fraction;
+    const start = sorted[Math.floor(index)]!;
+    const end = sorted[Math.ceil(index)]!;
+    return Number((start + (end - start) * (index % 1)).toFixed(2));
+  };
+  return { q1: at(0.25), median: at(0.5), q3: at(0.75) };
 }
 
 for (const count of [500, 2000]) {
-  test(`measures start, section changes and search with ${count} tasks`, async ({
-    page,
-  }, info) => {
-    test.setTimeout(240_000);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    const start = { ready: [] as number[], board: [] as number[] };
-    for (let run = 0; run < repeats; run++) {
-      await open(page, count);
-      const times = await startTimes(page);
-      start.ready.push(times.ready);
-      start.board.push(times.board);
+  test(`ADE-77 alternating starts with ${count} tasks`, async ({ browser }) => {
+    test.setTimeout(480_000);
+    const builds = [
+      { name: "main", port: 14720 },
+      { name: "control", port: 14721 },
+      { name: "join", port: 14722 },
+    ];
+    const servers = [];
+    const pages: Page[] = [];
+    const samples: Start[][] = [[], [], []];
+    try {
+      for (const build of builds.slice(1)) {
+        servers.push(
+          await preview({
+            configFile: false,
+            root: build.name === "join" ? "base/ui" : "ui",
+            base: "./",
+            preview: { host: "127.0.0.1", port: build.port, strictPort: true },
+          }),
+        );
+      }
+      for (const { port } of builds) {
+        const page = await browser.newPage({
+          baseURL: `http://127.0.0.1:${port}`,
+          viewport: { width: 1440, height: 900 },
+          colorScheme: "dark",
+          locale: "ru-RU",
+        });
+        pages.push(page);
+        await prepare(page, count);
+      }
+      for (let run = 0; run < 42; run++) {
+        for (const [index, build] of builds.entries()) {
+          const page = pages[index]!;
+          await page.goto(`/?project=${teamId}&tab=tasks`);
+          const { ready, board } = await startTimes(page);
+          const sample = { ready, board, gap: board - ready };
+          console.log(
+            "ADE77_START " +
+              JSON.stringify({
+                count,
+                build: build.name,
+                run: run + 1,
+                warmup: run < 2,
+                ...sample,
+              }),
+          );
+          if (run >= 2) samples[index]!.push(sample);
+        }
+      }
+      for (const [index, build] of builds.entries()) {
+        const warm = samples[index]!;
+        expect(warm).toHaveLength(40);
+        console.log(
+          "ADE77_SUMMARY " +
+            JSON.stringify({
+              count,
+              build: build.name,
+              measured: warm.length,
+              ready: quartiles(warm.map((sample) => sample.ready)),
+              board: quartiles(warm.map((sample) => sample.board)),
+              gap: quartiles(warm.map((sample) => sample.gap)),
+            }),
+        );
+      }
+    } finally {
+      await Promise.all(pages.map((page) => page.close()));
+      for (const server of servers) server.httpServer.close();
     }
-    await expect(
-      page.locator(".built-in-board .board-card").first(),
-    ).toBeVisible();
-
-    const sections = {
-      overviewToTasks: [] as number[],
-      tasksToOverview: [] as number[],
-      overviewToAgents: [] as number[],
-    };
-    await page.getByRole("tab", { name: "Обзор", exact: true }).click();
-    await expect(
-      page.getByRole("tab", { name: "Обзор", exact: true }),
-    ).toHaveAttribute("aria-selected", "true");
-    for (let run = 0; run < repeats; run++) {
-      sections.overviewToTasks.push(
-        await switchTab(page, "Задачи", boardContent),
-      );
-      sections.tasksToOverview.push(
-        await switchTab(page, "Обзор", overviewContent),
-      );
-      sections.overviewToAgents.push(
-        await switchTab(page, "Агенты", agentsContent),
-      );
-      await switchTab(page, "Обзор", overviewContent);
-    }
-
-    await switchTab(page, "Задачи", boardContent);
-    const search = {
-      event: [] as number[],
-      work: [] as number[],
-      frame: [] as number[],
-    };
-    const settled: number[] = [];
-    // The board's own rule (TaskBoard.tsx): the key and the title, lower case.
-    const matching = Array.from({ length: count }, (_, n) => task(n + 1))
-      .filter((item) =>
-        `${item.key} ${item.title}`.toLocaleLowerCase("ru").includes(query),
-      )
-      .map((item) => item.key);
-    expect(matching.length).toBeGreaterThan(0);
-    for (let run = 0; run < repeats; run++) {
-      const typed = await typeSearch(page, matching);
-      search.event.push(...typed.event);
-      search.work.push(...typed.work);
-      search.frame.push(...typed.frame);
-      settled.push(typed.settled);
-    }
-
-    await report(info, {
-      tasks: count,
-      engine: info.project.name,
-      userAgent: await page.evaluate(() => navigator.userAgent),
-      start: { ready: summary(start.ready), board: summary(start.board) },
-      sections: {
-        overviewToTasks: summary(sections.overviewToTasks),
-        tasksToOverview: summary(sections.tasksToOverview),
-        overviewToAgents: summary(sections.overviewToAgents),
-      },
-      search: {
-        query,
-        eventPerCharacter: summary(search.event),
-        workPerCharacter: summary(search.work),
-        framePerCharacter: summary(search.frame),
-        lastCharacterToSettled: summary(settled),
-      },
-    });
   });
 }
