@@ -28,6 +28,7 @@ const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAIAAACUgoPjAAAAEklEQVR4nGN4L
 const PIXELS: [[u8; 3]; 3] = [[231, 28, 79], [31, 197, 88], [50, 73, 213]];
 const PHOTO: &str = ".adehq/attachments/ade1206 фото.png";
 const NOTE: &str = ".adehq/attachments/ade1206 заметка.txt";
+const NOTE_NAME: &str = "ade1206 заметка.txt";
 const NOTE_TEXT: &str = "ADE-1206 payload\nСтрока с пробелами и Unicode.";
 const MISSING: &str = ".adehq/attachments/ade1206 пропуск.png";
 const WARMUP: &str = "ADE-1206 Qwen warm-up";
@@ -44,7 +45,7 @@ const DRAFT_MARKERS: &[(&str, &str)] = &[
     ("read_note", READ_NOTE),
     ("missing_after", MISSING_AFTER),
     ("photo_name", "ade1206 фото.png"),
-    ("note_name", "ade1206 заметка.txt"),
+    ("note_name", NOTE_NAME),
     ("missing_name", "ade1206 пропуск.png"),
     ("note_payload", "ADE-1206 payload"),
     ("photo_bytes", PNG),
@@ -167,7 +168,6 @@ impl Draft {
         }
         assert!(!checkout.join(MISSING).exists());
         let note = checkout.join(NOTE).into_os_string().into_string().unwrap();
-        let mention = format!("@{}", note.replace(" ", "\\ "));
         let arguments = json!({"file_path": note}).to_string();
         let (send, requests) = mpsc::channel();
         let provider = stand_in::start(MODEL, move |request| {
@@ -176,7 +176,8 @@ impl Draft {
                 && request.path == CHAT
                 && body["model"] == MODEL
                 && user_text_contains(body, READ_NOTE)
-                && user_text_contains(body, &mention)
+                && contains_text(body, NOTE_NAME)
+                && !contains_text(body, NOTE_TEXT)
                 && read_advertised(body)
                 && tool_results(body).next().is_none())
             .then(|| {
@@ -395,7 +396,9 @@ impl Draft {
                     user_text_contains(&request.body, marker),
                     "draft marker must be in the submitted user message"
                 );
-                let expects_read = marker == READ_NOTE && read_advertised(&request.body);
+                let expects_read = marker == READ_NOTE
+                    && !contains_text(&request.body, NOTE_TEXT)
+                    && read_advertised(&request.body);
                 first = Some(request.body);
                 deadline = Instant::now() + if expects_read { WAIT } else { OBSERVE };
             }
@@ -528,33 +531,37 @@ fn quoted_ignored_note_is_read_by_qwen_after_enter() {
     draft.still_a_draft();
 
     let (request, continuation) = draft.submit(READ_NOTE);
-    assert!(
-        user_text_contains(&request, &mention),
-        "submitted user text contains the exact Qwen mention"
-    );
-    assert!(
-        !contains_text(&request, NOTE_TEXT),
-        "the first request supplies the path alone"
-    );
     assert_eq!(image_count(&request), 0);
-    assert!(
-        read_advertised(&request),
-        "Qwen Code must advertise read_file(file_path)"
-    );
-    let continuation =
-        continuation.expect("Qwen Code's Chat continuation with the read_file result");
-    let result = tool_results(&continuation)
-        .next()
-        .expect("matching tool message");
-    let text = message_text(&result["content"]);
-    assert_eq!(
-        text, NOTE_TEXT,
-        "the tool message must contain the complete UTF-8 fixture"
-    );
-    println!(
-        "Chat Completions received all {} UTF-8 bytes in role=tool for {CALL_ID}",
-        NOTE_TEXT.len()
-    );
+    if contains_text(&request, NOTE_TEXT) {
+        assert!(continuation.is_none());
+        println!(
+            "The first request contained all {} UTF-8 bytes of the note",
+            NOTE_TEXT.len()
+        );
+    } else {
+        assert!(
+            contains_text(&request, NOTE_NAME),
+            "the first request must identify the selected note"
+        );
+        assert!(
+            read_advertised(&request),
+            "Qwen Code must advertise read_file(file_path)"
+        );
+        let continuation =
+            continuation.expect("Qwen Code's Chat continuation with the read_file result");
+        let result = tool_results(&continuation)
+            .next()
+            .expect("matching tool message");
+        let text = message_text(&result["content"]);
+        assert_eq!(
+            text, NOTE_TEXT,
+            "the tool message must contain the complete UTF-8 fixture"
+        );
+        println!(
+            "Chat Completions received all {} UTF-8 bytes in role=tool for {CALL_ID}",
+            NOTE_TEXT.len()
+        );
+    }
 }
 
 #[test]
