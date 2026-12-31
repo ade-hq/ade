@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
@@ -871,7 +871,7 @@ process.stdin.resume();
         async (request) => {
           const status = await request("lan.configure", {
             enabled: true,
-            port: randomInt(25000, 54000),
+            port: randomInt(25000, 32768),
           });
           if (status.state !== "listening" || !status.urls.length)
             throw new Error(`Test LAN unavailable (${status.failure})`);
@@ -895,11 +895,13 @@ process.stdin.resume();
       if (existsSync(folder)) {
         for (const name of (await readdir(folder)).sort()) {
           const path = resolve(folder, name);
-          const ignored =
-            execFileSync("git", ["check-ignore", "--", path], {
-              cwd: repo,
-              encoding: "utf8",
-            }).trim() === path;
+          const check = spawnSync("git", ["check-ignore", "--", path], {
+            cwd: repo,
+            encoding: "utf8",
+          });
+          if (check.status !== 0 && check.status !== 1)
+            throw new Error("Could not check attachment ignore rules");
+          const ignored = check.status === 0 && check.stdout.trim() === path;
           files.push({
             name,
             base64: (await readFile(path)).toString("base64"),

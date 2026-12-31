@@ -199,14 +199,29 @@ test("a phone retries without choosing again and can cancel the next upload", as
   await expect(
     page.getByRole("progressbar", { name: "Attachment upload" }),
   ).toHaveCount(2);
-  const reconnected = page.waitForEvent("websocket", { timeout: 20_000 });
-  const cut = await request.post("/_phone-e2e/link?cut=closed");
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  // A closed relay socket can reconnect without replacing the core connection.
+  const cut = await request.post("/_phone-e2e/link?cut=silent");
   expect(cut.ok()).toBe(true);
+  const reconnected = page.waitForEvent("websocket", { timeout: 20_000 });
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "visibilityState");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
   await reconnected;
   await releasePart(page);
   await expect(row.getByText("Connection lost", { exact: true })).toHaveCount(
     2,
   );
+  await expect(
+    page.locator(".project-terminals .terminal-screen"),
+  ).toHaveAttribute("data-attachment", "attached", { timeout: 20_000 });
   const retry = row.getByRole("button", { name: "Try again", exact: true });
   await expect(retry).toBeEnabled();
   await retry.click();
