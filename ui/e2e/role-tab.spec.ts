@@ -1,3 +1,5 @@
+import { ru } from "../src/i18n/ru";
+import { en } from "../src/i18n/en";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
@@ -7821,3 +7823,83 @@ test("a chosen internal document language that could not be sent is shown on the
   );
   await expect(row).toHaveCount(0);
 });
+
+for (const width of [390, 1440]) {
+  for (const locale of ["ru", "en"] as const) {
+    test(
+      `ADE-1211 frames tab ${locale} ${width}`,
+      { tag: "@webkit" },
+      async ({ page }, info) => {
+        const words = locale === "ru" ? ru : en;
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await page.addInitScript(
+          (locale) => localStorage.setItem("ade.ui.language.v1", locale),
+          locale,
+        );
+        const title = locale === "ru" ? "Агент" : "Agent";
+        const account: Common_Account = {
+          ...subscription,
+          client: "codex",
+          label: locale === "ru" ? "Подписка Codex" : "Codex subscription",
+          home: { ...subscription.home, origin: "adopted" },
+          sign_in: { ...subscription.sign_in, method: "chatgpt" },
+        };
+        const binding = {
+          client: "codex",
+          account_id: accountId,
+          resolved_by: "role",
+        } as const;
+        const stopped: Common_Terminal = {
+          ...terminal,
+          title,
+          title_user: title,
+          survivors: "none",
+          accounts: [binding],
+          agent: {
+            ...terminal.agent!,
+            client: "codex",
+            model: "gpt-6.2-sol",
+            notes: [],
+            session: {
+              ...terminal.agent!.session,
+              client: "codex",
+              resumable: true,
+            },
+          },
+        };
+        await addLateAnswers(page, "account.resolve");
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: stopped,
+          epoch,
+          at,
+          accounts: [account],
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+        );
+        await answerIsLate(page);
+        await answerWith(page, "account.resolve", {
+          binding,
+          account,
+          paid_elsewhere: { kind: "way" },
+        });
+        await releaseAnswers(page);
+        const tab = page.getByRole("region", { name: title, exact: true });
+
+        const line = words.waiting.payer.unknown({ kind: "way" });
+        await expect(tab.locator("[data-launch-account]")).toContainText(line);
+        await expect(tab.getByText(line)).toBeVisible();
+        expect(await sentTimes(page, "agent.relaunch")).toBe(0);
+
+        await shot(page, {
+          path: info.outputPath(`ade-1211-tab-${locale}-${width}.png`),
+          fullPage: true,
+        });
+      },
+    );
+  }
+}

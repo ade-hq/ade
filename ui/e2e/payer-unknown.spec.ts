@@ -1,3 +1,5 @@
+import { ru } from "../src/i18n/ru";
+import { en } from "../src/i18n/en";
 // ADE-986: where nobody knows who pays, the approval card does not name a payment, and a kept letter
 // says its reason once on each overview.
 import { expect, test, type Page } from "@playwright/test";
@@ -286,3 +288,64 @@ test(
     }
   },
 );
+
+for (const width of [390, 1440]) {
+  for (const locale of ["ru", "en"] as const) {
+    test(
+      `ADE-1211 frames refusal ${locale} ${width}`,
+      { tag: "@webkit" },
+      async ({ page }, info) => {
+        const words = locale === "ru" ? ru : en;
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await page.addInitScript(
+          (locale) => localStorage.setItem("ade.ui.language.v1", locale),
+          locale,
+        );
+        const source = terminals.find(({ id }) => id === workerTerminal)!;
+        const payer = { kind: "way" } as const;
+        const tab: Common_Terminal = {
+          ...source,
+          state: "exited",
+          title: locale === "ru" ? "Агент" : "Agent",
+          title_user: locale === "ru" ? "Агент" : "Agent",
+          agent: {
+            ...source.agent!,
+            state: "at_limit",
+            sandbox: "worktree",
+            session: { ...source.agent!.session, verification: "verified" },
+          },
+          waits: {
+            id: "limit_reset:1:1796718330000",
+            reason: "limit_reset",
+            since: ago(12),
+            obstacle: "metered",
+            paid_elsewhere: payer,
+          },
+        };
+        const setup = nothingWaits();
+        setup.waiting.terminals = [tab];
+        await stand(
+          page,
+          {
+            ...setup,
+            terminals: terminals.map((terminal) =>
+              terminal.id === tab.id ? tab : terminal,
+            ),
+          },
+          locale,
+        );
+        await page.goto("/?section=overview");
+        const row = page.locator(`[data-waiting="${tab.id}"]`);
+        await expect(row).toContainText(words.waiting.payer.notStarted(payer));
+        await row.scrollIntoViewIfNeeded();
+        await shot(page, {
+          path: info.outputPath(`ade-1211-refusal-${locale}-${width}.png`),
+          fullPage: true,
+        });
+      },
+    );
+  }
+}

@@ -1,3 +1,4 @@
+import { shot } from "./support/core-build";
 import { expect, test } from "@playwright/test";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
@@ -1296,4 +1297,105 @@ for (const scenario of ["full", "older core", "unknown"] as const) {
       }
     },
   );
+}
+
+for (const width of [390, 1440]) {
+  for (const locale of ["ru", "en"] as const) {
+    test(
+      `ADE-1211 frames resume ${locale} ${width}`,
+      { tag: "@webkit" },
+      async ({ page }, info) => {
+        const words = locale === "ru" ? ru : en;
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await page.addInitScript(
+          (locale) => localStorage.setItem("ade.ui.language.v1", locale),
+          locale,
+        );
+        const account: Common_Account = {
+          ...accounts[0]!,
+          client: "codex",
+          label: locale === "ru" ? "Подписка Codex" : "Codex subscription",
+          overage: "none",
+          sign_in: { ...accounts[0]!.sign_in, method: "chatgpt" },
+        };
+        const original = terminals[0]!;
+        const tab: Common_Terminal = {
+          ...original,
+          state: "lost",
+          accounts: [
+            { client: "codex", account_id: account.id, resolved_by: "role" },
+          ],
+          agent: {
+            ...original.agent!,
+            client: "codex",
+            session: {
+              ...original.agent!.session,
+              client: "codex",
+              resumable: true,
+              verification: "verified",
+            },
+          },
+        };
+        const paidElsewhere = { kind: "way" } as const;
+
+        const offerId = "5ed392f8-2cfd-44cb-8495-6f8d45e59f45";
+        await addControlCore(page, {
+          available: true,
+          approvals: [],
+          sessions: [],
+          consents: [],
+          accounts: [account],
+          roles: [{ ...roles[1]!, client: "codex" }],
+          terminals: [tab],
+          launches: ["started"],
+          unknownLimit: {
+            account: account.id,
+            name: account.label,
+            offerId,
+            mayChargeExtra: true,
+            paidElsewhere,
+          },
+        });
+        await page.goto("/?section=agents");
+        const text = words.core.launchAccount.fullLimit;
+        await page
+          .locator(".global-roster-relaunch")
+          .getByRole("button", {
+            name: text.resume,
+            exact: true,
+          })
+          .click();
+        const dialog = page.getByRole("dialog", {
+          name: text.unknown(account.label),
+        });
+        await expect(dialog).toBeVisible();
+        const firstSentence = words.waiting.payer.unknown(paidElsewhere);
+        const warning = dialog.getByText(
+          `${firstSentence} ${words.waiting.payer.resumeCodex}`,
+          { exact: true },
+        );
+        await expect(warning).toBeVisible();
+        await expect(
+          dialog.getByRole("button", { name: text.cancel }),
+        ).toBeFocused();
+        const attempts = async () =>
+          (await controlRequests(page)).filter(
+            ({ op }) => op === "agent.relaunch",
+          );
+
+        const first = await attempts();
+        expect(first).toHaveLength(1);
+        expect(first[0]?.args).toMatchObject({ session: "resume" });
+        expect(first[0]?.args).not.toHaveProperty("confirm_unknown_limit");
+
+        await shot(page, {
+          path: info.outputPath(`ade-1211-resume-${locale}-${width}.png`),
+          fullPage: true,
+        });
+      },
+    );
+  }
 }
