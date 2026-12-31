@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::common::Uuid7;
+use super::{common::Uuid7, terminals::InputResult};
 
 pub(crate) const FEATURE: &str = "attachments";
 pub(crate) const OP: &str = "attachment.put";
@@ -53,8 +53,19 @@ pub enum Args {
     },
 }
 
-#[derive(Clone, Serialize)]
-pub(crate) struct Receipt {
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum PutResult {
+    Begin { upload_id: Uuid7 },
+    Part { next_offset: u64 },
+    Finish(Receipt),
+    Cancel {},
+    Insert(InputResult),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Receipt {
     pub file_id: Uuid7,
     pub name: String,
     pub size: u64,

@@ -26,7 +26,7 @@ use crate::{
     pty::{AttachmentCheckout, AttachmentDraft, AttachmentPaste, AttachmentTarget},
     supervisor::Service,
     wire::{
-        attachments::{Args, File as DeclaredFile, Receipt, Surface},
+        attachments::{Args, File as DeclaredFile, PutResult, Receipt, Surface},
         common::{Error, ErrorCode, Principal},
         worktrees,
     },
@@ -353,7 +353,9 @@ impl Uploads {
                     })
                     .collect(),
             });
-            return Ok(Execution::Reply(object(json!({"upload_id": id}))));
+            return Ok(Execution::Reply(object(PutResult::Begin {
+                upload_id: id.to_string(),
+            })));
         }
 
         let upload_id = match args {
@@ -392,11 +394,13 @@ impl Uploads {
                 ..
             } => {
                 let next = selection.part(&effect, *index, *offset, data)?;
-                Ok(Execution::Reply(object(json!({"next_offset": next}))))
+                Ok(Execution::Reply(object(PutResult::Part {
+                    next_offset: next,
+                })))
             }
             Args::Finish { index, .. } => selection
                 .finish(&effect, *index)
-                .map(|receipt| Execution::Reply(object(receipt))),
+                .map(|receipt| Execution::Reply(object(PutResult::Finish(receipt)))),
             Args::Cancel { index, .. } => {
                 let _pass = pass(service, connection, principal)?;
                 if let Some(index) = index {
@@ -404,7 +408,7 @@ impl Uploads {
                 } else {
                     current = false;
                 }
-                Ok(Execution::Reply(object(json!({}))))
+                Ok(Execution::Reply(object(PutResult::Cancel {})))
             }
             Args::Insert {
                 index,

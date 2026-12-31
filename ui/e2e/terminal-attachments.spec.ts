@@ -394,23 +394,28 @@ for (const language of ["en", "ru"] as const) {
       page.getByText(words.disconnected, { exact: true }),
     ).toBeVisible();
     await frames(page, info, language, "disconnected");
-    await page.getByRole("button", { name: words.retry, exact: true }).click();
+    const attachments = page.locator(".owner-attachments");
+    await attachments
+      .getByRole("button", { name: words.retry, exact: true })
+      .click();
     await count(page, "part", 2);
     await releaseCore(page, "draft-changed");
     await expect(
-      page.getByRole("button", {
+      attachments.getByRole("button", {
         name: language === "ru" ? "Вставить в строку" : "Insert in the draft",
       }),
     ).toBeEnabled();
-    await page
+    await attachments
       .getByRole("button", {
         name: language === "ru" ? "Вставить в строку" : "Insert in the draft",
       })
       .click();
-    await expect(page.getByText(words.inserted, { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: words.cancel })).toHaveCount(
-      0,
-    );
+    await expect(
+      attachments.getByText(words.inserted, { exact: true }),
+    ).toBeVisible();
+    await expect(
+      attachments.getByRole("button", { name: words.cancel }),
+    ).toHaveCount(0);
     await frames(page, info, language, "inserted");
     const requests = await history(page);
     const begins = requests.filter((args) => args.action === "begin");
@@ -432,13 +437,17 @@ for (const language of ["en", "ru"] as const) {
     await (await another).setFiles(file);
     await count(page, "part", 3);
     await releaseCore(page, "text-only");
-    await expect(page.getByText(words.refused, { exact: true })).toBeVisible();
+    await expect(
+      attachments.getByText(words.refused, { exact: true }),
+    ).toBeVisible();
     await frames(page, info, language, "refusal");
     await expect(
-      page.getByRole("button", { name: words.insertPath }),
+      attachments.getByRole("button", { name: words.insertPath }),
     ).toBeVisible();
-    await page.getByRole("button", { name: words.cancel }).click();
-    await expect(page.getByText(words.refused, { exact: true })).toHaveCount(0);
+    await attachments.getByRole("button", { name: words.cancel }).click();
+    await expect(
+      attachments.getByText(words.refused, { exact: true }),
+    ).toHaveCount(0);
     await expect
       .poll(
         async () =>
