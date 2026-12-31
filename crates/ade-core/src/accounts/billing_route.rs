@@ -676,8 +676,7 @@ fn linked_codex_provider(
     busy_wait: Duration,
 ) -> Result<Option<bool>, NoPlan> {
     let paths = service.platform.paths.as_ref();
-    let sessions = linked_directory(home, &paths.home().join(".codex"), "sessions")
-        .map_err(|_| NoPlan::Unproven)?;
+    let sessions = linked_directory(paths, home, "sessions").map_err(|_| NoPlan::Unproven)?;
     // Sandbox launches can write the thread into the account's database while
     // other launches write into the configured one.
     let started = Instant::now();
