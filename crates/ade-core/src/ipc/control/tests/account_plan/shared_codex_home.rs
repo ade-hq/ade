@@ -2968,7 +2968,7 @@ mod linked_payer {
             launches.try_recv().is_err(),
             "the unconfirmed limit offer launched Codex"
         );
-        let generation: u64 = core
+        let generation: i64 = core
             .db()
             .query_row(
                 "SELECT generation FROM terminals WHERE id = ?1",
@@ -2976,7 +2976,7 @@ mod linked_payer {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(generation, automatic["expect_generation"].as_u64().unwrap());
+        assert_eq!(generation, automatic["expect_generation"].as_i64().unwrap());
         let absent = matches!(
             history,
             History::MissingRollout
