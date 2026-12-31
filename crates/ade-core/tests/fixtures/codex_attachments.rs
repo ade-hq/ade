@@ -96,6 +96,25 @@ fn user_parts<'a>(request: &'a Value, marker: &str) -> Option<&'a [Value]> {
     })
 }
 
+fn print_tool_schema(tools: &[Value], indent: usize) {
+    for tool in tools {
+        let name = tool["name"].as_str();
+        let kind = tool["type"].as_str();
+        let properties = &tool["parameters"]["properties"];
+        let command_keys: Vec<_> = ["cmd", "command"]
+            .into_iter()
+            .filter(|key| properties.get(*key).is_some())
+            .collect();
+        println!(
+            "{:indent$}tool name={name:?} type={kind:?} command_keys={command_keys:?}",
+            ""
+        );
+        if let Some(nested) = tool["tools"].as_array() {
+            print_tool_schema(nested, indent + 2);
+        }
+    }
+}
+
 fn read_note(request: &Value) -> Option<Value> {
     if user_parts(request, READ).is_none()
         || inputs(request)
@@ -426,6 +445,11 @@ fn quoted_ignored_note_is_read_by_codex_after_enter() {
                 .is_some_and(|text| text.contains(&quoted(NOTE)))
     }));
     assert!(parts.iter().all(|part| part["type"] != "input_image"));
+    match request["tools"].as_array() {
+        Some(tools) if !tools.is_empty() => print_tool_schema(tools, 0),
+        Some(_) => println!("submitted note tools array is empty"),
+        None => println!("submitted note has no tools array"),
+    }
     assert!(
         read_note(&request).is_some(),
         "Codex must offer a shell tool"
