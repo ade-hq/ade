@@ -144,6 +144,53 @@ test("a limit with an unconfirmed payer asks the person to start it only once", 
   });
 });
 
+test("the waiting titles follow a change of language without reloading", () => {
+  inEach((told) => {
+    for (const [reason, ru, en] of [
+      [
+        "permission",
+        "Dev: нужно ваше разрешение",
+        "Dev: your permission is needed",
+      ],
+      ["question", "Dev ждёт вашего ответа", "Dev: waiting for your answer"],
+      [
+        "hooks_question",
+        "Dev: Codex спрашивает о хуках adehq",
+        "Dev: Codex asks about adehq's hooks",
+      ],
+      ["limit", "Dev: лимит исчерпан", "Dev: limit reached"],
+      [
+        "start_unconfirmed",
+        "Dev: запуск не подтверждён",
+        "Dev: start not confirmed",
+      ],
+      [
+        "resumed_idle",
+        "Dev: сессия возобновлена, напишите агенту",
+        "Dev: session resumed, write to the agent",
+      ],
+      [
+        "limit_reset",
+        "Dev: лимит сброшен, напишите агенту",
+        "Dev: limit reset, write to the agent",
+      ],
+      [
+        "try_failed",
+        "Dev: попытка не удалась, запустите агента",
+        "Dev: the try failed, start the agent",
+      ],
+    ] as const) {
+      expect(
+        waitTitle(tab, {
+          id: "wait",
+          since: "2026-12-27T06:00:00.000Z",
+          reason,
+        }),
+      ).toBe(told(ru, en));
+    }
+  });
+});
+
 test("a key has its own sentences", () => {
   inEach((told) => {
     for (const kind of ["key", "key_command"] as const) {
