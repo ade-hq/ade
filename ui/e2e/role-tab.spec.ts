@@ -2301,7 +2301,7 @@ test.describe("role menu during a state change", () => {
     },
   };
 
-  test("a live update before the next frame keeps the opening menu in place @webkit", async ({
+  test("the opening frame follows the toggle on the same side, then the menu stays still @webkit", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -2344,18 +2344,37 @@ test.describe("role menu during a state change", () => {
     await toggle.click();
     await expect(restart).toBeDisabled();
     const before = await actionMenuLayout(menu);
-    const anchor = await toggle.boundingBox();
-    await page.evaluate((next) => {
-      const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
-        terminal: Common_Terminal,
-      ) => void;
-      update(next);
-    }, resumable);
+    const anchor = (await toggle.boundingBox())!;
+    expect(before.panel.y).toBe(anchor.y + anchor.height + 4);
+    const update = (next: Common_Terminal) =>
+      page.evaluate((value) => {
+        const send = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+          terminal: Common_Terminal,
+        ) => void;
+        send(value);
+      }, next);
+    await update(resumable);
     await expect(restart).toBeEnabled();
-    const moved = await toggle.boundingBox();
-    expect(moved!.y).toBeGreaterThan(anchor!.y);
+    const moved = (await toggle.boundingBox())!;
+    expect(moved.y).toBeGreaterThan(anchor.y);
     await release.evaluate((run) => run());
-    expect((await actionMenuLayout(menu)).rows).toEqual(before.rows);
+    const opened = await actionMenuLayout(menu);
+    expect(opened.panel.y).toBe(moved.y + moved.height + 4);
+    expect(
+      await toggle.evaluate((button) => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return button.contains(
+          document.elementFromPoint(x + width / 2, y + height / 2),
+        );
+      }),
+    ).toBe(true);
+
+    await update(working);
+    await expect(restart).toBeDisabled();
+    const after = (await toggle.boundingBox())!;
+    console.log("ADE-1225 toggle y", anchor.y, moved.y, after.y);
+    expect(after.y).toBeLessThan(moved.y);
+    expect((await actionMenuLayout(menu)).rows).toEqual(opened.rows);
   });
 
   test("Restart says why it waits, and runs in the same menu once the session is ready", async ({
@@ -2382,6 +2401,7 @@ test.describe("role menu during a state change", () => {
     await expect(restart).toBeDisabled();
     await expect(restart).toHaveAccessibleDescription(waits);
     await expect(menu.getByText(waits, { exact: true })).toBeVisible();
+    await menuPlaced(page);
     const { rows } = await actionMenuLayout(menu);
     await page.evaluate((next) => {
       const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (

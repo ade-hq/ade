@@ -31,18 +31,12 @@ export function placeUnder(
     cutRow?: string;
   } = {},
 ) {
-  let previousEditor: boolean | undefined;
   createEffect(
     () => (open() ? { expanded: expanded?.() } : undefined),
     (state) => {
-      if (!state) {
-        previousEditor = undefined;
-        return;
-      }
-      const editorChanged =
-        previousEditor !== undefined && previousEditor !== state.expanded;
-      previousEditor = state.expanded;
-      const place = () => {
+      if (!state) return;
+      let side: "above" | "below" | undefined;
+      const place = (keepSide = false) => {
         const button = toggle();
         const box = panel();
         if (!button || !box) return;
@@ -71,17 +65,19 @@ export function placeUnder(
         const roomAbove = above - margin;
         const whole = window.innerHeight - 2 * margin;
         // A form that fits above can grow into its inner scroll region.
+        const locked = keepSide ? side : undefined;
         const [edge, cap, alignBottom]: [number, number, boolean?] =
-          height <= roomBelow
+          locked === "below" || (!locked && height <= roomBelow)
             ? [below, roomBelow]
-            : height <= roomAbove
+            : locked === "above" || height <= roomAbove
               ? [above, inner ? height : roomAbove, true]
               : state.expanded || Math.max(roomBelow, roomAbove) < 120
                 ? [margin, whole]
                 : roomBelow >= roomAbove
                   ? [below, roomBelow]
                   : [above, roomAbove, true];
-        let limit = Math.min(cap, whole);
+        side = alignBottom ? "above" : edge === below ? "below" : undefined;
+        let limit = Math.max(0, Math.min(cap, whole));
         if (cutRow && !state.expanded && height > limit) {
           const boxTop = box.getBoundingClientRect().top;
           const borderBottom =
@@ -104,15 +100,16 @@ export function placeUnder(
         box.style.top = `${top}px`;
         box.style.maxBlockSize = `${limit}px`;
       };
-      place();
-      window.addEventListener("resize", place);
-      // A role menu stays fixed during live header updates. Opening or closing
-      // its editor explicitly refits it after the menu content changes.
+      const fit = () => place();
+      fit();
+      window.addEventListener("resize", fit);
+      // The first frame finishes opening a role menu. Follow its button on
+      // the chosen side, then leave the rows alone through live updates.
       if (fixedWhileOpen) {
-        const frame = editorChanged ? requestAnimationFrame(place) : undefined;
+        const frame = requestAnimationFrame(() => place(!state.expanded));
         return () => {
-          if (frame !== undefined) cancelAnimationFrame(frame);
-          window.removeEventListener("resize", place);
+          cancelAnimationFrame(frame);
+          window.removeEventListener("resize", fit);
         };
       }
 
@@ -123,12 +120,12 @@ export function placeUnder(
           return;
         place();
       };
-      const frame = requestAnimationFrame(place);
+      const frame = requestAnimationFrame(fit);
       window.addEventListener("scroll", scrolled, true);
       return () => {
         cancelAnimationFrame(frame);
         window.removeEventListener("scroll", scrolled, true);
-        window.removeEventListener("resize", place);
+        window.removeEventListener("resize", fit);
       };
     },
   );
