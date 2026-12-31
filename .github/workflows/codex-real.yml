@@ -12,6 +12,7 @@ name: real codex
 # real/<branch> starts nothing. So a fresh real/<branch> first gets the commit of main that the
 # reviewed head contains (`git merge-base origin/main <head>`), and then, once and without force,
 # that head.
+# ADE-1206 uses real/ade-1206/codex for the isolated attachment evidence.
 on:
   push:
     branches: ["real/**"]
@@ -27,6 +28,7 @@ on:
       - crates/ade-core/src/pty/lifecycle/codex_rights.rs
       - crates/ade-core/src/pty/lifecycle/roles.rs
       - crates/ade-core/tests/codex_real.rs
+      - crates/ade-core/tests/fixtures/codex_attachments.rs
       - crates/ade-core/tests/fixtures/real_client.rs
       - .github/workflows/codex-real.yml
 
@@ -40,11 +42,39 @@ concurrency:
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CODEX_ATTACHMENT_PROOF: ${{ github.ref == 'refs/heads/real/ade-1206/codex' }}
 
 jobs:
+  attachment-types:
+    name: Codex attachment test types
+    if: github.repository == 'ade-hq/ade' && github.ref == 'refs/heads/real/ade-1206/codex'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      - name: Install build libraries
+        timeout-minutes: 10
+        run: bash scripts/ci/hosted-setup.sh build
+
+      - name: Check the test targets in both feature modes
+        timeout-minutes: 20
+        run: |
+          mkdir -p ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+          cargo clippy --locked -p ade-core --features sandbox --tests -- -D warnings
+          cargo clippy --locked -p ade-core --features sandbox,test-loopback --tests -- -D warnings
+
   real-codex:
     name: Codex ${{ matrix.version }}
-    if: github.repository == 'ade-hq/ade'
+    needs: attachment-types
+    if: >-
+      ${{ always() && github.repository == 'ade-hq/ade' &&
+          (needs.attachment-types.result == 'success' ||
+           (github.ref != 'refs/heads/real/ade-1206/codex' && needs.attachment-types.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -90,7 +120,10 @@ jobs:
         id: packages
         timeout-minutes: 1
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh package-key build user-bus
+        run: |
+          packages=(build user-bus)
+          if [[ $CODEX_ATTACHMENT_PROOF == true ]]; then packages+=(sandbox); fi
+          bash scripts/ci/hosted-setup.sh package-key "${packages[@]}"
 
       - name: Restore the Ubuntu packages
         timeout-minutes: 5
@@ -101,10 +134,13 @@ jobs:
           key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
           restore-keys: ${{ steps.packages.outputs.list }}-
 
-      - name: Install pinned Bun, the build libraries and a user bus
+      - name: Install pinned Bun, the build libraries, Bubblewrap and a user bus
         timeout-minutes: 10
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun build user-bus
+        run: |
+          packages=(build user-bus)
+          if [[ $CODEX_ATTACHMENT_PROOF == true ]]; then packages+=(sandbox); fi
+          bash scripts/ci/hosted-setup.sh bun "${packages[@]}"
 
       # The core embeds the built web interface, so it must exist before the core compiles.
       - name: Install locked dependencies and build the web assets
@@ -116,7 +152,9 @@ jobs:
       - name: Build the core and the cases
         timeout-minutes: 20
         run: |
-          cargo test --locked -p ade-core --features test-loopback --test codex_real --no-run \
+          features=test-loopback
+          if [[ $CODEX_ATTACHMENT_PROOF == true ]]; then features=sandbox,test-loopback; fi
+          cargo test --locked -p ade-core --features "$features" --test codex_real --no-run \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
           cases=$(jq -r 'select(.target.name? == "codex_real" and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
           [[ -x $cases ]]
@@ -127,6 +165,7 @@ jobs:
         env:
           VERSION: ${{ matrix.version }}
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
           cat > "$RUNNER_TEMP/cases.sh" <<'EOS'
           set -euo pipefail
@@ -138,15 +177,39 @@ jobs:
           echo "the build says: $have"
           [[ $have == "codex-cli $VERSION" ]] || { echo '::error title=Wrong build::--version names another version'; exit 1; }
           cd crates/ade-core
+          if [[ $CODEX_ATTACHMENT_PROOF == true ]]; then
+            found=$("$CASES" --ignored --list | grep -c '^attachments::.*: test$') || true
+            [[ $found == 4 ]] || { echo "::error title=Wrong cases::$found attachment cases found, 4 belong here"; exit 1; }
+            failed=0
+            for name in \
+              ignored_png_is_in_the_draft_and_on_the_wire_after_enter \
+              quoted_ignored_note_is_read_by_codex_after_enter \
+              missing_png_path_stays_text_after_enter \
+              file_completion_reports_whether_the_ignored_note_is_offered
+            do
+              case_name="attachments::$name"
+              "$CASES" --ignored --exact --list "$case_name" | grep -Fx "$case_name: test"
+              if ! "$CASES" --ignored --exact --nocapture "$case_name"; then failed=1; fi
+            done
+            exit "$failed"
+          fi
           # A case that is not built or not marked any more must not pass for one that ran.
-          found=$("$CASES" --ignored --list | grep -c ': test$') || true
+          found=$("$CASES" --ignored --skip attachments:: --list | grep -c ': test$') || true
           [[ $found == 5 ]] || { echo "::error title=Wrong cases::$found cases found, 5 belong here"; exit 1; }
-          "$CASES" --ignored --nocapture --test-threads=2
+          "$CASES" --ignored --skip attachments:: --nocapture --test-threads=2
           EOS
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
             CI=true HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
             XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
-            CASES="$CASES" RUST_BACKTRACE=1 VERSION="$VERSION" ADE_CODEX="$RUNNER_TEMP/codex/codex" \
+            CODEX_ATTACHMENT_PROOF="$CODEX_ATTACHMENT_PROOF" CASES="$CASES" RUST_BACKTRACE=1 VERSION="$VERSION" ADE_CODEX="$RUNNER_TEMP/codex/codex" \
             systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
-            bash "$RUNNER_TEMP/cases.sh"
+            bash "$RUNNER_TEMP/cases.sh" 2>&1 | tee "$RUNNER_TEMP/codex-real.log"
+
+      - name: Keep the complete attachment proof log
+        if: always() && github.ref == 'refs/heads/real/ade-1206/codex'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 5
+        with:
+          name: codex-attachment-proof-${{ matrix.version }}
+          path: ${{ runner.temp }}/codex-real.log

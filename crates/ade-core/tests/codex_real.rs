@@ -16,6 +16,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
+    sync::Arc,
     thread,
     time::Duration,
 };
@@ -25,6 +26,9 @@ use serde_json::{Value, json};
 #[path = "fixtures/real_client.rs"]
 mod real_client;
 use real_client::Core;
+
+#[path = "fixtures/codex_attachments.rs"]
+mod attachments;
 
 const TRUST: &str = "Trust all and continue";
 /// The name Codex has for rights that it can choose again by name.
@@ -39,19 +43,21 @@ const RIGHTS: [&str; 5] = [
 ];
 
 /// Answers every message with the same words, over the Responses protocol. Returns its address.
-fn model() -> String {
+fn model(reply: impl Fn(&str, &[u8]) -> Option<Value> + Send + Sync + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
+    let reply = Arc::new(reply);
     thread::spawn(move || {
         for stream in listener.incoming() {
-            thread::spawn(move || answers(stream.unwrap()));
+            let reply = Arc::clone(&reply);
+            thread::spawn(move || answers(stream.unwrap(), &*reply));
         }
     });
     format!("http://{address}/v1")
 }
 
 /// One request of the client. A client that goes away in between is no failure of the case.
-fn answers(mut stream: TcpStream) -> Option<()> {
+fn answers(mut stream: TcpStream, reply: impl FnOnce(&str, &[u8]) -> Option<Value>) -> Option<()> {
     let mut request = BufReader::new(stream.try_clone().ok()?);
     let (mut first, mut length) = (String::new(), 0);
     request.read_line(&mut first).ok()?;
@@ -65,13 +71,16 @@ fn answers(mut stream: TcpStream) -> Option<()> {
             length = value.trim().parse().ok()?;
         }
     }
-    request.read_exact(&mut vec![0; length]).ok()?;
+    let mut body = vec![0; length];
+    request.read_exact(&mut body).ok()?;
     if !first.starts_with("POST") {
         let none = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
         return stream.write_all(none.as_bytes()).ok();
     }
-    let said = json!({"type": "message", "role": "assistant", "id": "m1",
-        "content": [{"type": "output_text", "text": "the stand-in's answer"}]});
+    let said = reply(&first, &body).unwrap_or_else(|| {
+        json!({"type": "message", "role": "assistant", "id": "m1",
+            "content": [{"type": "output_text", "text": "the stand-in's answer"}]})
+    });
     let usage = json!({"input_tokens": 1, "output_tokens": 1, "total_tokens": 2,
         "input_tokens_details": null, "output_tokens_details": null});
     let mut answer =
@@ -105,8 +114,11 @@ struct Turn {
 
 impl Bench {
     fn start() -> Self {
+        Self::with_provider(model(|_, _| None))
+    }
+
+    fn with_provider(provider: String) -> Self {
         let vendor = std::env::var("ADE_CODEX").expect("ADE_CODEX is set by codex-real.yml");
-        let provider = model();
         let mut core = Core::start("codex", Path::new(&vendor));
         let args = json!({"client": "codex", "label": "Stand-in", "kind": "subscription"});
         let account = core.write("account.create", args)["account"].clone();
