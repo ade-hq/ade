@@ -630,13 +630,20 @@ for (const hold of [false, true]) {
       await count(page, "begin", 1);
       await count(page, "part", 1);
       await releaseCore(page, "accept");
-      await expect(
-        page.getByText(copy.en.inserted, { exact: true }),
-      ).toBeVisible();
+      const inserted = page.getByText(copy.en.inserted, { exact: true });
+      await expect(inserted).toBeVisible();
       expect(
         (await history(page)).filter(({ action }) => action === "begin"),
       ).toHaveLength(1);
-      if (hold) expect((await accountReads(page)).held).toBeGreaterThan(0);
+      if (hold) {
+        expect((await accountReads(page)).held).toBeGreaterThan(0);
+        const row = page.locator(".owner-attachments .owner-attachment-row");
+        await expect(row).toHaveCount(0);
+        await releaseAccounts(page);
+        await expect.poll(async () => (await accountReads(page)).held).toBe(0);
+        await expect(inserted).toBeVisible();
+        await expect(row).toHaveCount(0);
+      }
     } finally {
       await releaseAccounts(page);
     }
