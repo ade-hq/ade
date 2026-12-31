@@ -6691,7 +6691,7 @@ for (const language of ["ru", "en"] as const) {
         }
         if (width < 1120) await terminalTab.click();
         await expect(stopped).toBeVisible();
-        // ADE-835: the narrow Terminal card stands at the top of its pane.
+        // ADE-1226: keep the controls at the top as the lines below them change.
         await expect
           .poll(async () => {
             const [pane, card] = await Promise.all([
@@ -6699,9 +6699,11 @@ for (const language of ["ru", "en"] as const) {
               stoppedCard.boundingBox(),
             ]);
             if (!pane || !card) return Number.POSITIVE_INFINITY;
-            if (width < 1120) return Math.abs(card.y - pane.y);
-            return Math.abs(
-              card.y + card.height / 2 - (pane.y + pane.height / 2),
+            const top = Math.abs(card.y - pane.y);
+            if (width < 1120) return top;
+            return Math.max(
+              top,
+              Math.abs(card.x + card.width / 2 - (pane.x + pane.width / 2)),
             );
           })
           .toBeLessThanOrEqual(1);

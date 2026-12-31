@@ -6882,148 +6882,153 @@ for (const [language, width, overage] of [
   ["en", 390, "possible"],
   ["ru", 390, "unknown"],
 ] as const) {
-  test(`ADE-1226 Show output stays under the pointer ${language} ${width} ${overage}`, async ({
-    page,
-  }, info) => {
-    info.annotations.push(
-      {
-        type: "why-widths",
-        description:
-          "A narrow card wraps the cost, a wide one wraps a long account name.",
-      },
-      {
-        type: "why-languages",
-        description:
-          "Russian and English have different line breaks under the buttons.",
-      },
-      {
-        type: "why-engines",
-        description:
-          "The pointer must hit Show output after the late answer in both engines.",
-      },
-    );
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    const account: Common_Account = {
-      ...legacyIncluded,
-      label:
-        width === 1440
-          ? "Подписка для длительной работы над проектом и проверки изменений во всех рабочих ветках"
-          : legacyIncluded.label,
-      overage,
-    };
-    await addLateAnswers(page, "account.resolve");
-    const saved = legacyStopped(false);
-    const terminal = {
-      ...saved,
-      agent: { ...saved.agent, state: "ended" },
-    } satisfies Common_Terminal;
-    const view = await open(
-      page,
-      language,
-      width,
-      {
-        previews: byPlan,
-        unplanned: true,
-        terminal,
-        accounts: [account],
-        roles: [savedLegacyRole(terminal)],
-      },
-      "terminals",
-      false,
-    );
-    await answerIsLate(page);
-    const tab = page.locator(".project-terminals");
-    const card = tab.locator(".role-view-terminal .stopped-role");
-    const output = card.getByRole("button", {
-      name: catalogs[language].terminal.transcript.show,
-      exact: true,
-    });
-    const start = card.getByRole("button", {
-      name: view.role.start,
-      exact: true,
-    });
-    const accountLine = tab.locator("[data-launch-account]");
-    const cost = tab.locator(".role-launch-cost");
-    const check = tab.getByRole("button", {
-      name: catalogs[language].accounts.extraCharges.check,
-      exact: true,
-    });
-    const warning =
-      overage === "unknown"
-        ? view.words.overageUnknown(account.label)
-        : view.words.overagePossible(account.label);
-    await expect(accountLine).toHaveCount(0);
-    await expect(cost).toHaveCount(0);
-    await expect(check).toHaveCount(0);
-    await output.scrollIntoViewIfNeeded();
-    await page.evaluate(() => document.fonts.ready);
-    const box = (button: Locator) =>
-      button.evaluate((element: HTMLButtonElement) => {
-        const bounds = element.getBoundingClientRect();
-        return {
-          x: bounds.x + bounds.width / 2,
-          y: bounds.y + bounds.height / 2,
-          width: element.offsetWidth,
-          height: element.offsetHeight,
-        };
+  test(
+    `ADE-1226 Show output stays under the pointer ${language} ${width} ${overage}`,
+    {
+      annotation: [
+        {
+          type: "why-widths",
+          description:
+            "A narrow card wraps the cost, a wide one wraps a long account name.",
+        },
+        {
+          type: "why-languages",
+          description:
+            "Russian and English have different line breaks under the buttons.",
+        },
+        {
+          type: "why-engines",
+          description:
+            "The pointer must hit Show output after the late answer in both engines.",
+        },
+      ],
+    },
+    async ({ page }, info) => {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const account: Common_Account = {
+        ...legacyIncluded,
+        label:
+          width === 1440
+            ? "Подписка для длительной работы над проектом и проверки изменений во всех рабочих ветках"
+            : legacyIncluded.label,
+        overage,
+      };
+      await addLateAnswers(page, "account.resolve");
+      const saved = legacyStopped(false);
+      const terminal = {
+        ...saved,
+        agent: { ...saved.agent, state: "ended" },
+      } satisfies Common_Terminal;
+      const view = await open(
+        page,
+        language,
+        width,
+        {
+          previews: byPlan,
+          unplanned: true,
+          terminal,
+          accounts: [account],
+          roles: [savedLegacyRole(terminal)],
+        },
+        "terminals",
+        false,
+      );
+      await answerIsLate(page);
+      const tab = page.locator(".project-terminals");
+      const card = tab.locator(".role-view-terminal .stopped-role");
+      const output = card.getByRole("button", {
+        name: catalogs[language].terminal.transcript.show,
+        exact: true,
       });
-    const before = await box(output);
-    const startBefore = await box(start);
-    const frame = (stage: string) =>
-      shot(page, {
-        path: info.outputPath(
-          `ade-1226-${language}-${width}-${overage}-${stage}.png`,
-        ),
+      const start = card.getByRole("button", {
+        name: view.role.start,
+        exact: true,
       });
-    await frame("before");
-    await page.mouse.move(before.x, before.y);
-    await answerWith(
-      page,
-      "account.resolve",
-      resolvedLaunch(account, "client_default"),
-    );
-    await releaseAnswers(page);
-    await expect(accountLine).toContainText(account.label);
-    await expect(cost).toHaveText(warning);
-    await expect(check).toHaveCount(overage === "unknown" ? 1 : 0);
-    await frame(width === 1440 ? "long-account" : "known");
-    expect
-      .soft(await box(output), "Show output stays under the pointer")
-      .toEqual(before);
-    expect.soft(await box(start), "Start stays in place").toEqual(startBefore);
-    await page.mouse.down();
-    await page.mouse.up();
-    await expect
-      .soft(
-        card.getByRole("button", {
-          name: catalogs[language].terminal.transcript.hide,
-          exact: true,
-        }),
-      )
-      .toHaveAttribute("aria-expanded", "true");
-    expect(await view.relaunches()).toEqual([]);
-    await expect.soft(card.locator("[data-launch-account]")).toHaveCount(1);
-    await expect.soft(card.locator(".role-launch-cost")).toHaveCount(1);
-    if (overage === "unknown") {
-      await expect
-        .soft(card.locator(".role-launch-cost + button").and(check))
-        .toBeVisible();
+      const accountLine = tab.locator("[data-launch-account]");
+      const cost = tab.locator(".role-launch-cost");
+      const check = tab.getByRole("button", {
+        name: catalogs[language].accounts.extraCharges.check,
+        exact: true,
+      });
+      const warning =
+        overage === "unknown"
+          ? view.words.overageUnknown(account.label)
+          : view.words.overagePossible(account.label);
+      await expect(accountLine).toHaveCount(0);
+      await expect(cost).toHaveCount(0);
+      await expect(check).toHaveCount(0);
+      await output.scrollIntoViewIfNeeded();
+      await page.evaluate(() => document.fonts.ready);
+      const box = (button: Locator) =>
+        button.evaluate((element: HTMLButtonElement) => {
+          const bounds = element.getBoundingClientRect();
+          return {
+            x: bounds.x + bounds.width / 2,
+            y: bounds.y + bounds.height / 2,
+            width: element.offsetWidth,
+            height: element.offsetHeight,
+          };
+        });
+      const before = await box(output);
+      const startBefore = await box(start);
+      const frame = (stage: string) =>
+        shot(page, {
+          path: info.outputPath(
+            `ade-1226-${language}-${width}-${overage}-${stage}.png`,
+          ),
+        });
+      await frame("before");
+      await page.mouse.move(before.x, before.y);
+      await answerWith(
+        page,
+        "account.resolve",
+        resolvedLaunch(account, "client_default"),
+      );
+      await releaseAnswers(page);
+      await expect(accountLine).toContainText(account.label);
+      await expect(cost).toHaveText(warning);
+      await expect(check).toHaveCount(overage === "unknown" ? 1 : 0);
+      await frame(width === 1440 ? "long-account" : "known");
+      expect
+        .soft(await box(output), "Show output stays under the pointer")
+        .toEqual(before);
+      expect
+        .soft(await box(start), "Start stays in place")
+        .toEqual(startBefore);
+      await page.mouse.down();
+      await page.mouse.up();
       await expect
         .soft(
-          tab.locator(".role-tab-header").getByRole("button", {
-            name: catalogs[language].accounts.extraCharges.check,
+          card.getByRole("button", {
+            name: catalogs[language].terminal.transcript.hide,
             exact: true,
           }),
         )
-        .toHaveCount(0);
-    }
-    await expect(
-      tab
-        .locator(".role-tab-header")
-        .locator("[data-launch-account], .role-launch-cost"),
-    ).toHaveCount(0);
-    await expect(start).toHaveAccessibleDescription(new RegExp(warning));
-  });
+        .toHaveAttribute("aria-expanded", "true");
+      expect(await view.relaunches()).toEqual([]);
+      await expect.soft(card.locator("[data-launch-account]")).toHaveCount(1);
+      await expect.soft(card.locator(".role-launch-cost")).toHaveCount(1);
+      if (overage === "unknown") {
+        await expect
+          .soft(card.locator(".role-launch-cost + button").and(check))
+          .toBeVisible();
+        await expect
+          .soft(
+            tab.locator(".role-tab-header").getByRole("button", {
+              name: catalogs[language].accounts.extraCharges.check,
+              exact: true,
+            }),
+          )
+          .toHaveCount(0);
+      }
+      await expect(
+        tab
+          .locator(".role-tab-header")
+          .locator("[data-launch-account], .role-launch-cost"),
+      ).toHaveCount(0);
+      await expect(start).toHaveAccessibleDescription(new RegExp(warning));
+    },
+  );
 }
 
 test(
