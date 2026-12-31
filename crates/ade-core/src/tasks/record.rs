@@ -4,7 +4,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    TaskFault, board, caller_holder, denied, invalid, is_solo, missing, project, require_planner,
+    TaskFault, board, caller_holder, chain, denied, invalid, is_solo, missing, project,
+    require_planner,
 };
 use crate::{
     ipc::{Caller, error, internal},
@@ -186,6 +187,7 @@ pub(crate) fn create_for(
     };
     let mut created = CreatedTask {
         record: TaskRecord {
+            succession: None,
             opened_at: at,
             summary: TaskSummary {
                 id: Uuid::now_v7().to_string(),
@@ -325,6 +327,7 @@ pub(crate) fn update_for(
         && !store
             .task_has_planning_assignment(&task.summary.id, &holder)
             .map_err(|_| internal())?
+        && !chain::may_succeed(store, caller, &task.summary.id)?
     {
         return Err(error(
             TaskErrorCode::NotHolder.into(),
@@ -485,6 +488,9 @@ pub(crate) fn update_for(
         && strictness::in_force(store, task)?.looser_than(&held)
     {
         return Err(denied(caller, OP, "owner_only"));
+    }
+    if !is_solo(store, &task.summary.project_id)? {
+        chain::succeed(store, caller, task, at)?;
     }
     task.summary.updated_at = timestamp(at);
     strictness::show(store, task).map_err(|_| internal())?;

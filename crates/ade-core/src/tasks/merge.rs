@@ -208,6 +208,7 @@ impl Input {
 
     pub(crate) fn approve(
         &self,
+        store: &Store,
         caller: &Caller,
         check: Check,
         at: Millis,
@@ -245,6 +246,7 @@ impl Input {
             .zip(&receipt.members)
             .map(|(member, merged)| {
                 let mut task = member.task.clone();
+                chain::succeed(store, caller, &mut task, at)?;
                 let mut mutation = TaskMutation::default();
                 task.summary.step = TaskStep::Merge;
                 for coverage in &merged.covered_by {
@@ -267,9 +269,9 @@ impl Input {
                     at,
                     event_data(&receipt.id, task_head(&merged.subject)),
                 );
-                (task, mutation)
+                Ok((task, mutation))
             })
-            .collect();
+            .collect::<Result<_, TaskFault>>()?;
         Ok(Write { receipt, tasks })
     }
 

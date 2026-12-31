@@ -79,6 +79,28 @@ pub(in crate::store) fn apply(
     task: &TaskRecord,
     mutation: &TaskMutation,
 ) -> Result<(), StoreError> {
+    put_succession(connection, task)?;
+    put_mutation(connection, task, mutation)
+}
+
+/// Ahead of any change of a task that its caller has just taken over.
+pub(in crate::store) fn put_succession(
+    connection: &Connection,
+    task: &TaskRecord,
+) -> Result<(), StoreError> {
+    let Some(succession) = &task.succession else {
+        return Ok(());
+    };
+    let mut mutation = TaskMutation::default();
+    crate::tasks::chain::succession_rows(&mut mutation, succession)?;
+    put_mutation(connection, task, &mutation)
+}
+
+fn put_mutation(
+    connection: &Connection,
+    task: &TaskRecord,
+    mutation: &TaskMutation,
+) -> Result<(), StoreError> {
     for write in &mutation.writes {
         match write {
             TaskWrite::ReturnStop(terminal, generation, owner_input, observation) => {

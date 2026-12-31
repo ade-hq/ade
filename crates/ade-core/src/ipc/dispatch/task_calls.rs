@@ -1220,6 +1220,8 @@ impl Service {
                     }
                     if let Some(terminal) = resume.as_ref() {
                         let mut mutation = crate::store::tasks::TaskMutation::default();
+                        // The dispatcher holds the task while its request waits.
+                        chain::succeed(&store, caller, &mut task, at)?;
                         tasks::dispatch_queue::supersede(&store, &mut task, &mut mutation, at)?;
                         let dispatcher = record::actor(caller)?;
                         let mut dispatch = tasks::dispatch_queue::new_dispatch(
@@ -1525,8 +1527,9 @@ impl Service {
                 }
                 Request::ReviewVerifyFix(call) => {
                     let evidence = reviews::verify_evidence(&store, &task, &call.args)?;
-                    drop(store);
                     let mut updated = task.clone();
+                    chain::succeed(&store, caller, &mut updated, now())?;
+                    drop(store);
                     let observed = reviews::verify(
                         self,
                         caller,

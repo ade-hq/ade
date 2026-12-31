@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::callers::Binding;
 use crate::{
     ipc::{Caller, Features, error, internal},
-    store::{Store, WorktreeRecord},
+    store::{Store, WorktreeRecord, tasks::TaskRecord},
     wire::{
         JsonObject,
         agents::{AdapterRole, StartArgs},
@@ -13,7 +13,10 @@ use crate::{
         control::{ContextResult, ControlOperation, ControlProject, ControlSet, ControlStartedBy},
         requests::Request,
         strictness::SET_OP,
-        tasks::{TaskAssignmentState, TaskDispatchQueueState, TaskPurpose, TaskRef, TaskState},
+        tasks::{
+            TaskAssignment, TaskAssignmentState, TaskDispatchQueueState, TaskHolder, TaskPurpose,
+            TaskRef, TaskState,
+        },
         worktrees::Location,
     },
 };
@@ -695,7 +698,7 @@ pub(in crate::ipc) fn scope(
                 .find(|role| role.key == start.args.role.key);
             start_scope(store, principal, &start.args, existing.as_ref())?;
             if let Some(task) = &start.args.task {
-                task_assignment_scope(store, caller, &task.task_id, project, b'H', false)?
+                task_assignment_scope(store, caller, op, &task.task_id, project, b'H', false)?
             } else {
                 true
             }
@@ -813,7 +816,15 @@ pub(in crate::ipc) fn scope(
         }
         Request::MergeApprove(merge) => {
             for member in &merge.args.members {
-                if !task_assignment_scope(store, caller, &member.task_id, project, scope, false)? {
+                if !task_assignment_scope(
+                    store,
+                    caller,
+                    op,
+                    &member.task_id,
+                    project,
+                    scope,
+                    false,
+                )? {
                     return Err(out());
                 }
             }
@@ -828,13 +839,21 @@ pub(in crate::ipc) fn scope(
                     return Err(out());
                 }
                 for id in task_ids {
-                    if !task_assignment_scope(store, caller, &id, project, scope, false)? {
+                    if !task_assignment_scope(store, caller, op, &id, project, scope, false)? {
                         return Err(out());
                     }
                 }
             }
             for member in merge.args.members.iter().flatten() {
-                if !task_assignment_scope(store, caller, &member.task_id, project, scope, false)? {
+                if !task_assignment_scope(
+                    store,
+                    caller,
+                    op,
+                    &member.task_id,
+                    project,
+                    scope,
+                    false,
+                )? {
                     return Err(out());
                 }
             }
@@ -848,7 +867,7 @@ pub(in crate::ipc) fn scope(
             }
             .map_err(|_| internal())?
             .ok_or_else(out)?;
-            task_assignment_scope(store, caller, &id, project, scope, false)?
+            task_assignment_scope(store, caller, op, &id, project, scope, false)?
         }
         Request::EventWait(wait) => {
             use crate::wire::tasks::TaskWaitFor;
@@ -919,6 +938,7 @@ pub(in crate::ipc) fn scope(
         _ if matches!(scope, b'H' | b'O' | b'B') => task_assignment_scope(
             store,
             caller,
+            op,
             field("task_id").ok_or_else(out)?,
             project,
             scope,
@@ -1014,6 +1034,7 @@ fn task_id_in_project(
 fn task_assignment_scope(
     store: &Store,
     caller: &Caller,
+    op: &str,
     id: &str,
     project: &str,
     scope: u8,
@@ -1029,32 +1050,114 @@ fn task_assignment_scope(
     else {
         return Ok(false);
     };
+    // A task with no planner is open to a PM: an open one to act on, a closed one to reopen.
+    if scope == b'H'
+        && (reopening || task.summary.state == TaskState::Open)
+        && crate::tasks::chain::may_succeed(store, caller, id)?
+    {
+        return Ok(true);
+    }
     let assignments = store.task_assignments(id).map_err(|_| internal())?;
     let current = |a: &crate::wire::tasks::TaskAssignment| a.state == TaskAssignmentState::Open;
-    if reopening && task.summary.state == TaskState::Closed {
+    let held = if reopening && task.summary.state == TaskState::Closed {
         let mut leaf = assignments.last();
+        let mut found = false;
         while let Some(assignment) = leaf {
             if assignment.holder == holder
                 && matches!(assignment.purpose, TaskPurpose::Plan | TaskPurpose::Lead)
             {
-                return Ok(true);
+                found = true;
+                break;
             }
             leaf = assignment
                 .parent_id
                 .as_ref()
                 .and_then(|parent| assignments.iter().find(|entry| entry.id == *parent));
         }
-        return Ok(false);
+        found
+    } else {
+        assignments
+            .iter()
+            .filter(|entry| current(entry) && entry.holder == holder)
+            .any(|entry| match entry.purpose {
+                TaskPurpose::Plan | TaskPurpose::Lead => matches!(scope, b'H' | b'B'),
+                TaskPurpose::Work | TaskPurpose::Review => {
+                    matches!(scope, b'O' | b'B') && matches!(caller, Caller::Role { .. })
+                }
+            })
+    };
+    if !held && scope == b'H' {
+        return Err(outside_chain(store, caller, op, &task, &assignments)?);
     }
-    Ok(assignments
-        .iter()
-        .filter(|entry| current(entry) && entry.holder == holder)
-        .any(|entry| match entry.purpose {
-            TaskPurpose::Plan | TaskPurpose::Lead => matches!(scope, b'H' | b'B'),
-            TaskPurpose::Work | TaskPurpose::Review => {
-                matches!(scope, b'O' | b'B') && matches!(caller, Caller::Role { .. })
-            }
-        }))
+    Ok(held)
+}
+
+/// The refusal of a planner whom the chain shuts out of a task of its own project, with the
+/// command that helps (control.md 6.3). A task nobody could help with keeps the plain refusal.
+fn outside_chain(
+    store: &Store,
+    caller: &Caller,
+    op: &str,
+    task: &TaskRecord,
+    assignments: &[TaskAssignment],
+) -> Result<Error<ErrorCode>, Error<ErrorCode>> {
+    let mut refusal = denied(caller.seat(), op, "outside_scope");
+    let key = &task.summary.key;
+    let open = |purpose| {
+        assignments
+            .iter()
+            .find(|a| a.state == TaskAssignmentState::Open && a.purpose == purpose)
+    };
+    if let Some(planner) = open(TaskPurpose::Plan).or_else(|| open(TaskPurpose::Lead)) {
+        let holder = holder_name(store, &planner.holder)?;
+        refusal.message =
+            if caller.seat() == Some(ControlSet::Pm) && planner.purpose == TaskPurpose::Plan {
+                let caller = crate::tasks::caller_holder(caller).ok_or_else(internal)?;
+                let you = holder_name(store, &caller)?;
+                format!(
+                    "{key} is held by {holder}, so nothing changed. To move it to yourself: \
+                     ade task reassign {key} --from {holder} --to {you}"
+                )
+            } else {
+                format!(
+                    "{key} is held by {holder}, so nothing changed. Ask them: \
+                     ade mail send --to {holder} --task {key} --text-file <file>"
+                )
+            };
+        refusal
+            .details
+            .insert("holder".into(), json!(planner.holder));
+    } else if caller.seat() != Some(ControlSet::Pm)
+        && store
+            .task_has_no_planner(&task.summary.id)
+            .map_err(|_| internal())?
+    {
+        let pm = store
+            .task_planning_holder(&task.summary.project_id, crate::supervisor::now())
+            .map_err(|_| internal())?
+            .filter(|(_, purpose)| *purpose == TaskPurpose::Plan);
+        refusal.message = if let Some((pm, _)) = pm {
+            let pm = holder_name(store, &pm)?;
+            format!(
+                "{key} has no PM or lead on it, and only a PM can take it over. Ask: \
+                 ade mail send --to {pm} --task {key} --text-file <file>"
+            )
+        } else {
+            format!("{key} has no PM or lead on it. Only the owner can act on it.")
+        };
+    } else {
+        return Ok(refusal);
+    }
+    refusal.details.insert("task_key".into(), json!(key));
+    Ok(refusal)
+}
+
+/// A holder as a command line names it.
+fn holder_name(store: &Store, holder: &TaskHolder) -> Result<String, Error<ErrorCode>> {
+    Ok(match holder {
+        TaskHolder::Role { role_id } => active_role(store, role_id)?.ok_or_else(internal)?.key,
+        TaskHolder::Cli { session } => format!("session:{session}"),
+    })
 }
 
 fn mail_scope(
@@ -1112,7 +1215,15 @@ fn mail_scope(
         None => Vec::new(),
     };
     for task_id in args.task_id.iter().chain(&held) {
-        if !task_assignment_scope(store, caller, task_id, &args.project_id, b'O', false)? {
+        if !task_assignment_scope(
+            store,
+            caller,
+            "mail.send",
+            task_id,
+            &args.project_id,
+            b'O',
+            false,
+        )? {
             continue;
         }
         if store

@@ -93,6 +93,18 @@ pub struct TaskRecord {
     pub created_by: TaskActor,
     pub close: Option<TaskClose>,
     pub earlier_closes: Vec<TaskClose>,
+    /// Not stored yet: the store writes it with the operation's own change.
+    pub succession: Option<Box<Succession>>,
+}
+
+/// The planning assignment an operation gives its caller on a task with no planner
+/// (tasks.md 2.2). It is stored ahead of that operation's change, in the same transaction, so a
+/// refused operation leaves nothing.
+#[derive(Debug, Clone)]
+pub struct Succession {
+    pub assignment: TaskAssignment,
+    /// The holder of the newest planning assignment the task had.
+    pub from: TaskHolder,
 }
 
 #[derive(Debug)]
@@ -233,6 +245,7 @@ impl Store {
                 let close: Option<TaskClose> = optional_json(row, "close")?;
                 let outcome = close.as_ref().map(|close| close.outcome);
                 Ok(TaskRecord {
+                    succession: None,
                     summary: summary(row, outcome)?,
                     opened_at: row.get("opened_at")?,
                     body: row.get("body")?,
@@ -636,6 +649,24 @@ impl Store {
             |row| row.get(0),
         )?)
     }
+
+    /// The task had a PM or a lead, each of them was a role that is removed, and nothing is open
+    /// or queued on it. A session stays a holder under its name, and what the owner gave to a
+    /// worker stays the owner's (tasks.md 2.2).
+    pub(crate) fn task_has_no_planner(&self, task_id: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_assignments
+                    WHERE task_id = ?1 AND purpose IN ('plan', 'lead'))
+                AND NOT EXISTS(SELECT 1 FROM task_assignments a
+                    LEFT JOIN roles r ON r.id = a.role_id
+                    WHERE a.task_id = ?1 AND (a.ended_at IS NULL
+                        OR (a.purpose IN ('plan', 'lead') AND r.removed_at IS NULL)))
+                AND NOT EXISTS(SELECT 1 FROM task_dispatch_queue
+                    WHERE task_id = ?1 AND state = 'queued')",
+            [task_id],
+            |row| row.get(0),
+        )?)
+    }
 }
 
 pub(super) fn put_policy(
@@ -732,6 +763,7 @@ pub(super) fn update(
     task: &TaskRecord,
     entry: &TaskJournalEntry,
 ) -> Result<(), StoreError> {
+    journal::put_succession(connection, task)?;
     journal::write_record(connection, task)?;
     append_event(
         connection,
