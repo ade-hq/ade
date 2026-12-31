@@ -19,6 +19,7 @@ type Setup = FixtureBuild & {
   terminal: (typeof terminals)[number];
   roles: typeof roles;
   epoch: string;
+  phone: boolean;
 };
 
 function bridge(setup: Setup) {
@@ -212,7 +213,9 @@ function bridge(setup: Setup) {
             core,
             limits,
             features: ["agents", "accounts", "attachments"],
-            principal: { kind: "owner", via: "peer" },
+            principal: setup.phone
+              ? { kind: "phone", via: "phone-session" }
+              : { kind: "owner", via: "peer" },
             grants: [{ ops: ["*"], scope: { kind: "all" } }],
           });
         if (t !== "req") return null;
@@ -337,7 +340,7 @@ const file = {
   ),
 };
 
-async function open(page: Page, language: "en" | "ru") {
+async function open(page: Page, language: "en" | "ru", phone = false) {
   const base = terminals[0]!;
   await page.addInitScript(
     (locale) => localStorage.setItem("ade.ui.language.v1", locale),
@@ -346,6 +349,7 @@ async function open(page: Page, language: "en" | "ru") {
   await addCoreBridge(page, bridge, {
     project: teamProject,
     epoch,
+    phone,
     terminal: {
       ...base,
       state: "running",
@@ -401,6 +405,11 @@ async function chooseDuringAccountRefresh(page: Page, hold: boolean) {
   const picker = page.waitForEvent("filechooser");
   await attach.click();
   const choice = await picker;
+  await refreshAccounts(page, hold);
+  return choice;
+}
+
+async function refreshAccounts(page: Page, hold: boolean) {
   await page.evaluate(
     (hold) =>
       (window as unknown as WindowProbe).attachmentProbe.publishUpdates(hold),
@@ -415,7 +424,6 @@ async function chooseDuringAccountRefresh(page: Page, hold: boolean) {
       { message: "The terminal update prompts a Codex account.list read" },
     )
     .toBeGreaterThan(0);
-  return choice;
 }
 
 async function frames(
@@ -675,5 +683,38 @@ test("an oversized photo shows its size notice with account.list held", async ({
     expect((await accountReads(page)).held).toBeGreaterThan(0);
   } finally {
     await releaseAccounts(page);
+  }
+});
+
+// ADE-1232. The phone's Attach opens its choices on the first tap, also while
+// an account read is unanswered.
+test.describe("attachment choices on a phone", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  for (const hold of [false, true]) {
+    test(`one tap shows the three choices with account.list ${hold ? "held" : "answered immediately"}`, async ({
+      page,
+    }) => {
+      await open(page, "en", true);
+      const row = page.locator(".owner-attachments");
+      const attach = row.getByRole("button", {
+        name: copy.en.attach,
+        exact: true,
+      });
+      await expect(attach).toBeEnabled();
+      await expect(attach).toHaveAttribute("aria-expanded", "false");
+      try {
+        await refreshAccounts(page, hold);
+        await attach.tap();
+        for (const name of ["Photos", "Camera", "Files"])
+          await expect(
+            row.getByRole("button", { name, exact: true }),
+          ).toBeVisible();
+        await expect(attach).toHaveAttribute("aria-expanded", "true");
+        expect((await accountReads(page)).held > 0).toBe(hold);
+      } finally {
+        await releaseAccounts(page);
+      }
+    });
   }
 });

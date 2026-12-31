@@ -318,6 +318,10 @@ function coreBridge({
   const codexChanges: unknown[] = [];
   const inputs: unknown[] = [];
   const opened: unknown[] = [];
+  // ADE-1232: a case can hold the answer to the role header's account read.
+  let holdAccounts = false;
+  let accountReads = 0;
+  const heldAccounts: number[] = [];
   const editors: unknown[] = [];
   let stream = 0;
   let sequence = 0;
@@ -554,6 +558,13 @@ function coreBridge({
         reply(frame.id, { worktrees: [] });
         break;
       case "account.list":
+        if (frame.args.client !== undefined) {
+          accountReads++;
+          if (holdAccounts) {
+            heldAccounts.push(frame.id);
+            break;
+          }
+        }
         reply(frame.id, { accounts: account ? [account] : [] });
         break;
       case "terminal.attach": {
@@ -656,6 +667,22 @@ function coreBridge({
     ADE_OUTPUT_OPENED: opened,
     ADE_OUTPUT_PAINT: (text: string) => terminalFrame("output", text),
     ADE_RENDERER: output === undefined ? window.ADE_RENDERER : "dom",
+    /** An update of the tab, which makes its header read the accounts again. */
+    ADE_ACCOUNTS_REFRESH(hold: boolean) {
+      holdAccounts = hold;
+      accountReads = 0;
+      terminal = { ...terminal, title_program: "Account refresh" };
+      publishTerminal();
+    },
+    ADE_ACCOUNTS_READS: () => ({
+      requested: accountReads,
+      held: heldAccounts.length,
+    }),
+    ADE_ACCOUNTS_RELEASE() {
+      holdAccounts = false;
+      for (const id of heldAccounts.splice(0))
+        reply(id, { accounts: account ? [account] : [] });
+    },
   });
   if (phone) {
     localStorage.setItem("ade.lan.device.v1", "test-device");
@@ -1871,6 +1898,9 @@ type OutputFixture = {
   ADE_OUTPUT_OPENED: unknown[];
   ADE_OUTPUT_COPIES: string[];
   ADE_OUTPUT_PAINT(text: string): void;
+  ADE_ACCOUNTS_REFRESH(hold: boolean): void;
+  ADE_ACCOUNTS_READS(): { requested: number; held: number };
+  ADE_ACCOUNTS_RELEASE(): void;
 };
 
 const outputLabels = {
@@ -3198,4 +3228,108 @@ test("ADE-800 closes agent details before focusing the terminal from Dialogue at
   await expect(infoButton).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator(".role-details .more-menu-list")).toBeHidden();
   await expect(page.locator(".terminal-mount textarea")).toBeFocused();
+});
+
+// ADE-1232. A phone on the plain LAN address has no async clipboard, so the tap
+// itself has to select the text, also while an account read is unanswered.
+test.describe("a phone without an async clipboard", () => {
+  test.use({ hasTouch: true });
+
+  for (const hold of [false, true]) {
+    test(`one tap on Copy link selects the link with account.list ${hold ? "held" : "answered immediately"}`, async ({
+      page,
+    }) => {
+      await page.addInitScript(() => {
+        localStorage.setItem("ade.ui.language.v1", "en");
+        const copies: string[] = [];
+        Object.assign(window, { ADE_OUTPUT_COPIES: copies });
+        Object.defineProperty(navigator, "clipboard", { value: undefined });
+        // The browser refuses the legacy copy. Keep what was selected for it.
+        document.execCommand = (operation) => {
+          const field = document.activeElement;
+          if (operation === "copy" && field instanceof HTMLTextAreaElement)
+            copies.push(
+              field.value.slice(field.selectionStart, field.selectionEnd),
+            );
+          return false;
+        };
+      });
+      await open(page, {
+        width: 390,
+        lines: outputDialogue(),
+        output: initialOutput,
+        phone: true,
+      });
+      const labels = outputLabels.en;
+      const terminal = page.locator(".role-view-terminal");
+      await expect(terminal.locator(".terminal-screen")).toHaveAttribute(
+        "data-attachment",
+        "attached",
+      );
+      await terminal.getByRole("button", { name: labels.actions }).click();
+      const guide = terminal
+        .getByRole("region", { name: labels.actions })
+        .locator(".output-row")
+        .filter({ hasText: linkTarget });
+      const copyLink = guide.getByRole("button", {
+        name: labels.link,
+        exact: true,
+      });
+      await expect(copyLink).toBeVisible();
+
+      const reads = () =>
+        page.evaluate(() =>
+          (window as unknown as OutputFixture).ADE_ACCOUNTS_READS(),
+        );
+      await page.evaluate(
+        (hold) =>
+          (window as unknown as OutputFixture).ADE_ACCOUNTS_REFRESH(hold),
+        hold,
+      );
+      try {
+        await expect
+          .poll(
+            async () => {
+              const current = await reads();
+              return hold ? current.held : current.requested;
+            },
+            { message: "The tab's update prompts an account.list read" },
+          )
+          .toBeGreaterThan(0);
+
+        await copyLink.tap();
+        await expect
+          .poll(
+            () =>
+              page.evaluate(
+                () => (window as unknown as OutputFixture).ADE_OUTPUT_COPIES,
+              ),
+            { message: "The tap selects the link for the legacy copy" },
+          )
+          .toEqual([linkTarget]);
+        const field = guide.getByRole("textbox");
+        await expect(field).toBeVisible();
+        await expect(field).toHaveValue(linkTarget);
+        await expect(field).toBeFocused();
+        expect(
+          await field.evaluate((element: HTMLTextAreaElement) => [
+            element.selectionStart,
+            element.selectionEnd,
+          ]),
+        ).toEqual([0, linkTarget.length]);
+        // The refused copy is said in words.
+        await expect(
+          guide.getByText(
+            "Use your device’s Copy action on the selected text.",
+            { exact: true },
+          ),
+        ).toBeVisible();
+        expect((await reads()).held > 0).toBe(hold);
+      } finally {
+        await page.evaluate(() =>
+          (window as unknown as OutputFixture).ADE_ACCOUNTS_RELEASE(),
+        );
+      }
+    });
+  }
 });
