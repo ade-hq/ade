@@ -1,53 +1,83 @@
-name: real codex
+name: ADE-1207 storage regression carrier
 
-# ADE-589: the official Codex builds, started, stopped and resumed by ADE's own adapter, to see
-# which rights a session goes on with. The model provider is a stand-in inside the case file, so
-# there is no account, no sign-in, no key and nothing to pay. The network is used for the downloads
-# and the build; the cases themselves run in a network namespace that has only loopback, inside a
-# delegated unit of the user's systemd, where the core can prove that a process tree is gone. Not
-# part of the merge gate.
-#
-# It must run at each change of the Codex adapter and of the versions below (adapters.md 2.1.2).
-# Only a push to real/<branch> that changes one of the files below starts it. The push that creates
-# real/<branch> starts nothing. So a fresh real/<branch> first gets the commit of main that the
-# reviewed head contains (`git merge-base origin/main <head>`), and then, once and without force,
-# that head.
+# Replace .github/workflows/codex-real.yml on the isolated carrier branch only.
 on:
   push:
-    branches: ["real/**"]
+    branches: ["real/ade-1207-handover-green"]
     paths:
-      - crates/ade-core/src/accounts/codex.rs
-      - crates/ade-core/src/accounts/launch.rs
-      - crates/ade-core/src/agents/client_prompts.rs
-      - crates/ade-core/src/agents/codex.rs
-      - crates/ade-core/src/agents/codex/**
-      - crates/ade-core/src/agents/folder_trust.rs
-      - crates/ade-core/src/agents/role_profile.rs
-      - crates/ade-core/src/homes/codex_hooks.rs
-      - crates/ade-core/src/homes/codex_process.rs
-      - crates/ade-core/src/pty/lifecycle/codex_rights.rs
-      - crates/ade-core/src/pty/lifecycle.rs
-      - crates/ade-core/src/pty/lifecycle/codex_storage.rs
-      - crates/ade-core/src/pty/lifecycle/roles.rs
-      - crates/ade-core/src/pty/lifecycle/worktree_sandbox.rs
       - crates/ade-core/tests/codex_real.rs
-      - crates/ade-core/tests/fixtures/real_client.rs
+      - crates/ade-core/src/pty/lifecycle/codex_storage.rs
       - .github/workflows/codex-real.yml
 
 permissions:
   contents: read
-
-concurrency:
-  group: ade-real-codex-${{ github.ref }}
-  cancel-in-progress: true
 
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
+  type-check:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the tested product base
+        run: |
+          base=c706f356791d9c8c2821168726004b33401944dc
+          git cat-file -e "$base^{commit}"
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" HEAD -- . ':(exclude).github/workflows/codex-real.yml'
+          git diff --check "$base" HEAD
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 5
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      # Restored here and saved only by gate.yml on main (see there).
+      - name: Name the package cache entry
+        id: packages
+        timeout-minutes: 1
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh package-key build sandbox user-bus
+
+      - name: Restore the Ubuntu packages
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
+
+      - name: Install pinned Bun, the build libraries, Bubblewrap and a user bus
+        timeout-minutes: 10
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build sandbox user-bus
+
+      # The core embeds the built web interface, so it must exist before the core compiles.
+      - name: Install locked dependencies and build the web assets
+        timeout-minutes: 5
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Clippy test targets in both feature modes
+        run: |
+          cargo clippy --locked -p ade-core --features sandbox --tests -- -D warnings
+          cargo clippy --locked -p ade-core --features sandbox,test-loopback --tests -- -D warnings
+
   real-codex:
     name: Codex ${{ matrix.version }}
+    needs: type-check
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -117,25 +147,21 @@ jobs:
           bun install --frozen-lockfile
           bun run build
 
-      - name: Check the core and cases before running them
-        timeout-minutes: 20
-        run: cargo clippy --locked -p ade-core --features test-loopback --test codex_real -- -D warnings
-
-      - name: Build the core and the cases
-        timeout-minutes: 20
+      - name: Locate the hosted test executables
         run: |
-          cargo test --locked -p ade-core --features test-loopback --test codex_real --no-run \
-            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
-          cases=$(jq -r 'select(.target.name? == "codex_real" and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          set -euo pipefail
+          cargo test --locked -p ade-core --features sandbox,test-loopback --test codex_real --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/codex-real-build.json"
+          cases=$(jq -er 'select(.target.name? == "codex_real" and .executable != null) | .executable' "$RUNNER_TEMP/codex-real-build.json")
           [[ -x $cases ]]
           echo "CASES=$cases" >> "$GITHUB_ENV"
 
-      - name: Run the cases without a network
-        timeout-minutes: 10
+      - name: Run every handover and plain-home case without network
+        timeout-minutes: 15
         env:
           VERSION: ${{ matrix.version }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
           cat > "$RUNNER_TEMP/cases.sh" <<'EOS'
           set -euo pipefail
@@ -145,12 +171,52 @@ jobs:
           fi
           have=$(HOME="$RUNNER_TEMP/first-home" "$ADE_CODEX" --version)
           echo "the build says: $have"
-          [[ $have == "codex-cli $VERSION" ]] || { echo '::error title=Wrong build::--version names another version'; exit 1; }
+          [[ $have == "codex-cli $VERSION" ]]
           cd crates/ade-core
-          # A case that is not built or not marked any more must not pass for one that ran.
-          found=$("$CASES" --ignored --list | grep -c ': test$') || true
-          [[ $found == 8 ]] || { echo "::error title=Wrong cases::$found cases found, 8 belong here"; exit 1; }
-          "$CASES" --ignored --nocapture --test-threads=2
+
+          run_case() {
+            local case_name=$1
+            local markers="$RUNNER_TEMP/$case_name"
+            local count
+            count=$("$CASES" --ignored --exact "$case_name" --list | grep -c ': test$') || true
+            if [[ $count != 1 ]]; then
+              echo "::error title=Wrong cases::$case_name listed $count times"
+              return 1
+            fi
+            echo "===== $case_name ====="
+            if [[ $case_name == *_before_stop ]]; then
+              mkdir "$markers" || return 1
+              ADE_1207_STOP_MARKERS="$markers" \
+                ADE_TEST_CREATE_FAULT="handover_stopping=pause:$markers" \
+                "$CASES" --ignored --exact "$case_name" --nocapture
+            else
+              "$CASES" --ignored --exact "$case_name" --nocapture
+            fi
+          }
+
+          status=0
+          for case_name in \
+            codex_handover_missing_archive_is_refused_at_admission \
+            codex_handover_foreign_sqlite_is_refused_at_admission \
+            codex_handover_missing_archive_is_refused_before_stop \
+            codex_handover_foreign_sqlite_is_refused_before_stop \
+            codex_plain_home_keeps_sqlite_in_the_account \
+            codex_plain_home_refuses_foreign_sqlite_before_spawn \
+            codex_default_home_keeps_its_own_sqlite
+          do
+            run_case "$case_name" || status=1
+          done
+
+          # Run all eight previously accepted cases with their existing guard.
+          exclude=(--skip codex_handover_ --skip codex_plain_home_ --skip codex_default_home_)
+          found=$("$CASES" --ignored --list "${exclude[@]}" | grep -c ': test$') || true
+          if [[ $found == 8 ]]; then
+            "$CASES" --ignored --nocapture --test-threads=2 "${exclude[@]}" || status=1
+          else
+            echo "::error title=Wrong cases::$found existing cases listed, 8 expected"
+            status=1
+          fi
+          exit "$status"
           EOS
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
@@ -160,10 +226,84 @@ jobs:
             systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
             bash "$RUNNER_TEMP/cases.sh" 2>&1 | tee "$RUNNER_TEMP/codex-cases.log"
 
-      - name: Keep the case log
+      - name: Keep the real-client log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: codex-${{ matrix.version }}-cases
+          name: ade-1207-codex-${{ matrix.version }}
           path: ${{ runner.temp }}/codex-cases.log
-          if-no-files-found: ignore
+
+  aliased-home:
+    needs: type-check
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 5
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      # Restored here and saved only by gate.yml on main (see there).
+      - name: Name the package cache entry
+        id: packages
+        timeout-minutes: 1
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh package-key build sandbox user-bus
+
+      - name: Restore the Ubuntu packages
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
+
+      - name: Install pinned Bun, the build libraries, Bubblewrap and a user bus
+        timeout-minutes: 10
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build sandbox user-bus
+
+      # The core embeds the built web interface, so it must exist before the core compiles.
+      - name: Install locked dependencies and build the web assets
+        timeout-minutes: 5
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Run the three aliased-home assertions
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/aliased-home.sh" <<'EOS'
+          set -euo pipefail
+          status=0
+          for name in linked_codex_storage_resolves_through_an_aliased_user_home \
+            linked_codex_storage_redirects_sqlite_through_an_aliased_user_home \
+            linked_codex_storage_refuses_redirected_default_home_or_folder
+          do
+            case_name="pty::lifecycle::codex_storage::tests::$name"
+            echo "===== $case_name ====="
+            cargo test --locked -p ade-core --features sandbox,test-loopback --lib "$case_name" -- \
+              --exact --nocapture || status=1
+          done
+          exit "$status"
+          EOS
+          status=0
+          bash "$RUNNER_TEMP/aliased-home.sh" 2>&1 | tee "$RUNNER_TEMP/aliased-home.log" || status=$?
+          count=$(grep -c '^running 1 test$' "$RUNNER_TEMP/aliased-home.log") || true
+          [[ $count == 3 ]]
+          exit "$status"
+
+      - name: Keep the aliased-home log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1207-aliased-home
+          path: ${{ runner.temp }}/aliased-home.log
