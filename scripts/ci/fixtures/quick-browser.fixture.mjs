@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  browserOmissions,
   chooseFiles,
   countCases,
   isParallel,
   mostJobs,
   planJobs,
+  sliceSelection,
   splitFiles,
   summary,
 } from "../quick-browser.mjs";
@@ -279,13 +281,113 @@ test("a long parallel file and a long serial file take two jobs", () => {
   assert.deepEqual(left, []);
 });
 
-test("a parallel file that cannot end under 8 minutes is named", () => {
+test("a parallel WebKit file over the job budget runs in two disjoint slices", () => {
   // Four workers take 79 cases each in WebKit.
   assert.deepEqual(planJobs(both([parallel("long", 316)])).left.webkit, []);
-  const files = [parallel("long", 317)];
+  const file = parallel("long", 317);
+  const files = [file];
   const plan = planJobs(both(files));
-  assert.deepEqual(plan.left.webkit, ["ui/e2e/long.spec.ts"]);
-  assert.deepEqual(plan.left.chromium, []);
+  assert.deepEqual(plan.left, { webkit: [], chromium: [] });
+  const webkit = plan.rows.filter(({ engine }) => engine === "webkit");
+  assert.deepEqual(
+    webkit.map(({ slices }) => slices),
+    [
+      [{ path: file.path, offset: 0, cases: 159, total: 317 }],
+      [{ path: file.path, offset: 159, cases: 158, total: 317 }],
+    ],
+  );
+  assert.equal(
+    plan.rows.find(({ engine }) => engine === "chromium").slices,
+    undefined,
+  );
+  const cases = Array.from({ length: 317 }, (_, index) => ({
+    ...everywhere,
+    id: `case-${index}`,
+    title: `opens at width ${index}`,
+  }));
+  const report = {
+    suites: [
+      {
+        file: "long.spec.ts",
+        suites: [
+          {
+            title: "nested group",
+            specs: [
+              {
+                ...everywhere,
+                id: "night",
+                title: "night",
+                tags: ["nightly-webkit"],
+              },
+              ...cases,
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const selected = webkit.map(({ engine, slices }) =>
+    sliceSelection(report, engine, [file.path], slices),
+  );
+  assert.deepEqual(
+    selected.flatMap(({ ids }) => ids),
+    cases.map(({ id }) => id),
+  );
+  assert.match(
+    selected[0].list,
+    /\[webkit\] › long\.spec\.ts › nested group › opens at width 0/,
+  );
+  assert.match(
+    selected[1].list,
+    /\[webkit\] › long\.spec\.ts › nested group › opens at width 159/,
+  );
+  assert.throws(
+    () =>
+      sliceSelection(
+        report,
+        "webkit",
+        [file.path],
+        [{ ...webkit[0].slices[0], total: 318 }],
+      ),
+    /planned case count changed/,
+  );
   const text = summary({ counted: both(files), helpers: [], ...plan });
-  assert.match(text, /Not run in WebKit[\s\S]*ui\/e2e\/long\.spec\.ts/);
+  assert.match(text, /cases 1 to 159 of 317\) \| 159 \|/);
+  assert.match(text, /cases 160 to 317 of 317\) \| 158 \|/);
+  assert.match(text, /\| Chromium \| `ui\/e2e\/long\.spec\.ts` \| 317 \|/);
+});
+
+test("a file is reported in full when both WebKit slices cannot fit", () => {
+  for (const [files, omitted, count] of [
+    [[parallel("too-big", 633)], "too-big", 633],
+    [[parallel("a", 401), parallel("b", 401)], "b", 401],
+  ]) {
+    const counted = both(files);
+    const plan = planJobs(counted);
+    const path = `ui/e2e/${omitted}.spec.ts`;
+    assert.deepEqual(plan.left.webkit, [path]);
+    assert.ok(
+      plan.rows.every(
+        ({ engine, files }) =>
+          engine !== "webkit" || !files.split(" ").includes(path),
+      ),
+    );
+    const [omission] = browserOmissions(counted, plan.left);
+    assert.ok(
+      omission.includes(`${path}\` has ${count} cases omitted (0 scheduled)`),
+    );
+    assert.ok(summary({ counted, helpers: [], ...plan }).includes(omission));
+  }
+});
+
+test("a WebKit-only file that cannot run is named even when no job starts", () => {
+  const counted = { webkit: [parallel("too-big", 633)], chromium: [] };
+  const plan = planJobs(counted);
+  assert.deepEqual(plan.rows, []);
+  const text = summary({ counted, helpers: [], ...plan });
+  assert.match(text, /No changed spec fits the quick job budget/);
+  assert.match(
+    text,
+    /Not run in WebKit.*too-big\.spec\.ts.*633 cases omitted \(0 scheduled\)/,
+  );
 });

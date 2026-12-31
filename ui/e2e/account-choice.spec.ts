@@ -1416,88 +1416,96 @@ test("ADE-1022 r3 uses a known row reason and omits an unmapped one", async ({
   ).not.toContainText(ru.accounts.plan.noCandidate);
 });
 
-test("@chromium @nightly-webkit ADE-1022 r4 a paused project omits the auto-move hint", async ({
-  page,
-}) => {
-  const block = await open(page, {
-    plan: list([row(work), row(studio)]),
-    accounts: [work, studio],
-    automaticRefusals: {
-      [work.id]: "project_paused",
-      [studio.id]: "project_paused",
-    },
-  });
-  await expect(block.getByRole("switch")).toBeChecked();
-  await expect(
-    block.getByText(ru.accounts.plan.paused, { exact: true }),
-  ).toHaveCount(2);
-  await expect(
-    block,
-    "a paused plan must not say there is nowhere to move",
-  ).not.toContainText(words.nowhere);
-  await expect(
-    block.locator(".settings-switch-text > .muted:empty"),
-  ).toHaveCount(0);
+test(
+  "ADE-1022 r4 a paused project omits the auto-move hint",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const block = await open(page, {
+      plan: list([row(work), row(studio)]),
+      accounts: [work, studio],
+      automaticRefusals: {
+        [work.id]: "project_paused",
+        [studio.id]: "project_paused",
+      },
+    });
+    await expect(block.getByRole("switch")).toBeChecked();
+    await expect(
+      block.getByText(ru.accounts.plan.paused, { exact: true }),
+    ).toHaveCount(2);
+    await expect(
+      block,
+      "a paused plan must not say there is nowhere to move",
+    ).not.toContainText(words.nowhere);
+    await expect(
+      block.locator(".settings-switch-text > .muted:empty"),
+    ).toHaveCount(0);
 
-  await block.getByRole("switch").uncheck();
-  await block
-    .getByText(ru.accounts.plan.paused, { exact: true })
-    .nth(1)
-    .waitFor();
-  await expect(block).toContainText(words.moveOff);
-});
+    await block.getByRole("switch").uncheck();
+    await block
+      .getByText(ru.accounts.plan.paused, { exact: true })
+      .nth(1)
+      .waitFor();
+    await expect(block).toContainText(words.moveOff);
+  },
+);
 
-test("@chromium @nightly-webkit ADE-1022 r4 the new-project template saves account selections without a move switch", async ({
-  page,
-}) => {
-  await prepare(page, {
-    plan: list([row(work), row(studio)]),
-    accounts: [work, studio],
-  });
-  await page.goto("/?section=settings&settings=accounts");
-  const block = page.getByRole("region", {
-    name: words.template,
-    exact: true,
-  });
-  await expect(tick(block, work)).toBeChecked();
-  await expect(tick(block, studio)).toBeChecked();
-  await expect(block.getByRole("switch", { includeHidden: true })).toHaveCount(
-    0,
-  );
-  await expect(block).not.toContainText(words.moveHint);
+test(
+  "ADE-1022 r4 the new-project template saves account selections without a move switch",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await prepare(page, {
+      plan: list([row(work), row(studio)]),
+      accounts: [work, studio],
+    });
+    await page.goto("/?section=settings&settings=accounts");
+    const block = page.getByRole("region", {
+      name: words.template,
+      exact: true,
+    });
+    await expect(tick(block, work)).toBeChecked();
+    await expect(tick(block, studio)).toBeChecked();
+    await expect(
+      block.getByRole("switch", { includeHidden: true }),
+    ).toHaveCount(0);
+    await expect(block).not.toContainText(words.moveHint);
 
-  await tick(block, studio).uncheck();
-  await save(block).click();
-  await expect(block.getByRole("status")).toHaveText(words.saved);
-  await expect(tick(block, work)).toBeChecked();
-  await expect(tick(block, studio)).not.toBeChecked();
-  expect(await saves(page)).toEqual([{ revision: 3, plan: list([row(work)]) }]);
-});
+    await tick(block, studio).uncheck();
+    await save(block).click();
+    await expect(block.getByRole("status")).toHaveText(words.saved);
+    await expect(tick(block, work)).toBeChecked();
+    await expect(tick(block, studio)).not.toBeChecked();
+    expect(await saves(page)).toEqual([
+      { revision: 3, plan: list([row(work)]) },
+    ]);
+  },
+);
 
-test("@chromium @nightly-webkit ADE-1022 r4 stale limits only hide the move hint when they could change it", async ({
-  page,
-}) => {
-  const stale = subscription(6, "Codex с устаревшим лимитом", "codex");
-  const block = await open(page, {
-    plan: list([row(work), row(studio), row(stale)]),
-    accounts: [work, studio, stale],
-    automaticRefusals: { [stale.id]: "limits_unknown" },
-  });
-  const staleRow = block.locator(`li[data-account="${stale.id}"]`);
-  await expect(staleRow).toContainText(ru.accounts.plan.limitsUnknown);
-  await expect(block).toContainText(words.moveHint);
+test(
+  "ADE-1022 r4 stale limits only hide the move hint when they could change it",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const stale = subscription(6, "Codex с устаревшим лимитом", "codex");
+    const block = await open(page, {
+      plan: list([row(work), row(studio), row(stale)]),
+      accounts: [work, studio, stale],
+      automaticRefusals: { [stale.id]: "limits_unknown" },
+    });
+    const staleRow = block.locator(`li[data-account="${stale.id}"]`);
+    await expect(staleRow).toContainText(ru.accounts.plan.limitsUnknown);
+    await expect(block).toContainText(words.moveHint);
 
-  await tick(block, work).uncheck();
-  await expect(block.locator(".account-choice-few p")).toHaveText(
-    "adehq сам выбирает только 1 из 2 аккаунтов.",
-  );
-  await expect(
-    block,
-    "an unknown second reading must not imply nowhere to move",
-  ).not.toContainText(words.nowhere);
-  await expect(block).not.toContainText(words.moveHint);
-  await expect(staleRow).toContainText(ru.accounts.plan.limitsUnknown);
-});
+    await tick(block, work).uncheck();
+    await expect(block.locator(".account-choice-few p")).toHaveText(
+      "adehq сам выбирает только 1 из 2 аккаунтов.",
+    );
+    await expect(
+      block,
+      "an unknown second reading must not imply nowhere to move",
+    ).not.toContainText(words.nowhere);
+    await expect(block).not.toContainText(words.moveHint);
+    await expect(staleRow).toContainText(ru.accounts.plan.limitsUnknown);
+  },
+);
 
 const seen = (page: Page) =>
   page.evaluate(() => {
@@ -1943,147 +1951,157 @@ const spareOf = (percent: number): Partial<Plan> => ({
     },
   ],
 });
-test("@chromium @nightly-webkit a spare account keeps its limit beside a dated charge reading until charges exclude it", async ({
-  page,
-}) => {
-  const observed = (overage: "none" | "possible"): Common_Account => ({
-    ...home,
-    overage,
-    extra_charges: {
-      source: "claude_usage",
-      checked_at: now,
-      last_known: {
-        overage,
+test(
+  "a spare account keeps its limit beside a dated charge reading until charges exclude it",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const observed = (overage: "none" | "possible"): Common_Account => ({
+      ...home,
+      overage,
+      extra_charges: {
         source: "claude_usage",
         checked_at: now,
-        check_failed: false,
+        last_known: {
+          overage,
+          source: "claude_usage",
+          checked_at: now,
+          check_failed: false,
+        },
       },
-    },
-  });
-  const block = await open(page, {
-    accounts: [work, studio, observed("none")],
-    plan: list([row(work), row(studio)], spareOf(80)),
-  });
-  const spare = block.locator(`li[data-account="${home.id}"]`);
-  const datedNo = spare.getByText(
-    /^Доплаты нет\. Проверено в\u00a0\d{1,2}:\d{2}\.$/,
-  );
-  const datedYes = spare.getByText(
-    /^Доплата включена\. Проверено в\u00a0\d{1,2}:\d{2}\.$/,
-  );
-  const limit = spare.getByText(words.spareIs(80, "неделя"));
-  await expect(datedNo).toBeVisible();
-  await expect(limit).toBeVisible();
-  await expect(spare.getByText(words.possible, { exact: true })).toHaveCount(0);
-
-  await page.evaluate((account) => {
-    document.dispatchEvent(
-      new CustomEvent("charge-reading", { detail: account }),
+    });
+    const block = await open(page, {
+      accounts: [work, studio, observed("none")],
+      plan: list([row(work), row(studio)], spareOf(80)),
+    });
+    const spare = block.locator(`li[data-account="${home.id}"]`);
+    const datedNo = spare.getByText(
+      /^Доплаты нет\. Проверено в\u00a0\d{1,2}:\d{2}\.$/,
     );
-  }, observed("possible"));
-  await expect(datedYes).toBeVisible();
-  await expect(spare.getByText(words.possible, { exact: true })).toBeVisible();
-  await expect(limit).toHaveCount(0);
-});
+    const datedYes = spare.getByText(
+      /^Доплата включена\. Проверено в\u00a0\d{1,2}:\d{2}\.$/,
+    );
+    const limit = spare.getByText(words.spareIs(80, "неделя"));
+    await expect(datedNo).toBeVisible();
+    await expect(limit).toBeVisible();
+    await expect(spare.getByText(words.possible, { exact: true })).toHaveCount(
+      0,
+    );
 
-test("@chromium @nightly-webkit ADE-1027 a saved spare keeps its limit when its last confirmed answer is no extra charges", async ({
-  page,
-}) => {
-  const lastKnown = {
-    overage: "none",
-    source: "claude_usage",
-    checked_at: new Date(Date.parse(now) - 6 * 60_000).toISOString(),
-    check_failed: false,
-  } as const;
-  const spareAccount: Common_Account = {
-    ...home,
-    overage: "unknown",
-    extra_charges: { last_known: lastKnown },
-  };
-  const block = await open(page, {
-    accounts: [work, spareAccount],
-    plan: list([row(work)], spareOf(80)),
-    automaticRefusals: { [spareAccount.id]: null },
-  });
-  const spare = block.locator(`li[data-account="${home.id}"]`);
-  await expect(
-    spare.getByText(
-      /^Доплаты не было в\u00a0\d{1,2}:\d{2}, перед запуском adehq проверит снова\.$/u,
-    ),
-  ).toBeVisible();
-  await expect(spare.getByText(words.unchecked, { exact: true })).toHaveCount(
-    0,
-  );
-  await expect(spare.getByText(words.spareIs(80, "неделя"))).toBeVisible();
-  await expect(block.locator(".account-choice-few")).toHaveCount(0);
-  const move = block.locator(".settings-switch-text");
-  await expect(move).toContainText(words.moveHint);
-
-  await page.evaluate(
-    (account) => {
-      document.dispatchEvent(
-        new CustomEvent("automatic-refusals", {
-          detail: { [account.id]: "metered" },
-        }),
-      );
+    await page.evaluate((account) => {
       document.dispatchEvent(
         new CustomEvent("charge-reading", { detail: account }),
       );
-    },
-    {
-      ...spareAccount,
-      extra_charges: {
-        last_known: {
-          ...lastKnown,
-          checked_at: new Date(
-            Date.parse(now) - 24 * 60 * 60_000,
-          ).toISOString(),
-          check_failed: true,
+    }, observed("possible"));
+    await expect(datedYes).toBeVisible();
+    await expect(
+      spare.getByText(words.possible, { exact: true }),
+    ).toBeVisible();
+    await expect(limit).toHaveCount(0);
+  },
+);
+
+test(
+  "ADE-1027 a saved spare keeps its limit when its last confirmed answer is no extra charges",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const lastKnown = {
+      overage: "none",
+      source: "claude_usage",
+      checked_at: new Date(Date.parse(now) - 6 * 60_000).toISOString(),
+      check_failed: false,
+    } as const;
+    const spareAccount: Common_Account = {
+      ...home,
+      overage: "unknown",
+      extra_charges: { last_known: lastKnown },
+    };
+    const block = await open(page, {
+      accounts: [work, spareAccount],
+      plan: list([row(work)], spareOf(80)),
+      automaticRefusals: { [spareAccount.id]: null },
+    });
+    const spare = block.locator(`li[data-account="${home.id}"]`);
+    await expect(
+      spare.getByText(
+        /^Доплаты не было в\u00a0\d{1,2}:\d{2}, перед запуском adehq проверит снова\.$/u,
+      ),
+    ).toBeVisible();
+    await expect(spare.getByText(words.unchecked, { exact: true })).toHaveCount(
+      0,
+    );
+    await expect(spare.getByText(words.spareIs(80, "неделя"))).toBeVisible();
+    await expect(block.locator(".account-choice-few")).toHaveCount(0);
+    const move = block.locator(".settings-switch-text");
+    await expect(move).toContainText(words.moveHint);
+
+    await page.evaluate(
+      (account) => {
+        document.dispatchEvent(
+          new CustomEvent("automatic-refusals", {
+            detail: { [account.id]: "metered" },
+          }),
+        );
+        document.dispatchEvent(
+          new CustomEvent("charge-reading", { detail: account }),
+        );
+      },
+      {
+        ...spareAccount,
+        extra_charges: {
+          last_known: {
+            ...lastKnown,
+            checked_at: new Date(
+              Date.parse(now) - 24 * 60 * 60_000,
+            ).toISOString(),
+            check_failed: true,
+          },
         },
       },
-    },
-  );
-  await expect(
-    spare.getByText(/^Доплаты не было 19 дек.*нужно проверить снова\./u),
-  ).toContainText(ru.accounts.extraCharges.checkFailed);
-  await expect(spare.getByText(words.spareNote, { exact: true })).toHaveCount(
-    0,
-  );
-  await expect(spare.getByText(words.spareIs(80, "неделя"))).toHaveCount(0);
-  const summary = block.locator(".account-choice-few");
-  await expect(summary).toContainText(words.recheckCharges(1));
-  await expect(summary).not.toContainText(/не проверено/iu);
-  await expect(move).toContainText(words.nowhereWithDatedAnswer);
-});
+    );
+    await expect(
+      spare.getByText(/^Доплаты не было 19 дек.*нужно проверить снова\./u),
+    ).toContainText(ru.accounts.extraCharges.checkFailed);
+    await expect(spare.getByText(words.spareNote, { exact: true })).toHaveCount(
+      0,
+    );
+    await expect(spare.getByText(words.spareIs(80, "неделя"))).toHaveCount(0);
+    const summary = block.locator(".account-choice-few");
+    await expect(summary).toContainText(words.recheckCharges(1));
+    await expect(summary).not.toContainText(/не проверено/iu);
+    await expect(move).toContainText(words.nowhereWithDatedAnswer);
+  },
+);
 
-test("@chromium @nightly-webkit ADE-1027 the new-project template keeps the dated payer answer without a move switch", async ({
-  page,
-}) => {
-  const dated: Common_Account = {
-    ...home,
-    overage: "unknown",
-    extra_charges: {
-      last_known: {
-        overage: "none",
-        source: "claude_usage",
-        checked_at: new Date(Date.parse(now) - 6 * 60_000).toISOString(),
-        check_failed: false,
+test(
+  "ADE-1027 the new-project template keeps the dated payer answer without a move switch",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const dated: Common_Account = {
+      ...home,
+      overage: "unknown",
+      extra_charges: {
+        last_known: {
+          overage: "none",
+          source: "claude_usage",
+          checked_at: new Date(Date.parse(now) - 6 * 60_000).toISOString(),
+          check_failed: false,
+        },
       },
-    },
-  };
-  await prepare(page, {
-    accounts: [work, dated],
-    plan: list([row(work), row(dated)]),
-  });
-  await page.goto("/?section=settings&settings=accounts");
-  const block = page.getByRole("region", { name: words.template });
-  const datedRow = block.locator(`li[data-account="${dated.id}"]`);
-  await expect(datedRow).toContainText(/Доплаты нет. Проверено/u);
-  await expect(block.getByRole("switch", { includeHidden: true })).toHaveCount(
-    0,
-  );
-  await expect(block).not.toContainText(words.nowhereWithDatedAnswer);
-});
+    };
+    await prepare(page, {
+      accounts: [work, dated],
+      plan: list([row(work), row(dated)]),
+    });
+    await page.goto("/?section=settings&settings=accounts");
+    const block = page.getByRole("region", { name: words.template });
+    const datedRow = block.locator(`li[data-account="${dated.id}"]`);
+    await expect(datedRow).toContainText(/Доплаты нет. Проверено/u);
+    await expect(
+      block.getByRole("switch", { includeHidden: true }),
+    ).toHaveCount(0);
+    await expect(block).not.toContainText(words.nowhereWithDatedAnswer);
+  },
+);
 
 const spareGate = (
   limit: number,

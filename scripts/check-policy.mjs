@@ -2701,7 +2701,7 @@ function requireChangedBrowserFiles(jobs, gateJobs) {
   );
   assert.ok(
     choice?.id &&
-      ["browser", "browser-jobs"].every(
+      ["browser", "browser-jobs", "browser-omissions"].every(
         (output) =>
           plan.outputs[output] ===
           `\${{ steps.${choice.id}.outputs.${output} }}`,
@@ -2732,8 +2732,17 @@ function requireChangedBrowserFiles(jobs, gateJobs) {
   assert.ok(
     run?.if === undefined &&
       run.env?.FILES === "${{ matrix.files }}" &&
+      run.env?.BROWSER_SLICES === "${{ toJSON(matrix.slices) }}" &&
       run.run?.trim() ===
-        'read -ra files <<< "$FILES"\nbun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${files[@]}"',
+        [
+          'read -ra files <<< "$FILES"',
+          "selection=()",
+          'if [[ -n "$BROWSER_SLICES" && "$BROWSER_SLICES" != null ]]; then',
+          "  node scripts/ci/quick-browser.mjs selection artifacts/quick-browser-selection.txt",
+          "  selection+=(--test-list=artifacts/quick-browser-selection.txt)",
+          "fi",
+          'bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${selection[@]}" "${files[@]}"',
+        ].join("\n"),
     "the browser job must run its files through bun run e2e:browser",
   );
   const upload = step(browser, browserUpload);
@@ -2767,7 +2776,13 @@ function requireChangedBrowserFiles(jobs, gateJobs) {
   const { env: names } = result;
   assert.ok(
     names.BROWSER === "${{ needs.browser.result }}" &&
-      names.BROWSER_FILES === "${{ needs.plan.outputs.browser }}",
+      names.BROWSER_FILES === "${{ needs.plan.outputs.browser }}" &&
+      names.BROWSER_OMISSIONS ===
+        "${{ needs.plan.outputs.browser-omissions }}" &&
+      result.run.includes(
+        'JSON.parse(process.env.BROWSER_OMISSIONS).join("\\n")',
+      ) &&
+      result.run.includes('>> "$GITHUB_STEP_SUMMARY"'),
     "quick must read the browser result",
   );
   for (const [change, green] of [
@@ -2846,6 +2861,14 @@ function checkChangedBrowserFiles(file, jobs) {
       ({ browser }) =>
         (own(browser, browserRun).run = "npx playwright test $FILES"),
       /through bun run e2e:browser/,
+    ],
+    [
+      ({ browser }) => delete own(browser, browserRun).env.BROWSER_SLICES,
+      /through bun run e2e:browser/,
+    ],
+    [
+      ({ quick }) => delete quick.steps[0].env.BROWSER_OMISSIONS,
+      /quick must read the browser result/,
     ],
     [
       ({ browser }) => (own(browser, browserUpload).with["retention-days"] = 1),

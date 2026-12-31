@@ -1187,7 +1187,7 @@ for (const width of [390, 1440])
 
 test(
   "ADE-914 router import offers the newly added subscription as an explicit default in English",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     const paid: Common_Account = {
       id: "01a254bc-f780-7000-8000-5eed00000041",

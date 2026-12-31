@@ -206,7 +206,7 @@ async function openCore(
 test(
   "an Antigravity agent waiting for subscription proof says it will retry",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     await page.setViewportSize({ width: 1200, height: 900 });

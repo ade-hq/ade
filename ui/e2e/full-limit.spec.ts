@@ -336,7 +336,7 @@ test(
 
 test(
   "a waiting PM can press Start on the full account chosen under the plan",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     const account = { ...accounts[0]!, overage: "none" as const };
     const pm = {

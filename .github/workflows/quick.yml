@@ -43,6 +43,7 @@ jobs:
       lane: ${{ steps.lane.outputs.lane }}
       browser: ${{ steps.browser.outputs.browser }}
       browser-jobs: ${{ steps.browser.outputs.browser-jobs }}
+      browser-omissions: ${{ steps.browser.outputs.browser-omissions }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,8 +90,7 @@ jobs:
           node --test scripts/ci/fixtures/quick-browser.fixture.mjs
           node scripts/ci/quick-browser.mjs
 
-      # The script only reports: what it finds never fails this job.
-      - name: Report the new browser cases without a reason
+      - name: Check browser case routing and report missing reasons
         if: steps.lane.outputs.lane == 'quick'
         run: |
           node --test scripts/check-browser-cases.fixture.mjs
@@ -327,10 +327,16 @@ jobs:
         shell: bash
         env:
           FILES: ${{ matrix.files }}
+          BROWSER_SLICES: ${{ toJSON(matrix.slices) }}
           ADE_BROWSER_TIMINGS: "1"
         run: |
           read -ra files <<< "$FILES"
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${files[@]}"
+          selection=()
+          if [[ -n "$BROWSER_SLICES" && "$BROWSER_SLICES" != null ]]; then
+            node scripts/ci/quick-browser.mjs selection artifacts/quick-browser-selection.txt
+            selection+=(--test-list=artifacts/quick-browser-selection.txt)
+          fi
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${selection[@]}" "${files[@]}"
       - name: Upload browser screenshots and timings
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -360,10 +366,14 @@ jobs:
           CHECK: ${{ needs.check.result }}
           UNIT: ${{ needs.unit.result }}
           BROWSER_FILES: ${{ needs.plan.outputs.browser }}
+          BROWSER_OMISSIONS: ${{ needs.plan.outputs.browser-omissions }}
           BROWSER: ${{ needs.browser.result }}
         run: |
           echo "lane: $LANE; plan: $PLAN; check: $CHECK; unit: $UNIT; browser: $BROWSER"
           echo "This is not the gate. The full gate runs on demand (scripts/ci/full-gate.mjs)."
+          if [[ -n "${BROWSER_OMISSIONS:-}" && "$BROWSER_OMISSIONS" != '[]' ]]; then
+            node -e 'console.log("### Browser cases left out\n\n" + JSON.parse(process.env.BROWSER_OMISSIONS).join("\n"))' >> "$GITHUB_STEP_SUMMARY"
+          fi
           [[ $PLAN == success ]]
           case $LANE in
             quick)

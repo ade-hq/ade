@@ -67,7 +67,7 @@ test.use({ viewport: { width: 390, height: 844 } });
 
 test(
   "ADE-929 the first Codex turn shows no unverified launch notice",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await open(page, teamRoster, { ...unverified, reason: "no_source" });
     await page.locator(".row-fold-toggle").click();
@@ -87,7 +87,7 @@ test(
 
 test(
   "ADE-929 a no-report notice opens from the roster, has no self-link, and leaves on confirmation",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await open(page, teamRoster, unverified);
     const rosterNotice = page
@@ -134,7 +134,7 @@ test.describe("compact launch notice", () => {
 
   test(
     "ADE-929 the compact header keeps the no-report warning without a self-link",
-    { tag: ["@chromium", "@nightly-webkit"] },
+    { tag: "@nightly-webkit" },
     async ({ page }) => {
       await open(page, teamTab, unverified);
       const header = page.locator(".role-tab-header").filter({ visible: true });

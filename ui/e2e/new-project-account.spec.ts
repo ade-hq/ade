@@ -990,7 +990,7 @@ const longPaidDefault =
 
 test(
   "ADE-914 Settings suggests a subscription over a paid default and accepts clearing the checkbox",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await addCoreBridge<Setup>(page, coreBridge, {
@@ -1039,7 +1039,7 @@ test(
 
 test(
   "ADE-914 the wizard keeps its offer after taking a signed-in folder in one press",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     const box = await openPlan(page, 390, {
       installed: true,
@@ -1076,7 +1076,7 @@ test(
 
 test(
   "ADE-914 folders picked on the desktop and found in Settings use the default checkbox",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     const picked = "/home/owner/selected-account";
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -1142,7 +1142,7 @@ test(
 
 test(
   "ADE-914 the wizard account form can submit a subscription as the new default",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     const box = await openPlan(page, 390, {
       installed: true,
@@ -1180,7 +1180,7 @@ test(
 
 test(
   "ADE-914 the roles step keeps the one-press offer after a paid account was created",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await addCoreBridge<Setup>(page, coreBridge, {
@@ -1247,7 +1247,7 @@ test(
 
 test(
   "ADE-914 seeing paid billing while a form is open leaves an untouched unchecked choice clear",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await addCoreBridge<Setup>(page, coreBridge, {
@@ -1287,7 +1287,7 @@ test(
 
 test(
   "ADE-914 switching the payment kind back to a subscription restores the checked offer",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await addCoreBridge<Setup>(page, coreBridge, {

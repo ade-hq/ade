@@ -324,7 +324,9 @@ function verifyReceipts(receipts, paths = ui) {
   }
 }
 
-test("all WebKit and Chromium receipts with every test once pass", () => {
+test("eight WebKit and seven Chromium receipts with every test once pass", () => {
+  assert.equal(browserShards.webkit, 8);
+  assert.equal(browserShards.chromium, 7);
   assert.deepEqual(Object.keys(fullReceipts()), [
     ...shardNumbers("webkit").map(
       (shard) =>
@@ -550,6 +552,10 @@ test("Chromium's full and manual job has seven shards", () => {
 
 test("the chosen shard reaches the browser runner and its receipt", () => {
   const { plan } = workflow.jobs;
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.shard.options, [
+    "all",
+    ...shardNumbers("webkit"),
+  ]);
   const choose = plan.steps.find(({ id }) => id === "lane");
   assert.equal(choose.env.DIAGNOSTIC_SHARD, "${{ inputs.shard }}");
   assert.equal(plan.outputs.shards, "${{ steps.lane.outputs.shards }}");
@@ -722,8 +728,8 @@ test("the browser runner and the check of its receipts get one answer", () => {
   assert.ok(gate.if.includes("needs.plan.outputs.night == 'true'"));
 });
 
-// The receipts when WebKit leaves the tests c and h to the night run.
-const nightOnly = ["c", "h"];
+// The night-only IDs share their shards with ordinary tests.
+const nightOnly = ["c", "d"];
 function receiptsWithNight(webkitRanThem) {
   const receipts = fullReceipts();
   for (const [name, receipt] of Object.entries(receipts)) {
@@ -793,14 +799,14 @@ for (const [description, event, ran, change, message] of [
     "schedule",
     false,
     () => {},
-    "Missing test IDs: c, h",
+    "Missing test IDs: c, d",
   ],
   [
     "a branch run with the night's tests",
     "push",
     true,
     () => {},
-    "Unexpected test ID h",
+    "Unexpected test ID c",
   ],
   [
     "Chromium that leaves tests to the night run",

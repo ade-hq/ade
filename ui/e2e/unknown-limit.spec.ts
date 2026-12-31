@@ -362,7 +362,7 @@ test("a saved waiting PM can ask about unknown limits without picking an account
 test(
   "a stale yes starts nobody when the current session already belongs to B",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     const { account, chosen, dialog, offerId, preview, requests, tab } =

@@ -94,7 +94,7 @@ const chip = (page: Page) => page.locator(".role-tab-header .role-tab-state");
 
 test(
   "the card, the header and both rosters name the hand-in",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await open(page, stopped({ handed_in: handed }));
     await expect(card(page).locator("p[role=status]")).toHaveText(title);
@@ -120,7 +120,7 @@ test(
 
 test(
   "a queued dispatch leaves the quiet line out",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await open(
       page,
@@ -133,7 +133,7 @@ test(
 
 test(
   "the input of a stopped dialogue asks for a start",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await open(page, stopped({ handed_in: handed }, ["managed_dialogue"]));
     await expect(
@@ -145,7 +145,7 @@ test(
 
 test(
   "the chip on a phone says the verdict alone",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, stopped({ handed_in: handed }));

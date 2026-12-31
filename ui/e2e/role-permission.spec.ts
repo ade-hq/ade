@@ -465,7 +465,7 @@ for (const language of ["ru", "en"] as const) {
 
       if (language === "ru" && width === 390)
         test(
-          "@chromium the PM on OpenCode can read the language used with the owner",
+          "the PM on OpenCode can read the language used with the owner",
           { tag: "@nightly-webkit" },
           async ({ page }) => {
             await open(
