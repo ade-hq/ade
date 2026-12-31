@@ -24,9 +24,9 @@ Hosted machines differ from run to run, so a before and after is measured in one
 
 ### 3.1 Search
 
-A search field shows every key at once. The list it filters follows when the typing pauses for 150 ms (`SEARCH_PAUSE_MS`), and at once when the field is emptied, so a fast typist pays for one filter, not for one per key.
+A search field filters its list on every key, with no pause: the board answers the last key at once. What keeps a key cheap is the work per key: each filter is a value of its own, and the lists derived from the result take it in one pass (3.2). A pause before filtering comes only when the numbers show a key over 50 ms of main-thread work with 2000 rows.
 
-Event: on a Mac, a keystroke in the board's search with 2000 tasks took up to 75 ms of main-thread work before this rule (ADE-77 baseline).
+Event: on Windows (hosted) with 2000 tasks, a key in the board's search took up to 47.6 ms of work before this rule, and up to 35.5 ms after it without a pause; a 150 ms pause cut the work further but made the board answer about 155 ms later than before (ADE-77).
 
 ### 3.2 Lists derived from one list
 
