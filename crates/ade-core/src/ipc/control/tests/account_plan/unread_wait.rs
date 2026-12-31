@@ -47,6 +47,36 @@ fn told(core: &Core) -> usize {
     trace.iter().filter(notice).count()
 }
 
+// Carrier only. Require the observer's actual stamp before the test asks for a hook.
+async fn force_observer(core: &Core, terminal: &Value, launch: &Launch) {
+    let generation = terminal["generation"].as_u64().unwrap();
+    if std::env::var("ADE1213_GENERATION").unwrap() != generation.to_string() {
+        return;
+    }
+    let stamp = ProcessStamp {
+        pid: launch.pid,
+        start: core
+            .machine
+            .identity_of(launch.pid)
+            .unwrap()
+            .started
+            .parse()
+            .unwrap(),
+    };
+    let id = terminal["id"].as_str().unwrap();
+    wait(
+        format!("observer verdict for generation {generation}"),
+        || {
+            (core.service().pty.test_prompt_codex_host(id) == Some(Recorded::Native(stamp)))
+                .then_some(())
+        },
+    )
+    .await;
+    let running = terminal_generation(core, terminal, generation).is_some();
+    eprintln!("ADE-1213 generation={generation} running={running} observer=native host={stamp:?}");
+    assert!(running, "the generation must still be running");
+}
+
 impl Worker {
     /// A Codex role whose first turn is over.
     async fn idle(core: &Core) -> Self {
@@ -59,6 +89,7 @@ impl Worker {
         let started = start_codex(&mut owner, &project, &account, "worker").await;
         let launch = launches.recv_timeout(BOUND).unwrap();
         write_codex_rollout(&account, &launch);
+        force_observer(core, &started["terminal"], &launch).await;
         prove_codex(core, &started["terminal"], &launch, false).await;
         let worker = Self {
             processes,
@@ -362,6 +393,7 @@ async fn one_letter_gives_one_notice_after_five_minutes_and_none_after_a_restart
     service.pty.test_type(worker.id(), b"Go on\r");
     let later = now() + IDLE;
     assert_eq!(worker.reason_at(&core, later).await, Value::Null);
+    force_observer(&core, &worker.terminal, &worker.launch).await;
     prove_codex(&core, &worker.terminal, &worker.launch, true).await;
     worker.begins(&core).await;
     worker.ends(&core).await;
