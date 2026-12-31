@@ -29,12 +29,7 @@ import {
 } from "../usage/usage-source";
 import { goesOnLine } from "./limit-move";
 import { runningAccounts, worstFirst } from "./limit-rings";
-import type { ModelsPlacement } from "./layout";
-import {
-  idlePreview,
-  previewSpendRoom,
-  watchModelsPlacement,
-} from "./models-placement";
+import { idlePreview, previewStripRoom } from "./limit-preview";
 import { ProjectLimitRow, projectLimitWindows } from "./ProjectLimitRow";
 import { Card, ListPreview, NoData, ShowAll } from "./parts";
 import { namesByAccount, workingAgents } from "./working-agents";
@@ -55,7 +50,6 @@ export function LimitsCard(props: {
    * that went on with another account.
    */
   terminals?: readonly Common_Terminal[];
-  onModelsPlacement?: (projectId: string, place: ModelsPlacement) => void;
 }) {
   const source = useContext(UsageSourceContext);
   const watch = source.watchLimits(() =>
@@ -288,6 +282,10 @@ export function LimitsCard(props: {
         projectId: string;
         short: boolean;
         allWorking: boolean;
+        room: ReturnType<typeof previewStripRoom>;
+        count: number;
+        opening: object;
+        hasWindows: boolean;
       }
     | undefined
   >((previous) => {
@@ -306,47 +304,25 @@ export function LimitsCard(props: {
     const active = activeCount();
     const total = accounts().length;
     const twoWorking = active === 2 && total > count;
+    const measured = hasWindows();
+    const opening = visit();
     return {
       projectId,
       allWorking: count > 0 && count === active,
+      count,
+      opening,
+      hasWindows: measured,
+      room:
+        last?.opening === opening &&
+        last.count === count &&
+        (last.hasWindows || !measured)
+          ? last.room
+          : previewStripRoom({ count, active, windows: quotaWindows() }),
       short:
         (count < idlePreview && !(twoWorking && hasWindows())) ||
         (count === idlePreview && !hasWindows()),
     };
   });
-  const inventory = props.onModelsPlacement
-    ? watchModelsPlacement(
-        () => props.projectId,
-        () => {
-          if (!props.open || pendingPlan()) return undefined;
-          if (watch.problem() || failedPlan()) return "failed";
-          const result = watch.result();
-          if (!result) return undefined;
-          const count = visibleCount();
-          const opening = visit();
-          return {
-            count,
-            fitsModels:
-              count > idlePreview || (count === idlePreview && hasWindows()),
-            cached: result === opening.cached,
-            opening,
-            inventory: {
-              count,
-              active: activeCount(),
-              windows: quotaWindows(),
-            },
-          };
-        },
-        (projectId, place) => props.onModelsPlacement?.(projectId, place),
-        expanded,
-      )
-    : undefined;
-  const spendRoom = () => {
-    const kept = inventory?.();
-    if (!kept) return undefined;
-    // The toggle applies to the kept inventory even while another reply waits.
-    return previewSpendRoom(kept, expanded());
-  };
   const settingsHref = () =>
     `/?project=${encodeURIComponent(props.projectId)}&tab=settings#project-account-plan`;
   const href = () => usageHref("limits", { scope: props.projectId });
@@ -369,7 +345,7 @@ export function LimitsCard(props: {
       foldedWorkingPreview={
         !expanded() && !previewLayout()?.short && previewLayout()?.allWorking
       }
-      spendRoom={spendRoom()}
+      stripRoom={previewLayout()?.room}
       head={
         <a
           class="icon-button"

@@ -14,7 +14,7 @@ const gptId =
 const qwenId =
   /^qwen(\d+(?:\.\d+)?)(?:-(coder)(?:-(plus|flash))?|-(plus|flash|max|turbo))(?:-\d{4}-\d{2}-\d{2})?$/;
 const geminiId =
-  /^gemini-(\d+(?:\.\d+)?)-(pro|flash(?:-lite)?|carbon|hydrogen|neon)(?:-(preview|low|medium|high))?(?:-\d{2}-\d{2})?$/;
+  /^gemini-(\d+(?:\.\d+)?)-(pro|flash(?:-lite)?|carbon|hydrogen|neon)(?:-(preview|low|medium|high|xhigh))?(?:-\d{2}-\d{2})?$/;
 
 /** The named product family shared by versions and aliases of a known model. */
 export function modelFamily(id: string): string | undefined {
@@ -75,6 +75,7 @@ export function modelName(id: string): string {
     const product = family === "flash-lite" ? "Flash-Lite" : capitalize(family);
     const name = `Gemini ${version} ${product}`;
     if (!channel) return name;
+    if (channel === "xhigh") return `${name} (XHigh)`;
     return channel === "preview"
       ? `${name} Preview`
       : `${name} (${capitalize(channel)})`;

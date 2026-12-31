@@ -116,14 +116,16 @@ const projectUsed = (
   value: number,
   cap: number | null,
   period: string | null,
-  weekly = false,
+  outside = true,
 ) => {
-  const scope = period ? ` (${period === "Week" ? "week" : period})` : "";
-  if (cap !== null)
-    return `${quota.used(value)} against the project's ${percentOf(cap)} limit${scope}`;
-  return weekly && period?.toLowerCase() === "week"
-    ? `This project used ${percentOf(value)} of the account's weekly limit`
-    : `This project used ${percentOf(value)} of the account's limit${scope}`;
+  if (cap === null || cap === 0) return null;
+  const week = period?.match(/^week(?:, (.+)| \((.+)\))?$/i);
+  const group = week?.[1] ?? week?.[2];
+  const label = period?.replace(/^5 hours(?=$|[ ,(])/i, "5h");
+  const detail = week ? group : label;
+  const scope = detail ? ` (${detail})` : "";
+  const used = `${percentOf(value)} of the ${week ? "week" : "limit"}${scope} is taken out of the ${percentOf(cap)} set for this project.`;
+  return outside ? `${used} Work outside adehq counts too.` : used;
 };
 const accountQuotaLeft = (remaining: number, period: string) =>
   remaining > 0
@@ -5772,11 +5774,18 @@ export const en = {
         ramAmount: (tenths: number) => numbers.format(tenths / 10),
       },
     },
-    models: {
-      title: "Models",
-    },
     spend: {
       title: "Usage",
+      period: "last 7 days",
+      modelShare: "Model / share",
+      moreModels: (count: number) => `${numbers.format(count)} more`,
+      apiPrices: "At API prices",
+      priceHelp:
+        "What this work would cost at API prices. This is not a bill: a subscription is paid separately.",
+      unpriced: (share: string) => `${share} of tokens have no price.`,
+      details: "Details",
+      total: "Total",
+      cacheNote: "The token total excludes cache reads.",
       tokens: (count: number) =>
         count < 1000
           ? counted(count, {
@@ -6823,11 +6832,8 @@ export const en = {
       empty: "No models",
     },
     card: {
-      spend: (period: string, tokens: string, price: string) =>
-        `${period}: ${tokens} · ${price}`,
       allLimits: "All limits",
       allSpend: "All usage",
-      allModels: "All models",
     },
   },
   notifications: {
@@ -7292,7 +7298,7 @@ export const en = {
       total: (value: number, period = "week", reached = false) =>
         accountQuotaLeft(quotaRemaining(value, reached), period),
       use: (name: string, value: number, cap: number | null) =>
-        projectUsed(value, cap, name || null, true),
+        projectUsed(value, cap, name || null),
       reset: (when: string) => `Reset: ${when}`,
       blocked: (role: string, why: string) => `${role}: ${why}`,
       worker: (number: string) => `Worker ${number}`,
@@ -7944,8 +7950,11 @@ export const en = {
       /** ADE-710: the stop waits for a command that the agent left running. */
       waitsForCommand: (until: string) =>
         `The agent is waiting for its background command; ${appName} will stop it by ${moment(until)}.`,
-      used: (percent: number, limit: number | null) =>
-        projectUsed(percent, limit, null),
+      used: (
+        percent: number,
+        limit: number | null,
+        period: string | null = null,
+      ) => projectUsed(percent, limit, period, false),
       unknown: "use unknown",
     },
     project: {

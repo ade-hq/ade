@@ -75,6 +75,8 @@ export function ProjectLimitRow(props: {
     const current = reading();
     if (
       share?.attributed_percent === undefined ||
+      share.limit_percent === null ||
+      share.gate.state === "unknown" ||
       !current ||
       !("windows" in current)
     )
@@ -87,7 +89,6 @@ export function ProjectLimitRow(props: {
           share.attributed_percent,
           share.limit_percent,
           windowName(window, current.windows),
-          window.class === "week",
         )
       : null;
   };
