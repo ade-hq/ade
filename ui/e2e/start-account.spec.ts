@@ -27,12 +27,7 @@ import {
   terminals,
   workerTerminal,
 } from "./support/control-core";
-import {
-  addCoreBridge,
-  printHeldPress,
-  shot,
-  type FixtureBuild,
-} from "./support/core-build";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import { expectModelLabel } from "./support/model-label";
 import {
   addLateAnswers,
@@ -10735,11 +10730,6 @@ test(
       .toMatchObject([{ session: "new", expect_account_id: free.id }]);
   },
 );
-
-// Register on this suite even if another file loaded the bridge first.
-test.afterEach(async ({ page }, info) => {
-  await printHeldPress(page, info);
-});
 
 test(
   "89b a question opened during a press checks charges before confirming",
