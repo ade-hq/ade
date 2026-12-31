@@ -1963,6 +1963,49 @@
     }
   }
 
+  async function addressClickAndDrag() {
+    const url = "https://example.invalid/ade-1210";
+    const input = await shellInput();
+    command(input, "capture-link");
+    await shellOutput(url);
+    const screen = terminalPanel().querySelector(".xterm-screen");
+    screen.scrollIntoView({ block: "center" });
+    const bounds = screen.getBoundingClientRect();
+    const { cols, rows } = screen.closest(".terminal-screen").dataset;
+
+    function mouse(type, column, buttons) {
+      screen.dispatchEvent(
+        new MouseEvent(type, {
+          view: window,
+          bubbles: true,
+          cancelable: true,
+          clientX: bounds.left + ((column - 0.5) * bounds.width) / Number(cols),
+          clientY: bounds.top + bounds.height / Number(rows) / 2,
+          button: 0,
+          detail: type === "mousemove" ? 0 : 1,
+          buttons,
+        }),
+      );
+    }
+
+    mouse("mousedown", 2, 1);
+    mouse("mouseup", 2, 0);
+    mouse("mousedown", 2, 1);
+    mouse("mousemove", 12, 1);
+    mouse("mouseup", 12, 0);
+    paste(input, "x");
+    const hex = await until("mouse bytes from the Claude PTY", () =>
+      text(terminalPanel().querySelector(".xterm-accessibility-tree")).match(
+        /ADE1210-bytes:([^:]*):end/,
+      ),
+    );
+    const raw = String.fromCharCode(
+      ...(hex[1].match(/[0-9a-f]{2}/g) ?? []).map((byte) => parseInt(byte, 16)),
+    );
+    if (raw !== "\x1b[<0;2;1M\x1b[<32;12;1M\x1b[<0;12;1m")
+      throw new Error(`Claude PTY received ${JSON.stringify(hex[1].trim())}`);
+  }
+
   function keyboard(input, key, code, keyCode, modifiers) {
     const event = new KeyboardEvent("keydown", {
       key,
@@ -3186,6 +3229,10 @@
         if (bytes[1].trim() !== "1b 0d")
           throw new Error("Claude PTY received " + JSON.stringify(bytes[1]));
       },
+    );
+    await check(
+      "ADE-1210 a Claude address click opens once and only the drag reaches the PTY",
+      addressClickAndDrag,
     );
     await check(
       "a failed Codex launch offers the vendor installation link",

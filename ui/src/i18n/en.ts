@@ -2659,6 +2659,9 @@ export const en = {
       outside: "This file is not in the project's folders",
       openFailed: "Could not open the file. Check Settings → General → Editor.",
       hint: (key: string) => `${key}+click: link actions`,
+      openHint: (key: string) =>
+        `Click: open in the browser. ${key}+click: more actions`,
+      menuHint: "Click: more actions",
     },
     screenReader: "Terminal screen reader",
     attach: "Attach",

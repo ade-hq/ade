@@ -1,6 +1,5 @@
-// ADE-460: a press on an address or a path in the terminal's rows opens a small
-// menu under it. Whose press it is, ADE's or the program's, is decided as the
-// button goes down (links.ts, core-ipc.md 4.5.15).
+// An address click opens the browser or the link menu. A drag keeps xterm's
+// selection or mouse reporting (core-ipc.md 4.5.15).
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { Terminal } from "@xterm/xterm";
 import { Show, createEffect, createSignal, onSettled } from "solid-js";
@@ -23,6 +22,7 @@ import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { createPhone } from "../team/TaskParts";
 import {
+  addressMayContinue,
   brokenPathsAt,
   linkAt,
   linkPress,
@@ -33,6 +33,7 @@ import "./link-actions.css";
 
 const text = strings.terminal.links;
 const output = strings.terminal.output;
+const clickSlop = 4;
 
 /** A link, and the row it was pressed in, in the window's pixels. */
 type Pressed = {
@@ -110,6 +111,11 @@ export function LinkActions(props: {
     editorSupported() &&
     props.client.welcome.features.includes("terminal_files");
 
+  const canOpenAddress = (link: TerminalLink, url: URL) =>
+    link.label === undefined &&
+    !addressMayContinue(props.terminal, link) &&
+    (desktop || !onHost(url));
+
   /** Whether a path that the program broke into lines has a file when joined. */
   async function exists(link: TerminalLink): Promise<boolean> {
     if (joined.has(link.value)) return true;
@@ -133,23 +139,131 @@ export function LinkActions(props: {
       return;
     }
     const url = webTarget(link.value);
-    if (!url || (!desktop && onHost(url))) return menu();
+    if (!url || !canOpenAddress(link, url)) return menu();
     void openLink(url, link.value);
   }
 
   onSettled(() => {
     const { terminal, screen } = props;
+    const page = screen.ownerDocument;
     const mac = detectPlatform(navigator) === "mac";
     const mouseTaken = () => terminal.modes.mouseTrackingMode !== "none";
     let press: ReturnType<typeof linkPress>;
+    let addressPress:
+      | {
+          event: MouseEvent;
+          link: TerminalLink;
+          action: "menu" | "open";
+          deferred: boolean;
+          terminalId: string;
+        }
+      | undefined;
+    let replayed: MouseEvent | undefined;
+
+    function addressAt({ clientX, clientY }: MouseEvent) {
+      const box = screen.getBoundingClientRect();
+      const x = (clientX - box.left) / box.width;
+      const y = (clientY - box.top) / box.height;
+      if (!(x >= 0 && x < 1 && y >= 0 && y < 1)) return;
+      const link = linkAt(
+        terminal,
+        Math.floor(x * terminal.cols),
+        terminal.buffer.active.viewportY + Math.floor(y * terminal.rows),
+      );
+      if (link?.kind === "link" && webTarget(link.value)) return link;
+    }
 
     function onPress(event: MouseEvent) {
+      if (event === replayed) return;
       const taken = mouseTaken();
-      press = linkPress(event, mac, taken);
       // Alt with a click moves a shell's cursor by arrow keys. A program that
       // takes the mouse must not get them for a press that is not its own.
       terminal.options.altClickMovesCursor = !taken;
+      if (event.button === 0) addressPress = undefined;
+      const link = event.button === 0 && event.detail <= 1 && addressAt(event);
+      press = link ? undefined : linkPress(event, mac, taken);
+      if (!link) return;
+      const action = linkPress(event, mac, taken, "web");
+      if (!action) return;
+      const deferred = taken || action === "menu";
+      addressPress = {
+        event,
+        link,
+        action,
+        deferred,
+        terminalId: props.terminalId,
+      };
+      if (!deferred) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      terminal.focus();
     }
+
+    function handToXterm(event: MouseEvent) {
+      // This goes through xterm's usual press handler before the real move
+      // reaches its document listener. xterm supplies the mode and encoding.
+      replayed = new MouseEvent("mousedown", event);
+      screen.dispatchEvent(replayed);
+      replayed = undefined;
+    }
+
+    function movedPastClickSlop(start: MouseEvent, end: MouseEvent) {
+      return (
+        Math.abs(start.clientX - end.clientX) > clickSlop ||
+        Math.abs(start.clientY - end.clientY) > clickSlop
+      );
+    }
+
+    function onMove(event: MouseEvent) {
+      const start = addressPress;
+      if (!start) return;
+      if (!movedPastClickSlop(start.event, event)) {
+        // xterm already has the ordinary selection anchor. Keep this move
+        // from extending the selection until the pointer starts a drag.
+        if (!start.deferred && event.buttons & 1) event.stopPropagation();
+        return;
+      }
+      addressPress = undefined;
+      if (
+        start.deferred &&
+        event.buttons & 1 &&
+        start.terminalId === props.terminalId
+      )
+        handToXterm(start.event);
+    }
+
+    function onRelease(event: MouseEvent) {
+      if (event.button !== 0 || !addressPress) return;
+      const start = addressPress;
+      addressPress = undefined;
+      if (start.terminalId !== props.terminalId) return;
+      if (movedPastClickSlop(start.event, event)) {
+        if (start.deferred) handToXterm(start.event);
+        return;
+      }
+      if (start.deferred) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      if (!(event.target instanceof Node) || !screen.contains(event.target))
+        return;
+      const link = addressAt(event);
+      if (
+        !link ||
+        link.value !== start.link.value ||
+        link.label !== start.link.label ||
+        link.range.start.x !== start.link.range.start.x ||
+        link.range.start.y !== start.link.range.start.y ||
+        link.range.end.x !== start.link.range.end.x ||
+        link.range.end.y !== start.link.range.end.y
+      )
+        return;
+      if (start.action === "open")
+        openAtOnce(link, event.clientX, event.clientY);
+      else show(link, event.clientX, event.clientY, false);
+    }
+
+    const cancelPress = () => (addressPress = undefined);
 
     function activate(event: MouseEvent, link: TerminalLink) {
       // A press that moved over the text has selected it.
@@ -158,10 +272,27 @@ export function LinkActions(props: {
       else show(link, event.clientX, event.clientY, false);
     }
 
-    const hover = () => {
-      if (mouseTaken()) screen.title = text.hint(mac ? "⌥" : "Shift");
-    };
-    const leave = () => screen.removeAttribute("title");
+    let hovered: TerminalLink | undefined;
+    function title() {
+      if (!hovered) return;
+      const selectionKey = mac ? "⌥" : "Shift";
+      const url = hovered.kind === "link" && webTarget(hovered.value);
+      if (url) {
+        const key = mouseTaken() ? selectionKey : mac ? "⇧⌘" : "Ctrl+Shift";
+        screen.title = canOpenAddress(hovered, url)
+          ? text.openHint(key)
+          : text.menuHint;
+      } else if (mouseTaken()) screen.title = text.hint(selectionKey);
+      else screen.removeAttribute("title");
+    }
+    function hover(link: TerminalLink) {
+      hovered = link;
+      title();
+    }
+    function leave() {
+      hovered = undefined;
+      screen.removeAttribute("title");
+    }
 
     props.onTap((x, y) => {
       const box = screen.getBoundingClientRect();
@@ -184,6 +315,10 @@ export function LinkActions(props: {
     });
 
     screen.addEventListener("mousedown", onPress, true);
+    page.addEventListener("mousemove", onMove, true);
+    page.addEventListener("mouseup", onRelease, true);
+    page.defaultView?.addEventListener("blur", cancelPress);
+    const parsed = terminal.onWriteParsed(title);
     terminal.options.linkHandler = {
       allowNonHttpProtocols: true,
       activate(event, uri, range) {
@@ -199,7 +334,11 @@ export function LinkActions(props: {
           },
         );
       },
-      hover,
+      hover(event) {
+        const link = addressAt(event);
+        if (link) hover(link);
+        else if (mouseTaken()) screen.title = text.hint(mac ? "⌥" : "Shift");
+      },
       leave,
     };
     let asked = 0;
@@ -219,7 +358,7 @@ export function LinkActions(props: {
                 range: link.range,
                 text: link.value,
                 activate: (event) => activate(event, link),
-                hover,
+                hover: () => hover(link),
                 leave,
               })),
           );
@@ -228,6 +367,10 @@ export function LinkActions(props: {
     });
     return () => {
       screen.removeEventListener("mousedown", onPress, true);
+      page.removeEventListener("mousemove", onMove, true);
+      page.removeEventListener("mouseup", onRelease, true);
+      page.defaultView?.removeEventListener("blur", cancelPress);
+      parsed.dispose();
       provider.dispose();
       leave();
     };

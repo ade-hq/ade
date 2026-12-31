@@ -1211,7 +1211,7 @@ Survivors (lead decisions 8 and 16). Each generation stores the platform's `Reco
 
 The agent terminal's Output actions panel inspects a bounded window of decoded xterm cells ending at the bottom of the current viewport. It joins soft-wrapped rows and offers prompt-shaped lines and visible fences as text. An OSC 8 link uses the target attached to its cells and shows the visible label separately. A snapshot that lost the OSC 8 association can still supply plain text. On repaint and scroll, a row keeps its copy field and status while its text and position still match a current action. A buffer switch, attach or resync discards the previous actions. Before acting on a terminal item the view checks that the item still occurs in that window. See [adapters.md 13.5](adapters.md#135-ui) for Dialogue extraction.
 
-Copy and open are local to the device showing ADE. They send no request to the core and no `terminal.input`. The terminal view filters xterm focus reports even when the program enables them. The actions do not paste or append Enter. In the panel a path is copy-only, with its location suffix if present; in the rows themselves it opens by 4.5.15. A web URL opens only through the explicit Open action described in [platform.md 8](platform.md#8-webview-differences-the-ui-must-handle).
+Copy and open are local to the device showing ADE. They send no request to the core and no `terminal.input`. The terminal view filters xterm focus reports even when the program enables them. The actions do not paste or append Enter. In the panel a path is copy-only, with its location suffix if present, and a web URL opens through its Open action ([platform.md 8](platform.md#8-webview-differences-the-ui-must-handle)). Links in the rows follow 4.5.15.
 
 #### 4.5.14 `terminal.file`
 
@@ -1227,21 +1227,21 @@ Everything else is null: a missing file, a folder, a file elsewhere, a terminal 
 
 #### 4.5.15 Links in the rows
 
-The view finds addresses and paths in the rows with the detector of 4.5.13, over a soft wrap too, and takes OSC 8 links as they are. An address that the program itself broke into separate lines is separate text, and so is an address or a path in a history without wrap marks. A press on a link opens a small menu: the whole address or path, then open and copy. Opening an address follows [platform.md 8](platform.md#8-webview-differences-the-ui-must-handle). A path opens at the computer only, after `terminal.file` found it; on another device it is copy-only.
+The view finds addresses and paths in the rows with the detector of 4.5.13, over a soft wrap too, and takes OSC 8 links as they are. A hard line break in printed text leaves an address in pieces, as does history without wrap marks. When a printed address is in a filled row with no space after the address and the next hard row is indented and nonempty, the address may continue there. This includes punctuation at the margin that the detector strips from the address. A click on the marked piece offers the menu with the detected text and an explicit Open action. The view does not guess the rest of the address.
 
 A path that the program itself broke is joined when a line goes to the last column of its row and the next line is indented, and so on over at most 10 lines, but only when `terminal.file` finds a file at the joined path. Event: Claude Code breaks a long path at the edge and indents the rest by two spaces, or by four in a list. The view asks before it marks the link, so the mark, the menu and the press have the same path on each of its rows. Without that answer, on another device too, the pieces stay separate text.
 
-A press goes either to ADE or to the program, never to both. That is decided when the button goes down and holds until it comes up.
+A plain click or Ctrl+click (⌘+click on a Mac) on an HTTP(S) address opens the browser, including while a program takes the mouse. When other words hide the target, the menu shows the whole address. The menu also offers Open and Copy. Opening follows [platform.md 8](platform.md#8-webview-differences-the-ui-must-handle).
 
-| | Plain press | Ctrl (⌘ on a Mac) | Shift (⌥ on a Mac) |
+| HTTP(S) address | Plain click or Ctrl (⌘ on a Mac) | Selection modifier | Ctrl+Shift (⇧⌘ on a Mac) |
 | --- | --- | --- | --- |
-| The program does not take the mouse | the menu | opens at once | selects, as before |
-| The program takes the mouse | the program's | the program's | the menu |
+| The program does not take the mouse | Opens the browser or shows the menu when the target needs review | Shift selects | The menu |
+| The program takes the mouse | Opens the browser or shows the menu when the target needs review | Shift (⌥ on a Mac) opens the menu | xterm's usual handling |
 
-- Opening at once is for a link whose text is its address. When an OSC 8 link shows other text, the menu with the whole address comes instead. Event: a program prints "Guide" over an address that the person has not seen.
-- Only the primary button opens a link, and only when it comes up on the link where it went down. A press that moved is a selection, and a second click of a double click selects a word.
-- A tap of a finger on an address is ADE's in every program, because a phone has no Shift. The program does not hear of that tap. Any other tap is the program's.
-- Codex opens a link itself on a plain press and on no other ([its source at 0.180.0](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/transcript_view/input.rs)). Claude Code in full screen opens one with Ctrl, or ⌘ on a Mac, but leaves it to a terminal it takes for xterm.js ([its documentation](https://code.claude.com/docs/en/fullscreen)). ADE calls itself `ADE` and does not answer the query for its version (5.5), so Claude Code has no sign of xterm.js from it. Both presses stay theirs either way, and Shift, or ⌥, brings the menu.
+- A click uses the primary button, comes up on the same address, and stays within 4 CSS pixels of its starting point on each axis, with or without mouse capture. ADE holds the down event when the program takes the mouse. When movement exceeds the threshold, ADE hands the original down to xterm before the move proceeds, and xterm handles the release. The program receives the mouse reports for a drag in its chosen mode. It receives no press, motion or release for a click ADE handles, so a program such as Codex cannot open a second browser tab for that click. Without capture, xterm handles ordinary text selection from the original down when movement exceeds the threshold. The second press of a double click follows xterm's usual behavior.
+- The right button keeps xterm's copy and paste context menu behavior, including word selection on macOS. A program that takes the mouse can also receive right-button reports. The address tooltip names the primary click action and the menu shortcut where the primary click opens the browser.
+- Without mouse capture, a plain click on a path or a non-HTTP(S) link opens its menu. Ctrl (⌘ on a Mac) tries to open it directly, with the menu as fallback. With mouse capture those presses go to the program and Shift (⌥ on a Mac) brings the menu. A path opens at the computer only, after `terminal.file` found it. On another device it is copy-only.
+- A tap of a finger on an address opens the menu in every program and sends no tap to the program. A tap on a path stays with the program when it takes the mouse.
 
 #### 4.5.16 `agent.question` and `agent.answer`
 

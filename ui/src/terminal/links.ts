@@ -1,6 +1,6 @@
 // ADE-460: the addresses and paths in the terminal's rows, and whose press on
 // one of them it is (core-ipc.md 4.5.15).
-import type { IBufferRange, Terminal } from "@xterm/xterm";
+import type { IBufferLine, IBufferRange, Terminal } from "@xterm/xterm";
 import { detectOutput, webTarget, type OutputLink } from "../output/detect";
 import { cellAt, readRows } from "./rows";
 
@@ -121,10 +121,29 @@ export function linksAt(terminal: Terminal, row: number): TerminalLink[] {
 }
 
 /** Whether a line goes to the last column, as one does that had no more room. */
-function fillsRow(terminal: Terminal, line: Line): boolean {
-  const row = terminal.buffer.active.getLine(line.end - 1);
+function fillsRow(row: IBufferLine | undefined): boolean {
   const last = row?.getCell(row.length - 1);
   return !!last && (last.getWidth() === 0 || !!last.getChars().trim());
+}
+
+/** A printed URL can end at a hard line break before its address is complete. */
+export function addressMayContinue(
+  terminal: Terminal,
+  link: TerminalLink,
+): boolean {
+  if (link.own || link.kind !== "link") return false;
+  const { x, y } = link.range.end;
+  const buffer = terminal.buffer.active;
+  const next = buffer.getLine(y);
+  if (!next || next.isWrapped) return false;
+  const row = buffer.getLine(y - 1);
+  // The detector can strip punctuation from the end of a printed address.
+  return (
+    !!row &&
+    fillsRow(row) &&
+    !/\s/u.test(row.translateToString(false, x)) &&
+    next.translateToString(true).search(/\S/u) > 0
+  );
 }
 
 /**
@@ -134,19 +153,23 @@ function fillsRow(terminal: Terminal, line: Line): boolean {
  * The one that starts first and goes on the furthest comes first.
  */
 export function brokenPathsAt(terminal: Terminal, row: number): TerminalLink[] {
+  const buffer = terminal.buffer.active;
   const here = lineAt(terminal, row);
   const lines = [here];
   // A path goes on past a line only when nothing else is in it.
   const passes = (line: Line) => !/\S\s+\S/.test(line.source);
   for (let line = here; lines.length < PIECES && indent(line) > 0;) {
     const before = line.first > 0 && lineAt(terminal, line.first - 1);
-    if (!before || !fillsRow(terminal, before)) break;
+    if (!before || !fillsRow(buffer.getLine(before.end - 1))) break;
     lines.unshift(before);
     if (!passes(before)) break;
     line = before;
   }
   const at = lines.length - 1;
-  for (let line = here; lines.length < PIECES && fillsRow(terminal, line);) {
+  for (
+    let line = here;
+    lines.length < PIECES && fillsRow(buffer.getLine(line.end - 1));
+  ) {
     const after = lineAt(terminal, line.end);
     if (indent(after) <= 0) break;
     lines.push(after);
@@ -219,14 +242,20 @@ export function linkPress(
   press: Press,
   mac: boolean,
   mouseTaken: boolean,
+  kind: "web" | "other" = "other",
 ): "menu" | "open" | undefined {
   // The second press of a double click selects a word.
   if (press.button !== 0 || press.detail > 1) return;
   const { ctrlKey, metaKey, shiftKey, altKey } = press;
   const open = mac ? metaKey : ctrlKey;
+  const otherKey = mac ? ctrlKey : metaKey;
+  const selection = mac ? altKey : shiftKey;
+  if (kind === "web" && otherKey) return;
   // xterm keeps a press with this key from a program that takes the mouse.
-  if (mouseTaken)
-    return (mac ? altKey : shiftKey) && !open ? "menu" : undefined;
-  if (shiftKey || altKey || (mac ? ctrlKey : metaKey)) return;
-  return open ? "open" : "menu";
+  if (mouseTaken && selection && !open) return "menu";
+  if (mouseTaken && kind !== "web") return;
+  if (kind === "web" && !mouseTaken && open && shiftKey && !altKey)
+    return "menu";
+  if (shiftKey || altKey || otherKey) return;
+  return open || kind === "web" ? "open" : "menu";
 }

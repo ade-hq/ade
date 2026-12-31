@@ -1211,6 +1211,234 @@ test.describe("a finger on a phone", () => {
   });
 });
 
+const address = "https://example.org/start";
+
+function addressRow(page: Page, text = address) {
+  return page.locator(".xterm-rows > div").filter({ hasText: text });
+}
+
+async function addressCell(row: Locator, column: number) {
+  return row.evaluate((element, column) => {
+    const box = element.getBoundingClientRect();
+    const cols = Number(
+      element.closest("[data-cols]")?.getAttribute("data-cols"),
+    );
+    return {
+      x: box.left + ((column - 0.5) * box.width) / cols,
+      y: box.top + box.height / 2,
+      row: Array.from(element.parentElement!.children).indexOf(element) + 1,
+    };
+  }, column);
+}
+
+test("ADE-1210 a plain address click opens once under mouse capture", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "the drag cases cover both engines");
+  await open(page, codexRole, { files: {} });
+  await outputRead(page, `\x1b[?1002h\x1b[?1006h${address}\r\n`, "ade-link");
+  const at = await addressCell(addressRow(page), 2);
+  const opened = [["open_output_url", { target: address }]];
+
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  expect(await openedOutside(page)).toEqual([]);
+  await page.mouse.up();
+  await expect.poll(() => openedOutside(page)).toEqual(opened);
+  await expect(page.locator(".link-menu")).toHaveCount(0);
+
+  // Input after the click acknowledges preceding writes on the same connection.
+  await page.keyboard.press("x");
+  await expect.poll(() => input(page)).toBe("x");
+  expect(await openedOutside(page)).toEqual(opened);
+});
+
+for (const captured of [false, true]) {
+  test(`ADE-1210 a 2 px address click opens once ${captured ? "with" : "without"} mouse capture`, async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "the drag cases cover both engines");
+    await open(page, codexRole, { files: {} });
+    await outputRead(
+      page,
+      `${captured ? "\x1b[?1002h\x1b[?1006h" : ""}${address}\r\n`,
+      "ade-slop",
+    );
+    const at = await addressCell(addressRow(page), 2);
+    const opened = [["open_output_url", { target: address }]];
+
+    // Cross the midpoint of a cell, where xterm rounds the selection column.
+    await page.mouse.move(at.x - 1, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 1, at.y);
+    expect(await openedOutside(page)).toEqual([]);
+    await page.mouse.up();
+    await expect.poll(() => openedOutside(page)).toEqual(opened);
+    await expect(page.locator(".link-menu")).toHaveCount(0);
+    await expect(page.locator(".xterm-selection > div")).toHaveCount(0);
+
+    await page.keyboard.press("x");
+    await expect.poll(() => input(page)).toBe("x");
+    expect(await openedOutside(page)).toEqual(opened);
+  });
+}
+
+for (const captured of [false, true]) {
+  test(`ADE-1210 dragging an address ${captured ? "reports the original press, move and release" : "selects terminal text"}`, async ({
+    page,
+  }) => {
+    await open(page, role, { files: {} });
+    await outputRead(
+      page,
+      `${captured ? "\x1b[?1002h\x1b[?1006h" : ""}${address}\r\n`,
+      "ade-drag",
+    );
+    const row = addressRow(page);
+    const start = await addressCell(row, 2);
+    const end = await addressCell(row, 12);
+
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(end.x, end.y);
+    await page.mouse.up();
+
+    if (captured) {
+      await page.keyboard.press("x");
+      await expect
+        .poll(() => input(page))
+        .toBe(
+          `\x1b[<0;2;${start.row}M\x1b[<32;12;${start.row}M\x1b[<0;12;${start.row}mx`,
+        );
+    } else {
+      await expect(page.locator(".xterm-selection > div")).not.toHaveCount(0);
+      expect(await input(page)).toBe("");
+    }
+    await expect(page.locator(".link-menu")).toHaveCount(0);
+    expect(await openedOutside(page)).toEqual([]);
+  });
+}
+
+for (const captured of [false, true]) {
+  test(`ADE-1210 address modifiers and menus ${captured ? "with" : "without"} mouse capture`, async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "the drag cases cover both engines");
+    await open(page, role, { files: {} });
+    await outputRead(
+      page,
+      [
+        `${captured ? "\x1b[?1002h\x1b[?1006h" : ""}${address}`,
+        "\x1b]8;;https://destination.example/guide\x07Guide\x1b]8;;\x07",
+        "",
+      ].join("\r\n"),
+      "ade-actions",
+    );
+    const at = await addressCell(addressRow(page), 2);
+    const guide = await addressCell(addressRow(page, "Guide"), 2);
+    const menu = page.locator(".link-menu");
+    const opened = [["open_output_url", { target: address }]];
+
+    await page.mouse.move(at.x, at.y);
+    await expect(
+      page.locator(".project-terminals .xterm-screen"),
+    ).toHaveAttribute(
+      "title",
+      `Щелчок: открыть в браузере. ${captured ? "Shift" : "Ctrl+Shift"}+щелчок: другие действия`,
+    );
+    await page.keyboard.down("Control");
+    await page.mouse.click(at.x, at.y);
+    await page.keyboard.up("Control");
+    await expect.poll(() => openedOutside(page)).toEqual(opened);
+    await expect(menu).toHaveCount(0);
+
+    await page.mouse.click(guide.x, guide.y);
+    await expect(menu.locator(".link-menu-target")).toHaveText(
+      "https://destination.example/guide",
+    );
+    await page.keyboard.press("Escape");
+
+    if (captured) {
+      await page.keyboard.down("Shift");
+      await page.mouse.click(at.x, at.y);
+      await page.keyboard.up("Shift");
+    } else {
+      const anchor = await addressCell(addressRow(page, "ade-actions"), 2);
+      await page.mouse.click(anchor.x, anchor.y);
+      await page.keyboard.down("Shift");
+      await page.mouse.click(at.x, at.y);
+      await page.keyboard.up("Shift");
+      await expect(page.locator(".xterm-selection > div")).not.toHaveCount(0);
+      await expect(menu).toHaveCount(0);
+      await page.keyboard.down("Control");
+      await page.keyboard.down("Shift");
+      await page.mouse.click(at.x, at.y);
+      await page.keyboard.up("Shift");
+      await page.keyboard.up("Control");
+    }
+    await expect(menu.locator(".link-menu-target")).toHaveText(address);
+    await page.keyboard.press("Escape");
+    if (captured) await page.mouse.click(at.x, at.y, { button: "right" });
+    await page.keyboard.press("x");
+    await expect
+      .poll(() => input(page))
+      .toBe(captured ? `\x1b[<2;2;${at.row}M\x1b[<2;2;${at.row}mx` : "x");
+    await expect(menu).toHaveCount(0);
+    expect(await openedOutside(page)).toEqual(opened);
+  });
+}
+
+test("ADE-1210 an address at a hard break asks before opening", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "the same address in either engine");
+  await open(page, role, { files: {} });
+  const field = page.locator(".project-terminals .terminal-screen");
+  await expect
+    .poll(async () => (await recorded(page, "sizes")).length)
+    .toBeGreaterThan(0);
+  const cols = Number(await field.getAttribute("data-cols"));
+  const prefix = address.padEnd(cols, "a");
+  await outputRead(page, `${prefix}\r\n  continuation\r\n`, "ade-break");
+  const at = await addressCell(addressRow(page, prefix), 2);
+  await page.mouse.click(at.x, at.y);
+  await expect(page.locator(".link-menu-target")).toHaveText(prefix);
+  expect(await openedOutside(page)).toEqual([]);
+});
+
+test("ADE-1210 hard-break address menus allow trailing words and stripped punctuation", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "the same address in either engine");
+  await open(page, role, { files: {} });
+  const field = page.locator(".project-terminals .terminal-screen");
+  await expect
+    .poll(async () => (await recorded(page, "sizes")).length)
+    .toBeGreaterThan(0);
+  const cols = Number(await field.getAttribute("data-cols"));
+  const prefix = address.padEnd(cols, "a");
+  const domain = "https://break-example";
+  await outputRead(
+    page,
+    `${prefix}\r\n  g/path and more words\r\n${domain.padStart(cols - 1)}.\r\n  com/x\r\n`,
+    "ade-break-suffix",
+  );
+  for (const [target, printed, column] of [
+    [prefix, prefix, 2],
+    [domain, domain + ".", cols - domain.length + 1],
+  ] as const) {
+    const at = await addressCell(addressRow(page, printed), column);
+    await page.mouse.click(at.x, at.y);
+    await expect(page.locator(".link-menu-target")).toHaveText(target);
+    expect(await openedOutside(page)).toEqual([]);
+    await page.keyboard.press("Escape");
+  }
+});
+
 // ADE-460. xterm has no engine's own way from a press to a link, so one engine.
 test("a press on a link is ADE's or the program's, never both", async ({
   page,
@@ -1267,9 +1495,6 @@ test("a press on a link is ADE's or the program's, never both", async ({
   const start = rows.filter({ hasText: "example.org/start" });
 
   await press(start);
-  await expect(menu).toContainText("https://example.org/start");
-  expect(await openedOutside(page)).toEqual([]);
-  await choices.filter({ hasText: "Открыть в браузере" }).click();
   const opened: Fixture["opened"] = [
     ["open_output_url", { target: "https://example.org/start" }],
   ];
@@ -1278,8 +1503,8 @@ test("a press on a link is ADE's or the program's, never both", async ({
 
   // The second row of the wrapped address stands for all of it.
   await press(rows.filter({ hasText: "longlong" }).nth(1));
-  await expect(menu.locator(".link-menu-target")).toHaveText(long);
-  await page.keyboard.press("Escape");
+  opened.push(["open_output_url", { target: long }]);
+  await expect.poll(() => openedOutside(page)).toEqual(opened);
   await expect(menu).toHaveCount(0);
 
   await press(rows.filter({ hasText: "src/app.ts" }), "Control");
@@ -1337,11 +1562,13 @@ test("a press on a link is ADE's or the program's, never both", async ({
   await outputRead(page, "\x1b[?1000h\x1b[?1006h", "mark-2");
   const heard = async () => (await input(page)).split("\x1b").length - 1;
   await press(start);
-  await expect.poll(heard).toBe(2);
+  opened.push(["open_output_url", { target: "https://example.org/start" }]);
+  await expect.poll(() => openedOutside(page)).toEqual(opened);
+  expect(await heard()).toBe(0);
   await expect(menu).toHaveCount(0);
   await press(start, "Shift");
   await expect(menu).toContainText("https://example.org/start");
-  expect(await heard()).toBe(2);
+  expect(await heard()).toBe(0);
   expect(await openedOutside(page)).toEqual(opened);
 });
 

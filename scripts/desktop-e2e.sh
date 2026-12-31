@@ -290,6 +290,19 @@ while IFS= read -r line; do
       stty "$saved"
       printf 'ADE36-claude-enter:%s:end\n' "$bytes"
       ;;
+    capture-link)
+      saved=$(stty -g)
+      stty raw -echo
+      printf '\033[?1049h\033[H\033[?1002h\033[?1006h%s\r\n' 'https://example.invalid/ade-1210'
+      if capture=$(timeout --foreground 5s bash -c 'IFS= read -r -d x bytes && printf "%s" "$bytes"'); then
+        bytes=$(printf '%s' "$capture" | od -An -v -tx1 -w80)
+      else
+        bytes=timeout
+      fi
+      printf '\033[?1006l\033[?1002l\033[?1049l'
+      stty "$saved"
+      printf 'ADE1210-bytes:%s:end\n' "$bytes"
+      ;;
     exit) exit 0 ;;
   esac
 done
@@ -299,8 +312,13 @@ EOF
 printf '#!%s\n' "$work/missing-interpreter" >"$home/bin/codex"
 cat >"$home/bin/xdg-open" <<'EOF'
 #!/bin/sh
-printf '%s\n' "$@" >>"$ADE_E2E_OUT/browser-open.log"
+case "${1-}" in
+  https://example.invalid/ade-1210)
+    printf '%s\n' "$@" >>"$ADE_E2E_OUT/terminal-address-open.log" ;;
+  *) printf '%s\n' "$@" >>"$ADE_E2E_OUT/browser-open.log" ;;
+esac
 EOF
+: >"$out/terminal-address-open.log"
 cat >"$home/bin/code" <<'EOF'
 #!/bin/sh
 name=${1##*/}
@@ -359,6 +377,16 @@ check_install_link() {
     echo 'pass: the installation link reached the system URL opener'
   else
     echo 'FAIL: the installation link did not reach the system URL opener' >&2
+    status=1
+  fi
+}
+
+check_terminal_address_open() {
+  ((status == 0)) || return 0
+  if cmp -s "$out/terminal-address-open.log" <(printf '%s\n' 'https://example.invalid/ade-1210'); then
+    echo 'pass: the terminal address reached the system URL opener once'
+  else
+    echo 'FAIL: expected exactly one terminal address in the system URL opener log' >&2
     status=1
   fi
 }
@@ -532,6 +560,7 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null &&
     env -u DISPLAY "${russian[@]}" WAYLAND_DISPLAY=ade-e2e-wide GDK_BACKEND=wayland "$desktop"
   finish_worktree_fixtures
   check_install_link
+  check_terminal_address_open
   check_editor_launches
   stop_weston
   # The 800px run reads what the wide run made; after a failure it would only fail again.
@@ -598,6 +627,7 @@ else
     env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11 "$desktop"
   finish_worktree_fixtures
   check_install_link
+  check_terminal_address_open
   check_editor_launches
   ADE_E2E_SCRIPT="$english" window "$out/desktop-xvfb-en.log" \
     xvfb-run --auto-servernum --server-args='-screen 0 1440x900x24' \
