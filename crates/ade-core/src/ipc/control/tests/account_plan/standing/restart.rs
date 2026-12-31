@@ -1163,7 +1163,7 @@ async fn codex_reset_with(
     owner: &mut Client,
     pair: &Pair,
     launches: &mpsc::Receiver<Launch>,
-    before_the_limit: impl FnOnce(&Launch),
+    before_the_limit: impl FnOnce(&Role),
 ) -> Role {
     core.service().pty.test_queue_turn_gates();
     for account in [&pair.first, &pair.second] {
@@ -1185,7 +1185,7 @@ async fn codex_reset_with(
         peer: core.owner().await,
     };
     allow(owner, &role, "ade", &["reset"], 0).await;
-    before_the_limit(&role.launch);
+    before_the_limit(&role);
     // Codex's own record of a turn that ended at the limit.
     let limit = json!({"message": "Fixture limit", "codex_error_info": "usage_limit_exceeded"});
     for (event, error, state) in [
@@ -1224,6 +1224,24 @@ async fn codex_reset_with(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_right_press_before_the_limit_holds_the_codex_restart_back() {
+    let core = looks_often("");
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let pair = Pair {
+        project: core.project("team"),
+        first: Account::create_codex(&mut owner, "first").await,
+        second: Account::create_codex(&mut owner, "second").await,
+    };
+    let role = codex_reset_with(&core, &mut owner, &pair, &launches, |role| {
+        types(&core, role, b"\x1b[<2;7;9M");
+    })
+    .await;
+    held_back(&core, &mut owner, &pair, &role, "unsent").await;
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_standing_letter_checks_the_thread_in_an_adopted_codex_home() {
     for provider in ["openai", "local-ollama"] {
         let core = looks_often("");
@@ -1234,10 +1252,10 @@ async fn a_standing_letter_checks_the_thread_in_an_adopted_codex_home() {
             first: Account::register(&core, &mut owner, "first", AccountClient::Codex, false).await,
             second: Account::create_codex(&mut owner, "second").await,
         };
-        let role = codex_reset_with(&core, &mut owner, &pair, &launches, |launch| {
+        let role = codex_reset_with(&core, &mut owner, &pair, &launches, |role| {
             super::super::shared_codex_home::put_thread(
                 &pair.first.home.join("state_5.sqlite"),
-                &launch.session,
+                &role.launch.session,
                 provider,
             );
         })
