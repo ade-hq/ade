@@ -21,14 +21,18 @@ import { createAnswerView } from "../core/parts";
 
 const text = strings.ownerPages;
 
-/** The areas with a name in the interface; the roles' names where they match. */
-const topicNames: Record<string, string> = {
+/**
+ * The areas with a name in the interface; the roles' names where they match.
+ * Read at each call, since the language can change.
+ */
+const topicNames = (): Record<string, string> => ({
   ...strings.team.roleForm.areas,
   product: text.product,
-};
+});
 
 export function ownerTopicName(topic: string) {
-  if (Object.hasOwn(topicNames, topic)) return topicNames[topic]!;
+  const names = topicNames();
+  if (Object.hasOwn(names, topic)) return names[topic]!;
   return topic.charAt(0).toUpperCase() + topic.slice(1).replaceAll("-", " ");
 }
 

@@ -1,6 +1,6 @@
 import { language, strings } from "../strings";
 
-const number = strings.number;
+const number = (value: number) => strings.number(value);
 
 const en = {
   title: "Not saved in Git",
