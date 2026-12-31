@@ -1701,14 +1701,17 @@ function createRoleTab(props: RoleTabHeaderProps) {
     if (reset) {
       // That the limit refused again is the whole line; any other obstacle follows it.
       const refused = refusedAgain(reset);
+      const payer = payerUnknown(reset);
       const line = refused
         ? text.limitRefusedAgain(canGoOn())
-        : (reset.by_room ? text.limitRoom : text.limitReset)(
-            currentAccountLabel(),
-            canGoOn(),
-          );
+        : payer
+          ? text.limitPayer(currentAccountLabel(), reset.by_room === true)
+          : (reset.by_room ? text.limitRoom : text.limitReset)(
+              currentAccountLabel(),
+              canGoOn(),
+            );
       const why = refused ? undefined : restartObstacle(reset, agent().client);
-      const more = payerUnknown(reset) ?? (why && text.notRestarted(why));
+      const more = payer ?? (why && text.notRestarted(why));
       return {
         line: more ? `${line} ${more}` : line,
         restore: false,

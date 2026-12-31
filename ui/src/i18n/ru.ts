@@ -2168,6 +2168,8 @@ export const ru: typeof en = {
       /** The role's state while its limit has reset and it stands (ADE-529). */
       limitWasReset: "Лимит сброшен",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
+      limitPayer: (account: string | null, room: boolean) =>
+        `Лимит аккаунта${account ? ` «${account}»` : ""} ${room ? "снова свободен" : "сброшен"}.`,
       limitReset: (account: string | null, restart: boolean) =>
         `Лимит аккаунта${account ? ` «${account}»` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
       /** The same where the account shows room and no announced reset is over (ADE-987). */
@@ -2602,6 +2604,8 @@ export const ru: typeof en = {
         resumed_idle: "Сессия возобновлена, напишите агенту",
         limit_reset: "Лимит сброшен, напишите агенту",
         limit_room: "Лимит снова свободен, напишите агенту",
+        limit_reset_payer: "Лимит сброшен, запустите агента",
+        limit_room_payer: "Лимит снова свободен, запустите агента",
         limit_refused: "Лимит отказал снова, напишите агенту",
         try_failed: "попытка после сброса лимита не удалась, запустите агента",
       },
@@ -3341,6 +3345,8 @@ export const ru: typeof en = {
     limitReset: (role: string) => `${role}: лимит сброшен, напишите агенту`,
     limitRoom: (role: string) =>
       `${role}: лимит снова свободен, напишите агенту`,
+    limitResetPayer: (role: string) => `${role}: лимит сброшен`,
+    limitRoomPayer: (role: string) => `${role}: лимит снова свободен`,
     limitRefused: (role: string) =>
       `${role}: лимит отказал снова, напишите агенту`,
     tryFailed: (role: string) =>
@@ -5462,6 +5468,8 @@ export const ru: typeof en = {
         resumed_idle: "сессия возобновлена, нужно сообщение",
         limit_reset: "лимит сброшен, нужно сообщение",
         limit_room: "лимит снова свободен, нужно сообщение",
+        limit_reset_payer: "лимит сброшен, ждёт вас",
+        limit_room_payer: "лимит снова свободен, ждёт вас",
         limit_refused: "лимит отказал снова, нужно сообщение",
         try_failed: "попытка не удалась, запустите агента",
         unread: "есть непрочитанные письма",
