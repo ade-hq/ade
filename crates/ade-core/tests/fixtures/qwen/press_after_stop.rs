@@ -312,7 +312,9 @@ fn a_letter_goes_with_the_yes_and_waits_for_no_limit_after_it() {
         says_yes(&mut setup, &asked, true);
         let told = setup.launches.lock().unwrap()[1].args.clone();
         assert!(
-            told.iter().any(|arg| arg.contains("ade mail inbox")),
+            told.iter()
+                .filter_map(|arg| arg.strip_prefix("--prompt-interactive="))
+                .any(|prompt| prompt.contains("ade mail inbox")),
             "the letter did not go with the yes: {told:?}"
         );
         setup.free("after the yes");
