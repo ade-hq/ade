@@ -285,13 +285,16 @@ enum MetaSearch {
 fn matches_confined_path(canonical: &CanonicalPath, expected: &Path) -> bool {
     // The expected location must keep its directory names. Resolving links again
     // on that side would accept a directory that now redirects outside the tree.
-    #[cfg(windows)]
-    let expected = match expected
-        .to_str()
-        .and_then(|path| ade_platform::portable::paths::strip_final_path(path).ok())
-    {
-        Some(path) => Path::new(path),
-        None => return false,
+    let expected = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        let Some(path) = expected
+            .to_str()
+            .and_then(|path| ade_platform::portable::paths::strip_final_path(path).ok())
+        else {
+            return false;
+        };
+        Path::new(path)
+    } else {
+        expected
     };
     canonical.as_path() == expected
 }

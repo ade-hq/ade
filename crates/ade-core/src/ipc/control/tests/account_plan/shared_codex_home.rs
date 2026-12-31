@@ -2761,8 +2761,7 @@ async fn waiting_for_a_routed_codex_replacement(by_plan: bool, change: RoutedCod
 
 mod linked_payer {
     use super::*;
-    #[cfg(unix)]
-    use ade_platform::fake::fixture_file_symlink;
+    use ade_platform::{HostOs, fake::fixture_file_symlink, host_os};
 
     #[derive(Clone, Copy, Debug)]
     enum History {
@@ -2771,9 +2770,7 @@ mod linked_payer {
         ForeignRow,
         ForeignRowWithoutRollout,
         ThirdDirectory,
-        #[cfg(unix)]
         LinkedRollout,
-        #[cfg(target_os = "linux")]
         LinkedUserHome,
         MissingRollout,
         WrongRolloutId,
@@ -2795,10 +2792,9 @@ mod linked_payer {
     }
 
     fn link_directory(target: &Path, link: &Path) {
-        #[cfg(unix)]
-        assert!(fixture_file_symlink(target, link).unwrap());
-        #[cfg(windows)]
-        {
+        if host_os() != HostOs::Windows {
+            assert!(fixture_file_symlink(target, link).unwrap());
+        } else {
             let junction_paths = [link, target].map(|path| {
                 ade_platform::portable::paths::strip_final_path(path.to_str().unwrap())
                     .unwrap()
@@ -2817,7 +2813,6 @@ mod linked_payer {
     fn linked_history(core: &Core, account: &Account, session: &str, history: History) -> PathBuf {
         let service = core.service();
         let user_home = service.platform.paths.home();
-        #[cfg(target_os = "linux")]
         if matches!(history, History::LinkedUserHome) {
             let physical_home = user_home.with_file_name("physical-home");
             fs::rename(user_home, &physical_home).unwrap();
@@ -2895,7 +2890,6 @@ mod linked_payer {
             History::ForeignRowWithoutRollout | History::MissingRollout => {
                 fs::remove_file(&rollout).unwrap();
             }
-            #[cfg(unix)]
             History::LinkedRollout => {
                 let target = core.root.path().join(format!("rollout-{session}.jsonl"));
                 fs::rename(&rollout, &target).unwrap();
@@ -3028,10 +3022,11 @@ mod linked_payer {
         assert_eq!(generation, automatic["expect_generation"].as_i64().unwrap());
         let absent = matches!(
             history,
-            History::MissingRollout | History::ForeignRowWithoutRollout | History::WrongRolloutId
+            History::MissingRollout
+                | History::ForeignRowWithoutRollout
+                | History::WrongRolloutId
+                | History::LinkedRollout
         );
-        #[cfg(unix)]
-        let absent = absent || matches!(history, History::LinkedRollout);
         let followup = if absent {
             fs::remove_file(&limit_file).unwrap();
             account.reading(&core, 20, now() + FIVE_HOURS);
@@ -3131,10 +3126,11 @@ mod linked_payer {
         payer_at_a_limit(History::OpenAi, true, true).await;
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn linked_openai_history_omits_the_payer_when_the_user_home_is_a_symlink() {
-        payer_at_a_limit(History::LinkedUserHome, true, true).await;
+        if host_os() == HostOs::Linux {
+            payer_at_a_limit(History::LinkedUserHome, true, true).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3162,10 +3158,11 @@ mod linked_payer {
         payer_at_a_limit(History::ThirdDirectory, true, false).await;
     }
 
-    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn linked_history_does_not_prove_the_payer_through_a_rollout_link() {
-        payer_at_a_limit(History::LinkedRollout, true, false).await;
+        if host_os() != HostOs::Windows {
+            payer_at_a_limit(History::LinkedRollout, true, false).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
