@@ -236,18 +236,19 @@ export function summary({ counted, helpers, rows, left }) {
   const lines = ["### Changed browser files", ""];
   const omitted = browserOmissions(counted, left);
   if (rows.length) {
-    lines.push("| Job | File | Cases |", "| --- | --- | --- |");
+    lines.push("| Job | Files | Cases |", "| --- | --- | --- |");
     for (const row of rows) {
-      for (const path of row.files.split(" ")) {
+      let cases = 0;
+      const names = row.files.split(" ").map((path) => {
         const slice = row.slices?.find((part) => part.path === path);
-        const name = slice
-          ? `\`${path}\` (cases ${slice.offset + 1} to ${slice.offset + slice.cases} of ${slice.total})`
-          : `\`${path}\``;
-        const cases =
+        cases +=
           slice?.cases ??
           counted[row.engine].find((file) => file.path === path).cases;
-        lines.push(`| ${row.name} | ${name} | ${cases} |`);
-      }
+        return slice
+          ? `\`${path}\` (cases ${slice.offset + 1} to ${slice.offset + slice.cases} of ${slice.total})`
+          : `\`${path}\``;
+      });
+      lines.push(`| ${row.name} | ${names.join("<br>")} | ${cases} |`);
     }
   } else if (omitted.length)
     lines.push("No changed spec fits the quick job budget.");
