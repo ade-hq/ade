@@ -129,6 +129,7 @@ impl Manager {
             crate::tasks::publish(service, &store, since);
             if stop {
                 for (terminal, role) in &targets {
+                    self.publish_hand_in(service, &store, &role.id);
                     if store.open_episode(&role.id).is_ok_and(|episode| {
                         episode.is_some_and(|episode| episode.is_window_restore())
                     }) {

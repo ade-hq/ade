@@ -70,15 +70,16 @@ use crate::{
     supervisor::{Service, check_trees, now, survivor_evidence, terminal_view},
     wire::{
         agents::{
-            AccountClient, AdapterNote, AdapterReportSource, AdapterSession, AdapterSessionMode,
-            AdapterState, AdapterVerification, ReportArgs,
+            AccountClient, AdapterNote, AdapterReportSource, AdapterRole, AdapterSession,
+            AdapterSessionMode, AdapterState, AdapterVerification, ReportArgs,
         },
-        common::{Error, ErrorCode, Principal, PrincipalKind, Size},
+        common::{EndReason, Error, ErrorCode, Exit, ExitStatus, Principal, PrincipalKind, Size},
+        control::ControlSet,
         envelope::Success,
         events::SubscriptionData,
         terminals::{
-            AckArgs, AttachArgs, AttachResult, Background, DetachResult, InputArgs, ListArgs,
-            ListResult, Mode, RenameArgs, ResizeArgs, ResizeResult, Signal, SignalArgs,
+            AckArgs, AttachArgs, AttachResult, Background, DetachResult, HandedIn, InputArgs,
+            ListArgs, ListResult, Mode, RenameArgs, ResizeArgs, ResizeResult, Signal, SignalArgs,
             SignalResult, State, Survivors, Terminal, TerminalResult, WaitReason,
         },
     },
@@ -95,6 +96,41 @@ type Result<T> = std::result::Result<T, Failure>;
 /// private server.
 type Kept = HashMap<(String, u64), Vec<Arc<dyn ProcessTree>>>;
 pub(crate) type InputCompletion = tokio::sync::oneshot::Receiver<Result<u32>>;
+
+/// A role whose hand-in ends its work: a worker or reviewer that does not stand by.
+fn hands_in(role: &AdapterRole) -> bool {
+    role.standing.is_none()
+        && role
+            .control
+            .as_ref()
+            .is_some_and(|control| matches!(control.set, ControlSet::Worker | ControlSet::Reviewer))
+}
+
+/// What the stopped tab of such a role says instead of looking like a failed one (tasks.md 2.8).
+/// This judges the role and the exit, the store the rest.
+fn handed_in(
+    store: &Store,
+    terminal: &Terminal,
+    role: &str,
+) -> std::result::Result<Option<HandedIn>, StoreError> {
+    let failed = |exit: &Exit| match exit.reason {
+        EndReason::SpawnFailed | EndReason::CoreCrash => true,
+        EndReason::Exited => !matches!(
+            exit.status,
+            ExitStatus::Unknown
+                | ExitStatus::UnixCode { code: 0 }
+                | ExitStatus::WindowsCode { code: 0 }
+        ),
+        EndReason::Closed | EndReason::CoreStop | EndReason::Reboot => false,
+    };
+    if terminal.state != State::Exited
+        || terminal.exit.as_ref().is_none_or(failed)
+        || !store.role(role)?.as_ref().is_some_and(hands_in)
+    {
+        return Ok(None);
+    }
+    store.handed_in(role, &terminal.id, terminal.generation)
+}
 
 enum ClaudeReport {
     Admitted,
@@ -1938,6 +1974,7 @@ impl Manager {
                 binding.notes.push(AdapterNote::EndedUnreported);
             }
             binding.usage = store.generation_usage(&terminal.id, Some(terminal.generation))?;
+            terminal.handed_in = handed_in(store, &terminal, &binding.role_id)?;
             terminal.next_check_at =
                 store.restore_next_check_at(&binding.role_id, &terminal.id, terminal.generation)?;
             terminal.restore_limit = store
@@ -2747,6 +2784,22 @@ impl Manager {
         crate::tasks::status::terminal_changed(service, store, &row);
         self.wait_changed.notify_waiters();
         Ok(())
+    }
+
+    /// `handed_in` can come or go while a stopped tab stays as it is (tasks.md 2.8).
+    pub(crate) fn publish_hand_in(&self, service: &Service, store: &Store, role: &str) {
+        let Ok(Some(role)) = store.role(role) else {
+            return;
+        };
+        if !hands_in(&role) {
+            return;
+        }
+        let row = (role.terminal_id)
+            .and_then(|id| store.terminal(&id).ok().flatten())
+            .filter(|row| row.state == State::Exited && row.closed_at.is_none());
+        if let Some(row) = row {
+            let _ = self.publish_updated(service, store, row);
+        }
     }
 
     /// A letter in the queue of an agent began to wait, waits for something else, or is settled.

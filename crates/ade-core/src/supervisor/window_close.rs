@@ -245,6 +245,12 @@ impl Service {
             };
             *pending = Some(connection);
             drop(pending);
+            // The stop that this close records hides what a stopped tab handed in.
+            if !restore && let Ok(roles) = db.roles(None, false) {
+                for role in roles {
+                    self.pty.publish_hand_in(self, &db, &role.id);
+                }
+            }
             for (episode, _) in &cancelled {
                 self.publish_window_retry(&db, &episode.terminal_id);
             }
