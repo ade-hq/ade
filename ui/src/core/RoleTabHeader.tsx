@@ -3390,7 +3390,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
     onPointerDown: press.begin,
     onKeyDown: press.key,
     run: () => {
-      if (blurredPress()) return;
       closeMenu();
       const fallback = managedFallback();
       if (fallback) {
@@ -3398,7 +3397,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
         return;
       }
       const session = startSession();
-      if (session !== readStartSession() || !sameStartPress(session)) return;
+      if (session !== readStartSession()) return;
       relaunches(startSessionLabel(session), session, undefined, () =>
         Boolean(startHint()),
       )();
@@ -5204,8 +5203,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
                   event.preventDefault();
                   const answer = movePreview();
                   if (!answer || warningIsNew()) return;
-                  if (blurredPress()) return;
-                  if (pressedMoveTerms() !== moveTerms()) return;
                   const relied = moveVerified(answer)
                     ? { expect_billing_route_verified: true }
                     : {};
