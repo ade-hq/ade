@@ -311,11 +311,9 @@ for (const width of [390, 1024, 1200, 1440] as const)
             );
             await expect(row).toContainText(reason);
             await expect(
-              page
-                .locator(".project-now-why")
-                .filter({
-                  hasText: `${status}, ${ru ? "ждёт вас" : "waiting for you"}`,
-                }),
+              page.locator(".project-now-why").filter({
+                hasText: `${status}, ${ru ? "ждёт вас" : "waiting for you"}`,
+              }),
             ).toBeVisible();
             await frame(page, info, `payer-${name}-overview`);
             await openTab(page);
