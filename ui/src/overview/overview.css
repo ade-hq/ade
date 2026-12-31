@@ -54,6 +54,14 @@
     align-self: stretch;
   }
 
+  /* Usage details share the column's tracks, but only its closed footprint
+     contributes to the height of the neighboring Limits card. */
+  .ov-grid[data-spend-beside-limits]:has(> .ov-cell > .ov-spend[data-expanded])
+    > .ov-cell[data-block="limits"][data-tall] {
+    block-size: calc(100% - var(--ov-spend-panel-height) - 0.25rem);
+    min-block-size: min-content;
+  }
+
   /* Share the folded working preview’s height across the upper cards. */
   .ov-grid[data-limit-strip-tracks]:has(
       > .ov-cell[data-block="limits"]
@@ -1765,6 +1773,10 @@
   white-space: normal;
 }
 
+.ov-spend h3.ov-row-title {
+  display: inline;
+}
+
 .ov-spend .qualifier {
   white-space: nowrap;
 }
@@ -1774,8 +1786,36 @@
   order: 1;
   margin-inline-start: 1.875rem;
   overflow: visible;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+}
+
+.ov-spend-token-total,
+.ov-spend-model-preview {
+  display: block;
+}
+
+.ov-spend-token-total {
   white-space: normal;
+}
+
+.ov-spend-model-preview {
+  position: relative;
+}
+
+.ov-spend-model-measure {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
+.ov-spend-model-measure > span {
+  display: block;
+  inline-size: max-content;
+}
+
+.ov-spend-model-measure > span::before {
+  content: attr(data-model-preview);
 }
 
 .ov-spend .ov-row-panel {
@@ -1867,6 +1907,10 @@
   text-align: end;
 }
 
+.ov-price-help > span {
+  text-wrap: balance;
+}
+
 .ov-price-help .icon {
   flex-shrink: 0;
   inline-size: 0.875rem;
@@ -1886,18 +1930,50 @@
 }
 
 .ov-spend-details > summary {
-  align-content: center;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
   min-block-size: var(--touch-target);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-card);
   color: var(--text-muted);
   cursor: pointer;
+  list-style: none;
+}
+
+.ov-spend-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ov-spend-details > summary:focus-visible {
+  outline-offset: -2px;
+}
+
+.ov-spend-details > summary .icon {
+  flex-shrink: 0;
+}
+
+.ov-spend-details[open] > summary .icon {
+  transform: rotate(180deg);
 }
 
 .ov-spend-details .usage-kinds {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-block-start: var(--space-2);
 }
 
 .ov-spend-details > p {
   margin-block-start: var(--space-2);
+}
+
+@container (max-width: 30rem) {
+  .ov-spend-table thead th:last-child {
+    inline-size: 30%;
+  }
+
+  .ov-spend-details .usage-kinds {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .ov-error {

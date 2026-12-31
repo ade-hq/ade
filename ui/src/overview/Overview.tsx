@@ -172,6 +172,7 @@ function Blocks(props: {
     () => props.project.id,
     () => props.open,
   );
+  const [spendPanelHeight, setSpendPanelHeight] = createSignal(0);
 
   /** Each block's content, by its id in the registry (blocks.ts). */
   const render: Record<BlockId, () => JSX.Element> = {
@@ -299,7 +300,13 @@ function Blocks(props: {
         )}
       </Show>
     ),
-    spend: () => <SpendCard projectId={props.project.id} open={props.open} />,
+    spend: () => (
+      <SpendCard
+        projectId={props.project.id}
+        open={props.open}
+        onPanelHeight={setSpendPanelHeight}
+      />
+    ),
   };
 
   // A block with nothing to show (no deploy set up, no team, a core without
@@ -330,6 +337,17 @@ function Blocks(props: {
   });
   const placement = (id: BlockId) =>
     placed().blocks.find((item) => item.id === id);
+  const spendBesideLimits = () => {
+    const spend = placement("spend");
+    const limits = placement("limits");
+    return (
+      spend &&
+      limits &&
+      spend.row > limits.row &&
+      spend.row < limits.row + limits.rows &&
+      spend.column + spend.columns === limits.column
+    );
+  };
   const area = (id: BlockId, axis: "column" | "row") => {
     const block = placement(id);
     if (!block) return "auto";
@@ -345,6 +363,7 @@ function Blocks(props: {
   return (
     <div
       class="ov-grid"
+      data-spend-beside-limits={spendBesideLimits() ? "" : undefined}
       data-limit-strip-tracks={placed().sharedLimitRows ? "" : undefined}
       data-limit-default-split={
         placement("ci")?.columns === blockSpec("ci").span.columns
@@ -354,6 +373,9 @@ function Blocks(props: {
       style={{
         "--ov-rows": placed().rows.join(" "),
         "--ov-shared-limit-rows": placed().sharedLimitRows?.join(" "),
+        "--ov-spend-panel-height": spendBesideLimits()
+          ? `${String(spendPanelHeight())}px`
+          : undefined,
       }}
     >
       {/* Keyed by id, so a block keeps its state when the layout moves it. */}

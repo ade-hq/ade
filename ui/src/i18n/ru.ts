@@ -5810,6 +5810,7 @@ export const ru: typeof en = {
       title: "Расход",
       period: "за 7 дней",
       modelShare: "Модель / доля",
+      moreModels: (count: number) => `ещё ${numbers.format(count)}`,
       apiPrices: "По ценам API",
       priceHelp:
         "Столько стоила бы эта работа по ценам API. Это не счёт: подписка оплачивается отдельно.",

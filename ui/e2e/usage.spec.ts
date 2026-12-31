@@ -160,10 +160,36 @@ async function expectPriceLines(page: Page) {
   }
 }
 
-/** The merged overview summary may wrap between words, and must fit its card. */
-async function expectSpendSummary(summary: Locator, says: RegExp) {
-  await expect(summary).toHaveText(says);
+/** The closed summary shows a total and one line of complete model names. */
+async function expectSpendSummary(
+  summary: Locator,
+  total: string,
+  names: readonly string[],
+  minimum: number,
+  locale: "ru" | "en",
+) {
+  await expect(summary.locator(".ov-spend-token-total")).toHaveText(total);
+  const preview = summary.locator(".ov-spend-model-preview");
+  const allowed: string[] = [];
+  for (let shown = minimum; shown <= names.length; shown++) {
+    const parts = names.slice(0, shown);
+    const remaining = names.length - shown;
+    if (remaining > 0)
+      parts.push(locale === "ru" ? `ещё ${remaining}` : `${remaining} more`);
+    allowed.push(parts.join(" · "));
+  }
+  await expect(async () => {
+    expect(allowed).toContain(await preview.innerText());
+  }).toPass({ timeout: 5_000 });
   await expectWholeForecastWords(summary);
+  expect(
+    await preview.evaluate((line) => {
+      const label = line.lastElementChild!;
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return range.getClientRects().length;
+    }),
+  ).toBe(1);
   expect(
     await summary.evaluate((line) => line.scrollWidth > line.clientWidth),
   ).toBe(false);
@@ -381,7 +407,7 @@ const readings: {
       "Источник: строка состояния Claude Code",
       /Потолок adehq 80\s%: израсходовано 62\s%/,
       "в списке проекта, работает сейчас, расход за 30 д",
-      /Предел проекта 50\s%: израсходовано 34\s%/,
+      /Занято 34\s% лимита \(5 ч\) из 50\s%, отведённых проекту\. Работа вне adehq тоже считается\./,
       // No limit, so no share: the relations are the last words of the project.
       /Гранит\s*расход за 30\u00a0д\s*Расход аккаунта делится между проектами/,
       "Лимит считает всё, что потратил аккаунт, в том числе вне adehq.",
@@ -752,7 +778,10 @@ for (const viewport of sizes) {
       await expect(page.locator('[data-block="models"]')).toHaveCount(0);
       await expectSpendSummary(
         spend.locator(".ov-row-summary"),
-        /токенов · .+ · .+ · .+/,
+        "2,7 млн токенов",
+        ["Claude Opus 5.5", "Claude Sonnet 5.5", "Gemini 3 Pro"],
+        1,
+        "ru",
       );
       await toggle("spend");
       await expect(spend.locator(".ov-spend-model")).toHaveCount(3);
@@ -2743,7 +2772,10 @@ for (const { locale, width, height } of spendFrames) {
       await expect(button).toHaveAttribute("aria-expanded", "false");
       await expectSpendSummary(
         summary,
-        /Claude Opus 5\.5 · GPT-5\.6 Sol · Gemini 4 Neon \(XHigh\)/u,
+        ru ? "1,6 млн токенов" : "1.6M tokens",
+        ["Claude Opus 5.5", "GPT-5.6 Sol", "Gemini 4 Neon (XHigh)"],
+        width >= 1440 ? 3 : width === 390 ? 1 : 0,
+        locale,
       );
       await expect(card.getByRole("table")).toBeHidden();
       await expect(page.locator('[data-block="models"]')).toHaveCount(0);

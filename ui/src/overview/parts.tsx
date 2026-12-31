@@ -115,8 +115,10 @@ export function RowBlock(props: {
   icon: JSX.Element;
   title: string;
   qualifier?: string;
-  /** One line; `noValue` when there is nothing to show. */
-  summary: string;
+  /** Text beside the heading that describes the disclosure. */
+  titleNote?: string;
+  /** The summary text, or a custom summary with its own layout. */
+  summary: JSX.Element;
   /** The summary is a name, such as a server's: not translated, in mono. */
   literal?: boolean;
   /** Links and buttons of the row itself, before the chevron. */
@@ -125,12 +127,27 @@ export function RowBlock(props: {
   onToggle: () => void;
   /** The details. */
   children: JSX.Element;
+  panelRef?: (panel: HTMLDivElement) => void;
   /** Kept outside the hidden details, such as a dialog the row opens. */
   outside?: JSX.Element;
 }) {
   const titleId = createUniqueId();
+  const noteId = createUniqueId();
   const summaryId = createUniqueId();
   const panelId = createUniqueId();
+  const heading = () => (
+    <h3 id={titleId} class="ov-row-title">
+      {props.title}
+      <Show when={props.qualifier}>
+        {(qualifier) => (
+          <>
+            {" "}
+            <span class="qualifier">{qualifier()}</span>
+          </>
+        )}
+      </Show>
+    </h3>
+  );
   return (
     <section
       class={`ov-card ov-${props.area} ov-disclosure ov-row-block`}
@@ -143,22 +160,23 @@ export function RowBlock(props: {
         aria-expanded={props.expanded ? "true" : "false"}
         aria-controls={panelId}
         aria-labelledby={titleId}
-        aria-describedby={summaryId}
+        aria-describedby={
+          props.titleNote ? `${noteId} ${summaryId}` : summaryId
+        }
         onClick={() => props.onToggle()}
       />
       <div class="ov-row-head">
         {props.icon}
-        <h3 id={titleId} class="ov-row-title">
-          {props.title}
-          <Show when={props.qualifier}>
-            {(qualifier) => (
-              <>
-                {" "}
-                <span class="qualifier">{qualifier()}</span>
-              </>
-            )}
-          </Show>
-        </h3>
+        <Show when={props.titleNote} fallback={heading()}>
+          {(note) => (
+            <div class="ov-row-title">
+              {heading()}{" "}
+              <span id={noteId} class="qualifier">
+                {note()}
+              </span>
+            </div>
+          )}
+        </Show>
         <span
           id={summaryId}
           class={[
@@ -167,7 +185,7 @@ export function RowBlock(props: {
             { literal: props.literal },
           ]}
           translate={props.literal ? "no" : undefined}
-          title={props.summary}
+          title={typeof props.summary === "string" ? props.summary : undefined}
         >
           {props.summary}
         </span>
@@ -178,7 +196,12 @@ export function RowBlock(props: {
           <ChevronDown />
         </span>
       </div>
-      <div id={panelId} class="ov-row-panel" hidden={!props.expanded}>
+      <div
+        id={panelId}
+        class="ov-row-panel"
+        hidden={!props.expanded}
+        ref={(panel) => props.panelRef?.(panel)}
+      >
         {props.children}
       </div>
       {props.outside}

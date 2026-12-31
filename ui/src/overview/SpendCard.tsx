@@ -4,10 +4,17 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
+  onSettled,
   useContext,
 } from "solid-js";
 import { modelIdAttributes } from "../clients/model-name";
-import { ChevronRight, DatabaseIcon, QuestionIcon } from "../shell/icons";
+import {
+  ChevronDown,
+  ChevronRight,
+  DatabaseIcon,
+  QuestionIcon,
+} from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { usageHref } from "../usage/address";
@@ -22,8 +29,55 @@ const usage = strings.usage;
 const modelsShown = 3;
 /** The maximum breakdown size supported by the core. */
 const allModels = 1_000;
+const previewLengths = [modelsShown, 2, 1, 0];
 
-export function SpendCard(props: { projectId: string; open: boolean }) {
+function ModelPreview(props: { names: readonly string[]; remaining: number }) {
+  const labels = createMemo(() =>
+    previewLengths.map((length) => {
+      const names = props.names.slice(0, length);
+      const remaining = props.remaining + props.names.length - names.length;
+      return [
+        ...names,
+        ...(remaining ? [text.moreModels(remaining)] : []),
+      ].join(" · ");
+    }),
+  );
+  const [index, setIndex] = createSignal(previewLengths.length - 1);
+  let line!: HTMLSpanElement;
+
+  onSettled(() => {
+    const options = [...line.querySelectorAll("[data-model-preview]")];
+    const measure = () => {
+      const available = line.getBoundingClientRect().width;
+      const fitting = options.findIndex(
+        (option) => option.getBoundingClientRect().width <= available,
+      );
+      setIndex(fitting < 0 ? options.length - 1 : fitting);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(line);
+    for (const option of options) observer.observe(option);
+    measure();
+    onCleanup(() => observer.disconnect());
+  });
+
+  return (
+    <span class="ov-spend-model-preview" ref={(element) => (line = element)}>
+      <span aria-hidden="true" class="ov-spend-model-measure">
+        <For each={previewLengths}>
+          {(_, index) => <span data-model-preview={labels()[index()]} />}
+        </For>
+      </span>
+      <span title={labels()[0]}>{labels()[index()]}</span>
+    </span>
+  );
+}
+
+export function SpendCard(props: {
+  projectId: string;
+  open: boolean;
+  onPanelHeight: (height: number) => void;
+}) {
   const source = useContext(UsageSourceContext);
   const [expanded, setExpanded] = createSignal(false);
   const [all, setAll] = createSignal(false);
@@ -62,19 +116,30 @@ export function SpendCard(props: { projectId: string; open: boolean }) {
     const key = spent()?.rows.find((row) => row.key.kind === "rest")?.key;
     return key?.kind === "rest" ? key.rows : 0;
   };
-  const summary = () => {
-    const total = spent()?.total;
-    if (!total) return without();
-    const tokens = text.tokens(total.counted_tokens);
-    return expanded()
-      ? tokens
-      : [
-          tokens,
-          ...models()
-            .slice(0, modelsShown)
-            .map((row) => keyLabel(row.key)),
-        ].join(" · ");
-  };
+  const names = createMemo(() =>
+    models()
+      .slice(0, modelsShown)
+      .map((row) => keyLabel(row.key)),
+  );
+  const otherModels = () => models().length - names().length + hidden();
+  const hasModels = () => names().length + otherModels() > 0;
+  let panel!: HTMLDivElement;
+  let totalLine!: HTMLSpanElement;
+
+  onSettled(() => {
+    const measure = () => {
+      const height = panel.getBoundingClientRect().height;
+      const closedModelLine = hasModels()
+        ? totalLine.getBoundingClientRect().height
+        : 0;
+      props.onPanelHeight(height > 0 ? height - closedModelLine : 0);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(panel);
+    observer.observe(totalLine);
+    measure();
+    onCleanup(() => observer.disconnect());
+  });
   const without = () => {
     const problem = watch.problem();
     if (problem) return usage.problems[problem];
@@ -87,10 +152,25 @@ export function SpendCard(props: { projectId: string; open: boolean }) {
       area="spend"
       icon={<DatabaseIcon />}
       title={text.title}
-      qualifier={text.period}
-      summary={summary()}
+      titleNote={text.period}
+      summary={
+        <>
+          <span
+            class="ov-spend-token-total"
+            ref={(element) => (totalLine = element)}
+          >
+            <Show when={spent()} fallback={without()}>
+              {(result) => text.tokens(result().total.counted_tokens)}
+            </Show>
+          </span>
+          <Show when={!expanded() && hasModels()}>
+            <ModelPreview names={names()} remaining={otherModels()} />
+          </Show>
+        </>
+      }
       expanded={expanded()}
       onToggle={() => setExpanded((open) => !open)}
+      panelRef={(element) => (panel = element)}
       end={
         <a
           class="ov-link"
@@ -122,7 +202,7 @@ export function SpendCard(props: { projectId: string; open: boolean }) {
                         aria-controls={helpId}
                         onClick={() => setPriceHelp((open) => !open)}
                       >
-                        {text.apiPrices}
+                        <span>{text.apiPrices}</span>
                         <QuestionIcon />
                       </button>
                     </th>
@@ -216,7 +296,10 @@ export function SpendCard(props: { projectId: string; open: boolean }) {
                 </p>
               </Show>
               <details class="ov-spend-details">
-                <summary>{text.details}</summary>
+                <summary>
+                  <ChevronDown />
+                  {text.details}
+                </summary>
                 <TokenKinds tokens={total().tokens} />
                 <p class="muted">{text.cacheNote}</p>
               </details>

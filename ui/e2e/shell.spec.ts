@@ -28,8 +28,8 @@ const blocks = [
   "Лимиты проекта",
   "Worktree",
   "Нагрузка (ПК)",
+  "Расход",
   "Деплой (сервер)",
-  "Модели",
 ];
 
 /** The button that opens a block in place; it lies under the whole block. */
@@ -977,14 +977,7 @@ for (const { width, height } of [
     }) => {
       await openOverview(page, lotos);
       const grid = page.locator(".ov-grid");
-      for (const area of [
-        "ci",
-        "worktree",
-        "load",
-        "deploy",
-        "models",
-        "spend",
-      ]) {
+      for (const area of ["ci", "worktree", "load", "deploy", "spend"]) {
         const card = grid.locator(`.ov-${area}`);
         const button = card.locator(".ov-disclosure-hit");
         await button.focus();

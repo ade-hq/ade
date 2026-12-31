@@ -5776,6 +5776,7 @@ export const en = {
       title: "Usage",
       period: "last 7 days",
       modelShare: "Model / share",
+      moreModels: (count: number) => `${numbers.format(count)} more`,
       apiPrices: "At API prices",
       priceHelp:
         "What this work would cost at API prices. This is not a bill: a subscription is paid separately.",
