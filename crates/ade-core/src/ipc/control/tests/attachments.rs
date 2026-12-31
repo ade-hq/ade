@@ -362,7 +362,7 @@ async fn native_image(working: bool) {
     git(&core, None);
     let mut owner = window(&core).await;
     let tab = Tab::start(&core, &mut owner, Some(json!(["text", "image"])), working).await;
-    tab.draft(&mut owner, b"unsent draft");
+    tab.draft(&mut owner, b"unsent draft").await;
     let invalid = call(
         &mut owner,
         OP,
@@ -440,10 +440,10 @@ async fn after_enter_the_same_receipt_needs_a_fresh_insert_press() {
     git(&core, None);
     let mut owner = window(&core).await;
     let tab = Tab::start(&core, &mut owner, None, false).await;
-    tab.draft(&mut owner, b"first draft");
+    tab.draft(&mut owner, b"first draft").await;
     let upload = stage(&mut owner, &tab, "note.txt", b"read this note").await;
-    tab.draft(&mut owner, b"\r");
-    tab.draft(&mut owner, b"new draft");
+    tab.draft(&mut owner, b"\r").await;
+    tab.draft(&mut owner, b"new draft").await;
     let receipt = finish(&mut owner, &upload).await;
     let automatic = call(&mut owner, OP, tab.insert(&upload, false, false)).await;
     refused(&automatic, "attachment_draft");

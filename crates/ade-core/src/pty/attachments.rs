@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 use ade_platform::{CanonicalPath, FileId};
 use serde_json::json;
 
-use super::{InputCompletion, Manager, Result, State, WaitReason, enter, input, terminal};
+use super::{InputCompletion, Manager, Result, State, WaitReason, enter, terminal};
 use crate::{
     events::ConnectionId,
     ipc::{error, internal},

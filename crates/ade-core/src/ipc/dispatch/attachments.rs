@@ -602,7 +602,7 @@ impl Selection {
         let sample = data.len().min(32 - staged.header.len());
         staged.header.extend_from_slice(&data[..sample]);
         if let Err(error) = check_image_size(&staged.header, entry.declared.size)
-            .and_then(|()| staged.file.write_all(&data).map_err(|_| storage()))
+            .and_then(|_| staged.file.write_all(&data).map_err(|_| storage()))
         {
             entry.state = State::Cancelled;
             return Err(error);
