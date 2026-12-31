@@ -457,7 +457,7 @@ async fn a_press_after_the_stop_asks_once_and_starts_at_once_with_room() {
         if road == Road::Resume {
             assert_eq!(launch.session, scene.first.session);
             assert!(
-                launch.args.last().unwrap().contains("ade mail inbox"),
+                first_message(&launch).unwrap().contains("ade mail inbox"),
                 "room lets the letter go along: {:?}",
                 launch.args
             );
@@ -476,7 +476,7 @@ async fn room_asked_for_after_the_stop_starts_at_once_without_another_question()
     let answer = scene.press(&press).await;
     let launch = scene.started_once(&answer);
     assert_eq!(scene.program.questions(), asked);
-    assert!(launch.args.last().unwrap().contains("ade mail inbox"));
+    assert!(first_message(&launch).unwrap().contains("ade mail inbox"));
 }
 
 /// Codex was asked before the stop and answered after it. The question counts, not the answer.
@@ -1122,7 +1122,7 @@ async fn a_press_on_claude_after_a_yes_asks_again_until_that_agent_has_had_a_tur
         let mut peer = verified_claude(&core, terminal, &launch, true).await;
         let mut args = stop(&resumed);
         if works {
-            let told = launch.args.last().unwrap();
+            let told = first_message(&launch).unwrap();
             assert!(told.contains("ade mail inbox"), "{told}");
             let prompt = json!({"hook_event_name":"UserPromptSubmit",
                 "session_id":launch.session, "prompt":told});

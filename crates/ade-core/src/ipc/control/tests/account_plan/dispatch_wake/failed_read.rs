@@ -187,7 +187,7 @@ async fn a_good_answer_after_a_failed_question_opens_the_account_to_a_resume() {
     assert_eq!(launch.session, first.session);
     assert!(launches.try_recv().is_err(), "one press starts once");
     assert!(
-        launch.args.last().unwrap().contains("ade mail inbox"),
+        first_message(&launch).unwrap().contains("ade mail inbox"),
         "{:?}",
         launch.args
     );

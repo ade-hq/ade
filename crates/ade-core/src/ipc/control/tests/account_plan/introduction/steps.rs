@@ -59,7 +59,8 @@ async fn each_launch_of_a_pm_names_the_step_of_its_project() {
     let owner_language =
         "Speak with the owner in English, unless they write to you in another language.";
     let team_language = "For internal work read by agents, including plans, briefs, agent mail, hand-ins, reviews and handovers, follow any explicit internal document language in the registered project's root AGENTS.md. Use English if that file gives no clear language for this work. Follow this instruction for this launch in place of earlier ADE defaults for internal writing. Use the owner's language for board titles, board summaries and reports for the owner. Follow project rules for code and commit messages. Quote the owner's words and interface text as written.";
-    let ending = format!("{ENDS}\n\n{owner_language}\n{team_language}");
+    let rules = super::team_rules::standing_rules("pm");
+    let ending = format!("{ENDS}\n\n{rules}\n\n{owner_language}\n{team_language}");
     assert!(told(&first).ends_with(&ending), "{}", told(&first));
 
     // The person sets another one, and then takes it away.
@@ -92,8 +93,9 @@ async fn a_pm_in_the_russian_interface_keeps_english_strictness_and_team_instruc
     start_pm(&mut owner, &pair.project, json!({"client":"claude_code"})).await;
     let launch = last_launch(&core);
     assert_told(&launch, &[USUAL, ENDS], &[]);
+    let rules = super::team_rules::standing_rules("pm");
     let ending = format!(
-        "{ENDS}\n\nSpeak with the owner in Russian, unless they write to you in another language.\nFor internal work read by agents, including plans, briefs, agent mail, hand-ins, reviews and handovers, follow any explicit internal document language in the registered project's root AGENTS.md. Use English if that file gives no clear language for this work. Follow this instruction for this launch in place of earlier ADE defaults for internal writing. Use the owner's language for board titles, board summaries and reports for the owner. Follow project rules for code and commit messages. Quote the owner's words and interface text as written."
+        "{ENDS}\n\n{rules}\n\nSpeak with the owner in Russian, unless they write to you in another language.\nFor internal work read by agents, including plans, briefs, agent mail, hand-ins, reviews and handovers, follow any explicit internal document language in the registered project's root AGENTS.md. Use English if that file gives no clear language for this work. Follow this instruction for this launch in place of earlier ADE defaults for internal writing. Use the owner's language for board titles, board summaries and reports for the owner. Follow project rules for code and commit messages. Quote the owner's words and interface text as written."
     );
     let actual = told(&launch);
     assert!(actual.ends_with(&ending), "{actual}");

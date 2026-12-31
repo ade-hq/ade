@@ -644,6 +644,11 @@ fn answer_opencode(
     );
 }
 
+pub(in crate::ipc::control::tests::account_plan) fn standing_rules(kind: &str) -> String {
+    let text = rule_text(kind);
+    text.rsplit_once("\n\n").unwrap().0.to_owned()
+}
+
 fn rule_text(kind: &str) -> String {
     let texts: std::collections::BTreeMap<String, Vec<String>> = serde_json::from_str(
         include_str!("../../../../../../../../ui/src/i18n/introductions/en.json"),
@@ -744,14 +749,14 @@ async fn a_brief_from_a_pm_is_not_saved_even_if_it_looks_like_rules() {
     let (mut caller, _) = core.capability(&last_launch(&core)).await;
     let brief = format!(
         "{}\n\nCheck the logs for this task only.",
-        rule_text("lead")
+        rule_text("worker")
     );
     let answer = caller
         .mutation(
             "agent.start",
             json!({
-                "project_id":pair.project, "role":{"key":"lead","title":"Lead"},
-                "control":{"set":"lead"}, "client":"claude_code", "cwd":{"kind":"project"},
+                "project_id":pair.project, "role":{"key":"worker","title":"Worker"},
+                "control":{"set":"worker"}, "client":"claude_code", "cwd":{"kind":"project"},
                 "account_id":pair.first.id, "prompt":brief
             }),
             Uuid::now_v7(),
@@ -946,6 +951,8 @@ async fn a_promoted_worker_gets_lead_rules_once_without_rewriting_its_saved_text
     assert_eq!(saved_text(&core, worker).as_deref(), Some(saved.as_str()));
     let terminal = &worker["terminal"];
     let mut peer = verified_claude(&core, terminal, &original, false).await;
+    super::super::open_wait::turn(&mut peer, terminal, &original, None).await;
+    super::super::open_wait::ended(&core, terminal, 1).await;
     idle(&core, &mut peer, terminal, &original).await;
     let service = core.service();
     service

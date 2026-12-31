@@ -109,8 +109,25 @@ async fn only_a_role_of_a_team_in_claudes_terminal_gets_the_lines_with_its_first
         "cwd": {"kind": "project"}, "control": {"set": "lead"}, "prompt": "Read your rules."});
     ok(&owner.mutation("agent.start", args, Uuid::now_v7()).await);
     let launch = codex.recv_timeout(BOUND).unwrap();
+    let rules = super::introduction::team_rules::standing_rules("lead");
+    let mut args = launch.args.clone();
+    for arg in &mut args {
+        if arg.starts_with("developer_instructions=") {
+            let table = toml::from_str::<toml::Table>(arg).unwrap();
+            *arg = table["developer_instructions"].as_str().unwrap().to_owned();
+        }
+    }
+    assert_eq!(
+        args.iter()
+            .map(|arg| arg.matches(&rules).count())
+            .sum::<usize>(),
+        1
+    );
+    for arg in &mut args {
+        *arg = arg.replace(&rules, "");
+    }
     assert!(
-        !launch.args.iter().any(|arg| arg.contains("ade event wait")),
+        !args.iter().any(|arg| arg.contains("ade event wait")),
         "{:?}",
         launch.args
     );
@@ -153,7 +170,12 @@ async fn the_new_session_of_a_leads_handover_gets_the_lines_at_its_end() {
 const WAIT: &str = "ade event wait";
 
 /// A turn of the session, whose end names `command` as the client's background work.
-async fn turn(peer: &mut Client, terminal: &Value, launch: &Launch, command: Option<&str>) {
+pub(super) async fn turn(
+    peer: &mut Client,
+    terminal: &Value,
+    launch: &Launch,
+    command: Option<&str>,
+) {
     let session = &launch.session;
     let prompt = json!({"hook_event_name": "UserPromptSubmit", "session_id": session,
         "prompt": "Take ALPHA-1"});
@@ -167,7 +189,7 @@ async fn turn(peer: &mut Client, terminal: &Value, launch: &Launch, command: Opt
     hook(peer, terminal, "Stop", stop).await;
 }
 
-async fn ended(core: &Core, terminal: &Value, generation: u64) {
+pub(super) async fn ended(core: &Core, terminal: &Value, generation: u64) {
     let terminal = json!({"id": terminal["id"], "generation": generation});
     wait("the end of the turn", || {
         (!adapter(core, &terminal)?["last_stop"].is_null()).then_some(())

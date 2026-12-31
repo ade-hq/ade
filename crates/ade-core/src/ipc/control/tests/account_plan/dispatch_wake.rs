@@ -1479,7 +1479,7 @@ async fn codex_keeps_its_unread_task_at_its_own_limit_on_resume() {
     }
     let (continued, launch) = team.resume(&held, &launches).await;
     assert_eq!(launch.session, first.session);
-    let line = launch.args.last().unwrap();
+    let line = first_message(&launch).unwrap();
     assert!(
         line.starts_with("adehq: ") && line.contains("ade mail inbox"),
         "{line}"
@@ -1522,7 +1522,7 @@ async fn codex_does_not_keep_mail_unread_for_a_limit_from_an_older_rollout_turn(
         .await;
     assert_eq!(launch.session, first.session);
     assert!(
-        launch.args.last().unwrap().contains("ade mail inbox"),
+        first_message(&launch).unwrap().contains("ade mail inbox"),
         "an old rollout must not keep the new generation's task unread: {:?}",
         launch.args
     );
@@ -1748,7 +1748,7 @@ async fn codex_brings_held_mail_on_a_yes_and_later_mail_needs_room() {
     );
     let (_, launch) = team.resume(&waiting, &launches).await;
     assert_eq!(launch.session, first.session);
-    assert!(launch.args.last().unwrap().contains("ade mail inbox"));
+    assert!(first_message(&launch).unwrap().contains("ade mail inbox"));
 }
 
 async fn claude_stops_without_a_date(core: &Core, team: &mut Team) -> (Account, Value, Client) {
@@ -1889,7 +1889,7 @@ async fn claude_without_a_quota_reader_offers_a_personal_resume_with_mail() {
                 .starts_with("limit_undated:manual:")
         );
         let (launched, resume) = team.resume(&worker, &core.launches).await;
-        assert!(resume.args.last().unwrap().contains("ade mail inbox"));
+        assert!(first_message(&resume).unwrap().contains("ade mail inbox"));
         assert!(launched["unread_dispatch_after_reset"].is_null());
         assert_eq!(
             shared.lock().unwrap().limits_asked_at(&account.id).unwrap(),
@@ -1927,7 +1927,7 @@ async fn a_pm_resume_does_not_promise_automatic_mail_without_a_quota_reader() {
     let resumed = pm.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     let waiting = ok(&resumed);
     let launch = core.launches.recv_timeout(BOUND).unwrap();
-    assert!(!launch.args.last().unwrap().contains("ade mail inbox"));
+    assert!(!first_message(&launch).is_some_and(|text| text.contains("ade mail inbox")));
     assert_eq!(
         waiting["unread_dispatch_after_reset"],
         json!({"by_itself":false}),
@@ -1946,7 +1946,7 @@ async fn claude_undated_stop_on_a_key_account_resumes_with_its_letter() {
     ok(&dispatch(&mut team.owner, args).await);
     let (launched, resume) = team.resume(&worker, &core.launches).await;
     assert!(
-        resume.args.last().unwrap().contains("ade mail inbox"),
+        first_message(&resume).unwrap().contains("ade mail inbox"),
         "the key account receives the letter with its first prompt"
     );
     assert!(launched["unread_dispatch_after_reset"].is_null());
@@ -2009,7 +2009,7 @@ async fn a_person_resumes_readerless_claude_with_its_queued_letter() {
     ok(&dispatch(&mut team.owner, args).await);
     let (launched, resume) = team.resume(&worker, &core.launches).await;
     assert!(
-        resume.args.last().unwrap().contains("ade mail inbox"),
+        first_message(&resume).unwrap().contains("ade mail inbox"),
         "a person's start releases the letter when the account cannot be asked"
     );
     assert!(launched["unread_dispatch_after_reset"].is_null());
@@ -2054,7 +2054,7 @@ async fn a_manual_codex_resume_asks_for_room_at_the_press() {
     let before = questions.load(Ordering::SeqCst);
     let (launched, resume) = team.resume(&worker, &launches).await;
     assert!(
-        resume.args.last().unwrap().contains("ade mail inbox"),
+        first_message(&resume).unwrap().contains("ade mail inbox"),
         "the answer asked at the press releases the queued letter"
     );
     assert!(launched["unread_dispatch_after_reset"].is_null());
@@ -2266,7 +2266,7 @@ async fn codex_does_not_hold_mail_after_a_later_successful_turn() {
         .await;
     assert!(ok(&dispatch(&mut team.owner, args).await)["assignment_id"].is_string());
     let (resumed, launch) = team.resume(&waiting, &launches).await;
-    assert!(launch.args.last().unwrap().contains("ade mail inbox"));
+    assert!(first_message(&launch).unwrap().contains("ade mail inbox"));
     assert!(resumed["unread_dispatch_after_reset"].is_null());
 }
 
@@ -2651,7 +2651,7 @@ async fn sending_a_terminal_line_at_an_undated_limit_asks_for_room() {
         );
         if room {
             let (_, resumed) = team.resume(&worker, &launches).await;
-            assert!(resumed.args.last().unwrap().contains("ade mail inbox"));
+            assert!(first_message(&resumed).unwrap().contains("ade mail inbox"));
             assert_eq!(
                 questions.load(Ordering::SeqCst),
                 before + 1,
