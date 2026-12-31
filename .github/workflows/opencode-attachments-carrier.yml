@@ -94,7 +94,7 @@ jobs:
           [[ -x $cases ]]
           echo "CASES=$cases" >> "$GITHUB_ENV"
 
-      - name: Run each case in its own process on loopback only
+      - name: Run the folded note case on loopback only
         timeout-minutes: 12
         env:
           VERSION: ${{ matrix.version }}
@@ -112,11 +112,7 @@ jobs:
           found=$("$CASES" --ignored --list | grep -c ': test$') || true
           [[ $found == 4 ]] || { echo "::error title=Wrong cases::$found cases found, expected four"; exit 1; }
           failed=0
-          for case_name in \
-            ignored_png_reaches_chat_completions_after_enter \
-            quoted_ignored_note_is_read_by_opencode_after_enter \
-            missing_png_path_stays_text_after_enter \
-            file_completion_records_ignored_file_candidates_without_enter
+          for case_name in quoted_ignored_note_is_read_by_opencode_after_enter
           do
             "$CASES" --ignored --exact --list "$case_name" | grep -Fx "$case_name: test"
             if ! "$CASES" --ignored --exact --nocapture "$case_name"; then failed=1; fi

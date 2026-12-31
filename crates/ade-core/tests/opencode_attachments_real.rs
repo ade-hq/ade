@@ -559,7 +559,7 @@ fn quoted_ignored_note_is_read_by_opencode_after_enter() {
     let mut draft = Draft::open(false);
     let quoted = format!("'{}'", draft.absolute(NOTE));
     draft.paste(&format!("{READ_NOTE} {quoted}"));
-    draft.show("Quoted note draft before Enter", &[READ_NOTE]);
+    draft.show("Folded note draft before Enter", &["[Pasted ~1 lines]"]);
     draft.still_a_draft();
 
     let (first, followup) = draft.submit(READ_NOTE, true);
