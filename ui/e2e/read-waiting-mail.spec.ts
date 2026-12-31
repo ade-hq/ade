@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { shot } from "./support/core-build";
 import {
+  accounts,
   addControlCore,
   ago,
   controlRequests,
@@ -47,6 +48,13 @@ const candidate = {
     },
   ],
 };
+const mailboxRoles = roles.map((role) =>
+  role.id === workerRole
+    ? { ...role, control: { ...role.control!, set: "lead" as const } }
+    : role.id === leadRole
+      ? { ...role, terminal_id: null }
+      : role,
+);
 
 async function setup(
   page: Page,
@@ -85,13 +93,7 @@ async function setup(
     ...(result === "no_account" || result === "draft_possible"
       ? { holdRelaunch: true as const }
       : {}),
-    roles: roles.map((role) =>
-      role.id === workerRole
-        ? { ...role, control: { ...role.control!, set: "lead" } }
-        : role.id === leadRole
-          ? { ...role, terminal_id: null }
-          : role,
-    ),
+    roles: mailboxRoles,
   });
 }
 
@@ -405,6 +407,90 @@ test("ADE-1188 mailbox result after cancelling the limit question @webkit", asyn
     "a cancelled press cannot report a mailbox restart",
   ).toHaveCount(0);
 });
+
+for (const [language, button, warning] of [
+  [
+    "ru",
+    "Дать прочитать",
+    "Не удалось подтвердить, что работа спишется с подписки. Проверьте вход в «Аккаунтах» или начните новый разговор.",
+  ],
+  [
+    "en",
+    "Have it read them",
+    "Could not confirm that this work is paid by the subscription. Check the sign-in in Accounts or start a new conversation.",
+  ],
+] as const) {
+  test(`ADE-1211 the Codex mailbox limit question gives the next step in ${language}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page.addInitScript(
+      (locale) => localStorage.setItem("ade.ui.language.v1", locale),
+      language,
+    );
+    const tab = {
+      ...candidate,
+      agent: {
+        ...candidate.agent,
+        client: "codex" as const,
+        session: { ...candidate.agent.session, client: "codex" as const },
+      },
+      accounts: candidate.accounts.map((account) => ({
+        ...account,
+        client: "codex" as const,
+      })),
+    };
+    const { waiting } = nothingWaits();
+    await addControlCore(page, {
+      available: true,
+      sessions: [],
+      approvals: [],
+      consents: [],
+      terminals: [tab],
+      waiting: { ...waiting, terminals: [tab] },
+      roles: mailboxRoles,
+      accounts: accounts.map((account) =>
+        account.id === mainAccount ? { ...account, client: "codex" } : account,
+      ),
+      launches: ["started"],
+      fullLimit: {
+        account: mainAccount,
+        readAt: ago(1),
+        fresh: true,
+        paidElsewhere: { kind: "way" },
+      },
+    });
+    await page.goto(
+      "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+    );
+    const header = page.locator(
+      ".terminal-head[data-compact] .role-tab-header",
+    );
+    await header.getByRole("button", { name: button, exact: true }).click();
+    const dialog = page.locator("dialog.full-limit-dialog[open]");
+    await expect(dialog.getByText(warning, { exact: true })).toBeVisible();
+    const cancel = dialog.getByRole("button", {
+      name: language === "ru" ? "Отмена" : "Cancel",
+      exact: true,
+    });
+    await expect(cancel).toBeFocused();
+    await cancel.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    expect(
+      (await controlRequests(page))
+        .filter(({ op }) => op === "agent.relaunch")
+        .map(({ args }) => args),
+    ).toEqual([
+      {
+        role_id: workerRole,
+        expect_generation: tab.generation,
+        session: "resume",
+        read_mail: tab.agent.session.id,
+        expect_account_id: mainAccount,
+      },
+    ]);
+  });
+}
 
 test("ADE-1188 mailbox result after a draft refusal beside the button and a new turn @webkit", async ({
   page,

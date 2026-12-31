@@ -220,7 +220,7 @@ export const antigravityCloudWarning = (account: Common_Account | undefined) =>
 export function conversationPayerWarning(
   payer: Common_PaidElsewhere | undefined,
   account: Common_Account | undefined,
-  start?: { client?: Common_AccountClient; resume: boolean },
+  start: { client?: Common_AccountClient; resume: boolean },
 ): string | undefined {
   if (!payer) return;
   if (
@@ -233,7 +233,7 @@ export function conversationPayerWarning(
     return;
   const words = strings.waiting.payer;
   const warning = words.unknown(payer);
-  if (payer.path || payer.variable || !start) return warning;
+  if (payer.path || payer.variable) return warning;
   const client = account?.client ?? start.client;
   const advice =
     client === "codex" && start.resume

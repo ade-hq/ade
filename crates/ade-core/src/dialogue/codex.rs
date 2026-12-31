@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ade_platform::{Paths, is_link, open_regular_canonical};
+use ade_platform::{CanonicalPath, Paths, is_link, open_regular_canonical};
 use serde_json::Value;
 
 use super::{Items, Located, Source, at};
@@ -243,7 +243,7 @@ pub(crate) fn find_session_meta(
         let result = (|| match confined {
             Some(paths) => {
                 let canonical = paths.canonicalize(path).map_err(io::Error::other)?;
-                if canonical.as_path() != path {
+                if !matches_confined_path(&canonical, path) {
                     return Err(io::Error::other("The Codex rollout changed location"));
                 }
                 read_session_meta(open_regular_canonical(&canonical)?)
@@ -280,6 +280,20 @@ enum MetaSearch {
     Found(PathBuf, Value),
     Missing,
     Incomplete,
+}
+
+fn matches_confined_path(canonical: &CanonicalPath, expected: &Path) -> bool {
+    // The expected location must keep its directory names. Resolving links again
+    // on that side would accept a directory that now redirects outside the tree.
+    #[cfg(windows)]
+    let expected = match expected
+        .to_str()
+        .and_then(|path| ade_platform::portable::paths::strip_final_path(path).ok())
+    {
+        Some(path) => Path::new(path),
+        None => return false,
+    };
+    canonical.as_path() == expected
 }
 
 fn find_with_meta(
@@ -322,7 +336,7 @@ fn collect(
         && !(fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
             && paths
                 .canonicalize(folder)
-                .is_ok_and(|path| path.as_path() == folder))
+                .is_ok_and(|path| matches_confined_path(&path, folder)))
     {
         return Ok(());
     }

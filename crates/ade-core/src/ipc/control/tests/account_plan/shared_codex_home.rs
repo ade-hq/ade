@@ -2761,6 +2761,7 @@ async fn waiting_for_a_routed_codex_replacement(by_plan: bool, change: RoutedCod
 
 mod linked_payer {
     use super::*;
+    #[cfg(unix)]
     use ade_platform::fake::fixture_file_symlink;
 
     #[derive(Clone, Copy, Debug)]
@@ -2770,7 +2771,10 @@ mod linked_payer {
         ForeignRow,
         ForeignRowWithoutRollout,
         ThirdDirectory,
+        #[cfg(unix)]
         LinkedRollout,
+        #[cfg(target_os = "linux")]
+        LinkedUserHome,
         MissingRollout,
         WrongRolloutId,
         Unlinked,
@@ -2790,8 +2794,37 @@ mod linked_payer {
         fs::write(path, format!("{meta}\n")).unwrap();
     }
 
+    fn link_directory(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        assert!(fixture_file_symlink(target, link).unwrap());
+        #[cfg(windows)]
+        {
+            let junction_paths = [link, target].map(|path| {
+                ade_platform::portable::paths::strip_final_path(path.to_str().unwrap())
+                    .unwrap()
+                    .replace('/', "\\")
+            });
+            let status = std::process::Command::new("cmd.exe")
+                .args(["/d", "/c", "mklink", "/J"])
+                .args(junction_paths)
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J {}", link.display());
+            assert!(ade_platform::is_junction(link, &link.symlink_metadata().unwrap()).unwrap());
+        }
+    }
+
     fn linked_history(core: &Core, account: &Account, session: &str, history: History) -> PathBuf {
-        let default = core.service().platform.paths.home().join(".codex");
+        let service = core.service();
+        let user_home = service.platform.paths.home();
+        #[cfg(target_os = "linux")]
+        if matches!(history, History::LinkedUserHome) {
+            let physical_home = user_home.with_file_name("physical-home");
+            fs::rename(user_home, &physical_home).unwrap();
+            link_directory(&physical_home, user_home);
+            assert_eq!(user_home.canonicalize().unwrap(), physical_home);
+        }
+        let default = user_home.join(".codex");
         fs::create_dir(&default).unwrap();
         fs::write(
             account.home.join("config.toml"),
@@ -2807,12 +2840,10 @@ mod linked_payer {
         if !matches!(history, History::Unlinked) {
             fs::create_dir_all(sessions.parent().unwrap()).unwrap();
             fs::rename(&original, &sessions).unwrap();
-            assert!(fixture_file_symlink(&sessions, &original).unwrap());
+            link_directory(&sessions, &original);
             for name in ["archived_sessions", "thread-writer-locks"] {
                 fs::create_dir(default.join(name)).unwrap();
-                assert!(
-                    fixture_file_symlink(&default.join(name), &account.home.join(name)).unwrap()
-                );
+                link_directory(&default.join(name), &account.home.join(name));
             }
         }
         let rollout = sessions.join(format!(
@@ -2864,6 +2895,7 @@ mod linked_payer {
             History::ForeignRowWithoutRollout | History::MissingRollout => {
                 fs::remove_file(&rollout).unwrap();
             }
+            #[cfg(unix)]
             History::LinkedRollout => {
                 let target = core.root.path().join(format!("rollout-{session}.jsonl"));
                 fs::rename(&rollout, &target).unwrap();
@@ -2875,9 +2907,6 @@ mod linked_payer {
     }
 
     async fn payer_at_a_limit(history: History, full: bool, subscription: bool) {
-        if ade_platform::host_os() == ade_platform::HostOs::Windows {
-            return;
-        }
         let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
         let launches = fake_codex(&core);
         let mut owner = core.owner().await;
@@ -2999,11 +3028,10 @@ mod linked_payer {
         assert_eq!(generation, automatic["expect_generation"].as_i64().unwrap());
         let absent = matches!(
             history,
-            History::MissingRollout
-                | History::ForeignRowWithoutRollout
-                | History::LinkedRollout
-                | History::WrongRolloutId
+            History::MissingRollout | History::ForeignRowWithoutRollout | History::WrongRolloutId
         );
+        #[cfg(unix)]
+        let absent = absent || matches!(history, History::LinkedRollout);
         let followup = if absent {
             fs::remove_file(&limit_file).unwrap();
             account.reading(&core, 20, now() + FIVE_HOURS);
@@ -3103,6 +3131,12 @@ mod linked_payer {
         payer_at_a_limit(History::OpenAi, true, true).await;
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_openai_history_omits_the_payer_when_the_user_home_is_a_symlink() {
+        payer_at_a_limit(History::LinkedUserHome, true, true).await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn linked_openai_history_omits_the_payer_at_an_unknown_limit() {
         payer_at_a_limit(History::OpenAi, false, true).await;
@@ -3128,6 +3162,7 @@ mod linked_payer {
         payer_at_a_limit(History::ThirdDirectory, true, false).await;
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn linked_history_does_not_prove_the_payer_through_a_rollout_link() {
         payer_at_a_limit(History::LinkedRollout, true, false).await;
@@ -3184,9 +3219,6 @@ mod linked_payer {
     }
 
     async fn replacement_at_a_pause(changes: bool) {
-        if ade_platform::host_os() == ade_platform::HostOs::Windows {
-            return;
-        }
         let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
         let launches = fake_codex(&core);
         let mut owner = core.owner().await;
