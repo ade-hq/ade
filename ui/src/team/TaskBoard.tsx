@@ -494,8 +494,14 @@ export function TaskBoard(props: {
         backlogPage,
       ),
     );
-  const shown = () =>
-    props.filters.view === "archived" ? archived() : active();
+  // ADE-77 (ui.md 3.1): each filter as a value of its own, since the filters
+  // arrive as a new object on every key: a key in the search re-runs nothing
+  // that reads only the others.
+  const view = createMemo(() => props.filters.view);
+  const assignee = createMemo(() => props.filters.assignee);
+  const label = createMemo(() => props.filters.label);
+  const query = createMemo(() => props.filters.query);
+  const shown = () => (view() === "archived" ? archived() : active());
   const assignees = createMemo(() => boardAssignees(shown()));
   const labels = createMemo(() =>
     [...new Set(shown().flatMap((task) => task.board?.labels ?? []))].sort(
@@ -512,11 +518,11 @@ export function TaskBoard(props: {
     }
     return byParent;
   });
-  const columnItems = (column: BoardStatus) =>
-    visible().filter((task) => boardStatus(task) === column);
+  const columnItems = (column: BoardStatus) => byColumn().get(column) ?? [];
   const visible = createMemo(() => {
-    const { assignee, label, query } = props.filters;
-    const term = query.trim().toLocaleLowerCase(strings.locale);
+    const chosen = assignee();
+    const tag = label();
+    const term = query().trim().toLocaleLowerCase(strings.locale);
     return shown()
       .filter((task) => {
         const people = task.board?.assignees ?? [];
@@ -525,29 +531,39 @@ export function TaskBoard(props: {
             `${task.id} ${task.title}`
               .toLocaleLowerCase(strings.locale)
               .includes(term)) &&
-          (!label || task.board?.labels.includes(label)) &&
-          (!assignee ||
-            (assignee === noAssignee
+          (!tag || task.board?.labels.includes(tag)) &&
+          (!chosen ||
+            (chosen === noAssignee
               ? people.length === 0
-              : people.some((person) => assigneeKey(person) === assignee)))
+              : people.some((person) => assigneeKey(person) === chosen)))
         );
       })
       .sort(boardOrder);
   });
-  const lanes = createMemo(() => ({
-    backlog: active()
-      .filter((task) => boardStatus(task) === "backlog")
-      .sort(boardOrder),
-    todo: active()
-      .filter((task) => boardStatus(task) === "todo")
-      .sort(boardOrder),
-    in_progress: active()
-      .filter((task) => boardStatus(task) === "in_progress")
-      .sort(boardOrder),
-    done: active()
-      .filter((task) => boardStatus(task) === "done")
-      .sort(boardOrder),
-  }));
+  // ADE-77 (ui.md 3.2): one pass over the shown tasks for all four columns.
+  const byColumn = createMemo(() => {
+    const lists = new Map<BoardStatus, Task[]>();
+    for (const task of visible()) {
+      const column = boardStatus(task);
+      const list = lists.get(column);
+      if (list) list.push(task);
+      else lists.set(column, [task]);
+    }
+    return lists;
+  });
+  // ADE-77 (ui.md 3.2): the lanes a card moves in, all four from one pass over
+  // the active tasks; the search does not touch them.
+  const lanes = createMemo(() => {
+    const lists: Record<BoardStatus, Task[]> = {
+      backlog: [],
+      todo: [],
+      in_progress: [],
+      done: [],
+    };
+    for (const task of active()) lists[boardStatus(task)].push(task);
+    for (const list of Object.values(lists)) list.sort(boardOrder);
+    return lists;
+  });
   const groups = createMemo(() => {
     const memberships = new Map<string, { label: string; tasks: Task[] }>();
     for (const task of visible()) {
