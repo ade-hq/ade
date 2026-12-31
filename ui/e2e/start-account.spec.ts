@@ -8945,6 +8945,68 @@ test(
 );
 
 test(
+  "ADE-1226 a plan changes client during a press and its next preview fails",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await addLateAnswers(page);
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      "en",
+      800,
+      {
+        previews: byPlan,
+        after: { ...byPlan, new: claudeByPlan },
+        accounts: [own, planned, claude],
+        terminal,
+        roles: [savedLegacyRole(terminal)],
+        refusals: [accountChanged(planned, claude)],
+      },
+      "terminals",
+      false,
+    );
+    const start = page.getByRole("button", {
+      name: view.role.start,
+      exact: true,
+    });
+    await expect(
+      page.locator(".stopped-role [data-launch-account]"),
+    ).toContainText(planned.label);
+    await holdAnswers(page, "agent.relaunch");
+    await start.click();
+    await answerIsLate(page);
+    const first = { session: "new", expect_account_id: planned.id };
+    await holdAnswers(page, planOp);
+    const point = await start.boundingBox();
+    if (!point) throw new Error("Start is missing");
+    await page.mouse.move(
+      point.x + point.width / 2,
+      point.y + point.height / 2,
+    );
+    await page.mouse.down();
+    await releaseNextAnswer(page);
+    await answerIsLate(page);
+    await expect(page.locator(".launch-refusal")).toContainText(claude.label);
+    await page.mouse.up();
+    await expect(start).toHaveAttribute("aria-disabled", "true");
+    expect(await view.relaunches()).toMatchObject([first]);
+    await page.evaluate((op) => {
+      const answers: { refused?: string[] } = Reflect.get(
+        window,
+        "ADE_LATE_ANSWERS",
+      );
+      answers.refused = [op];
+    }, planOp);
+    await releaseAnswers(page);
+    await expect(start).toBeEnabled();
+    const reads = await receivedTimes(page, planOp);
+    await start.click();
+    await expect.poll(() => receivedTimes(page, planOp)).toBeGreaterThan(reads);
+    expect(await view.relaunches()).toMatchObject([first]);
+  },
+);
+
+test(
   "ADE-1226 a fresh full plan still takes the ordinary limit question",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
@@ -9091,10 +9153,19 @@ test(
         },
       },
     };
+    const checkedAt = new Date(Date.now() - 600_000).toISOString();
     const next: Common_Account = {
       ...chosen,
       overage: "possible",
-      extra_charges: undefined,
+      extra_charges: {
+        source: "codex_credits",
+        checked_at: checkedAt,
+        last_known: {
+          source: "codex_credits",
+          checked_at: checkedAt,
+          overage: "possible",
+        },
+      },
     };
     const view = await open(
       page,
@@ -9113,10 +9184,9 @@ test(
       false,
     );
     const card = page.locator(".stopped-role");
-    const start = card.getByRole("button", {
-      name: view.role.resume,
-      exact: true,
-    });
+    const start = card
+      .getByRole("button", { name: view.role.resume, exact: true })
+      .or(card.getByRole("button", { name: view.role.start, exact: true }));
     const line = card.locator("[data-launch-account]");
     await expect(line).toContainText(legacyIncluded.label);
     await start.click();
@@ -9154,7 +9224,12 @@ test(
   },
 );
 
-for (const refused of ["new", "resume", "replace"] as const) {
+for (const refused of [
+  "new",
+  "resume",
+  "replace",
+  "replace without a pack",
+] as const) {
   test(
     `ADE-1226 a refused ${refused} launch leaves the other start on its own payer`,
     { tag: ["@chromium", "@nightly-webkit"] },
@@ -9215,6 +9290,11 @@ for (const refused of ["new", "resume", "replace"] as const) {
       await expect(line).toContainText(saved.label);
       await expect(cost).toHaveText(view.words.paidStart);
       if (refused === "replace") {
+        await answerWith(
+          page,
+          "account.resolve",
+          resolvedLaunch(replacement, "client_default"),
+        );
         await view.openMenu();
         await view.menu
           .getByRole("button", { name: view.handover.menu, exact: true })
@@ -9224,17 +9304,9 @@ for (const refused of ["new", "resume", "replace"] as const) {
           .getByRole("combobox", { name: view.handover.client, exact: true })
           .click();
         await page.getByRole("option", { name: "Claude Code" }).click();
-        await holdAnswers(page, "account.resolve");
-        await form
-          .getByRole("radio", { name: view.handover.fresh, exact: true })
-          .check();
-        await answerIsLate(page);
-        await answerWith(
-          page,
-          "account.resolve",
-          resolvedLaunch(replacement, "client_default"),
-        );
-        await releaseAnswers(page);
+        await expect(
+          form.getByRole("radio", { name: view.handover.fresh, exact: true }),
+        ).toBeChecked();
         const submit = form.getByRole("button", {
           name: view.handover.submit,
           exact: true,
@@ -9244,7 +9316,40 @@ for (const refused of ["new", "resume", "replace"] as const) {
         );
         await holdAnswers(page, "account.resolve");
         await submit.click();
-        await expect(page.locator(".launch-refusal")).toContainText(next.label);
+        await expect(form.locator(".handover-refusal")).toContainText(
+          next.label,
+        );
+        await answerWith(
+          page,
+          "account.resolve",
+          resolvedLaunch(next, "project"),
+        );
+        await releaseAnswers(page);
+        await form
+          .getByRole("button", { name: view.role.cancel, exact: true })
+          .click();
+        await expect(form).toHaveCount(0);
+      } else if (refused === "replace without a pack") {
+        await view.openMenu();
+        await view.menu
+          .getByRole("button", { name: view.handover.menu, exact: true })
+          .click();
+        const form = page.locator(".handover-panel");
+        await expect(
+          form.getByRole("radio", { name: view.handover.fresh, exact: true }),
+        ).not.toBeChecked();
+        const submit = form.getByRole("button", {
+          name: view.handover.submit,
+          exact: true,
+        });
+        await expect(submit).toHaveAccessibleDescription(
+          new RegExp(saved.label),
+        );
+        await holdAnswers(page, "account.resolve");
+        await submit.click();
+        await expect(form.locator(".handover-refusal")).toContainText(
+          next.label,
+        );
         await answerWith(
           page,
           "account.resolve",
@@ -9276,11 +9381,16 @@ for (const refused of ["new", "resume", "replace"] as const) {
         );
       }
       const firstLaunch = {
-        session: refused === "resume" ? "resume" : "new",
+        session:
+          refused === "resume" || refused === "replace without a pack"
+            ? "resume"
+            : "new",
         expect_account_id: first.id,
         ...(refused === "replace" && { client: "claude_code" }),
       };
       expect(await view.relaunches()).toMatchObject([firstLaunch]);
+      if (refused === "replace without a pack")
+        expect((await view.relaunches())[0]).not.toHaveProperty("handover");
       if (refused === "resume") {
         await expect(line).toContainText(next.label);
         await answerWith(

@@ -1800,6 +1800,9 @@ function createRoleTab(props: RoleTabHeaderProps) {
       attempt.args.session !== session
     )
       return undefined;
+    // A plan can name a different client for a new session. The refusal
+    // still belongs to this press, even if its old preview named another.
+    if (session === "new" && accountPlan.enabled()) return error;
     const client = launchClient(session);
     const account = props.controls
       .accounts()
