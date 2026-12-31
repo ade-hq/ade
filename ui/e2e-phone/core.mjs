@@ -893,20 +893,30 @@ process.stdin.resume();
       }
       const files = [];
       if (existsSync(folder)) {
-        for (const name of (await readdir(folder)).sort()) {
-          const path = resolve(folder, name);
-          const check = spawnSync("git", ["check-ignore", "--", path], {
-            cwd: repo,
-            encoding: "utf8",
-          });
-          if (check.status !== 0 && check.status !== 1)
-            throw new Error("Could not check attachment ignore rules");
-          const ignored = check.status === 0 && check.stdout.trim() === path;
-          files.push({
-            name,
-            base64: (await readFile(path)).toString("base64"),
-            ignored,
-          });
+        // Publication can remove a partial between listing and reading it.
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            for (const name of (await readdir(folder)).sort()) {
+              const path = resolve(folder, name);
+              const check = spawnSync("git", ["check-ignore", "--", path], {
+                cwd: repo,
+                encoding: "utf8",
+              });
+              if (check.status !== 0 && check.status !== 1)
+                throw new Error("Could not check attachment ignore rules");
+              const ignored =
+                check.status === 0 && check.stdout.trim() === path;
+              files.push({
+                name,
+                base64: (await readFile(path)).toString("base64"),
+                ignored,
+              });
+            }
+            break;
+          } catch (error) {
+            if (error.code !== "ENOENT" || attempt === 3) throw error;
+            files.length = 0;
+          }
         }
       }
       return { draft, pastes, submissions, files };
