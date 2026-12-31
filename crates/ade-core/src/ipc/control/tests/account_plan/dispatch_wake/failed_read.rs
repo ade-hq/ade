@@ -130,6 +130,7 @@ async fn shown(owner: &mut Client, account: &Account) -> Value {
 async fn resume_after_a_failed_question(kind: Failure, old: i64) {
     let core = core("reading_min_interval_ms = 1\n");
     core.service().pty.test_queue_turn_gates();
+    core.service().pty.test_park_periodic_gate_checks();
     let (program, launches) = Program::start(&core, kind);
     let mut team = Team::start(&core).await;
     let (account, worker, first) = team.codex(&core, &launches).await;
@@ -164,6 +165,7 @@ async fn a_silent_codex_does_not_open_a_used_up_account_to_a_resume() {
 async fn a_good_answer_after_a_failed_question_opens_the_account_to_a_resume() {
     let core = core("reading_min_interval_ms = 1\n");
     core.service().pty.test_queue_turn_gates();
+    core.service().pty.test_park_periodic_gate_checks();
     let (program, launches) = Program::start(&core, Failure::NoNetwork);
     let mut team = Team::start(&core).await;
     let (account, worker, first) = team.codex(&core, &launches).await;
@@ -290,6 +292,7 @@ async fn used_up_without_a_reset(
     i64,
 ) {
     core.service().pty.test_queue_turn_gates();
+    core.service().pty.test_park_periodic_gate_checks();
     let (program, launches) = Program::start(core, Failure::NoNetwork);
     let mut team = Team::start(core).await;
     let (account, worker, first) = team.codex(core, &launches).await;
