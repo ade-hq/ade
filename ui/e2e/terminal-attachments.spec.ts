@@ -293,7 +293,7 @@ const file = {
   name: "Фото 'draft'\n.png",
   mimeType: "image/png",
   buffer: Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP9sAAAAASUVORK5CYII=",
+    "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAIAAACUgoPjAAAAEklEQVR4nGN4LuMvfzTCyPMqABMiA98JNQ7jAAAAAElFTkSuQmCC",
     "base64",
   ),
 };
@@ -368,11 +368,56 @@ async function frames(
   }
 }
 
+type TraceWindow = Window & { attachmentTrace: string[] };
+
+async function watchPhoto(page: Page) {
+  await page.addInitScript(() => {
+    const trace: string[] = [];
+    (window as unknown as TraceWindow).attachmentTrace = trace;
+    const decode = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = async function () {
+      if (!this.src.startsWith("blob:")) return decode.call(this);
+      trace.push("blob decode began");
+      try {
+        await decode.call(this);
+        trace.push("blob decode resolved");
+      } catch (error) {
+        trace.push("blob decode rejected");
+        throw error;
+      }
+    };
+    const read = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = async function () {
+      trace.push(`read began (${this.size} bytes)`);
+      try {
+        const bytes = await read.call(this);
+        trace.push(`read resolved (${bytes.byteLength} bytes)`);
+        return bytes;
+      } catch (error) {
+        trace.push("read rejected");
+        throw error;
+      }
+    };
+    document.addEventListener("securitypolicyviolation", (event) => {
+      trace.push(`policy refused ${event.effectiveDirective}`);
+    });
+    document.addEventListener(
+      "change",
+      (event) => {
+        if (event.target instanceof HTMLInputElement && event.target.files)
+          trace.push(`picker selected ${event.target.files.length} file(s)`);
+      },
+      true,
+    );
+  });
+}
+
 for (const language of ["en", "ru"] as const) {
   test(`attachments in the window in ${language} @webkit`, async ({
     page,
   }, info) => {
     const words = copy[language];
+    await watchPhoto(page);
     await open(page, language);
     const attach = page.getByRole("button", {
       name: words.attach,
@@ -383,7 +428,15 @@ for (const language of ["en", "ru"] as const) {
     const picker = page.waitForEvent("filechooser");
     await attach.click();
     await (await picker).setFiles(file);
-    await count(page, "part", 1);
+    try {
+      await count(page, "part", 1);
+    } finally {
+      const browser = await page.evaluate(
+        () => (window as unknown as TraceWindow).attachmentTrace,
+      );
+      const actions = (await history(page)).map((request) => request.action);
+      console.log(JSON.stringify({ language, browser, actions }));
+    }
     await expect(
       page.getByRole("progressbar", { name: words.progress }),
     ).toBeVisible();
