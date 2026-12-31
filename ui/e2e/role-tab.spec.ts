@@ -3987,6 +3987,176 @@ test.describe("account move", () => {
     };
   };
 
+  async function holdNewMoveTarget(page: Page, verified: boolean) {
+    const scene = await openRestoredMove(page, 390, [
+      subscription,
+      second,
+      third,
+    ]);
+    await expect.poll(() => receivedTimes(page, movePreview)).toBe(1);
+    await scene.picker.click();
+    await page.getByRole("option", { name: third.label, exact: true }).click();
+    await answerIsLate(page);
+    await answerWith(page, movePreview, { billing_route_verified: verified });
+    await expect(scene.picker).toHaveText(third.label);
+    await expect(scene.move).toBeDisabled();
+    await expect(scene.warning).toHaveCount(0);
+    const form = page.getByRole("form", {
+      name: "Перенести на другой аккаунт",
+    });
+    const checking = form.getByText("Проверяем доступность аккаунтов…", {
+      exact: true,
+    });
+    await expect(checking).toBeVisible();
+    await scene.move.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready);
+    return {
+      ...scene,
+      checking,
+      cancel: form.getByRole("button", { name: "Отмена", exact: true }),
+    };
+  }
+
+  const moveCenter = async (button: Locator) => {
+    const { x, y, width, height } = (await button.boundingBox())!;
+    return { x: x + width / 2, y: y + height / 2 };
+  };
+  const recordMoveClick = (button: Locator) =>
+    button.evaluate((element) => {
+      element.addEventListener(
+        "click",
+        () => document.documentElement.setAttribute("data-move-click", ""),
+        { once: true },
+      );
+    });
+  const followUpMoveEngines = {
+    type: "why-engines",
+    description:
+      "Both engines must deliver the real click and hold the layout.",
+  };
+
+  test(
+    "ADE-1092 payer follow-up B1 Move ignores a blurred press",
+    { tag: "@ade-1092-payer-follow", annotation: followUpMoveEngines },
+    async ({ page }) => {
+      const { checking, move, moves, picker, warning } =
+        await holdNewMoveTarget(page, true);
+      await recordMoveClick(move);
+      const before = await moveCenter(move);
+      expect(
+        await move.evaluate(
+          (button, { x, y }) =>
+            button.contains(document.elementFromPoint(x, y)),
+          before,
+        ),
+      ).toBe(true);
+      await page.mouse.move(before.x, before.y);
+      await page.mouse.down();
+      try {
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              window.dispatchEvent(new Event("blur"));
+              setTimeout(resolve, 0);
+            }),
+        );
+        await releaseAnswers(page);
+        await expect.poll(() => receivedTimes(page, movePreview)).toBe(2);
+        await expect(move).toBeEnabled();
+        // Keep the release on Move even if the pending row changed its position.
+        const after = await moveCenter(move);
+        await page.mouse.move(after.x, after.y);
+      } finally {
+        await page.mouse.up();
+      }
+      await expect(
+        page.locator("html"),
+        "The release clicked Move",
+      ).toHaveAttribute("data-move-click", "");
+      expect(
+        await sentTimes(page, "account.move"),
+        "The blurred Move press sends nothing on the late verified terms",
+      ).toBe(0);
+      await expect(picker).toHaveText(third.label);
+      await expect(checking).toHaveCount(0);
+      await expect(warning).toHaveCount(0);
+      await move.click();
+      expect(await moves(third)).toEqual([
+        {
+          terminal_id: terminalId,
+          expect_generation: restored.generation,
+          to_account_id: third.id,
+          expect_billing_route_verified: true,
+        },
+      ]);
+    },
+  );
+
+  for (const verified of [true, false]) {
+    test(
+      `ADE-1092 payer follow-up B2 Move controls stay put (${verified ? "verified" : "warning"})`,
+      { tag: "@ade-1092-payer-follow", annotation: followUpMoveEngines },
+      async ({ page }) => {
+        const { cancel, checking, move, moves, picker, warning } =
+          await holdNewMoveTarget(page, verified);
+        await recordMoveClick(move);
+        const point = await moveCenter(move);
+        await page.mouse.move(point.x, point.y);
+        await page.mouse.down();
+        try {
+          const before = {
+            move: await moveCenter(move),
+            cancel: await moveCenter(cancel),
+          };
+          await releaseAnswers(page);
+          await expect.poll(() => receivedTimes(page, movePreview)).toBe(2);
+          await page.evaluate(async () => {
+            for (let frame = 0; frame < 3; frame++)
+              await new Promise((done) => requestAnimationFrame(done));
+          });
+          const after = {
+            move: await moveCenter(move),
+            cancel: await moveCenter(cancel),
+          };
+          for (const button of ["move", "cancel"] as const) {
+            const { x, y } = before[button];
+            const next = after[button];
+            expect(
+              Math.hypot(next.x - x, next.y - y),
+              `${button} during the held press: (${x}, ${y}) to (${next.x}, ${next.y})`,
+            ).toBeLessThan(1);
+          }
+          await expect(checking).toBeVisible();
+          await expect(warning).toHaveCount(0);
+        } finally {
+          await page.mouse.up();
+        }
+        await expect(
+          page.locator("html"),
+          "The release clicked Move",
+        ).toHaveAttribute("data-move-click", "");
+        expect(
+          await sentTimes(page, "account.move"),
+          "The held Move press sends nothing",
+        ).toBe(0);
+        await expect(checking).toHaveCount(0);
+        if (verified) await expect(warning).toHaveCount(0);
+        else await expect(warning).toBeVisible();
+        await expect(picker).toHaveText(third.label);
+        await expect(move).toBeEnabled();
+        await move.click();
+        expect(await moves(third)).toEqual([
+          {
+            terminal_id: terminalId,
+            expect_generation: restored.generation,
+            to_account_id: third.id,
+            ...(verified && { expect_billing_route_verified: true }),
+          },
+        ]);
+      },
+    );
+  }
+
   for (const width of [390, 1440]) {
     test(`a move pressed as the core answers sends nothing before its billing warning is seen, ${width}px`, async ({
       page,

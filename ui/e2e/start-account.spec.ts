@@ -7509,6 +7509,104 @@ for (const reply of [
 }
 
 test(
+  "ADE-1092 payer follow-up B1 Start ignores a blurred press",
+  { tag: "@ade-1092-payer-follow", annotation: stoppedPayerEngines },
+  async ({ page }) => {
+    const op = "account.resolve";
+    const saved = legacyStopped(false);
+    const terminal = {
+      ...saved,
+      agent: { ...saved.agent, state: "ended" as const },
+    };
+    await page.clock.install();
+    await addLateAnswers(page, op);
+    const view = await open(
+      page,
+      "en",
+      390,
+      {
+        previews: byPlan,
+        terminal,
+        accounts: [legacyKey],
+        roles: [savedLegacyRole(terminal)],
+        unplanned: true,
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    const card = page.locator(".role-view-terminal .stopped-role");
+    const start = card.getByRole("button", {
+      name: view.role.start,
+      exact: true,
+    });
+    const account = card.locator("[data-launch-account]");
+    const cost = card.locator(".role-launch-cost");
+    await expect(start).toBeDisabled();
+    await page.clock.fastForward(5_000);
+    await expect(cost).toHaveText(view.words.maybePaidStart);
+    await expect(account).toHaveCount(0);
+    await expect(start).toBeEnabled();
+    expect(await receivedTimes(page, op)).toBe(0);
+
+    await start.scrollIntoViewIfNeeded();
+    const box = (await start.boundingBox())!;
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    expect(
+      await start.evaluate(
+        (button, { x, y }) => button.contains(document.elementFromPoint(x, y)),
+        point,
+      ),
+    ).toBe(true);
+    await start.evaluate((button) => {
+      button.addEventListener(
+        "click",
+        () => document.documentElement.setAttribute("data-start-click", ""),
+        { once: true },
+      );
+    });
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    try {
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            window.dispatchEvent(new Event("blur"));
+            // Run the blur handler's deferred cleanup before the payer arrives.
+            setTimeout(resolve, 0);
+          }),
+      );
+      await answerWith(page, op, resolvedLaunch(legacyKey, "client_default"));
+      await releaseAnswers(page);
+      await expect(account).toContainText(legacyKey.label);
+      await expect(cost).toHaveText(view.words.paidStart);
+    } finally {
+      await page.mouse.up();
+    }
+    await expect(
+      page.locator("html"),
+      "The release clicked Start",
+    ).toHaveAttribute("data-start-click", "");
+    expect(
+      await view.relaunches(),
+      "The blurred Start press sends nothing on the late paid terms",
+    ).toEqual([]);
+    await expect(account).toContainText(legacyKey.label);
+    await expect(cost).toHaveText(view.words.paidStart);
+    await start.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(view.relaunches).toEqual([
+      {
+        role_id: terminal.agent.role_id,
+        expect_generation: terminal.generation,
+        session: "new",
+        expect_account_id: legacyKey.id,
+      },
+    ]);
+  },
+);
+
+test(
   "ADE-1092 first Start gives a late plan and its silent preview one five-second budget",
   { annotation: stoppedPayerEngines },
   async ({ page }) => {
@@ -7742,6 +7840,75 @@ for (const reply of ["included", "timeout at the limit"] as const) {
     },
   );
 }
+
+test(
+  "ADE-1092 payer follow-up B3 palette shows the unknown payer after a refusal",
+  { tag: "@ade-1092-payer-follow", annotation: stoppedPayerEngines },
+  async ({ page }) => {
+    const saved = legacyStopped(true);
+    const terminal = {
+      ...saved,
+      agent: { ...saved.agent, state: "ended" as const },
+    };
+    await addLateAnswers(page);
+    await refuseFromLoad(page, ["account.resolve"]);
+    const view = await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: byPlan,
+        unplanned: true,
+        terminal,
+        accounts: [legacyIncluded],
+        roles: [savedLegacyRole(terminal)],
+        refusals: [
+          { code: "account_unusable", details: { reason: "account_held" } },
+        ],
+      },
+      "terminals",
+      false,
+    );
+    const card = page.locator(".role-view-terminal .stopped-role");
+    const cost = card.locator(".role-launch-cost");
+    await expect(cost).toHaveText(view.words.maybePaidStart);
+    await card
+      .getByRole("button", { name: view.role.start, exact: true })
+      .click();
+    await expect(
+      page.locator(".stopped-answer").getByRole("alert"),
+    ).toBeVisible();
+    const target = {
+      role_id: terminal.agent.role_id,
+      expect_generation: terminal.generation,
+    };
+    const refused = { ...target, session: "resume" };
+    expect(await view.relaunches()).toEqual([refused]);
+
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
+    const label = ru.actions.labels.roleRestart;
+    await palette.getByRole("combobox").fill(label);
+    await palette.getByRole("option", { name: label, exact: true }).click();
+    await expect(palette).toBeHidden();
+    const start = card.getByRole("button", {
+      name: view.role.newSession,
+      exact: true,
+    });
+    await expect(start).toBeFocused();
+    expect(await view.relaunches()).toEqual([refused]);
+    await expect(
+      cost,
+      "The focused Start discloses the unknown payer",
+    ).toHaveText(view.words.maybePaidStart);
+    await expect(cost).toBeInViewport({ ratio: 1 });
+    await expect(start).toHaveAccessibleDescription(view.words.maybePaidStart);
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(view.relaunches)
+      .toEqual([refused, { ...target, session: "new" }]);
+  },
+);
 
 test(
   "ADE-1021 opens a project terminal without a surcharge notice",
