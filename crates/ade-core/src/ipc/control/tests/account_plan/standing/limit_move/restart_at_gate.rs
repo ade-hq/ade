@@ -225,6 +225,28 @@ impl Scene {
         self.owner = self.core.owner().await;
     }
 
+    fn listen_in_english(&self) {
+        let state = self.core.service().platform.paths.dirs().state.clone();
+        fs::write(state.join("ui-settings.json"), r#"{"language":"en"}"#).unwrap();
+    }
+
+    /// A restart after which the case reads what the person's desktop is given.
+    async fn reopen_and_listen(&mut self) {
+        self.listen_in_english();
+        self.core.restart_with(|service| {
+            park_gate_checks(service);
+            service.notifications.test_capture(service);
+        });
+        self.owner = self.core.owner().await;
+    }
+
+    /// The notices of a stop that this core gave the person.
+    fn stop_notices(&self) -> Vec<String> {
+        let mut shown = self.core.service().notifications.test_shown();
+        shown.retain(|text| text.starts_with("Stopped"));
+        shown
+    }
+
     fn interrupted(&self, before: &MoveRecord) -> MoveRecord {
         let moves = self.moves();
         let after = moves
@@ -321,22 +343,80 @@ fn competing_core_is_refused(core: &Core) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_restart_tells_once_after_the_choice_is_interrupted() {
+    let mut scene = Scene::new().await;
+    scene.listen_in_english();
+    let service = scene.core.service();
+    service.notifications.test_capture(&service);
+    scene.cut_before_move_row(100).await;
+    let before = scene.stop_notices();
+    assert!(
+        before.is_empty(),
+        "ADE-1195: told before the choice settled: {before:?}"
+    );
+
+    scene.pair.second.reading(&scene.core, 100, scene.reset);
+    scene.reopen_and_listen().await;
+    scene.stays(&[1]).await;
+    assert!(scene.moves().is_empty());
+    let expected = {
+        let service = scene.core.service();
+        let shared = store(&scene.core);
+        let db = shared.lock().unwrap();
+        let label = db
+            .account(&scene.pair.first.id)
+            .unwrap()
+            .unwrap()
+            .account
+            .label;
+        let after = crate::tasks::ended::after_stop(&service, &db, scene.id(), true).unwrap();
+        assert!(after.no_account && !after.goes_on);
+        crate::notifications::Stopped::Gate(
+            crate::wire::accounts::LimitGateKind::VendorLimit,
+            100,
+            &label,
+        )
+        .text(
+            &after,
+            &chrono::Local::now(),
+            crate::notifications::Language::English,
+        )
+    };
+    scene.core.service().test_tick_gate_restarts();
+    assert_eq!(scene.stop_notices(), [expected]);
+    scene.reopen_and_listen().await;
+    scene.stays(&[1]).await;
+    assert!(scene.moves().is_empty());
+    assert!(scene.stop_notices().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gate_restart_without_a_move_row_resumes_work_and_delivers_the_letter_once() {
     let mut scene = Scene::new().await;
     let (work, letter) = give_work_and_mail(&mut scene).await;
     scene.cut_before_move_row(99).await;
-    scene.restart().await;
+    scene.reopen_and_listen().await;
     competing_core_is_refused(&scene.core);
     let (launch, peer) = scene.resume_on(&scene.pair.second).await;
     read_letter_once(&scene.core, &launch, &work, &letter).await;
     scene.stays(&[1, 2]).await;
     let moves = scene.moves();
     assert_eq!(moves.len(), 1, "{moves:?}");
+    assert_eq!(
+        scene.stop_notices(),
+        Vec::<String>::new(),
+        "the agent moved"
+    );
     drop(peer);
-    scene.restart().await;
+    scene.reopen_and_listen().await;
     scene.stays(&[1, 2]).await;
     assert_eq!(scene.moves(), moves);
     assert_work_and_mail(&scene, &work, &letter);
+    assert_eq!(
+        scene.stop_notices(),
+        Vec::<String>::new(),
+        "the agent moved"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1560,7 +1640,7 @@ async fn refused_manual_gate_move(in_flight: bool) {
         ).unwrap(),
         1
     );
-    scene.restart().await;
+    scene.reopen_and_listen().await;
     let service = scene.core.service();
     assert!(service.gate_restart_held(scene.id(), 1));
     assert!(work.ended(&scene.core).is_null());
@@ -1685,6 +1765,11 @@ async fn refused_manual_gate_move(in_flight: bool) {
     let ended = work.ended(&scene.core);
     assert_eq!(ended["reason"], "gate_stop", "{ended}");
     assert_eq!(work.rows(&scene.core), std::slice::from_ref(&ended));
+    assert_eq!(
+        scene.stop_notices(),
+        Vec::<String>::new(),
+        "the person's own move took the stop"
+    );
 
     let update = tokio::time::timeout(BOUND, async {
         loop {
@@ -1715,7 +1800,7 @@ async fn refused_manual_gate_move(in_flight: bool) {
     drop(service);
     drop(window);
 
-    scene.restart().await;
+    scene.reopen_and_listen().await;
     scene.core.service().test_tick_gate_restarts();
     let replay = scene.owner.mutation("agent.relaunch", args, op).await;
     assert_eq!(replay["error"], answer["error"], "{replay}");
@@ -1725,6 +1810,11 @@ async fn refused_manual_gate_move(in_flight: bool) {
     assert_eq!(work.told(&scene.core), notices);
     assert_eq!(work.rows(&scene.core), [ended]);
     assert_no_launch(&scene.core);
+    assert_eq!(
+        scene.stop_notices(),
+        Vec::<String>::new(),
+        "after a restart"
+    );
 }
 
 async fn gate_restart_tab(window: &mut Client, scene: &Scene) -> Value {

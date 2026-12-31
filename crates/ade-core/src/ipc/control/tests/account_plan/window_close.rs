@@ -1757,9 +1757,25 @@ mod refusals {
         }
     }
 
+    /// The title and text of each notice of a stop that this core gave the person's desktop.
+    fn stop_notices(core: &Core) -> Vec<(String, String)> {
+        let service = core.service();
+        let notices = service.notifications.test_desktop_notices().into_iter();
+        notices
+            .filter(|notice| notice.text.starts_with("Stopped"))
+            .map(|notice| (notice.title, notice.text))
+            .collect()
+    }
+
+    /// A reopened window whose notices the case reads.
+    fn reopened(service: &Arc<Service>) {
+        service.pty.test_park_periodic_gate_checks();
+        service.notifications.test_capture(service);
+    }
+
     // The gate has reserved the end, but its write is still pending when the window
     // captures running roles. The same generation must never belong to both recoveries.
-    async fn close_during_gate_stop(moves: bool) {
+    async fn close_during_gate_stop(moves: bool, full_spare: bool) {
         let core = Core::start_fixture(
             FakeContainment::Cgroup,
             "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
@@ -1767,6 +1783,9 @@ mod refusals {
         );
         core.service().pty.test_queue_turn_gates();
         core.service().pty.test_park_periodic_gate_checks();
+        let state = core.service().platform.paths.dirs().state.clone();
+        fs::write(state.join("ui-settings.json"), r#"{"language":"en"}"#).unwrap();
+        core.service().notifications.test_capture(&core.service());
         let (mut core, vendor, mut owner, pair) = standing::with_pair(core).await;
         if moves {
             plan(
@@ -1814,8 +1833,35 @@ mod refusals {
                 .unwrap()
         };
         assert_eq!(continuation(&core).as_deref(), moves.then_some("pending"));
+        let (title, label) = {
+            let shared = core.service().store_handle().unwrap();
+            let db = shared.lock().unwrap();
+            let project = db.project(&pair.project).unwrap().unwrap().name;
+            let tab = db.terminal(&id).unwrap().unwrap();
+            let agent = tab.title_user.unwrap_or_else(|| "Claude Code".into());
+            let account = db.account(&pair.first.id).unwrap().unwrap().account;
+            (format!("{project} · {agent}"), account.label)
+        };
+        let why = format!("Stopped at the end of its turn: {label} reached its vendor limit. ");
+        // Without moves the closing core tells the person itself. With them it leaves both the
+        // choice and the notice to the next core.
+        let before = stop_notices(&core);
+        if moves {
+            assert!(before.is_empty(), "told before the choice: {before:?}");
+            if full_spare {
+                pair.second.reading(&core, 100, reset);
+                vendor.says(100, reset);
+            }
+        } else {
+            let [(to, text)] = before.as_slice() else {
+                panic!("the ordinary stop notice: {before:?}");
+            };
+            assert_eq!(*to, title);
+            assert!(text.starts_with(&why), "{text}");
+        }
         *vendor.unanswered.lock().unwrap() = Some(pair.first.home.clone());
-        core.restart_with(|service| service.pty.test_park_periodic_gate_checks());
+        let asked_before = vendor.asked_of(&pair.second);
+        core.restart_with(reopened);
         drop(owner);
         let mut owner = core.owner().await;
         assert!(summary(&mut owner).await.is_null());
@@ -1835,6 +1881,38 @@ mod refusals {
                 let db = shared.lock().unwrap();
                 assert!(db.restore_list().unwrap().is_none());
                 assert!(db.open_episodes().unwrap().is_empty());
+                assert!(db.moves_of(&id).unwrap().is_empty());
+            }
+            let told = stop_notices(&core);
+            if moves {
+                if !full_spare {
+                    assert!(
+                        vendor.asked_of(&pair.second) > asked_before,
+                        "the choice must ask the spare with the stored 20% reading"
+                    );
+                }
+                let [(to, text)] = told.as_slice() else {
+                    panic!("ADE-1195: one stop notice after the reopen: {told:?}");
+                };
+                assert_eq!(*to, title);
+                let service = core.service();
+                let db = shared.lock().unwrap();
+                let after = crate::tasks::ended::after_stop(&service, &db, &id, true).unwrap();
+                assert!(after.no_account && !after.goes_on);
+                let expected = crate::notifications::Stopped::Gate(
+                    crate::wire::accounts::LimitGateKind::VendorLimit,
+                    100,
+                    &label,
+                )
+                .text(
+                    &after,
+                    &chrono::Local::now(),
+                    crate::notifications::Language::English,
+                );
+                assert_eq!(*text, expected);
+                println!("ADE-1195 settled notice: {text}");
+            } else {
+                assert!(told.is_empty(), "the stop was told twice: {told:?}");
             }
             let tabs = owner.req("terminal.list", json!({})).await;
             let tab = ok(&tabs)["terminals"]
@@ -1850,19 +1928,39 @@ mod refusals {
             assert_eq!(stop["percent"], 100);
             assert_eq!(stop["resets_at"], timestamp(reset));
         }
+        drop(owner);
+        core.restart_with(reopened);
+        let _owner = core.owner().await;
+        let service = core.service();
+        tokio::task::spawn_blocking(move || service.test_tick_gate_restarts())
+            .await
+            .unwrap();
+        assert_no_launch(&core);
+        let told = stop_notices(&core);
+        assert!(
+            told.is_empty(),
+            "ADE-1195: told after the next restart: {told:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn closing_during_a_gate_stop_keeps_the_limit_without_automatic_moves() {
         if can_ask_claude() {
-            close_during_gate_stop(false).await;
+            close_during_gate_stop(false, false).await;
         }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn closing_during_an_automatic_gate_stop_settles_the_continuation_once() {
         if can_ask_claude() {
-            close_during_gate_stop(true).await;
+            close_during_gate_stop(true, true).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_during_a_gate_stop_tells_once_when_the_spare_cannot_answer() {
+        if can_ask_claude() {
+            close_during_gate_stop(true, false).await;
         }
     }
 

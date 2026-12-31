@@ -164,11 +164,18 @@ fn recover_one(
             .insert(key.clone(), Work::Finish);
         if claimed
             && eligible
-            && service
+            && let Err(cause) = service
                 .pty
                 .move_after_gate_restart(service, store, terminal, generation)
-                .is_err()
         {
+            #[cfg(test)]
+            println!(
+                "ADE-1195 choice code={:?} reason={:?}",
+                cause.code,
+                cause.details.get("reason")
+            );
+            #[cfg(not(test))]
+            let _ = cause;
             service.trace("recovery.gate_move_failed");
         }
     }
