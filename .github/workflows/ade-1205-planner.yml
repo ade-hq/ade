@@ -1,0 +1,74 @@
+name: ADE-1205 PM takeover
+
+on:
+  push:
+    branches: [real/ade-1205-planner]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: PM takeover (${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [native, loopback]
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the assigned base and named cases
+        run: |
+          git merge-base --is-ancestor 2db143c84ad6e923eb16d6c68b6a152fafbc59c6 HEAD
+          git diff --exit-code 2db143c84ad6e923eb16d6c68b6a152fafbc59c6 HEAD -- . ':(exclude)crates/ade-core/src/tasks/tests.rs' ':(exclude)crates/ade-core/src/tasks/tests/takeover.rs' ':(exclude).github/workflows/ade-1205-planner.yml'
+          git diff --check 2db143c84ad6e923eb16d6c68b6a152fafbc59c6 HEAD
+      - name: Prepare hosted dependencies and the embedded test asset
+        run: |
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          mkdir -p ui/dist
+          printf '%s\n' '<!doctype html><title>ADE core fixture</title>' > ui/dist/index.html
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check test types and warnings
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: cargo clippy --locked -p ade-core --tests --features "$FEATURES" -- -D warnings
+      - name: Check each named case
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          result=0
+          for case in \
+            a_new_pm_closes_and_dispatches_tasks_whose_planners_were_removed \
+            a_refusal_by_the_chain_names_the_holder_and_the_command \
+            a_new_pm_gains_nothing_where_no_planner_was_removed \
+            a_new_pm_approves_the_merge_of_a_task_whose_planners_were_removed \
+            the_take_over_follows_the_rest_of_the_row
+          do
+            name="tasks::tests::takeover::$case"
+            echo "Checking $name"
+            cargo test --locked -p ade-core --lib --features "$FEATURES" "$name" -- --exact --show-output || result=1
+          done
+          exit "$result"

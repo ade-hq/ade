@@ -431,3 +431,119 @@ fn the_take_over_follows_the_rest_of_the_row() {
         team.assert_taken_over(&reviewed, &lead, &new_pm, "finding_resolved");
     });
 }
+
+fn git_in(root: &Path, args: &[String]) -> std::process::Output {
+    std::process::Command::new("git")
+        .args(args)
+        .current_dir(root.join("shop"))
+        .env("GIT_CONFIG_GLOBAL", root.join("global.gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap()
+}
+
+/// Real Git in the project's folder, with `topic` one commit above `main` and checked out in the
+/// worktree of `worker`. Returns that commit.
+fn branch_to_merge(team: &Team<'_>, worker: &Caller) -> String {
+    let root = team.core.root.path().canonicalize().unwrap();
+    let folder = root.clone();
+    team.core.machine.register_program(
+        root.join("git-fixture"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            let output = git_in(&folder, &args);
+            ctx.write_out(&output.stdout).unwrap();
+            ctx.exit(u32::try_from(output.status.code().unwrap_or(128)).unwrap());
+        }),
+    );
+    let git = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|&arg| arg.into()).collect();
+        let output = git_in(&root, &args);
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let commit = |file: &str| {
+        std::fs::write(root.join("shop").join(file), "text\n").unwrap();
+        git(&["add", "--", file]);
+        git(&["commit", "-m", file]);
+    };
+    git(&["init", "--initial-branch=main"]);
+    git(&["config", "user.name", "ADE takeover fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    commit("base.txt");
+    git(&["switch", "-c", "topic"]);
+    commit("feature.txt");
+
+    let tree = Uuid::now_v7().to_string();
+    team.db
+        .execute(
+            "INSERT INTO worktrees (id, project_id, path, canonical_path, file_id, location,
+                origin, branch, state, created_at, updated_at)
+             SELECT ?1, id, path, canonical_path, file_id, 'sibling', 'ade', 'topic', 'ready', 1, 1
+             FROM projects WHERE id = ?2",
+            params![tree, team.project],
+        )
+        .unwrap();
+    let Caller::Role { terminal_id, .. } = worker else {
+        unreachable!("a role")
+    };
+    team.db
+        .execute(
+            "UPDATE terminals SET worktree_id = ?1 WHERE id = ?2",
+            params![tree, terminal_id],
+        )
+        .unwrap();
+    git(&["rev-parse", "HEAD"])
+}
+
+#[test]
+fn a_new_pm_approves_the_merge_of_a_task_whose_planners_were_removed() {
+    run(async {
+        let core = Core::start_with_ci(true);
+        let team = Team::new(&core).await;
+        let old_pm = team.role("planner", "pm");
+        let lead = team.role("developer", "lead");
+        let worker = team.role("builder", "worker");
+        let reviewer = team.role("reader", "reviewer");
+        let head = branch_to_merge(&team, &worker);
+        let args = json!({"project_id":team.project,"kind":"implementation","title":"Feature"});
+        let created = team.call(&old_pm, "task.create", args).unwrap();
+        let task = created["task"]["id"].as_str().unwrap().to_owned();
+        team.db
+            .execute(
+                "UPDATE projects SET task_policy = json_set(task_policy, '$.ci', json(?2))
+                 WHERE id = ?1",
+                params![team.project, json!({"mode":"none"}).to_string()],
+            )
+            .unwrap();
+        team.give(&old_pm, &lead, &task, "lead");
+        team.give(&lead, &worker, &task, "work");
+        let ready = json!({"task_id":task,"result":"ready","summary":"Done","head":head});
+        team.call(&worker, "task.return", ready).unwrap();
+        team.give(&lead, &reviewer, &task, "review");
+        let verdict = json!({"task_id":task,"of":{"kind":"commit","head":head},
+            "verdict":"approve","findings":[],"report":"Read feature.txt"});
+        team.call(&reviewer, "review.submit", verdict).unwrap();
+        let new_pm = team.role("successor", "pm");
+        let approve = json!({"project_id":team.project,"integration_head":head,
+            "members":[{"task_id":task,"head":head}]});
+
+        team.refused(&new_pm, "merge.approve", approve.clone());
+
+        team.remove(&old_pm);
+        team.remove(&lead);
+        let approved = team.call(&new_pm, "merge.approve", approve).unwrap();
+        assert_eq!(
+            approved["receipt"]["approved_by"]["role_id"],
+            role_id(&new_pm)
+        );
+        assert_eq!(
+            team.task(&task)["holder"]["holder"],
+            json!(caller_holder(&new_pm))
+        );
+        team.assert_taken_over(&task, &lead, &new_pm, "merge_approved");
+    });
+}
