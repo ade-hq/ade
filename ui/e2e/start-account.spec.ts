@@ -8583,6 +8583,101 @@ for (const gesture of ["double click", "held Enter"] as const) {
   );
 }
 
+for (const step of [
+  "held press",
+  "later press",
+  "new answer",
+  "error",
+] as const) {
+  test(`ADE-1226 account changed during Start: ${step}`, async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      "en",
+      800,
+      {
+        previews: byPlan,
+        unplanned: true,
+        accounts: [legacyIncluded, legacyKey],
+        terminal,
+        roles: [savedLegacyRole(terminal)],
+        refusals: [accountChanged(own, legacyKey)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(legacyIncluded, "client_default"),
+    );
+    await releaseAnswers(page);
+    const start = page.getByRole("button", {
+      name: view.role.start,
+      exact: true,
+    });
+    await expect(start).toHaveAccessibleDescription(
+      `Starts on “${own.label}”, the default account`,
+    );
+    const first = { session: "new", expect_account_id: own.id };
+    const aim = async () => {
+      const box = await start.boundingBox();
+      if (!box) throw new Error("Start is missing");
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    };
+    await holdAnswers(page, "agent.relaunch");
+    await start.click();
+    await answerIsLate(page);
+    await holdAnswers(page, "account.resolve");
+    if (step === "held press") {
+      await aim();
+      await page.mouse.down();
+    }
+    await releaseNextAnswer(page);
+    await answerIsLate(page);
+    if (step === "held press") {
+      await aim();
+      await page.mouse.up();
+    } else if (step === "later press") {
+      await aim();
+      await page.mouse.down();
+      await page.mouse.up();
+    }
+    expect(await view.relaunches()).toMatchObject([first]);
+    if (step === "held press" || step === "later press") {
+      await expect(start).toHaveAttribute("aria-disabled", "true");
+      await expect(start).toBeFocused();
+      return;
+    }
+    const reads = await receivedTimes(page, "account.resolve");
+    if (step === "error") await refuseFromLoad(page, ["account.resolve"]);
+    else
+      await answerWith(
+        page,
+        "account.resolve",
+        resolvedLaunch(legacyKey, "project"),
+      );
+    await releaseAnswers(page);
+    await expect
+      .poll(() => receivedTimes(page, "account.resolve"))
+      .toBeGreaterThan(reads);
+    if (step === "new answer") {
+      await expect(start).toHaveAccessibleDescription(
+        `Starts on “${legacyKey.label}”, the project's account This account is paid: work costs money.`,
+      );
+    }
+    await start.click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([
+        first,
+        { session: "new", expect_account_id: legacyKey.id },
+      ]);
+  });
+}
+
 for (const paid of [true, false]) {
   test(
     paid
