@@ -116,7 +116,12 @@ import { CodexStartActions } from "../waiting/CodexStartRow";
 import { useWaiting } from "../waiting/waiting";
 import { endedUnreported } from "./ended-unreported";
 import { handedIn, handedInRound, handedInTitle } from "./handed-in";
-import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
+import {
+  arriving,
+  focusQuietly,
+  noteMove,
+  revealQuietly,
+} from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
 import { createMedia, PHONE_QUERY, SHORT_TERMINALS } from "../shell/phone";
@@ -192,7 +197,7 @@ function revealStoppedCard(card: HTMLElement) {
   const start = card.querySelector(".role-tab-action > button");
   const target =
     card.getBoundingClientRect().height + room <= space ? card : start;
-  target?.scrollIntoView({
+  revealQuietly(target, {
     block: "nearest",
     inline: "nearest",
     behavior: "instant",
@@ -2524,7 +2529,7 @@ export function ProjectTerminals(props: {
         ? terminal()?.id
         : undefined,
     (id) => {
-      if (!id || !stoppedRole() || wide()) return;
+      if (!id || !stoppedRole() || wide() || arriving()) return;
       const input = new AbortController();
       const cancel = () => {
         cancelAnimationFrame(frame);
