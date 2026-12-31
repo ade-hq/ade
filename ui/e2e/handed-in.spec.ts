@@ -3,6 +3,7 @@
 // (docs/contracts/tasks.md 2.8). The words of each outcome and of each language
 // are in handed-in.test.ts.
 import { expect, test, type Page } from "@playwright/test";
+import { shot } from "./support/core-build";
 import type {
   Common_HandedIn,
   Common_Terminal,
@@ -54,10 +55,16 @@ function stopped(
   };
 }
 
-async function open(page: Page, tab: Common_Terminal, url = tabUrl) {
+async function open(
+  page: Page,
+  tab: Common_Terminal,
+  url = tabUrl,
+  locale = "ru",
+) {
   await addControlCore(page, {
     available: true,
     approvals: [],
+    launches: ["started"],
     sessions: [],
     consents: [],
     dialogueTurn: null,
@@ -82,8 +89,9 @@ async function open(page: Page, tab: Common_Terminal, url = tabUrl) {
         : role,
     ),
   });
-  await page.addInitScript(() =>
-    localStorage.setItem("ade.ui.language.v1", "ru"),
+  await page.addInitScript(
+    (value) => localStorage.setItem("ade.ui.language.v1", value),
+    locale,
   );
   await page.goto(url);
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
@@ -194,4 +202,87 @@ for (const [name, reason, code, said] of [
       card(page).getByRole("button", { name: "Запустить", exact: true }),
     ).toHaveClass("primary");
   });
+}
+
+const views: [string, Common_Terminal][] = [
+  ["approve", stopped({ handed_in: { ...handed, verdict: "approve" } })],
+  ["changes", stopped({ handed_in: handed })],
+  [
+    "work",
+    stopped({
+      handed_in: { purpose: "work", result: "ready", round: 2, at: ago(30) },
+    }),
+  ],
+  ["queued", stopped({ handed_in: { ...handed, dispatch_queued: true } })],
+  [
+    "failure",
+    stopped({
+      exit: {
+        reason: "exited",
+        status: { kind: "unix_code", code: 1 },
+        forced: false,
+        at: ago(29),
+      },
+    }),
+  ],
+  ["person", stopped()],
+  ["started", stopped({ handed_in: handed })],
+];
+for (const locale of ["ru", "en"]) {
+  for (const width of [390, 1024, 1200, 1440]) {
+    for (const [name, terminal] of views) {
+      test(
+        `ADE-1208 frames ${name} ${locale} ${width}`,
+        { tag: "@webkit" },
+        async ({ page }, info) => {
+          await page.setViewportSize({
+            width,
+            height: width === 390 ? 844 : 900,
+          });
+          await open(page, terminal, tabUrl, locale);
+          await expect(card(page)).toBeVisible();
+          const frame = async (place: string) => {
+            await shot(page, {
+              path: info.outputPath(
+                `ade-1208-${name}-${place}-${locale}-${width}.png`,
+              ),
+              animations: "disabled",
+              fullPage: true,
+            });
+          };
+          if (name === "started") {
+            await card(page)
+              .getByRole("button", {
+                name: locale === "ru" ? "Запустить" : "Start",
+                exact: true,
+              })
+              .click();
+            await expect(card(page)).toHaveCount(0);
+            await frame("tab");
+            return;
+          }
+          if (name === "queued")
+            await expect(card(page).locator(".stopped-role-note")).toHaveCount(
+              0,
+            );
+          await frame("tab");
+          if (!["approve", "changes", "work"].includes(name)) return;
+          await page.goto(`/?project=${teamId}&tab=agents`);
+          await expect(
+            page.locator(
+              `[data-opener="roster:${workerTerminal}"] .agent-row-round`,
+            ),
+          ).toBeVisible();
+          await frame("project");
+          await page.goto("/?section=agents");
+          await expect(
+            page.locator(
+              `.global-roster .agent-row[data-role="${workerRole}"] .agent-row-round`,
+            ),
+          ).toBeVisible();
+          await frame("global");
+        },
+      );
+    }
+  }
 }
