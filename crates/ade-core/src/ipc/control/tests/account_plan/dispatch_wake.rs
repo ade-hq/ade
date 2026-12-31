@@ -1644,7 +1644,11 @@ async fn codex_brings_held_mail_on_a_yes_and_later_mail_needs_room() {
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     core.service().pty.test_queue_turn_gates();
-    let launches = fake_codex(&core);
+    let launches = fake_codex_with(
+        &core,
+        |_, _| {},
+        RebootCodexProcesses::observe(&core).on_launch(),
+    );
     let mut team = Team::start(&core).await;
     let (account, worker, first) = team.codex(&core, &launches).await;
     fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();

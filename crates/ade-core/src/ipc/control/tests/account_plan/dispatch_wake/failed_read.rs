@@ -22,33 +22,45 @@ pub(super) struct Program {
 
 impl Program {
     pub(super) fn start(core: &Core, failure: Failure) -> (Self, mpsc::Receiver<Launch>) {
+        Self::start_with(core, failure, |_, _| {})
+    }
+
+    pub(super) fn start_with(
+        core: &Core,
+        failure: Failure,
+        on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+    ) -> (Self, mpsc::Receiver<Launch>) {
         let program = Self {
             fails: Default::default(),
             questions: Default::default(),
         };
         let (fails, questions) = (program.fails.clone(), program.questions.clone());
-        let launches = fake_codex_with_requests(core, move |ctx, method| {
-            if method != "account/rateLimits/read" {
-                return;
-            }
-            questions.fetch_add(1, Ordering::SeqCst);
-            if !fails.load(Ordering::SeqCst) {
-                return;
-            }
-            match failure {
-                Failure::NoNetwork => {
-                    let error =
-                        json!({"code":-32603,"message":"failed to fetch codex rate limits"});
-                    let answer = json!({"id":1,"error":error});
-                    let _ = ctx.write_out(format!("{answer}\n").as_bytes());
+        let launches = fake_codex_with(
+            core,
+            move |ctx, method| {
+                if method != "account/rateLimits/read" {
+                    return;
                 }
-                Failure::Silent => {
-                    while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
-                        ctx.next_event(true, BOUND)
-                    {}
+                questions.fetch_add(1, Ordering::SeqCst);
+                if !fails.load(Ordering::SeqCst) {
+                    return;
                 }
-            }
-        });
+                match failure {
+                    Failure::NoNetwork => {
+                        let error =
+                            json!({"code":-32603,"message":"failed to fetch codex rate limits"});
+                        let answer = json!({"id":1,"error":error});
+                        let _ = ctx.write_out(format!("{answer}\n").as_bytes());
+                    }
+                    Failure::Silent => {
+                        while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                            ctx.next_event(true, BOUND)
+                        {}
+                    }
+                }
+            },
+            on_launch,
+        );
         (program, launches)
     }
 
