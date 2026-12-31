@@ -13310,6 +13310,80 @@ test(
   },
 );
 
+for (const gesture of ["pointer after blur", "held Space"] as const) {
+  test(
+    `ADE-1092 restart confirmation requires a fresh press (${gesture})`,
+    { annotation: payerEngines },
+    async ({ page }) => {
+      const pointer = gesture === "pointer after blur";
+      const account = legacyIncluded;
+      const next: Common_Account = pointer
+        ? legacyKey
+        : { ...chosen, overage: "none" };
+      await addLateAnswers(page);
+      const view = await open(page, "ru", 1200, {
+        accounts: [account, next],
+        roles: [savedLegacyRole(legacyStopped(true))],
+        previews: {
+          new: preview(account, "start"),
+          resume: preview(account, "resume"),
+        },
+      });
+      await view.openMenu();
+      await expect(view.menu).toContainText(account.label);
+      await view.menu
+        .getByRole("button", { name: view.role.restartSession, exact: true })
+        .click();
+      const question = page.getByRole("group", {
+        name: view.role.confirmRunning,
+      });
+      const yes = question.locator("button.danger");
+      const cost = question.locator(".role-launch-cost");
+      await expect(yes).toBeFocused();
+      await expect(yes).toBeEnabled();
+      await expect(cost).toHaveCount(0);
+      if (pointer) {
+        await yes.hover();
+        await page.mouse.down();
+        await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+      } else {
+        await page.keyboard.down("Space");
+      }
+
+      const received = await receivedTimes(page, "account.plan.preview");
+      await answerWith(page, "account.plan.preview", preview(next, "resume"));
+      await publishEvent(page, "account.updated", 800, {
+        account: { ...next, updated_at: new Date().toISOString() },
+      });
+      await expect
+        .poll(() => receivedTimes(page, "account.plan.preview"))
+        .toBeGreaterThan(received);
+      if (pointer) {
+        await expect(cost).toHaveText(view.words.paidStart);
+        await expect(yes).toBeEnabled();
+        await yes.hover();
+        await page.mouse.up();
+      } else {
+        await expect(cost).toHaveCount(0);
+        await page.keyboard.up("Space");
+      }
+
+      expect(
+        await view.relaunches(),
+        "the original press sent a restart",
+      ).toEqual([]);
+      await expect(question).toBeVisible();
+      await expect(question).toContainText(next.label);
+      if (pointer) await expect(cost).toHaveText(view.words.paidStart);
+      else await expect(cost).toHaveCount(0);
+      await yes.click();
+      await expect
+        .poll(view.relaunches)
+        .toMatchObject([{ session: "resume", expect_account_id: next.id }]);
+    },
+  );
+}
+
 test(
   "89b payer freshness: stable terminal updates leave the open menu's account reads alone",
   { annotation: payerEngines },
