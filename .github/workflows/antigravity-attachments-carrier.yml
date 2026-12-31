@@ -1,0 +1,140 @@
+name: ADE-1206 Antigravity attachment proof
+
+on:
+  push:
+    branches: ["real/ade-1206/antigravity"]
+    paths:
+      - .github/workflows/antigravity-attachments-carrier.yml
+      - crates/ade-core/tests/antigravity_attachments_real.rs
+      - crates/ade-core/tests/fixtures/antigravity_attachments_stand_in.rs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-1206-antigravity-attachments-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  attachment-types:
+    name: Antigravity attachment test types
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      - name: Install build libraries
+        timeout-minutes: 10
+        run: bash scripts/ci/hosted-setup.sh build
+
+      - name: Check attachment test types with warnings denied
+        timeout-minutes: 20
+        run: |
+          mkdir -p ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+          cargo clippy --locked -p ade-core --features test-loopback --test antigravity_attachments_real -- -D warnings
+
+  attachments:
+    name: Antigravity attachments ${{ matrix.version }}
+    if: github.repository == 'ade-hq/ade'
+    needs: attachment-types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        # The Linux x64 archive pins in antigravity-real.yml.
+        include:
+          - version: "1.5.32"
+            sha256: e27ebe5049e0dd31d5d7340ac02375e15cacc892e879050343ad2446ffb35a5b
+          - version: "1.6.4"
+            sha256: 67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      - name: Download the official build and check its hash
+        timeout-minutes: 5
+        env:
+          VERSION: ${{ matrix.version }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          url=https://github.com/google-antigravity/antigravity-cli/releases/download/$VERSION/agy_cli_linux_x64.tar.gz
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' "$url" -o "$RUNNER_TEMP/antigravity.tar.gz" || {
+            echo "::error title=Download failed::$url could not be fetched. No Antigravity case ran."
+            exit 1
+          }
+          echo "$SHA256  $RUNNER_TEMP/antigravity.tar.gz" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/antigravity"
+          tar -xzf "$RUNNER_TEMP/antigravity.tar.gz" -C "$RUNNER_TEMP/antigravity" antigravity
+
+      - name: Install build libraries and the user bus
+        timeout-minutes: 10
+        run: bash scripts/ci/hosted-setup.sh build user-bus
+
+      - name: Build the core and the four cases
+        timeout-minutes: 20
+        run: |
+          mkdir -p ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+          cargo test --locked -p ade-core --features test-loopback --test antigravity_attachments_real --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          cases=$(jq -er 'select(.target.name? == "antigravity_attachments_real" and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          [[ -x $cases ]]
+          echo "CASES=$cases" >> "$GITHUB_ENV"
+
+      - name: Run the four cases on loopback only
+        timeout-minutes: 15
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
+          cat > "$RUNNER_TEMP/cases.sh" <<'EOS'
+          set -euo pipefail
+          interfaces=$(ip -o link show | cut -d: -f2 | tr -d ' ')
+          [[ $interfaces == lo ]] || { echo '::error title=Wrong setup::expected only loopback'; exit 1; }
+          have=$(HOME="$RUNNER_TEMP/first-home" "$ADE_ANTIGRAVITY" --version)
+          echo "the official build says: $have"
+          [[ $have == "$VERSION" ]] || { echo '::error title=Wrong build::--version names another version'; exit 1; }
+          cd crates/ade-core
+          found=$("$CASES" --ignored --list | grep -c ': test$') || true
+          [[ $found == 4 ]] || { echo "::error title=Wrong cases::$found cases found, expected four"; exit 1; }
+          failed=0
+          for case_name in \
+            ignored_png_is_in_gemini_after_enter \
+            quoted_ignored_note_is_read_by_antigravity_after_enter \
+            missing_png_path_stays_text_after_enter \
+            file_completion_reports_whether_ignored_files_are_offered
+          do
+            "$CASES" --ignored --exact --list "$case_name" | grep -Fx "$case_name: test"
+            if ! "$CASES" --ignored --exact --nocapture "$case_name"; then failed=1; fi
+          done
+          exit "$failed"
+          EOS
+          runtime="/run/user/$(id -u)"
+          sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env -i "$@"' "$(id -un)" \
+            CI=true HOME="$HOME" PATH="$PATH" LC_ALL=C.UTF-8 TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
+            XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
+            CASES="$CASES" RUST_BACKTRACE=1 VERSION="$VERSION" ADE_ANTIGRAVITY="$RUNNER_TEMP/antigravity/antigravity" \
+            GEMINI_API_KEY=not-a-key GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8637 AGY_CLI_DISABLE_AUTO_UPDATE=true \
+            systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
+            bash "$RUNNER_TEMP/cases.sh" 2>&1 | tee "$RUNNER_TEMP/antigravity-attachments.log"
+
+      - name: Keep the complete attachment proof log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 5
+        with:
+          name: antigravity-attachment-proof-${{ matrix.version }}
+          path: ${{ runner.temp }}/antigravity-attachments.log
