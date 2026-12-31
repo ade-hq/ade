@@ -87,6 +87,26 @@
     {"name": "stream.ack on a replayed attachment, no snapshot yet", "ref": "terminals.schema.json#/$defs/ack_ntf",
      "message": { "t": "ntf", "op": "stream.ack", "args": { "stream": 1, "snap": 0, "seq": 18400 } }},
     {"name": "terminal with possible survivors", "ref": "terminals.schema.json#/$defs/list_response",
-     "message": { "t": "res", "id": 30, "ok": true, "ev": 70, "result": { "terminals": [{ "id": "01a254bc-f780-7006-8006-5eed00000006", "project_id": "01a254bc-f780-7001-8001-5eed00000001", "worktree_id": "01a254bc-f780-7002-8002-5eed00000002", "cwd": "/home/user/project/demo", "shell": { "program": "/usr/bin/fish", "args": ["--login"] }, "title": "fish demo", "title_user": null, "title_program": null, "size": { "cols": 100, "rows": 30 }, "state": "exited", "generation": 1, "process": null, "exit": { "status": { "kind": "unknown" }, "reason": "core_crash", "forced": false, "at": "2026-12-08T08:30:12.345Z" }, "survivors": "possible", "output_epoch": "01a254bc-f780-7000-8000-5eed00000000", "seq_head": 18342, "attached": 0, "position": 0, "created_at": "2026-12-08T08:25:00.000Z" }] } }}
+     "message": { "t": "res", "id": 30, "ok": true, "ev": 70, "result": { "terminals": [{ "id": "01a254bc-f780-7006-8006-5eed00000006", "project_id": "01a254bc-f780-7001-8001-5eed00000001", "worktree_id": "01a254bc-f780-7002-8002-5eed00000002", "cwd": "/home/user/project/demo", "shell": { "program": "/usr/bin/fish", "args": ["--login"] }, "title": "fish demo", "title_user": null, "title_program": null, "size": { "cols": 100, "rows": 30 }, "state": "exited", "generation": 1, "process": null, "exit": { "status": { "kind": "unknown" }, "reason": "core_crash", "forced": false, "at": "2026-12-08T08:30:12.345Z" }, "survivors": "possible", "output_epoch": "01a254bc-f780-7000-8000-5eed00000000", "seq_head": 18342, "attached": 0, "position": 0, "created_at": "2026-12-08T08:25:00.000Z" }] } }},
+    {"name": "attachment.put begin request", "ref": "terminals.schema.json#/$defs/attachment_put_request",
+     "message": {"t":"req","id":445,"op":"attachment.put","args":{"action":"begin","project_id":"01a254bc-f780-7001-8001-5eed00000001","terminal_id":"01a254bc-f780-7006-8006-5eed00000006","expect_generation":1,"surface":"terminal","files":[{"name":"note.txt","size":5}]}}},
+    {"name": "attachment.put begin response", "ref": "terminals.schema.json#/$defs/attachment_put_response",
+     "message": {"t":"res","id":445,"ok":true,"ev":71,"result":{"upload_id":"01a254bc-f780-7008-8008-5eed00000008"}}},
+    {"name": "attachment.put part request", "ref": "terminals.schema.json#/$defs/attachment_put_request",
+     "message": {"t":"req","id":446,"op":"attachment.put","args":{"action":"part","upload_id":"01a254bc-f780-7008-8008-5eed00000008","index":0,"offset":0,"data":"aGVsbG8="}}},
+    {"name": "attachment.put part response", "ref": "terminals.schema.json#/$defs/attachment_put_response",
+     "message": {"t":"res","id":446,"ok":true,"ev":71,"result":{"next_offset":5}}},
+    {"name": "attachment.put finish request", "ref": "terminals.schema.json#/$defs/attachment_put_request",
+     "message": {"t":"req","id":447,"op":"attachment.put","args":{"action":"finish","upload_id":"01a254bc-f780-7008-8008-5eed00000008","index":0}}},
+    {"name": "attachment.put finish response", "ref": "terminals.schema.json#/$defs/attachment_put_response",
+     "message": {"t":"res","id":447,"ok":true,"ev":71,"result":{"file_id":"01a254bc-f780-7009-8009-5eed00000009","name":"note.txt","size":5,"media_type":"text/plain","path":"/home/user/project/demo/.adehq/attachments/note.txt"}}},
+    {"name": "attachment.put cancel request", "ref": "terminals.schema.json#/$defs/attachment_put_request",
+     "message": {"t":"req","id":448,"op":"attachment.put","args":{"action":"cancel","upload_id":"01a254bc-f780-7008-8008-5eed00000008","index":0}}},
+    {"name": "attachment.put cancel response", "ref": "terminals.schema.json#/$defs/attachment_put_response",
+     "message": {"t":"res","id":448,"ok":true,"ev":71,"result":{}}},
+    {"name": "attachment.put insert request", "ref": "terminals.schema.json#/$defs/attachment_put_request",
+     "message": {"t":"req","id":449,"op":"attachment.put","args":{"action":"insert","upload_id":"01a254bc-f780-7008-8008-5eed00000008","index":0,"stream":8,"expect_generation":1,"explicit":true}}},
+    {"name": "attachment.put insert response", "ref": "terminals.schema.json#/$defs/attachment_put_response",
+     "message": {"t":"res","id":449,"ok":true,"ev":71,"result":{"written":59}}}
   ]
 }

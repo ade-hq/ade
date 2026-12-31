@@ -293,7 +293,7 @@ const file = {
   name: "Фото 'draft'\n.png",
   mimeType: "image/png",
   buffer: Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP9sAAAAASUVORK5CYII=",
+    "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAIAAACUgoPjAAAAEklEQVR4nGN4LuMvfzTCyPMqABMiA98JNQ7jAAAAAElFTkSuQmCC",
     "base64",
   ),
 };
@@ -450,3 +450,69 @@ for (const language of ["en", "ru"] as const) {
     await count(page, "insert", 3);
   });
 }
+
+test("two chosen files share one begin and an oversized neighbour stays out @chromium", async ({
+  page,
+}) => {
+  const first = {
+    name: "first.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("one"),
+  };
+  const second = {
+    name: "second.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("two"),
+  };
+  await open(page, "en");
+  const attach = page.getByRole("button", {
+    name: copy.en.attach,
+    exact: true,
+  });
+  const picker = page.waitForEvent("filechooser");
+  await attach.click();
+  await (await picker).setFiles([first, second]);
+  for (let n = 1; n <= 2; n++) {
+    await count(page, "part", n);
+    await releaseCore(page, "accept");
+  }
+  await count(page, "insert", 2);
+  await expect(attach).toBeEnabled();
+  const next = page.waitForEvent("filechooser");
+  await attach.click();
+  const input = (await next).element();
+  await input.evaluate((element) => {
+    if (!(element instanceof HTMLInputElement))
+      throw new Error("Missing file input");
+    const files = new DataTransfer();
+    files.items.add(new File(["ok"], "good.txt", { type: "text/plain" }));
+    files.items.add(
+      new File([new Uint8Array(32 * 1024 * 1024 + 1)], "large.txt", {
+        type: "text/plain",
+      }),
+    );
+    element.files = files.files;
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await count(page, "part", 3);
+  await expect(
+    page.getByText("The file exceeds 32 MB", { exact: true }),
+  ).toBeVisible();
+  await releaseCore(page, "accept");
+  await count(page, "insert", 3);
+  const requests = await history(page);
+  expect(
+    requests
+      .filter((args) => args.action === "begin")
+      .map((args) => args.files),
+  ).toEqual([
+    [
+      { name: first.name, size: 3 },
+      { name: second.name, size: 3 },
+    ],
+    [{ name: "good.txt", size: 2 }],
+  ]);
+  expect(
+    requests.filter((args) => args.action === "part").map((args) => args.index),
+  ).toEqual([0, 1, 0]);
+});

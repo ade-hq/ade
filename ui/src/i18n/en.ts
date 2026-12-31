@@ -2168,7 +2168,6 @@ export const en = {
       fileLarge: "The file exceeds 32 MB",
       totalLarge: "The files exceed 64 MB in total",
       photoFormat: "Could not open the photo. Choose JPEG or PNG",
-      imageUnknown: "It is not known whether this model sees images",
       imageUnsupported: "This model cannot see images",
       imageFormat: "This photo format can be shared as a file path",
       insert: "Insert in the draft",

@@ -2105,7 +2105,7 @@ The core reads the folder once at start, after `Paths::dirs()` and before it ser
 
 Part of the `accounts` feature (accounts.md 6.2): read, target none, none needed. `{}` returns `{icons}`, at most one `ClientIcon` per client in `ClientIconId` order: `{client, media_type, data}`, where `media_type` is `image/svg+xml` or `image/png` and `data` is base64 of the file. Seven icons at the size limit come to about 2.45 MB of base64, inside `max_frame_bytes` (4 MiB, 2.4). No errors beyond those any operation can return, no events. A paired device gets it with the other accounts operations (3.3, 3.4).
 
-The UI asks once per connection and shows each icon as a `data:` URL in an `img` element, never as inline markup, so an SVG from the folder runs no script. The desktop window's content security policy allows `img-src 'self' data:` for this. A core without the feature or without the operation leaves the shipped marks.
+The UI asks once per connection and shows each icon as a `data:` URL in an `img` element, never as inline markup, so an SVG from the folder runs no script. The desktop window's content security policy allows `img-src 'self' data: blob:` for icons and local attachment previews. A core without the feature or without the operation leaves the shipped marks.
 
 ### 14.3 Account model lists
 

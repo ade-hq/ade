@@ -263,20 +263,25 @@ impl Manager {
         let image_route = if paste.needs_image {
             let (cwd, checkout, tab, process) = self.attachment_tab(service, target, &session)?;
             binding.check(&Draft::for_tab(&tab, checkout, &process))?;
-            let route = ImageRoute::from_tab(target, &tab, cwd)
-                .ok_or_else(|| draft_refusal("attachment_image_unknown"))?;
-            match service.codex_image_input(&route.selection, route.cwd.as_path(), &route.model) {
-                Some(true) => Some(route),
-                Some(false) => return Err(draft_refusal("attachment_image_unsupported")),
-                None => return Err(draft_refusal("attachment_image_unknown")),
+            let route = ImageRoute::from_tab(target, &tab, cwd);
+            if let Some(route) = &route
+                && service.codex_image_input(&route.selection, route.cwd.as_path(), &route.model)
+                    == Some(false)
+            {
+                return Err(draft_refusal("attachment_image_unsupported"));
             }
+            route
         } else {
             None
         };
 
-        // Model catalogue reads may touch disk. Recheck the live tab and its control stream
-        // before queueing a paste on this generation's writer.
-        let lifecycle = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        // A phone upload can hold the device fence during disk I/O. Wait without
+        // the lifecycle or store locks, then re-read the tab before taking the
+        // fence again for the actual enqueue. Revocation can win between passes.
+        #[cfg(test)]
+        super::tests_hook::passes("attachment before fence", &target.terminal);
+        drop(enter(&service.lan.fence, principal)?);
+        let _lifecycle = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         let (control, _) = self.control(key, target.generation)?;
         if !Arc::ptr_eq(&session, &control) {
             return Err(restart());
@@ -305,11 +310,9 @@ impl Manager {
             return Err(draft_refusal("attachment_draft"));
         }
         if paste.needs_image && ImageRoute::from_tab(target, &tab, cwd) != image_route {
-            return Err(draft_refusal("attachment_image_unknown"));
+            return Err(draft_refusal("attachment_draft"));
         }
-        // The device fence can wait for a file write on another connection. The writer
-        // serializes the paste with stop, so the tab lifecycle can proceed during that wait.
-        drop(lifecycle);
+        // Lock order: tab lifecycle, store (released), device pass, input queue.
         let _pass = enter(&service.lan.fence, principal)?;
         if !service.hub.is_open(connection) {
             return Err(draft_refusal("attachment_connection"));

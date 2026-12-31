@@ -2165,7 +2165,6 @@ export const ru: typeof en = {
       fileLarge: "Файл больше 32 МБ",
       totalLarge: "Файлы вместе больше 64 МБ",
       photoFormat: "Не удалось открыть фото. Выберите JPEG или PNG",
-      imageUnknown: "Неизвестно, видит ли эта модель картинки",
       imageUnsupported: "Эта модель не видит картинки",
       imageFormat: "Для этого формата фото можно вставить путь к файлу",
       insert: "Вставить в строку",

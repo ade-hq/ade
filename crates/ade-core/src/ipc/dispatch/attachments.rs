@@ -194,6 +194,7 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn limits(files: &[DeclaredFile]) -> Result<()> {
+    // The wire schema rejects this count at /args before dispatch. Keep the bound here too.
     if !(1..=8).contains(&files.len()) {
         return Err(invalid(
             "attachment_count",

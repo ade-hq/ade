@@ -1,4 +1,11 @@
-import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  flush,
+  onCleanup,
+} from "solid-js";
 import { CoreError, type CoreClient } from "../ipc/client";
 import { base64, type Result } from "../ipc/wire";
 import type { Common_Terminal } from "../ipc/wire.generated";
@@ -114,8 +121,6 @@ function reason(error: CoreError): Notice {
       return "totalLarge";
     case "attachment_count":
       return "tooMany";
-    case "attachment_image_unknown":
-      return "imageUnknown";
     case "attachment_image_unsupported":
       return "imageUnsupported";
     case "attachment_image_format":
@@ -320,6 +325,8 @@ export function OwnerAttachments(props: {
           if (!item.removed()) item.setNotice("photoFormat");
         }
       }
+      // The last prepared file and its size notice must be visible together.
+      flush();
       await transfer(current, chosen.client);
     } finally {
       setTransferring(false);
@@ -365,7 +372,13 @@ export function OwnerAttachments(props: {
           status === "totalLarge")
       );
     });
-    if (!pending.length) return;
+    if (!pending.length) {
+      for (const item of current.rows) {
+        if (!item.removed() && !item.published() && !item.notice())
+          item.setNotice("connectionLost");
+      }
+      return;
+    }
     if (
       pending.reduce((total, item) => total + (item.file()?.size ?? 0), 0) >
       64 * MIB
@@ -406,6 +419,7 @@ export function OwnerAttachments(props: {
         try {
           const published = await sendFile(upload, item, index);
           if (!published) continue;
+          flush();
           if (current.autoInsert && props.insert)
             await insert(current, item, false, true);
         } catch (error) {
@@ -436,7 +450,7 @@ export function OwnerAttachments(props: {
 
   async function sendFile(upload: Upload, item: Row, index: number) {
     const file = item.file();
-    if (!file) return false;
+    if (!file) throw new Error("Missing attachment file");
     const chunk = Math.min(
       MIB,
       Math.floor((upload.client.welcome.limits.max_frame_bytes - 512) / 4) * 3,
@@ -622,7 +636,6 @@ export function OwnerAttachments(props: {
                 <For each={rows()}>
                   {(item) => {
                     const pathOnly = () =>
-                      item.notice() === "imageUnknown" ||
                       item.notice() === "imageUnsupported" ||
                       item.notice() === "imageFormat";
                     return (
