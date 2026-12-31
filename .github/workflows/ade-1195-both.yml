@@ -1,0 +1,111 @@
+name: ADE-1195 notices after a stop
+
+on:
+  push:
+    branches: [real/ade-1195-both]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Gate stop notices (${{ matrix.arm }}, ${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [without, with]
+        mode: [native, loopback]
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the assigned base and cases and choice print
+        run: |
+          git merge-base --is-ancestor 2db143c84ad6e923eb16d6c68b6a152fafbc59c6 HEAD
+          git merge-base --is-ancestor b75c1de5342f80221d9c9461dd03787283183266 HEAD
+          git diff --exit-code b75c1de5342f80221d9c9461dd03787283183266 HEAD -- . ':(exclude)crates/ade-core/src/notifications/stopped.rs' ':(exclude)crates/ade-core/src/pty/lifecycle/gates.rs' ':(exclude)crates/ade-core/src/supervisor/gate_restart.rs' ':(exclude).github/workflows/ade-1195-both.yml'
+          fixture=crates/ade-core/src/ipc/control/tests/account_plan
+          git diff --exit-code 2db143c84ad6e923eb16d6c68b6a152fafbc59c6 HEAD -- . ":(exclude)$fixture/window_close.rs" ":(exclude)$fixture/standing/limit_move/restart_at_gate.rs" ':(exclude)crates/ade-core/src/notifications/stopped.rs' ':(exclude)crates/ade-core/src/pty/lifecycle/gates.rs' ':(exclude)crates/ade-core/src/supervisor/gate_restart.rs' ':(exclude).github/workflows/ade-1195-both.yml'
+          git diff --check 2db143c84ad6e923eb16d6c68b6a152fafbc59c6 HEAD
+      - name: Use the original product with the same choice print
+        if: matrix.arm == 'without'
+        run: |
+          git restore --source b75c1de5342f80221d9c9461dd03787283183266 --worktree -- crates/ade-core/src/notifications/stopped.rs crates/ade-core/src/pty/lifecycle/gates.rs crates/ade-core/src/supervisor/gate_restart.rs
+          git apply - <<'PATCH'
+          diff --git a/crates/ade-core/src/supervisor/gate_restart.rs b/crates/ade-core/src/supervisor/gate_restart.rs
+          index 55cd3f521a10d2727e6423aeaf1c93b6008c5325..3eede97defdaf84b56ac41b6ae69271fd303249a 100644
+          --- a/crates/ade-core/src/supervisor/gate_restart.rs
+          +++ b/crates/ade-core/src/supervisor/gate_restart.rs
+          @@ -164,11 +164,18 @@ fn recover_one(
+                       .insert(key.clone(), Work::Finish);
+                   if claimed
+                       && eligible
+          -            && service
+          +            && let Err(cause) = service
+                           .pty
+                           .move_after_gate_restart(service, store, terminal, generation)
+          -                .is_err()
+                   {
+          +            #[cfg(test)]
+          +            println!(
+          +                "ADE-1195 choice code={:?} reason={:?}",
+          +                cause.code,
+          +                cause.details.get("reason")
+          +            );
+          +            #[cfg(not(test))]
+          +            let _ = cause;
+                       service.trace("recovery.gate_move_failed");
+                   }
+               }
+          PATCH
+      - name: Prepare hosted dependencies and the embedded test asset
+        run: |
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          mkdir -p ui/dist
+          printf '%s\n' '<!doctype html><title>ADE core fixture</title>' > ui/dist/index.html
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check test types and warnings
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: cargo clippy --locked -p ade-core --tests --features "$FEATURES" -- -D warnings
+      - name: Check each stop and its notices
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          result=0
+          for case in \
+            window_close::refusals::closing_during_an_automatic_gate_stop_settles_the_continuation_once \
+            window_close::refusals::closing_during_a_gate_stop_tells_once_when_the_spare_cannot_answer \
+            window_close::refusals::closing_during_a_gate_stop_keeps_the_limit_without_automatic_moves \
+            standing::limit_move::restart_at_gate::gate_restart_tells_once_after_the_choice_is_interrupted \
+            standing::limit_move::restart_at_gate::gate_restart_without_a_move_row_resumes_work_and_delivers_the_letter_once \
+            standing::limit_move::restart_at_gate::gate_restart_tells_the_stop_after_a_persons_copy_refusal_before_the_claim \
+            standing::limit_move::restart_at_gate::gate_restart_keeps_the_stop_until_a_persons_in_flight_move_fails
+          do
+            name="ipc::control::tests::account_plan::$case"
+            echo "Checking $name"
+            cargo test --locked -p ade-core --lib --features "$FEATURES" "$name" -- --exact --show-output || result=1
+          done
+          exit "$result"

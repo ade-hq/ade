@@ -5,12 +5,17 @@ use std::{
 };
 
 use super::{CoreState, Service, Store, StoreError, duty, now};
-use crate::store::gate_continuations::GateKey;
+use crate::{
+    notifications::Stopped,
+    store::gate_continuations::{GateContinuationStop, GateKey},
+    tasks::ended::after_stop,
+    wire::{accounts::LimitGateKind, common::ErrorCode},
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum Work {
     Decide,
-    Finish,
+    Finish { none_free: bool },
     Drain,
 }
 
@@ -148,30 +153,42 @@ fn recover_one(
     work: Work,
 ) -> Result<(), StoreError> {
     let (terminal, generation) = (&key.0, key.1);
-    if matches!(work, Work::Decide) {
-        let (claimed, eligible) = {
-            let db = store.lock().expect("store poisoned");
-            let eligible = automatic(&db, terminal, generation)?;
-            if !ready(service) {
-                return Ok(());
+    let none_free = match work {
+        Work::Decide => {
+            let (claimed, eligible) = {
+                let db = store.lock().expect("store poisoned");
+                let eligible = automatic(&db, terminal, generation)?;
+                if !ready(service) {
+                    return Ok(());
+                }
+                (db.claim_gate_continuation(terminal, generation)?, eligible)
+            };
+            let mut none_free = false;
+            if claimed
+                && eligible
+                && let Err(cause) = service
+                    .pty
+                    .move_after_gate_restart(service, store, terminal, generation)
+            {
+                #[cfg(test)]
+                println!(
+                    "ADE-1195 choice code={:?} reason={:?}",
+                    cause.code,
+                    cause.details.get("reason")
+                );
+                none_free = cause.code == ErrorCode::NoAccount;
+                service.trace("recovery.gate_move_failed");
             }
-            (db.claim_gate_continuation(terminal, generation)?, eligible)
-        };
-        service
-            .gate_restarts
-            .lock()
-            .expect("gate restart holds poisoned")
-            .insert(key.clone(), Work::Finish);
-        if claimed
-            && eligible
-            && service
-                .pty
-                .move_after_gate_restart(service, store, terminal, generation)
-                .is_err()
-        {
-            service.trace("recovery.gate_move_failed");
+            service
+                .gate_restarts
+                .lock()
+                .expect("gate restart holds poisoned")
+                .insert(key.clone(), Work::Finish { none_free });
+            none_free
         }
-    }
+        Work::Finish { none_free } => none_free,
+        Work::Drain => false,
+    };
     let mut db = store.lock().expect("store poisoned");
     if !ready(service) {
         return Ok(());
@@ -192,7 +209,49 @@ fn recover_one(
         None
     };
     if !matches!(work, Work::Drain) {
+        let notice = if role.is_some()
+            && db.gate_continuation_claimed(terminal, generation)?
+            && let Some((role, stop)) = db.gate_continuation_source(terminal, generation)?
+            && let Some(project) = db.project(&role.project_id)?
+        {
+            let label = match db.claude_account(terminal, generation)? {
+                Some(binding) => db
+                    .account(&binding.account_id)?
+                    .map(|row| row.account.label),
+                None => None,
+            };
+            let cut_command = db
+                .claude_generation(terminal, generation)?
+                .is_some_and(|adapter| adapter.cut.command);
+            let after = after_stop(service, &db, terminal, none_free)?;
+            Some((project.name, role, stop, label, cut_command, after))
+        } else {
+            None
+        };
         db.finish_gate_continuation(terminal, generation, true)?;
+        // A retry of drain cleanup must see the continuation already settled.
+        if let Some((project, role, stop, label, cut_command, after)) = notice {
+            let label = label.as_deref();
+            let why = match stop {
+                GateContinuationStop::Limit(stop) => {
+                    let percent = if stop.gate == LimitGateKind::ProjectThreshold {
+                        stop.percent.unwrap_or(stop.limit_percent)
+                    } else {
+                        stop.limit_percent
+                    };
+                    Stopped::Gate(stop.gate, percent, label.unwrap_or_default())
+                }
+                GateContinuationStop::RemovedFromPlan => Stopped::Removed(label),
+            };
+            let with_command = cut_command.then_some(Stopped::WithCommand(&why));
+            service.notifications.agent_stopped(
+                service,
+                (&project, &role.title),
+                (terminal, &role.project_id),
+                with_command.as_ref().unwrap_or(&why),
+                &after,
+            );
+        }
     }
     db.clear_gate_recovery_drain(terminal, generation)?;
     service
