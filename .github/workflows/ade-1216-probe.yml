@@ -1,6 +1,6 @@
 name: ADE-1216 probe
 
-# One-off, never merged. The linked-home sandbox cases and one Codex start through the real core,
+# One-off, never merged. One Codex start through the real core,
 # on the head and on the same head with the rule removed. A stand-in model provider on loopback:
 # no account, no sign-in, nothing to pay.
 on:
@@ -41,10 +41,10 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run build
-      - name: Check the types of both case files
+      - name: Check the core probe types
         run: >-
           cargo clippy --locked -p ade-core --features test-loopback,sandbox
-          --test worktree_sandbox --test codex_real -- -D warnings
+          --test codex_real -- -D warnings
 
   run:
     name: Run ${{ matrix.arm }}
@@ -94,36 +94,14 @@ jobs:
           CARGO_TARGET_DIR: /opt/ade-probe-target
         run: |
           cargo test --locked -p ade-core --features test-loopback,sandbox \
-            --test worktree_sandbox --test codex_real --no-run \
+            --test codex_real --no-run \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
-          for name in worktree_sandbox codex_real; do
+          for name in codex_real; do
             path=$(jq -r --arg name "$name" \
               'select(.target.name? == $name and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
             [[ -x $path ]]
             echo "${name^^}=$path" >> "$GITHUB_ENV"
           done
-
-      - name: Run the sandbox cases
-        shell: bash
-        run: |
-          cd crates/ade-core
-          names=(linux::claude_default_home_starts_behind_a_linked_home
-            linux::codex_home_starts_behind_a_linked_home)
-          # Without the rule the first line of the check answers every arm of this one.
-          [[ $ARM != head ]] || names+=(linux::linked_home_still_refuses_redirected_paths)
-          wrong=0
-          for name in "${names[@]}"; do
-            log="$RUNNER_TEMP/$ARM-${name##*::}.log"
-            status=0
-            CI=true RUST_BACKTRACE=1 "$WORKTREE_SANDBOX" --exact "$name" --nocapture > "$log" 2>&1 || status=$?
-            cat "$log"
-            if [[ $ARM == head ]]; then
-              { [[ $status == 0 ]] && grep -qF 'test result: ok. 1 passed' "$log"; } || wrong=1
-            else
-              { [[ $status != 0 ]] && grep -qF 'SetupError("A sandbox path was moved or redirected")' "$log"; } || wrong=1
-            fi
-          done
-          exit "$wrong"
 
       - name: Start Codex through the core as a user with a linked home
         if: ${{ !cancelled() && env.CODEX_REAL != '' }}
@@ -153,7 +131,8 @@ jobs:
           EOS
           log="$RUNNER_TEMP/$ARM-core.log"
           status=0
-          sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u adelinked -H -- env "$@"' probe \
+          sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u adelinked -H -- env -i "$@"' probe \
+            HOME=/ade-homes/linked USER=adelinked LOGNAME=adelinked SHELL=/bin/bash LANG=C.UTF-8 \
             CI=true PATH=/usr/local/bin:/usr/bin:/bin \
             XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
             CASES="$CODEX_REAL" ADE_CODEX=/opt/ade-probe/codex RUST_BACKTRACE=1 \

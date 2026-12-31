@@ -193,6 +193,11 @@ impl Core {
         );
         assert_eq!(ade_platform::recorded_home().as_ref(), Some(&home));
         let platform = ade_platform::native(PlatformConfig::default()).unwrap();
+        println!(
+            "HOME={} config={}",
+            home.display(),
+            platform.paths.dirs().config.display()
+        );
         let (bin, projects) = (home.join("bin"), home.join(PROJECTS));
         for dir in [&bin, &projects, &platform.paths.dirs().config] {
             platform.paths.ensure_private_dir(dir).unwrap();
