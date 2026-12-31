@@ -2301,6 +2301,63 @@ test.describe("role menu during a state change", () => {
     },
   };
 
+  test("a live update before the next frame keeps the opening menu in place @webkit", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: working,
+      epoch,
+      at,
+    });
+    await page.goto(`/?project=${projectId}`);
+    const header = page
+      .getByRole("region", { name: "Агент проекта" })
+      .getByRole("region", { name: "Агент", exact: true });
+    const toggle = header.getByRole("button", { name: "Ещё действия" });
+    const menu = header.getByRole("group", { name: "Ещё действия" });
+    const restart = menu.getByRole("button", {
+      name: "Перезапустить ту же сессию",
+    });
+
+    // Hold only the page's frames. Playwright can still wait for the live update.
+    const release = await page.evaluateHandle(() => {
+      const request = window.requestAnimationFrame;
+      const cancel = window.cancelAnimationFrame;
+      const held = new Map<number, FrameRequestCallback>();
+      let next = 0;
+      window.requestAnimationFrame = (callback) => {
+        held.set(--next, callback);
+        return next;
+      };
+      window.cancelAnimationFrame = (id) => {
+        if (!held.delete(id)) cancel.call(window, id);
+      };
+      return () => {
+        window.requestAnimationFrame = request;
+        window.cancelAnimationFrame = cancel;
+        const at = performance.now();
+        for (const callback of held.values()) callback(at);
+      };
+    });
+    await toggle.click();
+    await expect(restart).toBeDisabled();
+    const before = await actionMenuLayout(menu);
+    const anchor = await toggle.boundingBox();
+    await page.evaluate((next) => {
+      const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+        terminal: Common_Terminal,
+      ) => void;
+      update(next);
+    }, resumable);
+    await expect(restart).toBeEnabled();
+    const moved = await toggle.boundingBox();
+    expect(moved!.y).toBeGreaterThan(anchor!.y);
+    await release.evaluate((run) => run());
+    expect((await actionMenuLayout(menu)).rows).toEqual(before.rows);
+  });
+
   test("Restart says why it waits, and runs in the same menu once the session is ready", async ({
     page,
   }) => {

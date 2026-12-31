@@ -31,10 +31,17 @@ export function placeUnder(
     cutRow?: string;
   } = {},
 ) {
+  let previousEditor: boolean | undefined;
   createEffect(
     () => (open() ? { expanded: expanded?.() } : undefined),
     (state) => {
-      if (!state) return;
+      if (!state) {
+        previousEditor = undefined;
+        return;
+      }
+      const editorChanged =
+        previousEditor !== undefined && previousEditor !== state.expanded;
+      previousEditor = state.expanded;
       const place = () => {
         const button = toggle();
         const box = panel();
@@ -102,7 +109,7 @@ export function placeUnder(
       // A role menu stays fixed during live header updates. Opening or closing
       // its editor explicitly refits it after the menu content changes.
       if (fixedWhileOpen) {
-        const frame = expanded ? requestAnimationFrame(place) : undefined;
+        const frame = editorChanged ? requestAnimationFrame(place) : undefined;
         return () => {
           if (frame !== undefined) cancelAnimationFrame(frame);
           window.removeEventListener("resize", place);
