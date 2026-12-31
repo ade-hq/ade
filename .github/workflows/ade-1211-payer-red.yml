@@ -29,15 +29,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - name: Verify the assigned base and cases-only tree
         run: |
-          test "$(git rev-parse HEAD~2)" = 7d4229f1d3de0a2e16ff4ff8c3ace6c83a285aa4
+          git merge-base --is-ancestor 7d4229f1d3de0a2e16ff4ff8c3ace6c83a285aa4 HEAD
           fixture=crates/ade-core/src/ipc/control/tests/account_plan/shared_codex_home.rs
           test "$(git hash-object "$fixture")" = d52efbdbdf9671a2c4f48a790febfebd424f61fb
-          git diff --exit-code HEAD~2 HEAD -- . ":(exclude)$fixture" ':(exclude).github/workflows/ade-1211-payer-red.yml'
-          git diff --check HEAD~2 HEAD
+          git diff --exit-code 7d4229f1d3de0a2e16ff4ff8c3ace6c83a285aa4 HEAD -- . ":(exclude)$fixture" ':(exclude).github/workflows/ade-1211-payer-red.yml'
+          git diff --check 7d4229f1d3de0a2e16ff4ff8c3ace6c83a285aa4 HEAD
       - name: Prepare hosted dependencies and the embedded test asset
         run: |
           bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
@@ -73,15 +73,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - name: Verify the assigned base and cases-only tree
         run: |
-          test "$(git rev-parse HEAD~2)" = 7d4229f1d3de0a2e16ff4ff8c3ace6c83a285aa4
+          git merge-base --is-ancestor 7d4229f1d3de0a2e16ff4ff8c3ace6c83a285aa4 HEAD
           fixture=crates/ade-core/src/ipc/control/tests/account_plan/shared_codex_home.rs
           test "$(git hash-object "$fixture")" = d52efbdbdf9671a2c4f48a790febfebd424f61fb
-          git diff --exit-code HEAD~2 HEAD -- . ":(exclude)$fixture" ':(exclude).github/workflows/ade-1211-payer-red.yml'
-          git diff --check HEAD~2 HEAD
+          git diff --exit-code 7d4229f1d3de0a2e16ff4ff8c3ace6c83a285aa4 HEAD -- . ":(exclude)$fixture" ':(exclude).github/workflows/ade-1211-payer-red.yml'
+          git diff --check 7d4229f1d3de0a2e16ff4ff8c3ace6c83a285aa4 HEAD
       - name: Prepare hosted dependencies and the embedded test asset
         run: |
           bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
