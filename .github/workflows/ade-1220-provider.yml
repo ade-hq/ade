@@ -1,0 +1,80 @@
+name: ADE-1220 Provider of a configured home
+
+on:
+  push:
+    branches: [real/ade-1220-provider]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Provider of a configured home (${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [native, loopback]
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the assigned base and named cases
+        run: |
+          git merge-base --is-ancestor ff35780611a06552284c68777c2ca6bcd0f0ccf0 HEAD
+          git diff --exit-code ff35780611a06552284c68777c2ca6bcd0f0ccf0 HEAD -- . ':(exclude)crates/ade-core/src/ipc/control/tests/account_plan/shared_codex_home.rs' ':(exclude).github/workflows/ade-1220-provider.yml'
+          git diff --check ff35780611a06552284c68777c2ca6bcd0f0ccf0 HEAD
+      - name: Prepare hosted dependencies and the embedded test asset
+        run: |
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          mkdir -p ui/dist
+          printf '%s\n' '<!doctype html><title>ADE core fixture</title>' > ui/dist/index.html
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check test types and warnings
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: cargo clippy --locked -p ade-core --tests --features "$FEATURES" -- -D warnings
+      - name: Check each named case
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          result=0
+          for case in \
+            linked_payer::the_plan_refuses_a_linked_foreign_rollout_with_an_openai_row \
+            linked_payer::the_plan_resumes_linked_history_with_openai_in_both_databases \
+            linked_payer::the_plan_resumes_linked_history_with_openai_only_in_the_own_database \
+            configured_sqlite_payer::an_adopted_home_with_configured_sqlite_rejects_a_foreign_rollout \
+            configured_sqlite_payer::an_adopted_home_with_configured_sqlite_resumes_an_openai_rollout_silently \
+            configured_sqlite_payer::an_assigned_home_with_configured_sqlite_rejects_a_foreign_rollout \
+            configured_sqlite_payer::an_assigned_home_with_configured_sqlite_resumes_an_openai_rollout_silently \
+            configured_sqlite_payer::a_legacy_home_with_configured_sqlite_rejects_a_foreign_rollout \
+            configured_sqlite_payer::a_legacy_home_with_configured_sqlite_resumes_an_openai_rollout_silently \
+            configured_sqlite_payer::an_adopted_home_with_configured_sqlite_cannot_resume_a_missing_rollout \
+            a_continuation_reads_its_provider_from_the_configured_sqlite_home
+          do
+            name="ipc::control::tests::account_plan::shared_codex_home::$case"
+            echo "Checking $name"
+            cargo test --locked -p ade-core --lib --features "$FEATURES" "$name" -- --exact --show-output || result=1
+          done
+          exit "$result"
