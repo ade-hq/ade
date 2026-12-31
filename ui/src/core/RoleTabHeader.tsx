@@ -2057,7 +2057,9 @@ function createRoleTab(props: RoleTabHeaderProps) {
         return;
       }
       const shown = request(target());
-      if (heldRefusal() && !shown.expect_account_id) {
+      // A current plan can answer that all accounts are full. The ordinary
+      // launch asks the core whether it can offer one for confirmation.
+      if (heldRefusal() && !shown.expect_account_id && !preview) {
         if (accountPlan.enabled()) launchPreviews[session].readAgain();
         else {
           const retry = resolutions[session].retry();

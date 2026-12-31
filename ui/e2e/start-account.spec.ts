@@ -180,6 +180,7 @@ type Setup = FixtureBuild & {
   /** The model lists, by account id. Without them the core cannot give any. */
   models?: Record<string, Result<"account.model_options">>;
   automaticPlan?: Preview;
+  fullLimit?: true;
   usageLimits?: Result<"usage.limits">;
 };
 
@@ -618,6 +619,10 @@ function bridge(setup: Setup) {
                   "accounts",
                   "account_plan",
                   "agents",
+                  ...(setup.fullLimit &&
+                  frame.features.includes("confirm_full_limit")
+                    ? ["confirm_full_limit"]
+                    : []),
                   ...(setup.unknownLimit &&
                   frame.features.includes("confirm_unknown_limit")
                     ? ["confirm_unknown_limit"]
@@ -664,6 +669,7 @@ async function open(
         | "automaticPlan"
         | "usageLimits"
         | "limitPolicy"
+        | "fullLimit"
         | "unknownLimit"
       >
     > & { withoutSavedModel?: true },
@@ -8910,6 +8916,63 @@ test("ADE-1226 the next plan preview replaces the account named by the refusal",
   await expect
     .poll(view.relaunches)
     .toMatchObject([first, { session: "new", expect_account_id: next.id }]);
+});
+
+test("ADE-1226 a fresh full plan still takes the ordinary limit question", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(today.now);
+  const terminal = legacyStopped(false);
+  const view = await open(
+    page,
+    "en",
+    800,
+    {
+      previews: byPlan,
+      after: allSpent,
+      fullLimit: true,
+      accounts: [own, planned],
+      terminal,
+      roles: [savedLegacyRole(terminal)],
+      refusals: [
+        accountChanged(planned, own),
+        {
+          code: "no_account",
+          details: {
+            reason: "vendor_limit_reached",
+            account_id: own.id,
+            client: own.client,
+            confirm_full_limit: {
+              read_at: today.now.toISOString(),
+              fresh: true,
+            },
+          },
+        },
+      ],
+    },
+    "terminals",
+    false,
+  );
+  const start = page.getByRole("button", {
+    name: view.role.start,
+    exact: true,
+  });
+  const line = page.locator(".stopped-role [data-launch-account]");
+  await expect(line).toContainText(planned.label);
+  await start.click();
+  await expect(line).toHaveText(view.words.byPlanNoneUntil(today.next));
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(page.locator("dialog.full-limit-dialog[open]")).toContainText(
+    own.label,
+  );
+  const sends = await view.relaunches();
+  expect(sends).toMatchObject([
+    { session: "new", expect_account_id: planned.id },
+    { session: "new" },
+  ]);
+  expect(sends[1]).not.toHaveProperty("expect_account_id");
+  expect(sends[1]).not.toHaveProperty("confirm_full_limit");
 });
 
 test("ADE-1226 a refusal without an account or a previous answer asks again on the next press", async ({
