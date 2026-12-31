@@ -2758,3 +2758,491 @@ async fn waiting_for_a_routed_codex_replacement(by_plan: bool, change: RoutedCod
     );
     assert!(launches.try_recv().is_err(), "{response}");
 }
+
+mod linked_payer {
+    use super::*;
+    use ade_platform::fake::fixture_file_symlink;
+
+    #[derive(Clone, Copy, Debug)]
+    enum History {
+        OpenAi,
+        ForeignRollout,
+        ForeignRow,
+        ForeignRowWithoutRollout,
+        ThirdDirectory,
+        LinkedRollout,
+        MissingRollout,
+        WrongRolloutId,
+        Unlinked,
+        NoRow,
+        Unreadable,
+    }
+
+    fn write_rollout(path: &Path, session: &str, provider: &str) {
+        let meta = json!({"type":"session_meta","payload":{
+            "id":session, "model_provider":provider,
+        }});
+        fs::write(path, format!("{meta}\n")).unwrap();
+    }
+
+    fn linked_history(core: &Core, account: &Account, session: &str, history: History) -> PathBuf {
+        let default = core.service().platform.paths.home().join(".codex");
+        fs::create_dir(&default).unwrap();
+        fs::write(
+            account.home.join("config.toml"),
+            format!("sqlite_home = '~/.codex'\n{CATALOGUE}\n"),
+        )
+        .unwrap();
+        let original = account.home.join("sessions");
+        let sessions = match history {
+            History::Unlinked => original.clone(),
+            History::ThirdDirectory => core.root.path().join("third/sessions"),
+            _ => default.join("sessions"),
+        };
+        if !matches!(history, History::Unlinked) {
+            fs::create_dir_all(sessions.parent().unwrap()).unwrap();
+            fs::rename(&original, &sessions).unwrap();
+            assert!(fixture_file_symlink(&sessions, &original).unwrap());
+            for name in ["archived_sessions", "thread-writer-locks"] {
+                fs::create_dir(default.join(name)).unwrap();
+                assert!(
+                    fixture_file_symlink(&default.join(name), &account.home.join(name)).unwrap()
+                );
+            }
+        }
+        let rollout = sessions.join(format!(
+            "2026/12/18/rollout-2026-12-18T00-00-00-{session}.jsonl"
+        ));
+        assert!(
+            rollout.is_file(),
+            "the fixture must start with its own rollout"
+        );
+        let database = default.join("state_5.sqlite");
+        match history {
+            History::ForeignRow | History::ForeignRowWithoutRollout => {
+                put_thread(&database, session, "local-ollama");
+            }
+            History::NoRow => {
+                put_thread(&database, "another-session", "openai");
+                // The configured database has no matching row. The account-local
+                // database must never be consulted, even though it disagrees.
+                put_thread(
+                    &account.home.join("state_5.sqlite"),
+                    session,
+                    "local-ollama",
+                );
+            }
+            History::Unreadable => {
+                fs::write(&database, "unreadable payer database").unwrap();
+                put_thread(&account.home.join("state_5.sqlite"), session, "openai");
+            }
+            _ => put_thread(&database, session, "openai"),
+        }
+        match history {
+            History::ForeignRollout => write_rollout(&rollout, session, "local-ollama"),
+            History::WrongRolloutId => write_rollout(&rollout, "another-session", "openai"),
+            History::ForeignRowWithoutRollout | History::MissingRollout => {
+                fs::remove_file(&rollout).unwrap();
+            }
+            History::LinkedRollout => {
+                let target = core.root.path().join(format!("rollout-{session}.jsonl"));
+                fs::rename(&rollout, &target).unwrap();
+                assert!(fixture_file_symlink(&target, &rollout).unwrap());
+            }
+            _ => {}
+        }
+        rollout
+    }
+
+    async fn payer_at_a_limit(history: History, full: bool, subscription: bool) {
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            return;
+        }
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let launches = fake_codex(&core);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let account =
+            Account::register(&core, &mut owner, "adopted", AccountClient::Codex, false).await;
+        let (mut pm, automatic, session) =
+            stopped_session(&core, &mut owner, &launches, &account, &project).await;
+        linked_history(&core, &account, &session, history);
+
+        let service = core.service();
+        let (row, terminal) = {
+            let shared = service.store_handle().unwrap();
+            let store = shared.lock().unwrap();
+            let role = store
+                .role(automatic["role_id"].as_str().unwrap())
+                .unwrap()
+                .unwrap();
+            let binding = role.session.unwrap();
+            assert_eq!(binding.id.as_deref(), Some(session.as_str()));
+            assert!(
+                binding.resumable,
+                "the fixture must retain its saved binding"
+            );
+            (
+                store.account(&account.id).unwrap().unwrap(),
+                role.terminal_id.unwrap(),
+            )
+        };
+        assert!(
+            crate::accounts::plain_home(&row.account),
+            "the payer must use the adopted account"
+        );
+        let mut env = Environment::new();
+        env.set("HOME", service.platform.paths.home().as_os_str());
+        let billing = service.codex_resume_billing(&row, &session, true).unwrap();
+        let admitted = service.prepare_plan_billing(
+            &row,
+            &core.root.path().join("team"),
+            &mut env,
+            billing,
+            true,
+        );
+
+        let mut picker = directory_test_picker(&core).await;
+        let resolve = picker
+            .req(
+                "account.resolve",
+                json!({"project_id":project,"role_id":automatic["role_id"],
+                    "client":"codex","account_id":account.id}),
+            )
+            .await;
+        let planned = picker
+            .req(
+                "account.plan.preview",
+                json!({"project_id":project,"role_id":automatic["role_id"],
+                    "client":"codex","session":"resume"}),
+            )
+            .await;
+
+        if full {
+            assert_eq!(
+                core.db()
+                    .execute(
+                        "UPDATE project_account_settings SET plan_mode = 'legacy' WHERE project_id = ?1",
+                        [&project],
+                    )
+                    .unwrap(),
+                1
+            );
+        } else {
+            ok(&owner
+                .req(
+                    "account.update",
+                    json!({"account_id":account.id,"overage":"possible"}),
+                )
+                .await);
+        }
+        let at = now() - FIVE_HOURS;
+        account.reading_at(&core, 20, at + FIVE_HOURS, at);
+        let mut limits = json!({"rateLimits":{
+            "limitId":"codex", "credits":{"hasCredits":false,"balance":"0","unlimited":false},
+        }});
+        if full {
+            limits["rateLimits"]["rateLimitReachedType"] = json!("primary");
+            limits["rateLimits"]["primary"] = json!({
+                "usedPercent":100,"windowDurationMins":300,"resetsAt":now()/1000+3600,
+            });
+        }
+        let limit_file = account.home.join(CODEX_LIMIT_ANSWER);
+        fs::write(&limit_file, limits.to_string()).unwrap();
+        let read = owner
+            .req("account.read_limits", json!({"account_id":account.id}))
+            .await;
+        assert_eq!(
+            ok(&read)["reading"]["verdict"],
+            if full { "full" } else { "unknown" },
+            "{read}"
+        );
+
+        let mut named = automatic.clone();
+        named.as_object_mut().unwrap().remove("by_plan");
+        named["account_id"] = json!(account.id);
+        let response = owner
+            .mutation("agent.relaunch", named.clone(), Uuid::now_v7())
+            .await;
+        assert!(
+            launches.try_recv().is_err(),
+            "the unconfirmed limit offer launched Codex"
+        );
+        let generation: i64 = core
+            .db()
+            .query_row(
+                "SELECT generation FROM terminals WHERE id = ?1",
+                [&terminal],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(generation, automatic["expect_generation"].as_i64().unwrap());
+        let absent = matches!(
+            history,
+            History::MissingRollout
+                | History::ForeignRowWithoutRollout
+                | History::LinkedRollout
+                | History::WrongRolloutId
+        );
+        let followup = if absent {
+            fs::remove_file(&limit_file).unwrap();
+            account.reading(&core, 20, now() + FIVE_HOURS);
+            let reply = owner
+                .mutation("agent.relaunch", named, Uuid::now_v7())
+                .await;
+            Some(reply)
+        } else if matches!(history, History::NoRow | History::Unreadable) {
+            fs::remove_file(&limit_file).unwrap();
+            account.reading(&core, 20, now() + FIVE_HOURS);
+            plan(&core, &project, &[(&account, None)], &[], false);
+            let reply = pm
+                .mutation("agent.relaunch", automatic, Uuid::now_v7())
+                .await;
+            Some(reply)
+        } else {
+            None
+        };
+        let offer_key = if full {
+            "confirm_full_limit"
+        } else {
+            "confirm_unknown_limit"
+        };
+        let details = &response["error"]["details"];
+        let offer = &details[offer_key];
+        println!(
+            "{history:?} {offer_key}: admission={admitted}; resolve={resolve}; plan={planned}; offer={response}; continuation={followup:?}"
+        );
+        assert_eq!(
+            ok(&resolve)["binding"]["account_id"],
+            account.id,
+            "{resolve}"
+        );
+        assert_eq!(response["error"]["admitted"], false, "{response}");
+        assert_eq!(details["account_id"], account.id, "{response}");
+        assert!(
+            offer["read_at"].is_string(),
+            "expected {offer_key}: {response}"
+        );
+
+        if absent {
+            let reply = followup.as_ref().unwrap();
+            assert_eq!(reply["error"]["code"], "not_resumable", "{reply}");
+            assert_eq!(reply["error"]["details"]["reason"], "missing", "{reply}");
+        }
+        let way = json!({"kind":"way"});
+        let payer = if subscription { None } else { Some(&way) };
+        let continued = followup.as_ref().map(|reply| reply["ok"] == true);
+        assert_eq!(
+            (
+                ok(&resolve).get("paid_elsewhere"),
+                ok(&planned).get("paid_elsewhere"),
+                offer.get("paid_elsewhere"),
+                admitted,
+                continued,
+            ),
+            (
+                payer,
+                payer,
+                payer,
+                subscription,
+                followup.as_ref().map(|_| subscription)
+            ),
+            "saved thread {session}: preview, plan preview, limit payer, subscription admission and continuation"
+        );
+        if let Some(reply) = followup {
+            if subscription {
+                assert_account(ok(&reply), &account);
+                let resumed = launches.recv_timeout(BOUND).unwrap();
+                assert_eq!(resumed.session, session);
+                assert_eq!(
+                    resumed.env.get(OsStr::new("CODEX_HOME")),
+                    Some(account.home.as_os_str())
+                );
+            } else if !absent {
+                assert_eq!(reply["error"]["code"], "no_account", "{reply}");
+            }
+        }
+        assert!(
+            launches.try_recv().is_err(),
+            "unexpected additional Codex launch"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_openai_history_omits_the_payer_at_a_full_limit() {
+        payer_at_a_limit(History::OpenAi, true, true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_openai_history_omits_the_payer_at_an_unknown_limit() {
+        payer_at_a_limit(History::OpenAi, false, true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_history_keeps_the_foreign_rollout_payer_over_an_openai_row() {
+        payer_at_a_limit(History::ForeignRollout, true, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_history_keeps_the_foreign_row_over_an_openai_rollout() {
+        payer_at_a_limit(History::ForeignRow, true, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_history_keeps_the_foreign_row_without_a_rollout() {
+        payer_at_a_limit(History::ForeignRowWithoutRollout, true, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_history_does_not_prove_the_payer_from_a_third_directory() {
+        payer_at_a_limit(History::ThirdDirectory, true, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_history_does_not_prove_the_payer_through_a_rollout_link() {
+        payer_at_a_limit(History::LinkedRollout, true, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_history_does_not_prove_the_payer_without_a_rollout() {
+        payer_at_a_limit(History::MissingRollout, true, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_history_does_not_prove_the_payer_with_the_wrong_rollout_id() {
+        payer_at_a_limit(History::WrongRolloutId, true, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unlinked_openai_history_keeps_its_payer_at_a_full_limit() {
+        payer_at_a_limit(History::Unlinked, true, true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_openai_history_can_continue_when_the_readable_database_has_no_row() {
+        payer_at_a_limit(History::NoRow, true, true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_openai_history_warns_and_refuses_when_the_database_cannot_be_read() {
+        payer_at_a_limit(History::Unreadable, true, false).await;
+    }
+
+    async fn replacement_at_a_pause(changes: bool) {
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            return;
+        }
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let launches = fake_codex(&core);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let account =
+            Account::register(&core, &mut owner, "adopted", AccountClient::Codex, false).await;
+        account.catalogue(&[MODEL]);
+        account.reading(&core, 20, now() + FIVE_HOURS);
+        let started = start_codex(&mut owner, &project, &account, "worker").await;
+        let terminal = &started["terminal"];
+        let id = terminal["id"].as_str().unwrap();
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        let original = core.machine.identity_of(launch.pid).unwrap();
+        write_codex_rollout(&account, &launch);
+        prove_codex(&core, terminal, &launch, false).await;
+        wait("the exact Codex session is resumable", || {
+            let state = adapter(&core, terminal)?;
+            let session = &state["binding"]["session"];
+            (session["id"].as_str() == Some(launch.session.as_str())
+                && session["verification"] == "verified"
+                && session["resumable"] == true)
+                .then_some(())
+        })
+        .await;
+        let rollout = linked_history(&core, &account, &launch.session, History::OpenAi);
+        let resolve = json!({
+            "project_id":project,"role_id":started["role"]["id"],
+            "client":"codex","account_id":account.id,
+        });
+        let mut picker = directory_test_picker(&core).await;
+        let before = picker.req("account.resolve", resolve.clone()).await;
+
+        let mut args = stop(&started);
+        args["session"] = json!("resume");
+        args["expect_account_id"] = json!(account.id);
+        args["wait_ms"] = json!(20_000);
+        let replacement =
+            tokio::spawn(
+                async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await },
+            );
+        let service = core.service();
+        wait("replacement waiting for a pause", || {
+            (service.pty.test_pending_stops(id) == 1).then_some(())
+        })
+        .await;
+        if changes {
+            write_rollout(&rollout, &launch.session, "local-ollama");
+        }
+        {
+            let shared = service.store_handle().unwrap();
+            let mut store = shared.lock().unwrap();
+            let mut binding = store.claude_generation(id, 1).unwrap().unwrap();
+            if let Some(last_write) = service.pty.test_prompt_last_write(id) {
+                binding.input(last_write);
+            }
+            binding.binding.idle_confirmed_at = Some(crate::supervisor::timestamp(now()));
+            store.save_claude(id, &binding).unwrap();
+        }
+
+        let reply = tokio::time::timeout(BOUND, replacement)
+            .await
+            .unwrap()
+            .unwrap();
+        let original_alive = core.machine.identity_of(launch.pid) == Some(original);
+        let original_generation = terminal_generation(&core, terminal, 1).is_some();
+        let next = if changes {
+            Some(picker.req("account.resolve", resolve).await)
+        } else {
+            None
+        };
+        println!(
+            "changed={changes}; before={before}; replacement={reply}; original_alive={original_alive}; generation_one_running={original_generation}; next={next:?}"
+        );
+        assert_eq!(ok(&before)["binding"]["account_id"], account.id);
+        assert_eq!(
+            (
+                ok(&before).get("paid_elsewhere"),
+                reply["ok"].as_bool(),
+                original_alive,
+                original_generation,
+            ),
+            (None, Some(!changes), changes, changes),
+            "the press must have subscription proof and only an unchanged payer may replace its agent"
+        );
+        assert!(move_states(&core, terminal).is_empty());
+        if let Some(next) = next {
+            assert_eq!(reply["error"]["code"], "conflict", "{reply}");
+            assert_eq!(
+                reply["error"]["details"]["state"], "terms_changed",
+                "{reply}"
+            );
+            assert_eq!(ok(&next)["paid_elsewhere"], json!({"kind":"way"}), "{next}");
+        } else {
+            assert_account(ok(&reply), &account);
+            assert_eq!(ok(&reply)["terminal"]["generation"], 2, "{reply}");
+            let resumed = launches.recv_timeout(BOUND).unwrap();
+            assert_eq!(resumed.session, launch.session);
+        }
+        assert!(
+            launches.try_recv().is_err(),
+            "unexpected additional Codex launch"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_history_keeps_the_agent_when_the_rollout_payer_changes_at_a_pause() {
+        replacement_at_a_pause(true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_history_replaces_once_when_the_rollout_payer_holds_at_a_pause() {
+        replacement_at_a_pause(false).await;
+    }
+}
