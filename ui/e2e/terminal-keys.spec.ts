@@ -1254,8 +1254,11 @@ test("ADE-1210 a plain address click opens once under mouse capture", async ({
   expect(await openedOutside(page)).toEqual(opened);
 });
 
-for (const captured of [false, true]) {
-  test(`ADE-1210 a 2 px address click opens once ${captured ? "with" : "without"} mouse capture`, async ({
+for (const mode of ["", "1002", "1003"]) {
+  const capture = mode
+    ? `with mouse capture${mode === "1003" ? " (1003h)" : ""}`
+    : "without mouse capture";
+  test(`ADE-1210 a 2 px address click opens once ${capture}`, async ({
     page,
     browserName,
   }) => {
@@ -1263,7 +1266,7 @@ for (const captured of [false, true]) {
     await open(page, codexRole, { files: {} });
     await outputRead(
       page,
-      `${captured ? "\x1b[?1002h\x1b[?1006h" : ""}${address}\r\n`,
+      `${mode ? `\x1b[?${mode}h\x1b[?1006h` : ""}${address}\r\n`,
       "ade-slop",
     );
     const at = await addressCell(addressRow(page), 2);
@@ -1271,6 +1274,9 @@ for (const captured of [false, true]) {
 
     // Cross the midpoint of a cell, where xterm rounds the selection column.
     await page.mouse.move(at.x - 1, at.y);
+    // Any-event tracking reports the initial hover before the press.
+    const hover = mode === "1003" ? `\x1b[<35;2;${at.row}M` : "";
+    await expect.poll(() => input(page)).toBe(hover);
     await page.mouse.down();
     await page.mouse.move(at.x + 1, at.y);
     expect(await openedOutside(page)).toEqual([]);
@@ -1280,10 +1286,28 @@ for (const captured of [false, true]) {
     await expect(page.locator(".xterm-selection > div")).toHaveCount(0);
 
     await page.keyboard.press("x");
-    await expect.poll(() => input(page)).toBe("x");
+    await expect.poll(() => input(page)).toBe(`${hover}x`);
     expect(await openedOutside(page)).toEqual(opened);
   });
 }
+
+test("ADE-1210 a plain path click reaches the program under mouse capture", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "the drag cases cover both engines");
+  await open(page, codexRole, { files: {} });
+  const path = "src/app.ts:42";
+  await outputRead(page, `\x1b[?1002h\x1b[?1006h${path}\r\n`, "ade-path");
+  const at = await addressCell(addressRow(page, path), 2);
+  await page.mouse.click(at.x, at.y);
+  await page.keyboard.press("x");
+  await expect
+    .poll(() => input(page))
+    .toBe(`\x1b[<0;2;${at.row}M\x1b[<0;2;${at.row}mx`);
+  await expect(page.locator(".link-menu")).toHaveCount(0);
+  expect(await openedOutside(page)).toEqual([]);
+});
 
 for (const captured of [false, true]) {
   test(`ADE-1210 dragging an address ${captured ? "reports the original press, move and release" : "selects terminal text"}`, async ({
@@ -1358,7 +1382,18 @@ for (const captured of [false, true]) {
     await expect(menu.locator(".link-menu-target")).toHaveText(
       "https://destination.example/guide",
     );
-    await page.keyboard.press("Escape");
+    expect(await openedOutside(page)).toEqual(opened);
+    if (captured) {
+      await menu.getByRole("button", { name: "Открыть в браузере" }).click();
+      opened.push([
+        "open_output_url",
+        { target: "https://destination.example/guide" },
+      ]);
+      await expect.poll(() => openedOutside(page)).toEqual(opened);
+    } else {
+      await page.keyboard.press("Escape");
+    }
+    await expect(menu).toHaveCount(0);
 
     if (captured) {
       await page.keyboard.down("Shift");
