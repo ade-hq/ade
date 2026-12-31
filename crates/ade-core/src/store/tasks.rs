@@ -21,14 +21,15 @@ use crate::{
     supervisor::timestamp,
     wire::strictness::Strictness,
     wire::tasks::{
-        TaskActor, TaskAssignment, TaskAssignmentState, TaskBoardStatus, TaskCiState, TaskClose,
-        TaskContinues, TaskCurrentHolder, TaskEvent, TaskEventData, TaskEventKind, TaskEventsArgs,
-        TaskEventsResult, TaskHolder, TaskListArgs, TaskListArgsState, TaskListResult, TaskMail,
-        TaskMailDelivery, TaskMailDeliveryReach, TaskMailKind, TaskMailOrigin, TaskMailbox,
-        TaskNotice, TaskNoticeEvent, TaskPolicy, TaskPurpose, TaskRef, TaskReportRef,
-        TaskReportResult, TaskState, TaskStatus, TaskSummary, TaskTarget, TaskWords,
-        TaskWorkerEnded,
+        TaskActor, TaskAssignment, TaskAssignmentEnd, TaskAssignmentState, TaskBoardStatus,
+        TaskCiState, TaskClose, TaskContinues, TaskCurrentHolder, TaskEvent, TaskEventData,
+        TaskEventKind, TaskEventsArgs, TaskEventsResult, TaskHolder, TaskListArgs,
+        TaskListArgsState, TaskListResult, TaskMail, TaskMailDelivery, TaskMailDeliveryReach,
+        TaskMailKind, TaskMailOrigin, TaskMailbox, TaskNotice, TaskNoticeEvent, TaskPolicy,
+        TaskPurpose, TaskRef, TaskReportRef, TaskReportResult, TaskState, TaskStatus, TaskSummary,
+        TaskTarget, TaskWords, TaskWorkerEnded,
     },
+    wire::terminals::HandedIn,
 };
 
 pub(crate) mod dispatch_queue;
@@ -1128,6 +1129,58 @@ impl Store {
                AND json_extract(a.worker_ended, '$.wait_over') IS NULL",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
+    /// The role's latest assignment, where it ended by the role's own return or verdict, this
+    /// generation was its last, and no open assignment followed. A person's stop hides it only
+    /// when recorded before this generation's exit (tasks.md 2.8, conditions 3 to 5).
+    pub(crate) fn handed_in(
+        &self,
+        role: &str,
+        terminal: &str,
+        generation: u64,
+        ended_at: Millis,
+    ) -> Result<Option<HandedIn>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT a.purpose, a.attempt, a.\"end\" AS ending, r.round, r.verdict,
+                 EXISTS (SELECT 1 FROM task_dispatch_queue
+                     WHERE target_role_id = ?1 AND state = 'queued') AS queued,
+                 EXISTS (SELECT 1 FROM role_person_stops WHERE role_id = ?1) AS person_stop
+             FROM (SELECT * FROM task_assignments WHERE role_id = ?1
+                   ORDER BY started_at DESC, id DESC LIMIT 1) a
+             LEFT JOIN review_receipts r ON r.task_id = a.task_id AND r.assignment_id = a.id
+             WHERE a.purpose IN ('work','review')
+               AND json_extract(a.\"end\", '$.reason') IN ('returned','reviewed')
+               AND (SELECT terminal_id = ?2 AND generation = ?3 FROM assignment_generations
+                    WHERE assignment_id = a.id
+                    ORDER BY started_at DESC, terminal_id DESC, generation DESC LIMIT 1)
+               AND NOT EXISTS (SELECT 1 FROM task_assignments
+                    WHERE role_id = ?1 AND ended_at IS NULL)
+               AND NOT EXISTS (SELECT 1 FROM role_person_stops s
+                    WHERE s.role_id = ?1 AND s.stopped_at <= ?4)",
+            params![role, terminal, integer(generation)?, ended_at],
+            |row| {
+                let end: TaskAssignmentEnd = from_json(row, "ending")?;
+                // Only a submitted review has a receipt, and it ends without a result.
+                let verdict = (row.get::<_, Option<String>>("verdict")?)
+                    .map(|_| from_text(row, "verdict"))
+                    .transpose()?;
+                let round = match row.get::<_, Option<i64>>("round")? {
+                    Some(round) => round,
+                    None => row.get("attempt")?,
+                };
+                Ok(HandedIn {
+                    purpose: from_text(row, "purpose")?,
+                    result: end.result,
+                    verdict,
+                    round: unsigned(round)?,
+                    at: end.at,
+                    dispatch_queued: row.get("queued")?,
+                    person_stop: row.get("person_stop")?,
+                })
+            },
         )
     }
 

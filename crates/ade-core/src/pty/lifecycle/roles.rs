@@ -4783,6 +4783,7 @@ impl Manager {
             if person_stop.is_some() {
                 crate::tasks::publish(service, &store, since);
                 publish_role(service, &store, Some(&role.project_id), &role.id);
+                self.publish_stopped_hand_in(service, &store, &role.id);
             }
             // A start that asks its client now does not go on after this.
             session.stops.fetch_add(1, Ordering::AcqRel);

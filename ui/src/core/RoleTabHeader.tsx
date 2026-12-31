@@ -77,7 +77,7 @@ import {
 } from "../shell/icons";
 import { aboveKeyboard } from "../shell/keyboard";
 import { growAbove, MoreMenu, placeUnder } from "../shell/MoreMenu";
-import { PHONE_QUERY } from "../shell/phone";
+import { createMedia, PHONE_QUERY } from "../shell/phone";
 import { createPress, requireFreshEnter } from "../shell/press";
 import {
   createChargeProgress,
@@ -96,6 +96,7 @@ import {
   useRoleSets,
 } from "./RoleControl";
 import { RecoveryForm } from "./RoleRecovery";
+import { handedIn, handedInTitle } from "./handed-in";
 import { endsWithReset } from "./holds";
 import { hookStatus } from "./hook-status";
 import { modelChangeText } from "./opencode-model";
@@ -259,6 +260,8 @@ export function roleStateLabel(
   if (label) return label;
   if (terminal.state === "lost") return text.lost;
   if (!agent) return text.state.unknown;
+  const hand = handedIn(terminal, recovery);
+  if (hand) return handedInTitle(hand);
   if (terminal.waits?.reason === "limit_reset") {
     if (refusedAgain(terminal.waits)) return text.limitRefused;
     return terminal.waits.by_room ? text.limitHasRoom : text.limitWasReset;
@@ -2902,6 +2905,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
       )();
     }),
     primary: true,
+    // Nothing calls for a start of an agent that has handed its work in.
+    get settled() {
+      return Boolean(handedIn(props.terminal, recovery()));
+    },
     compact: true,
   });
   const startLine = () => ({
@@ -3613,6 +3620,14 @@ function createRoleTab(props: RoleTabHeaderProps) {
       )}
     </Show>
   );
+  const phone = createMedia(PHONE_QUERY);
+  /** A phone's one line has room for the verdict alone; the card has it whole. */
+  const chipVerdict = () => {
+    const hand = phone() ? handedIn(props.terminal, recovery()) : undefined;
+    return hand && "verdict" in hand && badge() === handedInTitle(hand)
+      ? strings.terminal.handedIn.short[hand.verdict]
+      : undefined;
+  };
   const stateChip = (compact: boolean) => (
     <span
       class="role-tab-state"
@@ -3627,12 +3642,14 @@ function createRoleTab(props: RoleTabHeaderProps) {
       title={
         compact
           ? summary()
-          : hooks().place === "tooltip"
-            ? text.hookStatus.reported(hooks().reportedAt ?? null)
-            : undefined
+          : chipVerdict()
+            ? badge()
+            : hooks().place === "tooltip"
+              ? text.hookStatus.reported(hooks().reportedAt ?? null)
+              : undefined
       }
     >
-      {compact ? summary() : badge()}
+      {compact ? summary() : (chipVerdict() ?? badge())}
     </span>
   );
   const details = () => (
@@ -4884,6 +4901,8 @@ export function RoleAction(props: {
   run?: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
   onPointerDown?: (event: PointerEvent) => void;
   primary?: boolean;
+  /** A primary action that nothing calls for: quiet, in the same place. */
+  settled?: boolean;
   expanded?: boolean;
   /** Shown as a button: the reason is its tooltip, read as its description. */
   compact?: boolean;
@@ -4950,7 +4969,14 @@ export function RoleAction(props: {
           props.buttonRef?.(element);
           if (props.freshEnter) requireFreshEnter(element);
         }}
-        class={props.primary ? "primary" : props.danger ? "danger" : "quiet"}
+        class={
+          props.primary && !props.settled
+            ? "primary"
+            : props.danger
+              ? "danger"
+              : "quiet"
+        }
+        data-settled={props.settled ? "" : undefined}
         title={
           props.busyDescription ??
           (drawn() || props.hideReason ? undefined : props.reason) ??

@@ -70,15 +70,16 @@ use crate::{
     supervisor::{Service, check_trees, now, survivor_evidence, terminal_view},
     wire::{
         agents::{
-            AccountClient, AdapterNote, AdapterReportSource, AdapterSession, AdapterSessionMode,
-            AdapterState, AdapterVerification, ReportArgs,
+            AccountClient, AdapterNote, AdapterReportSource, AdapterRole, AdapterSession,
+            AdapterSessionMode, AdapterState, AdapterVerification, ReportArgs,
         },
-        common::{Error, ErrorCode, Principal, PrincipalKind, Size},
+        common::{EndReason, Error, ErrorCode, Exit, ExitStatus, Principal, PrincipalKind, Size},
+        control::ControlSet,
         envelope::Success,
         events::SubscriptionData,
         terminals::{
-            AckArgs, AttachArgs, AttachResult, Background, DetachResult, InputArgs, ListArgs,
-            ListResult, Mode, RenameArgs, ResizeArgs, ResizeResult, Signal, SignalArgs,
+            AckArgs, AttachArgs, AttachResult, Background, DetachResult, HandedIn, InputArgs,
+            ListArgs, ListResult, Mode, RenameArgs, ResizeArgs, ResizeResult, Signal, SignalArgs,
             SignalResult, State, Survivors, Terminal, TerminalResult, WaitReason,
         },
     },
@@ -95,6 +96,45 @@ type Result<T> = std::result::Result<T, Failure>;
 /// private server.
 type Kept = HashMap<(String, u64), Vec<Arc<dyn ProcessTree>>>;
 pub(crate) type InputCompletion = tokio::sync::oneshot::Receiver<Result<u32>>;
+
+/// A role whose hand-in ends its work: a worker or reviewer that does not stand by.
+fn hands_in(role: &AdapterRole) -> bool {
+    role.standing.is_none()
+        && role
+            .control
+            .as_ref()
+            .is_some_and(|control| matches!(control.set, ControlSet::Worker | ControlSet::Reviewer))
+}
+
+/// What the stopped tab of such a role says instead of looking like a failed one (tasks.md 2.8).
+/// This judges the role and the exit, the store the rest.
+fn handed_in(
+    store: &Store,
+    terminal: &Terminal,
+    role: &str,
+    ended_at: Option<i64>,
+) -> std::result::Result<Option<HandedIn>, StoreError> {
+    let Some(ended_at) = ended_at else {
+        return Ok(None);
+    };
+    let failed = |exit: &Exit| match exit.reason {
+        EndReason::SpawnFailed | EndReason::CoreCrash => true,
+        EndReason::Exited => !matches!(
+            exit.status,
+            ExitStatus::Unknown
+                | ExitStatus::UnixCode { code: 0 }
+                | ExitStatus::WindowsCode { code: 0 }
+        ),
+        EndReason::Closed | EndReason::CoreStop | EndReason::Reboot => false,
+    };
+    if terminal.state != State::Exited
+        || terminal.exit.as_ref().is_none_or(failed)
+        || !store.role(role)?.as_ref().is_some_and(hands_in)
+    {
+        return Ok(None);
+    }
+    store.handed_in(role, &terminal.id, terminal.generation, ended_at)
+}
 
 enum ClaudeReport {
     Admitted,
@@ -1938,6 +1978,15 @@ impl Manager {
                 binding.notes.push(AdapterNote::EndedUnreported);
             }
             binding.usage = store.generation_usage(&terminal.id, Some(terminal.generation))?;
+            // A stop receipt uses the just-ended generation before its end is saved.
+            // A list brings the generations of every tab.
+            let ended = generations
+                .iter()
+                .find(|generation| {
+                    generation.terminal_id == terminal.id && generation.n == terminal.generation
+                })
+                .and_then(|generation| generation.ended_at);
+            terminal.handed_in = handed_in(store, &terminal, &binding.role_id, ended)?;
             terminal.next_check_at =
                 store.restore_next_check_at(&binding.role_id, &terminal.id, terminal.generation)?;
             terminal.restore_limit = store
@@ -1961,14 +2010,6 @@ impl Manager {
                     && let (Some(stop), Some(project), Some(account)) =
                         (&binding.gate_stop, &terminal.project_id, account)
                 {
-                    // A list brings the generations of every tab.
-                    let ended = generations
-                        .iter()
-                        .find(|generation| {
-                            generation.terminal_id == terminal.id
-                                && generation.n == terminal.generation
-                        })
-                        .and_then(|generation| generation.ended_at);
                     terminal.limit_room = lifecycle::managed_plan::room_since_stop(
                         store,
                         project,
@@ -2740,13 +2781,52 @@ impl Manager {
         row: TerminalRecord,
     ) -> Result<()> {
         let terminal = self.load_view(service, store, row.clone())?;
+        self.publish_terminal_view(service, store, &row, terminal);
+        Ok(())
+    }
+
+    fn publish_terminal_view(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+        terminal: Terminal,
+    ) {
         let project = terminal.project_id.clone();
         service
             .hub
             .publish(SubscriptionData::TerminalUpdated { terminal }, project);
-        crate::tasks::status::terminal_changed(service, store, &row);
+        crate::tasks::status::terminal_changed(service, store, row);
         self.wait_changed.notify_waiters();
-        Ok(())
+    }
+
+    /// `handed_in` can come or go while a stopped tab stays as it is (tasks.md 2.8).
+    pub(crate) fn publish_hand_in(&self, service: &Service, store: &Store, role: &str) {
+        self.publish_hand_in_change(service, store, role, false);
+    }
+
+    /// A later stop changes only an existing hand-in. A recovery still waiting
+    /// at a limit publishes the complete tab when its answer changes.
+    pub(crate) fn publish_stopped_hand_in(&self, service: &Service, store: &Store, role: &str) {
+        self.publish_hand_in_change(service, store, role, true);
+    }
+
+    fn publish_hand_in_change(&self, service: &Service, store: &Store, role: &str, stopped: bool) {
+        let Ok(Some(role)) = store.role(role) else {
+            return;
+        };
+        if !hands_in(&role) {
+            return;
+        }
+        let row = (role.terminal_id)
+            .and_then(|id| store.terminal(&id).ok().flatten())
+            .filter(|row| row.state == State::Exited && row.closed_at.is_none());
+        if let Some(row) = row
+            && let Ok(terminal) = self.load_view(service, store, row.clone())
+            && (!stopped || (terminal.handed_in.is_some() && terminal.limit_goes_on != Some(true)))
+        {
+            self.publish_terminal_view(service, store, &row, terminal);
+        }
     }
 
     /// A letter in the queue of an agent began to wait, waits for something else, or is settled.

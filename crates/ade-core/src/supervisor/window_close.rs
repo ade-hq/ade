@@ -245,6 +245,12 @@ impl Service {
             };
             *pending = Some(connection);
             drop(pending);
+            // The stop that this close records changes what a stopped tab's hand-in says.
+            if !restore && let Ok(roles) = db.roles(None, false) {
+                for role in roles {
+                    self.pty.publish_stopped_hand_in(self, &db, &role.id);
+                }
+            }
             for (episode, _) in &cancelled {
                 self.publish_window_retry(&db, &episode.terminal_id);
             }
@@ -327,6 +333,9 @@ impl Service {
                     cancel_without_restore(&mut db, &list, operation).map_err(|_| internal())?;
                 *pending = None;
                 drop(pending);
+                for (_, role) in &released {
+                    self.pty.publish_stopped_hand_in(self, &db, role);
+                }
                 drop(db);
                 duty::publish_roles(self, &store, released);
                 return Ok(());

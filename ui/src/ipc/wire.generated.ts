@@ -2054,6 +2054,7 @@ export type Common_Terminal = {
   position: number;
   created_at: Common_Timestamp;
   return_stop_pending?: boolean;
+  handed_in?: Common_HandedIn;
   dialogue_downloading?: boolean;
   unsent_line?: boolean;
   unread_mail?: boolean;
@@ -4668,6 +4669,24 @@ export type Common_Exit = {
   forced: boolean;
   at: Common_Timestamp;
 };
+
+export type Common_HandedIn =
+  | {
+      purpose: "work" | "review";
+      result: "ready" | "blocked" | "declined";
+      round: number;
+      at: Common_Timestamp;
+      dispatch_queued?: true;
+      person_stop?: true;
+    }
+  | {
+      purpose: "review";
+      verdict: "approve" | "changes";
+      round: number;
+      at: Common_Timestamp;
+      dispatch_queued?: true;
+      person_stop?: true;
+    };
 
 export type Common_Background = {
   kind: "command" | "unknown";

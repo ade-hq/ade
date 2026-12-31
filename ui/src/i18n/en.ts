@@ -2760,6 +2760,26 @@ export const en = {
         `Agent ended with an error (signal ${signal})`,
       clientError: (name: string, line: string) => `${name} said: ${line}`,
     },
+    /** tasks.md 9.2: a worker or a reviewer that handed in and was stopped. */
+    handedIn: {
+      verdict: {
+        approve: "Review handed in: approved",
+        changes: "Review handed in: changes requested",
+      },
+      result: {
+        ready: "Work handed in",
+        blocked: "Not handed in: needs a decision",
+        declined: "Task handed back: not for this role",
+      },
+      /** The header's chip on a phone says the verdict alone. */
+      short: { approve: "Approved", changes: "Changes requested" },
+      /** The project's card, among its lower-case states. */
+      card: { review: "review handed in", work: "work handed in" },
+      round: (round: number, time: string) =>
+        `Round ${numbers.format(round)} · ${time}`,
+      quiet: "adehq starts this agent again if there is more work for it.",
+      input: "Start the agent to send it a message.",
+    },
     endedUnreported: {
       ended: "The new session ended before the agent sent its first report.",
       back: "The role is back at its earlier session.",

@@ -200,9 +200,55 @@ pub(crate) fn publish(service: &crate::supervisor::Service, store: &Store, after
             {
                 service.pty.letter_changed(service, store, letter);
             }
+            if let Some(event) = &updated.event {
+                follow_hand_in(service, store, event);
+            }
         }
         mail::publish(service, store, data);
     });
+}
+
+/// The roles whose stopped tab may now say something else about their hand-in (tasks.md 2.8).
+fn follow_hand_in(
+    service: &crate::supervisor::Service,
+    store: &Store,
+    event: &crate::wire::tasks::TaskEvent,
+) {
+    use crate::wire::tasks::{TaskEventKind as Kind, TaskHolder};
+
+    if !matches!(
+        event.kind,
+        Kind::Dispatched
+            | Kind::Returned
+            | Kind::ReviewSubmitted
+            | Kind::Reassigned
+            | Kind::DispatchQueued
+            | Kind::DispatchSettled
+    ) {
+        return;
+    }
+    let data = &event.data;
+    let assigned = data.assignment_id.as_ref().and_then(|id| {
+        let list = store.task_assignments(&event.task_id).ok()?;
+        list.into_iter().find(|one| &one.id == id)
+    });
+    let holders = [
+        data.from.clone(),
+        data.to.clone(),
+        assigned.map(|one| one.holder),
+    ];
+    let roles: std::collections::BTreeSet<_> = holders
+        .into_iter()
+        .flatten()
+        .filter_map(|holder| match holder {
+            TaskHolder::Role { role_id } => Some(role_id),
+            TaskHolder::Cli { .. } => None,
+        })
+        .chain((data.queued_dispatch.as_ref()).map(|entry| entry.target_role_id.clone()))
+        .collect();
+    for role in roles {
+        service.pty.publish_hand_in(service, store, &role);
+    }
 }
 
 pub(crate) fn publish_events(

@@ -1595,7 +1595,8 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   flex: none;
 }
 
-.terminal-head .role-tab-actions:has(> .role-tab-lead button.primary) {
+.terminal-head
+  .role-tab-actions:has(> .role-tab-lead button:is(.primary, [data-settled])) {
   --role-lead-width: minmax(max-content, 8rem);
   align-items: center;
 }
@@ -1603,9 +1604,9 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 @container role-head (width < 36rem) {
   .terminal-head
     .role-tab-header:not([data-view-switch])
-    .role-tab-actions:has(> .role-tab-lead button.primary):not(
-      :has(> .role-tab-lead .dialogue-mode-buttons)
-    ) {
+    .role-tab-actions:has(
+      > .role-tab-lead button:is(.primary, [data-settled])
+    ):not(:has(> .role-tab-lead .dialogue-mode-buttons)) {
     --role-lead-width: minmax(0, 1fr);
     --role-dialog-width: var(--touch-target);
     inline-size: max-content;
@@ -1626,7 +1627,10 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
       var(--touch-target);
   }
 
-  .terminal-head .role-tab-lead button.primary .role-action-label {
+  .terminal-head
+    .role-tab-lead
+    button:is(.primary, [data-settled])
+    .role-action-label {
     white-space: normal;
   }
 }
@@ -1634,7 +1638,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 @container role-head (width < 30rem) {
   .terminal-head
     .role-tab-header:not([data-view-switch]):has(
-      .role-tab-lead button.primary
+      .role-tab-lead button:is(.primary, [data-settled])
     ):not(:has(.role-tab-lead .dialogue-mode-buttons)) {
     > .role-tab-row {
       display: contents;
@@ -1717,7 +1721,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   inline-size: var(--touch-target);
 }
 
-.role-tab-action > button.primary .role-action-label {
+.role-tab-action > button:is(.primary, [data-settled]) .role-action-label {
   white-space: nowrap;
 }
 
@@ -1732,14 +1736,14 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   white-space: normal;
   overflow-wrap: normal;
 
-  &.primary {
+  &:is(.primary, [data-settled]) {
     padding-inline: var(--space-3);
   }
 }
 
 .role-tab-start-actions[data-start-fresh]
   .role-tab-action
-  > button.primary
+  > button:is(.primary, [data-settled])
   .role-action-label {
   white-space: normal;
 }
@@ -1781,7 +1785,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
     min-inline-size: 0;
   }
 
-  .role-tab-lead button.primary .role-action-label {
+  .role-tab-lead button:is(.primary, [data-settled]) .role-action-label {
     white-space: nowrap;
   }
 
@@ -1893,7 +1897,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
     inline-size: var(--touch-target);
   }
 
-  .role-tab-lead button.primary .role-action-label {
+  .role-tab-lead button:is(.primary, [data-settled]) .role-action-label {
     white-space: normal;
   }
 
@@ -2002,7 +2006,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
       }
     }
 
-    .role-tab-lead button.primary {
+    .role-tab-lead button:is(.primary, [data-settled]) {
       padding-inline: var(--space-2);
     }
 
@@ -2330,12 +2334,12 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
         .role-tab-start-actions:not([data-start-fresh]) > .role-tab-action {
           justify-items: end;
 
-          > button.primary {
+          > button:is(.primary, [data-settled]) {
             max-inline-size: 8rem;
           }
         }
 
-        .role-tab-lead button.primary .role-action-label {
+        .role-tab-lead button:is(.primary, [data-settled]) .role-action-label {
           white-space: normal;
         }
 
