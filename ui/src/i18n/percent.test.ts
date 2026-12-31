@@ -18,9 +18,9 @@ const said = (language: "ru" | "en") => {
     gate.shareReached(50, null),
     gate.shareUnknown(50),
     gate.overflowExceeded(50, null),
-    gate.used(50, null),
+    gate.used(50, 50, "5h"),
     gate.used(50, 50),
-    text.quota.projectUsed(50, null, null),
+    text.quota.projectUsed(50, 50, null),
     plan.total(50),
     plan.use("", 50, 50),
     importRouter.ceilingHint(50),
@@ -34,9 +34,9 @@ it.each([
   ["en", /\d%/g],
 ] as const)("writes each percentage one way in %s", (language, form) => {
   for (const line of said(language))
-    expect([line, line.match(form)?.length]).toEqual([
+    expect([line, line!.match(form)?.length]).toEqual([
       line,
-      line.split("%").length - 1,
+      line!.split("%").length - 1,
     ]);
 });
 

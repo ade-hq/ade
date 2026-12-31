@@ -33,8 +33,8 @@ pub(crate) fn single(text: &str) -> Cow<'_, str> {
     english(text, true)
 }
 
-pub(crate) fn lead() -> String {
-    ENGLISH["lead"].join("\n")
+pub(crate) fn lead_assignment() -> &'static str {
+    ENGLISH["lead"].last().expect("lead closing paragraph")
 }
 
 fn english(text: &str, single: bool) -> Cow<'_, str> {
@@ -45,6 +45,105 @@ fn english(text: &str, single: bool) -> Cow<'_, str> {
         }
     }
     Cow::Borrowed(text)
+}
+
+/// Default openings and final assignments shipped before the current texts. Match
+/// whole paragraphs so a task mentioning a role never becomes standing instructions.
+#[derive(serde::Deserialize)]
+struct Paragraphs {
+    opening: BTreeMap<String, String>,
+    closing: Vec<String>,
+}
+
+static FORMER: LazyLock<Paragraphs> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("team-paragraphs.json")).expect("team paragraph hashes")
+});
+
+const KINDS: [&str; 4] = ["pm", "lead", "worker", "reviewer"];
+
+fn chosen_kind(first: &str) -> Option<&'static str> {
+    KINDS
+        .into_iter()
+        .find(|kind| ENGLISH[*kind][0] == first)
+        .or_else(|| {
+            FORMER
+                .opening
+                .get(&sha256_hex(first.as_bytes()))
+                .map(String::as_str)
+        })
+}
+
+pub(crate) fn is_role_text(text: &str) -> bool {
+    chosen_kind(text.split("\n\n").next().unwrap_or_default()).is_some()
+}
+
+fn closing(line: &str) -> bool {
+    KINDS
+        .iter()
+        .any(|kind| ENGLISH[*kind].last().is_some_and(|end| end == line))
+        || FORMER.closing.contains(&sha256_hex(line.as_bytes()))
+}
+
+/// A saved edit can put new text after the original closing paragraph.
+/// Remove the assignment with its preceding separator, retaining the rest.
+fn assignment(text: &str) -> Option<(&str, &str, &str)> {
+    let mut at = 0;
+    for line in text.split('\n') {
+        if closing(line) {
+            let before = &text[..at];
+            let body = before
+                .strip_suffix("\n\n")
+                .or_else(|| before.strip_suffix('\n'))
+                .unwrap_or(before);
+            return Some((body, line, &text[at + line.len()..]));
+        }
+        at += line.len() + 1;
+    }
+    None
+}
+
+pub(crate) fn handover(text: &str) -> String {
+    let text = team(text);
+    if chosen_kind(text.split("\n\n").next().unwrap_or_default()) == Some("pm")
+        && let Some((body, _, after)) = assignment(&text)
+    {
+        return format!("{body}{after}");
+    }
+    text.into_owned()
+}
+
+/// Only an owner's role text belongs here. A launch's task and its mail
+/// never supply instructions. A promoted worker takes the lead's rules.
+pub(crate) fn rules(set: crate::wire::control::ControlSet, saved: Option<&str>) -> Option<String> {
+    use crate::wire::control::ControlSet;
+    let kind = match set {
+        ControlSet::Pm => "pm",
+        ControlSet::Lead => "lead",
+        ControlSet::Worker => "worker",
+        ControlSet::Reviewer => "reviewer",
+        ControlSet::Agent | ControlSet::Duty => return None,
+    };
+    if let Some(saved) = saved
+        && let Some(chosen) = chosen_kind(saved.split("\n\n").next().unwrap_or_default())
+        && !(set == ControlSet::Lead && matches!(chosen, "worker" | "reviewer"))
+    {
+        let text = team(saved);
+        return Some(assignment(&text).map_or_else(
+            || text.to_string(),
+            |(body, _, after)| format!("{body}{after}"),
+        ));
+    }
+    let lines = &ENGLISH[kind];
+    Some(lines[..lines.len() - 2].join("\n"))
+}
+
+/// The text here has already been updated by team() if it was a former default.
+pub(crate) fn first_assignment(text: &str) -> Option<&str> {
+    if is_role_text(text) {
+        assignment(text).map(|(_, first, _)| first)
+    } else {
+        Some(text)
+    }
 }
 
 #[cfg(test)]

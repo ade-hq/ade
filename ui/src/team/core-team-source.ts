@@ -63,7 +63,6 @@ import {
 import type {
   ClientId,
   MergePolicy,
-  OwnerQuestion,
   Party,
   Team,
   TeamChange,
@@ -215,7 +214,7 @@ interface Feed {
   /** The tasks of the questions that went up to the owner (tasks.md 3.6). */
   raised: ReadonlySet<string>;
   /** The owner's open questions as last read; `turn` tells which read is the newer one. */
-  open: { turn: number; mail: readonly Common_TaskMail[] };
+  open: { turn: number; mail: readonly Common_TaskMail[]; failed: boolean };
   questionTurns: number;
   /** The questions as the core gave them, for an answer being written. */
   questions: Map<string, Common_TaskMail>;
@@ -309,7 +308,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         ended: new Map(),
         warned: new Map(),
         raised: new Set(),
-        open: { turn: 0, mail: [] },
+        open: { turn: 0, mail: [], failed: false },
         questionTurns: 0,
         questions: new Map(),
         named: new Set(),
@@ -582,31 +581,43 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   async function readQuestionMail(
     client: CoreClient,
     feed: Feed,
-  ): Promise<readonly Common_TaskMail[]> {
+  ): Promise<void> {
     const epoch = feed.epoch;
     const turn = ++feed.questionTurns;
-    const { messages } = await client.request(
-      "mail.list",
-      {
-        project_id: feed.projectId,
-        to_owner: true,
-        unanswered: true,
-        limit: MAIL,
-      },
-      undefined,
-      { background: true },
-    );
-    const questions = messages.filter((mail) => mail.kind === "question");
-    if (epoch !== feed.epoch) return questions;
-    if (turn < feed.open.turn) return feed.open.mail;
-    feed.open = { turn, mail: questions };
+    const current = () => epoch === feed.epoch && turn >= feed.open.turn;
+    const questions: Common_TaskMail[] = [];
+    try {
+      let before: string | null = null;
+      do {
+        const page: Result<"mail.list"> = await client.request(
+          "mail.list",
+          {
+            project_id: feed.projectId,
+            to_owner: true,
+            unanswered: true,
+            limit: MAIL,
+            ...(before ? { before } : {}),
+          },
+          undefined,
+          { background: true },
+        );
+        questions.push(
+          ...page.messages.filter((mail) => mail.kind === "question"),
+        );
+        before = page.next;
+      } while (before && current());
+    } catch {
+      if (current()) feed.open = { ...feed.open, turn, failed: true };
+      return;
+    }
+    if (!current()) return;
+    feed.open = { turn, mail: questions, failed: false };
     for (const mail of questions) feed.questions.set(mail.id, mail);
     feed.raised = new Set(
       questions
         .filter(raisedToOwner)
         .flatMap(({ task_id }) => (task_id ? [task_id] : [])),
     );
-    return questions;
   }
 
   /**
@@ -618,12 +629,13 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     return mail.map((item) => questionOf(item, keys));
   };
 
-  async function readQuestions(
-    client: CoreClient,
-    feed: Feed,
-  ): Promise<OwnerQuestion[]> {
-    return questionsOf(feed, await readQuestionMail(client, feed));
-  }
+  const publishQuestions = (feed: Feed) =>
+    emit(
+      feed,
+      feed.open.failed
+        ? { kind: "questionsFailed" }
+        : { kind: "questions", questions: questionsOf(feed, feed.open.mail) },
+    );
 
   /** The roles' names, removed ones too, and how many roles are not removed. */
   async function readNames(
@@ -803,11 +815,11 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   async function resync(client: CoreClient, feed: Feed) {
     const epoch = feed.epoch;
     const seen = new Map(feed.summaries);
-    const [tasks, mail, names, required] = await Promise.all([
+    const [tasks, names, required] = await Promise.all([
       readTasks(client, feed),
-      readQuestionMail(client, feed).catch(() => null),
       readNames(client, feed),
       readRequired(client, feed),
+      readQuestionMail(client, feed),
     ]);
     if (epoch !== feed.epoch) return;
     feed.required = required;
@@ -825,11 +837,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     // The keys of the tasks just listed are known now, those created while
     // the window was away included. A message may have had the questions read
     // again meanwhile.
-    if (mail)
-      emit(feed, {
-        kind: "questions",
-        questions: questionsOf(feed, feed.open.mail),
-      });
+    publishQuestions(feed);
     // A step can have changed while the connection was away.
     if (feed.synced >= 0) feed.policyRevision[1]((revision) => revision + 1);
     // Every row is this connection's: the owner may act and write again.
@@ -841,9 +849,9 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   }
 
   const refreshQuestions = (feed: Feed) =>
-    void refreshRead(feed, "questions", 0, async (client, epoch) => {
-      const questions = await readQuestions(client, feed);
-      if (feed.epoch === epoch) emit(feed, { kind: "questions", questions });
+    refreshRead(feed, "questions", 0, async (client, epoch) => {
+      await readQuestionMail(client, feed);
+      if (feed.epoch === epoch) publishQuestions(feed);
     });
 
   function onEvent(feed: Feed, event: Wire["subscriptionEvent"]) {
@@ -889,7 +897,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       emit(feed, { kind: "task", task: row(feed, summary) });
       // The end of the work closes a question that went up, and no message
       // says so.
-      if (feed.raised.has(summary.id)) refreshQuestions(feed);
+      if (feed.raised.has(summary.id)) void refreshQuestions(feed);
       if (feed.opened.has(summary.id)) refreshDetail(feed, summary.id);
       // An open task whose stack holds this one shows its merge conditions:
       // it reads them again (tasks.md 5.4).
@@ -928,7 +936,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         mail.from.kind === "owner" ||
         (mail.kind === "question" && raisedToOwner(mail))
       )
-        refreshQuestions(feed);
+        void refreshQuestions(feed);
     }
   }
 
@@ -1012,14 +1020,15 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       readNames(client, feed),
     ]);
     for (const summary of tasks) remember(feed, summary);
-    const questions = await readQuestions(client, feed).catch(() => []);
+    await readQuestionMail(client, feed);
     const keys = keysOf(feed);
     return {
       agents: [],
       tasks: tasks.map((summary) => summaryTask(summary, keys)),
       models: noModels,
       accounts: [],
-      questions,
+      questions: questionsOf(feed, feed.open.mail),
+      questionsFailed: feed.open.failed,
       names: names.names,
       boardRoles: names.boardRoles,
       ...(names.roles === undefined ? {} : { roles: names.roles }),
@@ -1257,6 +1266,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         return text;
       },
       question: (questionId) => feed.questions.get(questionId),
+      retryQuestions: () => refreshQuestions(feed),
       async answer(question, text) {
         const taskId = question.taskId
           ? feed.byKey.get(question.taskId)

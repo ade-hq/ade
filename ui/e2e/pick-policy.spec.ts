@@ -3229,6 +3229,9 @@ test("Antigravity shows one row per version with its listed efforts", async ({
   await expect(
     row.getByRole("listbox", { name: text.effort }).getByRole("option"),
   ).toHaveText(["Low", "Medium", "High", "Extra high"]);
+  await expect(
+    row.getByRole("option", { name: "Extra high", exact: true }),
+  ).toHaveAttribute("data-value", "gemini-4-neon-xhigh");
   await row.getByRole("option", { name: "High", exact: true }).click();
   const advanced = await openAdvanced(editor, text);
   const draft: Pick_policy_policy = JSON.parse(

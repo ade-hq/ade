@@ -4,7 +4,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use ade_platform::{LaunchSpec, Platform};
+use ade_platform::{LaunchSpec, Platform, is_link};
 use serde_json::json;
 
 use crate::{
@@ -75,30 +75,28 @@ pub(super) fn linked_grants(
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(_) => return Err(not_writable(name)),
         };
-        if metadata.is_dir() {
-            continue;
-        }
-        if !metadata.is_symlink() {
+        if !is_link(&metadata) {
+            if metadata.is_dir() {
+                continue;
+            }
             return Err(not_writable(name));
         }
         let target =
-            linked_directory(home, &default_home, name).map_err(|err| match err.kind() {
-                io::ErrorKind::NotFound => missing(name),
-                io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory => {
-                    not_writable(name)
+            linked_directory(platform.paths.as_ref(), home, name).map_err(|err| {
+                match err.kind() {
+                    io::ErrorKind::NotFound => missing(name),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory => {
+                        not_writable(name)
+                    }
+                    _ => other_place(name),
                 }
-                _ => other_place(name),
             })?;
         if !platform.sandbox.writable_directory(&target) {
             return Err(not_writable(name));
         }
         grants.push(target);
     }
-    let sqlite_override = if grants.is_empty() {
-        None
-    } else {
-        check_sqlite(platform, home, &default_home, &grants, spec)?
-    };
+    let sqlite_override = check_sqlite(platform, home, &default_home, &grants, spec)?;
     Ok(LinkedStorage {
         directories: grants,
         sqlite_override,
@@ -161,7 +159,11 @@ fn check_sqlite(
             ),
         )
     };
-    if path.as_path() != default_home {
+    let is_default = default_home
+        .parent()
+        .and_then(|owner| platform.paths.canonicalize(owner).ok())
+        .is_some_and(|owner| path.as_path() == owner.as_path().join(".codex"));
+    if !is_default {
         return Err(outside());
     }
     // The CLI override wins over both config.toml and the environment fallback.
@@ -170,4 +172,113 @@ fn check_sqlite(
         "{SQLITE_SETTING}={}",
         toml::Value::String(home.into())
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use ade_platform::{Environment, HostOs, PlatformConfig, fixture_fs::link_directory, host_os};
+
+    use super::*;
+
+    fn aliased_owner() -> (tempfile::TempDir, Platform, PathBuf, PathBuf, LaunchSpec) {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let mut platform = ade_platform::native(PlatformConfig {
+            root_override: Some(root.clone()),
+            instance_suffix: Some("codexstorage".into()),
+            ..PlatformConfig::default()
+        })
+        .unwrap();
+        platform.paths = ade_platform::fake::test_paths(&root, "codexstorage").unwrap();
+        let owner = root.join("real-home");
+        let default = owner.join(".codex");
+        let home = owner.join("account");
+        fs::create_dir_all(&default).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        link_directory(&owner, platform.paths.home()).unwrap();
+        let cwd = root.join("worktree");
+        fs::create_dir(&cwd).unwrap();
+        let mut env = Environment::default();
+        env.set("HOME", platform.paths.home().as_os_str());
+        env.set("CODEX_HOME", home.as_os_str());
+        let spec = LaunchSpec {
+            program: std::env::current_exe().unwrap(),
+            args: Vec::new(),
+            cwd,
+            env,
+            tag: String::new(),
+            sandbox: None,
+        };
+        (scratch, platform, home, default, spec)
+    }
+
+    #[test]
+    fn linked_codex_storage_resolves_through_an_aliased_user_home() {
+        if host_os() != HostOs::Linux {
+            return;
+        }
+        let (_scratch, platform, home, default, spec) = aliased_owner();
+        let expected = LINK_NAMES.map(|name| default.join(name));
+        for (name, target) in LINK_NAMES.into_iter().zip(&expected) {
+            fs::create_dir(target).unwrap();
+            link_directory(
+                &platform.paths.home().join(".codex").join(name),
+                &home.join(name),
+            )
+            .unwrap();
+        }
+        let grants = linked_grants(&platform, &home, &spec)
+            .expect("an aliased user home still owns the three literal Codex folders");
+        assert_eq!(grants.directories.as_slice(), &expected);
+    }
+
+    #[test]
+    fn linked_codex_storage_redirects_sqlite_through_an_aliased_user_home() {
+        if host_os() != HostOs::Linux {
+            return;
+        }
+        let (_scratch, platform, home, default, mut spec) = aliased_owner();
+        // Check the comparison directly so the empty-grants guard cannot mask it.
+        spec.env.set(CODEX_SQLITE_VARIABLE, "~/.codex");
+        let setting = check_sqlite(
+            &platform,
+            &home,
+            &platform.paths.home().join(".codex"),
+            &[],
+            &spec,
+        )
+        .expect("the platform user's .codex can be redirected through an aliased home");
+        assert_eq!(
+            setting,
+            Some(format!(
+                "sqlite_home={}",
+                toml::Value::String(home.display().to_string())
+            ))
+        );
+        assert!(default.is_dir());
+    }
+
+    #[test]
+    fn linked_codex_storage_refuses_redirected_default_home_or_folder() {
+        if host_os() != HostOs::Linux {
+            return;
+        }
+        for redirected_home in [true, false] {
+            let (scratch, platform, home, default, spec) = aliased_owner();
+            let foreign = scratch.path().join("elsewhere");
+            fs::create_dir_all(foreign.join("sessions")).unwrap();
+            if redirected_home {
+                fs::remove_dir(&default).unwrap();
+                link_directory(&foreign, &default).unwrap();
+            } else {
+                link_directory(&foreign.join("sessions"), &default.join("sessions")).unwrap();
+            }
+            link_directory(&default.join("sessions"), &home.join("sessions")).unwrap();
+            let error = linked_grants(&platform, &home, &spec).err().unwrap();
+            assert_eq!(error.details["reason"], "other_place", "{error:?}");
+            assert_eq!(error.details["storage"], "sessions", "{error:?}");
+        }
+    }
 }

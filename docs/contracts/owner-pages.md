@@ -10,6 +10,8 @@ The same Solid views serve the window and paired phone, including a direct link 
 
 When the round or verdict changed in another window, refresh the card, preserve the unsent words and ask the owner to choose again against the refreshed state. While an answer is in flight, disable that card's actions. After an ambiguous response, settle the same operation ID before offering a different answer.
 
+On **Proposals**, open mail questions addressed to the owner stand above the proposal rounds. The sender, text and answer field are the same as on Overview. Both views use the same project and message ID. An answer in either removes the question from both. If sending fails, keep the draft. A mail question creates no proposal, decision or verdict history. The empty state appears only when both lists are empty. This applies to the window and paired phone.
+
 ## Records and state
 
 - A proposal has a project ID, title, area, the asking role's ID and title at submission, creation time, current round and derived state. A removed role's snapshot remains readable. An imported proposal whose author was entered as a legacy label has a null role ID and keeps the label. Names and roles are supplied by the core for native submissions.

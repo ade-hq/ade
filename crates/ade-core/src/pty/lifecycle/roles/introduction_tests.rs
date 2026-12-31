@@ -305,3 +305,36 @@ fn a_refusal_for_opencode_settings_in_the_environment_never_shows_them() {
         }
     }
 }
+
+#[test]
+fn a_windows_line_that_fits_the_working_rules_leaves_out_the_longer_team_text() {
+    use crate::wire::control::ControlSet;
+
+    let fixture = Fixture::new();
+    let launch = |prompt: &str| fixture.plan(AccountClient::ClaudeCode, "2.1.345", Some(prompt));
+    let mut short = launch(MESSAGE);
+    assert_eq!(fixture.introduce(HostOs::Windows, &mut short), None);
+    let space = MAX_COMMAND_LINE - 1 - LATER_ARGS - line(&short);
+    let message = format!("{MESSAGE}{}", "x".repeat(space));
+    let mut before = launch(&message);
+    assert_eq!(fixture.introduce(HostOs::Windows, &mut before), None);
+
+    let rules = crate::agents::introductions::rules(ControlSet::Pm, None).unwrap();
+    let mut after = launch(&message);
+    let args = after.spec.args.clone();
+    let recorded = after.recorded.clone();
+    let text = format!("{TEXT}\n\n{rules}");
+    assert_eq!(
+        introduce_on(
+            HostOs::Windows,
+            &fixture.platform,
+            &mut after,
+            &text,
+            &fixture.root
+        )
+        .unwrap(),
+        Some("introduction.too_long")
+    );
+    assert_eq!(after.spec.args, args);
+    assert_eq!(after.recorded, recorded);
+}

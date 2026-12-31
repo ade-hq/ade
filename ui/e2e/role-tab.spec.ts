@@ -3624,7 +3624,7 @@ test.describe("limit gates", () => {
         block.getByText("Предел проекта 50 % исчерпан, сброс в 14:00"),
       ).toBeVisible();
       await expect(
-        block.getByText("Израсходовано 12 % при пределе проекта 50 %", {
+        block.getByText("Занято 12 % недели из 50 %, отведённых проекту.", {
           exact: true,
         }),
       ).toBeVisible();

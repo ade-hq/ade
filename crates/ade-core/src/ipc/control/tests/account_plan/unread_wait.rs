@@ -21,6 +21,7 @@ const TWO_LOOKS: Duration = Duration::from_millis(2_500);
 const READ_BOUND: Duration = Duration::from_secs(10);
 
 struct Worker {
+    processes: Arc<RebootCodexProcesses>,
     owner: Client,
     launches: mpsc::Receiver<Launch>,
     account: Account,
@@ -49,7 +50,8 @@ fn told(core: &Core) -> usize {
 impl Worker {
     /// A Codex role whose first turn is over.
     async fn idle(core: &Core) -> Self {
-        let launches = fake_codex(core);
+        let processes = RebootCodexProcesses::observe(core);
+        let launches = fake_codex_with(core, |_, _| {}, processes.on_launch());
         let mut owner = window(core).await;
         let project = core.project("team");
         let account = Account::create_codex(&mut owner, "codex-one").await;
@@ -59,6 +61,7 @@ impl Worker {
         write_codex_rollout(&account, &launch);
         prove_codex(core, &started["terminal"], &launch, false).await;
         let worker = Self {
+            processes,
             owner,
             launches,
             account,
@@ -325,7 +328,7 @@ async fn one_letter_gives_one_notice_after_five_minutes_and_none_after_a_restart
     assert_eq!(worker.shown().await["waits"]["id"], wait_id);
     drop(service);
 
-    core.restart();
+    core.restart_with_codex_processes(Some(worker.processes.clone()));
     let before = told(&core);
     worker.owner = window(&core).await;
     let resume = json!({"role_id": worker.role, "expect_generation": 1, "session": "resume"});

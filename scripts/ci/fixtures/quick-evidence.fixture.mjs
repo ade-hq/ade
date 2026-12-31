@@ -440,7 +440,7 @@ test("the parts of the Rust tests cover each target once", () => {
   });
 });
 
-test("the longest integration tests run beside the library, each in one part of its build", () => {
+test("Linux integration targets run once per build and a missing target is refused", () => {
   const target = (name) => ({ name, kind: ["test"], test: true });
   const flags = (commands) =>
     commands.flat().filter((arg) => /^--(test|bin)=/.test(arg));
@@ -453,61 +453,79 @@ test("the longest integration tests run beside the library, each in one part of 
     });
   const names = ["ade_cli", "claude_adapter", "search"];
   const parts = partsOf(names);
-  assert.deepEqual(parts.library.slice(1), [
-    [
-      "-p",
-      "ade-core",
-      "-p",
-      "app",
-      "--features",
-      "ade-core/sandbox",
-      "--test=claude_adapter",
-    ],
+  assert.deepEqual(parts.library.slice(1), []);
+  assert.deepEqual(flags(parts.rest), [
+    "--test=ade_cli",
+    "--test=claude_adapter",
+    "--test=search",
   ]);
-  assert.deepEqual(flags(parts.rest), ["--test=ade_cli", "--test=search"]);
   assert.deepEqual(parts["loopback-library"].slice(1), [
     [
       "-p",
       "ade-core",
       "--features",
       "test-loopback,sandbox",
-      "--test=ade_cli",
       "--test=claude_adapter",
     ],
   ]);
-  assert.deepEqual(flags(parts["loopback-rest"]), ["--test=search"]);
-  for (const suites of [
+  assert.deepEqual(flags(parts["loopback-rest"]), [
+    "--test=ade_cli",
+    "--test=search",
+  ]);
+  for (const [rest, omitted, suites] of [
     [
-      "library",
-      "library-control",
-      "library-control-account-plan",
-      "library-standing",
       "rest",
+      "--test=claude_adapter",
+      [
+        "library",
+        "library-control",
+        "library-control-account-plan",
+        "library-standing",
+      ],
     ],
     [
-      "loopback-library",
-      "loopback-tasks",
-      "loopback-account-plan",
-      "loopback-standing",
       "loopback-rest",
+      "--test=ade_cli",
+      [
+        "loopback-library",
+        "loopback-tasks",
+        "loopback-account-plan",
+        "loopback-standing",
+      ],
     ],
-  ])
-    assert.deepEqual(
-      suites.flatMap((part) => flags(parts[part])).sort(),
-      names.map((name) => `--test=${name}`),
+  ]) {
+    const check = (commands) =>
+      requireEachTestOnce(
+        names.map((name) => `--test=${name}`),
+        {
+          targets: [...suites, rest].flatMap((part) => flags(commands[part])),
+        },
+      );
+    check(parts);
+    const missing = parts[rest].map((args) =>
+      args.filter((arg) => arg !== omitted),
     );
+    assert.throws(() => check({ ...parts, [rest]: missing }), {
+      message: `in neither part: ${omitted}`,
+    });
+  }
 
-  // A renamed target and one of the same name in another package stay in the rest.
-  const renamed = partsOf(["claude_adapters", "search"]);
+  // A renamed target and a target from another package stay in the workspace rest.
+  const renamed = partsOf(["claude_adapters", "search"], ["claude_adapter"]);
   assert.equal(renamed.library.length, 1);
   assert.deepEqual(flags(renamed.rest), [
     "--test=claude_adapters",
     "--test=search",
+    "--test=claude_adapter",
   ]);
+  assert.deepEqual(
+    [flags(renamed["loopback-library"]), flags(renamed["loopback-rest"])],
+    [[], ["--test=claude_adapters", "--test=search"]],
+  );
   assert.deepEqual(flags(partsOf(names, ["claude_adapter"]).rest), [
     "--test=ade_cli",
-    "--test=search",
     "--test=claude_adapter",
+    "--test=search",
   ]);
 });
 

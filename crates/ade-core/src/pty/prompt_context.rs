@@ -92,6 +92,10 @@ impl Manager {
 
 #[cfg(test)]
 impl Manager {
+    pub(crate) fn test_prompt_codex_host(&self, terminal: &str) -> Option<codex_process::Recorded> {
+        self.get(terminal)?.running()?.codex_native.get().copied()
+    }
+
     pub(crate) fn test_set_prompt_codex_host(
         &self,
         terminal: &str,
