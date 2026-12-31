@@ -393,6 +393,51 @@ async fn gate_restart_tells_once_after_the_choice_is_interrupted() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_restart_tells_once_when_shutdown_follows_the_no_account_decision() {
+    let mut scene = Scene::new().await;
+    let (work, _lead) = give_work(&mut scene).await;
+    scene.listen_in_english();
+    {
+        let service = scene.core.service();
+        service.notifications.test_capture(&service);
+    }
+    scene.pair.second.reading(&scene.core, 100, scene.reset);
+    scene.at_ceiling(100).await;
+    let decision = crate::pty::tests_hook::park_at("before gate settles the stop", scene.id());
+    let check = scene.enforce();
+    assert!(
+        decision.parks_within(BOUND),
+        "the gate did not reach settlement"
+    );
+    let ended = work.ended(&scene.core);
+    let told = work.told(&scene.core);
+    begin_shutdown(&scene.core);
+    decision.open();
+    check.await.unwrap();
+    assert_eq!(ended["reason"], "no_account", "{ended}");
+    assert!(
+        told.iter().any(|(_, text)| {
+            text.contains("Its limit is used up and no other account has room.")
+        }),
+        "{told:?}"
+    );
+    assert!(scene.stop_notices().is_empty());
+    assert!(scene.moves().is_empty());
+
+    scene.reopen_and_listen().await;
+    scene.core.service().test_tick_gate_restarts();
+    scene.stays(&[1]).await;
+    let notices = scene.stop_notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(work.told(&scene.core), told);
+    assert!(scene.moves().is_empty());
+    scene.reopen_and_listen().await;
+    scene.core.service().test_tick_gate_restarts();
+    assert!(scene.stop_notices().is_empty());
+    assert_eq!(work.told(&scene.core), told);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gate_restart_without_a_move_row_resumes_work_and_delivers_the_letter_once() {
     let mut scene = Scene::new().await;
     let (work, letter) = give_work_and_mail(&mut scene).await;
@@ -2244,6 +2289,34 @@ async fn cut_plan_removal_before_move(scene: &mut Scene) {
     assert!(scene.moves().is_empty(), "the stop precedes move admission");
     assert_eq!(scene.generations(), [1]);
     scene.stop_before_move_row(release, check).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_restart_tells_once_when_moves_are_disabled_after_a_plan_removal() {
+    let mut scene = plan_removal_scene().await;
+    cut_plan_removal_before_move(&mut scene).await;
+    scene.reopen_and_listen().await;
+    assert!(scene.core.service().gate_restart_held(scene.id(), 1));
+    plan(
+        &scene.core,
+        &scene.pair.project,
+        &[(&scene.pair.second, None)],
+        &[],
+        false,
+    );
+    scene.core.service().test_tick_gate_restarts();
+    scene.stays(&[1]).await;
+    let notices = scene.stop_notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].contains("left the project account plan"),
+        "{notices:?}"
+    );
+    assert!(scene.moves().is_empty());
+    scene.reopen_and_listen().await;
+    scene.core.service().test_tick_gate_restarts();
+    assert!(scene.stop_notices().is_empty());
+    assert!(scene.moves().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

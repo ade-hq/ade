@@ -1248,6 +1248,8 @@ impl Manager {
                     }
                 }
                 // The core that settles the continuation also sends the stop notice.
+                #[cfg(test)]
+                crate::pty::tests_hook::passes("before gate settles the stop", &session.id);
                 let settles_here = !continue_gate || self.check_stopping().is_ok();
                 if continue_gate && settles_here {
                     store
