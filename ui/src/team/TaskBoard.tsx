@@ -567,20 +567,19 @@ export function TaskBoard(props: {
     }
     return lists;
   });
-  const lanes = createMemo(() => ({
-    backlog: active()
-      .filter((task) => boardStatus(task) === "backlog")
-      .sort(boardOrder),
-    todo: active()
-      .filter((task) => boardStatus(task) === "todo")
-      .sort(boardOrder),
-    in_progress: active()
-      .filter((task) => boardStatus(task) === "in_progress")
-      .sort(boardOrder),
-    done: active()
-      .filter((task) => boardStatus(task) === "done")
-      .sort(boardOrder),
-  }));
+  // ADE-77 (ui.md 3.2): the lanes a card moves in, all four from one pass over
+  // the active tasks; the search does not touch them.
+  const lanes = createMemo(() => {
+    const lists: Record<BoardStatus, Task[]> = {
+      backlog: [],
+      todo: [],
+      in_progress: [],
+      done: [],
+    };
+    for (const task of active()) lists[boardStatus(task)].push(task);
+    for (const list of Object.values(lists)) list.sort(boardOrder);
+    return lists;
+  });
   const groups = createMemo(() => {
     const memberships = new Map<string, { label: string; tasks: Task[] }>();
     for (const task of visible()) {
