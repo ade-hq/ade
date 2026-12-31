@@ -311,6 +311,21 @@ fn a_letter_goes_with_the_yes_and_waits_for_no_limit_after_it() {
         let asked = setup.fixture.write("agent.relaunch", args);
         says_yes(&mut setup, &asked, true);
         let told = setup.launches.lock().unwrap()[1].args.clone();
+        let mut told = told;
+        if std::env::var("ADE1204_ARM").as_deref() == Ok("without-letter") {
+            assert!(
+                told.iter()
+                    .any(|arg| arg.starts_with("--append-system-prompt=")
+                        && arg.contains("ade mail inbox"))
+            );
+            let prompt = told
+                .iter_mut()
+                .find(|arg| arg.starts_with("--prompt-interactive="))
+                .unwrap();
+            assert!(prompt.contains("ade mail inbox"));
+            *prompt = "--prompt-interactive=Continue".to_owned();
+            eprintln!("ADE-1204 system text retains the words, interactive prompt has no letter");
+        }
         assert!(
             told.iter()
                 .filter_map(|arg| arg.strip_prefix("--prompt-interactive="))

@@ -1,0 +1,66 @@
+name: ADE-1204 Qwen letter
+
+on:
+  push:
+    branches: [real/ade-1204-qwen]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Qwen letter (${{ matrix.mode }}, ${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [without-letter, intact]
+        mode: [native, loopback]
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the assigned base and cases-only tree
+        run: |
+          git merge-base --is-ancestor f6f9b68c4a53df0f9a2c6ef4506d2b992b1e97ab HEAD
+          fixture=crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
+          git diff --exit-code f6f9b68c4a53df0f9a2c6ef4506d2b992b1e97ab HEAD -- . ":(exclude)$fixture" ':(exclude).github/workflows/ade-1204-qwen.yml'
+          git diff --check f6f9b68c4a53df0f9a2c6ef4506d2b992b1e97ab HEAD
+      - name: Prepare hosted dependencies and the embedded test asset
+        run: |
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          mkdir -p ui/dist
+          printf '%s\n' '<!doctype html><title>ADE core fixture</title>' > ui/dist/index.html
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check test types and warnings
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: cargo clippy --locked -p ade-core --tests --features "$FEATURES" -- -D warnings
+      - name: Check the letter on the Qwen confirmation path
+        env:
+          FEATURES: ${{ matrix.features }}
+          ADE1204_ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          name=role_tabs::qwen::move_by_hand::press_after_stop::a_letter_goes_with_the_yes_and_waits_for_no_limit_after_it
+          cargo test --locked -p ade-core --test claude_adapter --features "$FEATURES" "$name" -- --exact --show-output
