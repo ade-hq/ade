@@ -819,7 +819,7 @@ async fn revoking_a_paired_phone_discards_its_unfinished_upload() {
     let devices = owner.req("device.list", json!({})).await;
     let device = &ok(&devices)["devices"][0]["id"];
     ok(&owner
-        .mutation("device.revoke", json!({"device_id":device}), Uuid::now_v7())
+        .req("device.revoke", json!({"device_id":device}))
         .await);
     let bye = phone.read().unwrap();
     let bye: Value = serde_json::from_str(bye.to_text().unwrap()).unwrap();

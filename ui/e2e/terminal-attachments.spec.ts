@@ -274,7 +274,8 @@ const copy = {
     disconnected: "Connection lost",
     refused: "This model cannot see images",
     insertPath: "Insert file path",
-    inserted: "Attachment inserted in the draft",
+    inserted:
+      "Attachment added to the input line. Send your message to the agent",
     cancel: "Remove attachment",
   },
   ru: {
@@ -284,7 +285,7 @@ const copy = {
     disconnected: "Связь прервалась",
     refused: "Эта модель не видит картинки",
     insertPath: "Вставить путь к файлу",
-    inserted: "Вложение в строке",
+    inserted: "Вложение добавлено в строку ввода. Отправьте сообщение агенту",
     cancel: "Убрать вложение",
   },
 } as const;
@@ -348,10 +349,11 @@ const count = (page: Page, action: Put["action"], times: number) =>
 async function frames(
   page: Page,
   info: TestInfo,
-  language: string,
+  language: keyof typeof copy,
   state: string,
+  sizes: readonly number[] = widths,
 ) {
-  for (const width of widths) {
+  for (const width of sizes) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     await page.evaluate(() => document.fonts.ready);
     const row = page.locator(".owner-attachments");
@@ -361,6 +363,21 @@ async function frames(
         (element) => element.scrollWidth <= element.clientWidth,
       ),
     ).toBe(true);
+    if (state === "retry" && width === 390) {
+      const remove = row.getByRole("button", {
+        name: copy[language].cancel,
+        exact: true,
+      });
+      const size = await remove.evaluate((button) => {
+        const { width, height } = button.getBoundingClientRect();
+        return { width, height };
+      });
+      console.log(
+        `ADE-1206 ${language} remove at 390: ${size.width} x ${size.height}`,
+      );
+      expect(size.width).toBeGreaterThanOrEqual(44);
+      expect(size.height).toBeGreaterThanOrEqual(44);
+    }
     await shot(page, {
       path: info.outputPath(`${language}-${state}-${width}.png`),
       animations: "disabled",
@@ -395,9 +412,13 @@ for (const language of ["en", "ru"] as const) {
     ).toBeVisible();
     await frames(page, info, language, "disconnected");
     const attachments = page.locator(".owner-attachments");
-    await attachments
-      .getByRole("button", { name: words.retry, exact: true })
-      .click();
+    const retry = attachments.getByRole("button", {
+      name: words.retry,
+      exact: true,
+    });
+    await expect(retry).toBeEnabled();
+    await frames(page, info, language, "retry", [390, 1440]);
+    await retry.click();
     await count(page, "part", 2);
     await releaseCore(page, "draft-changed");
     await expect(

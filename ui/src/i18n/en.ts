@@ -2178,7 +2178,8 @@ export const en = {
       progress: "Attachment upload",
       cancel: "Remove attachment",
       writing: "Inserting in the draft…",
-      inserted: "Attachment inserted in the draft",
+      inserted:
+        "Attachment added to the input line. Send your message to the agent",
       uncertain: "Check the draft. The attachment may have been inserted",
       refused: "This terminal cannot accept the attachment right now",
       storage: "Cannot save attachments in this checkout",
