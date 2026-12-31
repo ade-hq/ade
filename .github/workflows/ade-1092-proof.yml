@@ -1,0 +1,204 @@
+name: ADE-1092 stopped actions and payer checks
+
+on:
+  push:
+    branches: [real/ade-1092-whole-3]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BASE: 944071470c0fb46d1884e51b77b0b7d1de6e1936
+
+jobs:
+  night:
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [webkit, chromium]
+        spec: [start-account, roster-start, role-tab]
+    name: ADE-1092 ${{ matrix.engine }} (${{ matrix.spec }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_BROWSER_NIGHT: "true"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the source matches the assigned base
+        run: |
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          git diff --check "$BASE" HEAD
+          git diff --exit-code "$BASE" HEAD -- . ':(exclude).github/workflows/ade-1092-proof.yml'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public tree
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Check types
+        run: bun run types
+      - name: Build selected page
+        run: bun run build
+      - name: Install Playwright
+        run: node node_modules/@playwright/test/cli.js install --with-deps ${{ matrix.engine }}
+      - name: Run the three whole files, including paired nightly cases
+        run: |
+          mkdir -p artifacts/ade-1092
+          # Keep the single-engine exclusions. Admit paired nightly cases in WebKit.
+          sed 's|grepInvert: /@chromium|grepInvert: /^(?!.*@nightly-webkit).*@chromium|' ui/playwright.config.ts > ui/ade-1092-proof.config.ts
+          test "$(diff -U0 ui/playwright.config.ts ui/ade-1092-proof.config.ts | grep -c '^- .*grepInvert: .*@')" = 1
+          spec="${{ matrix.spec }}"
+          engine="${{ matrix.engine }}"
+          case "$spec" in
+            start-account) added=22 ;;
+            roster-start) added=1 ;;
+            role-tab) added=8 ;;
+          esac
+          before=ui/e2e/ade-1092-before.spec.ts
+          git show "42466febd0528e9b1c7a8378d3a5dadd1eb7aa18:ui/e2e/$spec.spec.ts" > "$before"
+          count() {
+            node node_modules/@playwright/test/cli.js test "$1" --config=ui/ade-1092-proof.config.ts --project="$engine" --list --reporter=list |
+              sed -nE 's/^Total: ([0-9]+) tests? in .*/\1/p'
+          }
+          baseline=$(count "$before")
+          rm "$before"
+          current=$(count "ui/e2e/$spec.spec.ts")
+          echo "ADE1092_COUNT $engine $spec main=$baseline added=$added expected=$((baseline+added)) selected=$current"
+          test "$current" = "$((baseline+added))"
+          # Use the full original file, plus two separately counted 1440px frame cases.
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const spec = "${{ matrix.spec }}";
+          const path = "ui/e2e/" + spec + ".spec.ts";
+          let src = readFileSync(path, "utf8");
+          const frame = name => 'await shot(page, {path: test.info().outputPath("ade-1092-' + name + '.png")});';
+          const replaceOne = (text, from, to) => {
+            if (text.split(from).length !== 2) throw new Error(from);
+            return text.replace(from, to);
+          };
+          const insert = (scope, anchor, body) => {
+            const index = src.indexOf(scope);
+            if (index < 0) throw new Error(scope);
+            const pos = src.indexOf(anchor, index);
+            if (pos < 0) throw new Error(anchor);
+            const offset = pos + anchor.length;
+            src = src.slice(0, offset) + "\n" + body + "\n" + src.slice(offset);
+          };
+          if (spec === "start-account") {
+            const factsCase = "ADE-1092 a stopped role keeps Start fixed as its limit appears";
+            const picture = (width, state) => 'await shot(page, {path: test.info().outputPath("ade-1092-facts-' + width + '-' + state + '.png")});';
+            insert(factsCase, 'await expect(limit).toHaveCount(0);', picture(390, 'none'));
+            insert(factsCase, 'await expect(limit.locator("dd")).toHaveText("Достигнут");', picture(390, 'reached'));
+            insert(factsCase, 'await expect(limit.locator("dd")).toHaveText("неделя: осталось 1 %");', picture(390, 'reading'));
+            // These frames follow the original assertions. No extra test or changed expectation.
+            insert(factsCase, 'await staysPut(true);', `
+              let frameEvent = 803;
+              for (const width of [1024, 1200]) {
+                await page.setViewportSize({width, height: 960});
+                await expect(facts).toBeVisible();
+                await facts.scrollIntoViewIfNeeded();
+                await expect(limit.locator("dd")).toHaveText("неделя: осталось 1 %");
+                ${picture('" + width + "', "reading")}
+                await publishEvent(page, "account.updated", frameEvent++, {account: current});
+                await expect(limit).toHaveCount(0);
+                ${picture('" + width + "', "none")}
+                await publishEvent(page, "terminal.updated", frameEvent++, {
+                  terminal: {...saved, agent: {...saved.agent, limit: {
+                    kind: "usage_limit", resets_at: until, source: "session_file",
+                  }}},
+                });
+                await expect(limit.locator("dd")).toHaveText("Достигнут");
+                ${picture('" + width + "', "reached")}
+                await publishEvent(page, "account.updated", frameEvent++, {
+                  account: {...active, label: current.label},
+                });
+                await publishEvent(page, "terminal.updated", frameEvent++, {terminal: saved});
+                await expect(limit.locator("dd")).toHaveText("неделя: осталось 1 %");
+              }
+            `);
+            const limit = "ADE-1092 a stopped role drops its running move offer";
+            const first = "ADE-1092 first Start waits for a legacy payer";
+            insert(limit, 'expect(await sentTimes(page, "account.read_limits")).toBe(0);',
+              'if (width === 390) { await limit.scrollIntoViewIfNeeded(); ' + frame("lower-limit-390") + ' }');
+            const measure = (part) => `
+              if (width === 390) {
+                const state = await page.evaluate(() => {
+                  const header = document.querySelector<HTMLElement>(".project-terminals .role-tab-header");
+                  const rows = [...(header?.querySelectorAll<HTMLElement>("*") ?? [])]
+                    .filter(row => row.getClientRects().length)
+                    .map(row => ({tag: row.tagName, className: row.className,
+                      text: row.innerText, box: row.getBoundingClientRect().toJSON()}));
+                  return {header: header?.innerText, rows,
+                    box: header?.getBoundingClientRect().toJSON(),
+                    pane: document.querySelector(".role-view-terminal")?.getBoundingClientRect().toJSON(),
+                    card: document.querySelector(".stopped-role")?.getBoundingClientRect().toJSON(),
+                    scroll: [window.scrollY, ...[...document.querySelectorAll(".pane, .project-body")].map(node => node.scrollTop)]};
+                });
+                await test.info().attach("ade-1092-header-${part}", {
+                  body: JSON.stringify(state, null, 2), contentType: "application/json",
+                });
+                ${frame("header-" + part)}
+              }
+            `;
+            insert(limit, "const controls = await stoppedControls(page, view);", measure("before"));
+            insert(limit, "await controls.staysPut(width === 390);", measure("after"));
+            const nl = String.fromCharCode(10);
+            const take = (title) => {
+              const index = src.indexOf(title);
+              const begin = src.lastIndexOf(nl + "  test(", index);
+              const end = src.indexOf(nl + "  );", index);
+              if (index < 0 || begin < 0 || end < 0) throw new Error(title);
+              return src.slice(begin, end + 5);
+            };
+            let wideLimit = replaceOne(take(limit), limit, "ADE-1092 frame only limit");
+            wideLimit = replaceOne(wideLimit, 'await controls.staysPut(width === 390);',
+              'await controls.staysPut(width === 390); ' + frame("limit-1440"));
+            let widePaid = replaceOne(take(first), first, "ADE-1092 frame only first paid");
+            widePaid = replaceOne(widePaid, '        390,', '        1440,');
+            widePaid = replaceOne(widePaid, 'await expect(cost).toHaveCount(0);',
+              'await expect(cost).toHaveCount(0); ' + frame("checking-1440"));
+            widePaid = replaceOne(widePaid, 'await expect(start).not.toHaveAttribute("data-enabled-before-cost");',
+              'await expect(start).not.toHaveAttribute("data-enabled-before-cost"); ' + frame("paid-1440"));
+            src += nl + '{ const width: number = 1440;' + wideLimit + nl + '}' + nl;
+            src += '{ const reply: string = "paid during press";' + widePaid + nl + '}' + nl;
+          } else if (spec === "role-tab") {
+            insert("ADE-1092 Move and Cancel stay in place during a preview reply",
+              'await expect(move).toBeEnabled();',
+              'if (!verified) { await warning.scrollIntoViewIfNeeded(); ' + frame("move-warning-390") + ' }');
+          } else if (spec === "roster-start") {
+            insert("ADE-1092 390 roster", ').toHaveCount(0);', frame("roster-390"));
+          }
+          writeFileSync(path, src);
+          JS
+          frames=0
+          if [[ "$spec" = start-account ]]; then
+            frames=2
+            echo "ADE1092_FRAMES $engine $spec only: limit 1440 and first paid 1440 (checking then paid)"
+          fi
+          final=$(count "ui/e2e/$spec.spec.ts")
+          echo "ADE1092_FINAL $engine $spec cases=$current frame_only=$frames selected=$final"
+          test "$final" = "$((current+frames))"
+          node node_modules/@playwright/test/cli.js test "ui/e2e/${{ matrix.spec }}.spec.ts" --config=ui/ade-1092-proof.config.ts --project=${{ matrix.engine }} \
+            --workers=1 --retries=0 --reporter=line --trace=retain-on-failure \
+            --output=artifacts/ade-1092/frames |& tee artifacts/ade-1092/payer.log
+          grep -E '[1-9][0-9]* passed' artifacts/ade-1092/payer.log
+      - name: Upload full probe logs and failure traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1092-proof-${{ matrix.engine }}-${{ matrix.spec }}
+          path: artifacts/ade-1092/
+          if-no-files-found: ignore
