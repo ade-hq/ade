@@ -1085,7 +1085,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
     const warning =
       unknown && !payerPending()
         ? strings.core.launchAccount.maybePaidStart
-        : conversationPayerWarning(payer, account);
+        : conversationPayerWarning(payer, account, {
+            client: "codex",
+            resume: true,
+          });
     return (
       [warning, warning !== accountCost ? accountCost : undefined]
         .filter(Boolean)
@@ -2741,12 +2744,14 @@ function createRoleTab(props: RoleTabHeaderProps) {
     );
   };
   const payerWarning = (session: LaunchSession) => {
-    if (session !== "resume") return undefined;
     const payer =
       accountPlan.mode() === "none"
-        ? resolutions.resume.shown()?.resolution.paid_elsewhere
-        : launchPreviews.resume.preview()?.paid_elsewhere;
-    return conversationPayerWarning(payer, sessionCostAccount(session));
+        ? resolutions[session].shown()?.resolution.paid_elsewhere
+        : launchPreviews[session].preview()?.paid_elsewhere;
+    return conversationPayerWarning(payer, sessionCostAccount(session), {
+      client: session === "resume" ? agent().session.client : agent().client,
+      resume: session === "resume",
+    });
   };
   const sessionCost = (session: LaunchSession) =>
     [payerWarning(session), accountCostHint(sessionCostAccount(session))]

@@ -28,6 +28,7 @@ mod tests;
 
 use super::{
     agy_usage::{self, Answer},
+    codex::linked_directory,
     detection,
     launch::{CLAUDE_OVERRIDES, CODEX_OVERRIDES, CODEX_SQLITE_VARIABLE},
     moves::Whose,
@@ -637,13 +638,9 @@ fn codex_provider_at(
     confined: Option<&dyn Paths>,
     busy_wait: Duration,
 ) -> Result<Option<bool>, NoPlan> {
-    let Some(rollout) = crate::dialogue::codex::find_session_meta(sessions, id, confined)
-        .map_err(|_| NoPlan::Unproven)?
-    else {
-        return Ok(None);
-    };
-    if rollout["model_provider"].as_str().ok_or(NoPlan::Unproven)? != "openai" {
-        return Ok(Some(false));
+    let rollout = rollout_provider(sessions, id, confined)?;
+    if rollout != Some(true) {
+        return Ok(rollout);
     }
     let openai = match std::fs::symlink_metadata(database) {
         Err(error) if error.kind() == ErrorKind::NotFound => true,
@@ -653,6 +650,78 @@ fn codex_provider_at(
         _ => return Err(NoPlan::Unproven),
     };
     Ok(Some(openai))
+}
+
+fn rollout_provider(
+    sessions: &Path,
+    id: &str,
+    confined: Option<&dyn Paths>,
+) -> Result<Option<bool>, NoPlan> {
+    crate::dialogue::codex::find_session_meta(sessions, id, confined)
+        .map_err(|_| NoPlan::Unproven)?
+        .map(|rollout| {
+            rollout["model_provider"]
+                .as_str()
+                .map(|name| name == "openai")
+                .ok_or(NoPlan::Unproven)
+        })
+        .transpose()
+}
+
+fn linked_codex_provider(
+    service: &Service,
+    home: &Path,
+    configured: Option<Result<PathBuf, NoPlan>>,
+    id: &str,
+    busy_wait: Duration,
+) -> Result<Option<bool>, NoPlan> {
+    let paths = service.platform.paths.as_ref();
+    let sessions = linked_directory(home, &paths.home().join(".codex"), "sessions")
+        .map_err(|_| NoPlan::Unproven)?;
+    // Sandbox launches can write the thread into the account's database while
+    // other launches write into the configured one.
+    let started = Instant::now();
+    let own = linked_sqlite_provider(service, home, id, busy_wait);
+    let configured = configured.map_or(Ok(None), |directory| {
+        let directory = directory?;
+        let remaining = busy_wait.saturating_sub(started.elapsed());
+        linked_sqlite_provider(service, &directory, id, remaining)
+    });
+    if own == Ok(Some(false)) || configured == Ok(Some(false)) {
+        return Ok(Some(false));
+    }
+    let rollout = rollout_provider(&sessions, id, Some(paths))?;
+    if rollout == Some(false) {
+        return Ok(rollout);
+    }
+    own?;
+    configured?;
+    Ok(rollout)
+}
+
+fn linked_sqlite_provider(
+    service: &Service,
+    directory: &Path,
+    id: &str,
+    busy_wait: Duration,
+) -> Result<Option<bool>, NoPlan> {
+    match directory.join(CODEX_STATE_DB).symlink_metadata() {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Ok(meta) if meta.is_file() && !is_link(&meta) => {
+            let directory = service
+                .platform
+                .paths
+                .canonicalize(directory)
+                .map_err(|_| NoPlan::Unproven)?;
+            sqlite_provider(
+                service,
+                &directory.as_path().join(CODEX_STATE_DB),
+                id,
+                busy_wait,
+            )
+        }
+        _ => Err(NoPlan::Unproven),
+    }
 }
 
 fn sqlite_provider(
@@ -814,11 +883,26 @@ fn read_resume_codex_provider(
             .filter(|path| path.is_absolute())
             .unwrap_or(user_home)
     };
-    let directory = if let Some(value) = configured {
-        sqlite_directory(value.as_str().ok_or(NoPlan::Unproven)?, home, user_home)
-    } else if let Some(value) = inherited.filter(|_| !matches!(store, CodexResumeStore::Assigned)) {
-        sqlite_directory(value, cwd, user_home)
+    let location = if let Some(value) = configured {
+        Some((value.as_str().ok_or(NoPlan::Unproven)?, home))
     } else {
+        inherited
+            .filter(|_| !matches!(store, CodexResumeStore::Assigned))
+            .map(|value| (value, cwd))
+    };
+    let directory = location
+        .map(|(value, base)| sqlite_directory(value, base, user_home).ok_or(NoPlan::Unproven));
+    if matches!(store, CodexResumeStore::Adopted) {
+        match home.join("sessions").symlink_metadata() {
+            Ok(meta) if is_link(&meta) => {
+                return linked_codex_provider(service, home, directory, id, busy_wait);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err(NoPlan::Unproven),
+        }
+    }
+    let Some(directory) = directory else {
         let provider = match store {
             CodexResumeStore::Adopted => {
                 let paths = service.platform.paths.as_ref();
@@ -852,9 +936,7 @@ fn read_resume_codex_provider(
             ResumeProviderRead::Disclosure => provider,
         };
     };
-    let directory = fs
-        .canonicalize(&directory.ok_or(NoPlan::Unproven)?)
-        .map_err(|_| NoPlan::Unproven)?;
+    let directory = fs.canonicalize(&directory?).map_err(|_| NoPlan::Unproven)?;
     let database = directory.join(CODEX_STATE_DB);
     // A configured row can still name the payer after the rollout has gone.
     let provider = sqlite_provider(service, &database, id, busy_wait)?;

@@ -147,14 +147,9 @@ export function approvalWhat(
 }
 
 export function approvalWhy(approval: Common_ControlApproval): string {
-  // What hides the payer is a sentence of its own, with the file or variable.
-  const elsewhere = approval.subject.terms.paid_elsewhere;
-  const named =
-    approval.reasons.includes("payer_unknown") &&
-    (elsewhere?.path || elsewhere?.variable) &&
-    elsewhere;
+  // What hides the payer is a sentence of its own.
   const others = approval.reasons.filter(
-    (reason) => !(named && reason === "payer_unknown"),
+    (reason) => reason !== "payer_unknown",
   );
   const why = text.why(
     others.map((reason) =>
@@ -165,13 +160,14 @@ export function approvalWhy(approval: Common_ControlApproval): string {
           : text.reasons[reason],
     ),
   );
-  if (!named) return why;
+  if (!approval.reasons.includes("payer_unknown")) return why;
+  const payer = approval.subject.terms.paid_elsewhere ?? { kind: "way" };
   const sentence =
     approval.subject.terms.client === "antigravity" &&
-    named.kind === "way" &&
-    named.path === "~/.gemini/config/config.json"
+    payer.kind === "way" &&
+    payer.path === "~/.gemini/config/config.json"
       ? strings.core.antigravityRoute.warning
-      : strings.waiting.payer.unknown(named);
+      : strings.waiting.payer.unknown(payer);
   return why ? `${why}. ${sentence}` : sentence;
 }
 

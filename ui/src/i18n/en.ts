@@ -261,13 +261,16 @@ const paidWork = {
 const quoted = (names: readonly string[]): string =>
   new Intl.ListFormat("en").format(names.map((name) => `“${name}”`));
 
-/** The first half of the sentence, up to who pays. */
-function payerUnknown({ kind, path, variable }: Common_PaidElsewhere): string {
+const subscriptionUnconfirmed =
+  "Could not confirm that this work is paid by the subscription.";
+
+/** The payer explanation when a file or variable can be named. */
+function payerDetails({ kind, path, variable }: Common_PaidElsewhere) {
   const so = "adehq does not know who pays for the work";
   const place = path
     ? `The settings file ${path}`
     : variable && `The computer's environment (${variable})`;
-  if (!place) return so;
+  if (!place) return;
   if (kind === "unreadable") return `${place} cannot be read, so ${so}`;
   const other =
     kind === "address"
@@ -3372,9 +3375,24 @@ export const en = {
      * names the file or the variable, never a value from there.
      */
     payer: {
-      unknown: (named: Common_PaidElsewhere) => `${payerUnknown(named)}.`,
-      notStarted: (named: Common_PaidElsewhere) =>
-        `${payerUnknown(named)} and does not start the agent itself. ${named.kind === "unreadable" ? "Check the file or start the agent yourself." : "Start it yourself."}`,
+      unknown: (payer: Common_PaidElsewhere) => {
+        const details = payerDetails(payer);
+        return details ? `${details}.` : subscriptionUnconfirmed;
+      },
+      resumeCodex: "Check the sign-in in Accounts or start a new conversation.",
+      retry: "Check the sign-in in Accounts and try again.",
+      signInClaude: "Sign in to Claude Code with a subscription.",
+      notStarted: (payer: Common_PaidElsewhere) => {
+        const details = payerDetails(payer);
+        const why = details
+          ? `${details} and`
+          : subscriptionUnconfirmed + " adehq";
+        const action =
+          payer.kind === "unreadable"
+            ? "Check the file or start the agent yourself."
+            : "Start it yourself.";
+        return `${why} does not start the agent itself. ${action}`;
+      },
       letterKept: (role: string) => `${role}: there is a letter`,
       letterByKey:
         "A key pays for the work here, so the agent will read the letter when you write to it or start it.",
@@ -8812,7 +8830,6 @@ export const en = {
       reapList: "Agents to remove",
       reasons: {
         api_account: "account paid per use",
-        payer_unknown: "it is not known who pays for the work",
         overage_account: paidWork.title,
         unmeasured_limit:
           "subscription use cannot be measured, and the project has a limit",
@@ -8823,7 +8840,10 @@ export const en = {
         local_server: "your model server",
         cli_session: "command line access for a week",
         strictness: "changes how strictly agents work",
-      } satisfies Record<Common_ControlApprovalReason, string>,
+      } satisfies Record<
+        Exclude<Common_ControlApprovalReason, "payer_unknown">,
+        string
+      >,
       /** The reasons as the closed row names them, beside who asks. */
       tags: {
         api_account: "paid per use",

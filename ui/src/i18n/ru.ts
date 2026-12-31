@@ -269,13 +269,16 @@ const paidWork = {
 const quoted = (names: readonly string[]): string =>
   new Intl.ListFormat("ru").format(names.map((name) => `«${name}»`));
 
-/** The first half of the sentence, up to who pays. */
-function payerUnknown({ kind, path, variable }: Common_PaidElsewhere): string {
+const subscriptionUnconfirmed =
+  "Не удалось подтвердить, что работа спишется с подписки.";
+
+/** The payer explanation when a file or variable can be named. */
+function payerDetails({ kind, path, variable }: Common_PaidElsewhere) {
   const so = "adehq не знает, кто оплачивает работу";
   const place = path
     ? `В файле настроек ${path}`
     : variable && `В окружении компьютера (${variable})`;
-  if (!place) return so;
+  if (!place) return;
   if (kind === "unreadable")
     return `Файл настроек ${path} не читается, поэтому ${so}`;
   const other = kind === "address" ? "адрес сервиса" : "способ оплаты";
@@ -3354,9 +3357,24 @@ export const ru: typeof en = {
      * names the file or the variable, never a value from there.
      */
     payer: {
-      unknown: (named: Common_PaidElsewhere) => `${payerUnknown(named)}.`,
-      notStarted: (named: Common_PaidElsewhere) =>
-        `${payerUnknown(named)}, и сам агента не запускает. ${named.kind === "unreadable" ? "Проверьте файл или запустите агента сами." : "Запустите его сами."}`,
+      unknown: (payer: Common_PaidElsewhere) => {
+        const details = payerDetails(payer);
+        return details ? `${details}.` : subscriptionUnconfirmed;
+      },
+      resumeCodex: "Проверьте вход в «Аккаунтах» или начните новый разговор.",
+      retry: "Проверьте вход в «Аккаунтах» и повторите.",
+      signInClaude: "Войдите в Claude Code с подпиской.",
+      notStarted: (payer: Common_PaidElsewhere) => {
+        const details = payerDetails(payer);
+        const why = details
+          ? `${details}, и`
+          : subscriptionUnconfirmed + " adehq";
+        const action =
+          payer.kind === "unreadable"
+            ? "Проверьте файл или запустите агента сами."
+            : "Запустите его сами.";
+        return `${why} сам агента не запускает. ${action}`;
+      },
       letterKept: (role: string) => `${role}: есть письмо`,
       letterByKey:
         "Работу здесь оплачивает ключ, поэтому агент прочитает письмо, когда вы ему напишете или запустите его.",
@@ -8832,7 +8850,6 @@ export const ru: typeof en = {
       reapList: "Кого убрать",
       reasons: {
         api_account: "аккаунт с оплатой за использование",
-        payer_unknown: "неизвестно, кто оплачивает работу",
         overage_account: paidWork.title,
         unmeasured_limit:
           "расход подписки не измерить, а у проекта стоит предел",
@@ -8843,7 +8860,10 @@ export const ru: typeof en = {
         local_server: "ваш сервер моделей",
         cli_session: "доступ из командной строки на неделю",
         strictness: "меняет, как строго работают агенты",
-      } satisfies Record<Common_ControlApprovalReason, string>,
+      } satisfies Record<
+        Exclude<Common_ControlApprovalReason, "payer_unknown">,
+        string
+      >,
       /** The reasons as the closed row names them, beside who asks. */
       tags: {
         api_account: "оплата за использование",
