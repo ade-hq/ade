@@ -180,6 +180,28 @@ function stoppedRoleLabel(terminal: Common_Terminal) {
   return text.stoppedRole.at(exit.at);
 }
 
+function logOpening(stage: string) {
+  const box = (selector: string) => {
+    const rect = document.querySelector(selector)?.getBoundingClientRect();
+    return rect && [rect.top, rect.bottom];
+  };
+  console.log(
+    "ADE-1226 reveal",
+    stage,
+    JSON.stringify({
+      y: scrollY,
+      height: document.documentElement.scrollHeight,
+      checking: box(".account-plan-status p.muted"),
+      card: box(".stopped-role"),
+      cost: box(".stopped-role .role-launch-cost"),
+      account: box(".stopped-role [data-launch-account]"),
+      margin: document
+        .querySelector(".stopped-role")
+        ?.matches(":has(.role-launch-cost)"),
+    }),
+  );
+}
+
 function revealStoppedCard(card: HTMLElement) {
   const scroller = projectScroller();
   if (!scroller || !card.isConnected) return;
@@ -1997,8 +2019,11 @@ export function ProjectTerminals(props: {
       if (!id) return;
       onSettled(() => {
         const tab = revealInStrip();
-        if (!compact())
+        if (!compact()) {
+          logOpening("before tab");
           revealQuietly(tab, { block: "nearest", inline: "nearest" });
+          logOpening("after tab");
+        }
       });
     },
   );
@@ -2524,16 +2549,23 @@ export function ProjectTerminals(props: {
         ? terminal()?.id
         : undefined,
     (id) => {
+      logOpening(
+        `choice ${Boolean(id)} stopped=${stoppedRole()} wide=${wide()}`,
+      );
       if (!id || !stoppedRole() || wide()) return;
       const input = new AbortController();
       const cancel = () => {
+        logOpening("cancel");
         cancelAnimationFrame(frame);
         input.abort();
       };
       const frame = requestAnimationFrame(() => {
         input.abort();
         const card = stoppedNotes()?.closest<HTMLElement>(".stopped-role");
+        logOpening(`frame mount=${Boolean(card)}`);
         if (card && !wide()) revealStoppedCard(card);
+        logOpening("after reveal");
+        requestAnimationFrame(() => logOpening("next frame"));
       });
       for (const event of ["pointerdown", "wheel", "touchstart", "keydown"])
         window.addEventListener(event, cancel, {

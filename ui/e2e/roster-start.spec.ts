@@ -779,6 +779,10 @@ for (const [width, height] of [
     },
     async ({ context, page }, info) => {
       await page.setViewportSize({ width, height });
+      page.on("console", (message) => {
+        if (message.text().startsWith("ADE-1226 reveal"))
+          console.log(message.text());
+      });
       const tab = stopped(1, longName);
       await open(page, [tab], {
         accounts: [includedAccount, ...accounts.slice(1), paidAccount],
@@ -834,9 +838,30 @@ for (const [width, height] of [
           name: ru.terminal.role.start,
           exact: true,
         });
+        const geometry = () =>
+          tabStart.evaluate((button) => {
+            const bounds = (element: Element | null) => {
+              const rect = element?.getBoundingClientRect();
+              return rect && [rect.top, rect.bottom];
+            };
+            const card = button.closest(".stopped-role")!;
+            return {
+              y: scrollY,
+              checking: bounds(
+                document.querySelector(".account-plan-status p.muted"),
+              ),
+              card: bounds(card),
+              start: bounds(button),
+              cost: bounds(card.querySelector(".role-launch-cost")),
+              account: bounds(card.querySelector("[data-launch-account]")),
+            };
+          });
+        console.log("ADE-1226 before", JSON.stringify(await geometry()));
         await tabStart.scrollIntoViewIfNeeded();
+        console.log("ADE-1226 after", JSON.stringify(await geometry()));
         await expect(tabStart).toBeInViewport({ ratio: 1 });
         await expect(cost).toBeInViewport({ ratio: 1 });
+        console.log("ADE-1226 frame", JSON.stringify(await geometry()));
         await shot(page, {
           path: info.outputPath(`ade-906-ru-${width}-paid-start-tab.png`),
           animations: "disabled",
