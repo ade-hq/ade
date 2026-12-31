@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 // Compares a whole run of the Windows unit tests with the failures we know of.
-//   node scripts/ci/windows-tests.mjs [--split|--split-loopback] <folder of the run> [<list>]
-// windows-tests.yml leaves in the folder, for each part of `bun run test`, its log and its exit
-// code, and for Vitest its JSON report. A new name makes the run red, a name that is gone does
-// not. A part that did not compile, was cut off or did not run is red with that reason, and then
-// the names that are gone are not judged. The script adds failures.txt to the folder: every
-// failed test of the run, in the form of the list.
+//   node scripts/ci/windows-tests.mjs [--split] <folder of the run> [<list>]
+// gate.yml collects each part's log and exit code, plus the Vitest JSON report. A new failure
+// makes the run red. A gone name is informational. A part that failed to compile, was cut off
+// or never ran makes the run red with that reason and leaves gone names unjudged. The script
+// writes every failed test to failures.txt in the same format as the known list.
 import {
   appendFileSync,
   existsSync,
@@ -217,13 +216,9 @@ export function readPart(folder, { id, script, read }) {
 const count = (number, one, many) => `${number} ${number === 1 ? one : many}`;
 const block = (names) => ["```text", ...names, "```"];
 
-export function windowsTests(
-  folder,
-  listText,
-  { split = false, splitLoopback = false } = {},
-) {
+export function windowsTests(folder, listText, { split = false } = {}) {
   const { known, flaky } = readList(listText);
-  const required = split ? splitParts : splitLoopback ? loopbackParts : parts;
+  const required = split ? splitParts : parts;
   const results = required.map((part) => readPart(folder, part));
   const problems = results.flatMap(({ script, problems }) =>
     problems.map((problem) => `${script}: ${problem}`),
@@ -310,17 +305,15 @@ if (
 ) {
   const args = process.argv.slice(2);
   const split = args[0] === "--split";
-  const splitLoopback = args[0] === "--split-loopback";
-  const [folder, list = LIST, ...rest] =
-    split || splitLoopback ? args.slice(1) : args;
+  const [folder, list = LIST, ...rest] = split ? args.slice(1) : args;
   if (!folder || rest.length || !existsSync(folder))
     throw new Error(
-      "usage: windows-tests.mjs [--split|--split-loopback] <folder of the run> [<list>]",
+      "usage: windows-tests.mjs [--split] <folder of the run> [<list>]",
     );
   const { code, text, failures, annotation } = windowsTests(
     folder,
     readFileSync(list, "utf8"),
-    { split, splitLoopback },
+    { split },
   );
   writeFileSync(
     join(folder, "failures.txt"),
