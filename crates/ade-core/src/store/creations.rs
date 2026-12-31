@@ -193,6 +193,21 @@ impl Store {
         .flatten())
     }
 
+    /// A staged task borrows first_prompt for its brief until the hold ends.
+    /// That brief never supplies standing instructions.
+    pub(crate) fn team_prompt(&self, role_id: &str) -> Result<Option<String>, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT r.first_prompt FROM roles r JOIN projects p ON p.id = r.project_id
+             WHERE r.id = ?1 AND r.removed_at IS NULL AND p.agent_mode = 'team'
+               AND NOT EXISTS (SELECT 1 FROM codex_task_starts s
+                 WHERE s.role_id = r.id AND s.prompt_source = 'first_prompt')",
+            [role_id],
+            |row| Ok(row.get::<_, Option<String>>(0)?),
+        )?
+        .flatten())
+    }
+
     /// The introduction a launch of this role gets: only while the project has one agent
     /// (projects.md 1.2). Never sent to a client of ADE.
     pub fn introduction(&self, role_id: &str) -> Result<Option<String>, StoreError> {

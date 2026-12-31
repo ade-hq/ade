@@ -51,6 +51,9 @@ for (const locale of locales) {
       fixture.waiting.proposals = fixture.waiting.proposals.filter(
         (row) => row.project_id === storeId,
       );
+      fixture.waiting.questions = fixture.waiting.questions.filter(
+        (row) => row.project_id === storeId,
+      );
       const [proposal] = fixture.waiting.proposals;
       if (!proposal)
         throw new Error("The populated proposals fixture is empty");

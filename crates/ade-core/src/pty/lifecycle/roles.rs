@@ -146,6 +146,7 @@ pub(super) struct RoleLaunch {
     sent: Option<HistoryRow>,
     /// How to work, for a role whose client cannot take it with this launch.
     told: Option<NewMail>,
+    added_rules: Option<String>,
     held_dispatch_for_reset: bool,
 }
 
@@ -820,6 +821,8 @@ pub(super) enum LaunchMail {
     WithPrompt,
     /// Queued mail can be the first prompt on this launch.
     FirstPrompt,
+    /// A person's agent.start with no task. Only this prompt can set role rules.
+    OwnerAssignment,
 }
 
 pub(super) fn read_dispatch_mail(store: &Store, role: &str) -> Result<Option<String>> {
@@ -3023,10 +3026,12 @@ impl Manager {
                     .as_deref()
                     .or(args.prompt.as_deref())
                     .or(stored_prompt.as_deref()),
-                mail: if is_person(&receipt.request.principal) {
-                    LaunchMail::FirstPrompt
-                } else {
+                mail: if !is_person(&receipt.request.principal) {
                     LaunchMail::WithPrompt
+                } else if task_start.is_none() && resume.is_none() {
+                    LaunchMail::OwnerAssignment
+                } else {
+                    LaunchMail::FirstPrompt
                 },
                 resume,
                 gated: true,
@@ -3884,12 +3889,11 @@ impl Manager {
             None
         };
         let mut prompt = if promotion.is_some() {
-            let lead = crate::agents::introductions::lead();
-            Some(
-                task_start
-                    .as_ref()
-                    .map_or_else(|| lead.clone(), |task| format!("{lead}\n\n{}", task.prompt)),
-            )
+            let lead = crate::agents::introductions::lead_assignment();
+            Some(task_start.as_ref().map_or_else(
+                || lead.to_owned(),
+                |task| format!("{lead}\n\n{}", task.prompt),
+            ))
         } else {
             args.prompt.clone().or(line)
         };
@@ -5016,6 +5020,7 @@ impl Manager {
             past,
             sent,
             told,
+            added_rules,
             held_dispatch_for_reset,
         } = launch;
         pty_size(row.size)?;
@@ -5341,6 +5346,12 @@ impl Manager {
                     },
                     Change::PutClaudeLaunch(&prepared),
                 ]);
+                if let Some(text) = &added_rules {
+                    changes.push(Change::PutTeamRules {
+                        role: &role.id,
+                        text,
+                    });
+                }
                 if let Some(profile) = new_profile {
                     changes.push(Change::SetRoleProfile(&role.id, profile, row.updated_at));
                 }
@@ -6321,14 +6332,32 @@ fn plan_launch(
     } else {
         None
     };
-    let mut prompt = options.prompt.or(mail_prompt);
+    let set = role.control.as_ref().map_or_else(
+        || ControlSet::for_owner_key(&role.key),
+        |control| control.set,
+    );
+    let owner_assignment = options.mail == LaunchMail::OwnerAssignment
+        && !matches!(set, ControlSet::Duty | ControlSet::Agent);
+    let added_rules = (owner_assignment && !options.registered_role)
+        .then_some(options.prompt)
+        .flatten()
+        .filter(|text| crate::agents::introductions::is_role_text(text))
+        .map(str::to_owned);
+    let mut prompt = if owner_assignment {
+        options
+            .prompt
+            .and_then(crate::agents::introductions::first_assignment)
+    } else {
+        options.prompt
+    }
+    .or(mail_prompt);
     let mailbox;
     if keeps_wait
         && !checks_mail_on_resume
         && match options.mail {
             LaunchMail::None => false,
             LaunchMail::WithPrompt => prompt.is_some(),
-            LaunchMail::FirstPrompt => true,
+            LaunchMail::FirstPrompt | LaunchMail::OwnerAssignment => true,
         }
     {
         let handle = service.store_handle().ok_or_else(internal)?;
@@ -6423,10 +6452,6 @@ fn plan_launch(
         };
         plan.resume_with(&rights);
     }
-    let set = role.control.as_ref().map_or_else(
-        || ControlSet::for_owner_key(&role.key),
-        |control| control.set,
-    );
     let mut profile = role.profile.unwrap_or_default();
     let audience = Audience::for_launch(
         set,
@@ -6517,7 +6542,16 @@ fn plan_launch(
             &account,
             &row,
         );
-        introduce(service, &mut plan, &role, &row, starts, set, &instructions)?
+        introduce(
+            service,
+            &mut plan,
+            &role,
+            &row,
+            starts,
+            set,
+            &instructions,
+            added_rules.as_deref(),
+        )?
     } else {
         introduce_on(
             ade_platform::host_os(),
@@ -6543,12 +6577,22 @@ fn plan_launch(
             String::new()
         };
         let hears_mail = crate::agents::open_wait::hears_mail(set);
-        let first_prompt = starts.is_some() || (set == ControlSet::Agent && prompt.is_some());
+        let takes_brief = matches!(set, ControlSet::Worker | ControlSet::Reviewer);
+        let before_brief = if takes_brief && !lines.is_empty() {
+            format!("{lines}\n\n{text}")
+        } else {
+            text.clone()
+        };
+        let first_prompt =
+            starts.is_some() || ((set == ControlSet::Agent || takes_brief) && prompt.is_some());
         let delivery = if first_prompt
-            && plan.introduce_in_task(&service.platform, &text, LATER_ARGS)
+            && plan.introduce_in_task(&service.platform, &before_brief, LATER_ARGS)
         {
             Some(DocumentLanguageDelivery::FirstTask)
         } else if hears_mail && service.control_availability.available && role.control.is_some() {
+            if takes_brief {
+                fallback = lines;
+            }
             fallback = format!("{DOCUMENT_LANGUAGE_MAIL_PREFIX}{text}\n\n{fallback}");
             Some(DocumentLanguageDelivery::Letter)
         } else if hears_mail {
@@ -6656,6 +6700,7 @@ fn plan_launch(
         past: None,
         sent: None,
         told,
+        added_rules,
         held_dispatch_for_reset,
     })
 }
@@ -6790,6 +6835,7 @@ fn apply_profile(
 /// project's one agent (adapters.md 4.6), and names the step in force. A launch that cannot take it
 /// starts without it, and the trace says why. Return the working rules for the existing PM and
 /// lead mail fallback; the caller chooses how to deliver this launch's document instruction.
+#[allow(clippy::too_many_arguments)]
 fn introduce(
     service: &Service,
     plan: &mut LaunchPlan,
@@ -6798,6 +6844,7 @@ fn introduce(
     starts: Option<&crate::wire::tasks::TaskAssignArgs>,
     set: ControlSet,
     language_instructions: &str,
+    added_rules: Option<&str>,
 ) -> Result<Option<String>> {
     let trace = |stage| {
         let stage = ade_platform::Stage::Core(stage);
@@ -6841,6 +6888,19 @@ fn introduce(
                     path(corrections), path(restart),
                 ));
             }
+        }
+        let saved = if role.first_prompt_set == Some(true) {
+            store.team_prompt(&role.id).map_err(store_failure)?
+        } else {
+            None
+        };
+        if store.agent_mode(&role.project_id).map_err(store_failure)?
+            == Some(AdapterAgentMode::Team)
+            && let Some(rules) =
+                crate::agents::introductions::rules(set, added_rules.or(saved.as_deref()))
+        {
+            lines.push_str("\n\n");
+            lines.push_str(&rules);
         }
         store.introduction(&role.id).map_err(store_failure)?
     };

@@ -132,6 +132,7 @@ export interface TeamSession {
   answer(questionId: string, text: string): Promise<AnswerKept | null>;
   /** The question as the core gave it; the demo has none. */
   questionMail(questionId: string): Common_TaskMail | undefined;
+  retryQuestions?: TeamLink["retryQuestions"];
   /** A note from the owner to the task's holder. */
   write(taskId: string, text: string): Promise<void>;
   closeTask(
@@ -357,6 +358,7 @@ export function createTeamSession(
     },
 
     questionMail: (questionId) => link?.question(questionId),
+    retryQuestions: link?.retryQuestions,
 
     async answer(questionId, message) {
       const body = message.trim();
@@ -852,6 +854,10 @@ function apply(
     }
     case "questions":
       draft.questions = change.questions;
+      draft.questionsFailed = false;
+      return;
+    case "questionsFailed":
+      draft.questionsFailed = true;
       return;
     case "names":
       draft.names = change.names;
