@@ -10832,7 +10832,6 @@ test(
       exact: true,
     });
 
-    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
     await holdAnswers(page, "account.resolve");
     const gestures = await menuButton.evaluateHandle((menu) => {
       const events: { type: string; trusted: boolean; target: string }[] = [];
@@ -10888,6 +10887,7 @@ test(
       await expect(yes).toBeDisabled();
       await expect(yes).toHaveText(view.words.checkingCharges);
       await expect(menuButton).toHaveCount(0);
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
     } finally {
       await page.mouse.move(1, 1);
       await page.mouse.up();
