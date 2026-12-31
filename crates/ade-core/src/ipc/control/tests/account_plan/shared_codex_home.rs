@@ -3417,7 +3417,15 @@ mod configured_sqlite_payer {
         ))
     }
 
-    async fn check_payer(home: Home, foreign: bool) {
+    #[derive(Clone, Copy, Debug)]
+    enum History {
+        OpenAi,
+        Foreign,
+        Unreadable,
+        MissingProvider,
+    }
+
+    async fn check_payer(home: Home, history: History) {
         let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
         let launches = fake_codex(&core);
         let mut owner = core.owner().await;
@@ -3432,13 +3440,26 @@ mod configured_sqlite_payer {
             &session,
             "openai",
         );
-        if foreign {
-            let rollout = rollout_path(&account, &session);
-            assert!(rollout.is_file());
-            let meta = json!({"type":"session_meta","payload":{
-                "id":session,"model_provider":"local-ollama",
-            }});
-            fs::write(rollout, format!("{meta}\n")).unwrap();
+        let rollout = rollout_path(&account, &session);
+        assert!(rollout.is_file());
+        let record = match history {
+            History::OpenAi => None,
+            History::Foreign => Some(
+                json!({"type":"session_meta","payload":{
+                    "id":session,"model_provider":"local-ollama",
+                }})
+                .to_string(),
+            ),
+            History::Unreadable => Some("not-json".to_owned()),
+            History::MissingProvider => Some(
+                json!({"type":"session_meta","payload":{
+                    "id":session,
+                }})
+                .to_string(),
+            ),
+        };
+        if let Some(record) = record {
+            fs::write(rollout, format!("{record}\n")).unwrap();
         }
 
         let mut picker = directory_test_picker(&core).await;
@@ -3513,7 +3534,8 @@ mod configured_sqlite_payer {
             launches.try_recv().ok()
         };
         let unknown = json!({"kind":"way"});
-        let expected_payer = foreign.then_some(&unknown);
+        let blocked = !matches!(history, History::OpenAi);
+        let expected_payer = blocked.then_some(&unknown);
         assert_eq!(
             (
                 ok(&named_preview).get("paid_elsewhere"),
@@ -3526,12 +3548,12 @@ mod configured_sqlite_payer {
                 expected_payer,
                 expected_payer,
                 expected_payer,
-                Some(!foreign),
-                (!foreign).then_some(session.as_str()),
+                Some(!blocked),
+                (!blocked).then_some(session.as_str()),
             ),
-            "{home:?} session {session}: named preview={named_preview}; plan preview={plan_preview}; limit offer={offer_reply}; unattended reply={reply}"
+            "{home:?} {history:?} session {session}: named preview={named_preview}; plan preview={plan_preview}; limit offer={offer_reply}; unattended reply={reply}"
         );
-        if foreign {
+        if blocked {
             assert_eq!(reply["error"]["code"], "no_account", "{reply}");
         } else {
             assert_account(ok(&reply), &account);
@@ -3544,32 +3566,42 @@ mod configured_sqlite_payer {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_adopted_home_with_configured_sqlite_rejects_a_foreign_rollout() {
-        check_payer(Home::Adopted, true).await;
+        check_payer(Home::Adopted, History::Foreign).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_assigned_home_with_configured_sqlite_rejects_a_foreign_rollout() {
-        check_payer(Home::Assigned, true).await;
+        check_payer(Home::Assigned, History::Foreign).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_legacy_home_with_configured_sqlite_rejects_a_foreign_rollout() {
-        check_payer(Home::Legacy, true).await;
+        check_payer(Home::Legacy, History::Foreign).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_adopted_home_with_configured_sqlite_resumes_an_openai_rollout_silently() {
-        check_payer(Home::Adopted, false).await;
+        check_payer(Home::Adopted, History::OpenAi).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_assigned_home_with_configured_sqlite_resumes_an_openai_rollout_silently() {
-        check_payer(Home::Assigned, false).await;
+        check_payer(Home::Assigned, History::OpenAi).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_legacy_home_with_configured_sqlite_resumes_an_openai_rollout_silently() {
-        check_payer(Home::Legacy, false).await;
+        check_payer(Home::Legacy, History::OpenAi).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_adopted_home_with_configured_sqlite_rejects_an_unreadable_rollout() {
+        check_payer(Home::Adopted, History::Unreadable).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_adopted_home_with_configured_sqlite_rejects_a_rollout_without_a_provider() {
+        check_payer(Home::Adopted, History::MissingProvider).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
