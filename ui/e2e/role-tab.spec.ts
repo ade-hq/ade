@@ -6,7 +6,6 @@ import {
   answerIsLate,
   answerWith,
   holdAnswers,
-  pressThroughAnswer,
   publishEvent,
   receivedTimes,
   refuseFromLoad,
@@ -3098,7 +3097,9 @@ test.describe("starting a stopped role", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       const line = "Лимит аккаунта «Рабочий аккаунт» исчерпан, сброс в 14:00.";
-      await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
+      await expect(
+        page.locator(".stopped-role .role-tab-limit > p"),
+      ).toHaveText(line);
       await expect(
         header.getByText("Достигнут", { exact: true }),
       ).toBeVisible();
@@ -3211,7 +3212,9 @@ test.describe("starting a stopped role", () => {
       );
       const line =
         "Лимит аккаунта «Рабочий аккаунт» исчерпан, сброс в 14:00. Запустить на этом аккаунте сейчас не получится: смените аккаунт.";
-      await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
+      await expect(
+        page.locator(".stopped-role .role-tab-limit > p"),
+      ).toHaveText(line);
       const start = page.locator(".stopped-role").getByRole("button", {
         name: "Запустить",
         exact: true,
@@ -3555,7 +3558,7 @@ test.describe("limit gates", () => {
     const header = page
       .getByRole("tabpanel", { name: "Терминалы", exact: true })
       .locator(".role-tab-header");
-    await expect(header.locator(".role-tab-limit p")).toBeVisible();
+    await expect(page.locator(".stopped-role .role-tab-limit p")).toBeVisible();
     await expect(header.getByText("Запустите агента сами")).toHaveCount(0);
   });
 
@@ -4036,8 +4039,8 @@ test.describe("account move", () => {
   };
 
   test(
-    "ADE-1092 payer follow-up B1 Move ignores a blurred press",
-    { tag: "@ade-1092-payer-follow", annotation: followUpMoveEngines },
+    "ADE-1092 a Move press cannot accept a preview after the window loses focus",
+    { annotation: followUpMoveEngines },
     async ({ page }) => {
       const { checking, move, moves, picker, warning } =
         await holdNewMoveTarget(page, true);
@@ -4094,8 +4097,8 @@ test.describe("account move", () => {
 
   for (const verified of [true, false]) {
     test(
-      `ADE-1092 payer follow-up B2 Move controls stay put (${verified ? "verified" : "warning"})`,
-      { tag: "@ade-1092-payer-follow", annotation: followUpMoveEngines },
+      `ADE-1092 Move and Cancel stay in place during a preview reply (${verified ? "verified" : "warning"})`,
+      { annotation: followUpMoveEngines },
       async ({ page }) => {
         const { cancel, checking, move, moves, picker, warning } =
           await holdNewMoveTarget(page, verified);
@@ -4165,19 +4168,44 @@ test.describe("account move", () => {
         subscription,
         second,
       ]);
-      await page.evaluate((next) => {
-        const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
-          terminal: Common_Terminal,
-        ) => void;
-        update(next);
-      }, restored);
+      await page.evaluate(
+        (next) => {
+          const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+            terminal: Common_Terminal,
+          ) => void;
+          update(next);
+        },
+        {
+          ...restored,
+          agent: {
+            ...restored.agent!,
+            session: {
+              ...restored.agent!.session,
+              id: "261c4dd0-8780-44ac-8e5a-8da06a4b70b6",
+            },
+          },
+        },
+      );
       await answerIsLate(page);
-      const moved = await pressThroughAnswer(page, move, async () => {
+      await page.evaluate(() => document.fonts.ready);
+      await move.scrollIntoViewIfNeeded();
+      await expect(move).toBeDisabled();
+      const before = await moveCenter(move);
+      await page.mouse.move(before.x, before.y);
+      await page.mouse.down();
+      let moved: number;
+      try {
+        await releaseAnswers(page);
+        await expect.poll(() => receivedTimes(page, movePreview)).toBe(2);
+        const after = await moveCenter(move);
+        moved = Math.hypot(after.x - before.x, after.y - before.y);
         await expect(warning).toHaveCount(0);
         await shot(page, {
           path: info.outputPath(`ade-567-move-pressed-ru-${width}.png`),
         });
-      });
+      } finally {
+        await page.mouse.up();
+      }
       await expect(warning).toBeVisible();
       await shot(page, {
         path: info.outputPath(`ade-567-move-released-ru-${width}.png`),
@@ -4212,7 +4240,9 @@ test.describe("account move", () => {
         await picker.click();
         await page.getByRole("option", { name: third.label }).click();
         await answerIsLate(page);
-        await move.click();
+        await move.scrollIntoViewIfNeeded();
+        const point = await moveCenter(move);
+        await page.mouse.click(point.x, point.y);
       } else {
         await picker.press("ArrowDown");
         await picker.press("ArrowDown");
@@ -5919,9 +5949,12 @@ test.describe("account move", () => {
       await expect(picker).toHaveText("Третья подписка");
       // Tab reaches «Перенести», and Enter sends the move.
       await page.keyboard.press("Tab");
-      await expect(
-        header.getByRole("button", { name: "Перенести", exact: true }),
-      ).toBeFocused();
+      const applyMove = header.getByRole("button", {
+        name: "Перенести",
+        exact: true,
+      });
+      await expect(applyMove).toBeFocused();
+      await expect(applyMove).toBeEnabled();
       await page.keyboard.press("Enter");
       await expect(
         header.getByRole("button", { name: "Да, перенести" }),

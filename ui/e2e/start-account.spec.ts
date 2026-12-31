@@ -7301,44 +7301,35 @@ for (const width of [390, 1200]) {
   }
 
   test(
-    `ADE-1092 late header limit and move Check keep stopped actions fixed at ${width}`,
+    `ADE-1092 a stopped role drops its running move offer and keeps Start fixed at ${width}`,
     { annotation: stoppedPayerEngines },
     async ({ page }) => {
       await addLateAnswers(page);
-      const terminal = legacyStopped(false);
+      const { active, spare, blocked } = moveCheckReviewScene();
+      const current = { ...active, label: own.label };
+      const target = { ...spare, label: planned.label };
+      const terminal = legacyStopped(true);
       const saved = {
         ...terminal,
-        agent: { ...terminal.agent, state: "ended" as const },
-      };
-      const current = { ...own, overage: "none" } satisfies Common_Account;
-      const target = {
-        ...planned,
-        overage: "unknown",
-      } satisfies Common_Account;
-      const plan: Preview = {
-        ...preview(null, "start"),
-        active: { account_id: current.id, client: current.client },
-        charge_check: { account_id: target.id, remaining_percent: 90 },
-      };
-      const view = await open(
-        page,
-        "ru",
-        width,
-        {
-          previews: { new: plan, resume: plan },
-          terminal: saved,
-          planOf: [current, target],
-          accounts: [current, target],
-          roles: [savedLegacyRole(saved)],
+        agent: {
+          ...terminal.agent,
+          model: "gpt-5.6",
+          limit: null,
+          state: "ended",
         },
-        "terminals",
-        false,
-      );
+      } satisfies Common_Terminal;
+      const view = await open(page, "ru", width, {
+        previews: { new: blocked, resume: preview(current, "resume") },
+        terminal: {
+          ...saved,
+          state: "running",
+          agent: { ...saved.agent, state: "waiting_input" },
+        },
+        planOf: [current, target],
+        accounts: [current, target],
+        roles: [savedLegacyRole(saved)],
+      });
       const tab = page.locator(".project-terminals");
-      await expect(tab.locator(".account-plan-status")).toContainText(
-        current.label,
-      );
-      const controls = await stoppedControls(page, view);
       const limit = tab.getByText(
         ru.terminal.role.limitLine(current.label, until),
         { exact: false },
@@ -7347,9 +7338,23 @@ for (const width of [390, 1200]) {
         view.words.currentLimitNearlyUsed(current.label),
         { exact: false },
       );
+      const check = tab.locator(".role-tab-limit").getByRole("button", {
+        name: ru.accounts.extraCharges.check,
+        exact: true,
+      });
       await expect(limit).toHaveCount(0);
+      await expect(notice).toContainText(target.label);
+      await expect(check).toBeVisible();
+
+      await holdAnswers(page, planOp);
+      await publishEvent(page, "account.updated", 799, { account: current });
+      await answerIsLate(page);
+      await publishEvent(page, "terminal.updated", 800, { terminal: saved });
+      const controls = await stoppedControls(page, view);
       await expect(notice).toHaveCount(0);
-      await publishEvent(page, "terminal.updated", 800, {
+      await expect(check).toHaveCount(0);
+      await expect(limit).toHaveCount(0);
+      await publishEvent(page, "terminal.updated", 801, {
         terminal: {
           ...saved,
           agent: {
@@ -7363,24 +7368,27 @@ for (const width of [390, 1200]) {
         },
       });
       await expect(limit).toBeVisible();
-      await expect(notice).toContainText(target.label);
-      await controls.staysPut(width === 390);
-      const check = notice.locator("..").getByRole("button", {
-        name: ru.accounts.extraCharges.check,
-        exact: true,
-      });
-      await check.click();
+      const received = await receivedTimes(page, planOp);
+      await releaseNextAnswer(page);
+      await expect
+        .poll(() => receivedTimes(page, planOp))
+        .toBeGreaterThan(received);
+      await expect(notice).toHaveCount(0);
+      await expect(check).toHaveCount(0);
+
+      const included = { ...target, overage: "none" } satisfies Common_Account;
+      await publishEvent(page, "account.updated", 802, { account: included });
+      await answerWith(page, planOp, preview(included, "resume"));
+      await releaseAnswers(page);
       await expect(
-        page.getByRole("dialog", { name: ru.accounts.extraCharges.title }),
-      ).toBeVisible();
-      const reads = () =>
-        page.evaluate(() =>
-          (
-            window as unknown as { ADE_CHARGE_READS: () => unknown[] }
-          ).ADE_CHARGE_READS(),
-        );
-      await expect.poll(reads).toEqual([{ account_id: target.id }]);
-      expect(await view.relaunches()).toEqual([]);
+        controls.card.locator("[data-launch-account]"),
+      ).toContainText(target.label);
+      await expect(limit).toBeVisible();
+      await expect(notice).toHaveCount(0);
+      await expect(check).toHaveCount(0);
+      await controls.staysPut(width === 390);
+      expect(await sentTimes(page, "account.move")).toBe(0);
+      expect(await sentTimes(page, "account.read_limits")).toBe(0);
     },
   );
 }
@@ -7509,8 +7517,8 @@ for (const reply of [
 }
 
 test(
-  "ADE-1092 payer follow-up B1 Start ignores a blurred press",
-  { tag: "@ade-1092-payer-follow", annotation: stoppedPayerEngines },
+  "ADE-1092 a Start press cannot accept a late payer after the window loses focus",
+  { annotation: stoppedPayerEngines },
   async ({ page }) => {
     const op = "account.resolve";
     const saved = legacyStopped(false);
@@ -7842,8 +7850,8 @@ for (const reply of ["included", "timeout at the limit"] as const) {
 }
 
 test(
-  "ADE-1092 payer follow-up B3 palette shows the unknown payer after a refusal",
-  { tag: "@ade-1092-payer-follow", annotation: stoppedPayerEngines },
+  "ADE-1092 a palette start discloses an unknown payer after a refusal",
+  { annotation: stoppedPayerEngines },
   async ({ page }) => {
     const saved = legacyStopped(true);
     const terminal = {
@@ -10021,6 +10029,7 @@ test(
     await expect(start).toBeEnabled();
     await refuseNoMore(page, "account.resolve");
     await holdAnswers(page, "account.resolve");
+    const reads = await sentTimes(page, "account.resolve");
     await start.click();
     await expect(page.getByRole("alert")).toContainText(
       "Response code: conflict · refused · account_changed",
@@ -10030,13 +10039,8 @@ test(
     expect((await view.relaunches())[0]).not.toHaveProperty(
       "expect_account_id",
     );
-    const reads = await receivedTimes(page, "account.resolve");
-    await answerWith(page, "account.resolve", {});
-    await releaseAnswers(page);
-    await expect
-      .poll(() => receivedTimes(page, "account.resolve"))
-      .toBeGreaterThan(reads);
-    await holdAnswers(page, "account.resolve");
+    expect(await sentTimes(page, "account.resolve")).toBe(reads);
+    await expect(start).toBeEnabled();
     await start.click();
     await answerIsLate(page);
     await expect(start).toHaveAttribute("aria-disabled", "true");

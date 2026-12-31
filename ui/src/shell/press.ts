@@ -67,6 +67,47 @@ export function createPress() {
   };
 }
 
+type PressState = "idle" | "pressed" | "blurred";
+let readBlurredPress: (() => boolean) | undefined;
+
+/** A click left over from before window blur cannot accept paid terms. */
+export function trackBlurredPress() {
+  if (readBlurredPress) return readBlurredPress;
+  // Track the gesture across controls, even if the original control unmounts.
+  let pointerState: PressState = "idle";
+  let keyState: PressState = "idle";
+  let blurredClick = false;
+  const pointer = (event: PointerEvent) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    pointerState = "pressed";
+    blurredClick = false;
+  };
+  const key = (event: KeyboardEvent) => {
+    if (event.repeat || (event.key !== "Enter" && event.key !== " ")) return;
+    keyState = "pressed";
+    blurredClick = false;
+  };
+  const blur = () => {
+    if (pointerState === "pressed") pointerState = "blurred";
+    if (keyState === "pressed") keyState = "blurred";
+  };
+  const click = (event: MouseEvent) => {
+    if (event.detail > 0) {
+      blurredClick = pointerState === "blurred";
+      pointerState = "idle";
+    } else {
+      blurredClick = keyState === "blurred";
+      keyState = "idle";
+    }
+  };
+  window.addEventListener("pointerdown", pointer, true);
+  window.addEventListener("keydown", key, true);
+  window.addEventListener("blur", blur);
+  window.addEventListener("click", click, true);
+  readBlurredPress = () => blurredClick;
+  return readBlurredPress;
+}
+
 /** A held Enter cannot authorize work on terms that appeared during that press. */
 export function requireFreshEnter(element: HTMLElement): void {
   element.addEventListener(

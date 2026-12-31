@@ -182,6 +182,7 @@ export function usePlanPreview(input: {
   roleId: () => string | undefined;
   automaticAccounts?: boolean;
   plan?: () => Plan | undefined;
+  terminalState?: () => Common_Terminal["state"] | undefined;
   version: () => readonly unknown[];
 }) {
   const [loading, setLoading] = createSignal(false);
@@ -202,6 +203,7 @@ export function usePlanPreview(input: {
   );
   const [answered, setAnswered] = createSignal<{
     subject: ReturnType<typeof subject>;
+    terminalState?: Common_Terminal["state"];
     result?: Result<"account.plan.preview">;
     error?: CoreError;
   }>();
@@ -211,17 +213,23 @@ export function usePlanPreview(input: {
     return held?.subject === subject() ? held : undefined;
   };
   const result = () => current()?.result;
+  /** A notice tied to the terminal state needs a reply requested in that state. */
+  const resultForState = (state: Common_Terminal["state"]) => {
+    const held = current();
+    return held?.terminalState === state ? held.result : undefined;
+  };
   const error = () => current()?.error;
-  const inputs = createMemo(() => [subject(), ...input.version()] as const, {
-    equals: sameStamp,
-  });
+  const inputs = createMemo(
+    () => [subject(), input.terminalState?.(), ...input.version()] as const,
+    { equals: sameStamp },
+  );
   let active = true;
   let skippedDirtyReply = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   const pacer = createPacer(200, async () => {
     if (retry !== undefined) return;
     const asked = untrack(inputs);
-    const [about] = asked;
+    const [about, terminalState] = asked;
     const [actions, project_id, role_id, plan] = about;
     if (!actions || !project_id || (!role_id && !input.automaticAccounts))
       return;
@@ -244,7 +252,7 @@ export function usePlanPreview(input: {
         return;
       }
       skippedDirtyReply = false;
-      setAnswered({ subject: about, result: reply });
+      setAnswered({ subject: about, terminalState, result: reply });
       setLoading(false);
     } catch (problem) {
       if (!stillWanted() || notConnected(problem)) return;
@@ -281,7 +289,7 @@ export function usePlanPreview(input: {
     pacer.stop();
   });
   const accounts = () => input.actions()?.list() ?? [];
-  return { result, error, loading, accounts };
+  return { result, resultForState, error, loading, accounts };
 }
 
 export function AccountPlanStatus(props: {
@@ -646,13 +654,13 @@ export function useRoleAccountPlan(input: {
     actions: input.actions,
     projectId: () => (enabled() ? projectId() : undefined),
     roleId: () => input.terminal()?.agent?.role_id,
+    terminalState: () => input.terminal()?.state,
     version: () => {
       const tab = input.terminal();
       return [
         input.actions()?.list(),
         projectId() && input.actions()?.projectRevision(projectId()!),
         tab?.generation,
-        tab?.state,
         tab?.agent?.session.verification,
         tab?.account_move_blocked?.block_id,
         tab && blockedByHold(tab),

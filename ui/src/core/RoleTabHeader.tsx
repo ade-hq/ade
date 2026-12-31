@@ -36,7 +36,6 @@ import {
   type RoleGate,
 } from "../accounts/gates";
 import { accountLimitWindows, windowLabel } from "../accounts/limit-left";
-import { accountClients } from "../accounts/clients";
 import { unmeasured } from "../accounts/unmeasured";
 import { effortLabel } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
@@ -79,7 +78,11 @@ import {
 import { aboveKeyboard } from "../shell/keyboard";
 import { growAbove, MoreMenu, placeUnder } from "../shell/MoreMenu";
 import { createMedia, PHONE_QUERY } from "../shell/phone";
-import { createPress, requireFreshEnter } from "../shell/press";
+import {
+  createPress,
+  requireFreshEnter,
+  trackBlurredPress,
+} from "../shell/press";
 import {
   createChargeProgress,
   namedPressChargeAccount,
@@ -969,6 +972,15 @@ function createRoleTab(props: RoleTabHeaderProps) {
         props.terminal.generation,
         moving() ? moveChoice() : "",
         billingAsked(),
+        currentAccount(),
+        agent().session.client,
+        agent().session.id,
+        agent().session.bound_by,
+        agent().session.bound_at,
+        agent().session.verification,
+        agent().session.resumable,
+        props.terminal.state,
+        agent().state,
       ] as const,
     { equals: sameStamp },
   );
@@ -1024,6 +1036,15 @@ function createRoleTab(props: RoleTabHeaderProps) {
     read.value === true && read !== refusedBilling();
   // The move form's notices, over its button.
   const press = createPress();
+  const blurredPress = trackBlurredPress();
+  const shownMoveBilling = press.hold(() => {
+    const status = moveBillingStatus();
+    if (status === undefined) return undefined;
+    return {
+      status,
+      visible: status === text.disconnected || slowMove() === moveRequest(),
+    };
+  });
   const [confirmLookup, setConfirmLookup] = createSignal<{
     ask: NonNullable<NonNullable<ReturnType<typeof pending>>["resolve"]>;
     named?: ShownResolution;
@@ -1205,7 +1226,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
     return () => clearTimeout(timer);
   });
   const warningIsNew = () =>
-    billingUnverified() && warningStood() !== movePreview();
+    moveUnverified() && warningStood() !== movePreview();
   // The account as the core last published it, with its ceiling's state.
   const liveAccount = () =>
     props.controls
@@ -1455,7 +1476,12 @@ function createRoleTab(props: RoleTabHeaderProps) {
     generation: number;
   }>();
   const moveNotice = () => {
-    if (props.sandbox || !accountPlan.enabled()) return undefined;
+    if (
+      props.sandbox ||
+      !accountPlan.enabled() ||
+      props.terminal.state !== "running"
+    )
+      return undefined;
     const current = readingAccount();
     if (!current) return undefined;
     const remaining = limitUnread()
@@ -1464,7 +1490,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
     if (!reachedLimit() && (remaining === undefined || remaining > 10))
       return undefined;
 
-    const preview = accountPlan.preview.result();
+    const preview = accountPlan.preview.resultForState("running");
     const words = strings.core.launchAccount;
     const near = words.currentLimitNearlyUsed(current.label);
     const listed = accountPlan.preview.accounts();
@@ -1845,6 +1871,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
     /** Why the session could not go on as the menu opened: its line's room. */
     resumeRoom: string;
     newSession: boolean;
+    payer: Record<LaunchSession, { account?: string; cost?: string }>;
     /** The previous answer had no extra line. Keep this opening compact. */
     compactPermission: boolean;
   }>();
@@ -1862,11 +1889,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
     session === "resume"
       ? agent().session.client
       : (props.controls.savedModel(agent().role_id).client ?? agent().client);
-  const unplannedAccountRestart = (session: LaunchSession) =>
-    !local() &&
-    !props.sandbox &&
-    accountPlan.mode() === "none" &&
-    accountClients.some((client) => client === launchClient(session));
   const accountChange = () => {
     const error = props.controls.roleRefusal("agent.relaunch", agent().role_id);
     return stopped() &&
@@ -2789,6 +2811,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
       newSession:
         (!stopped || (continues && !startsFreshAfterRecovery())) &&
         !managedFallback(),
+      payer: { resume: menuPayerRoom("resume"), new: menuPayerRoom("new") },
       compactPermission: Boolean(
         previous && !clientPromptsLine(previous.prompts, client),
       ),
@@ -3075,12 +3098,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
     !stopped() ||
     startProgress() ||
     startChecksCharges() ||
-    (heldStartRefused() && !startHint()) ||
+    (heldStartRefused() && !paletteSession() && !startHint()) ||
     Boolean(managedFallback());
   const cardCost = () =>
-    hidesCardCost() || (props.startOnly && startReason())
-      ? undefined
-      : stoppedCost(startSession());
+    hidesCardCost() || startReason() ? undefined : stoppedCost(startSession());
   const cost = useChargeNotice(
     startCostId,
     () =>
@@ -3090,17 +3111,32 @@ function createRoleTab(props: RoleTabHeaderProps) {
     cardCost,
   );
   const startCost = cost.visible;
-  const menuCost = (session: LaunchSession) => {
-    if (stopped()) return stoppedCost(session);
-    if (naming(session)) return undefined;
-    return (
-      sessionCost(session) ??
-      (unplannedAccountRestart(session) &&
-      !sessionResolution(session) &&
-      !sessionCostAccount(session)
+  const stoppedInMenu = () => stopped() && props.terminal.state !== "starting";
+  const menuPayerCost = (session: LaunchSession) =>
+    stoppedInMenu()
+      ? stoppedCost(session)
+      : !naming(session) && launchAccount(session)
+        ? sessionCost(session)
+        : undefined;
+  // Reserve the fallback during a stopped lookup. A different line waits
+  // for a new opening or is disclosed on the stopped card.
+  const menuPayerRoom = (session: LaunchSession) => ({
+    account: naming(session) ?? launchAccount(session),
+    cost:
+      menuPayerCost(session) ??
+      (stoppedInMenu() && (naming(session) || awaitingAccount(session))
         ? strings.core.launchAccount.maybePaidStart
-        : undefined)
-    );
+        : undefined),
+  });
+  const menuStartHint = (session: LaunchSession) => {
+    const line = naming(session) ?? launchAccount(session);
+    return !stoppedInMenu() || line === menu()?.payer[session].account
+      ? line
+      : undefined;
+  };
+  const menuCost = (session: LaunchSession) => {
+    const line = menuPayerCost(session);
+    return line === menu()?.payer[session].cost ? line : undefined;
   };
   const startTerms = (session: LaunchSession) => {
     // Capture the payer and charge at activation without freezing the card's text.
@@ -3261,6 +3297,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
     onPointerDown: press.begin,
     onKeyDown: press.key,
     run: () => {
+      if (blurredPress()) return;
       closeMenu();
       const fallback = managedFallback();
       if (fallback) {
@@ -3793,19 +3830,43 @@ function createRoleTab(props: RoleTabHeaderProps) {
     (session === "resume" ? resumeReason() : busyReason()) ??
     naming(session, true) ??
     (awaitingAccount(session) ? strings.accounts.plan.checking : undefined);
+  const focusStoppedStart = (session: LaunchSession) => {
+    setPaletteStart({
+      terminal: props.terminal.id,
+      generation: props.terminal.generation,
+      session,
+    });
+    if (!props.single && !props.stoppedStartMount) props.onScreen?.();
+    const active = expectArrival({ target: () => startButton });
+    onSettled(() => {
+      if (active()) focusQuietly(startButton, { preventScroll: true });
+    });
+  };
+  const runMenuStart = (label: string, session: LaunchSession) => {
+    if (blurredPress()) return;
+    if (stoppedInMenu()) {
+      if (!sameStartPress(session)) return;
+      // A late payer that needs more room is disclosed on the card.
+      if (
+        stoppedCost(session) !== menuCost(session) ||
+        launchAccount(session) !== menuStartHint(session)
+      ) {
+        closeMenu();
+        focusStoppedStart(session);
+        return;
+      }
+    }
+    relaunches(
+      label,
+      session,
+      (run) => closeThen(run)(),
+      () => session === "new" || (!resumeOwn() && !resumeReason()),
+    )();
+  };
   const runPaletteStart = (label: string, session: LaunchSession) => {
     if (paletteStartReason(session)) return;
     if (stopped() && stoppedCost(session)) {
-      setPaletteStart({
-        terminal: props.terminal.id,
-        generation: props.terminal.generation,
-        session,
-      });
-      if (!props.single && !props.stoppedStartMount) props.onScreen?.();
-      const active = expectArrival({ target: () => startButton });
-      onSettled(() => {
-        if (active()) focusQuietly(startButton, { preventScroll: true });
-      });
+      focusStoppedStart(session);
       return;
     }
     setPaletteStart(undefined);
@@ -4563,21 +4624,12 @@ function createRoleTab(props: RoleTabHeaderProps) {
                     }
                     hint={
                       resumeOwn() ??
-                      (resumeReason()
-                        ? undefined
-                        : (naming("resume") ?? launchAccount("resume")))
+                      (resumeReason() ? undefined : menuStartHint("resume"))
                     }
                     hintNote={resumeOwn() ? undefined : menuCost("resume")}
+                    hintNoteRoom={menu()?.payer.resume.cost}
                     describedBy={menuLine() ? menuLineId : undefined}
-                    run={relaunches(
-                      menuResumeLabel(),
-                      "resume",
-                      (run) => {
-                        if (!stopped() || sameStartPress("resume"))
-                          closeThen(run)();
-                      },
-                      () => !resumeOwn() && !resumeReason(),
-                    )}
+                    run={() => runMenuStart(menuResumeLabel(), "resume")}
                   />
                 </Show>
                 <Show when={menu()?.newSession}>
@@ -4592,17 +4644,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
                       Boolean(busyReason() ?? naming("new"))
                     }
                     describedBy={busyLineId()}
-                    hint={naming("new") ?? launchAccount("new")}
+                    hint={menuStartHint("new")}
                     hintNote={menuCost("new")}
-                    run={relaunches(
-                      text.newSession,
-                      "new",
-                      (run) => {
-                        if (!stopped() || sameStartPress("new"))
-                          closeThen(run)();
-                      },
-                      () => true,
-                    )}
+                    hintNoteRoom={menu()?.payer.new.cost}
+                    run={() => runMenuStart(text.newSession, "new")}
                   />
                 </Show>
               </div>
@@ -5030,6 +5075,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
                   event.preventDefault();
                   const answer = movePreview();
                   if (!answer || warningIsNew()) return;
+                  if (blurredPress()) return;
                   if (pressedMoveTerms() !== moveTerms()) return;
                   const relied = moveVerified(answer)
                     ? { expect_billing_route_verified: true }
@@ -5120,21 +5166,17 @@ function createRoleTab(props: RoleTabHeaderProps) {
                     {text.moveUnsentLoss}
                   </p>
                 </Show>
-                <Show when={moveBillingStatus()}>
-                  {(status) => (
+                <Show when={shownMoveBilling()}>
+                  {(billing) => (
                     <p
                       id={moveBillingId}
                       class="role-tab-notice"
                       role="status"
                       style={{
-                        visibility:
-                          status() === text.disconnected ||
-                          slowMove() === moveRequest()
-                            ? "visible"
-                            : "hidden",
+                        visibility: billing().visible ? "visible" : "hidden",
                       }}
                     >
-                      {status()}
+                      {billing().status}
                     </p>
                   )}
                 </Show>
@@ -5142,7 +5184,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
                   <Show
                     when={billingUnread()}
                     fallback={
-                      <p class="role-tab-notice" role="status">
+                      <p class="role-tab-notice role-launch-cost" role="status">
                         {text.moveBillingWarning}
                       </p>
                     }
@@ -5169,10 +5211,12 @@ function createRoleTab(props: RoleTabHeaderProps) {
                     class="primary"
                     disabled={Boolean(pending() || moveReason())}
                     aria-describedby={
-                      moveBillingStatus() ? moveBillingId : undefined
+                      shownMoveBilling() ? moveBillingId : undefined
                     }
                     aria-disabled={
-                      !movePreview() || warningIsNew() ? "true" : undefined
+                      !movePreview() || shownMoveBilling() || warningIsNew()
+                        ? "true"
+                        : undefined
                     }
                     onKeyDown={press.key}
                   >
@@ -5383,6 +5427,8 @@ export function RoleAction(props: {
   hint?: string;
   /** Additional information about the enabled action. */
   hintNote?: string;
+  /** A charge line the menu left room for when it opened. */
+  hintNoteRoom?: string;
   /** Other starts on the same account can refer to this note. */
   hintNoteId?: string;
   /** A reason on its own line above an enabled action's hint. */
@@ -5493,12 +5539,15 @@ export function RoleAction(props: {
           </span>
         </small>
       </Show>
-      <Show when={hintNote()}>
-        {(note) => (
-          <small id={hintNoteId()} class="role-action-reason role-launch-cost">
-            {note()}
-          </small>
-        )}
+      <Show when={hintNote() || props.hintNoteRoom}>
+        <small
+          id={hintNoteId()}
+          class="role-action-reason role-launch-cost"
+          data-kept={props.hintNoteRoom}
+          aria-hidden={hintNote() ? undefined : "true"}
+        >
+          <span>{hintNote()}</span>
+        </small>
       </Show>
     </div>
   );
