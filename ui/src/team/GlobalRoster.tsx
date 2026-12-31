@@ -32,6 +32,7 @@ import {
   type RoleTask,
 } from "../core/CoreRoster";
 import { describeError } from "../core/errors";
+import { handedIn, handedInRound } from "../core/handed-in";
 import { HookStatusChip } from "../core/HookStatusLine";
 import { useRoleRecovery } from "../core/RoleControl";
 import { comesBack } from "../core/comes-back";
@@ -113,6 +114,8 @@ function RosterRow(props: {
   accountMissing: boolean;
   nextAccount?: { label: string; title: string };
   state: string;
+  /** Under the state of an agent that handed its work in. */
+  round?: string;
   progress?: { line: string; late?: string };
   task: RoleTask | null | undefined;
   /** What the agent does without a task: the demo's activity. */
@@ -208,10 +211,15 @@ function RosterRow(props: {
           <Show
             when={props.progress}
             fallback={
-              <span class="agent-state" data-tone={props.tone}>
-                <span class="state-dot" aria-hidden="true" />
-                <span>{props.state}</span>
-              </span>
+              <>
+                <span class="agent-state" data-tone={props.tone}>
+                  <span class="state-dot" aria-hidden="true" />
+                  <span>{props.state}</span>
+                </span>
+                <Show when={props.round}>
+                  {(line) => <span class="agent-row-round">{line()}</span>}
+                </Show>
+              </>
             }
           >
             {(progress) => (
@@ -386,6 +394,10 @@ function CoreTabRow(props: {
       props.controls.roleRefusal("agent.relaunch", agent().role_id)
     );
   };
+  const round = () => {
+    const hand = refused() ? undefined : handedIn(props.terminal, recovery());
+    return hand && handedInRound(hand);
+  };
   const progress = () => {
     const controls = props.controls;
     if (!props.progressInState) return undefined;
@@ -431,6 +443,7 @@ function CoreTabRow(props: {
             ? strings.projectRun.startFailed
             : roleStateLabel(props.terminal, recovery(), now())
         }
+        round={round()}
         progress={progress()}
         terminal={props.terminal}
         task={props.task}

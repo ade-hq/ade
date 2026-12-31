@@ -4,6 +4,7 @@ use super::{
     accounts::{MoveSkipReason, PaidElsewhere},
     common::{Exit, ProcessIdentity, Seq, Size, Timestamp, Uuid7},
     envelope::{NotificationTag, Success},
+    tasks::{TaskPurpose, TaskReturnResult, TaskVerdict},
 };
 
 /// Where a file is that a program named in its terminal (core-ipc 4.5.14).
@@ -222,6 +223,9 @@ pub struct Terminal {
     pub next_check_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub return_stop_pending: bool,
+    /// The stopped worker or reviewer handed in its work (tasks.md 2.8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_in: Option<HandedIn>,
     /// A restart waits for the download of the dialogue's Claude Code (adapters.md 13.6).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dialogue_downloading: bool,
@@ -335,6 +339,22 @@ impl std::ops::Deref for TerminalAgent {
     }
 }
 
+/// How the role's latest task ended, by its own return or verdict (tasks.md 2.8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandedIn {
+    pub purpose: TaskPurpose,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<TaskReturnResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<TaskVerdict>,
+    pub round: u64,
+    pub at: Timestamp,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dispatch_queued: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person_stop: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestoreLimit {
     pub resets_at: Option<Timestamp>,
@@ -374,6 +394,7 @@ impl Terminal {
             self.hand_session = None;
             self.waits = None;
             self.return_stop_pending = false;
+            self.handed_in = None;
             self.dialogue_downloading = false;
             self.unsent_line = false;
             self.unread_mail = false;

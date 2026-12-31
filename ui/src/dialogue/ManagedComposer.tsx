@@ -8,6 +8,7 @@ import {
   onCleanup,
 } from "solid-js";
 import { notConnected } from "../data/start-reason";
+import { handedIn } from "../core/handed-in";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import type { Common_Terminal } from "../ipc/wire.generated";
@@ -359,7 +360,13 @@ export function ManagedComposer(props: {
           {(count) => <span>{text.queued(count())}</span>}
         </Show>
         <Show when={stopped() || !view()?.online}>
-          <span>{stopped() ? text.stopped : text.offline}</span>
+          <span>
+            {stopped()
+              ? handedIn(props.terminal)
+                ? strings.terminal.handedIn.input
+                : text.stopped
+              : text.offline}
+          </span>
         </Show>
         <Show when={view()?.hold}>
           {(hold) => <span>{text.held(hold().until, hold().may_move)}</span>}

@@ -111,6 +111,7 @@ import { codexAsksAboutHooks } from "./hook-status";
 import { CodexStartActions } from "../waiting/CodexStartRow";
 import { useWaiting } from "../waiting/waiting";
 import { endedUnreported } from "./ended-unreported";
+import { handedIn, handedInRound, handedInTitle } from "./handed-in";
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
@@ -195,9 +196,46 @@ function StoppedCard(props: {
     )
       return `${id}:${generation}`;
   };
+  const hand = () => handedIn(props.terminal, recovery());
+  /** After a hand-in it comes before «Запустить», else after it. */
+  const transcriptButton = () => (
+    <button
+      type="button"
+      class="quiet"
+      ref={(element) => props.buttonRef(element)}
+      aria-expanded={props.expanded ? "true" : "false"}
+      aria-controls={props.transcript}
+      disabled={props.disabled}
+      onClick={() => props.onToggle()}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !props.expanded) return;
+        event.preventDefault();
+        event.stopPropagation();
+        props.onToggle();
+      }}
+    >
+      {props.expanded ? text.transcript.hide : text.transcript.show}
+    </button>
+  );
   return (
     <div class="stopped-role">
-      <p role="status">{stoppedRoleLabel(props.terminal)}</p>
+      <p role="status">
+        <Show when={hand()} fallback={stoppedRoleLabel(props.terminal)}>
+          {(done) => handedInTitle(done())}
+        </Show>
+      </p>
+      <Show when={hand()}>
+        {(done) => (
+          <>
+            <time class="stopped-role-round" datetime={done().at}>
+              {handedInRound(done())}
+            </time>
+            <Show when={!done().dispatch_queued && !done().person_stop}>
+              <p class="stopped-role-note">{text.handedIn.quiet}</p>
+            </Show>
+          </>
+        )}
+      </Show>
       <Show when={props.client} keyed>
         {(client) => (
           <Show when={failedGeneration()} keyed>
@@ -212,7 +250,7 @@ function StoppedCard(props: {
           </Show>
         )}
       </Show>
-      <Show when={props.terminal.exit?.at}>
+      <Show when={!hand() && props.terminal.exit?.at}>
         {(at) => (
           <Show
             when={
@@ -238,24 +276,9 @@ function StoppedCard(props: {
           </p>
         )}
       </Show>
+      <Show when={hand()}>{transcriptButton()}</Show>
       <div ref={(element) => props.startRef(element)} />
-      <button
-        type="button"
-        class="quiet"
-        ref={(element) => props.buttonRef(element)}
-        aria-expanded={props.expanded ? "true" : "false"}
-        aria-controls={props.transcript}
-        disabled={props.disabled}
-        onClick={() => props.onToggle()}
-        onKeyDown={(event) => {
-          if (event.key !== "Escape" || !props.expanded) return;
-          event.preventDefault();
-          event.stopPropagation();
-          props.onToggle();
-        }}
-      >
-        {props.expanded ? text.transcript.hide : text.transcript.show}
-      </button>
+      <Show when={!hand()}>{transcriptButton()}</Show>
     </div>
   );
 }

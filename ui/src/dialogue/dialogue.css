@@ -76,6 +76,11 @@
   font-weight: 400;
 }
 
+/* ADE-1208: the round and the time have the row under a hand-in's title. */
+.stopped-role > .stopped-role-round {
+  flex: 1 0 100%;
+}
+
 .stopped-role > .stopped-role-error {
   min-inline-size: 0;
   white-space: pre-wrap;

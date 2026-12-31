@@ -2755,6 +2755,23 @@ export const ru: typeof en = {
         `Агент завершился с ошибкой (сигнал ${signal})`,
       clientError: (name: string, line: string) => `${name} сообщил: ${line}`,
     },
+    handedIn: {
+      verdict: {
+        approve: "Ревью сдано: одобрено",
+        changes: "Ревью сдано: нужны правки",
+      },
+      result: {
+        ready: "Работа сдана",
+        blocked: "Работа не сдана: нужно решение",
+        declined: "Задача возвращена: не для этой роли",
+      },
+      short: { approve: "Одобрено", changes: "Нужны правки" },
+      card: { review: "ревью сдано", work: "работа сдана" },
+      round: (round: number, time: string) =>
+        `Круг ${numbers.format(round)} · ${time}`,
+      quiet: "Если появится ещё работа, adehq запустит агента снова.",
+      input: "Чтобы написать агенту, запустите его.",
+    },
     endedUnreported: {
       ended: "Новая сессия закончилась раньше, чем агент прислал первый отчёт.",
       back: "Роль вернулась к прежней сессии.",

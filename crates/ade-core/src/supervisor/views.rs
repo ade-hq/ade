@@ -312,6 +312,7 @@ pub(crate) fn terminal(
         restore_limit: None,
         next_check_at: None,
         return_stop_pending: false,
+        handed_in: None,
         dialogue_downloading: false,
         unsent_line: false,
         unread_mail: false,

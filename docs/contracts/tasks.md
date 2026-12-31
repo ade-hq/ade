@@ -536,6 +536,38 @@ ade event wait                      checks SHOP-12 3333333: failed, gate, run 48
 
 When the cause lies outside the task, the lead reruns the failed jobs on GitHub and waits with `ade event wait --ci 3333333 --newer-than <r1>`. When it is the task's, the lead dispatches `work` as above and then either verifies the fix with `--cause ci --ci-receipt <r1>` or asks for a new review.
 
+### 2.8 What a finished role shows
+
+The finish of 2.2 stops an agent that did its job. Without more, its tab looks like that of an agent that failed. Event: a reviewer is stopped after "changes", resumed for round 2 and stopped again after "approve", and the person reports a session that keeps starting and stopping.
+
+**The field.** The core puts `handed_in` (`HandedIn`) on a role's terminal when all of these hold, and omits it otherwise:
+
+1. The role is a `worker` or `reviewer` that is not standing (control 8), and the terminal is `exited`, not `lost`.
+2. The exit is not a failure: its `reason` is neither `spawn_failed` nor `core_crash`, and where the reason is `exited`, the status is neither a signal nor a non-zero code. A stop by adehq has the reason `closed`, whatever its status.
+3. The role's latest assignment, by its start and whatever its purpose, is a `work` or `review` assignment that ended `returned` or `reviewed`.
+4. That assignment's last generation is this terminal and generation. A person who starts the agent again after the hand-in and stops it sees a stopped agent.
+5. A person's stop (`role_person_stops`) hides the hand-in only when it was recorded before that terminal's exit; a mark set later stopped nothing and the words stay. The role has no open assignment.
+
+| Member | Value |
+| --- | --- |
+| `purpose` | the assignment's: `work` or `review` |
+| `verdict` | for `reviewed`: the receipt's `approve` or `changes` |
+| `result` | for `returned`: `ready`, `blocked` or `declined`. A review has it when the reviewer gave the task back with `task.return`. |
+| `round` | beside `verdict` the receipt's `round` (5.2), so the tab and the task name one number; else the assignment's `attempt` (2.5) |
+| `at` | the end of the assignment, not of the process |
+| `dispatch_queued` | `true` while a next dispatch waits for the role (2.2), else omitted |
+| `person_stop` | `true` while a person's stop is on record for the role, which also holds its queue, else omitted |
+
+It goes to connections with the `agents` feature. The core publishes `terminal.updated` when the field comes, goes or changes while the terminal stays: after the exit, when an assignment opens for the role, when a person's stop is recorded or cleared, and when a dispatch for the role is queued or settled. A client that does not know the field shows the stopped agent as before.
+
+**What the views do.** They use the words of 9.2 only while the tab has no `restore_limit`, no `refused_starts` and no wait but `unread`. A limit or a refused start keeps the look it has today. So does every terminal without the field: a failure, a stop by a person, a lost tab.
+
+- The words stand in place of «Остановлен» wherever a role's state is named, and on the card in the middle of the tab, with the round, the time `at` and the quiet line. The project's card has two words for a verdict and for `ready`, and keeps «остановлен» for `blocked` and `declined`.
+- Without `dispatch_queued` and `person_stop` the card has the quiet line. With either the quiet line is left out, and a waiting line that the tab shows today stays.
+- «Показать вывод» comes first, and «Запустить» (or «Продолжить», by today's rule) is a quiet second action.
+- The lines about who pays and what a start costs stay wherever they show today.
+- «Обзор» gets no new row.
+
 ## 3. Role mail
 
 ### 3.1 Messages
@@ -1964,6 +1996,7 @@ The views exist on demo data and keep their layout. A core-backed `TeamSource` r
 | A closed task | the close record (2.6). What is in `missing` reads «не записано», and typed values are marked. | `TaskDetail.close` |
 | «Обзор», the row for the team | as today, with real numbers, at most eight open tasks | `task.list` |
 | «Агенты», a role | its task beside the set and the starter of control 10, and after `worker_ended` or with a `worker_warning` the words for its reason (below), with the time. The role tab's header has the same line, unless it already shows the tab's own wait, which `unread` is not. A role that keeps a wait for its mail shows «не слышит сообщения» in both places when none is open (3.3). An owner-facing unread wait makes the mark amber. Otherwise the mark is grey and the header and mark explain the state. When a task ends or has a warning, its own attention remains. The header offers the mailbox action when the core projects it. The unread mark follows waiting.md 2. The task shows it under «Путь задачи» | `TaskSummary.holder`, `worker_ended`, `worker_warning`; `deaf` on the terminal |
+| A finished worker or reviewer: the tab's header, the card in the middle of the tab, «Агенты» | the words of 2.8 in place of «Остановлен», with the round and the time, and «Запустить» as a quiet action. On a phone at 390 px the header's chip alone may say the verdict only, with the whole words on the card | `handed_in` on the terminal |
 | Every place that names a role's state | after the turn, while the client names work of its own that goes on: that, in place of «Свободен», since the person would take the agent for finished. In the role tab's header and in «Агенты» a command has its minutes, from the first whole one on. The words last as long as the work: a server that the agent started shows for hours. Whatever waits for the person goes before it, but `unread`, which has its own mark beside the state when it is addressed to the person. The project's card has the same words, and «Сейчас в проектах» does not count such an agent as free. A wait of adehq's own for the mail alone is no such work, one with `--ci` or `--task` is. Claude Code only: after an error or Escape it names nothing, and the state is «Свободен» again | `background` on the terminal. No rule of the core reads it: what holds a stop, a move or a notice back is in 2.4, control 7.1 and accounts.md 4.4 |
 | Project «Настройки», new part «Слияние» | the policy as plain choices: who reviews, how many rounds, which checks, the target branch | `task.policy.get`, `task.policy.set` |
 | Overview | a row for a return that names something as not done, until the owner has seen it (strictness.md 6) | `task.list` with `not_done`, `task.updated`, `task.not_done.seen` |
@@ -2000,6 +2033,13 @@ New strings, in `ru.ts` and `en.ts`. The names are proposals for the card's scre
 | `repeating` | «повторяет одно и то же действие» | "keeps repeating the same action" |
 | `refusals` | «снова просит то, что ему не разрешено» | "keeps asking for what it is not allowed to do" |
 | `background`: `command`; with its minutes; `unknown` | «Ждёт фоновую команду»; «Ждёт фоновую команду, {n} мин»; «Идёт фоновая работа». The project's card and «Сейчас в проектах» have the first and the last in lower case | "Waiting for its background command"; "Waiting for its background command, {n} min"; "Background work is running" |
+| `handed_in`, by `verdict`: `approve`; `changes` | «Ревью сдано: одобрено»; «Ревью сдано: нужны правки» | "Review handed in: approved"; "Review handed in: changes requested" |
+| `handed_in`, by `result`: `ready`; `blocked`; `declined` | «Работа сдана»; «Работа не сдана: нужно решение»; «Задача возвращена: не для этой роли» | "Work handed in"; "Not handed in: needs a decision"; "Task handed back: not for this role" |
+| the header's chip on a phone, by `verdict` | «Одобрено»; «Нужны правки» | "Approved"; "Changes requested" |
+| `handed_in` on the project's card: a `verdict`; `result` `ready` | «ревью сдано»; «работа сдана» | "review handed in"; "work handed in" |
+| under the words of `handed_in` | «Круг {round} · {time}» | "Round {round} · {time}" |
+| the quiet line | «Если появится ещё работа, adehq запустит агента снова.» | "adehq starts this agent again if there is more work for it." |
+| the input of a stopped dialogue whose terminal has `handed_in` | «Чтобы написать агенту, запустите его.» | "Start the agent to send it a message." |
 | `deaf` | «не слышит сообщения» | "does not hear messages" |
 | `deaf` with unread mail for the owner, when the core offers the action | «Дать прочитать» | "Have it read them" |
 | `deaf` without an owner-facing unread wait, header and mark title | «Агент сейчас не ждёт сообщений. Если письмо останется непрочитанным, adehq покажет его здесь.» | "The agent is not listening for messages now. If a message stays unread, adehq will show it here." |
