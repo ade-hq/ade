@@ -25,9 +25,17 @@ import { epoch, roles, teamId, teamProject } from "./support/control-core";
 
 /** How many times each measurement repeats; the log keeps every sample. */
 const repeats = 5;
-/** What is typed into the board's search, one character at a time. */
-const query = "receipt 1";
+/**
+ * What is typed into the board's search, one character at a time. Its last
+ * character narrows the board ("part 1…" of the receipt tasks), so the board
+ * has a change to wait for after it.
+ */
+const query = "receipt screen, part 1";
 const at = "2026-12-15T10:00:00.000Z";
+/** The first content of each tab that a section change waits for. */
+const boardContent = ".built-in-board .board-card";
+const overviewContent = ".ov-grid .ov-cell";
+const agentsContent = ".agent-row";
 const statuses: Common_TaskBoard["status"][] = [
   "backlog",
   "todo",
@@ -279,7 +287,43 @@ function summary(samples: number[]): Summary {
   };
 }
 
+/** Pages that already record the start (see `recordStart`). */
+const recording = new WeakSet<Page>();
+
+/**
+ * Records, from the document's own start, when the ready mark and the first
+ * board card come into the page: an init script runs before any of the
+ * page's scripts, so neither can appear before it watches.
+ */
+async function recordStart(page: Page) {
+  if (recording.has(page)) return;
+  recording.add(page);
+  await page.addInitScript(() => {
+    const seen: { ready?: number; board?: number } = {};
+    Reflect.set(window, "ADE_SPEED_START", seen);
+    const look = () => {
+      if (seen.ready === undefined && document.querySelector("[data-ui-ready]"))
+        seen.ready = performance.now();
+      if (
+        seen.board === undefined &&
+        document.querySelector(".built-in-board .board-card")
+      )
+        seen.board = performance.now();
+      if (seen.ready !== undefined && seen.board !== undefined)
+        watch.disconnect();
+    };
+    const watch = new MutationObserver(look);
+    watch.observe(document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-ui-ready"],
+    });
+  });
+}
+
 async function open(page: Page, count: number, tab = "tasks") {
+  await recordStart(page);
   await addCoreBridge<Setup>(page, speedBridge, {
     epoch,
     at,
@@ -291,22 +335,19 @@ async function open(page: Page, count: number, tab = "tasks") {
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
 }
 
-/** Milliseconds from the navigation start to the ready mark and a card. */
+/**
+ * Milliseconds from the navigation start to the ready mark and to the first
+ * board card, as `recordStart` saw them come in.
+ */
 async function startTimes(page: Page) {
-  return page.evaluate(
-    () =>
-      new Promise<{ ready: number; board: number }>((done) => {
-        let ready = 0;
-        const look = () => {
-          if (!ready && document.querySelector("[data-ui-ready]"))
-            ready = performance.now();
-          if (ready && document.querySelector(".board-card"))
-            return done({ ready, board: performance.now() });
-          requestAnimationFrame(look);
-        };
-        look();
-      }),
-  );
+  const seen = await page.waitForFunction(() => {
+    const start = Reflect.get(window, "ADE_SPEED_START") as
+      { ready?: number; board?: number } | undefined;
+    return start?.ready !== undefined && start.board !== undefined
+      ? { ready: start.ready, board: start.board }
+      : null;
+  });
+  return (await seen.jsonValue()) as { ready: number; board: number };
 }
 
 /**
@@ -327,7 +368,16 @@ async function switchTab(page: Page, label: string, content: string) {
           const panel = document.querySelector(
             `[role="tabpanel"][aria-labelledby="${tab.id}"]`,
           );
-          const shown = panel?.querySelector(content);
+          // Only content of this tab that is on screen: a hidden panel or a
+          // loading line does not count.
+          const shown = [
+            ...(panel?.querySelectorAll<HTMLElement>(content) ?? []),
+          ].some(
+            (element) =>
+              element.getClientRects().length > 0 &&
+              element.checkVisibility() &&
+              !element.closest('[aria-busy="true"], [role="status"]'),
+          );
           if (shown && !panel?.querySelector('[aria-busy="true"]'))
             return requestAnimationFrame(() => done(performance.now() - began));
           if (performance.now() - began > 10_000)
@@ -343,12 +393,14 @@ async function switchTab(page: Page, label: string, content: string) {
 /**
  * Types the query into the board's search one character per frame, then
  * clears it. Per character: the input event's own time, the time to the next
- * task (the event with the board's update) and the time to the next frame; for the whole query: from the last character to the last change
- * of the board, watched until it stays still for 400 ms.
+ * task (the event with the board's update) and the time to the next frame;
+ * for the whole query: from the last character to the last change of the
+ * board, watched from before that character until it stays still for 400 ms,
+ * after which the board must show the query's tasks and only them.
  */
-async function typeSearch(page: Page) {
+async function typeSearch(page: Page, matching: readonly string[]) {
   return page.evaluate(
-    (query) =>
+    ({ query, matching }) =>
       new Promise<{
         event: number[];
         work: number[];
@@ -386,27 +438,45 @@ async function typeSearch(page: Page) {
             }),
           );
         };
+        // The clock and the watch on the board start before the last
+        // character, so a board that changes at once counts as well.
+        let last = 0;
+        let changed = 0;
+        const watch = new MutationObserver(() => {
+          if (last) changed = performance.now();
+        });
         void (async () => {
           input.focus();
           for (let length = 1; length <= query.length; length++) {
+            if (length === query.length)
+              watch.observe(board, {
+                childList: true,
+                subtree: true,
+                characterData: true,
+              });
             const began = performance.now();
+            if (length === query.length) last = began;
             write(query.slice(0, length));
             event.push(performance.now() - began);
             work.push((await nextTask()) - began);
             frame.push((await frameAfter()) - began);
           }
-          const last = performance.now();
-          let changed = last;
-          const watch = new MutationObserver(() => {
-            changed = performance.now();
-          });
-          watch.observe(board, {
-            childList: true,
-            subtree: true,
-            characterData: true,
-          });
-          while (performance.now() - changed < 400) await frameAfter();
+          while (performance.now() - (changed || last) < 400)
+            await frameAfter();
           watch.disconnect();
+          if (!changed)
+            return fail(new Error("The board did not change after the query"));
+          // The board shows the query's tasks and only them.
+          const expected = new Set(matching);
+          const shown = [
+            ...board.querySelectorAll<HTMLElement>("[data-board-card]"),
+          ].map((card) => card.dataset.boardCard ?? "");
+          if (!shown.length || shown.some((key) => !expected.has(key)))
+            return fail(
+              new Error(
+                `The board shows ${String(shown.length)} cards, not the query's`,
+              ),
+            );
           const settled = changed - last;
           write("");
           await frameAfter();
@@ -414,7 +484,7 @@ async function typeSearch(page: Page) {
           done({ event, work, frame, settled });
         })();
       }),
-    query,
+    { query, matching },
   );
 }
 
@@ -458,22 +528,33 @@ for (const count of [500, 2000]) {
     ).toHaveAttribute("aria-selected", "true");
     for (let run = 0; run < repeats; run++) {
       sections.overviewToTasks.push(
-        await switchTab(page, "Задачи", ".built-in-board .board-card"),
+        await switchTab(page, "Задачи", boardContent),
       );
-      sections.tasksToOverview.push(await switchTab(page, "Обзор", "*"));
-      sections.overviewToAgents.push(await switchTab(page, "Агенты", "*"));
-      await switchTab(page, "Обзор", "*");
+      sections.tasksToOverview.push(
+        await switchTab(page, "Обзор", overviewContent),
+      );
+      sections.overviewToAgents.push(
+        await switchTab(page, "Агенты", agentsContent),
+      );
+      await switchTab(page, "Обзор", overviewContent);
     }
 
-    await switchTab(page, "Задачи", ".built-in-board .board-card");
+    await switchTab(page, "Задачи", boardContent);
     const search = {
       event: [] as number[],
       work: [] as number[],
       frame: [] as number[],
     };
     const settled: number[] = [];
+    // The board's own rule (TaskBoard.tsx): the key and the title, lower case.
+    const matching = Array.from({ length: count }, (_, n) => task(n + 1))
+      .filter((item) =>
+        `${item.key} ${item.title}`.toLocaleLowerCase("ru").includes(query),
+      )
+      .map((item) => item.key);
+    expect(matching.length).toBeGreaterThan(0);
     for (let run = 0; run < repeats; run++) {
-      const typed = await typeSearch(page);
+      const typed = await typeSearch(page, matching);
       search.event.push(...typed.event);
       search.work.push(...typed.work);
       search.frame.push(...typed.frame);
