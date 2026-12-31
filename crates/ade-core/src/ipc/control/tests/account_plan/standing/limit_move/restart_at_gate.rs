@@ -2317,6 +2317,12 @@ async fn gate_restart_tells_once_when_moves_are_disabled_after_a_plan_removal() 
             "{notices:?}"
         );
     }
+    scene.reopen_and_listen().await;
+    scene.core.service().test_tick_gate_restarts();
+    assert_eq!(scene.generations(), [1]);
+    assert_no_launch(&scene.core);
+    assert!(scene.moves().is_empty());
+    assert!(scene.stop_notices().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

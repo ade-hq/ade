@@ -55,7 +55,7 @@ pub(super) fn prepare(service: &Service, store: &Store) -> Result<bool, StoreErr
     store.import_interrupted_gate_moves(now())?;
     let mut held = BTreeMap::new();
     for (terminal, generation) in store.pending_gate_continuations()? {
-        if automatic(store, &terminal, generation)? {
+        if store.gate_notice_source(&terminal, generation)?.is_some() {
             held.insert((terminal, generation), Work::Decide);
         } else {
             store.finish_gate_continuation(&terminal, generation, false)?;
@@ -67,13 +67,6 @@ pub(super) fn prepare(service: &Service, store: &Store) -> Result<bool, StoreErr
         .lock()
         .expect("gate restart holds poisoned") = held;
     Ok(deferred)
-}
-
-fn automatic(store: &Store, terminal: &str, generation: u64) -> Result<bool, StoreError> {
-    match store.gate_continuation_source(terminal, generation)? {
-        Some((role, _)) => store.moves_from_limit_prompt(&role.project_id),
-        None => Ok(false),
-    }
 }
 
 pub(super) fn tell_other_stops(
@@ -155,15 +148,29 @@ fn recover_one(
     let (terminal, generation) = (&key.0, key.1);
     let none_free = match work {
         Work::Decide => {
-            let (claimed, eligible) = {
+            let (claimed, eligible, mut none_free) = {
                 let db = store.lock().expect("store poisoned");
-                let eligible = automatic(&db, terminal, generation)?;
+                let (eligible, recorded) = match db.gate_notice_source(terminal, generation)? {
+                    Some((role, _)) => {
+                        let recorded = crate::tasks::ended::gate_no_account_recorded(
+                            &db, &role.id, terminal, generation,
+                        )?;
+                        (
+                            !recorded && db.moves_from_limit_prompt(&role.project_id)?,
+                            recorded,
+                        )
+                    }
+                    None => (false, false),
+                };
                 if !ready(service) {
                     return Ok(());
                 }
-                (db.claim_gate_continuation(terminal, generation)?, eligible)
+                (
+                    db.claim_gate_continuation(terminal, generation)?,
+                    eligible,
+                    recorded,
+                )
             };
-            let mut none_free = false;
             if claimed
                 && eligible
                 && let Err(cause) = service
@@ -205,7 +212,7 @@ fn recover_one(
     if !matches!(work, Work::Drain) {
         let notice = if role.is_some()
             && db.gate_continuation_claimed(terminal, generation)?
-            && let Some((role, stop)) = db.gate_continuation_source(terminal, generation)?
+            && let Some((role, stop)) = db.gate_notice_source(terminal, generation)?
             && let Some(project) = db.project(&role.project_id)?
         {
             let label = match db.claude_account(terminal, generation)? {
