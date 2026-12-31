@@ -63,13 +63,10 @@ jobs:
         run: bun run build
       - name: Install Playwright engines
         run: node node_modules/@playwright/test/cli.js install --with-deps chromium webkit
-      - name: Hold Show output while both lines arrive
+      - name: Press at the original point after the account arrives
         run: |
           mkdir -p artifacts/ade-1226
           case='ADE-1226 Show output stays under the pointer'
-          if [[ "$PAGE" == old ]]; then
-            case="$case ru 390$"
-          fi
           node node_modules/@playwright/test/cli.js test "$SPEC" --project="$ENGINE" \
             --grep "$case" --workers=1 --retries=0 --reporter=line --trace=retain-on-failure \
             --output=artifacts/ade-1226/frames |& tee artifacts/ade-1226/press.log
