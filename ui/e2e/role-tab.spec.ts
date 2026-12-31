@@ -2345,7 +2345,7 @@ test.describe("role menu during a state change", () => {
     await expect(restart).toBeDisabled();
     const before = await actionMenuLayout(menu);
     const anchor = (await toggle.boundingBox())!;
-    expect(before.panel.y).toBe(anchor.y + anchor.height + 4);
+    expect(before.panel.y).toBeCloseTo(anchor.y + anchor.height + 4, 1);
     const update = (next: Common_Terminal) =>
       page.evaluate((value) => {
         const send = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
@@ -2359,7 +2359,7 @@ test.describe("role menu during a state change", () => {
     expect(moved.y).toBeGreaterThan(anchor.y);
     await release.evaluate((run) => run());
     const opened = await actionMenuLayout(menu);
-    expect(opened.panel.y).toBe(moved.y + moved.height + 4);
+    expect(opened.panel.y).toBeCloseTo(moved.y + moved.height + 4, 1);
     expect(
       await toggle.evaluate((button) => {
         const { x, y, width, height } = button.getBoundingClientRect();

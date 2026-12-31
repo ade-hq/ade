@@ -31,9 +31,12 @@ export function placeUnder(
     cutRow?: string;
   } = {},
 ) {
+  let isOpen = false;
   createEffect(
     () => (open() ? { expanded: expanded?.() } : undefined),
     (state) => {
+      const opening = !isOpen;
+      isOpen = Boolean(state);
       if (!state) return;
       let side: "above" | "below" | undefined;
       const place = (keepSide = false) => {
@@ -65,7 +68,8 @@ export function placeUnder(
         const roomAbove = above - margin;
         const whole = window.innerHeight - 2 * margin;
         // A form that fits above can grow into its inner scroll region.
-        const locked = keepSide ? side : undefined;
+        const room = side === "above" ? roomAbove : roomBelow;
+        const locked = keepSide && room >= 120 ? side : undefined;
         const [edge, cap, alignBottom]: [number, number, boolean?] =
           locked === "below" || (!locked && height <= roomBelow)
             ? [below, roomBelow]
@@ -106,7 +110,9 @@ export function placeUnder(
       // The first frame finishes opening a role menu. Follow its button on
       // the chosen side, then leave the rows alone through live updates.
       if (fixedWhileOpen) {
-        const frame = requestAnimationFrame(() => place(!state.expanded));
+        const frame = requestAnimationFrame(() =>
+          place(opening && !state.expanded),
+        );
         return () => {
           cancelAnimationFrame(frame);
           window.removeEventListener("resize", fit);
