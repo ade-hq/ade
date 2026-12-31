@@ -3112,32 +3112,77 @@ function createRoleTab(props: RoleTabHeaderProps) {
   );
   const startCost = cost.visible;
   const stoppedInMenu = () => stopped() && props.terminal.state !== "starting";
-  const menuPayerCost = (session: LaunchSession) =>
-    stoppedInMenu()
-      ? stoppedCost(session)
-      : !naming(session) && launchAccount(session)
-        ? sessionCost(session)
-        : undefined;
+  const runningMenuCost = (session: LaunchSession) =>
+    !naming(session) && launchAccount(session)
+      ? sessionCost(session)
+      : undefined;
   // Reserve the fallback during a stopped lookup. A different line waits
   // for a new opening or is disclosed on the stopped card.
   const menuPayerRoom = (session: LaunchSession) => ({
     account: naming(session) ?? launchAccount(session),
     cost:
-      menuPayerCost(session) ??
+      (stoppedInMenu() ? stoppedCost(session) : runningMenuCost(session)) ??
       (stoppedInMenu() && (naming(session) || awaitingAccount(session))
         ? strings.core.launchAccount.maybePaidStart
         : undefined),
   });
+  const menuPayerId = (session: LaunchSession) =>
+    namedAccount(session) ??
+    (accountPlan.mode() === "none"
+      ? sessionResolution(session)?.resolution.binding.account_id
+      : shownAccount(launchPreviews[session].preview()));
+  const holdRunningMenuPayer = (session: LaunchSession) =>
+    press.hold(() => ({
+      account: naming(session) ?? launchAccount(session),
+      payer: menuPayerId(session),
+      cost: runningMenuCost(session),
+    }));
+  const runningMenuPayer = {
+    resume: holdRunningMenuPayer("resume"),
+    new: holdRunningMenuPayer("new"),
+  };
+  const menuStartUnavailable = (session: LaunchSession) =>
+    awaitingAccount(session) ||
+    Boolean(
+      (session === "resume" ? resumeReason() : busyReason()) ?? naming(session),
+    );
   const menuStartHint = (session: LaunchSession) => {
+    if (session === "resume") {
+      const own = resumeOwn();
+      if (own || resumeReason()) return own;
+    }
+    if (!stoppedInMenu()) return runningMenuPayer[session]().account;
     const line = naming(session) ?? launchAccount(session);
-    return !stoppedInMenu() || line === menu()?.payer[session].account
-      ? line
-      : undefined;
+    return line === menu()?.payer[session].account ? line : undefined;
   };
   const menuCost = (session: LaunchSession) => {
-    const line = menuPayerCost(session);
+    if (menuStartUnavailable(session) || (session === "resume" && resumeOwn()))
+      return undefined;
+    if (!stoppedInMenu()) return runningMenuPayer[session]().cost;
+    const line = stoppedCost(session);
     return line === menu()?.payer[session].cost ? line : undefined;
   };
+  // A late cost shown while running keeps its room through the stop.
+  const keepMenuCostRoom = (session: LaunchSession) => {
+    const kept = createMemo<{
+      opening: ReturnType<typeof menu>;
+      cost: string | undefined;
+    }>((previous) => {
+      const opening = menu();
+      const room =
+        opening === previous?.opening
+          ? previous?.cost
+          : opening?.payer[session].cost;
+      const cost = opening ? menuCost(session) : undefined;
+      return {
+        opening,
+        cost: (cost?.length ?? 0) > (room?.length ?? 0) ? cost : room,
+      };
+    });
+    return () => kept().cost;
+  };
+  const resumeMenuCostRoom = keepMenuCostRoom("resume");
+  const newMenuCostRoom = keepMenuCostRoom("new");
   const startTerms = (session: LaunchSession) => {
     // Capture the payer and charge at activation without freezing the card's text.
     const resolution = resolutions[session].live();
@@ -3172,6 +3217,54 @@ function createRoleTab(props: RoleTabHeaderProps) {
       session === "new" ? pressedNewTerms() : pressedResumeTerms(),
       startTerms(session),
     );
+  const menuStartTarget = (session: LaunchSession) =>
+    [
+      menu(),
+      props.controls.client(),
+      props.controls.projectId(),
+      props.terminal.id,
+      agent().role_id,
+      props.terminal.generation,
+      session === "resume" ? agent().session.id : undefined,
+    ] as const;
+  const menuPress = press.hold(() => ({
+    opening: menu(),
+    running: !stopped(),
+  }));
+  const menuStartSnapshot = (
+    session: LaunchSession,
+    button: EventTarget | null,
+  ) => ({
+    button,
+    session,
+    target: menuStartTarget(session),
+    running: !stopped(),
+    account: menuStartHint(session),
+    payer: runningMenuPayer[session]().payer,
+    cost: menuCost(session),
+    terms: startTerms(session),
+  });
+  let pressedMenuStart:
+    | (ReturnType<typeof menuStartSnapshot> & {
+        press: ReturnType<typeof menuPress>;
+      })
+    | undefined;
+  const beginMenuStart = (
+    session: LaunchSession,
+    event: PointerEvent | KeyboardEvent,
+  ) => {
+    const key = "key" in event;
+    if (
+      key
+        ? event.repeat || (event.key !== "Enter" && event.key !== " ")
+        : event.button !== 0
+    )
+      return;
+    const snapshot = menuStartSnapshot(session, event.currentTarget);
+    if (key) press.key(event);
+    else press.begin(event);
+    pressedMenuStart = { ...snapshot, press: menuPress() };
+  };
   let startButton: HTMLButtonElement | undefined;
   const startAccountId = createUniqueId();
   const checkStartCharges = () => {
@@ -3842,15 +3935,56 @@ function createRoleTab(props: RoleTabHeaderProps) {
       if (active()) focusQuietly(startButton, { preventScroll: true });
     });
   };
-  const runMenuStart = (label: string, session: LaunchSession) => {
+  const runMenuStart = (
+    label: string,
+    session: LaunchSession,
+    button: HTMLButtonElement,
+  ) => {
+    const gesture = menuPress();
+    const pressed =
+      pressedMenuStart?.press === gesture ? pressedMenuStart : undefined;
+    pressedMenuStart = undefined;
     if (blurredPress()) return;
     if (stoppedInMenu()) {
-      if (!sameStartPress(session)) return;
-      // A late payer that needs more room is disclosed on the card.
       if (
-        stoppedCost(session) !== menuCost(session) ||
-        launchAccount(session) !== menuStartHint(session)
-      ) {
+        pressed &&
+        (pressed.button !== button ||
+          pressed.session !== session ||
+          !sameStamp(pressed.target, menuStartTarget(session)))
+      )
+        return;
+      // An unread running row cannot authorize a stopped start.
+      const wasRunning =
+        pressed?.running ?? (gesture.opening === menu() && gesture.running);
+      if (wasRunning && (!pressed?.account || !pressed.payer)) {
+        closeMenu();
+        focusStoppedStart(session);
+        return;
+      }
+      const sameTerms = pressed
+        ? sameStamp(pressed.terms, startTerms(session))
+        : sameStartPress(session);
+      if (!sameTerms) return;
+      const account = launchAccount(session);
+      const cost = stoppedCost(session);
+      const shownAtPress = pressed
+        ? pressed.account === account && pressed.cost === cost
+        : true;
+      let disclosed =
+        shownAtPress &&
+        menuStartHint(session) === account &&
+        menuCost(session) === cost;
+      if (pressed?.running) {
+        const request = shownNow(session, sessionResolution(session));
+        const requestedAccount =
+          ("account_id" in request ? request.account_id : undefined) ??
+          request.expect_account_id;
+        disclosed =
+          shownAtPress &&
+          pressed.payer === menuPayerId(session) &&
+          pressed.payer === requestedAccount;
+      }
+      if (!disclosed) {
         closeMenu();
         focusStoppedStart(session);
         return;
@@ -4615,39 +4749,34 @@ function createRoleTab(props: RoleTabHeaderProps) {
                   <RoleAction
                     label={menuResumeLabel()}
                     freshEnter
-                    onPointerDown={press.begin}
-                    onKeyDown={press.key}
+                    onPointerDown={(event) => beginMenuStart("resume", event)}
+                    onKeyDown={(event) => beginMenuStart("resume", event)}
                     icon={<RestartIcon />}
-                    unavailable={
-                      awaitingAccount("resume") ||
-                      Boolean(resumeReason() ?? naming("resume"))
-                    }
-                    hint={
-                      resumeOwn() ??
-                      (resumeReason() ? undefined : menuStartHint("resume"))
-                    }
-                    hintNote={resumeOwn() ? undefined : menuCost("resume")}
-                    hintNoteRoom={menu()?.payer.resume.cost}
+                    unavailable={menuStartUnavailable("resume")}
+                    hint={menuStartHint("resume")}
+                    hintNote={menuCost("resume")}
+                    hintNoteRoom={resumeMenuCostRoom()}
                     describedBy={menuLine() ? menuLineId : undefined}
-                    run={() => runMenuStart(menuResumeLabel(), "resume")}
+                    run={({ currentTarget }) =>
+                      runMenuStart(menuResumeLabel(), "resume", currentTarget)
+                    }
                   />
                 </Show>
                 <Show when={menu()?.newSession}>
                   <RoleAction
                     label={text.newSession}
                     freshEnter
-                    onPointerDown={press.begin}
-                    onKeyDown={press.key}
+                    onPointerDown={(event) => beginMenuStart("new", event)}
+                    onKeyDown={(event) => beginMenuStart("new", event)}
                     icon={<PlusIcon />}
-                    unavailable={
-                      awaitingAccount("new") ||
-                      Boolean(busyReason() ?? naming("new"))
-                    }
+                    unavailable={menuStartUnavailable("new")}
                     describedBy={busyLineId()}
                     hint={menuStartHint("new")}
                     hintNote={menuCost("new")}
-                    hintNoteRoom={menu()?.payer.new.cost}
-                    run={() => runMenuStart(text.newSession, "new")}
+                    hintNoteRoom={newMenuCostRoom()}
+                    run={({ currentTarget }) =>
+                      runMenuStart(text.newSession, "new", currentTarget)
+                    }
                   />
                 </Show>
               </div>

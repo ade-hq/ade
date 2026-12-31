@@ -2564,7 +2564,14 @@ test.describe("role menu during a state change", () => {
       outcome: "settings",
     },
     {
-      name: "starts a new session without asking when the agent exits",
+      name: "requires a fresh Start when the agent exits before its payer is shown",
+      action: "Перезапустить с новой сессией",
+      before: resumable,
+      after: terminal,
+      outcome: "disclose",
+    },
+    {
+      name: "starts a new session without asking when the agent exits with a covered payer",
       action: "Перезапустить с новой сессией",
       before: resumable,
       after: terminal,
@@ -2586,12 +2593,13 @@ test.describe("role menu during a state change", () => {
           width,
           height: width === 390 ? 844 : 900,
         });
+        if (scenario.outcome === "disclose") await addLateAnswers(page);
         await addCoreBridge(page, coreBridge, {
           project,
           terminal: scenario.before,
           epoch,
           at,
-          ...(scenario.outcome === "confirm"
+          ...(scenario.outcome === "confirm" || scenario.outcome === "relaunch"
             ? { accounts: [subscription], resolvesDefault: true }
             : {}),
         });
@@ -2629,6 +2637,18 @@ test.describe("role menu during a state change", () => {
           await expect(resume).toBeEnabled();
         }
         await expect(button).toBeEnabled();
+        if (scenario.outcome === "disclose") {
+          await expect
+            .poll(() => receivedTimes(page, "account.resolve"))
+            .toBeGreaterThan(0);
+          await expect(button).toHaveAccessibleDescription("");
+        }
+        if (scenario.outcome === "relaunch") {
+          const payer =
+            "Начнётся на «Рабочий аккаунт», это аккаунт по умолчанию";
+          await expect(button).toHaveAccessibleDescription(payer);
+          await expect(menu.getByText(payer, { exact: true })).toBeVisible();
+        }
         await button.scrollIntoViewIfNeeded();
         const box = await button.boundingBox();
         if (!box) throw new Error(`No visible ${scenario.action} button`);
@@ -2691,11 +2711,14 @@ test.describe("role menu during a state change", () => {
           await expect(settings).toBeVisible();
         else await expect(settings).toHaveCount(0);
         if (scenario.outcome === "relaunch") {
-          await expect
-            .poll(requests)
-            .toEqual([
-              { role_id: roleId, expect_generation: 1, session: "new" },
-            ]);
+          await expect.poll(requests).toEqual([
+            {
+              role_id: roleId,
+              expect_generation: 1,
+              session: "new",
+              expect_account_id: accountId,
+            },
+          ]);
         } else {
           expect(await requests()).toEqual([]);
         }
@@ -2703,6 +2726,24 @@ test.describe("role menu during a state change", () => {
           "aria-expanded",
           scenario.outcome === "disabled" ? "true" : "false",
         );
+        if (scenario.outcome === "disclose") {
+          const start = page.locator(".stopped-role").getByRole("button", {
+            name: "Запустить",
+            exact: true,
+          });
+          await expect(start).toBeFocused();
+          await expect(start).toBeEnabled();
+          await expect(start).toHaveAccessibleDescription(
+            "Аккаунт может быть платным.",
+          );
+          expect(await requests()).toEqual([]);
+          await start.press("Enter");
+          await expect
+            .poll(requests)
+            .toEqual([
+              { role_id: roleId, expect_generation: 1, session: "new" },
+            ]);
+        }
       });
     }
   }
@@ -3114,7 +3155,9 @@ test.describe("starting a stopped role", () => {
         header.getByRole("button", { name: "Запустить", exact: true }),
       ).toHaveCount(0);
       await expect(start).toBeEnabled();
-      await expect(start).toHaveAccessibleDescription(line);
+      await expect(start).toHaveAccessibleDescription(
+        `${line} Аккаунт может быть платным.`,
+      );
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
@@ -3224,7 +3267,9 @@ test.describe("starting a stopped role", () => {
         header.getByRole("button", { name: "Запустить", exact: true }),
       ).toHaveCount(0);
       await expect(start).toBeEnabled();
-      await expect(start).toHaveAccessibleDescription(line);
+      await expect(start).toHaveAccessibleDescription(
+        `${line} Аккаунт может быть платным.`,
+      );
 
       await start.click();
       await expect
@@ -3975,11 +4020,12 @@ test.describe("account move", () => {
       move: form.getByRole("button", { name: "Перенести", exact: true }),
       /** The moves the core was asked for, once one went through. */
       moves: async (target: Common_Account) => {
-        // The overview, not shown here, has the same line.
         await expect(
           page
-            .getByRole("region", { name: "Агент", exact: true })
-            .getByText(`Сессия перенесена на «${target.label}».`),
+            .locator(".project-terminals .role-view-terminal .stopped-role")
+            .getByText(`Сессия перенесена на «${target.label}».`, {
+              exact: true,
+            }),
         ).toBeVisible({ timeout: 5000 });
         return page.evaluate(
           () =>

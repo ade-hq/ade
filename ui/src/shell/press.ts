@@ -76,6 +76,8 @@ export function trackBlurredPress() {
   // Track the gesture across controls, even if the original control unmounts.
   let pointerState: PressState = "idle";
   let keyState: PressState = "idle";
+  let activeKey: string | undefined;
+  let keyEnd: ReturnType<typeof setTimeout> | undefined;
   let blurredClick = false;
   const pointer = (event: PointerEvent) => {
     if (!event.isPrimary || event.button !== 0) return;
@@ -84,8 +86,19 @@ export function trackBlurredPress() {
   };
   const key = (event: KeyboardEvent) => {
     if (event.repeat || (event.key !== "Enter" && event.key !== " ")) return;
+    clearTimeout(keyEnd);
+    activeKey = event.key;
     keyState = "pressed";
     blurredClick = false;
+  };
+  const keyup = (event: KeyboardEvent) => {
+    if (event.key !== activeKey) return;
+    activeKey = undefined;
+    // Space's click follows keyup and still needs to see a blurred press.
+    keyEnd = setTimeout(() => {
+      keyEnd = undefined;
+      keyState = "idle";
+    }, 0);
   };
   const blur = () => {
     if (pointerState === "pressed") pointerState = "blurred";
@@ -98,10 +111,14 @@ export function trackBlurredPress() {
     } else {
       blurredClick = keyState === "blurred";
       keyState = "idle";
+      activeKey = undefined;
+      clearTimeout(keyEnd);
+      keyEnd = undefined;
     }
   };
   window.addEventListener("pointerdown", pointer, true);
   window.addEventListener("keydown", key, true);
+  window.addEventListener("keyup", keyup, true);
   window.addEventListener("blur", blur);
   window.addEventListener("click", click, true);
   readBlurredPress = () => blurredClick;
