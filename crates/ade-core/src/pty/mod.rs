@@ -112,7 +112,11 @@ fn handed_in(
     store: &Store,
     terminal: &Terminal,
     role: &str,
+    ended_at: Option<i64>,
 ) -> std::result::Result<Option<HandedIn>, StoreError> {
+    let Some(ended_at) = ended_at else {
+        return Ok(None);
+    };
     let failed = |exit: &Exit| match exit.reason {
         EndReason::SpawnFailed | EndReason::CoreCrash => true,
         EndReason::Exited => !matches!(
@@ -129,7 +133,7 @@ fn handed_in(
     {
         return Ok(None);
     }
-    store.handed_in(role, &terminal.id, terminal.generation)
+    store.handed_in(role, &terminal.id, terminal.generation, ended_at)
 }
 
 enum ClaudeReport {
@@ -1974,7 +1978,15 @@ impl Manager {
                 binding.notes.push(AdapterNote::EndedUnreported);
             }
             binding.usage = store.generation_usage(&terminal.id, Some(terminal.generation))?;
-            terminal.handed_in = handed_in(store, &terminal, &binding.role_id)?;
+            // A stop receipt uses the just-ended generation before its end is saved.
+            // A list brings the generations of every tab.
+            let ended = generations
+                .iter()
+                .find(|generation| {
+                    generation.terminal_id == terminal.id && generation.n == terminal.generation
+                })
+                .and_then(|generation| generation.ended_at);
+            terminal.handed_in = handed_in(store, &terminal, &binding.role_id, ended)?;
             terminal.next_check_at =
                 store.restore_next_check_at(&binding.role_id, &terminal.id, terminal.generation)?;
             terminal.restore_limit = store
@@ -1998,14 +2010,6 @@ impl Manager {
                     && let (Some(stop), Some(project), Some(account)) =
                         (&binding.gate_stop, &terminal.project_id, account)
                 {
-                    // A list brings the generations of every tab.
-                    let ended = generations
-                        .iter()
-                        .find(|generation| {
-                            generation.terminal_id == terminal.id
-                                && generation.n == terminal.generation
-                        })
-                        .and_then(|generation| generation.ended_at);
                     terminal.limit_room = lifecycle::managed_plan::room_since_stop(
                         store,
                         project,

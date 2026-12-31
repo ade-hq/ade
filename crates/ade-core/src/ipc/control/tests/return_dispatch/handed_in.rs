@@ -52,11 +52,12 @@ async fn finished(core: &Core, owner: &mut Client, planner: &mut Planner) -> Ret
     work
 }
 
-async fn owner_stop(owner: &mut Client, role: &Value) {
+async fn owner_stop(owner: &mut Client, role: &Value) -> Value {
     let mut args = stop(role);
     args["stop_now"] = json!(true);
     let result = mutate(owner, "agent.stop", args).await;
     assert_eq!(result["terminal"]["state"], "exited", "{result}");
+    result["terminal"].clone()
 }
 
 /// Takes the person's stop off the record, so that a case can tell what else hides a hand-in.
@@ -426,9 +427,47 @@ async fn a_persons_stop_hides_the_hand_in() {
     let mut planner = Planner::start(&core, &mut owner).await;
     // Stopped while it still ran, after its return.
     let work = planner.returned_worker(&core, &mut owner, "worker").await;
-    owner_stop(&mut owner, &work.worker).await;
+    let answer = owner_stop(&mut owner, &work.worker).await;
+    assert!(answer.get("handed_in").is_none(), "{answer}");
     let stopped = tab(&mut owner, &work.worker).await;
     assert!(stopped.get("handed_in").is_none(), "{stopped}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_a_close_tells_the_open_tab_that_the_hand_in_can_return() {
+    let core = start();
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let work = finished(&core, &mut owner, &mut planner).await;
+    owner_stop(&mut owner, &planner.pm).await;
+    owner_stop(&mut owner, &planner.lead).await;
+    let original = tab(&mut owner, &work.worker).await["handed_in"].clone();
+    assert_eq!(original["result"], "ready", "{original}");
+    let mut page = core.owner().await;
+    page.keep_events();
+    ok(&page
+        .req("events.subscribe", json!({"topics":["terminals"]}))
+        .await);
+
+    let closed = owner
+        .mutation(
+            "core.prepare_window_close",
+            json!({"restore":false}),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(ok(&closed)["stopped"], json!([]), "{closed}");
+    let events = told(&mut page, &work.worker).await;
+    assert_eq!(
+        last_update(&events)["handed_in"]["person_stop"],
+        true,
+        "{events:?}"
+    );
+
+    ok(&owner.req("core.cancel_window_close", json!({})).await);
+    let events = told(&mut page, &work.worker).await;
+    assert_eq!(last_update(&events)["handed_in"], original, "{events:?}");
+    assert_eq!(tab(&mut owner, &work.worker).await["handed_in"], original);
 }
 
 /// A close without restore records a person's stop on every role with a tab. Here the worker had
@@ -652,15 +691,32 @@ async fn an_account_move_before_the_stop_leaves_the_later_generation_unnamed() {
         pair.first.id.clone(),
     )
     .await;
-    let mut work = planner.returned_worker(&core, &mut owner, "worker").await;
-    let terminal = work.worker["terminal"].clone();
-    let session = work.launch.session.clone();
-    fs::remove_file(transcript(&work.launch)).unwrap();
-    let _verified = verified_claude(&core, &terminal, &work.launch, false).await;
+    // A move needs a resumable history. Let the first start report name that history
+    // before handing the worker its assignment.
+    let (worker, launch) = core
+        .launch(
+            &mut owner,
+            &planner.project,
+            &planner.account,
+            "worker",
+            "worker",
+        )
+        .await;
+    let terminal = worker["terminal"].clone();
+    let session = launch.session.clone();
+    let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+    let (mut client, _) = core.capability(&launch).await;
+    let task = given(&mut planner, &worker, "worker").await;
+    mutate(
+        &mut client,
+        "task.return",
+        json!({"task_id":task,"result":"ready","summary":"Ready","report":"Initial report"}),
+    )
+    .await;
 
     hook(
-        &mut work.hook,
-        &work.worker,
+        &mut peer,
+        &worker,
         &session,
         "StopFailure",
         json!({"error":"rate_limit"}),
@@ -672,20 +728,19 @@ async fn an_account_move_before_the_stop_leaves_the_later_generation_unnamed() {
     .await;
     let window = json!({"used_percentage":100, "resets_at":(now() + 3_600_000) / 1000});
     let payload = json!({"session_id":session, "rate_limits":{"five_hour":window}});
-    work.hook
-        .send(&json!({"t":"ntf","op":"adapter.report","args":{
-            "terminal_id":terminal["id"], "generation":terminal["generation"],
-            "source":"claude_statusline", "event":null, "payload":payload,
-            "truncated":false, "payload_bytes":payload.to_string().len()
-        }}))
-        .await;
+    peer.send(&json!({"t":"ntf","op":"adapter.report","args":{
+        "terminal_id":terminal["id"], "generation":terminal["generation"],
+        "source":"claude_statusline", "event":null, "payload":payload,
+        "truncated":false, "payload_bytes":payload.to_string().len()
+    }}))
+    .await;
     until("full window", || {
         adapter_binding(&core, &terminal)["limit"]["kind"] == "usage_limit"
     })
     .await;
     hook(
-        &mut work.hook,
-        &work.worker,
+        &mut peer,
+        &worker,
         &session,
         "Notification",
         json!({"notification_type":"idle_prompt"}),
@@ -695,7 +750,7 @@ async fn an_account_move_before_the_stop_leaves_the_later_generation_unnamed() {
         !adapter_binding(&core, &terminal)["idle_confirmed_at"].is_null()
     })
     .await;
-    assert_eq!(tab(&mut owner, &work.worker).await["state"], "running");
+    assert_eq!(tab(&mut owner, &worker).await["state"], "running");
 
     let moved = owner
         .mutation(
@@ -710,7 +765,7 @@ async fn an_account_move_before_the_stop_leaves_the_later_generation_unnamed() {
     assert_eq!(ok(&moved)["move"]["trigger"], "manual", "{moved}");
     let destination = core.launches.recv_timeout(BOUND).unwrap();
     assert_home(&destination, &pair.second);
-    let resumed = later(&work.worker, 2);
+    let resumed = later(&worker, 2);
     let _peer = verified_claude(&core, &resumed["terminal"], &destination, true).await;
     until("settled move", || {
         core.db()

@@ -1108,6 +1108,7 @@ impl Store {
         role: &str,
         terminal: &str,
         generation: u64,
+        ended_at: Millis,
     ) -> Result<Option<HandedIn>, StoreError> {
         read_one(
             &self.connection,
@@ -1126,9 +1127,8 @@ impl Store {
                AND NOT EXISTS (SELECT 1 FROM task_assignments
                     WHERE role_id = ?1 AND ended_at IS NULL)
                AND NOT EXISTS (SELECT 1 FROM role_person_stops s
-                    JOIN generations g ON g.terminal_id = ?2 AND g.n = ?3
-                    WHERE s.role_id = ?1 AND s.stopped_at <= g.ended_at)",
-            params![role, terminal, integer(generation)?],
+                    WHERE s.role_id = ?1 AND s.stopped_at <= ?4)",
+            params![role, terminal, integer(generation)?, ended_at],
             |row| {
                 let end: TaskAssignmentEnd = from_json(row, "ending")?;
                 // Only a submitted review has a receipt, and it ends without a result.

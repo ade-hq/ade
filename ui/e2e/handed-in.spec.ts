@@ -92,60 +92,68 @@ async function open(page: Page, tab: Common_Terminal, url = tabUrl) {
 const card = (page: Page) => page.locator(".stopped-role");
 const chip = (page: Page) => page.locator(".role-tab-header .role-tab-state");
 
-test("@chromium the card, the header and both rosters name the hand-in", async ({
-  page,
-}) => {
-  await open(page, stopped({ handed_in: handed }));
-  await expect(card(page).locator("p[role=status]")).toHaveText(title);
-  await expect(card(page).locator(".stopped-role-round")).toContainText(
-    "Круг 2 · ",
-  );
-  await expect(card(page).locator(".stopped-role-note")).toHaveText(quiet);
-  await expect(chip(page)).toHaveText(title);
+test(
+  "the card, the header and both rosters name the hand-in",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await open(page, stopped({ handed_in: handed }));
+    await expect(card(page).locator("p[role=status]")).toHaveText(title);
+    await expect(card(page).locator(".stopped-role-round")).toContainText(
+      "Круг 2 · ",
+    );
+    await expect(card(page).locator(".stopped-role-note")).toHaveText(quiet);
+    await expect(chip(page)).toHaveText(title);
 
-  await page.goto(`/?project=${teamId}&tab=agents`);
-  const row = page.locator(`[data-opener="roster:${workerTerminal}"]`);
-  await expect(row.locator(".agent-state")).toHaveText(title);
-  await expect(row.locator(".agent-row-round")).toContainText("Круг 2 · ");
+    await page.goto(`/?project=${teamId}&tab=agents`);
+    const row = page.locator(`[data-opener="roster:${workerTerminal}"]`);
+    await expect(row.locator(".agent-state")).toHaveText(title);
+    await expect(row.locator(".agent-row-round")).toContainText("Круг 2 · ");
 
-  await page.goto("/?section=agents");
-  const global = page.locator(
-    `.global-roster .agent-row[data-role="${workerRole}"]`,
-  );
-  await expect(global.locator(".agent-state")).toHaveText(title);
-  await expect(global.locator(".agent-row-round")).toContainText("Круг 2 · ");
-});
+    await page.goto("/?section=agents");
+    const global = page.locator(
+      `.global-roster .agent-row[data-role="${workerRole}"]`,
+    );
+    await expect(global.locator(".agent-state")).toHaveText(title);
+    await expect(global.locator(".agent-row-round")).toContainText("Круг 2 · ");
+  },
+);
 
-test("@chromium a queued dispatch leaves the quiet line out", async ({
-  page,
-}) => {
-  await open(
-    page,
-    stopped({ handed_in: { ...handed, dispatch_queued: true } }),
-  );
-  await expect(card(page).locator("p[role=status]")).toHaveText(title);
-  await expect(card(page)).not.toContainText(quiet);
-});
+test(
+  "a queued dispatch leaves the quiet line out",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await open(
+      page,
+      stopped({ handed_in: { ...handed, dispatch_queued: true } }),
+    );
+    await expect(card(page).locator("p[role=status]")).toHaveText(title);
+    await expect(card(page)).not.toContainText(quiet);
+  },
+);
 
-test("@chromium the input of a stopped dialogue asks for a start", async ({
-  page,
-}) => {
-  await open(page, stopped({ handed_in: handed }, ["managed_dialogue"]));
-  await expect(page.locator(".managed-composer .managed-status")).toContainText(
-    "Чтобы написать агенту, запустите его.",
-  );
-  await expect(chip(page)).toHaveText(title);
-});
+test(
+  "the input of a stopped dialogue asks for a start",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await open(page, stopped({ handed_in: handed }, ["managed_dialogue"]));
+    await expect(
+      page.locator(".managed-composer .managed-status"),
+    ).toContainText("Чтобы написать агенту, запустите его.");
+    await expect(chip(page)).toHaveText(title);
+  },
+);
 
-test("@chromium the chip on a phone says the verdict alone", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await open(page, stopped({ handed_in: handed }));
-  await expect(chip(page)).toHaveText("Нужны правки");
-  await expect(chip(page)).toHaveAttribute("title", title);
-  await expect(card(page).locator("p[role=status]")).toHaveText(title);
-});
+test(
+  "the chip on a phone says the verdict alone",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, stopped({ handed_in: handed }));
+    await expect(chip(page)).toHaveText("Нужны правки");
+    await expect(chip(page)).toHaveAttribute("title", title);
+    await expect(card(page).locator("p[role=status]")).toHaveText(title);
+  },
+);
 
 test("@webkit «Показать вывод» comes before a quiet «Запустить»", async ({
   page,

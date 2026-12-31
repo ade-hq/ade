@@ -333,6 +333,9 @@ impl Service {
                     cancel_without_restore(&mut db, &list, operation).map_err(|_| internal())?;
                 *pending = None;
                 drop(pending);
+                for (_, role) in &released {
+                    self.pty.publish_stopped_hand_in(self, &db, role);
+                }
                 drop(db);
                 duty::publish_roles(self, &store, released);
                 return Ok(());
