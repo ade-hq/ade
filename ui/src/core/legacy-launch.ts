@@ -230,6 +230,13 @@ export function createLegacyResolution(input: {
     readAt?: number;
   }>();
   const [revision, setRevision] = createSignal(0);
+  const [waiting, setWaiting] = createSignal(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const finishReading = () => {
+    clearTimeout(timer);
+    setWaiting(false);
+  };
+  onCleanup(() => clearTimeout(timer));
   const request = createMemo(
     () =>
       [
@@ -250,20 +257,23 @@ export function createLegacyResolution(input: {
         : undefined,
     );
     const args = input.request();
-    if (!actions || !key || !args || retry || hasOrder) return;
+    if (!actions || !key || !args || retry || hasOrder) return finishReading();
     const refusal = input.refusal();
     let active = true;
     void actions.resolve(args).then(
       (resolution) => {
-        if (active)
-          setAnswer(
-            hasBinding(resolution)
-              ? { actions, key, resolution, refusal, readAt: performance.now() }
-              : undefined,
-          );
+        if (!active) return;
+        finishReading();
+        setAnswer(
+          hasBinding(resolution)
+            ? { actions, key, resolution, refusal, readAt: performance.now() }
+            : undefined,
+        );
       },
       () => {
-        if (active) setAnswer(undefined);
+        if (!active) return;
+        finishReading();
+        setAnswer(undefined);
       },
     );
     return () => {
@@ -296,7 +306,11 @@ export function createLegacyResolution(input: {
   };
   return {
     shown,
+    waiting,
     readAgain() {
+      clearTimeout(timer);
+      setWaiting(true);
+      timer = setTimeout(finishReading, 5_000);
       setAnswer(undefined);
       setRevision((value) => value + 1);
     },

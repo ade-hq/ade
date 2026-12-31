@@ -1777,7 +1777,11 @@ function createRoleTab(props: RoleTabHeaderProps) {
   // and goes with it, so another one starts nothing.
   const nameOf = (id: string) => accountName(props.controls.accounts(), id);
   const stopped = () => props.terminal.state !== "running";
-  const startRefusal = () => {
+  const launchClient = (session: LaunchSession) =>
+    session === "resume"
+      ? agent().session.client
+      : (props.controls.savedModel(agent().role_id).client ?? agent().client);
+  const accountChange = () => {
     const error = props.controls.roleRefusal("agent.relaunch", agent().role_id);
     return stopped() &&
       error instanceof CoreError &&
@@ -1785,8 +1789,29 @@ function createRoleTab(props: RoleTabHeaderProps) {
       ? error
       : undefined;
   };
-  const heldRefusal = press.hold(startRefusal);
+  const startRefusal = (session: LaunchSession) => {
+    const error = accountChange();
+    const attempt = props.controls.attemptedLaunch();
+    if (
+      !error ||
+      attempt?.op !== "agent.relaunch" ||
+      attempt.replaces ||
+      attempt.args.role_id !== agent().role_id ||
+      attempt.args.session !== session
+    )
+      return undefined;
+    const client = launchClient(session);
+    const account = props.controls
+      .accounts()
+      ?.list()
+      .find(({ id }) => id === changedAccount(error));
+    return (attempt.args.client && attempt.args.client !== client) ||
+      (account && account.client !== client)
+      ? undefined
+      : error;
+  };
   const previewOf = (session: LaunchSession) => {
+    const refusal = press.hold(() => startRefusal(session));
     const plan = createLaunchPreview({
       actions: props.controls.accounts,
       checkCharges: () => menuOpen(),
@@ -1822,7 +1847,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
         timer = setTimeout(() => setWaiting(undefined), PAYER_REPLY_MS);
     };
     createEffect(
-      () => accountPlan.enabled() && startRefusal(),
+      () => accountPlan.enabled() && startRefusal(session),
       (refusal) => {
         if (refusal && !plan.currentPreview()) readAgain();
         else setWaiting(undefined);
@@ -1830,11 +1855,12 @@ function createRoleTab(props: RoleTabHeaderProps) {
       },
     );
     const live = () =>
-      startRefusal() ? plan.currentPreview() : plan.preview();
+      startRefusal(session) ? plan.currentPreview() : plan.preview();
     const held = press.hold(live);
     return {
       ...plan,
-      preview: () => (heldRefusal() ? held() : plan.preview()),
+      refusal,
+      preview: () => (refusal() ? held() : plan.preview()),
       live,
       readAgain,
       waiting: () => Boolean(waiting()?.()),
@@ -1884,7 +1910,9 @@ function createRoleTab(props: RoleTabHeaderProps) {
       session: () => session,
       current: resumeAccount,
       refusal: () =>
-        props.controls.roleRefusal("agent.relaunch", agent().role_id),
+        stopped()
+          ? startRefusal(session)
+          : props.controls.roleRefusal("agent.relaunch", agent().role_id),
       retry: props.controls.launchResolutionRetry,
       version,
     });
@@ -1892,13 +1920,21 @@ function createRoleTab(props: RoleTabHeaderProps) {
   const heldResolutionOf = (session: LaunchSession) => {
     const resolution = resolutionOf(session);
     const live = () => {
-      if (!startRefusal()) return resolution.shown();
+      if (!startRefusal(session)) return resolution.shown();
       const retry = resolution.retry();
-      return retry?.next ? resolution.shown() : resolution.afterRefusal();
+      // A retry matched the refused request and the new payer. Its binding
+      // can differ from the session's old one even on Resume.
+      return retry?.next
+        ? {
+            ...retry.previous,
+            resolution: liveResolution(retry.next, props.controls.accounts()),
+          }
+        : resolution.afterRefusal();
     };
     return {
       shown: press.hold(live),
       readAgain: resolution.readAgain,
+      waiting: resolution.waiting,
       retry: press.hold(resolution.retry),
       liveRetry: resolution.retry,
       fresh: resolution.fresh,
@@ -1911,14 +1947,16 @@ function createRoleTab(props: RoleTabHeaderProps) {
   // A refusal and its replacement belong to the same press as the account line.
   // If either changed under the pointer, only a fresh press can use the answer.
   const heldStartRefused = press.hold(() => props.startRefused);
+  const heldAccountChange = press.hold(accountChange);
   const awaitingAccount = (session: LaunchSession) => {
-    const { retry, liveRetry } = resolutions[session];
+    const { retry, liveRetry, waiting } = resolutions[session];
     const plan = launchPreviews[session];
     return (
-      heldRefusal() !== startRefusal() ||
+      plan.refusal() !== startRefusal(session) ||
       retry() !== liveRetry() ||
+      waiting() ||
       Boolean(retry()?.waiting) ||
-      (Boolean(startRefusal()) &&
+      (Boolean(plan.refusal()) &&
         (plan.waiting() || plan.preview() !== plan.live()))
     );
   };
@@ -1926,10 +1964,12 @@ function createRoleTab(props: RoleTabHeaderProps) {
     if (accountPlan.mode() !== "none") return undefined;
     const retry = resolutions[session].retry();
     if (retry?.waiting || retry?.next) return undefined;
-    return changedAccount(heldRefusal());
+    return changedAccount(launchPreviews[session].refusal());
   };
   const namedAccount = (session: LaunchSession) =>
-    heldRefusal() ? reportedAccount(session) : thresholdResumeAccount(session);
+    launchPreviews[session].refusal()
+      ? reportedAccount(session)
+      : thresholdResumeAccount(session);
   const legacyAccount = (session: LaunchSession) =>
     describeResolution(
       resolutions[session].shown()?.resolution,
@@ -2059,7 +2099,11 @@ function createRoleTab(props: RoleTabHeaderProps) {
       const shown = request(target());
       // A current plan can answer that all accounts are full. The ordinary
       // launch asks the core whether it can offer one for confirmation.
-      if (heldRefusal() && !shown.expect_account_id && !preview) {
+      if (
+        launchPreviews[session].refusal() &&
+        !shown.expect_account_id &&
+        !preview
+      ) {
         if (accountPlan.enabled()) launchPreviews[session].readAgain();
         else {
           const retry = resolutions[session].retry();
@@ -2072,12 +2116,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
       const plannedClient = preview?.choice?.applies
         ? preview.choice.client
         : preview?.next?.client;
-      const client =
-        plannedClient ??
-        (session === "resume"
-          ? agent().session.client
-          : (props.controls.savedModel(agent().role_id).client ??
-            agent().client));
+      const client = plannedClient ?? launchClient(session);
       const accountId = shown.account_id ?? shown.expect_account_id;
       const payerId =
         accountId ?? (session === "resume" ? resumeAccount() : undefined);
@@ -2122,8 +2161,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
         accountPlan.mode() === "none" && !resolution && !explicit
           ? undefined
           : launchAccount(session);
+      const checkNamed =
+        explicit || (thresholdResumeAccount(session) && accountId);
       const pressCharge = () =>
-        explicit
+        checkNamed
           ? namedPressChargeAccount(costAccount)
           : chargeAccount(session);
       then(
@@ -2146,7 +2187,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
               props.rosterStart ? true : undefined,
               undefined,
               explicit ? undefined : (named ?? resolution),
-              explicit ? checking?.id : undefined,
+              checkNamed ? checking?.id : undefined,
             );
           },
           undefined,
@@ -2806,8 +2847,9 @@ function createRoleTab(props: RoleTabHeaderProps) {
     startProgress() ||
     startChecksCharges() ||
     (heldStartRefused() &&
-      (!heldRefusal() ||
-        (accountPlan.mode() === "none" &&
+      (!heldAccountChange() ||
+        (launchPreviews[startSession()].refusal() &&
+          accountPlan.mode() === "none" &&
           !resolutions[startSession()].shown() &&
           !reportedAccount(startSession()))))
       ? undefined
@@ -2821,7 +2863,9 @@ function createRoleTab(props: RoleTabHeaderProps) {
       return props.controls
         .accounts()
         ?.list()
-        .find(({ id }) => id === named);
+        .find(
+          ({ id, client }) => id === named && client === launchClient(session),
+        );
     }
     const role = props.controls.savedModel(agent().role_id);
     if (accountPlan.mode() === "none") {
@@ -4089,7 +4133,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
                     label={menuResumeLabel()}
                     freshEnter
                     icon={<RestartIcon />}
-                    unavailable={Boolean(resumeReason() ?? naming("resume"))}
+                    unavailable={
+                      awaitingAccount("resume") ||
+                      Boolean(resumeReason() ?? naming("resume"))
+                    }
                     hint={
                       resumeOwn() ??
                       (resumeReason()
@@ -4111,7 +4158,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
                     label={text.newSession}
                     freshEnter
                     icon={<PlusIcon />}
-                    unavailable={Boolean(busyReason() ?? naming("new"))}
+                    unavailable={
+                      awaitingAccount("new") ||
+                      Boolean(busyReason() ?? naming("new"))
+                    }
                     describedBy={busyLineId()}
                     hint={naming("new") ?? launchAccount("new")}
                     hintNote={menuCost("new")}
