@@ -56,7 +56,15 @@
 .stopped-role-notes {
   flex: 1 0 100%;
   min-inline-size: 0;
+  overflow-anchor: none;
   font-size: var(--text-sm);
+}
+
+.stopped-account-status:not(:empty) {
+  display: grid;
+  align-self: stretch;
+  gap: var(--space-2);
+  margin-block-start: var(--space-2);
 }
 
 .stopped-role .stopped-role-notes p {
@@ -160,7 +168,11 @@
     scroll-margin-block-end: calc(var(--account-room) + var(--cost-room));
   }
 
-  .stopped-role:has([data-launch-account]) {
+  .stopped-role:has([data-launch-account="provisional"]) {
+    --account-room: 3lh;
+  }
+
+  .stopped-role:has([data-launch-account=""]) {
     --account-room: 0px;
   }
 
@@ -170,18 +182,6 @@
 
   .stopped-role .role-tab-action > button {
     scroll-margin-block-end: calc(6lh + var(--space-1));
-  }
-
-  .role-view[data-role]
-    > .role-view-terminal:has(> .stopped-role):not(:has(> .transcript-drawer)) {
-    align-content: start;
-  }
-
-  .role-view[data-role]
-    > .role-view-terminal:has(> .stopped-answer):not(
-      :has(> .transcript-drawer)
-    )::before {
-    content: none;
   }
 
   .role-view[data-role]

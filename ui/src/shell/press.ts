@@ -14,16 +14,24 @@ export type Hold = <T>(read: () => T) => () => T;
 export function createPress() {
   const [pressed, setPressed] = createSignal(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let key: string | undefined;
   const endIn = (ms: number) => {
     clearTimeout(timer);
     timer = setTimeout(() => setPressed(false), ms);
   };
   const lifted = () => endIn(CLICK_WAIT_MS);
   // A task later, when the click's own `change` has been handled.
-  const ended = () => endIn(0);
+  const ended = () => {
+    key = undefined;
+    endIn(0);
+  };
+  const releasedKey = (event: KeyboardEvent) => {
+    if (event.key === key) ended();
+  };
   window.addEventListener("pointerup", lifted, true);
   window.addEventListener("pointercancel", ended, true);
   window.addEventListener("click", ended, true);
+  window.addEventListener("keyup", releasedKey, true);
   // The release can go to another window. Not captured: a field's own blur is no end of a press.
   window.addEventListener("blur", ended);
   onCleanup(() => {
@@ -31,6 +39,7 @@ export function createPress() {
     window.removeEventListener("pointerup", lifted, true);
     window.removeEventListener("pointercancel", ended, true);
     window.removeEventListener("click", ended, true);
+    window.removeEventListener("keyup", releasedKey, true);
     window.removeEventListener("blur", ended);
   });
   const hold: Hold = <T>(read: () => T) => {
@@ -44,6 +53,13 @@ export function createPress() {
     /** The form's `onPointerDown`. */
     begin: (event: PointerEvent) => {
       if (event.button !== 0) return;
+      key = undefined;
+      clearTimeout(timer);
+      setPressed(true);
+    },
+    key: (event: KeyboardEvent) => {
+      if (event.repeat || (event.key !== " " && event.key !== "Enter")) return;
+      key = event.key;
       clearTimeout(timer);
       setPressed(true);
     },

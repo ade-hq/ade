@@ -294,11 +294,18 @@ export function AccountPlanStatus(props: {
   chargeBlockSaid?: boolean;
   /** A line beside this one says what the next start takes. */
   nextSaid?: boolean;
+  checkingSaid?: boolean;
   editHref?: string;
 }) {
   return (
     <div class="account-plan-status">
-      <Show when={props.preview.loading() && !props.preview.result()}>
+      <Show
+        when={
+          !props.checkingSaid &&
+          props.preview.loading() &&
+          !props.preview.result()
+        }
+      >
         <p class="muted" role="status">
           {text.checking}
         </p>
@@ -538,9 +545,13 @@ const atLimitOf = (plan: Plan): PlanAtLimit => {
 
 export function usePlanRead(input: PlanInput) {
   const { projectId } = input;
-  const scope = createMemo(() => [input.actions(), projectId()] as const, {
-    equals: sameStamp,
-  });
+  const scope = createMemo(
+    () => {
+      const actions = input.actions();
+      return [actions, projectId(), actions?.shownConnection()] as const;
+    },
+    { equals: sameStamp },
+  );
   const [read, setRead] = createSignal<{
     scope: ReturnType<typeof scope>;
     mode: PlanMode;

@@ -9842,7 +9842,15 @@ test(
       page.locator(".stopped-role [data-launch-account]"),
     ).toHaveCount(0);
     await releaseAnswers(page);
-    await expect.poll(() => receivedTimes(page, "account.resolve")).toBe(1);
+    await expect
+      .poll(async () => {
+        const received = await receivedTimes(page, "account.resolve");
+        return (
+          received > 0 &&
+          received === (await sentTimes(page, "account.resolve"))
+        );
+      })
+      .toBe(true);
     await expect(start).toBeEnabled();
     await refuseNoMore(page, "account.resolve");
     await holdAnswers(page, "account.resolve");

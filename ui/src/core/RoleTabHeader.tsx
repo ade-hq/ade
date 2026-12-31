@@ -8,7 +8,6 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
-  latest,
   onCleanup,
   onSettled,
   untrack,
@@ -37,6 +36,7 @@ import {
   type RoleGate,
 } from "../accounts/gates";
 import { accountLimitWindows, windowLabel } from "../accounts/limit-left";
+import { accountClients } from "../accounts/clients";
 import { unmeasured } from "../accounts/unmeasured";
 import { effortLabel } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
@@ -59,7 +59,8 @@ import type {
   Common_RoleRecovery,
   Common_Terminal,
 } from "../ipc/wire.generated";
-import { createPageRead } from "../data/page-read";
+import { createPageRead, type PageRead } from "../data/page-read";
+import { notConnected } from "../data/start-reason";
 import { awaitsFirstMessage } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
 import {
@@ -213,7 +214,7 @@ import {
 import type { RoleTask } from "./CoreRoster";
 import { onlyPm } from "./sent-role";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
-import { focusQuietly } from "../actions/arrival";
+import { expectArrival, focusQuietly } from "../actions/arrival";
 import { roleHosts, type RoleHost } from "../actions/hosts";
 import type { ActionState } from "../actions/types";
 import { dialogueModeLabel, dialogueModes } from "../dialogue/mode-switch";
@@ -714,6 +715,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
   /** The account the move dialog names; empty names its first target. */
   const [moveTo, setMoveTo] = createSignal("");
   const moveToId = createUniqueId();
+  const moveBillingId = createUniqueId();
   const confirmNoteId = createUniqueId();
   const confirmCloudId = createUniqueId();
   // ADE-58 N2: an action that stops a working agent asks first. The question
@@ -722,6 +724,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
   const [pending, setPending] = createSignal<{
     label: string;
     target: RoleTarget;
+    connection: ReturnType<ProjectTerminalActions["client"]>;
     run: (
       target: RoleTarget,
       named?: ShownResolution,
@@ -797,6 +800,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
       setPending({
         label,
         target: shown,
+        connection: props.controls.client(),
         run,
         warning,
         account,
@@ -822,9 +826,11 @@ function createRoleTab(props: RoleTabHeaderProps) {
       checkingPayer() ||
       readConfirmationAccount() !== confirmationAccount() ||
       readPlanAccount() !== confirmPlanAccount() ||
+      readConfirmAccountLine() !== confirmAccountLine() ||
       readConfirmCost() !== confirmCost()
     )
       return "checking";
+    if (restartWarningIsNew()) return "warning";
     if (confirmationBusy()) return "busy";
   };
   // The menu press can still hold the old terms when Yes first takes focus.
@@ -839,6 +845,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
     }
     const now = target();
     if (
+      action.connection !== props.controls.client() ||
       now.role_id !== action.target.role_id ||
       now.expect_generation !== action.target.expect_generation
     ) {
@@ -952,42 +959,69 @@ function createRoleTab(props: RoleTabHeaderProps) {
     targets.some((account) => account.id === moveTo())
       ? moveTo()
       : (targets[0]?.id ?? "");
-  const moveGeneration = createMemo(() => props.terminal.generation);
   const [billingAsked, setBillingAsked] = createSignal(0);
-  const readBilling = createPageRead<boolean>();
-  const movePreview = createMemo(async () => {
-    if (!moving()) return null;
-    billingAsked();
-    const client = props.controls.client();
-    const account = moveChoice();
-    if (!account) return null;
-    const args = {
-      terminal_id: props.terminal.id,
-      expect_generation: moveGeneration(),
-      to_account_id: account,
+  const moveRequest = createMemo(
+    () =>
+      [
+        moving(),
+        props.controls.client(),
+        props.terminal.id,
+        props.terminal.generation,
+        moving() ? moveChoice() : "",
+        billingAsked(),
+      ] as const,
+    { equals: sameStamp },
+  );
+  const [moveAnswer, setMoveAnswer] = createSignal<{
+    request: ReturnType<typeof moveRequest>;
+    read: PageRead<boolean>;
+  }>();
+  const [moveDisconnected, setMoveDisconnected] =
+    createSignal<ReturnType<typeof moveRequest>>();
+  const [slowMove, setSlowMove] =
+    createSignal<ReturnType<typeof moveRequest>>();
+  createEffect(moveRequest, (request) => {
+    const [open, client, terminal_id, expect_generation, of] = request;
+    if (!open || !client || !of) return;
+    let active = true;
+    const timer = setTimeout(() => setSlowMove(request), WARNING_STANDS_MS);
+    const finish = (read: PageRead<boolean>) => {
+      if (active && request === moveRequest()) setMoveAnswer({ request, read });
     };
-    return readBilling(
-      account,
-      client &&
-        (() =>
-          client
-            .request("account.move.preview", args)
-            .then((answer) => answer.billing_route_verified)),
-    );
+    void client
+      .request("account.move.preview", {
+        terminal_id,
+        expect_generation,
+        to_account_id: of,
+      })
+      .then(
+        (answer) => finish({ of, value: answer.billing_route_verified }),
+        (failed) => {
+          if (!notConnected(failed)) finish({ of, failed });
+          else if (active && request === moveRequest())
+            setMoveDisconnected(request);
+        },
+      );
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   });
+  const movePreview = () => {
+    const answer = moveAnswer();
+    return answer?.request === moveRequest() ? answer.read : undefined;
+  };
+  const moveBillingStatus = () => {
+    const request = moveRequest();
+    if (!request[0] || !request[4] || movePreview()) return undefined;
+    if (!request[1] || moveDisconnected() === request) return text.disconnected;
+    return strings.accounts.plan.checking;
+  };
   // ADE-591: a refusal over the billing is later than the answer it contradicts, and stands
   // until the core answers again.
-  const [refusedBilling, setRefusedBilling] =
-    createSignal<ReturnType<typeof movePreview>>(null);
-  const moveBilling = () => {
-    const read = movePreview();
-    if (!read || (read.value === undefined && !read.failed)) return null;
-    return {
-      to: read.of,
-      verified:
-        read.value === true && !read.failed && read !== refusedBilling(),
-    };
-  };
+  const [refusedBilling, setRefusedBilling] = createSignal<PageRead<boolean>>();
+  const moveVerified = (read: PageRead<boolean>) =>
+    read.value === true && read !== refusedBilling();
   // The move form's notices, over its button.
   const press = createPress();
   const [confirmLookup, setConfirmLookup] = createSignal<{
@@ -1014,7 +1048,8 @@ function createRoleTab(props: RoleTabHeaderProps) {
       if (!active) return;
       active = false;
       clearTimeout(timer);
-      setConfirmLookup({ ask, named });
+      if (pending() === action && props.controls.client() === action.connection)
+        setConfirmLookup({ ask, named });
     };
     const timer = setTimeout(() => finish(), PAYER_REPLY_MS);
     void actions.resolve(ask.request).then(
@@ -1109,36 +1144,68 @@ function createRoleTab(props: RoleTabHeaderProps) {
     );
   };
   const confirmCost = press.hold(readConfirmCost);
+  const restartWarning = createMemo(() => {
+    const action = pending();
+    return action?.resolve && !action.conversation ? confirmCost() : undefined;
+  });
+  const [shownRestartWarning, setShownRestartWarning] = createSignal<string>();
+  createEffect(restartWarning, (warning) => {
+    setShownRestartWarning(undefined);
+    if (!warning) return;
+    const timer = setTimeout(
+      () => setShownRestartWarning(warning),
+      WARNING_STANDS_MS,
+    );
+    return () => clearTimeout(timer);
+  });
+  const restartWarningIsNew = () =>
+    restartWarning() !== shownRestartWarning() && Boolean(restartWarning());
   createEffect(readConfirmCost, (cost, previous) => {
     if (cost && cost !== previous && document.activeElement === confirmButton)
       focusQuietly(confirmCancel);
   });
-  const confirmAccountLine = press.hold(() => {
-    const named = confirmationAccount();
+  const readConfirmAccountLine = () => {
+    const named = readConfirmationAccount();
     return named
-      ? resolutionLine(named.resolution, named.session)
+      ? resolutionLine(
+          liveResolution(named.resolution, props.controls.accounts()),
+          named.session,
+        )
       : pending()?.conversation?.source === "plan"
         ? (launchAccount("resume") ?? pending()?.account)
         : pending()?.account;
-  });
+  };
+  const confirmAccountLine = press.hold(readConfirmAccountLine);
   const losesLine = press.hold(() => props.terminal.unsent_line);
-  const moveUnverified = () => !moveBilling()?.verified;
-  const billingUnverified = press.hold(moveUnverified);
-  const billingUnread = press.hold(() => Boolean(movePreview()?.failed));
+  const moveUnverified = () => {
+    const read = movePreview();
+    return read !== undefined && !moveVerified(read);
+  };
+  const moveTerms = createMemo(
+    () => [movePreview(), moveUnverified()] as const,
+    {
+      equals: sameStamp,
+    },
+  );
+  const pressedMoveTerms = press.hold(moveTerms);
+  const billingUnverified = () =>
+    pressedMoveTerms()[0] === movePreview() && pressedMoveTerms()[1];
+  const billingUnread = () => Boolean(movePreview()?.failed);
   const canAskBilling = press.hold(() => Boolean(props.controls.client()));
   // The second of two quick presses can come together with the warning: one counts only when
-  // the warning has stood for a moment. A memo, so that another target's answer under the same
-  // warning does not start it again.
-  const warningDrawn = createMemo(() => moving() && billingUnverified());
-  const [warningStood, setWarningStood] = createSignal(false);
+  // the warning has stood for this answer and target.
+  const warningDrawn = createMemo(() =>
+    billingUnverified() ? movePreview() : undefined,
+  );
+  const [warningStood, setWarningStood] = createSignal<PageRead<boolean>>();
   createEffect(warningDrawn, (drawn) => {
-    setWarningStood(false);
+    setWarningStood(undefined);
     if (!drawn) return;
-    const timer = setTimeout(() => setWarningStood(true), WARNING_STANDS_MS);
+    const timer = setTimeout(() => setWarningStood(drawn), WARNING_STANDS_MS);
     return () => clearTimeout(timer);
   });
-  const warningIsNew = () => billingUnverified() && !warningStood();
-  const shownMoveTargets = press.hold(() => (moving() ? moveTargets() : []));
+  const warningIsNew = () =>
+    billingUnverified() && warningStood() !== movePreview();
   // The account as the core last published it, with its ceiling's state.
   const liveAccount = () =>
     props.controls
@@ -1609,6 +1676,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
   // the one shown stops a working agent, else «Запустить» starts it.
   const lead = (): "stop" | "start" =>
     props.terminal.state === "running" ? "stop" : "start";
+  const stopped = () => props.terminal.state !== "running";
   const startsFreshAfterRecovery = () => {
     const outcome = back();
     return (
@@ -1620,9 +1688,23 @@ function createRoleTab(props: RoleTabHeaderProps) {
   const startsResume = () =>
     !startsFreshAfterRecovery() &&
     (Boolean(restoreLimit()) || (!props.sandbox && !resumeReason()));
-  const startSession = press.hold((): LaunchSession =>
-    startsResume() ? "resume" : "new",
-  );
+  const defaultStartSession = (): LaunchSession =>
+    startsResume() ? "resume" : "new";
+  const [paletteStart, setPaletteStart] = createSignal<{
+    terminal: string;
+    generation: number;
+    session: LaunchSession;
+  }>();
+  const paletteSession = () => {
+    const choice = paletteStart();
+    return stopped() &&
+      choice?.terminal === props.terminal.id &&
+      choice.generation === props.terminal.generation
+      ? choice.session
+      : undefined;
+  };
+  const readStartSession = () => paletteSession() ?? defaultStartSession();
+  const startSession = press.hold(readStartSession);
   const startSessionLabel = (session: LaunchSession) =>
     session === "resume"
       ? text.resume
@@ -1776,11 +1858,15 @@ function createRoleTab(props: RoleTabHeaderProps) {
   // ADE-485: in a project with a plan the account comes from the core, is said before the press
   // and goes with it, so another one starts nothing.
   const nameOf = (id: string) => accountName(props.controls.accounts(), id);
-  const stopped = () => props.terminal.state !== "running";
   const launchClient = (session: LaunchSession) =>
     session === "resume"
       ? agent().session.client
       : (props.controls.savedModel(agent().role_id).client ?? agent().client);
+  const unplannedAccountRestart = (session: LaunchSession) =>
+    !local() &&
+    !props.sandbox &&
+    accountPlan.mode() === "none" &&
+    accountClients.some((client) => client === launchClient(session));
   const accountChange = () => {
     const error = props.controls.roleRefusal("agent.relaunch", agent().role_id);
     return stopped() &&
@@ -1815,8 +1901,18 @@ function createRoleTab(props: RoleTabHeaderProps) {
   };
   const previewOf = (session: LaunchSession) => {
     const refusal = press.hold(() => startRefusal(session));
+    const scope = createMemo(
+      () =>
+        [
+          launchClient(session),
+          props.terminal.id,
+          props.terminal.generation,
+        ] as const,
+      { equals: sameStamp },
+    );
     const plan = createLaunchPreview({
       actions: props.controls.accounts,
+      scope,
       checkCharges: () => menuOpen(),
       args: () =>
         !local() &&
@@ -1897,16 +1993,15 @@ function createRoleTab(props: RoleTabHeaderProps) {
         accountPlan.mode() === "none" &&
         (menuOpen() ||
           (stopped() &&
-            (session === "resume") ===
-              (!startsFreshAfterRecovery() &&
-                (Boolean(restoreLimit()) || !sessionReason())))) &&
+            ((session === "new" && !props.startOnly) ||
+              (session === "resume") ===
+                (!startsFreshAfterRecovery() &&
+                  (Boolean(restoreLimit()) || !sessionReason()))))) &&
         (session === "new" || (!sessionReason() && !limitHolds()))
           ? {
               project_id: props.controls.projectId(),
               role_id: agent().role_id,
-              client:
-                props.controls.savedModel(agent().role_id).client ??
-                agent().client,
+              client: launchClient(session),
               account_id: restoreLimit() ? currentAccount() : undefined,
             }
           : undefined,
@@ -1936,8 +2031,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
     };
     return {
       shown: press.hold(live),
+      live,
       readAgain: resolution.readAgain,
       waiting: resolution.waiting,
+      pending: resolution.pending,
       retry: press.hold(resolution.retry),
       liveRetry: resolution.retry,
       fresh: resolution.fresh,
@@ -1973,9 +2070,59 @@ function createRoleTab(props: RoleTabHeaderProps) {
     launchPreviews[session].refusal()
       ? reportedAccount(session)
       : thresholdResumeAccount(session);
+  const firstPayerWait = (session: LaunchSession) => {
+    // Plan discovery and the eventual payer read share this launch's deadline.
+    const scope = createMemo(
+      () =>
+        stopped() && !local() && !props.sandbox && props.controls.accounts()
+          ? [
+              props.controls.client(),
+              props.controls.accounts(),
+              props.controls.projectId(),
+              props.terminal.id,
+              props.terminal.generation,
+              launchClient(session),
+              session === "resume" ? agent().session.id : undefined,
+            ]
+          : [],
+      { equals: sameStamp },
+    );
+    const [expired, setExpired] = createSignal<ReturnType<typeof scope>>();
+    createEffect(scope, (current) => {
+      if (!current.length) return;
+      const timer = setTimeout(() => setExpired(current), PAYER_REPLY_MS);
+      return () => clearTimeout(timer);
+    });
+    return () => {
+      const current = scope();
+      if (
+        !current.length ||
+        expired() === current ||
+        thresholdResumeAccount(session) ||
+        startRefusal(session)
+      )
+        return false;
+      const mode = accountPlan.mode();
+      return (
+        mode === "loading" ||
+        (mode === "managed" && launchPreviews[session].loading()) ||
+        (mode === "none" &&
+          !resolutions[session].live() &&
+          resolutions[session].pending())
+      );
+    };
+  };
+  const waitForNewPayer = firstPayerWait("new");
+  const waitForResumePayer = firstPayerWait("resume");
+  const waitingForFirstPayer = (session: LaunchSession) =>
+    session === "new" ? waitForNewPayer() : waitForResumePayer();
+  const sessionResolution = (session: LaunchSession) =>
+    startRefusal(session)
+      ? resolutions[session].shown()
+      : resolutions[session].live();
   const legacyAccount = (session: LaunchSession) =>
     describeResolution(
-      resolutions[session].shown()?.resolution,
+      sessionResolution(session)?.resolution,
       session,
       props.controls.savedModel(agent().role_id).model,
     );
@@ -1988,9 +2135,12 @@ function createRoleTab(props: RoleTabHeaderProps) {
   /** Only the palette can open a running Codex question before the preview names an account. */
   const naming = (session: LaunchSession, inPalette = false) =>
     !local() &&
-    (accountPlan.mode() === "loading" ||
-      (launchPreviews[session].loading() &&
-        !(inPalette && runningCodexResume(session))))
+    (stopped()
+      ? waitingForFirstPayer(session) ||
+        (Boolean(startRefusal(session)) && accountPlan.mode() === "loading")
+      : accountPlan.mode() === "loading" ||
+        (launchPreviews[session].loading() &&
+          !(inPalette && runningCodexResume(session))))
       ? strings.accounts.plan.checking
       : undefined;
   const launchAccount = (session: LaunchSession) => {
@@ -2071,7 +2221,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
       if (awaitingAccount(session)) return;
       const explicit = namedAccount(session);
       const resolution =
-        !explicit && legacyVisible() ? resolutions[session].shown() : undefined;
+        !explicit && legacyVisible() ? sessionResolution(session) : undefined;
       const request = (at: RoleTarget): Args<"agent.relaunch"> => ({
         ...at,
         session,
@@ -2830,7 +2980,8 @@ function createRoleTab(props: RoleTabHeaderProps) {
   };
   /** Why «Запустить» cannot start now. */
   const startReason = () =>
-    (startsResume() ? resumeReason() : busyReason()) ?? naming(startSession());
+    (startSession() === "resume" ? resumeReason() : busyReason()) ??
+    naming(startSession());
   const startProgress = () => {
     const launch = props.controls.attemptedLaunch();
     return (
@@ -2850,6 +3001,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
     startProgress() ||
     startChecksCharges() ||
     (heldStartRefused() &&
+      !paletteSession() &&
       (!heldAccountChange() ||
         (launchPreviews[startSession()].refusal() &&
           accountPlan.mode() === "none" &&
@@ -2859,7 +3011,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
       : startAccount();
   const shownForResume = () =>
     startSession() === "resume" && Boolean(startHint());
-  const shownForNew = () => startSession() === "new" && Boolean(startHint());
   const sessionCostAccount = (session: LaunchSession) => {
     const named = namedAccount(session);
     if (named) {
@@ -2872,10 +3023,18 @@ function createRoleTab(props: RoleTabHeaderProps) {
     }
     const role = props.controls.savedModel(agent().role_id);
     if (accountPlan.mode() === "none") {
-      return resolutionCostAccount(
-        resolutions[session].shown()?.resolution,
+      const resolved = resolutionCostAccount(
+        sessionResolution(session)?.resolution,
         role.model,
       );
+      if (resolved || stopped() || session !== "resume") return resolved;
+      return props.controls
+        .accounts()
+        ?.list()
+        .find(
+          ({ id, client }) =>
+            id === resumeAccount() && client === launchClient(session),
+        );
     }
     return launchCostAccount(
       launchPreviews[session].preview(),
@@ -2887,7 +3046,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
     if (session !== "resume") return undefined;
     const payer =
       accountPlan.mode() === "none"
-        ? resolutions.resume.shown()?.resolution.paid_elsewhere
+        ? sessionResolution("resume")?.resolution.paid_elsewhere
         : launchPreviews.resume.preview()?.paid_elsewhere;
     return conversationPayerWarning(payer, sessionCostAccount(session), {
       client: agent().session.client,
@@ -2898,23 +3057,86 @@ function createRoleTab(props: RoleTabHeaderProps) {
     [payerWarning(session), accountCostHint(sessionCostAccount(session))]
       .filter(Boolean)
       .join(" ") || undefined;
+  const stoppedCost = (session: LaunchSession) => {
+    if (local() || props.sandbox || naming(session) || awaitingAccount(session))
+      return undefined;
+    const known = sessionCost(session);
+    if (known) return known;
+    const answered =
+      accountPlan.mode() === "none"
+        ? sessionResolution(session)
+        : launchPreviews[session].preview();
+    return !answered && !namedAccount(session)
+      ? strings.core.launchAccount.maybePaidStart
+      : undefined;
+  };
   const startCostId = createUniqueId();
+  const hidesCardCost = () =>
+    !stopped() ||
+    startProgress() ||
+    startChecksCharges() ||
+    (heldStartRefused() && !startHint()) ||
+    Boolean(managedFallback());
+  const cardCost = () =>
+    hidesCardCost() || (props.startOnly && startReason())
+      ? undefined
+      : stoppedCost(startSession());
   const cost = useChargeNotice(
     startCostId,
     () =>
       payerWarning(startSession())
         ? undefined
         : sessionCostAccount(startSession()),
-    () =>
-      startHint() && !(props.startOnly && !managedFallback() && startReason())
-        ? sessionCost(startSession())
-        : undefined,
+    cardCost,
   );
   const startCost = cost.visible;
-  const menuCost = (session: LaunchSession) =>
-    !naming(session) && launchAccount(session)
-      ? sessionCost(session)
-      : undefined;
+  const menuCost = (session: LaunchSession) => {
+    if (stopped()) return stoppedCost(session);
+    if (naming(session)) return undefined;
+    return (
+      sessionCost(session) ??
+      (unplannedAccountRestart(session) &&
+      !sessionResolution(session) &&
+      !sessionCostAccount(session)
+        ? strings.core.launchAccount.maybePaidStart
+        : undefined)
+    );
+  };
+  const startTerms = (session: LaunchSession) => {
+    // Capture the payer and charge at activation without freezing the card's text.
+    const resolution = resolutions[session].live();
+    const preview = launchPreviews[session].live();
+    const account = namedAccount(session);
+    const charge = sessionCostAccount(session);
+    return [
+      props.controls.client(),
+      agent().role_id,
+      props.terminal.generation,
+      session,
+      launchClient(session),
+      startRefusal(session),
+      naming(session),
+      awaitingAccount(session),
+      account,
+      resolution?.resolution.binding.account_id,
+      resolution?.resolution.account.label,
+      resolution?.resolution.paid_elsewhere,
+      shownAccount(preview),
+      preview?.choice?.reason,
+      charge?.label,
+      charge?.overage,
+      charge?.antigravity_google_cloud,
+      stoppedCost(session),
+    ] as const;
+  };
+  const pressedNewTerms = press.hold(() => startTerms("new"));
+  const pressedResumeTerms = press.hold(() => startTerms("resume"));
+  const sameStartPress = (session: LaunchSession) =>
+    sameStamp(
+      session === "new" ? pressedNewTerms() : pressedResumeTerms(),
+      startTerms(session),
+    );
+  let startButton: HTMLButtonElement | undefined;
   const startAccountId = createUniqueId();
   const checkStartCharges = () => {
     if (!startCost() || !props.controls.accounts()) return undefined;
@@ -2978,12 +3200,14 @@ function createRoleTab(props: RoleTabHeaderProps) {
       if (primaryStartsFresh()) return text.startFreshAfterRecovery;
       const session = managedStart()?.session ?? startSession();
       if (thresholdResumeAccount(session)) return text.resume;
+      if (paletteSession()) return startSessionLabel(session);
       return props.startOnly && !props.rosterStart
         ? startSessionLabel(session)
         : text.start;
     },
     freshEnter: true,
     singleClick: true,
+    buttonRef: (button) => (startButton = button),
     get accessibleName() {
       return props.rosterStart?.(primaryStartsFresh());
     },
@@ -2998,7 +3222,12 @@ function createRoleTab(props: RoleTabHeaderProps) {
       return props.startOnly ? startCostId : undefined;
     },
     get reason() {
-      return managedFallback() ? undefined : startReason();
+      if (managedFallback()) return undefined;
+      return props.startOnly
+        ? startReason()
+        : startSession() === "resume"
+          ? resumeReason()
+          : busyReason();
     },
     get hideReason() {
       return (
@@ -3007,13 +3236,17 @@ function createRoleTab(props: RoleTabHeaderProps) {
     },
     get keepFocus() {
       return (
+        Boolean(naming(startSession())) ||
         awaitingAccount(startSession()) ||
         (busyWith() === "busy" &&
           (Boolean(props.rosterStart) || startProgress()))
       );
     },
     get unavailable() {
-      return awaitingAccount(startSession());
+      return (
+        !managedFallback() &&
+        Boolean(naming(startSession()) || awaitingAccount(startSession()))
+      );
     },
     get describedBy() {
       return props.startOnly
@@ -3026,17 +3259,20 @@ function createRoleTab(props: RoleTabHeaderProps) {
       return props.startOnly;
     },
     onPointerDown: press.begin,
-    run: closeThen(() => {
+    onKeyDown: press.key,
+    run: () => {
+      closeMenu();
       const fallback = managedFallback();
       if (fallback) {
         fallback();
         return;
       }
       const session = startSession();
+      if (session !== readStartSession() || !sameStartPress(session)) return;
       relaunches(startSessionLabel(session), session, undefined, () =>
         Boolean(startHint()),
       )();
-    }),
+    },
     primary: true,
     // Nothing calls for a start of an agent that has handed its work in.
     get settled() {
@@ -3074,7 +3310,17 @@ function createRoleTab(props: RoleTabHeaderProps) {
     <>
       <Show when={startHint()}>
         {(line) => (
-          <p id={startAccountId} class="role-tab-notice" data-launch-account="">
+          <p
+            id={startAccountId}
+            class="role-tab-notice"
+            data-launch-account={
+              !naming(startSession())
+                ? ""
+                : accountPlan.mode() !== "none"
+                  ? "provisional"
+                  : undefined
+            }
+          >
             {line()}
           </p>
         )}
@@ -3543,6 +3789,28 @@ function createRoleTab(props: RoleTabHeaderProps) {
       ),
     );
   const notice = useNotice();
+  const paletteStartReason = (session: LaunchSession) =>
+    (session === "resume" ? resumeReason() : busyReason()) ??
+    naming(session, true) ??
+    (awaitingAccount(session) ? strings.accounts.plan.checking : undefined);
+  const runPaletteStart = (label: string, session: LaunchSession) => {
+    if (paletteStartReason(session)) return;
+    if (stopped() && stoppedCost(session)) {
+      setPaletteStart({
+        terminal: props.terminal.id,
+        generation: props.terminal.generation,
+        session,
+      });
+      if (!props.single && !props.stoppedStartMount) props.onScreen?.();
+      const active = expectArrival({ target: () => startButton });
+      onSettled(() => {
+        if (active()) focusQuietly(startButton, { preventScroll: true });
+      });
+      return;
+    }
+    setPaletteStart(undefined);
+    relaunches(label, session, undefined, () => true, true)();
+  };
   const modeOptions = () => {
     const launch = stopped()
       ? props.controls.managedLaunchFor(props.terminal)
@@ -3634,15 +3902,15 @@ function createRoleTab(props: RoleTabHeaderProps) {
           // After the Dialogue has refused, it starts the role in its
           // terminal (ADE-266), as the button does.
           if (managedFallback()) return answer(undefined);
-          return answer(startReason());
+          return answer(paletteStartReason(defaultStartSession()));
         case "role.stop":
           return answer(stopReason());
         case "role.resume":
           return props.sandbox
             ? undefined
-            : answer(resumeReason() ?? naming("resume", true));
+            : answer(paletteStartReason("resume"));
         case "role.restart":
-          return answer(busyReason() ?? naming("new"));
+          return answer(paletteStartReason("new"));
         case "role.replace":
           return answer(busyReason());
         case "role.changeModel":
@@ -3686,10 +3954,8 @@ function createRoleTab(props: RoleTabHeaderProps) {
             fallback();
             return false;
           }
-          const session = startSession();
-          relaunches(startSessionLabel(session), session, undefined, () =>
-            Boolean(startHint()),
-          )();
+          const session = defaultStartSession();
+          runPaletteStart(startSessionLabel(session), session);
           return asks;
         }
         case "role.stop":
@@ -3703,11 +3969,11 @@ function createRoleTab(props: RoleTabHeaderProps) {
         case "role.resume": {
           // A working agent's «⋯» names this «Перезапустить ту же сессию».
           const label = lead() === "stop" ? text.restartSession : text.resume;
-          relaunches(label, "resume", undefined, shownForResume, true)();
+          runPaletteStart(label, "resume");
           return asks;
         }
         case "role.restart":
-          relaunches(text.newSession, "new", undefined, shownForNew)();
+          runPaletteStart(text.newSession, "new");
           return asks;
         case "role.changeModel":
           if (!replacing()) toggleOptions("replace");
@@ -3767,6 +4033,155 @@ function createRoleTab(props: RoleTabHeaderProps) {
     (roleId) => roleHosts.register(roleId, host),
   );
 
+  const limitStatus = () => (
+    <Show when={limitNote()}>
+      {(note) => (
+        <div class="role-tab-limit">
+          <p id={limitNoteId} role={note().restore ? "status" : undefined}>
+            {note().line}
+          </p>
+          <Show
+            when={resetWait()}
+            fallback={
+              <RoleAction
+                label={moveBlock() ? replaceLabel() : text.moveMenu}
+                reason={busyReason()}
+                run={changeAccount}
+                expanded={panel() === accountPanel()}
+                compact
+              />
+            }
+          >
+            <Show when={canGoOn()}>
+              <RoleAction
+                label={text.goOn}
+                reason={busyReason()}
+                run={goOn}
+                freshEnter
+                compact
+              />
+            </Show>
+          </Show>
+          <Show when={chosenClient()}>
+            <RoleAction
+              label={text.changeClient}
+              run={(event) => {
+                closeMenu();
+                toggleOptions("client", undefined, event.currentTarget);
+              }}
+              expanded={panel() === "client"}
+              compact
+            />
+          </Show>
+        </div>
+      )}
+    </Show>
+  );
+  const accountStatus = () => (
+    <>
+      <Show when={moveNotice()}>
+        {(notice) => (
+          <div class="role-tab-limit">
+            <p role="status">{notice().line}</p>
+            <Show when={notice().checkAccountId}>
+              {(id) => (
+                <button
+                  type="button"
+                  class="ov-button"
+                  aria-haspopup="dialog"
+                  onClick={({ currentTarget }) => {
+                    setCheckedMove({
+                      accountId: id(),
+                      generation: props.terminal.generation,
+                    });
+                    openCharges(currentTarget, id());
+                  }}
+                >
+                  {strings.accounts.extraCharges.check}
+                </button>
+              )}
+            </Show>
+          </div>
+        )}
+      </Show>
+      <Show when={accountPlan.enabled()}>
+        <AccountPlanStatus
+          preview={accountPlan.preview}
+          role={roleTitle(title())}
+          name={accountPlan.name}
+          editHref={planHref()}
+          nextSaid={nextSaid() || moveNotice()?.continues}
+          checkingSaid={Boolean(naming(startSession()) && startHint())}
+          chargeBlockSaid={Boolean(moveNotice())}
+          showBlocked={
+            !noRoomSaid() &&
+            ((props.terminal.state !== "running" &&
+              props.terminal.state !== "starting") ||
+              !!(
+                gateReason() ||
+                reachedLimit() ||
+                props.terminal.account_move_blocked
+              ))
+          }
+          showUsage
+        />
+      </Show>
+      <Show when={switchLine()}>
+        {(line) => (
+          <p class="role-tab-notice" role="status">
+            {line()}
+          </p>
+        )}
+      </Show>
+      <Show
+        when={returnDelayText(
+          props.terminal.account_return_delay,
+          accountLabel,
+          clock(),
+        )}
+      >
+        {(line) => (
+          <p class="role-tab-notice" role="status">
+            {line()}
+          </p>
+        )}
+      </Show>
+      <Show when={modelLine()}>
+        {(line) => (
+          <p class="role-tab-notice" role="status">
+            {line()}
+          </p>
+        )}
+      </Show>
+      <Show when={props.terminal.account_move_blocked && !moveNotice()}>
+        <div class="role-tab-notice">
+          <p>
+            {moveNoticeText(
+              props.terminal,
+              accountLabel,
+              clock(),
+              limitNote()?.limit || limitOver() !== null,
+            )}
+            <Show when={blockedByHold(props.terminal)}>
+              {" "}
+              <LiftHoldLink />
+            </Show>
+          </p>
+          <Show when={noticeSkips(props.terminal).length}>
+            <ul>
+              {noticeSkips(props.terminal).map(
+                ({ account_id, reason, until }) => (
+                  <li>
+                    {accountLabel(account_id)} · {moveSkipText(reason, until)}
+                  </li>
+                ),
+              )}
+            </ul>
+          </Show>
+        </div>
+      </Show>
+    </>
+  );
   const account = () => (
     <Show when={!props.sandbox && currentAccountLabel()}>
       {(account) => (
@@ -3887,7 +4302,11 @@ function createRoleTab(props: RoleTabHeaderProps) {
       </Show>
       <div class="role-tab-metadata">
         <dl class="role-tab-facts">
-          <Show when={!props.compact || !limitNote()}>{account()}</Show>
+          <Show
+            when={!props.compact || !limitNote() || props.stoppedNotesMount}
+          >
+            {account()}
+          </Show>
           <Show when={!local() && tabDefaults()}>
             <div>
               <dt class="visually-hidden">
@@ -4018,7 +4437,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
               task={props.task}
             />
             {stateChip(true)}
-            <Show when={limitNote()}>
+            <Show when={!props.stoppedNotesMount && limitNote()}>
               <dl class="role-tab-facts">{account()}</dl>
             </Show>
           </div>
@@ -4135,6 +4554,8 @@ function createRoleTab(props: RoleTabHeaderProps) {
                   <RoleAction
                     label={menuResumeLabel()}
                     freshEnter
+                    onPointerDown={press.begin}
+                    onKeyDown={press.key}
                     icon={<RestartIcon />}
                     unavailable={
                       awaitingAccount("resume") ||
@@ -4151,7 +4572,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
                     run={relaunches(
                       menuResumeLabel(),
                       "resume",
-                      (run) => closeThen(run)(),
+                      (run) => {
+                        if (!stopped() || sameStartPress("resume"))
+                          closeThen(run)();
+                      },
                       () => !resumeOwn() && !resumeReason(),
                     )}
                   />
@@ -4160,6 +4584,8 @@ function createRoleTab(props: RoleTabHeaderProps) {
                   <RoleAction
                     label={text.newSession}
                     freshEnter
+                    onPointerDown={press.begin}
+                    onKeyDown={press.key}
                     icon={<PlusIcon />}
                     unavailable={
                       awaitingAccount("new") ||
@@ -4171,7 +4597,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
                     run={relaunches(
                       text.newSession,
                       "new",
-                      (run) => closeThen(run)(),
+                      (run) => {
+                        if (!stopped() || sameStartPress("new"))
+                          closeThen(run)();
+                      },
                       () => true,
                     )}
                   />
@@ -4377,7 +4806,15 @@ function createRoleTab(props: RoleTabHeaderProps) {
         <Show when={!props.compact}>{roleNotes()}</Show>
       </Show>
       <Show when={props.stoppedNotesMount} keyed fallback={launchNotes()}>
-        {(mount) => <Portal mount={mount}>{launchNotes()}</Portal>}
+        {(mount) => (
+          <Portal mount={mount}>
+            {launchNotes()}
+            <div class="stopped-account-status">
+              {limitStatus()}
+              {accountStatus()}
+            </div>
+          </Portal>
+        )}
       </Show>
       {chargesDialog()}
       <Show when={props.terminal.state === "exited" && props.heldTask}>
@@ -4387,48 +4824,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
           </div>
         )}
       </Show>
-      <Show when={limitNote()}>
-        {(note) => (
-          <div class="role-tab-limit">
-            <p id={limitNoteId} role={note().restore ? "status" : undefined}>
-              {note().line}
-            </p>
-            <Show
-              when={resetWait()}
-              fallback={
-                <RoleAction
-                  label={moveBlock() ? replaceLabel() : text.moveMenu}
-                  reason={busyReason()}
-                  run={changeAccount}
-                  expanded={panel() === accountPanel()}
-                  compact
-                />
-              }
-            >
-              <Show when={canGoOn()}>
-                <RoleAction
-                  label={text.goOn}
-                  reason={busyReason()}
-                  run={goOn}
-                  freshEnter
-                  compact
-                />
-              </Show>
-            </Show>
-            <Show when={chosenClient()}>
-              <RoleAction
-                label={text.changeClient}
-                run={(event) => {
-                  closeMenu();
-                  toggleOptions("client", undefined, event.currentTarget);
-                }}
-                expanded={panel() === "client"}
-                compact
-              />
-            </Show>
-          </div>
-        )}
-      </Show>
+      <Show when={!props.stoppedNotesMount}>{limitStatus()}</Show>
       <Show when={props.controls.goOnRefusal(agent().role_id)}>
         {(error) => (
           <div
@@ -4632,38 +5028,32 @@ function createRoleTab(props: RoleTabHeaderProps) {
                 }}
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (warningIsNew()) return;
-                  const to = moveChoice(shownMoveTargets());
-                  // Nothing is sent until the core has answered about the
-                  // target picked: a read gives the earlier answer till then.
-                  if (
-                    !to ||
-                    latest(moveTo) !== moveTo() ||
-                    moveBilling()?.to !== to
-                  )
-                    return;
-                  // A warning that came during the press is drawn after it,
-                  // and the next press sends the move.
-                  if (moveUnverified() && !billingUnverified()) return;
-                  // Under the warning the person relies on nothing.
-                  const relied = billingUnverified()
-                    ? {}
-                    : { expect_billing_route_verified: true };
+                  const answer = movePreview();
+                  if (!answer || warningIsNew()) return;
+                  if (pressedMoveTerms() !== moveTerms()) return;
+                  const relied = moveVerified(answer)
+                    ? { expect_billing_route_verified: true }
+                    : {};
+                  const request = moveRequest();
                   guarded(text.moveApply, (at) => {
+                    if (request !== moveRequest() || movePreview() !== answer)
+                      return;
                     pressIn("move");
                     props.controls.moveAccount(
                       {
                         terminal_id: props.terminal.id,
                         expect_generation: at.expect_generation,
-                        to_account_id: to,
+                        to_account_id: answer.of,
                         ...relied,
                       },
                       () => {
                         if (moving()) closeOptions();
                       },
                       (error) => {
-                        const answer = movePreview();
-                        if (answer && answer.of === refusedForBilling(error))
+                        if (
+                          answer === movePreview() &&
+                          answer.of === refusedForBilling(error)
+                        )
                           setRefusedBilling(answer);
                         if (moving()) focusOptions();
                       },
@@ -4730,6 +5120,24 @@ function createRoleTab(props: RoleTabHeaderProps) {
                     {text.moveUnsentLoss}
                   </p>
                 </Show>
+                <Show when={moveBillingStatus()}>
+                  {(status) => (
+                    <p
+                      id={moveBillingId}
+                      class="role-tab-notice"
+                      role="status"
+                      style={{
+                        visibility:
+                          status() === text.disconnected ||
+                          slowMove() === moveRequest()
+                            ? "visible"
+                            : "hidden",
+                      }}
+                    >
+                      {status()}
+                    </p>
+                  )}
+                </Show>
                 <Show when={billingUnverified()}>
                   <Show
                     when={billingUnread()}
@@ -4760,7 +5168,13 @@ function createRoleTab(props: RoleTabHeaderProps) {
                     type="submit"
                     class="primary"
                     disabled={Boolean(pending() || moveReason())}
-                    aria-disabled={warningIsNew() ? "true" : undefined}
+                    aria-describedby={
+                      moveBillingStatus() ? moveBillingId : undefined
+                    }
+                    aria-disabled={
+                      !movePreview() || warningIsNew() ? "true" : undefined
+                    }
+                    onKeyDown={press.key}
                   >
                     {text.moveApply}
                   </button>
@@ -4837,106 +5251,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
           {text.returnStopPending}
         </p>
       </Show>
-      <Show when={moveNotice()}>
-        {(notice) => (
-          <div class="role-tab-limit">
-            <p role="status">{notice().line}</p>
-            <Show when={notice().checkAccountId}>
-              {(id) => (
-                <button
-                  type="button"
-                  class="ov-button"
-                  aria-haspopup="dialog"
-                  onClick={({ currentTarget }) => {
-                    setCheckedMove({
-                      accountId: id(),
-                      generation: props.terminal.generation,
-                    });
-                    openCharges(currentTarget, id());
-                  }}
-                >
-                  {strings.accounts.extraCharges.check}
-                </button>
-              )}
-            </Show>
-          </div>
-        )}
-      </Show>
-      <Show when={accountPlan.enabled()}>
-        <AccountPlanStatus
-          preview={accountPlan.preview}
-          role={roleTitle(title())}
-          name={accountPlan.name}
-          editHref={planHref()}
-          nextSaid={nextSaid() || moveNotice()?.continues}
-          chargeBlockSaid={Boolean(moveNotice())}
-          showBlocked={
-            !noRoomSaid() &&
-            ((props.terminal.state !== "running" &&
-              props.terminal.state !== "starting") ||
-              !!(
-                gateReason() ||
-                reachedLimit() ||
-                props.terminal.account_move_blocked
-              ))
-          }
-          showUsage
-        />
-      </Show>
-      <Show when={switchLine()}>
-        {(line) => (
-          <p class="role-tab-notice" role="status">
-            {line()}
-          </p>
-        )}
-      </Show>
-      <Show
-        when={returnDelayText(
-          props.terminal.account_return_delay,
-          accountLabel,
-          clock(),
-        )}
-      >
-        {(line) => (
-          <p class="role-tab-notice" role="status">
-            {line()}
-          </p>
-        )}
-      </Show>
-      <Show when={modelLine()}>
-        {(line) => (
-          <p class="role-tab-notice" role="status">
-            {line()}
-          </p>
-        )}
-      </Show>
-      <Show when={props.terminal.account_move_blocked && !moveNotice()}>
-        <div class="role-tab-notice">
-          <p>
-            {moveNoticeText(
-              props.terminal,
-              accountLabel,
-              clock(),
-              limitNote()?.limit || limitOver() !== null,
-            )}
-            <Show when={blockedByHold(props.terminal)}>
-              {" "}
-              <LiftHoldLink />
-            </Show>
-          </p>
-          <Show when={noticeSkips(props.terminal).length}>
-            <ul>
-              {noticeSkips(props.terminal).map(
-                ({ account_id, reason, until }) => (
-                  <li>
-                    {accountLabel(account_id)} · {moveSkipText(reason, until)}
-                  </li>
-                ),
-              )}
-            </ul>
-          </Show>
-        </div>
-      </Show>
+      <Show when={!props.stoppedNotesMount}>{accountStatus()}</Show>
       <Show when={roleHandover()}>
         {(current) => (
           <HandoverStatus
@@ -5053,6 +5368,7 @@ export function RoleAction(props: {
   singleClick?: boolean;
   run?: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
   onPointerDown?: (event: PointerEvent) => void;
+  onKeyDown?: (event: KeyboardEvent) => void;
   primary?: boolean;
   /** A primary action that nothing calls for: quiet, in the same place. */
   settled?: boolean;
@@ -5149,6 +5465,7 @@ export function RoleAction(props: {
               : "false"
         }
         onPointerDown={props.onPointerDown}
+        onKeyDown={props.onKeyDown}
         onClick={(event) => {
           if (props.singleClick && event.detail > 1) return;
           if (!props.busyDescription && !disabled()) props.run?.(event);
