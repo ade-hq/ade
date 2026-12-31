@@ -1,0 +1,192 @@
+name: ADE-1206 Claude Code attachment proof
+
+on:
+  push:
+    branches: ["real/ade-1206/claude"]
+    paths:
+      - .github/workflows/claude-attachments-carrier.yml
+      - crates/ade-core/tests/claude_attachments_real.rs
+      - crates/ade-core/tests/fixtures/claude_attachments_stand_in.rs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-1206-claude-attachments-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  attachment-types:
+    name: Claude Code attachment test types
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      - name: Install build libraries
+        timeout-minutes: 10
+        run: bash scripts/ci/hosted-setup.sh build
+
+      - name: Check attachment test types with warnings denied
+        timeout-minutes: 20
+        run: |
+          mkdir -p ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+          cargo clippy --locked -p ade-core --features test-loopback --test claude_attachments_real -- -D warnings
+
+  attachments:
+    name: Claude Code attachments ${{ matrix.version }}
+    if: github.repository == 'ade-hq/ade'
+    needs: attachment-types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux x64 pins from claude-real.yml. The Dialogue-only pin has no part in this probe.
+        include:
+          - version: "2.1.357"
+            sha256: 13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62
+          - version: "2.1.358"
+            sha256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+      - name: Download the official build and check its hash
+        timeout-minutes: 5
+        env:
+          VERSION: ${{ matrix.version }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          url=https://downloads.claude.ai/claude-code-releases/$VERSION/linux-x64/claude
+          mkdir "$RUNNER_TEMP/claude"
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' "$url" -o "$RUNNER_TEMP/claude/claude" || {
+            echo "::error title=Download failed::$url could not be fetched. Nothing about ADE or Claude Code was checked."
+            exit 1
+          }
+          echo "$SHA256  $RUNNER_TEMP/claude/claude" | sha256sum --check --strict
+          chmod 755 "$RUNNER_TEMP/claude/claude"
+
+      - name: Install build libraries and the user bus
+        timeout-minutes: 10
+        run: bash scripts/ci/hosted-setup.sh build user-bus
+
+      - name: Build the core and the four cases
+        timeout-minutes: 20
+        run: |
+          mkdir -p ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+          cargo test --locked -p ade-core --features test-loopback --test claude_attachments_real --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          cases=$(jq -er 'select(.target.name? == "claude_attachments_real" and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          [[ -x $cases ]]
+          echo "CASES=$cases" >> "$GITHUB_ENV"
+
+      # Claude Code reads the system's own store, and ADE's reading of the limits passes the client
+      # no variable that could name a certificate. The authority may sign for two names only,
+      # the service and the host that renews a sign-in, and its key is gone before anything uses it.
+      - name: Make the stand-in's certificate for this run
+        timeout-minutes: 1
+        run: |
+          umask 077
+          mkdir "$RUNNER_TEMP/stand-in"
+          cd "$RUNNER_TEMP/stand-in"
+          cat > request.cnf <<'EOC'
+          [req]
+          prompt = no
+          distinguished_name = name
+          x509_extensions = authority
+          [name]
+          CN = stand-in of one CI run
+          [authority]
+          basicConstraints = critical, CA:TRUE, pathlen:0
+          keyUsage = critical, keyCertSign
+          subjectKeyIdentifier = hash
+          nameConstraints = critical, permitted;DNS:api.anthropic.com, permitted;DNS:platform.claude.com
+          [server]
+          basicConstraints = critical, CA:FALSE
+          keyUsage = critical, digitalSignature
+          extendedKeyUsage = serverAuth
+          subjectAltName = DNS:api.anthropic.com, DNS:platform.claude.com
+          EOC
+          curve=(-newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -config request.cnf)
+          openssl req -x509 "${curve[@]}" -days 2 -keyout authority.key -out authority.crt
+          openssl req -new "${curve[@]}" -subj '/CN=api.anthropic.com' -keyout server.key -out server.csr
+          openssl x509 -req -in server.csr -CA authority.crt -CAkey authority.key -CAcreateserial -days 2 \
+            -extfile request.cnf -extensions server -outform DER -out certificate.der
+          openssl pkcs8 -topk8 -nocrypt -in server.key -outform DER -out key.der
+          rm authority.key server.key server.csr
+          sudo install -m 644 authority.crt /usr/local/share/ca-certificates/stand-in.crt
+          sudo update-ca-certificates
+          # The vendor's other hosts lead to the stand-in as well. It cannot answer for them, but it
+          # says which one was asked.
+          {
+            cat /etc/hosts
+            echo '127.0.0.1 api.anthropic.com'
+            echo '127.0.0.1 claude.ai claude.com platform.claude.com console.anthropic.com'
+            echo '127.0.0.1 mcp-proxy.anthropic.com downloads.claude.ai'
+          } > hosts
+          chmod 644 hosts
+
+      - name: Run the four cases on loopback only
+        timeout-minutes: 10
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
+          cat > "$RUNNER_TEMP/cases.sh" <<'EOS'
+          set -euo pipefail
+          interfaces=$(ip -o link show | cut -d: -f2 | tr -d ' ')
+          [[ $interfaces == lo ]] || { echo '::error title=Wrong setup::expected only loopback'; exit 1; }
+          where=$(getent ahosts api.anthropic.com | cut -d' ' -f1 | sort -u)
+          [[ $where == 127.0.0.1 ]] || { echo '::error title=Wrong setup::Anthropic endpoint is outside loopback'; exit 1; }
+          have=$(HOME="$RUNNER_TEMP/first-home" "$ADE_CLAUDE" --version)
+          echo "the build says: $have"
+          [[ $have == "$VERSION (Claude Code)" ]] || { echo '::error title=Wrong build::--version names another version'; exit 1; }
+          cd crates/ade-core
+          found=$("$CASES" --ignored --list | grep -c ': test$') || true
+          [[ $found == 4 ]] || { echo "::error title=Wrong cases::$found cases found, expected four"; exit 1; }
+          failed=0
+          for case_name in \
+            ignored_png_is_in_messages_after_enter \
+            quoted_ignored_note_is_read_by_claude_after_enter \
+            missing_png_path_stays_text_after_enter \
+            file_completion_reports_whether_ignored_files_are_offered
+          do
+            "$CASES" --ignored --exact --list "$case_name" | grep -Fx "$case_name: test"
+            if ! "$CASES" --ignored --exact --nocapture "$case_name"; then failed=1; fi
+          done
+          exit "$failed"
+          EOS
+          runtime="/run/user/$(id -u)"
+          sudo unshare --net --mount -- bash -c '
+            set -e
+            ip link set lo up
+            echo 443 > /proc/sys/net/ipv4/ip_unprivileged_port_start
+            mount --bind "$1" /etc/hosts
+            exec sudo -u "$0" -- env "${@:2}"' "$(id -un)" "$RUNNER_TEMP/stand-in/hosts" \
+            CI=true HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
+            XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
+            CASES="$CASES" RUST_BACKTRACE=1 VERSION="$VERSION" ADE_CLAUDE="$RUNNER_TEMP/claude/claude" \
+            ADE_STAND_IN="$RUNNER_TEMP/stand-in" \
+            systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
+            bash "$RUNNER_TEMP/cases.sh" 2>&1 | tee "$RUNNER_TEMP/claude-attachments.log"
+
+      - name: Keep the complete attachment proof log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 5
+        with:
+          name: claude-attachment-proof-${{ matrix.version }}
+          path: ${{ runner.temp }}/claude-attachments.log
