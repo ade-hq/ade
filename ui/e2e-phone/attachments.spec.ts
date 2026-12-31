@@ -45,9 +45,10 @@ async function open(page: Page, request: APIRequestContext, carrier: Carrier) {
   const reply = await fixtureAction(request, `start?carrier=${carrier}`);
   const scene = (await reply.json()) as Scene;
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.addInitScript(() =>
-    localStorage.setItem("ade.ui.language.v1", "en"),
-  );
+  await page.addInitScript(() => {
+    localStorage.setItem("ade.ui.language.v1", "en");
+    localStorage.setItem("ade.ui.terminal-screen-reader.v1", "true");
+  });
   // The offer has a synthetic pairing credential. Keep it out of test errors.
   try {
     const link = new URL(scene.link);
