@@ -109,6 +109,16 @@ impl Running {
         self.return_stop.lock().expect("PTY return stop poisoned")
     }
 
+    /// Only a later strictly settled submission can account for a paste inside the client.
+    pub(super) fn unresolved_paste_press(&self, adapter: &crate::claude::Generation) -> bool {
+        let evidence = self.stop_evidence();
+        self.writer.last_paste_press().is_some_and(|press| {
+            press >= evidence.settled_input
+                || (adapter.binding.client == AccountClient::Codex
+                    && !evidence.codex_binding_current(&adapter.binding.session))
+        })
+    }
+
     /// Whether the core keeps a stop of this generation that it still means to carry out.
     pub(super) fn keeps_stop(&self) -> bool {
         let evidence = self.stop_evidence();
@@ -761,7 +771,7 @@ impl Manager {
                 now: time,
                 person: super::mail_wake::person_did(process).max(asked),
                 quiet: super::mail_wake::person_is_quiet(process, time),
-                unsent: process.writer.line_begun(),
+                unsent: process.writer.line_begun() || process.unresolved_paste_press(&adapter),
                 over,
                 bound,
             },
@@ -852,11 +862,28 @@ fn server_agrees(
 }
 
 #[cfg(test)]
+pub(super) fn test_codex_clear_input(input: OwnerInput, message: &str) -> Option<u64> {
+    let mut evidence = Evidence::default();
+    let (_, submitted) = input
+        .submitted
+        .expect("a separate Enter recorded the typed line");
+    tests::observe(
+        &mut evidence,
+        AdapterReportSource::CodexNotify,
+        "agent-turn-complete",
+        serde_json::json!({"turn-id":"after-press","input-messages":[message]}),
+        input,
+        Some(submitted + 1),
+    );
+    evidence.clear_input(input, 0, 0)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    fn observe(
+    pub(super) fn observe(
         evidence: &mut Evidence,
         source: AdapterReportSource,
         event: &str,

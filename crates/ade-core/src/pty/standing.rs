@@ -757,7 +757,7 @@ impl Manager {
         if process.writer.typed().is_some_and(|typed| typed >= since) {
             return Ok(Some(Obstacle::Typed));
         }
-        if message_left(&process.writer, &adapter) {
+        if message_left(&process.writer, &adapter) || process.unresolved_paste_press(&adapter) {
             return Ok(Some(Obstacle::Unsent));
         }
         match own_work(service, &process, &adapter, terminal) {

@@ -56,6 +56,8 @@ enum Key {
 
 pub(super) struct Input<'a> {
     pub bytes: Cow<'a, [u8]>,
+    /// Offset in `bytes` just after the last paste-capable press was removed.
+    pub after_paste_click: Option<usize>,
     pub typed: bool,
     pub activity: bool,
     pub escape: bool,
@@ -84,25 +86,22 @@ impl Line {
     pub fn input<'a>(&mut self, data: &'a [u8]) -> Input<'a> {
         let mut typed = false;
         let mut clicked = false;
+        let mut after_paste_click = None;
         let mut escape = false;
         let mut offset = 0;
         let mut kept_from = 0;
         let mut owner = None::<Vec<u8>>;
         while offset < data.len() {
             let (key, length) = self.key(&data[offset..]);
-            if matches!(key, Key::Report | Key::Click) {
+            if matches!(key, Key::Report | Key::Click | Key::PasteClick) {
                 clicked |= matches!(key, Key::Click);
-                owner
-                    .get_or_insert_default()
-                    .extend_from_slice(&data[kept_from..offset]);
+                let owner = owner.get_or_insert_default();
+                owner.extend_from_slice(&data[kept_from..offset]);
+                if matches!(key, Key::PasteClick) {
+                    after_paste_click = Some(owner.len());
+                }
                 offset += length;
                 kept_from = offset;
-                continue;
-            }
-            if matches!(key, Key::PasteClick) {
-                // Keep these bytes for the writer's input proof. Mouse coordinates
-                // themselves say nothing about what stands in the composer.
-                offset += length;
                 continue;
             }
             escape |= matches!(key, Key::Escape) && length == data.len();
@@ -130,8 +129,9 @@ impl Line {
             None => Cow::Borrowed(data),
         };
         Input {
-            activity: clicked || !bytes.is_empty(),
+            activity: clicked || after_paste_click.is_some() || !bytes.is_empty(),
             bytes,
+            after_paste_click,
             typed,
             escape,
         }
