@@ -30,8 +30,6 @@ const PHOTO: &str = ".adehq/attachments/ade1206 фото.png";
 const NOTE: &str = ".adehq/attachments/ade1206 заметка.txt";
 const NOTE_TEXT: &str = "ADE-1206 payload\nСтрока с пробелами и Unicode.";
 const MISSING: &str = ".adehq/attachments/ade1206 пропуск.png";
-const VISIBLE: &str = "ade1206-visible.txt";
-const QUERY: &str = "@ade1206";
 const WARMUP: &str = "ADE-1206 Qwen warm-up";
 const IMAGE_BEFORE: &str = "ADE1206_QWEN_IMAGE_BEFORE";
 const IMAGE_AFTER: &str = "ADE1206_QWEN_IMAGE_AFTER";
@@ -45,8 +43,6 @@ const DRAFT_MARKERS: &[(&str, &str)] = &[
     ("image_after", IMAGE_AFTER),
     ("read_note", READ_NOTE),
     ("missing_after", MISSING_AFTER),
-    ("completion_query", QUERY),
-    ("completion_control", VISIBLE),
     ("photo_name", "ade1206 фото.png"),
     ("note_name", "ade1206 заметка.txt"),
     ("missing_name", "ade1206 пропуск.png"),
@@ -134,37 +130,8 @@ struct Draft {
     checkout: PathBuf,
 }
 
-fn commit_completion_control(checkout: &Path, home: &Path) {
-    fs::write(checkout.join(VISIBLE), "completion control\n").unwrap();
-    for args in [
-        &["add", "--", VISIBLE][..],
-        &[
-            "commit",
-            "--quiet",
-            "--only",
-            "--message=Completion control",
-            "--",
-            VISIBLE,
-        ],
-    ] {
-        let status = Command::new("git")
-            .current_dir(checkout)
-            .env("HOME", home)
-            .args([
-                "-c",
-                "user.name=Owner",
-                "-c",
-                "user.email=owner@example.invalid",
-            ])
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
-    }
-}
-
 impl Draft {
-    fn open(read_note: bool, completion: bool) -> Self {
+    fn open(read_note: bool) -> Self {
         assert_eq!(ade_platform::host_os(), ade_platform::HostOs::Linux);
         let vendor = std::env::var_os("ADE_QWEN").expect("the isolated carrier sets ADE_QWEN");
         let mut core = Core::start("qwen", Path::new(&vendor));
@@ -186,9 +153,6 @@ impl Draft {
         fs::write(checkout.join(".adehq/.gitignore"), "*\n").unwrap();
         fs::write(checkout.join(PHOTO), STANDARD.decode(PNG).unwrap()).unwrap();
         fs::write(checkout.join(NOTE), NOTE_TEXT).unwrap();
-        if completion {
-            commit_completion_control(&checkout, &core.root.join("home"));
-        }
         for relative in [PHOTO, NOTE, MISSING] {
             let ignored = Command::new("git")
                 .current_dir(&checkout)
@@ -203,7 +167,7 @@ impl Draft {
         }
         assert!(!checkout.join(MISSING).exists());
         let note = checkout.join(NOTE).into_os_string().into_string().unwrap();
-        let quoted = format!("'{note}'");
+        let mention = format!("@{}", note.replace(" ", "\\ "));
         let arguments = json!({"file_path": note}).to_string();
         let (send, requests) = mpsc::channel();
         let provider = stand_in::start(MODEL, move |request| {
@@ -212,7 +176,7 @@ impl Draft {
                 && request.path == CHAT
                 && body["model"] == MODEL
                 && user_text_contains(body, READ_NOTE)
-                && user_text_contains(body, &quoted)
+                && user_text_contains(body, &mention)
                 && read_advertised(body)
                 && tool_results(body).next().is_none())
             .then(|| {
@@ -501,21 +465,22 @@ fn check_png_pixels(png: &[u8]) {
 fn image_chip(screen: &str) -> bool {
     screen
         .split_whitespace()
-        .any(|word| word.starts_with("clipboard-") && word.ends_with(".png"))
+        .any(|word| word.starts_with("[clipboard-") && word.ends_with(".png]"))
 }
 
 #[test]
 #[ignore = "needs the two official Qwen Code builds and the ADE-1206 hosted carrier"]
 fn ignored_png_is_in_the_qwen_draft_and_on_the_wire_after_enter() {
     println!("Through the real ADE core: Qwen Code ignored PNG paste");
-    let mut draft = Draft::open(false, false);
+    let mut draft = Draft::open(false);
     draft.paste(&format!("{IMAGE_BEFORE} "));
     draft.show("words before the image paste", |screen| {
         screen.contains(IMAGE_BEFORE)
     });
     let photo = draft.path(PHOTO);
-    draft.paste(&format!("{photo} "));
-    draft.paste(&format!(" {IMAGE_AFTER}"));
+    draft.paste(&photo);
+    draft.show("image chip after the path alone", image_chip);
+    draft.core.types(&draft.tab, &format!(" {IMAGE_AFTER}"));
     draft.show("image chip and both draft markers", |screen| {
         image_chip(screen) && screen.contains(IMAGE_BEFORE) && screen.contains(IMAGE_AFTER)
     });
@@ -551,20 +516,21 @@ fn ignored_png_is_in_the_qwen_draft_and_on_the_wire_after_enter() {
 #[ignore = "needs the two official Qwen Code builds and the ADE-1206 hosted carrier"]
 fn quoted_ignored_note_is_read_by_qwen_after_enter() {
     println!("Through the real ADE core: Qwen Code read_file of an ignored UTF-8 note");
-    let mut draft = Draft::open(true, false);
+    let mut draft = Draft::open(true);
     let note = draft.path(NOTE);
     let quoted = format!("'{note}'");
     draft.paste(&format!("{quoted} "));
     draft.paste(&format!(" {READ_NOTE}"));
-    draft.show("quoted note path and draft words", |screen| {
-        screen.contains(&quoted) && screen.contains(READ_NOTE)
+    let mention = format!("@{}", note.replace(" ", "\\ "));
+    draft.show("Qwen note mention and draft words", |screen| {
+        screen.contains(&mention) && screen.contains(READ_NOTE)
     });
     draft.still_a_draft();
 
     let (request, continuation) = draft.submit(READ_NOTE);
     assert!(
-        user_text_contains(&request, &quoted),
-        "submitted user text contains the quoted path"
+        user_text_contains(&request, &mention),
+        "submitted user text contains the exact Qwen mention"
     );
     assert!(
         !contains_text(&request, NOTE_TEXT),
@@ -595,7 +561,7 @@ fn quoted_ignored_note_is_read_by_qwen_after_enter() {
 #[ignore = "needs the two official Qwen Code builds and the ADE-1206 hosted carrier"]
 fn missing_png_path_stays_text_after_enter() {
     println!("Through the real ADE core: Qwen Code missing PNG path");
-    let mut draft = Draft::open(false, false);
+    let mut draft = Draft::open(false);
     let missing = draft.path(MISSING);
     draft.paste(&format!("{missing} "));
     draft.paste(&format!(" {MISSING_AFTER}"));
@@ -623,42 +589,15 @@ fn missing_png_path_stays_text_after_enter() {
 
 #[test]
 #[ignore = "needs the two official Qwen Code builds and the ADE-1206 hosted carrier"]
-fn file_completion_reports_whether_ignored_files_are_offered() {
-    println!("Through the real ADE core: Qwen Code @ completion of ignored paths");
-    let mut draft = Draft::open(false, true);
-    let ignored = Command::new("git")
-        .current_dir(&draft.checkout)
-        .env("HOME", draft.core.root.join("home"))
-        .args(["check-ignore", "-q", "--", VISIBLE])
-        .status()
-        .unwrap();
-    assert_eq!(
-        ignored.code(),
-        Some(1),
-        "the completion control must be unignored"
-    );
-    for key in QUERY.chars() {
-        draft.core.types(&draft.tab, &key.to_string());
-        thread::sleep(Duration::from_millis(100));
-    }
-    draft.show("typed query and unignored completion control", |screen| {
-        screen.contains(QUERY) && screen.contains(VISIBLE)
+fn two_consecutive_attachments_are_visible_before_enter() {
+    let mut draft = Draft::open(false);
+    let photo = draft.path(PHOTO);
+    let note = draft.path(NOTE);
+    let mention = format!("@{}", note.replace(" ", "\\ "));
+    draft.paste(&format!("{photo} "));
+    draft.paste(&format!("'{note}' "));
+    draft.show("both file insertions in the same draft", |screen| {
+        image_chip(screen) && screen.contains(&mention)
     });
     draft.still_a_draft();
-    let screen = draft.screen();
-    println!("Qwen Code completion after the search settled:\n{screen}");
-    assert!(
-        screen.contains(QUERY) && screen.contains(VISIBLE),
-        "the completion control must remain visible"
-    );
-    let labels = screen.replace("\\ ", " ");
-    println!(
-        "Ignored note offered: {}",
-        labels.contains("ade1206 заметка.txt")
-    );
-    println!(
-        "Ignored PNG offered: {}",
-        labels.contains("ade1206 фото.png")
-    );
-    while draft.receive(Instant::now(), None).is_some() {}
 }
