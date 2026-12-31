@@ -257,8 +257,19 @@ async function tabWalk(page: Page, root: Locator) {
 
 /** Visible controls in `root` smaller than 44 by 44 CSS pixels. */
 function smallControls(root: Locator) {
-  return root.evaluate((element) =>
-    [
+  return root.evaluate(async (element) => {
+    // The pressed tab can still be returning to its full size.
+    const transitions = element
+      .getAnimations({ subtree: true })
+      .filter(
+        (animation) =>
+          animation instanceof CSSTransition &&
+          animation.playState === "running",
+      );
+    await Promise.allSettled(
+      transitions.map((animation) => animation.finished),
+    );
+    return [
       ...element.querySelectorAll<HTMLElement>(
         "a[href], button, textarea, label.choice",
       ),
@@ -278,8 +289,8 @@ function smallControls(root: Locator) {
           height: box.height,
         };
       })
-      .filter((control) => control.width < 44 || control.height < 44),
-  );
+      .filter((control) => control.width < 44 || control.height < 44);
+  });
 }
 
 /** Heading levels on the page that skip one, in order. */

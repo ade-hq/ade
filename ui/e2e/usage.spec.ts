@@ -5360,6 +5360,18 @@ test.describe("ADE-938 limit reads", () => {
       await expect(page.locator(".usage-read").getByRole("status")).toHaveText(
         "читаю…",
       );
+      await button.evaluate(async (element) => {
+        const transitions = element
+          .getAnimations()
+          .filter(
+            (animation) =>
+              animation instanceof CSSTransition &&
+              animation.playState === "running",
+          );
+        await Promise.allSettled(
+          transitions.map((animation) => animation.finished),
+        );
+      });
       expect((await button.boundingBox())?.width).toBe(width);
     },
   );
