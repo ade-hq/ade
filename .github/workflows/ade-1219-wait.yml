@@ -1,0 +1,67 @@
+name: ADE-1219 mailbox wait order
+
+on:
+  push:
+    branches: [real/ade-1219-wait]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Mailbox wait (${{ matrix.mode }}, ${{ matrix.order }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [ordinary, forced]
+        mode: [native, loopback]
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the assigned base and cases-only tree
+        run: |
+          git merge-base --is-ancestor ce560ded63d16ed17cc9083f163ad85ac3a76993 HEAD
+          fixture=crates/ade-core/src/ipc/control/tests/account_plan
+          git diff --exit-code ce560ded63d16ed17cc9083f163ad85ac3a76993 HEAD -- . ":(exclude)$fixture/open_wait.rs" ':(exclude).github/workflows/ade-1219-wait.yml'
+          git diff --check ce560ded63d16ed17cc9083f163ad85ac3a76993 HEAD
+      - name: Prepare hosted dependencies and the embedded test asset
+        run: |
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          mkdir -p ui/dist
+          printf '%s\n' '<!doctype html><title>ADE core fixture</title>' > ui/dist/index.html
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check test types and warnings
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: cargo clippy --locked -p ade-core --tests --features "$FEATURES" -- -D warnings
+      - name: Check the wait before the press
+        env:
+          FEATURES: ${{ matrix.features }}
+          ORDER: ${{ matrix.order }}
+        run: |
+          set -euo pipefail
+          if [[ "$ORDER" == forced ]]; then export ADE1219_FORCE_LOOK=1; fi
+          name=ipc::control::tests::account_plan::open_wait::an_event_wait_for_the_mail_settles_the_press_without_a_restart
+          cargo test --locked -p ade-core --lib --features "$FEATURES" "$name" -- --exact --show-output

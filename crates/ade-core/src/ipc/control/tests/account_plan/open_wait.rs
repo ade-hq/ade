@@ -1704,8 +1704,7 @@ async fn a_turn_started_after_the_unread_row_prevents_a_mailbox_restart() {
 async fn an_event_wait_for_the_mail_settles_the_press_without_a_restart() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = mailbox_window(&core).await;
-    let (pm, _peer, args, launch, _, _listener) =
-        manual_mail_fixture(&core, &mut owner, true).await;
+    let (pm, _peer, args, launch, _, listener) = manual_mail_fixture(&core, &mut owner, true).await;
     let listening = || {
         core.service().mail.waits.takes_mail_now(
             pm["role"]["id"].as_str().unwrap(),
@@ -1713,6 +1712,17 @@ async fn an_event_wait_for_the_mail_settles_the_press_without_a_restart() {
             1,
         )
     };
+    if std::env::var_os("ADE1219_FORCE_LOOK").is_some() {
+        // Force the next 500 ms look to finish even if the runner is busy.
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let mut listener = listener.unwrap();
+        let taken = tokio::time::timeout(BOUND, listener.read())
+            .await
+            .expect("event.wait answers after the letter arrives");
+        assert_eq!(ok(&taken)["state"], "met", "{taken}");
+        assert_eq!(ok(&taken)["messages"][0]["text"], "Read the build result.");
+        println!("event.wait delivered the letter before the press");
+    }
     assert!(listening());
     let reply = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     assert_eq!(
