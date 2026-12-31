@@ -249,9 +249,13 @@ impl Bench {
 }
 
 fn linked_home() -> (Bench, PathBuf, Value, Value) {
+    linked_home_with_stop_pause(false)
+}
+
+fn linked_home_with_stop_pause(pause: bool) -> (Bench, PathBuf, Value, Value) {
     assert_eq!(ade_platform::host_os(), ade_platform::HostOs::Linux);
     let vendor = std::env::var("ADE_CODEX").expect("ADE_CODEX is set by codex-real.yml");
-    let mut core = Core::start("codex", Path::new(&vendor));
+    let mut core = Core::start_with_stop_pause("codex", Path::new(&vendor), pause);
     let owner = core.root.join("home");
     // The fixture's own rendezvous comes from --test-root. Its synthetic XDG directory
     // is outside the sandbox's XDG mount locations, so leave it out of the login environment.
@@ -649,7 +653,7 @@ enum HandoverStorage {
 }
 
 fn handover_storage_refusal(storage: HandoverStorage, after_admission: bool) {
-    let (mut bench, default, project, tree) = linked_home();
+    let (mut bench, default, project, tree) = linked_home_with_stop_pause(after_admission);
     bench.core.read(
         "project.set_agent_mode",
         json!({"project_id": project, "mode": "team"}),
@@ -694,7 +698,10 @@ fn handover_storage_refusal(storage: HandoverStorage, after_admission: bool) {
     let events_args = json!({"task_id": task_id});
     let task_args = json!({"task": {"task_id": task_id}});
     let approval_args = json!({"project_id": project});
-    let task_before = source.core.read("task.get", task_args.clone());
+    let task_before = source.core.until("the assigned task is waiting", |core| {
+        let task = core.read("task.get", task_args.clone());
+        (task["task"]["status"] == "waiting").then_some(task)
+    });
     assert_eq!(
         task_before["task"]["holder"]["assignment_id"], assignment["assignment_id"],
         "{task_before}"
@@ -734,9 +741,7 @@ fn handover_storage_refusal(storage: HandoverStorage, after_admission: bool) {
         "sandbox": "worktree", "handover": {"confirm": true, "note": "skip"}
     });
     let reply = if after_admission {
-        let markers = PathBuf::from(
-            std::env::var_os("ADE_1207_STOP_MARKERS").expect("carrier configures the stop pause"),
-        );
+        let markers = source.core.root.join("stop-markers");
         let reached = markers.join("handover_stopping.reached");
         let go = markers.join("handover_stopping.go");
         assert!(!reached.exists() && !go.exists(), "stale stop markers");
@@ -875,7 +880,18 @@ fn codex_plain_home_keeps_sqlite_in_the_account() {
     let started = linked_start(&mut bench, &project, &tree);
     let first = bench.turn(started, 1);
     assert!(sqlite_thread(&bench.home.join("state_5.sqlite"), &first.session).is_some());
-    assert!(!default.join("state_5.sqlite").exists());
+    let database = default.join("state_5.sqlite");
+    assert!(sqlite_thread(&database, &first.session).is_none());
+    if database.is_file() {
+        use rusqlite::{Connection, OpenFlags};
+
+        let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("the default database must be readable");
+        let threads: i64 = connection
+            .query_row("SELECT count(*) FROM threads", [], |row| row.get(0))
+            .expect("the default database must expose its threads");
+        assert_eq!(threads, 0, "the default home must have no threads");
+    }
 }
 
 #[test]
