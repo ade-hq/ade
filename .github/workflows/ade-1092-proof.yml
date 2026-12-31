@@ -1,0 +1,76 @@
+name: ADE-1092 restart confirmation press proof
+
+on:
+  push:
+    branches: [real/ade-1092-confirm]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BASE: fdf25b997bae12334e65e7fa39cafa071c974eea
+
+jobs:
+  night:
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [webkit, chromium]
+        spec: [start-account]
+    name: ADE-1092 ${{ matrix.engine }} (${{ matrix.spec }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_BROWSER_NIGHT: "true"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the source matches the assigned base
+        run: |
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          git diff --check "$BASE" HEAD
+          git diff --exit-code HEAD^ HEAD -- . ':(exclude).github/workflows/ade-1092-proof.yml'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public tree
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Check types
+        run: bun run types
+      - name: Build selected page
+        run: bun run build
+      - name: Install Playwright
+        run: node node_modules/@playwright/test/cli.js install --with-deps ${{ matrix.engine }}
+      - name: Run both confirmation press cases
+        run: |
+          mkdir -p artifacts/ade-1092
+          sed '/grepInvert: .*@/d' ui/playwright.config.ts > ui/ade-1092-proof.config.ts
+          test "$(diff -U0 ui/playwright.config.ts ui/ade-1092-proof.config.ts | grep -c '^- .*grepInvert: .*@')" = 2
+          files=("ui/e2e/${{ matrix.spec }}.spec.ts")
+          filter='ADE-1092 restart confirmation requires a fresh press'
+          expected=2
+          node node_modules/@playwright/test/cli.js test "${files[@]}" --config=ui/ade-1092-proof.config.ts --project=${{ matrix.engine }} \
+            --grep "$filter" --workers=1 --retries=0 --reporter=line --trace=retain-on-failure \
+            --output=artifacts/ade-1092/frames |& tee artifacts/ade-1092/payer.log
+          grep -F "$expected passed" artifacts/ade-1092/payer.log
+          if grep -E '[1-9][0-9]* skipped' artifacts/ade-1092/payer.log; then exit 1; fi
+      - name: Upload full probe logs and failure traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1092-proof-${{ matrix.engine }}-${{ matrix.spec }}
+          path: artifacts/ade-1092/
+          if-no-files-found: ignore
