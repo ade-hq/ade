@@ -546,7 +546,7 @@ The finish of 2.2 stops an agent that did its job. Without more, its tab looks l
 2. The exit is not a failure: its `reason` is neither `spawn_failed` nor `core_crash`, and where the reason is `exited`, the status is neither a signal nor a non-zero code. A stop by adehq has the reason `closed`, whatever its status.
 3. The role's latest assignment, by its start and whatever its purpose, is a `work` or `review` assignment that ended `returned` or `reviewed`.
 4. That assignment's last generation is this terminal and generation. A person who starts the agent again after the hand-in and stops it sees a stopped agent.
-5. No person's stop is on record for the role (`role_person_stops`), and the role has no open assignment.
+5. A person's stop (`role_person_stops`) hides the hand-in only when it was recorded before that terminal's exit; a mark set later stopped nothing and the words stay. The role has no open assignment.
 
 | Member | Value |
 | --- | --- |
@@ -556,13 +556,14 @@ The finish of 2.2 stops an agent that did its job. Without more, its tab looks l
 | `round` | beside `verdict` the receipt's `round` (5.2), so the tab and the task name one number; else the assignment's `attempt` (2.5) |
 | `at` | the end of the assignment, not of the process |
 | `dispatch_queued` | `true` while a next dispatch waits for the role (2.2), else omitted |
+| `person_stop` | `true` while a person's stop is on record for the role, which also holds its queue, else omitted |
 
-It goes to connections with the `agents` feature. The core publishes `terminal.updated` when the field comes or goes while the terminal stays: after the exit, when an assignment opens for the role, when a person's stop is recorded or cleared, and when a dispatch for the role is queued or settled. A client that does not know the field shows the stopped agent as before.
+It goes to connections with the `agents` feature. The core publishes `terminal.updated` when the field comes, goes or changes while the terminal stays: after the exit, when an assignment opens for the role, when a person's stop is recorded or cleared, and when a dispatch for the role is queued or settled. A client that does not know the field shows the stopped agent as before.
 
 **What the views do.** They use the words of 9.2 only while the tab has no `restore_limit`, no `refused_starts` and no wait but `unread`. A limit or a refused start keeps the look it has today. So does every terminal without the field: a failure, a stop by a person, a lost tab.
 
 - The words stand in place of «Остановлен» wherever a role's state is named, and on the card in the middle of the tab, with the round, the time `at` and the quiet line.
-- Without `dispatch_queued` the card has the quiet line. With it the quiet line is left out, and a waiting line that the tab shows today stays.
+- Without `dispatch_queued` and `person_stop` the card has the quiet line. With either the quiet line is left out, and a waiting line that the tab shows today stays.
 - «Показать вывод» comes first, and «Запустить» (or «Продолжить», by today's rule) is a quiet second action.
 - The lines about who pays and what a start costs stay wherever they show today.
 - «Обзор» gets no new row.

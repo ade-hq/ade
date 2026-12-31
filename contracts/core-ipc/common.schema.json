@@ -2165,10 +2165,10 @@
     },
     "TerminalState": { "enum": ["starting", "running", "exited", "lost", "closed"] },
     "HandedIn": {
-      "description": "The role's latest task ended by its own return or verdict and nothing has happened to the role since (tasks.md 2.8). round is the receipt's round beside verdict, else the assignment's attempt. at is when the assignment ended, not the process. dispatch_queued: a next dispatch waits for the role; omitted otherwise.",
+      "description": "The role's latest task ended by its own return or verdict and nothing has happened to the role since (tasks.md 2.8). round is the receipt's round beside verdict, else the assignment's attempt. at is when the assignment ended, not the process. dispatch_queued: a next dispatch waits for the role; person_stop: a person's stop is on record for the role; each omitted otherwise.",
       "oneOf": [
-        { "type": "object", "required": ["purpose", "result", "round", "at"], "properties": { "purpose": { "description": "review here: the reviewer gave the task back with task.return, without a verdict.", "enum": ["work", "review"] }, "result": { "enum": ["ready", "blocked", "declined"] }, "round": { "type": "integer", "minimum": 1 }, "at": { "$ref": "#/$defs/Timestamp" }, "dispatch_queued": { "const": true } }, "additionalProperties": false },
-        { "type": "object", "required": ["purpose", "verdict", "round", "at"], "properties": { "purpose": { "const": "review" }, "verdict": { "enum": ["approve", "changes"] }, "round": { "type": "integer", "minimum": 1 }, "at": { "$ref": "#/$defs/Timestamp" }, "dispatch_queued": { "const": true } }, "additionalProperties": false }
+        { "type": "object", "required": ["purpose", "result", "round", "at"], "properties": { "purpose": { "description": "review here: the reviewer gave the task back with task.return, without a verdict.", "enum": ["work", "review"] }, "result": { "enum": ["ready", "blocked", "declined"] }, "round": { "type": "integer", "minimum": 1 }, "at": { "$ref": "#/$defs/Timestamp" }, "dispatch_queued": { "const": true }, "person_stop": { "const": true } }, "additionalProperties": false },
+        { "type": "object", "required": ["purpose", "verdict", "round", "at"], "properties": { "purpose": { "const": "review" }, "verdict": { "enum": ["approve", "changes"] }, "round": { "type": "integer", "minimum": 1 }, "at": { "$ref": "#/$defs/Timestamp" }, "dispatch_queued": { "const": true }, "person_stop": { "const": true } }, "additionalProperties": false }
       ]
     },
     "Terminal": {

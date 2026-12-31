@@ -4677,6 +4677,7 @@ export type Common_HandedIn =
       round: number;
       at: Common_Timestamp;
       dispatch_queued?: true;
+      person_stop?: true;
     }
   | {
       purpose: "review";
@@ -4684,6 +4685,7 @@ export type Common_HandedIn =
       round: number;
       at: Common_Timestamp;
       dispatch_queued?: true;
+      person_stop?: true;
     };
 
 export type Common_Background = {

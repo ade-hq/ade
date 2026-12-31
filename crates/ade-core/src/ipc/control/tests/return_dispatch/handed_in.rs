@@ -436,6 +436,36 @@ async fn a_persons_stop_hides_the_hand_in() {
     assert!(stopped.get("handed_in").is_none(), "{stopped}");
 }
 
+/// A close without restore records a person's stop on every role with a tab. Here the worker had
+/// exited before it, so the stop stopped nothing of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_without_restore_after_the_exit_keeps_the_hand_in() {
+    let mut core = start();
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let work = finished(&core, &mut owner, &mut planner).await;
+    // The close has nothing to stop, so it does not wait for an agent to come to rest.
+    owner_stop(&mut owner, &planner.pm).await;
+    owner_stop(&mut owner, &planner.lead).await;
+    let mut expected = tab(&mut owner, &work.worker).await["handed_in"].clone();
+    assert_eq!(expected["result"], "ready", "{expected}");
+
+    let closed = owner
+        .mutation(
+            "core.prepare_window_close",
+            json!({"restore":false}),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(ok(&closed)["stopped"], json!([]), "{closed}");
+    core.restart();
+    let mut owner = core.owner().await;
+
+    // The mark holds the role's queue, so the tab no longer promises another start.
+    expected["person_stop"] = json!(true);
+    assert_eq!(tab(&mut owner, &work.worker).await["handed_in"], expected);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_open_next_assignment_hides_the_hand_in() {
     let core = start();

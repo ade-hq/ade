@@ -351,6 +351,8 @@ pub struct HandedIn {
     pub at: Timestamp,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dispatch_queued: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person_stop: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

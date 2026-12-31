@@ -1101,8 +1101,8 @@ impl Store {
     }
 
     /// The role's latest assignment, where it ended by the role's own return or verdict, this
-    /// generation was its last, and neither a person's stop nor an open assignment followed
-    /// (tasks.md 2.8, conditions 3 to 5).
+    /// generation was its last, and no open assignment followed. A person's stop hides it only
+    /// when recorded before this generation's exit (tasks.md 2.8, conditions 3 to 5).
     pub(crate) fn handed_in(
         &self,
         role: &str,
@@ -1113,7 +1113,8 @@ impl Store {
             &self.connection,
             "SELECT a.purpose, a.attempt, a.\"end\" AS ending, r.round, r.verdict,
                  EXISTS (SELECT 1 FROM task_dispatch_queue
-                     WHERE target_role_id = ?1 AND state = 'queued') AS queued
+                     WHERE target_role_id = ?1 AND state = 'queued') AS queued,
+                 EXISTS (SELECT 1 FROM role_person_stops WHERE role_id = ?1) AS person_stop
              FROM (SELECT * FROM task_assignments WHERE role_id = ?1
                    ORDER BY started_at DESC, id DESC LIMIT 1) a
              LEFT JOIN review_receipts r ON r.task_id = a.task_id AND r.assignment_id = a.id
@@ -1124,7 +1125,9 @@ impl Store {
                     ORDER BY started_at DESC, terminal_id DESC, generation DESC LIMIT 1)
                AND NOT EXISTS (SELECT 1 FROM task_assignments
                     WHERE role_id = ?1 AND ended_at IS NULL)
-               AND NOT EXISTS (SELECT 1 FROM role_person_stops WHERE role_id = ?1)",
+               AND NOT EXISTS (SELECT 1 FROM role_person_stops s
+                    JOIN generations g ON g.terminal_id = ?2 AND g.n = ?3
+                    WHERE s.role_id = ?1 AND s.stopped_at <= g.ended_at)",
             params![role, terminal, integer(generation)?],
             |row| {
                 let end: TaskAssignmentEnd = from_json(row, "ending")?;
@@ -1143,6 +1146,7 @@ impl Store {
                     round: unsigned(round)?,
                     at: end.at,
                     dispatch_queued: row.get("queued")?,
+                    person_stop: row.get("person_stop")?,
                 })
             },
         )
