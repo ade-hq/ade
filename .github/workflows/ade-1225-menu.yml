@@ -1,0 +1,55 @@
+name: ADE-1225 role menu placement
+
+on:
+  push:
+    branches: [real/ade-1225-menu]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  SPEC: ui/e2e/role-tab.spec.ts
+  CASE: "role menu during a state change.*Restart says why it waits, and runs in the same menu once the session is ready$"
+  WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+
+jobs:
+  measure:
+    name: WebKit role menu geometry
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Check the assigned base and the probe paths
+        run: |
+          base=c7580c7807b16e4cf4023e70172fd97911c75e54
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" HEAD -- . ":(exclude)$SPEC" ":(exclude)ui/src/shell/MoreMenu.tsx" ":(exclude)ui/src/core/RoleTabHeader.tsx" ':(exclude).github/workflows/ade-1225-menu.yml'
+          git diff --check "$base" HEAD
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Check types
+        run: bun run types
+      - name: Build the instrumented page
+        run: bun run build
+      - name: Install Playwright engines
+        run: node node_modules/@playwright/test/cli.js install --with-deps webkit
+      - name: Measure the open menu across live updates
+        run: |
+          node node_modules/@playwright/test/cli.js test "$SPEC" --project=webkit \
+            --grep "$CASE" --workers=2 --retries=0 --repeat-each=150 --max-failures=1 --reporter=line

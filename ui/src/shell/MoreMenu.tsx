@@ -35,7 +35,7 @@ export function placeUnder(
     () => (open() ? { expanded: expanded?.() } : undefined),
     (state) => {
       if (!state) return;
-      const place = () => {
+      const place = (event?: Event | number) => {
         const button = toggle();
         const box = panel();
         if (!button || !box) return;
@@ -96,6 +96,22 @@ export function placeUnder(
         box.style.left = `${Math.max(margin, left)}px`;
         box.style.top = `${top}px`;
         box.style.maxBlockSize = `${limit}px`;
+        if (fixedWhileOpen) {
+          console.log(
+            "ADE-1225 " +
+              JSON.stringify({
+                at: performance.now(),
+                reason:
+                  typeof event === "number"
+                    ? "frame"
+                    : (event?.type ?? "effect"),
+                expanded: state.expanded,
+                innerHeight,
+                anchor: at.toJSON(),
+                panel: box.getBoundingClientRect().toJSON(),
+              }),
+          );
+        }
       };
       place();
       window.addEventListener("resize", place);

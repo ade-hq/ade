@@ -2559,7 +2559,22 @@ function createRoleTab(props: RoleTabHeaderProps) {
         menuPanel.scrollTop;
       if (rowsAt === undefined)
         menuScroll = { at: menuPanel.scrollTop, forLine: 0 };
-      else if (at !== rowsAt) growAbove(menuPanel, at - rowsAt, menuScroll);
+      else if (at !== rowsAt) {
+        const before = menuPanel.getBoundingClientRect().top;
+        growAbove(menuPanel, at - rowsAt, menuScroll);
+        console.log(
+          "ADE-1225 " +
+            JSON.stringify({
+              at: performance.now(),
+              reason: "growAbove",
+              innerHeight,
+              delta: at - rowsAt,
+              anchor: menuButton?.getBoundingClientRect().toJSON(),
+              before,
+              after: menuPanel.getBoundingClientRect().top,
+            }),
+        );
+      }
       rowsAt = at;
     },
   );

@@ -2304,6 +2304,28 @@ test.describe("role menu during a state change", () => {
   test("Restart says why it waits, and runs in the same menu once the session is ready", async ({
     page,
   }) => {
+    const round = test.info().repeatEachIndex;
+    page.on("console", (entry) => {
+      if (entry.text().startsWith("ADE-1225 "))
+        console.log(round, entry.text());
+    });
+    await page.addInitScript(() => {
+      const record = (event: Event) => {
+        const anchor =
+          document.querySelector(".role-tab-menu")?.previousElementSibling;
+        console.log(
+          "ADE-1225 " +
+            JSON.stringify({
+              at: performance.now(),
+              reason: event.type,
+              innerHeight,
+              anchor: anchor?.getBoundingClientRect().toJSON(),
+            }),
+        );
+      };
+      window.addEventListener("resize", record);
+      window.addEventListener("click", record, true);
+    });
     await page.setViewportSize({ width: 390, height: 844 });
     await addCoreBridge(page, coreBridge, {
       project,
@@ -2326,6 +2348,7 @@ test.describe("role menu during a state change", () => {
     await expect(restart).toHaveAccessibleDescription(waits);
     await expect(menu.getByText(waits, { exact: true })).toBeVisible();
     const { rows } = await actionMenuLayout(menu);
+    console.log(round, "before", rows[0]?.row.y);
     await page.evaluate((next) => {
       const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
         terminal: Common_Terminal,
@@ -2334,7 +2357,9 @@ test.describe("role menu during a state change", () => {
     }, resumable);
     await expect(restart).toBeEnabled();
     await expect(restart).toHaveAccessibleDescription("");
-    expect((await actionMenuLayout(menu)).rows).toEqual(rows);
+    const after = await actionMenuLayout(menu);
+    console.log(round, "after", after.rows[0]?.row.y);
+    expect(after.rows).toEqual(rows);
     await restart.click();
     await expect(
       header.getByRole("group", { name: "Прервать работу агента?" }),
