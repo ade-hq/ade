@@ -174,6 +174,10 @@ class Terminal:
         _, writable, _ = select.select([], [self.fd], [], 2)
         assert writable and os.write(self.fd, raw) == len(raw), "incomplete PTY write"
 
+    def paste(self, text):
+        # Explicit paste clears Codex's burst detector before a separate Enter.
+        self.write(f"\x1b[200~{text}\x1b[201~")
+
     def view(self):
         return "\n".join(line.rstrip() for line in self.screen.display).strip("\n")
 
@@ -372,7 +376,7 @@ trust_level = "trusted"
             terminal.write("\r")
             self.wait("hook review has cleared", lambda: TRUST not in terminal.view())
         self.wait("vendor composer", lambda: terminal.composer().startswith("›"))
-        terminal.write(SEED)
+        terminal.paste(SEED)
         self.wait("seed in composer", lambda: SEED in terminal.composer())
         terminal.write("\r")
         self.live_thread = self.thread()
@@ -460,7 +464,7 @@ trust_level = "trusted"
 
     def draft(self):
         term = self.terminal
-        term.write(DRAFT)
+        term.paste(DRAFT)
         self.wait("exact unsubmitted text", lambda: term.composer() == f"› {DRAFT}")
         at_end = term.screen.cursor.x
         term.write(b"\x1b[D" * len("RIGHT"))
@@ -470,7 +474,7 @@ trust_level = "trusted"
         term = self.terminal
         self.wait("intact text and cursor after mail", lambda:
                   term.composer() == f"› {DRAFT}" and term.screen.cursor.x == cursor)
-        term.write("_cursor_")
+        term.paste("_cursor_")
         self.wait("cursor insertion in preserved draft", lambda: term.composer() == f"› {EDITED}")
         term.write("\r")
         exact(self.request(number), EDITED)
@@ -484,7 +488,7 @@ def queue(scene, race):
     scene.cleanup.callback(rpc.close)
     scene.quiet(1)
     if race:
-        term.write(RACE)
+        term.paste(RACE)
         scene.wait("racing draft in composer", lambda: RACE in term.composer())
         pending = rpc.enqueue(thread)
         term.write("\r")
@@ -560,7 +564,7 @@ def held_stop(scene, case):
         scene.quiet(3)
         scene.delivered(EDITED)
     elif case == "stop-submit":
-        term.write(PERSON)
+        term.paste(PERSON)
         scene.wait("exact person input in composer", lambda: PERSON in term.composer())
         enter = time.monotonic()
         term.write("\r")
@@ -579,7 +583,7 @@ def held_stop(scene, case):
         scene.quiet(2)
         scene.delivered(PERSON)
     else:
-        term.write("/status")
+        term.paste("/status")
         scene.wait("local status menu selection",
                    lambda: "show current session configuration and token usage" in term.view())
         term.write("\r")
