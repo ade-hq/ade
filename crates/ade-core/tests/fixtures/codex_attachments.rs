@@ -253,14 +253,26 @@ impl Draft {
         println!(
             "Responses request #{number} {phase}: images={images}, draft_markers={markers:?}, warmup={warmup}, note_result={note_result}"
         );
+        if let Some(fields) = request.as_object() {
+            let keys: Vec<_> = fields.keys().collect();
+            println!("  request keys={keys:?}");
+        }
+        if let Some(tools) = request["tools"].as_array() {
+            println!("  top-level tools");
+            print_tool_schema(tools, 4);
+        }
         if let Some(items) = request["input"].as_array() {
             for (index, item) in items.iter().enumerate() {
+                let kind = item["type"].as_str();
                 let images = image_parts(item);
                 let markers = draft_markers(item);
                 let warmup = contains_text(item, WARMUP);
                 println!(
-                    "  input[{index}]: images={images}, draft_markers={markers:?}, warmup={warmup}"
+                    "  input[{index}]: type={kind:?}, images={images}, draft_markers={markers:?}, warmup={warmup}"
                 );
+                if let Some(tools) = item["tools"].as_array() {
+                    print_tool_schema(tools, 4);
+                }
             }
         }
         if !after_enter {
@@ -445,11 +457,6 @@ fn quoted_ignored_note_is_read_by_codex_after_enter() {
                 .is_some_and(|text| text.contains(&quoted(NOTE)))
     }));
     assert!(parts.iter().all(|part| part["type"] != "input_image"));
-    match request["tools"].as_array() {
-        Some(tools) if !tools.is_empty() => print_tool_schema(tools, 0),
-        Some(_) => println!("submitted note tools array is empty"),
-        None => println!("submitted note has no tools array"),
-    }
     assert!(
         read_note(&request).is_some(),
         "Codex must offer a shell tool"
