@@ -1522,6 +1522,7 @@ export function createProjectTerminals(
     attemptedAgent,
     attemptedLaunch,
     launchResolutionRetry,
+    refreshLaunchResolution,
     relaunch,
     relaunchMode(
       args: Args<"agent.relaunch">,

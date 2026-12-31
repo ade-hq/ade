@@ -820,7 +820,7 @@ for (const [width, height] of [
         path: info.outputPath(`ade-906-ru-${width}-paid-start.png`),
         animations: "disabled",
       });
-      if (width === 390) {
+      if (width === 390 || width === 800) {
         await opener(page, tab).click();
         const heading = page.locator(".role-view-terminal .stopped-role");
         const cost = heading.getByText(paid, { exact: true });
@@ -838,10 +838,11 @@ for (const [width, height] of [
         await expect(tabStart).toBeInViewport({ ratio: 1 });
         await expect(cost).toBeInViewport({ ratio: 1 });
         await shot(page, {
-          path: info.outputPath("ade-906-ru-390-paid-start-tab.png"),
+          path: info.outputPath(`ade-906-ru-${width}-paid-start-tab.png`),
           animations: "disabled",
         });
 
+        if (width === 800) return;
         const extraPage = await context.newPage();
         try {
           await extraPage.setViewportSize({ width, height });

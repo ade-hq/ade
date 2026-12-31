@@ -1,6 +1,7 @@
-import { createEffect, createMemo, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { sameStamp } from "../data/kept";
 import type { AccountActions } from "../data/projects-source";
+import { CoreError } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import { strings } from "../strings";
 import {
@@ -20,6 +21,7 @@ export type ShownResolution = {
 type Retry = {
   error: unknown;
   previous: ShownResolution;
+  waiting: boolean;
   next?: AccountResolution;
 };
 
@@ -117,6 +119,10 @@ export function createResolutionRetry(
   const [retries, setRetries] = createSignal<ReadonlyMap<string, Retry>>(
     new Map(),
   );
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  onCleanup(() => {
+    for (const timer of timers.values()) clearTimeout(timer);
+  });
   const remember = (role: string, retry: Retry) =>
     setRetries((held) => new Map(held).set(role, retry));
   const retry = (error: unknown) =>
@@ -127,23 +133,38 @@ export function createResolutionRetry(
     const id = changedAccount(error);
     const accounts = actions();
     const role = previous?.request.role_id;
-    if (!id || !previous || !role) return;
-    const pending: Retry = { error, previous };
+    if (!previous || !role) return;
+    if (
+      !id &&
+      !(
+        error instanceof CoreError &&
+        error.payload.details.reason === "account_changed"
+      )
+    )
+      return;
+    clearTimeout(timers.get(role));
+    const pending: Retry = { error, previous, waiting: true };
     remember(role, pending);
-    if (!accounts) return;
     const finish = (next?: AccountResolution) => {
       if (retries().get(role) !== pending) return;
+      clearTimeout(timers.get(role));
+      timers.delete(role);
       const matches =
         accounts === actions() &&
         hasBinding(next) &&
-        next.binding.account_id === id;
-      if (!matches) return;
+        (!id || next.binding.account_id === id);
       remember(role, {
         ...pending,
-        next,
+        waiting: false,
+        next: matches ? next : undefined,
       });
     };
-    void accounts.resolve(previous.request).then(finish, () => undefined);
+    if (!accounts) return finish();
+    timers.set(
+      role,
+      setTimeout(() => finish(), 5_000),
+    );
+    void accounts.resolve(previous.request).then(finish, () => finish());
   }
   return { retry, refresh };
 }
@@ -205,8 +226,10 @@ export function createLegacyResolution(input: {
     actions: AccountActions;
     key: string;
     resolution: AccountResolution;
+    refusal: unknown;
     readAt?: number;
   }>();
+  const [revision, setRevision] = createSignal(0);
   const request = createMemo(
     () =>
       [
@@ -216,6 +239,7 @@ export function createLegacyResolution(input: {
         input.order?.() !== undefined,
         defaultAccount(),
         input.version?.(),
+        revision(),
       ] as const,
     { equals: sameStamp },
   );
@@ -227,13 +251,14 @@ export function createLegacyResolution(input: {
     );
     const args = input.request();
     if (!actions || !key || !args || retry || hasOrder) return;
+    const refusal = input.refusal();
     let active = true;
     void actions.resolve(args).then(
       (resolution) => {
         if (active)
           setAnswer(
             hasBinding(resolution)
-              ? { actions, key, resolution, readAt: performance.now() }
+              ? { actions, key, resolution, refusal, readAt: performance.now() }
               : undefined,
           );
       },
@@ -271,6 +296,14 @@ export function createLegacyResolution(input: {
   };
   return {
     shown,
+    readAgain() {
+      setAnswer(undefined);
+      setRevision((value) => value + 1);
+    },
+    afterRefusal: () =>
+      answer()?.refusal === input.refusal() && answer()?.readAt !== undefined
+        ? shown()
+        : undefined,
     fresh(maxAge: number) {
       const held = answer();
       const at = held?.readAt;
@@ -283,6 +316,6 @@ export function createLegacyResolution(input: {
         ? shown()
         : undefined;
     },
-    retrying: () => retried() !== undefined,
+    retry: retried,
   };
 }

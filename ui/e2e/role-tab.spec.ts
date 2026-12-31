@@ -2237,11 +2237,8 @@ for (const width of [390, 1440]) {
       animations: "disabled",
     });
 
-    // On a phone the open menu can cover the stopped card.
-    if (width === 390)
-      await header
-        .getByRole("button", { name: "Ещё действия" })
-        .press("Escape");
+    // The open menu can cover the stopped card at either width.
+    await header.getByRole("button", { name: "Ещё действия" }).press("Escape");
 
     // ADE-183: «Запустить» starts a new session when Resume is unavailable.
     await page

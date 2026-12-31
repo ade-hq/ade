@@ -8744,6 +8744,240 @@ for (const gesture of ["double click", "held Enter"] as const) {
   );
 }
 
+for (const step of [
+  "held press",
+  "later press",
+  "new answer",
+  "error",
+  "timeout",
+] as const) {
+  test(`ADE-1226 account changed during Start: ${step}`, async ({ page }) => {
+    if (step === "timeout") await page.clock.install();
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      "en",
+      800,
+      {
+        previews: byPlan,
+        unplanned: true,
+        accounts: [legacyIncluded, legacyKey],
+        terminal,
+        roles: [savedLegacyRole(terminal)],
+        refusals: [accountChanged(own, legacyKey)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(legacyIncluded, "client_default"),
+    );
+    await releaseAnswers(page);
+    const start = page.getByRole("button", {
+      name: view.role.start,
+      exact: true,
+    });
+    await expect(start).toHaveAccessibleDescription(
+      `Starts on “${own.label}”, the default account`,
+    );
+    const first = { session: "new", expect_account_id: own.id };
+    const aim = async () => {
+      const box = await start.boundingBox();
+      if (!box) throw new Error("Start is missing");
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    };
+    await holdAnswers(page, "agent.relaunch");
+    await start.click();
+    await answerIsLate(page);
+    await holdAnswers(page, "account.resolve");
+    if (step === "held press") {
+      await aim();
+      await page.mouse.down();
+    }
+    await releaseNextAnswer(page);
+    await answerIsLate(page);
+    if (step === "held press") {
+      await aim();
+      await page.mouse.up();
+    } else if (step === "later press") {
+      await aim();
+      await page.mouse.down();
+      await page.mouse.up();
+    }
+    expect(await view.relaunches()).toMatchObject([first]);
+    const pressed = step === "held press" || step === "later press";
+    if (pressed) {
+      await expect(start).toHaveAttribute("aria-disabled", "true");
+      await expect(start).toBeFocused();
+      expect(await view.relaunches()).toMatchObject([first]);
+    }
+    if (step === "timeout") {
+      await expect(start).toHaveAttribute("aria-disabled", "true");
+      await page.clock.fastForward(5_000);
+    } else {
+      const reads = await receivedTimes(page, "account.resolve");
+      if (step === "error")
+        await page.evaluate(() => {
+          const answers: { refused?: string[] } = Reflect.get(
+            window,
+            "ADE_LATE_ANSWERS",
+          );
+          answers.refused = ["account.resolve"];
+        });
+      else
+        await answerWith(
+          page,
+          "account.resolve",
+          resolvedLaunch(legacyKey, "project"),
+        );
+      await releaseAnswers(page);
+      await expect
+        .poll(() => receivedTimes(page, "account.resolve"))
+        .toBeGreaterThan(reads);
+    }
+    await expect(start).toBeEnabled();
+    await expect(
+      page.locator(".stopped-role [data-launch-account]"),
+    ).toContainText(legacyKey.label);
+    await expect(page.locator(".stopped-role .role-launch-cost")).toHaveText(
+      view.words.paidStart,
+    );
+    if (step !== "error" && step !== "timeout") {
+      await expect(start).toHaveAccessibleDescription(
+        `Starts on “${legacyKey.label}”, the project's account This account is paid: work costs money.`,
+      );
+    }
+    if (pressed) {
+      expect(await view.relaunches()).toMatchObject([first]);
+      return;
+    }
+    await start.click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([
+        first,
+        { session: "new", expect_account_id: legacyKey.id },
+      ]);
+  });
+}
+
+test("ADE-1226 the next plan preview replaces the account named by the refusal", async ({
+  page,
+}) => {
+  await addLateAnswers(page);
+  const terminal = legacyStopped(false);
+  const next = { ...legacyKey, id: chosen.id };
+  const view = await open(
+    page,
+    "en",
+    800,
+    {
+      previews: byPlan,
+      after: { ...byPlan, new: preview(next, "start") },
+      accounts: [own, planned, next],
+      terminal,
+      roles: [savedLegacyRole(terminal)],
+      refusals: [accountChanged(planned, own)],
+    },
+    "terminals",
+    false,
+  );
+  const start = page.getByRole("button", {
+    name: view.role.start,
+    exact: true,
+  });
+  const line = page.locator(".stopped-role [data-launch-account]");
+  await expect(line).toContainText(planned.label);
+  await holdAnswers(page, planOp);
+  await start.click();
+  await answerIsLate(page);
+  await expect(start).toHaveAttribute("aria-disabled", "true");
+  const first = { session: "new", expect_account_id: planned.id };
+  await page.keyboard.press("Enter");
+  expect(await view.relaunches()).toMatchObject([first]);
+  await releaseAnswers(page);
+  await expect(line).toContainText(next.label);
+  await expect(page.locator(".stopped-role .role-launch-cost")).toHaveText(
+    view.words.paidStart,
+  );
+  await expect(start).toBeEnabled();
+  expect(await view.relaunches()).toMatchObject([first]);
+  await start.click();
+  await expect
+    .poll(view.relaunches)
+    .toMatchObject([first, { session: "new", expect_account_id: next.id }]);
+});
+
+test("ADE-1226 a refusal without an account or a previous answer asks again on the next press", async ({
+  page,
+}) => {
+  await addLateAnswers(page, "account.resolve");
+  const terminal = legacyStopped(false);
+  const view = await open(
+    page,
+    "en",
+    800,
+    {
+      previews: byPlan,
+      unplanned: true,
+      accounts: [legacyIncluded, legacyKey],
+      terminal,
+      roles: [savedLegacyRole(terminal)],
+      refusals: [
+        {
+          code: "conflict",
+          details: { reason: "account_changed", account_id: null },
+        },
+      ],
+    },
+    "terminals",
+    false,
+  );
+  const start = page.getByRole("button", {
+    name: view.role.start,
+    exact: true,
+  });
+  await answerIsLate(page);
+  await expect(page.locator(".stopped-role [data-launch-account]")).toHaveCount(
+    0,
+  );
+  await start.click();
+  await expect(page.locator(".launch-refusal")).toBeVisible();
+  const first = { session: "new" };
+  expect(await view.relaunches()).toMatchObject([first]);
+  const reads = await receivedTimes(page, "account.resolve");
+  await answerWith(page, "account.resolve", {});
+  await releaseAnswers(page);
+  await expect
+    .poll(() => receivedTimes(page, "account.resolve"))
+    .toBeGreaterThan(reads);
+  await holdAnswers(page, "account.resolve");
+  await start.click();
+  await answerIsLate(page);
+  expect(await view.relaunches()).toMatchObject([first]);
+  await answerWith(
+    page,
+    "account.resolve",
+    resolvedLaunch(legacyKey, "project"),
+  );
+  await releaseAnswers(page);
+  await expect(start).toHaveAccessibleDescription(
+    `Starts on “${legacyKey.label}”, the project's account This account is paid: work costs money.`,
+  );
+  expect(await view.relaunches()).toMatchObject([first]);
+  await start.click();
+  await expect
+    .poll(view.relaunches)
+    .toMatchObject([
+      first,
+      { session: "new", expect_account_id: legacyKey.id },
+    ]);
+});
+
 for (const paid of [true, false]) {
   test(
     paid
