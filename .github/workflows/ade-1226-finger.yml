@@ -1,0 +1,82 @@
+name: ADE-1226 stopped card
+
+on:
+  push:
+    branches: [real/ade-1226-finger]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  SPEC: ui/e2e/start-account.spec.ts
+  BASE: 30c2b87579561335da6e598b9a992d08f1915762
+
+jobs:
+  finger:
+    name: Show output (${{ matrix.engine }}, ${{ matrix.page }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+        page: [old, repaired]
+    env:
+      ENGINE: ${{ matrix.engine }}
+      PAGE: ${{ matrix.page }}
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the source matches the assigned base
+        run: |
+          git merge-base --is-ancestor "$BASE" HEAD
+          git diff --check "$BASE" HEAD
+          git diff --exit-code "$BASE" HEAD -- . ":(exclude)$SPEC" \
+            ':(exclude)ui/e2e/role-tab.spec.ts' ':(exclude)ui/e2e/roster-start.spec.ts' \
+            ':(exclude)ui/src/core/RoleTabHeader.tsx' ':(exclude)ui/src/core/ProjectTerminals.tsx' \
+            ':(exclude)ui/src/dialogue/dialogue.css' ':(exclude).github/workflows/ade-1226-finger.yml'
+          if [[ "$PAGE" == old ]]; then
+            git restore --source="$BASE" -- ui/src
+            git diff --exit-code "$BASE" -- ui/src
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public tree
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Check types
+        run: bun run types
+      - name: Build selected page
+        run: bun run build
+      - name: Install Playwright engines
+        run: node node_modules/@playwright/test/cli.js install --with-deps chromium webkit
+      - name: Hold Show output while both lines arrive
+        run: |
+          mkdir -p artifacts/ade-1226
+          case='ADE-1226 Show output stays under the pointer'
+          if [[ "$PAGE" == old ]]; then
+            case="$case ru 390$"
+          fi
+          node node_modules/@playwright/test/cli.js test "$SPEC" --project="$ENGINE" \
+            --grep "$case" --workers=1 --retries=0 --reporter=line --trace=retain-on-failure \
+            --output=artifacts/ade-1226/frames |& tee artifacts/ade-1226/press.log
+      - name: Upload full probe logs and failure traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1226-${{ matrix.page }}-${{ matrix.engine }}
+          path: artifacts/ade-1226/
+          if-no-files-found: ignore
