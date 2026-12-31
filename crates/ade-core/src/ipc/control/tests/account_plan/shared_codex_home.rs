@@ -2776,6 +2776,11 @@ mod linked_payer {
         Unlinked,
         NoRow,
         Unreadable,
+        OnlyOwnOpenAi,
+        BothOpenAi,
+        OwnForeign,
+        NeitherRow,
+        OwnUnreadable,
     }
 
     fn write_rollout(path: &Path, session: &str, provider: &str) {
@@ -2818,23 +2823,38 @@ mod linked_payer {
             "the fixture must start with its own rollout"
         );
         let database = default.join("state_5.sqlite");
+        let own_database = account.home.join("state_5.sqlite");
         match history {
             History::ForeignRow | History::ForeignRowWithoutRollout => {
                 put_thread(&database, session, "local-ollama");
             }
             History::NoRow => {
                 put_thread(&database, "another-session", "openai");
-                // The configured database has no matching row. The account-local
-                // database must never be consulted, even though it disagrees.
-                put_thread(
-                    &account.home.join("state_5.sqlite"),
-                    session,
-                    "local-ollama",
-                );
+                put_thread(&own_database, session, "local-ollama");
             }
             History::Unreadable => {
                 fs::write(&database, "unreadable payer database").unwrap();
-                put_thread(&account.home.join("state_5.sqlite"), session, "openai");
+                put_thread(&own_database, session, "openai");
+            }
+            History::OnlyOwnOpenAi => {
+                put_thread(&database, "another-session", "openai");
+                put_thread(&own_database, session, "openai");
+            }
+            History::BothOpenAi => {
+                put_thread(&database, session, "openai");
+                put_thread(&own_database, session, "openai");
+            }
+            History::OwnForeign => {
+                put_thread(&database, session, "openai");
+                put_thread(&own_database, session, "local-ollama");
+            }
+            History::NeitherRow => {
+                put_thread(&database, "another-session", "openai");
+                put_thread(&own_database, "another-session", "local-ollama");
+            }
+            History::OwnUnreadable => {
+                put_thread(&database, session, "openai");
+                fs::write(&own_database, "unreadable payer database").unwrap();
             }
             _ => put_thread(&database, session, "openai"),
         }
@@ -2991,7 +3011,16 @@ mod linked_payer {
                 .mutation("agent.relaunch", named, Uuid::now_v7())
                 .await;
             Some(reply)
-        } else if matches!(history, History::NoRow | History::Unreadable) {
+        } else if matches!(
+            history,
+            History::NoRow
+                | History::Unreadable
+                | History::OnlyOwnOpenAi
+                | History::BothOpenAi
+                | History::OwnForeign
+                | History::NeitherRow
+                | History::OwnUnreadable
+        ) {
             fs::remove_file(&limit_file).unwrap();
             account.reading(&core, 20, now() + FIVE_HOURS);
             plan(&core, &project, &[(&account, None)], &[], false);
@@ -3019,9 +3048,10 @@ mod linked_payer {
         );
         assert_eq!(response["error"]["admitted"], false, "{response}");
         assert_eq!(details["account_id"], account.id, "{response}");
+        let offer_id_field = if full { "read_at" } else { "offer_id" };
         assert!(
-            offer["read_at"].is_string(),
-            "expected {offer_key}: {response}"
+            offer[offer_id_field].is_string(),
+            "expected {offer_key}.{offer_id_field}: {response}"
         );
 
         if absent {
@@ -3119,13 +3149,38 @@ mod linked_payer {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn linked_openai_history_can_continue_when_the_readable_database_has_no_row() {
-        payer_at_a_limit(History::NoRow, true, true).await;
+    async fn linked_history_keeps_the_foreign_own_row_when_the_configured_database_has_no_row() {
+        payer_at_a_limit(History::NoRow, true, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn linked_openai_history_warns_and_refuses_when_the_database_cannot_be_read() {
         payer_at_a_limit(History::Unreadable, true, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_payer_with_an_openai_row_only_in_the_account_database() {
+        payer_at_a_limit(History::OnlyOwnOpenAi, true, true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_payer_with_openai_rows_in_both_databases() {
+        payer_at_a_limit(History::BothOpenAi, true, true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_payer_keeps_the_other_provider_when_the_databases_disagree() {
+        payer_at_a_limit(History::OwnForeign, true, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_payer_uses_the_openai_rollout_with_no_row_in_either_database() {
+        payer_at_a_limit(History::NeitherRow, true, true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_payer_warns_when_the_account_database_is_unreadable() {
+        payer_at_a_limit(History::OwnUnreadable, true, false).await;
     }
 
     async fn replacement_at_a_pause(changes: bool) {
