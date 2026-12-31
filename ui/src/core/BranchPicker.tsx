@@ -331,6 +331,7 @@ export function BranchPicker(props: {
       rows.push({
         value: selectedKey(),
         label: label(props.value),
+        title: label(props.value),
         disabled: true,
       });
     }

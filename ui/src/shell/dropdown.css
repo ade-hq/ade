@@ -158,6 +158,12 @@
   user-select: none;
 }
 
+/* A refreshed icon or label can be replaced while a press is held. Keep the
+   option itself as the pointer target for the whole gesture. */
+.dropdown-option > * {
+  pointer-events: none;
+}
+
 .dropdown-option[data-active] {
   background: color-mix(in srgb, var(--text) 8%, transparent);
 }

@@ -776,6 +776,9 @@ test(
     await expect(
       targetList(page).getByRole("option", { name: "main-from-search" }),
     ).toBeVisible();
+    await expect(
+      targetList(page).getByRole("option", { selected: true }),
+    ).toHaveAttribute("title", "removed · origin");
     await search.press("Escape");
     await expect(notice).toBeVisible();
   },
