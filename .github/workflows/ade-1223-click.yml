@@ -1,0 +1,76 @@
+name: ADE-1223 Mouse paste and worker stop
+
+on:
+  push:
+    branches: [real/ade-1223-click]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cases:
+    name: Mouse paste (${{ matrix.arm }}, ${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [native, loopback]
+        arm: [old, fixed]
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the assigned base and named cases
+        run: |
+          git merge-base --is-ancestor b057c2659a773b2fa0928332467ec76ec6b07602 HEAD
+          git diff --exit-code b057c2659a773b2fa0928332467ec76ec6b07602 HEAD -- . ':(exclude)crates/ade-core/src/ipc/control/tests/account_plan/open_wait.rs' ':(exclude)crates/ade-core/src/pty/input.rs' ':(exclude)crates/ade-core/src/pty/line.rs' ':(exclude).github/workflows/ade-1223-click.yml'
+          git diff --check b057c2659a773b2fa0928332467ec76ec6b07602 HEAD
+      - name: Use the original parser only in the old arm
+        if: matrix.arm == 'old'
+        run: git restore --source=b057c2659a773b2fa0928332467ec76ec6b07602 -- crates/ade-core/src/pty/line.rs
+      - name: Prepare hosted dependencies and the embedded test asset
+        run: |
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          mkdir -p ui/dist
+          printf '%s\n' '<!doctype html><title>ADE core fixture</title>' > ui/dist/index.html
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check test types and warnings
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: cargo clippy --locked -p ade-core --tests --features "$FEATURES" -- -D warnings
+      - name: Check each named case
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          result=0
+          for name in \
+            pty::input::return_stop_tests::mouse_paste_presses_invalidate_a_submission_stamp \
+            pty::input::return_stop_tests::enter_in_the_same_write_as_a_mouse_paste_press_proves_no_submission \
+            pty::input::return_stop_tests::viewing_the_terminal_keeps_the_persons_submission_stamp \
+            ipc::control::tests::account_plan::open_wait::a_mouse_paste_after_a_matching_codex_turn_holds_the_worker_stop
+          do
+            echo "Checking $name"
+            cargo test --locked -p ade-core --lib --features "$FEATURES" "$name" -- --exact --show-output || result=1
+          done
+          exit "$result"
