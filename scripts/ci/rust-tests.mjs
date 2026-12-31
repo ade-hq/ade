@@ -49,7 +49,7 @@ const libraryParts = [
     },
     standing: "library-standing",
     standingPaths,
-    beside: ["claude_adapter"],
+    beside: [],
   },
   {
     others: "loopback-library",
@@ -65,7 +65,7 @@ const libraryParts = [
     },
     standing: "loopback-standing",
     standingPaths,
-    beside: ["claude_adapter", "ade_cli"],
+    beside: ["claude_adapter"],
   },
 ];
 // On macOS these library tests use the loopback build. The rest use the workspace build.
