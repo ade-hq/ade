@@ -354,6 +354,7 @@ fn settings_with_source(
         default_model,
         Snapshot {
             rows,
+            codex_image_input: Default::default(),
             source: Source::Configured,
             fetched_at: None,
         },

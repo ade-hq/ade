@@ -124,8 +124,16 @@ impl Reservation<'_> {
     }
 
     pub fn submit_with_activity(
+        self,
+        data: Vec<u8>,
+    ) -> std::result::Result<(InputCompletion, bool), Failure> {
+        self.submit_in_draft(data, None)
+    }
+
+    pub(super) fn submit_in_draft(
         mut self,
         data: Vec<u8>,
+        submissions: Option<u64>,
     ) -> std::result::Result<(InputCompletion, bool), Failure> {
         debug_assert_eq!(data.len(), self.len);
         self.spent = true;
@@ -139,6 +147,15 @@ impl Reservation<'_> {
             if queue.handover_hold {
                 queue.bytes -= self.len;
                 return Err(handover_conflict());
+            }
+            if submissions.is_some_and(|expected| expected != queue.owner.submissions) {
+                queue.bytes -= self.len;
+                return Err(error(
+                    ErrorCode::Conflict,
+                    "The draft was already submitted",
+                    false,
+                    json!({"reason": "attachment_draft"}),
+                ));
             }
             let activity = queue.owner_input(&data);
             queue.input.push_back(Item {
@@ -309,6 +326,10 @@ impl Writer {
 
     pub fn stop(&self) {
         self.finish(ended(0), false);
+    }
+
+    pub(super) fn is_stopped(&self) -> bool {
+        self.state.lock().expect("PTY input poisoned").end.is_some()
     }
 
     pub fn owner_input(&self) -> OwnerInput {

@@ -1,0 +1,738 @@
+//! Owner uploads through the live IPC dispatcher and the Codex PTY input queue.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+
+use super::*;
+use crate::{
+    agents::ReportOutcome,
+    homes::codex_process::{ProcessStamp, Recorded},
+    wire::agents::ReportArgs,
+};
+
+const OP: &str = "attachment.put";
+const MODEL: &str = "fixture-vision-model";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfixture content";
+
+type Writes = mpsc::Receiver<Vec<u8>>;
+
+fn git(core: &Core, park: Option<GitPause>) {
+    let root = core.root.path().canonicalize().unwrap().join("team");
+    core.machine.register_program(
+        core.root.path().join("bin/git"),
+        Arc::new(move |ctx, args| {
+            let last = args.last().map(String::as_str);
+            if args.iter().any(|arg| arg == "check-ignore") {
+                if let Some(pause) = &park
+                    && last.is_some_and(|name| name.ends_with(".txt"))
+                {
+                    let _ = pause.entered.send(());
+                    while !pause.release.load(Ordering::Acquire) {
+                        if !matches!(ctx.sleep(Duration::from_millis(5)), Ok(None)) {
+                            return;
+                        }
+                    }
+                }
+                ctx.exit(0);
+                return;
+            }
+            let output = match last {
+                Some("--version") => "git version 2.49.0\n".to_owned(),
+                Some("--show-toplevel") => format!("{}\n", root.display()),
+                Some("--git-common-dir") => format!("{}\n", root.join(".git").display()),
+                Some("origin") => "https://github.com/example/team.git\n".to_owned(),
+                _ if args.iter().any(|arg| arg == "ls-files") => String::new(),
+                _ => {
+                    ctx.exit(1);
+                    return;
+                }
+            };
+            if !output.is_empty() {
+                ctx.write_out(output.as_bytes()).unwrap();
+            }
+            ctx.exit(0);
+        }),
+    );
+}
+
+struct GitPause {
+    entered: mpsc::Sender<()>,
+    release: Arc<AtomicBool>,
+}
+
+fn codex(core: &Core) -> (mpsc::Receiver<(u32, String)>, Writes) {
+    let binary = core.root.path().join("bin/codex");
+    fs::write(&binary, "fixture Codex executable").unwrap();
+    let (launched, launches) = mpsc::channel();
+    let (written, writes) = mpsc::channel();
+    core.machine.register_program(
+        binary,
+        Arc::new(move |ctx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"codex-cli 0.180.0\n").unwrap();
+                return;
+            }
+            let server = args.last().is_some_and(|arg| arg == "app-server");
+            if !server {
+                launched
+                    .send((ctx.pid(), Uuid::now_v7().to_string()))
+                    .unwrap();
+            }
+            let mut lines = Vec::new();
+            loop {
+                match ctx.next_event(true, BOUND) {
+                    Ok(Event::Input(bytes)) if !server => {
+                        if written.send(bytes).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(Event::Input(bytes)) => {
+                        lines.extend(bytes);
+                        while let Some(end) = lines.iter().position(|byte| *byte == b'\n') {
+                            let line: Vec<_> = lines.drain(..=end).collect();
+                            let message: Value = serde_json::from_slice(&line).unwrap();
+                            let result = match message["method"].as_str() {
+                                Some("initialize") => json!({"userAgent":"fixture"}),
+                                Some("account/read") => json!({"requiresOpenaiAuth":true,
+                                    "account":{"type":"chatgpt","planType":"plus"}}),
+                                Some("account/rateLimits/read") => json!({"rateLimits":{
+                                    "limitId":"codex","primary":{"usedPercent":20,
+                                    "windowDurationMins":300,"resetsAt":now()/1000+3600}}}),
+                                Some("config/read") => json!({"config":{}}),
+                                _ => continue,
+                            };
+                            let frame = json!({"id":message["id"],"result":result});
+                            if ctx.write_out(format!("{frame}\n").as_bytes()).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    Ok(Event::Tick | Event::Resize(_)) => {}
+                    _ => return,
+                }
+            }
+        }),
+    );
+    (launches, writes)
+}
+
+async fn call(client: &mut Client, op: &str, args: Value) -> Value {
+    client.id += 1;
+    client
+        .send(&json!({"t":"req","id":client.id,"op":op,"args":args}))
+        .await;
+    tokio::time::timeout(BOUND, async {
+        loop {
+            let size = client.stream.read_u32().await.unwrap();
+            let kind = client.stream.read_u8().await.unwrap();
+            let mut bytes = vec![0; usize::try_from(size - 1).unwrap()];
+            client.stream.read_exact(&mut bytes).await.unwrap();
+            if kind == 0 {
+                let frame: Value = serde_json::from_slice(&bytes).unwrap();
+                if frame["t"] == "res" && frame["id"] == client.id {
+                    return frame;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{op} did not reply"))
+}
+
+async fn window(core: &Core) -> Client {
+    let (client, welcome) = core
+        .hello(core.owner_pid, None, &[FEATURES, &["attachments"]].concat())
+        .await;
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("attachments"))
+    );
+    client
+}
+
+struct Tab {
+    launch: Value,
+    terminal: Value,
+    project: String,
+    stream: Value,
+    writes: Writes,
+    root: PathBuf,
+    home: PathBuf,
+    pid: u32,
+}
+
+impl Tab {
+    async fn start(
+        core: &Core,
+        owner: &mut Client,
+        modalities: Option<Value>,
+        working: bool,
+    ) -> Self {
+        let (launches, writes) = codex(core);
+        let project = core.project("team");
+        let account = owner
+            .mutation(
+                "account.create",
+                json!({
+                    "client":"codex","kind":"subscription","label":"Fixture Codex","overage":"none"
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        let account = &ok(&account)["account"];
+        let home = PathBuf::from(account["home"]["canonical_path"].as_str().unwrap());
+        let mut model = json!({"slug":MODEL,"visibility":"list",
+            "supported_reasoning_levels":[{"effort":"high"}]});
+        if let Some(modalities) = modalities {
+            model["input_modalities"] = modalities;
+        }
+        fs::write(
+            home.join("fixture-models.json"),
+            json!({"models":[model]}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            home.join("config.toml"),
+            "model_catalog_json = 'fixture-models.json'\n",
+        )
+        .unwrap();
+        let response = owner.mutation("agent.start", json!({
+            "project_id":project, "role":{"key":"worker","title":"Worker"}, "client":"codex",
+            "account_id":account["id"], "model":MODEL, "effort":"high",
+            "cwd":{"kind":"project"}, "control":{"set":"worker"},
+        }), Uuid::now_v7()).await;
+        let launch = ok(&response).clone();
+        let terminal = launch["terminal"].clone();
+        let (pid, session) = launches.recv_timeout(BOUND).unwrap();
+        let host = ProcessStamp { pid, start: 1 };
+        let terminal_id = terminal["id"].as_str().unwrap();
+        let service = core.service();
+        assert!(
+            service
+                .pty
+                .test_set_prompt_codex_host(terminal_id, Recorded::Native(host))
+        );
+        let payload = json!({"session_id":session,"source":"startup"});
+        let report: ReportArgs = serde_json::from_value(json!({
+            "terminal_id":terminal["id"], "generation":terminal["generation"], "source":"codex_hook",
+            "event":"SessionStart", "payload":payload, "payload_bytes":payload.to_string().len(),
+            "truncated":false,"host":{"pid":pid,"start":host.start},
+        })).unwrap();
+        assert!(matches!(
+            service.pty.adapter_report(&service, &report, Some(host)),
+            ReportOutcome::Accepted
+        ));
+
+        if working {
+            let folder = home.join("sessions/2026/12/31");
+            fs::create_dir_all(&folder).unwrap();
+            let meta =
+                json!({"type":"session_meta","payload":{"id":session,"model_provider":"openai"}});
+            let running = json!({"timestamp":crate::supervisor::timestamp(now()),"type":"event_msg",
+                "payload":{"type":"task_started","turn_id":"fixture-turn"}});
+            fs::write(
+                folder.join(format!("rollout-2026-12-31T00-00-00-{session}.jsonl")),
+                format!("{meta}\n{running}\n"),
+            )
+            .unwrap();
+        }
+        let expected = if working { "running" } else { "waiting_input" };
+        tokio::time::timeout(BOUND, async {
+            loop {
+                let response = owner.req("terminal.list", json!({})).await;
+                let tabs = ok(&response)["terminals"].as_array().unwrap();
+                if tabs
+                    .iter()
+                    .any(|tab| tab["id"] == terminal["id"] && tab["agent"]["state"] == expected)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("Codex tab did not show {expected}"));
+        let attached = call(
+            owner,
+            "terminal.attach",
+            json!({"terminal_id":terminal["id"],"mode":"control"}),
+        )
+        .await;
+        let stream = ok(&attached)["stream"].clone();
+        Self {
+            launch,
+            terminal,
+            project,
+            stream,
+            writes,
+            root: core.root.path().join("team"),
+            home,
+            pid,
+        }
+    }
+
+    fn begin(&self, files: Value) -> Value {
+        json!({"action":"begin","project_id":self.project,"terminal_id":self.terminal["id"],
+            "expect_generation":self.terminal["generation"],"surface":"terminal","files":files})
+    }
+
+    async fn draft(&self, owner: &mut Client, text: &[u8]) {
+        let reply = call(
+            owner,
+            "terminal.input",
+            json!({"stream":self.stream,
+            "expect_generation":self.terminal["generation"],"data":STANDARD.encode(text)}),
+        )
+        .await;
+        assert_eq!(ok(&reply)["written"], text.len());
+        assert_eq!(self.writes.recv_timeout(BOUND).unwrap(), text);
+    }
+
+    fn insert(&self, upload: &Value, explicit: bool, path_only: bool) -> Value {
+        json!({"action":"insert","upload_id":upload,"index":0,"stream":self.stream,
+            "expect_generation":self.terminal["generation"],"explicit":explicit,"path_only":path_only})
+    }
+
+    fn expect_paste(&self, reply: &Value, receipt: &Value, path_only: bool) {
+        let path = receipt["path"].as_str().unwrap().replace('\'', "'\\''");
+        let quoted = format!("'{path}'");
+        let text = if path_only {
+            format!("`{quoted}`")
+        } else {
+            quoted
+        };
+        let expected = format!("\x1b[200~{text}\x1b[201~ ");
+        assert_eq!(ok(reply)["written"], expected.len());
+        let actual = self.writes.recv_timeout(BOUND).unwrap();
+        assert_eq!(actual, expected.as_bytes());
+        assert!(!actual.contains(&b'\r') && !actual.contains(&b'\n'));
+        self.no_input();
+    }
+
+    fn no_input(&self) {
+        assert!(matches!(
+            self.writes.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+}
+
+fn refused(response: &Value, expected: &str) {
+    assert_eq!(response["ok"], false, "{response}");
+    assert_eq!(
+        response["error"]["details"]["reason"], expected,
+        "{response}"
+    );
+}
+
+async fn stage(owner: &mut Client, tab: &Tab, name: &str, bytes: &[u8]) -> Value {
+    let started = call(
+        owner,
+        OP,
+        tab.begin(json!([{"name":name,"size":bytes.len()}])),
+    )
+    .await;
+    let upload = ok(&started)["upload_id"].clone();
+    let part = call(
+        owner,
+        OP,
+        json!({"action":"part","upload_id":upload,
+        "index":0,"offset":0,"data":STANDARD.encode(bytes)}),
+    )
+    .await;
+    assert_eq!(ok(&part)["next_offset"], bytes.len());
+    upload
+}
+
+async fn finish(owner: &mut Client, upload: &Value) -> Value {
+    call(
+        owner,
+        OP,
+        json!({"action":"finish","upload_id":upload,"index":0}),
+    )
+    .await
+}
+
+async fn native_image(working: bool) {
+    let core = Core::start(FakeContainment::Cgroup);
+    drop(core.owner().await);
+    git(&core, None);
+    let mut owner = window(&core).await;
+    let tab = Tab::start(&core, &mut owner, Some(json!(["text", "image"])), working).await;
+    tab.draft(&mut owner, b"unsent draft");
+    let invalid = call(
+        &mut owner,
+        OP,
+        tab.begin(json!([{"name":"фото '\"\n.png","size":PNG.len()}])),
+    )
+    .await;
+    refused(&invalid, "attachment_name");
+    let upload = stage(&mut owner, &tab, "фото '\"_.png", PNG).await;
+    tab.no_input();
+    let sealed = finish(&mut owner, &upload).await;
+    let receipt = ok(&sealed);
+    assert_eq!(receipt["name"], "фото '\"_.png");
+    assert_eq!(receipt["media_type"], "image/png");
+    let path = Path::new(receipt["path"].as_str().unwrap());
+    assert!(path.starts_with(tab.root.canonicalize().unwrap().join(".adehq/attachments")));
+    assert_eq!(fs::read(path).unwrap(), PNG);
+    assert_eq!(ok(&finish(&mut owner, &upload).await), receipt);
+    tab.no_input();
+    let inserted = call(&mut owner, OP, tab.insert(&upload, false, false)).await;
+    tab.expect_paste(&inserted, receipt, false);
+    let repeat = call(&mut owner, OP, tab.insert(&upload, true, false)).await;
+    refused(&repeat, "attachment_uncertain");
+    tab.no_input();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_codex_draft_gets_the_image_in_one_paste() {
+    native_image(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_working_codex_draft_gets_the_image_in_one_paste() {
+    native_image(true).await;
+}
+
+async fn image_fallback(modalities: Option<Value>, why: &str) {
+    let core = Core::start(FakeContainment::Cgroup);
+    drop(core.owner().await);
+    git(&core, None);
+    let mut owner = window(&core).await;
+    let unlisted = modalities.is_none();
+    let tab = Tab::start(&core, &mut owner, modalities, false).await;
+    if unlisted {
+        fs::write(
+            tab.home.join("fixture-models.json"),
+            json!({"models":[{"slug":"another-fixture-model","visibility":"list",
+                "input_modalities":["text","image"]}]})
+            .to_string(),
+        )
+        .unwrap();
+    }
+    let upload = stage(&mut owner, &tab, "photo.png", PNG).await;
+    let sealed = finish(&mut owner, &upload).await;
+    let denied = call(&mut owner, OP, tab.insert(&upload, false, false)).await;
+    refused(&denied, why);
+    tab.no_input();
+    let literal = call(&mut owner, OP, tab.insert(&upload, true, true)).await;
+    tab.expect_paste(&literal, ok(&sealed), true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_text_only_model_gets_only_an_explicit_path() {
+    image_fallback(Some(json!(["text"])), "attachment_image_unsupported").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unlisted_model_gets_only_an_explicit_path() {
+    image_fallback(None, "attachment_image_unknown").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_enter_the_same_receipt_needs_a_fresh_insert_press() {
+    let core = Core::start(FakeContainment::Cgroup);
+    drop(core.owner().await);
+    git(&core, None);
+    let mut owner = window(&core).await;
+    let tab = Tab::start(&core, &mut owner, None, false).await;
+    tab.draft(&mut owner, b"first draft");
+    let upload = stage(&mut owner, &tab, "note.txt", b"read this note").await;
+    tab.draft(&mut owner, b"\r");
+    tab.draft(&mut owner, b"new draft");
+    let receipt = finish(&mut owner, &upload).await;
+    let automatic = call(&mut owner, OP, tab.insert(&upload, false, false)).await;
+    refused(&automatic, "attachment_draft");
+    tab.no_input();
+    let manual = call(&mut owner, OP, tab.insert(&upload, true, false)).await;
+    tab.expect_paste(&manual, ok(&receipt), false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_finishes_while_publish_is_in_git_and_the_file_stays_unpublished() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut stopper = core.owner().await;
+    let (entered, parked) = mpsc::channel();
+    let release = Arc::new(AtomicBool::new(false));
+    git(
+        &core,
+        Some(GitPause {
+            entered,
+            release: release.clone(),
+        }),
+    );
+    let mut owner = window(&core).await;
+    let tab = Tab::start(&core, &mut owner, None, false).await;
+    let upload = stage(&mut owner, &tab, "note.txt", b"keep private").await;
+    let finishing = tokio::spawn(async move { finish(&mut owner, &upload).await });
+    parked
+        .recv_timeout(BOUND)
+        .expect("finish is held in the Git ignore check");
+    let stopping = stopper.mutation("agent.stop", stop(&tab.launch), Uuid::now_v7());
+    tokio::pin!(stopping);
+    tokio::pin!(finishing);
+    tokio::select! {
+        biased;
+        reply = &mut stopping => { ok(&reply); }
+        _ = &mut finishing => panic!("finish replied while Git was held and stop was pending"),
+    }
+    release.store(true, Ordering::Release);
+    let stale = finishing.await.unwrap();
+    refused(&stale, "attachment_generation");
+    assert_eq!(
+        fs::read_dir(tab.root.join(".adehq/attachments"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_peer_cannot_upload_attachments() {
+    let core = Core::start(FakeContainment::Cgroup);
+    drop(core.owner().await);
+    git(&core, None);
+    let mut owner = window(&core).await;
+    let tab = Tab::start(&core, &mut owner, None, false).await;
+    let (mut peer, welcome) = core
+        .hello(tab.pid, None, &[FEATURES, &["attachments"]].concat())
+        .await;
+    assert_eq!(welcome["principal"]["kind"], "role");
+    assert!(
+        !welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("attachments"))
+    );
+    let args = tab.begin(json!([{"name":"note.txt","size":1}]));
+    reason(&peer.req(OP, args).await, "owner_only");
+    assert!(!tab.root.join(".adehq/attachments").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_cli_approval_session_cannot_upload_attachments() {
+    use sha2::{Digest, Sha256};
+
+    let core = Core::start(FakeContainment::Cgroup);
+    drop(core.owner().await);
+    git(&core, None);
+    let mut owner = window(&core).await;
+    let tab = Tab::start(&core, &mut owner, None, false).await;
+    let proof = "c2Vzc2lvbg==";
+    let digest = Sha256::digest(proof.as_bytes());
+    core.db()
+        .execute(
+            "INSERT INTO control_sessions VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                "fixture-cli",
+                tab.project,
+                "lead",
+                digest.as_slice(),
+                now(),
+                now() + 60_000
+            ],
+        )
+        .unwrap();
+    let (mut cli, welcome) = core
+        .hello(
+            core.owner_pid,
+            Some(json!({"scheme":"cli-approval","proof":proof})),
+            &[FEATURES, &["attachments"]].concat(),
+        )
+        .await;
+    assert_eq!(welcome["principal"]["kind"], "cli");
+    assert!(
+        !welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("attachments"))
+    );
+    let args = tab.begin(json!([{"name":"note.txt","size":1}]));
+    reason(&cli.req(OP, args).await, "owner_only");
+    assert!(!tab.root.join(".adehq/attachments").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn limits_and_offsets_are_enforced_before_publication_and_cancel_discards_the_part() {
+    let core = Core::start(FakeContainment::Cgroup);
+    drop(core.owner().await);
+    git(&core, None);
+    let mut owner = window(&core).await;
+    let tab = Tab::start(&core, &mut owner, None, false).await;
+    let mib = 1024 * 1024;
+    for (files, why) in [
+        (
+            json!(vec![json!({"name":"note.txt","size":1}); 9]),
+            "attachment_count",
+        ),
+        (
+            json!([{"name":"note.txt","size":32*mib+1}]),
+            "attachment_file_size",
+        ),
+        (
+            json!(vec![json!({"name":"note.txt","size":32*mib}); 3]),
+            "attachment_total_size",
+        ),
+    ] {
+        refused(&call(&mut owner, OP, tab.begin(files)).await, why);
+    }
+    let too_big = call(
+        &mut owner,
+        OP,
+        tab.begin(json!([{"name":"photo.png","size":10*mib+1}])),
+    )
+    .await;
+    let too_big = &ok(&too_big)["upload_id"];
+    let part = call(
+        &mut owner,
+        OP,
+        json!({"action":"part","upload_id":too_big,
+        "index":0,"offset":0,"data":STANDARD.encode(PNG)}),
+    )
+    .await;
+    refused(&part, "attachment_photo_size");
+
+    let started = call(
+        &mut owner,
+        OP,
+        tab.begin(json!([{"name":"note.txt","size":4}])),
+    )
+    .await;
+    let upload = &ok(&started)["upload_id"];
+    let part = |offset: u64, bytes: &[u8]| {
+        json!({"action":"part","upload_id":upload,
+        "index":0,"offset":offset,"data":STANDARD.encode(bytes)})
+    };
+    refused(
+        &call(&mut owner, OP, part(1, b"a")).await,
+        "attachment_offset",
+    );
+    assert_eq!(
+        ok(&call(&mut owner, OP, part(0, b"ab")).await)["next_offset"],
+        2
+    );
+    refused(
+        &call(&mut owner, OP, part(1, b"a")).await,
+        "attachment_offset",
+    );
+    refused(
+        &call(&mut owner, OP, part(2, b"abc")).await,
+        "attachment_offset",
+    );
+    refused(&finish(&mut owner, upload).await, "attachment_size");
+    let folder = tab.root.join(".adehq/attachments");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    ok(&call(
+        &mut owner,
+        OP,
+        json!({"action":"cancel","upload_id":upload,"index":0}),
+    )
+    .await);
+    refused(&finish(&mut owner, upload).await, "attachment_expired");
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+    tab.no_input();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revoking_a_paired_phone_discards_its_unfinished_upload() {
+    use std::net::TcpStream;
+    use tungstenite::{
+        Message, WebSocket, client,
+        client::IntoClientRequest,
+        http::{HeaderValue, header},
+    };
+
+    fn reply(socket: &mut WebSocket<TcpStream>, frame: &Value) -> Value {
+        socket
+            .send(Message::Text(frame.to_string().into()))
+            .unwrap();
+        serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap()
+    }
+
+    let core = Core::start(FakeContainment::Cgroup);
+    drop(core.owner().await);
+    git(&core, None);
+    let mut owner = window(&core).await;
+    let tab = Tab::start(&core, &mut owner, None, false).await;
+    let address = owner.listen_on_lan().await;
+    let code = ok(&owner.req("lan.pairing_code", json!({})).await)["code"].clone();
+
+    let connect = |auth: Value| {
+        let transport = TcpStream::connect_timeout(&address, BOUND).unwrap();
+        transport.set_read_timeout(Some(BOUND)).unwrap();
+        transport.set_write_timeout(Some(BOUND)).unwrap();
+        let mut request = format!("ws://{address}/core")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            header::ORIGIN,
+            HeaderValue::from_str(&format!("http://{address}")).unwrap(),
+        );
+        request.headers_mut().insert(
+            header::SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_static("ade-core.1"),
+        );
+        let (mut socket, _) = client(request, transport).unwrap();
+        let welcome = reply(
+            &mut socket,
+            &json!({"t":"hello","protocol":{"versions":[1]},
+            "client":{"name":"phone-fixture","version":"1"},"features":["agents","attachments"],"auth":auth}),
+        );
+        (socket, welcome)
+    };
+    let (mut pairing, welcome) = connect(json!({"scheme":"phone-pairing"}));
+    assert_eq!(welcome["principal"]["kind"], "pairing");
+    let paired = reply(
+        &mut pairing,
+        &json!({"t":"req","id":1,"op":"device.pair","args":{"code":code,"name":"Fixture phone"}}),
+    );
+    let proof = &ok(&paired)["token"];
+    let (mut phone, welcome) = connect(json!({"scheme":"phone-session","proof":proof}));
+    assert_eq!(welcome["principal"]["kind"], "phone");
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("attachments"))
+    );
+    let put = |phone: &mut WebSocket<TcpStream>, id, args| {
+        reply(phone, &json!({"t":"req","id":id,"op":OP,"args":args}))
+    };
+    let start = put(
+        &mut phone,
+        1,
+        tab.begin(json!([{"name":"note.txt","size":4}])),
+    );
+    let upload = &ok(&start)["upload_id"];
+    let part = put(
+        &mut phone,
+        2,
+        json!({"action":"part","upload_id":upload,"index":0,
+        "offset":0,"data":STANDARD.encode(b"ab")}),
+    );
+    assert_eq!(ok(&part)["next_offset"], 2);
+
+    let devices = owner.req("device.list", json!({})).await;
+    let device = &ok(&devices)["devices"][0]["id"];
+    ok(&owner
+        .mutation("device.revoke", json!({"device_id":device}), Uuid::now_v7())
+        .await);
+    let bye = phone.read().unwrap();
+    let bye: Value = serde_json::from_str(bye.to_text().unwrap()).unwrap();
+    assert_eq!(bye["t"], "bye");
+    assert_eq!(bye["code"], "capability_revoked");
+    assert!(phone.read().unwrap().is_close());
+    let folder = tab.root.join(".adehq/attachments");
+    tokio::time::timeout(BOUND, async {
+        while fs::read_dir(&folder).unwrap().count() != 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("revocation drops the staged file");
+    tab.no_input();
+}

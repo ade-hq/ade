@@ -1,0 +1,452 @@
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import type { Args } from "../src/ipc/wire";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import { epoch, roles, teamProject, terminals } from "./support/control-core";
+
+type Put = Args<"attachment.put">;
+type Outcome = "accept" | "disconnect" | "draft-changed" | "text-only";
+type UploadProbe = {
+  release(outcome: Outcome): void;
+  requests: Put[];
+  keys: string[];
+};
+type WindowProbe = Window & { attachmentProbe: UploadProbe };
+type Setup = FixtureBuild & {
+  project: typeof teamProject;
+  terminal: (typeof terminals)[number];
+  roles: typeof roles;
+  epoch: string;
+};
+
+function bridge(setup: Setup) {
+  const callbacks = new Map<number, (message: unknown) => void>();
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  let stream = 0;
+  const ev = 1;
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+  const terminal = setup.terminal;
+  const screen = enc.encode("\x1b[?2004hCodex fixture\r\n");
+  const requests: Put[] = [];
+  const keys: string[] = [];
+  let release: (outcome: Outcome) => void = () => {};
+  let outcome: Outcome = "accept";
+  let uploads = 0;
+  let files: { name: string; size: number }[] = [];
+  const fileId = "01a254bc-f780-7000-8000-5eed00000011";
+  const send = (frame: object) => {
+    const bytes = enc.encode(JSON.stringify(frame));
+    const message = new Uint8Array(bytes.length + 1);
+    message.set(bytes, 1);
+    channel?.({ index: index++, message });
+  };
+  const reply = (id: number, result: object) =>
+    send({ t: "res", id, ev, ok: true, result });
+  const refuse = (id: number, reason: string) =>
+    send({
+      t: "res",
+      id,
+      ev,
+      ok: false,
+      error: {
+        code: "conflict",
+        message: reason,
+        retryable: false,
+        admitted: false,
+        details: { reason },
+      },
+    });
+  const core = {
+    version: setup.build,
+    instance_id: setup.epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: terminal.created_at,
+    build: setup.build,
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const status = {
+    core,
+    limits,
+    store: {
+      state: "ok",
+      schema_version: 4,
+      path: "/state/ade.sqlite3",
+      last_backup: null,
+      last_backup_missing: false,
+    },
+    environment: { source: "inherited", warning: null, read_at: null },
+    git: { available: true, version: null },
+    projects_root: "/projects",
+  };
+
+  async function attachment(id: number, args: Put) {
+    requests.push(args);
+    switch (args.action) {
+      case "begin": {
+        files = args.files;
+        outcome = "accept";
+        const suffix = (100 + ++uploads).toString().padStart(12, "0");
+        return reply(id, { upload_id: `01a254bc-f780-7000-8000-${suffix}` });
+      }
+      case "part":
+        if (args.offset === 0)
+          outcome = await new Promise<Outcome>((resolve) => {
+            release = resolve;
+          });
+        if (outcome === "disconnect") {
+          const bytes = enc.encode(
+            JSON.stringify({ reason: "fixture_disconnect" }),
+          );
+          const end = new Uint8Array(bytes.length + 1);
+          end[0] = 0xff;
+          end.set(bytes, 1);
+          channel?.({ index: index++, message: end });
+          return;
+        }
+        return reply(id, { next_offset: args.offset + atob(args.data).length });
+      case "finish": {
+        const file = files[args.index];
+        if (!file) return refuse(id, "attachment_expired");
+        return reply(id, {
+          ...file,
+          file_id: fileId,
+          media_type: "image/png",
+          path: `/projects/payments/.adehq/attachments/attachment-${fileId}.png`,
+        });
+      }
+      case "insert":
+        if (outcome === "draft-changed" && !args.explicit)
+          return refuse(id, "attachment_draft");
+        if (outcome === "text-only" && !args.path_only)
+          return refuse(id, "attachment_image_unsupported");
+        return reply(id, { written: 98 });
+      case "cancel":
+        return reply(id, {});
+    }
+  }
+
+  Object.assign(window, {
+    isTauri: true,
+    ADE_RENDERER: "dom",
+    attachmentProbe: {
+      release: (value: Outcome) => release(value),
+      requests,
+      keys,
+    },
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = callbacks.size + 1;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        if (command === "desktop_build") return setup.desktop;
+        if (command === "core_open") {
+          channel = callbacks.get(
+            (args as { channel: { id: number } }).channel.id,
+          );
+          index = 0;
+          return { conn: 1 };
+        }
+        if (command !== "core_send") return null;
+        const frame = JSON.parse(
+          dec.decode((args as Uint8Array).subarray(1)),
+        ) as {
+          t: string;
+          id: number;
+          op: string;
+          args: unknown;
+        };
+        const { t, id, op } = frame;
+        if (t === "hello")
+          return send({
+            t: "welcome",
+            protocol: 1,
+            core,
+            limits,
+            features: ["agents", "accounts", "attachments"],
+            principal: { kind: "owner", via: "peer" },
+            grants: [{ ops: ["*"], scope: { kind: "all" } }],
+          });
+        if (t !== "req") return null;
+        switch (op) {
+          case "core.status":
+            return reply(id, status);
+          case "events.subscribe":
+            return reply(id, {
+              sub: 1,
+              cursor: { epoch: setup.epoch, ev },
+              snapshot: {
+                core: status,
+                projects: [setup.project],
+                terminals: [terminal],
+                operations: [],
+                worktrees: [],
+                accounts: [],
+              },
+            });
+          case "terminal.list":
+            return reply(id, { terminals: [terminal] });
+          case "role.list":
+            return reply(id, { roles: setup.roles });
+          case "worktree.list":
+            return reply(id, { worktrees: [] });
+          case "account.list":
+            return reply(id, { accounts: [] });
+          case "terminal.attach": {
+            ++stream;
+            reply(id, {
+              stream,
+              mode: "control",
+              mode_used: "snapshot",
+              generation: terminal.generation,
+              state: terminal.state,
+              size: terminal.size,
+              output_epoch: setup.epoch,
+              seq_head: screen.length,
+            });
+            send({
+              t: "evt",
+              stream,
+              name: "stream.snapshot",
+              data: {
+                snap: 1,
+                seq: screen.length,
+                generation: terminal.generation,
+                ...terminal.size,
+                encoding: "vt-replay-1",
+                bytes: screen.length,
+              },
+            });
+            const message = new Uint8Array(17 + screen.length);
+            message[0] = 1;
+            const header = new DataView(message.buffer, 1);
+            header.setUint8(0, 2);
+            header.setUint8(1, 1);
+            header.setUint32(4, stream);
+            header.setBigUint64(8, BigInt(screen.length));
+            message.set(screen, 17);
+            channel?.({ index: index++, message });
+            return null;
+          }
+          case "terminal.input": {
+            const bytes = atob((frame.args as { data: string }).data);
+            keys.push(bytes);
+            return reply(id, { written: bytes.length });
+          }
+          case "terminal.resize":
+            return reply(id, { size: terminal.size });
+          case "terminal.detach":
+            return reply(id, {});
+          case "attachment.put":
+            // The bridge acknowledges transport before the core settles the request.
+            void attachment(id, frame.args as Put);
+            return null;
+          default:
+            return refuse(id, "unsupported");
+        }
+      },
+    },
+  });
+}
+
+const copy = {
+  en: {
+    attach: "Attach",
+    progress: "Attachment upload",
+    retry: "Try again",
+    disconnected: "Connection lost",
+    refused: "This model cannot see images",
+    insertPath: "Insert file path",
+    inserted: "Attachment inserted in the draft",
+    cancel: "Remove attachment",
+  },
+  ru: {
+    attach: "Прикрепить",
+    progress: "Загрузка файла",
+    retry: "Повторить",
+    disconnected: "Связь прервалась",
+    refused: "Эта модель не видит картинки",
+    insertPath: "Вставить путь к файлу",
+    inserted: "Вложение в строке",
+    cancel: "Убрать вложение",
+  },
+} as const;
+const widths = [390, 1024, 1200, 1440] as const;
+const file = {
+  name: "Фото 'draft'\n.png",
+  mimeType: "image/png",
+  buffer: Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP9sAAAAASUVORK5CYII=",
+    "base64",
+  ),
+};
+
+async function open(page: Page, language: "en" | "ru") {
+  const base = terminals[0]!;
+  await page.addInitScript(
+    (locale) => localStorage.setItem("ade.ui.language.v1", locale),
+    language,
+  );
+  await addCoreBridge(page, bridge, {
+    project: teamProject,
+    epoch,
+    terminal: {
+      ...base,
+      state: "running",
+      agent: {
+        ...base.agent!,
+        client: "codex",
+        state: "waiting_input",
+        session: { ...base.agent!.session, client: "codex" },
+      },
+    },
+    roles: roles.map((role) =>
+      role.terminal_id === base.id ? { ...role, client: "codex" } : role,
+    ),
+  });
+  await page.goto(`/?project=${teamProject.id}&tab=terminals`);
+  await expect(
+    page.locator(".project-terminals .terminal-screen"),
+  ).toHaveAttribute("data-attachment", "attached");
+}
+
+const history = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as WindowProbe).attachmentProbe.requests,
+  );
+const releaseCore = (page: Page, outcome: Outcome) =>
+  page.evaluate(
+    (value) =>
+      (window as unknown as WindowProbe).attachmentProbe.release(value),
+    outcome,
+  );
+const count = (page: Page, action: Put["action"], times: number) =>
+  expect
+    .poll(
+      async () =>
+        (await history(page)).filter((args) => args.action === action).length,
+    )
+    .toBe(times);
+
+async function frames(
+  page: Page,
+  info: TestInfo,
+  language: string,
+  state: string,
+) {
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await page.evaluate(() => document.fonts.ready);
+    const row = page.locator(".owner-attachments");
+    await expect(row).toBeVisible();
+    expect(
+      await row.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBe(true);
+    await shot(page, {
+      path: info.outputPath(`${language}-${state}-${width}.png`),
+      animations: "disabled",
+    });
+  }
+}
+
+for (const language of ["en", "ru"] as const) {
+  test(`attachments in the window in ${language} @webkit`, async ({
+    page,
+  }, info) => {
+    const words = copy[language];
+    await open(page, language);
+    const attach = page.getByRole("button", {
+      name: words.attach,
+      exact: true,
+    });
+    await expect(attach).toBeEnabled();
+    await frames(page, info, language, "button");
+    const picker = page.waitForEvent("filechooser");
+    await attach.click();
+    await (await picker).setFiles(file);
+    await count(page, "part", 1);
+    await expect(
+      page.getByRole("progressbar", { name: words.progress }),
+    ).toBeVisible();
+    await frames(page, info, language, "progress");
+    await count(page, "insert", 0);
+    await releaseCore(page, "disconnect");
+    await expect(
+      page.getByText(words.disconnected, { exact: true }),
+    ).toBeVisible();
+    await frames(page, info, language, "disconnected");
+    await page.getByRole("button", { name: words.retry, exact: true }).click();
+    await count(page, "part", 2);
+    await releaseCore(page, "draft-changed");
+    await expect(
+      page.getByRole("button", {
+        name: language === "ru" ? "Вставить в строку" : "Insert in the draft",
+      }),
+    ).toBeEnabled();
+    await page
+      .getByRole("button", {
+        name: language === "ru" ? "Вставить в строку" : "Insert in the draft",
+      })
+      .click();
+    await expect(page.getByText(words.inserted, { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: words.cancel })).toHaveCount(
+      0,
+    );
+    await frames(page, info, language, "inserted");
+    const requests = await history(page);
+    const begins = requests.filter((args) => args.action === "begin");
+    expect(begins).toHaveLength(2);
+    expect(begins[1]?.files).toEqual(begins[0]?.files);
+    expect(begins[0]?.files[0]?.name).toBe("Фото 'draft'_.png");
+    const inserts = requests.filter((args) => args.action === "insert");
+    expect(inserts).toHaveLength(2);
+    expect(inserts[0]?.explicit).toBeUndefined();
+    expect(inserts[1]?.explicit).toBe(true);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as WindowProbe).attachmentProbe.keys,
+      ),
+    ).toEqual([]);
+
+    const another = page.waitForEvent("filechooser");
+    await attach.click();
+    await (await another).setFiles(file);
+    await count(page, "part", 3);
+    await releaseCore(page, "text-only");
+    await expect(page.getByText(words.refused, { exact: true })).toBeVisible();
+    await frames(page, info, language, "refusal");
+    await expect(
+      page.getByRole("button", { name: words.insertPath }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: words.cancel }).click();
+    await expect(page.getByText(words.refused, { exact: true })).toHaveCount(0);
+    await expect
+      .poll(
+        async () =>
+          (await history(page)).filter(
+            (args) => args.action === "cancel" && args.index === 0,
+          ).length,
+      )
+      .toBe(1);
+    await count(page, "insert", 3);
+  });
+}

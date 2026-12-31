@@ -979,11 +979,7 @@ fn configured(paths: &dyn Paths, path: &Path, kind: AccountKind) -> Local<Snapsh
     {
         return Err(Why::InvalidCatalog);
     }
-    Ok(Snapshot {
-        rows: codex_rows(&raw, kind)?,
-        source: Source::Configured,
-        fetched_at: None,
-    })
+    codex_catalogue(&raw, kind, Source::Configured, None)
 }
 
 fn cache_document(paths: &dyn Paths, path: &Path) -> Local<Value> {
@@ -1046,17 +1042,19 @@ pub(super) fn codex_snapshot<'a>(
         .map(|time| time.timestamp_millis())
         .filter(|time| *time <= at);
     Ok((
-        Snapshot {
-            rows: codex_rows(raw, kind)?,
-            source: Source::VendorCache,
-            fetched_at,
-        },
+        codex_catalogue(raw, kind, Source::VendorCache, fetched_at)?,
         &raw["identity"],
     ))
 }
 
-fn codex_rows(raw: &Value, kind: AccountKind) -> Local<Vec<super::AccountModelOption>> {
-    parse_rows(&raw["models"], |entry| {
+fn codex_catalogue(
+    raw: &Value,
+    kind: AccountKind,
+    source: Source,
+    fetched_at: Option<i64>,
+) -> Local<Snapshot> {
+    let mut codex_image_input = HashMap::new();
+    let rows = parse_rows(&raw["models"], |entry| {
         match entry["visibility"].as_str() {
             Some("list") => {}
             Some("hide" | "hidden" | "none") => return Ok(None),
@@ -1091,7 +1089,25 @@ fn codex_rows(raw: &Value, kind: AccountKind) -> Local<Vec<super::AccountModelOp
                     .collect::<Local<Vec<_>>>()
             })
             .transpose()?;
+        if let Some(modalities) = entry["input_modalities"].as_array() {
+            let image = modalities
+                .iter()
+                .any(|value| value.as_str() == Some("image"));
+            let text_only = !modalities.is_empty()
+                && modalities
+                    .iter()
+                    .all(|value| value.as_str() == Some("text"));
+            if image || text_only {
+                codex_image_input.insert(id.clone(), image);
+            }
+        }
         Ok(Some(model(id, label(&entry["display_name"]), efforts)))
+    })?;
+    Ok(Snapshot {
+        rows,
+        codex_image_input,
+        source,
+        fetched_at,
     })
 }
 
@@ -1302,6 +1318,7 @@ mod tests {
         configured.scope.auth_store = Some(AuthStore::Keyring);
         configured.source = Reading::Configured(Ok(Snapshot {
             rows: vec![model("configured".into(), None, None)],
+            codex_image_input: HashMap::new(),
             source: Source::Configured,
             fetched_at: None,
         }));

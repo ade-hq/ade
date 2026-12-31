@@ -1,5 +1,10 @@
 //! Core-owned terminals and their connection-local attachments.
 
+mod attachments;
+pub(crate) use attachments::{
+    Checkout as AttachmentCheckout, Draft as AttachmentDraft, Paste as AttachmentPaste,
+    Target as AttachmentTarget,
+};
 mod brought_back;
 mod claude_ownership;
 mod file;

@@ -1,5 +1,6 @@
 //! Request handling after the wire decoder has established the request shape.
 
+pub(crate) mod attachments;
 pub(crate) mod owner_pages;
 mod pick_calls;
 #[cfg(test)]
@@ -1274,6 +1275,16 @@ impl Service {
         }
         let op_id = call.trace.op_id.as_deref();
         let args = &call.args;
+        if matches!(request, Request::AttachmentPut(_)) {
+            if !matches!(caller, Caller::Owner)
+                || !matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
+            {
+                return Err(grants::denied(caller.seat(), op, "owner_only"));
+            }
+            if !call.features.attachments {
+                return Err(unsupported(op));
+            }
+        }
         let state = self.status_data();
         let core_only = matches!(request,
             Request::EventsSubscribe(call) if call.args.topics.as_slice() == [Topic::Core]);
@@ -1708,6 +1719,11 @@ impl Service {
                 self.pty
                     .attach(self, &store, connection, id, &call.args, principal)?;
                 return Ok(Execution::Replied);
+            }
+            Request::AttachmentPut(call) => {
+                return self
+                    .attachments
+                    .put(self, connection, principal, &call.args);
             }
             Request::TerminalInput(call) => {
                 return self

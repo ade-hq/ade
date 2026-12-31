@@ -13,6 +13,7 @@ import {
   createEffect,
   createSignal,
   createUniqueId,
+  onCleanup,
   onSettled,
   useContext,
 } from "solid-js";
@@ -31,6 +32,7 @@ import { strings } from "../strings";
 import type { AgentProgram } from "./agents";
 import { AnswerStrip, offersAnswers, type Refused } from "./AnswerStrip";
 import { TerminalAttachment } from "./attachment";
+import type { AttachmentInsert } from "./OwnerAttachments";
 import { leaveTerminal, takeLeft, type LeftTerminal } from "./given-away";
 import { copyText, copyUnasked, programCopy } from "./clipboard";
 import { adoptRefusedStyles } from "./dom-styles";
@@ -119,6 +121,7 @@ export function TerminalView(props: {
   signInResultFocus?: () => HTMLElement | undefined;
   initiallyDetached?: boolean;
   onDetachChange?: (detached: boolean) => void;
+  onAttachmentInput?: (insert: AttachmentInsert) => () => void;
 }) {
   /** Nobody was asked for the terminal: there is no connection. */
   const [cutOff, setCutOff] = createSignal(false);
@@ -718,6 +721,31 @@ export function TerminalView(props: {
     mounted() !== undefined &&
     !ended() &&
     (status() === "attached" || status() === "attaching");
+
+  createEffect(
+    () => status() === "attached" && !ended(),
+    (ready) => {
+      const stream = attachment;
+      if (!ready || !stream) return;
+      const release = props.onAttachmentInput?.(
+        (uploadId, index, generation, pathOnly, automatic, current, writing) =>
+          stream.insertFile(
+            uploadId,
+            index,
+            generation,
+            pathOnly,
+            automatic,
+            () =>
+              current() &&
+              stream === attachment &&
+              status() === "attached" &&
+              !ended(),
+            writing,
+          ),
+      );
+      if (release) onCleanup(release);
+    },
+  );
 
   const taps = questionTaps();
   const touchPhone = createMedia(TOUCH_PHONE_QUERY);
