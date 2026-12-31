@@ -9,6 +9,101 @@ use crate::{
     wire::agents::{AdapterRole, RecoveryCause},
 };
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mouse_paste_after_a_matching_codex_turn_holds_the_worker_stop() {
+    use super::dispatch_wake::terminal_call;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::io::Write as _;
+
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-worker").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let worker = start_codex(&mut owner, &project, &account, "worker").await;
+    let terminal = &worker["terminal"];
+    let id = terminal["id"].as_str().unwrap();
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&account, &launch);
+    prove_codex(&core, terminal, &launch, false).await;
+
+    let mut window = core.owner().await;
+    let attached = terminal_call(
+        &mut window,
+        "terminal.attach",
+        json!({"terminal_id":id,"mode":"control"}),
+    )
+    .await;
+    for bytes in [b"Run the check".as_slice(), b"\r"] {
+        let result = terminal_call(
+            &mut window,
+            "terminal.input",
+            json!({"stream":attached["stream"],"expect_generation":1,"data":STANDARD.encode(bytes)}),
+        )
+        .await;
+        assert_eq!(result["written"], bytes.len());
+    }
+    let after_enter = now();
+    let turn_started = wait("the turn can be dated after Enter", || {
+        let at = now();
+        (at > after_enter).then_some(at)
+    })
+    .await;
+    let rollout = account.home.join(format!(
+        "sessions/2026/12/18/rollout-2026-12-18T00-00-00-{}.jsonl",
+        launch.session
+    ));
+    let mut file = fs::OpenOptions::new().append(true).open(rollout).unwrap();
+    for event in ["task_started", "task_complete"] {
+        let row = json!({"type":"event_msg","timestamp":timestamp(turn_started),
+            "payload":{"type":event,"turn_id":"worker-prompt-turn"}});
+        writeln!(file, "{row}").unwrap();
+    }
+    drop(file);
+    let payload = json!({"type":"agent-turn-complete","thread-id":launch.session,
+        "turn-id":"worker-prompt-turn","input-messages":["Run the check"]});
+    owner
+        .send(&json!({"t":"ntf","op":"adapter.report","args":{
+            "terminal_id":id,"generation":1,"source":"codex_notify","event":null,
+            "payload":payload,"truncated":false,"payload_bytes":payload.to_string().len(),
+        }}))
+        .await;
+    let idle = codex_wait(&mut owner, terminal, json!(["turn_ended"])).await;
+    assert_eq!(idle["met"][0]["condition"], "turn_ended");
+    assert_eq!(idle["tabs"][0]["agent_state"], "waiting_input");
+
+    let click = b"\x1b[<2;2;2M";
+    let result = terminal_call(
+        &mut window,
+        "terminal.input",
+        json!({"stream":attached["stream"],"expect_generation":1,"data":STANDARD.encode(click)}),
+    )
+    .await;
+    assert_eq!(result["written"], click.len());
+
+    // Use the marker written by hand-in before the completion. Arm it last so
+    // the test can place the mouse press after the matching report.
+    core.db().execute(
+        "INSERT INTO task_return_stops (terminal_id, generation, owner_input, observation) VALUES (?1, 1, 0, 0)",
+        [id],
+    ).unwrap();
+    let service = core.service();
+    let caller = Caller::Role {
+        role_id: worker["role"]["id"].as_str().unwrap().into(),
+        terminal_id: id.into(),
+        generation: 1,
+        seat: crate::wire::control::ControlSet::Worker,
+    };
+    service.pty.arm_return_stop(&service, &caller);
+    assert!(
+        !service.pty.test_retry_return_stop(&service, id),
+        "a right press after the matching completion must hold the worker stop"
+    );
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+    assert!(launches.try_recv().is_err());
+}
+
 const LINES: &str = "Keep one wait open: run \"ade event wait\" in the background, exactly this command.\nWhen it ends, read what it brought and confirm each letter with \"ade mail ack <id>\" or a reply.\nStart it again before you end your turn.";
 const RUSSIAN: &str = "В любом случае держи открытым одно ожидание: запусти в фоне ade event wait, именно эту команду. Когда оно закончится, прочитай, что пришло, и запусти его снова до конца хода.";
 const ENGLISH: &str = "In any case keep one wait open: run ade event wait in the background, exactly this command. When it ends, read what it brought, and start it again before you end your turn.";
