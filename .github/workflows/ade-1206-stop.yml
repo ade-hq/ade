@@ -31,7 +31,7 @@ jobs:
           ARM: ${{ matrix.arm }}
         run: |
           set -eu
-          test "$(git rev-parse HEAD^)" = "$FIX"
+          test "$(git rev-parse HEAD^^)" = "$FIX"
           test "$(git rev-parse "$FIX^")" = "$OLD"
           if [[ "$ARM" == empty ]]; then
             git diff "$FIX" HEAD -- crates/ade-core/src/ipc/control/tests/account_plan/codex_task_hook_wait.rs > "$RUNNER_TEMP/empty.patch"
@@ -47,12 +47,15 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
+      - &bun
+        name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
       - &assets
         name: Build the web assets embedded by the core
         shell: bash
         run: |
           set -eu
-          bash scripts/ci/hosted-setup.sh bun
           bun install --frozen-lockfile
           bun run build
       - name: Check the empty policy and the staged replacement
@@ -101,7 +104,7 @@ jobs:
           HEAD_NAME: ${{ matrix.head }}
         run: |
           set -eu
-          test "$(git rev-parse HEAD^)" = "$FIX"
+          test "$(git rev-parse HEAD^^)" = "$FIX"
           test "$(git rev-parse "$FIX^")" = "$OLD"
           base="$OLD"
           if [[ "$HEAD_NAME" == main ]]; then
@@ -113,6 +116,7 @@ jobs:
           git log -1 --oneline
           git diff --stat
       - *node
+      - *bun
       - *assets
       - name: Use the Windows test drive
         shell: bash
