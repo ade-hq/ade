@@ -6886,6 +6886,10 @@ for (const [language, width] of [
   }, info) => {
     const account: Common_Account = {
       ...legacyIncluded,
+      label:
+        width === 1440
+          ? "Подписка для длительной работы над проектом и проверки изменений во всех рабочих ветках"
+          : legacyIncluded.label,
       overage: "possible",
     };
     await addLateAnswers(page, "account.resolve");
@@ -6954,7 +6958,7 @@ for (const [language, width] of [
       await releaseAnswers(page);
       await expect(accountLine).toContainText(account.label);
       await expect(cost).toHaveText(view.words.overagePossible(account.label));
-      await frame("known");
+      await frame(width === 1440 ? "long-account" : "known");
       expect
         .soft(await box(output), "Show output stays under the pointer")
         .toEqual(before);
@@ -7121,7 +7125,9 @@ test(
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     const header = page.locator(".role-tab-header");
-    const cost = header.locator(".role-launch-cost");
+    const cost = page.locator(
+      ".role-view-terminal .stopped-role .role-launch-cost",
+    );
     await expect(cost).toHaveText(view.words.overagePossible(unchecked.label));
     await expect(header).toBeFocused();
 
