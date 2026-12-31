@@ -1,7 +1,6 @@
 import {
   For,
   Show,
-  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
@@ -55,8 +54,6 @@ export interface BoardFilters {
 const noAssignee = "unassigned";
 const pageSize = 50;
 const backlogPage = 12;
-/** ADE-77 (ui.md 3.1): the pause in typing after which the board's search filters. */
-const SEARCH_PAUSE_MS = 150;
 
 export type BoardLimits = Partial<Record<BoardStatus, number>>;
 
@@ -503,6 +500,7 @@ export function TaskBoard(props: {
   const view = createMemo(() => props.filters.view);
   const assignee = createMemo(() => props.filters.assignee);
   const label = createMemo(() => props.filters.label);
+  const query = createMemo(() => props.filters.query);
   const shown = () => (view() === "archived" ? archived() : active());
   const assignees = createMemo(() => boardAssignees(shown()));
   const labels = createMemo(() =>
@@ -520,25 +518,11 @@ export function TaskBoard(props: {
     }
     return byParent;
   });
-  // ADE-77 (ui.md 3.1): the field shows every key at once; the board filters
-  // when the typing pauses, and at once when the search is emptied.
-  const [searched, setSearched] = createSignal(props.filters.query);
-  createEffect(
-    () => props.filters.query,
-    (query) => {
-      if (!query.trim()) {
-        setSearched(query);
-        return;
-      }
-      const timer = setTimeout(() => setSearched(query), SEARCH_PAUSE_MS);
-      return () => clearTimeout(timer);
-    },
-  );
   const columnItems = (column: BoardStatus) => byColumn().get(column) ?? [];
   const visible = createMemo(() => {
     const chosen = assignee();
     const tag = label();
-    const term = searched().trim().toLocaleLowerCase(strings.locale);
+    const term = query().trim().toLocaleLowerCase(strings.locale);
     return shown()
       .filter((task) => {
         const people = task.board?.assignees ?? [];
