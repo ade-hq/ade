@@ -171,3 +171,103 @@ fn check_sqlite(
         toml::Value::String(home.into())
     )))
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::fs;
+
+    use ade_platform::{Environment, PlatformConfig, fixture_fs::link_directory};
+
+    use super::*;
+
+    fn aliased_owner() -> (tempfile::TempDir, Platform, PathBuf, PathBuf, LaunchSpec) {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let mut platform = ade_platform::native(PlatformConfig {
+            root_override: Some(root.clone()),
+            instance_suffix: Some("codexstorage".into()),
+            ..PlatformConfig::default()
+        })
+        .unwrap();
+        platform.paths = ade_platform::fake::test_paths(&root, "codexstorage").unwrap();
+        let owner = root.join("real-home");
+        let default = owner.join(".codex");
+        let home = owner.join("account");
+        fs::create_dir_all(&default).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        link_directory(&owner, platform.paths.home()).unwrap();
+        let cwd = root.join("worktree");
+        fs::create_dir(&cwd).unwrap();
+        let mut env = Environment::default();
+        env.set("HOME", platform.paths.home().as_os_str());
+        env.set("CODEX_HOME", home.as_os_str());
+        let spec = LaunchSpec {
+            program: std::env::current_exe().unwrap(),
+            args: Vec::new(),
+            cwd,
+            env,
+            tag: String::new(),
+            sandbox: None,
+        };
+        (scratch, platform, home, default, spec)
+    }
+
+    #[test]
+    fn linked_codex_storage_resolves_through_an_aliased_user_home() {
+        let (_scratch, platform, home, default, spec) = aliased_owner();
+        let expected = LINK_NAMES.map(|name| default.join(name));
+        for (name, target) in LINK_NAMES.into_iter().zip(&expected) {
+            fs::create_dir(target).unwrap();
+            link_directory(
+                &platform.paths.home().join(".codex").join(name),
+                &home.join(name),
+            )
+            .unwrap();
+        }
+        let grants = linked_grants(&platform, &home, &spec)
+            .expect("an aliased user home still owns the three literal Codex folders");
+        assert_eq!(grants.directories.as_slice(), &expected);
+    }
+
+    #[test]
+    fn linked_codex_storage_redirects_sqlite_through_an_aliased_user_home() {
+        let (_scratch, platform, home, default, mut spec) = aliased_owner();
+        // Check the comparison directly so the empty-grants guard cannot mask it.
+        spec.env.set(CODEX_SQLITE_VARIABLE, "~/.codex");
+        let setting = check_sqlite(
+            &platform,
+            &home,
+            &platform.paths.home().join(".codex"),
+            &[],
+            &spec,
+        )
+        .expect("the platform user's .codex can be redirected through an aliased home");
+        assert_eq!(
+            setting,
+            Some(format!(
+                "sqlite_home={}",
+                toml::Value::String(home.display().to_string())
+            ))
+        );
+        assert!(default.is_dir());
+    }
+
+    #[test]
+    fn linked_codex_storage_refuses_redirected_default_home_or_folder() {
+        for redirected_home in [true, false] {
+            let (scratch, platform, home, default, spec) = aliased_owner();
+            let foreign = scratch.path().join("elsewhere");
+            fs::create_dir_all(foreign.join("sessions")).unwrap();
+            if redirected_home {
+                fs::remove_dir(&default).unwrap();
+                link_directory(&foreign, &default).unwrap();
+            } else {
+                link_directory(&foreign.join("sessions"), &default.join("sessions")).unwrap();
+            }
+            link_directory(&default.join("sessions"), &home.join("sessions")).unwrap();
+            let error = linked_grants(&platform, &home, &spec).err().unwrap();
+            assert_eq!(error.details["reason"], "other_place", "{error:?}");
+            assert_eq!(error.details["storage"], "sessions", "{error:?}");
+        }
+    }
+}
