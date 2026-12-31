@@ -7393,6 +7393,69 @@ for (const width of [390, 1200]) {
   );
 }
 
+test(
+  "ADE-1092 a stopped role keeps Start fixed as its limit appears and resets at 390",
+  { annotation: stoppedPayerEngines },
+  async ({ page }) => {
+    const { active, spare } = moveCheckReviewScene();
+    const current = { ...active, label: own.label, limits: null };
+    const terminal = legacyStopped(true);
+    const saved = {
+      ...terminal,
+      agent: {
+        ...terminal.agent,
+        model: "gpt-5.6",
+        limit: null,
+        state: "ended",
+      },
+    } satisfies Common_Terminal;
+    const view = await open(page, "ru", 390, {
+      previews: {
+        new: preview(spare, "start"),
+        resume: preview(current, "resume"),
+      },
+      terminal: saved,
+      planOf: [current, spare],
+      accounts: [current, spare],
+      roles: [savedLegacyRole(saved)],
+    });
+    const { tab, staysPut } = await stoppedControls(page, view);
+    const facts = tab.locator(".role-tab-row > .role-tab-who .role-tab-facts");
+    const limit = facts.locator("div").filter({
+      has: page.getByText("Лимит", { exact: true }),
+    });
+    await expect(facts).toContainText(current.label);
+    await expect(limit).toHaveCount(0);
+    const before = await facts.boundingBox();
+    expect(before).not.toBeNull();
+
+    await publishEvent(page, "terminal.updated", 800, {
+      terminal: {
+        ...saved,
+        agent: {
+          ...saved.agent,
+          limit: {
+            kind: "usage_limit",
+            resets_at: until,
+            source: "session_file",
+          },
+        },
+      },
+    });
+    await expect(limit.locator("dd")).toHaveText("Достигнут");
+    expect((await facts.boundingBox())?.height).toBe(before!.height);
+    await staysPut(false);
+
+    await publishEvent(page, "account.updated", 801, {
+      account: { ...active, label: current.label },
+    });
+    await publishEvent(page, "terminal.updated", 802, { terminal: saved });
+    await expect(limit.locator("dd")).toHaveText("неделя: осталось 1 %");
+    expect((await facts.boundingBox())?.height).toBe(before!.height);
+    await staysPut(true);
+  },
+);
+
 for (const reply of [
   "paid",
   "error",
@@ -7505,7 +7568,7 @@ for (const reply of [
       await expect(start).toBeEnabled();
       await expect(start).toBeFocused();
       await expect(start).not.toHaveAttribute("data-enabled-before-cost");
-      expect(await start.boundingBox()).toEqual(box);
+      await expect.poll(() => start.boundingBox()).toEqual(box);
       expect(await view.relaunches()).toEqual([]);
       await page.keyboard.press("Enter");
       await expect.poll(view.relaunches).toMatchObject([{ session: "new" }]);

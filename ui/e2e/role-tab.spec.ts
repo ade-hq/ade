@@ -2727,8 +2727,8 @@ test.describe("role menu during a state change", () => {
           scenario.outcome === "disabled" ? "true" : "false",
         );
         if (scenario.outcome === "disclose") {
-          const start = page.locator(".stopped-role").getByRole("button", {
-            name: "Запустить",
+          const start = header.getByRole("button", {
+            name: "Перезапустить с новой сессией",
             exact: true,
           });
           await expect(start).toBeFocused();
@@ -3169,7 +3169,7 @@ test.describe("starting a stopped role", () => {
 
       // A stopped session cannot move by itself, so the account choice is
       // «Заменить агента»'s, with its account field focused (S3-H5).
-      const change = header.getByRole("button", {
+      const change = page.locator(".stopped-role").getByRole("button", {
         name: "Заменить агента, модель или аккаунт…",
       });
       await change.click();

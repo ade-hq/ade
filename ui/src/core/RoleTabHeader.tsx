@@ -4496,7 +4496,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
         )}
       </Show>
       <div class="role-tab-metadata">
-        <dl class="role-tab-facts">
+        <dl class="role-tab-facts" data-stopped={stopped() ? "" : undefined}>
           <Show
             when={!props.compact || !limitNote() || props.stoppedNotesMount}
           >
@@ -4528,6 +4528,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
           <Show when={limit()}>
             {(value) => (
               <div
+                data-limit
                 class={limitUnknown() ? "role-tab-limit-unknown" : undefined}
               >
                 <dt>{text.limit}</dt>
