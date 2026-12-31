@@ -145,8 +145,8 @@ test("the card says the first half alone, for the person is about to press", () 
 test("the card says it in short where nothing can be named", () => {
   inEach((told) => {
     const short = told(
-      "Неизвестно, кто оплачивает работу",
-      "It is not known who pays for the work",
+      "Не удалось подтвердить, что работа спишется с подписки.",
+      "Could not confirm that this work is paid by the subscription.",
     );
     for (const named of [undefined, { kind: "way" } as const])
       expect(approvalWhy(card(["payer_unknown"], named))).toBe(short);

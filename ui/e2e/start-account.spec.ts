@@ -11024,6 +11024,7 @@ test(
 
 const codexPayer = { kind: "way" } as const;
 const codexPayerLine = ru.waiting.payer.unknown(codexPayer);
+const codexPayerWarning = `${codexPayerLine} ${ru.waiting.payer.resumeCodex}`;
 const payerEngines = {
   type: "why-engines",
   description:
@@ -11101,7 +11102,7 @@ for (const route of [
       await expect(
         question.locator(".role-launch-cost"),
         "Restart names the conversation's payer before the account cost",
-      ).toHaveText(`${codexPayerLine} ${cost}`);
+      ).toHaveText(`${codexPayerWarning} ${cost}`);
       await expect(
         question.getByRole("button", { name: view.role.cancel, exact: true }),
       ).toBeFocused();
@@ -11194,7 +11195,7 @@ for (const [planned, answer] of [
         } else await page.clock.fastForward(5_000);
       }
       const warning =
-        answer === "pending" ? codexPayerLine : view.words.maybePaidStart;
+        answer === "pending" ? codexPayerWarning : view.words.maybePaidStart;
       await expect(
         question.locator(".role-launch-cost"),
         "Restart shows the payer result or fallback before it can confirm",
@@ -11258,7 +11259,7 @@ test(
       await page.mouse.up();
     }
     await expect(question.locator(".role-launch-cost")).toHaveText(
-      codexPayerLine,
+      codexPayerWarning,
     );
     await yes.click();
     await expect
@@ -11361,7 +11362,7 @@ test(
     expect(await view.relaunches()).toEqual([]);
     await releaseAnswers(page);
     await expect(question.locator(".role-launch-cost")).toHaveText(
-      codexPayerLine,
+      codexPayerWarning,
     );
     await expect(yes).toBeEnabled();
     expect(await view.relaunches()).toEqual([]);
@@ -11417,7 +11418,7 @@ test(
     expect(await resumeReads()).toBe(asked);
     await releaseAnswers(page);
     await expect(question.locator(".role-launch-cost")).toHaveText(
-      codexPayerLine,
+      codexPayerWarning,
     );
     await expect(yes).toBeEnabled();
     expect(await view.relaunches()).toEqual([]);

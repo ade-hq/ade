@@ -1240,10 +1240,13 @@ for (const scenario of ["full", "older core", "unknown"] as const) {
         ),
       });
       await expect(dialog).toBeVisible();
+      const firstSentence = ru.waiting.payer.unknown(paidElsewhere);
       const warning = dialog.getByText(
-        ru.waiting.payer.unknown(paidElsewhere),
+        scenario === "older core"
+          ? firstSentence
+          : `${firstSentence} ${ru.waiting.payer.resumeCodex}`,
         {
-          exact: true,
+          exact: scenario !== "older core",
         },
       );
       if (scenario === "older core") await expect(warning).toHaveCount(0);

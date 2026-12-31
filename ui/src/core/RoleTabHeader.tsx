@@ -2744,13 +2744,14 @@ function createRoleTab(props: RoleTabHeaderProps) {
     );
   };
   const payerWarning = (session: LaunchSession) => {
+    if (session !== "resume") return undefined;
     const payer =
       accountPlan.mode() === "none"
-        ? resolutions[session].shown()?.resolution.paid_elsewhere
-        : launchPreviews[session].preview()?.paid_elsewhere;
+        ? resolutions.resume.shown()?.resolution.paid_elsewhere
+        : launchPreviews.resume.preview()?.paid_elsewhere;
     return conversationPayerWarning(payer, sessionCostAccount(session), {
-      client: session === "resume" ? agent().session.client : agent().client,
-      resume: session === "resume",
+      client: agent().session.client,
+      resume: true,
     });
   };
   const sessionCost = (session: LaunchSession) =>
