@@ -4992,6 +4992,88 @@ test.describe("a picked client", () => {
         expect(await view.changed()).toEqual([]);
       },
     );
+
+  // The list keeps the order in which the accounts came: one removed and added again goes last in
+  // its client's group. The sheet of a phone stands on its bottom edge.
+  for (const [news, outcome] of [
+    ["moved", "chooses it though another account stands under the pointer"],
+    ["removed", "chooses nothing and leaves the list open"],
+  ] as const)
+    test(
+      `A held press on an account that is ${news} before the release ${outcome}, new role 390`,
+      {
+        annotation: {
+          type: "why-engines",
+          description:
+            "each engine decides for itself where a click goes when rows move or leave under the pointer",
+        },
+      },
+      async ({ page }) => {
+        const form = await openPlanForm(page, "new role", "ru", {
+          previews: byPlan,
+        });
+        const { view, client, account } = form;
+        const item = view.words.byPlan(planned.label);
+        await expect(account).toHaveText(item);
+        const pressed = news === "moved" ? planned : chosen;
+
+        await account.click();
+        const list = page.getByRole("listbox", {
+          name: ru.terminal.single.account,
+          exact: true,
+        });
+        const row = (label: string) =>
+          list.getByRole("option", { name: label, exact: true });
+        const codexRows = () =>
+          list
+            .getByRole("group", { name: "Codex", exact: true })
+            .getByRole("option")
+            .evaluateAll((rows) =>
+              rows.map((each) => (each as HTMLElement).dataset.value),
+            );
+        await expect.poll(codexRows).toEqual([own.id, planned.id, chosen.id]);
+        await row(pressed.label).hover();
+        const box = (await row(pressed.label).boundingBox())!;
+        const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        await page.mouse.down();
+
+        const gone = news === "moved" ? own : chosen;
+        await publishEvent(page, "account.removed", 2, { account_id: gone.id });
+        if (news === "moved")
+          await publishEvent(page, "account.added", 3, { account: gone });
+        await expect
+          .poll(codexRows)
+          .toEqual(
+            news === "moved"
+              ? [planned.id, chosen.id, own.id]
+              : [own.id, planned.id],
+          );
+        // Another account stands where the button went down.
+        const under = () =>
+          page.evaluate(
+            ({ x, y }) =>
+              document
+                .elementFromPoint(x, y)
+                ?.closest<HTMLElement>('[role="option"]')?.dataset.value,
+            point,
+          );
+        await expect
+          .poll(under)
+          .toBe(news === "moved" ? chosen.id : planned.id);
+        await page.mouse.up();
+
+        if (news === "removed") {
+          await expect(list).toBeVisible();
+          await expect(account).toHaveText(item);
+          // The list still takes the next press.
+          await row(planned.label).click();
+        }
+        await expect(list).toBeHidden();
+        await expect(account).toHaveText(planned.label);
+        await expect(client).toHaveText("Codex");
+        expect(await view.changed()).toEqual([]);
+      },
+    );
 });
 
 // ADE-620 (pick.md, "The client a person chose"): the agent stays on that client until the person
