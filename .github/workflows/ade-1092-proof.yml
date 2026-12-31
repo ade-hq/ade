@@ -12,7 +12,7 @@ defaults:
     shell: bash
 
 env:
-  BASE: 944071470c0fb46d1884e51b77b0b7d1de6e1936
+  BASE: 111626bdae7ae3f3240822c2412d5ebfc3eea603
 
 jobs:
   night:
@@ -35,7 +35,7 @@ jobs:
           persist-credentials: false
       - name: Verify the source matches the assigned base
         run: |
-          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
           git diff --check "$BASE" HEAD
           git diff --exit-code "$BASE" HEAD -- . ':(exclude).github/workflows/ade-1092-proof.yml'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
