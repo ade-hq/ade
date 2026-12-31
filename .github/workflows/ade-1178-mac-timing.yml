@@ -1,0 +1,218 @@
+name: ADE-1178 macOS Cargo timings
+
+on:
+  push:
+    branches: [real/ade-1178-mac-timing]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  timing:
+    name: Compile ${{ matrix.arm }} (sample ${{ matrix.sample }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: macos-15
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [all, library, without-library-harness]
+        sample: [1, 2]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+
+      - name: Time the cold Cargo build
+        id: measure
+        timeout-minutes: 45
+        env:
+          ARM: ${{ matrix.arm }}
+          SAMPLE: ${{ matrix.sample }}
+          EVIDENCE: ${{ runner.temp }}/ade-1178-timing
+          CARGO_TARGET_DIR: ${{ runner.temp }}/ade-1178-target
+        run: |
+          test ! -e "$CARGO_TARGET_DIR"
+          mkdir -p "$EVIDENCE" "$RUNNER_TEMP/timed-linker"
+          ADE_ORIGINAL_CC="$(command -v cc)"
+          export ADE_ORIGINAL_CC
+          {
+            printf 'commit=%s arm=%s sample=%s run=%s attempt=%s\n' \
+              "$GITHUB_SHA" "$ARM" "$SAMPLE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf 'image=%s image_version=%s cc=%s\n' \
+              "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$ADE_ORIGINAL_CC"
+            sw_vers
+            uname -m
+            sysctl hw.ncpu hw.memsize
+            rustc -Vv
+            cargo -V
+          } | tee "$EVIDENCE/runner.log"
+          cargo metadata --locked --no-deps --format-version 1 > "$EVIDENCE/metadata.json"
+
+          # Time the existing macOS cc driver without changing its arguments or Cargo's Rust flags.
+          cat > "$RUNNER_TEMP/timed-linker/cc" <<'NODE'
+          #!/usr/bin/env node
+          const { spawnSync } = require("node:child_process");
+          const { appendFileSync } = require("node:fs");
+          const args = process.argv.slice(2);
+          const outputIndex = args.indexOf("-o");
+          const start = process.hrtime.bigint();
+          const result = spawnSync(process.env.ADE_ORIGINAL_CC, args, { stdio: "inherit" });
+          if (outputIndex >= 0 && !args.includes("-c")) {
+            const output = args[outputIndex + 1];
+            const milliseconds = Number(process.hrtime.bigint() - start) / 1e6;
+            appendFileSync(process.env.LINK_LOG, `${output}\t${milliseconds.toFixed(3)}\t${result.status}\n`);
+          }
+          if (result.error) throw result.error;
+          process.exitCode = result.status ?? 1;
+          NODE
+          chmod +x "$RUNNER_TEMP/timed-linker/cc"
+
+          TIMEFORMAT='%3R'
+          flags=(--locked -p ade-core --features "test-loopback,sandbox")
+          run_build() {
+            local label=$1 result=0
+            shift
+            printf 'Command: cargo'
+            printf ' %q' "$@" --timings --message-format=json-render-diagnostics
+            printf '\n'
+            export LINK_LOG="$EVIDENCE/$label.links.tsv"
+            : > "$LINK_LOG"
+            {
+              time PATH="$RUNNER_TEMP/timed-linker:$PATH" cargo "$@" --timings \
+                --message-format=json-render-diagnostics \
+                > "$EVIDENCE/$label.jsonl" 2> >(tee "$EVIDENCE/$label.stderr.log" >&3)
+            } 3>&2 2> "$EVIDENCE/$label.seconds" || result=$?
+            if [[ -f "$CARGO_TARGET_DIR/cargo-timings/cargo-timing.html" ]]; then
+              cp -L "$CARGO_TARGET_DIR/cargo-timings/cargo-timing.html" "$EVIDENCE/$label.html"
+              rm "$CARGO_TARGET_DIR/cargo-timings/cargo-timing.html"
+            elif [[ $result == 0 ]]; then
+              echo "Missing Cargo timing page for $label" >&2
+              result=1
+            fi
+            printf '%s wall_seconds=%s exit=%s\n' "$label" "$(cat "$EVIDENCE/$label.seconds")" "$result"
+            return "$result"
+          }
+
+          case "$ARM" in
+            all)
+              run_build test-build test "${flags[@]}" --no-run
+              ;;
+            library)
+              run_build test-build test "${flags[@]}" --no-run --lib
+              ;;
+            without-library-harness)
+              # --tests includes the library harness. --bins adds an ade-replay harness
+              # (test=false), although the integration tests already build its ordinary binary.
+              run_build test-build test "${flags[@]}" --no-run --bin ade-core --test '*'
+              # Default cargo test builds this example as a normal executable. Keep that mode,
+              # reuse this job's build products and give the extra command its own timing.
+              run_build example-build build "${flags[@]}" --profile test --example scan-homes
+              ;;
+          esac
+          awk '{ seconds += $1 } END { printf "Cargo wall total: %.3f s\n", seconds }' \
+            "$EVIDENCE/"*.seconds | tee "$EVIDENCE/total.log"
+
+          node <<'NODE' | tee "$EVIDENCE/targets.log"
+          const assert = require("node:assert/strict");
+          const { readFileSync, readdirSync } = require("node:fs");
+          const { basename, join } = require("node:path");
+          const { EVIDENCE: evidence, ARM: arm } = process.env;
+          const read = (name) => readFileSync(join(evidence, name), "utf8");
+          const metadata = JSON.parse(read("metadata.json"));
+          const core = metadata.packages.find(({ name }) => name === "ade-core");
+          const features = new Set(["test-loopback", "sandbox"]);
+          const enabled = core.targets.filter((target) =>
+            (target["required-features"] ?? []).every((required) => features.has(required)),
+          );
+          const key = ({ kind, name }) => `${kind[0]}:${name}`;
+          const isLibrary = ({ kind }) => kind.includes("lib");
+          const expectedHarnesses = enabled
+            .filter((target) => target.test && (
+              arm === "all" ||
+              (arm === "library" ? isLibrary(target) : !isLibrary(target))
+            ))
+            .map(key).sort();
+          const expectedPrograms = arm === "library" ? [] : enabled
+            .filter(({ kind }) => kind.includes("bin") || kind.includes("example"))
+            .map(key).sort();
+
+          const lines = (name) => read(name).split("\n").filter(Boolean);
+          const files = readdirSync(evidence);
+          const artifacts = files.filter((name) => name.endsWith(".jsonl"))
+            .flatMap((name) => lines(name).map((line) => JSON.parse(line)))
+            .filter((message) => message.reason === "compiler-artifact" && message.package_id === core.id);
+          const executables = artifacts.filter(({ executable }) => executable);
+          const harnesses = executables.filter(({ profile }) => profile.test);
+          const programs = executables.filter(({ profile }) => !profile.test);
+          const links = files.filter((name) => name.endsWith(".links.tsv"))
+            .flatMap((name) => lines(name).map((line) => line.split("\t")));
+
+          console.log("Expected harnesses:", expectedHarnesses.length, expectedHarnesses.join(" "));
+          console.log("Expected plain executables:", expectedPrograms.length, expectedPrograms.join(" "));
+          console.log("Manifest doctest targets (execution excluded):",
+            enabled.filter(({ doctest }) => doctest).map(key).join(" "));
+          for (const { target, executable, profile } of executables) {
+            const times = links
+              .filter(([output, , status]) => basename(output) === basename(executable) && status === "0")
+              .map(([, milliseconds]) => milliseconds);
+            console.log(`${key(target)} harness=${profile.test} ${executable} cc_ms=${times.join(",") || "unobserved"}`);
+          }
+
+          const libraryHarness = harnesses.find(({ target }) => isLibrary(target));
+          const plainLibrary = artifacts.some(({ target, profile }) => isLibrary(target) && !profile.test);
+          console.log("Library test executable:", libraryHarness?.executable ?? "absent");
+          console.log("Plain library compiled:", plainLibrary);
+          const actualKeys = (items) => [...new Set(items.map(({ target }) => key(target)))].sort();
+          assert.deepEqual(actualKeys(harnesses), expectedHarnesses);
+          assert.deepEqual(actualKeys(programs), expectedPrograms);
+          assert.equal(Boolean(libraryHarness), arm !== "without-library-harness");
+          if (arm !== "library") assert.ok(plainLibrary, "Missing the ordinary library dependency");
+          if (libraryHarness) {
+            assert.ok(links.some(([output, , status]) =>
+              basename(output) === basename(libraryHarness.executable) && status === "0"
+            ), "No cc timing for the library test executable");
+          }
+          NODE
+
+      - name: Upload Cargo timings and build evidence
+        if: always() && steps.measure.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1178-${{ matrix.arm }}-${{ matrix.sample }}
+          path: ${{ runner.temp }}/ade-1178-timing/
+          if-no-files-found: error
+          retention-days: 7
