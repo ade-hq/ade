@@ -130,8 +130,37 @@ struct Draft {
     missing: String,
 }
 
+fn commit_completion_control(checkout: &Path, home: &Path) {
+    fs::write(checkout.join(VISIBLE), "completion control\n").unwrap();
+    for args in [
+        &["add", "--", VISIBLE][..],
+        &[
+            "commit",
+            "--quiet",
+            "--only",
+            "--message=Completion control",
+            "--",
+            VISIBLE,
+        ],
+    ] {
+        let status = Command::new("git")
+            .current_dir(checkout)
+            .env("HOME", home)
+            .args([
+                "-c",
+                "user.name=Owner",
+                "-c",
+                "user.email=owner@example.invalid",
+            ])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+}
+
 impl Draft {
-    fn open(can_read_note: bool) -> Self {
+    fn open(can_read_note: bool, completion: bool) -> Self {
         let vendor = std::env::var_os("ADE_CLAUDE").expect("the isolated carrier sets ADE_CLAUDE");
         let mut core = Core::start("claude", Path::new(&vendor));
         let project = core.project("claude-attachment-proof");
@@ -148,6 +177,9 @@ impl Draft {
         fs::write(checkout.join(".adehq/.gitignore"), "*\n").unwrap();
         fs::write(checkout.join(PHOTO), STANDARD.decode(PNG).unwrap()).unwrap();
         fs::write(checkout.join(NOTE), NOTE_TEXT).unwrap();
+        if completion {
+            commit_completion_control(checkout, &core.root.join("home"));
+        }
         for relative in [PHOTO, NOTE] {
             let ignored = Command::new("git")
                 .current_dir(checkout)
@@ -408,7 +440,7 @@ fn has_full_note(text: &str) -> bool {
 #[ignore = "needs the two official Claude Code builds and the ADE-1206 hosted carrier"]
 fn ignored_png_is_in_messages_after_enter() {
     println!("Through the real ADE core: Claude Code ignored PNG paste");
-    let mut draft = Draft::open(false);
+    let mut draft = Draft::open(false, false);
     draft.paste(&format!("{IMAGE_BEFORE} "));
     draft.show("image draft before the path paste", &[IMAGE_BEFORE]);
     let photo = draft.photo.clone();
@@ -440,7 +472,7 @@ fn ignored_png_is_in_messages_after_enter() {
 #[ignore = "needs the two official Claude Code builds and the ADE-1206 hosted carrier"]
 fn quoted_ignored_note_is_read_by_claude_after_enter() {
     println!("Through the real ADE core: Claude Code Read of an ignored UTF-8 note");
-    let mut draft = Draft::open(true);
+    let mut draft = Draft::open(true, false);
     let note = draft.note.clone();
     let quoted = format!("'{note}'");
     draft.paste(&quoted);
@@ -484,7 +516,7 @@ fn quoted_ignored_note_is_read_by_claude_after_enter() {
 #[ignore = "needs the two official Claude Code builds and the ADE-1206 hosted carrier"]
 fn missing_png_path_stays_text_after_enter() {
     println!("Through the real ADE core: Claude Code missing PNG path");
-    let mut draft = Draft::open(false);
+    let mut draft = Draft::open(false, false);
     let missing = draft.missing.clone();
     draft.paste(&missing);
     draft.paste(&format!(" {MISSING_AFTER}"));
@@ -504,9 +536,7 @@ fn missing_png_path_stays_text_after_enter() {
 #[ignore = "needs the two official Claude Code builds and the ADE-1206 hosted carrier"]
 fn file_completion_reports_whether_ignored_files_are_offered() {
     println!("Through the real ADE core: Claude Code @ completion of ignored paths");
-    let mut draft = Draft::open(false);
-    // Keep the completion control out of the warm-up Git status sent to Messages.
-    fs::write(draft.checkout.join(VISIBLE), "completion control\n").unwrap();
+    let mut draft = Draft::open(false, true);
     let visible = Command::new("git")
         .current_dir(&draft.checkout)
         .args(["check-ignore", "-q", "--", VISIBLE])
