@@ -1,5 +1,5 @@
 // The jobs of gate.yml that check and test on the systems themselves: the id of each, its name on
-// GitHub and its machine. The workspace and loopback builds each have two macOS jobs.
+// GitHub and its machine. The workspace and loopback builds each have two macOS library shares.
 // scripts/ci/rust-tests.mjs divides the library tests. Each job has an id of its
 // own, so that `gate` sees when one is gone. Windows splits the workspace core library and gives the
 // loopback standing tests a job of their own. scripts/check-policy.mjs holds gate.yml to this.
@@ -45,6 +45,10 @@ export const nativeJobs = {
     name: "Windows loopback binaries and doctests",
     machine: "windows-2025",
   },
+  "native-macos-loopback-targets": {
+    name: "macOS loopback binaries, integrations and doctests",
+    machine: "macos-15",
+  },
 };
 
 export const nativeJobNames = Object.values(nativeJobs).map(({ name }) => name);
@@ -52,5 +56,5 @@ export const macOSParts = Object.values(nativeJobs).flatMap(
   ({ part }) => part ?? [],
 );
 export const macOSJobNames = Object.values(nativeJobs)
-  .filter(({ part }) => part)
+  .filter(({ machine }) => machine === "macos-15")
   .map(({ name }) => name);

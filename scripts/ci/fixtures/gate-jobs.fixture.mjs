@@ -158,6 +158,7 @@ for (const job of [
   "native-windows-loopback",
   "native-windows-loopback-standing",
   "native-windows-loopback-other",
+  "native-macos-loopback-targets",
   "windows-unit-tests",
 ]) {
   for (const got of ["failure", "skipped", "cancelled", "missing"]) {

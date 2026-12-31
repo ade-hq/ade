@@ -46,6 +46,7 @@ on:
           - native-windows-loopback
           - native-windows-loopback-standing
           - native-windows-loopback-other
+          - native-macos-loopback-targets
           - windows-unit-tests
       shard:
         description: One shard of a browser job, or the whole job
@@ -929,7 +930,7 @@ jobs:
           path: out/
           retention-days: 3
           overwrite: true
-      # Each macOS build has a job for library tests alone and one for the remaining tests.
+      # The macOS library jobs share the library tests of each build.
       # Check types and build web assets already wrote ui/dist on this runner.
       - name: Run the workspace and desktop tests on macOS
         if: env.MACOS_PART == 'workspace'
@@ -1385,6 +1386,7 @@ jobs:
         native-windows-loopback,
         native-windows-loopback-standing,
         native-windows-loopback-other,
+        native-macos-loopback-targets,
         windows-unit-tests,
       ]
     if: >-
@@ -1432,3 +1434,30 @@ jobs:
       - name: Require every library test in a macOS job
         if: needs.plan.outputs.lane == 'full'
         run: node scripts/ci/rust-tests.mjs macos-lists "$RUNNER_TEMP/ade-macos-tests"
+
+  native-macos-loopback-targets:
+    name: macOS loopback binaries, integrations and doctests
+    needs: plan
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.job == 'native' ||
+      needs.plan.outputs.job == 'native-macos-loopback-targets')
+    runs-on: macos-15
+    timeout-minutes: 55
+    defaults: *native-defaults
+    steps:
+      - *checkout
+      - *setup-node
+      - *bun
+      - *restore-bun
+      - *install
+      - *save-bun
+      - *restore-cargo
+      - name: Check types and build web assets
+        run: |
+          bun run types
+          bun run build
+      - name: Run the loopback binaries, integration tests and doctests on macOS
+        timeout-minutes: 45
+        run: time node scripts/ci/rust-tests.mjs macos-loopback-targets

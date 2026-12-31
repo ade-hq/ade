@@ -6,8 +6,9 @@
 // The Windows comparison collects a separate log and exit code for each workspace command.
 //   node scripts/ci/rust-tests.mjs windows-core-library|windows-core-accounts|windows-workspace-targets|windows-workspace-libraries|windows-workspace-docs
 //   node scripts/ci/rust-tests.mjs windows-loopback-other|windows-loopback-docs
-// Each macOS job writes its full and selected library lists for comparison in `gate`:
+// Each macOS library job writes its full and selected lists for comparison in `gate`:
 //   node scripts/ci/rust-tests.mjs macos-workspace|macos-control|macos-loopback|macos-loopback-rest <list file>
+//   node scripts/ci/rust-tests.mjs macos-loopback-targets
 //   node scripts/ci/rust-tests.mjs macos-lists <folder of lists>
 // The targets come from Cargo's metadata, so a new test file or crate needs no entry here.
 import { execFileSync, spawnSync } from "node:child_process";
@@ -240,9 +241,27 @@ export function macOSTests({ packages }) {
     "loopback-rest": {
       build: coreWithLoopback,
       filter: macOSLoopbackPaths,
-      rest: loopbackRest(coreOf(packages)),
+      rest: [],
     },
   };
+}
+
+export function macOSLoopbackTargetCommands({ packages }) {
+  const [targets, docs] = loopbackRest(coreOf(packages));
+  return [
+    ["test", "--locked", ...targets, "--no-fail-fast"],
+    // The unqualified test build compiled this as an ordinary example executable.
+    [
+      "build",
+      "--locked",
+      ...coreWithLoopback,
+      "--profile",
+      "test",
+      "--example",
+      "scan-homes",
+    ],
+    ["test", "--locked", ...docs, "--no-fail-fast"],
+  ];
 }
 
 // Refuses parts that do not run each test of the whole list once, and a part that runs none: a
@@ -306,15 +325,16 @@ function requireWholeLibrary(commands, split) {
   console.log(`${whole.length} tests: ${counts.join(", ")}`);
 }
 
-function cargoTest(args) {
-  const all = ["test", "--locked", ...args];
-  console.log(`cargo ${all.join(" ")}`);
-  return spawnSync("cargo", all, { stdio: "inherit" }).status ?? 1;
+function cargo(args) {
+  console.log(`cargo ${args.join(" ")}`);
+  return spawnSync("cargo", args, { stdio: "inherit" }).status ?? 1;
 }
 
+const cargoTest = (args) => cargo(["test", "--locked", ...args]);
+
 // One red command does not hide the others.
-const runAll = (commands) =>
-  commands.map(cargoTest).some((status) => status !== 0) ? 1 : 0;
+const runAll = (commands, run = cargoTest) =>
+  commands.map(run).some((status) => status !== 0) ? 1 : 0;
 
 // The library tests of a build that each of `filters` leaves, every one under the name of its
 // library, from the binaries that are about to run.
@@ -454,6 +474,8 @@ function main([part, ...rest]) {
   const macOSPart = macOSParts.find((name) => part === `macos-${name}`);
   if (macOSPart && rest.length === 1)
     return runMacOSTests(macOSTests(metadata), macOSPart, rest[0]);
+  if (part === "macos-loopback-targets" && !rest.length)
+    return runAll(macOSLoopbackTargetCommands(metadata), cargo);
   const parts = rustTestCommands(metadata);
   if (rest.length || !Object.hasOwn(parts, part ?? "")) {
     const macOS = macOSParts.map((name) => `macos-${name}`).join("|");
@@ -461,6 +483,7 @@ function main([part, ...rest]) {
       [
         `usage: rust-tests.mjs ${Object.keys(parts).join("|")}`,
         `       rust-tests.mjs ${macOS} <list file>`,
+        "       rust-tests.mjs macos-loopback-targets",
         "       rust-tests.mjs macos-lists <folder>",
         "       rust-tests.mjs verify-loopback-lists",
       ].join("\n"),

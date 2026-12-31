@@ -186,6 +186,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     { id: 56, name: "macOS control library tests" },
     { id: 57, name: "macOS remaining loopback tests" },
     { id: 59, name: "Windows loopback binaries and doctests" },
+    { id: 60, name: "macOS loopback binaries, integrations and doctests" },
   ];
   const claudeRun = {
     id: 6,

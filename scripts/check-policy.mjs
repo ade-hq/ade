@@ -1571,6 +1571,9 @@ exit "$result"`,
     'time node scripts/ci/rust-tests.mjs macos-loopback-rest "$RUNNER_TEMP/macos-tests.json"',
   ],
 };
+const macOSLoopbackTargetsJob = "native-macos-loopback-targets";
+const macOSLoopbackTargetsRun =
+  "time node scripts/ci/rust-tests.mjs macos-loopback-targets";
 const loopbackListCheck =
   "node scripts/ci/rust-tests.mjs verify-loopback-lists || exit 1";
 const windowsTests = {
@@ -1662,6 +1665,7 @@ const macOSSuites = {
   "macos-control": "test:rust",
   "macos-loopback": "test:rust:loopback",
   "macos-loopback-rest": "test:rust:loopback",
+  "macos-loopback-targets": "test:rust:loopback",
 };
 const suitesIn = (command) =>
   [
@@ -1732,7 +1736,7 @@ function requireMacOSLists(jobs) {
   );
   assert.ok(
     download >= 0 && compare > download,
-    "gate must download the lists of all macOS jobs and compare them",
+    "gate must download the lists of all macOS library jobs and compare them",
   );
 }
 
@@ -1943,12 +1947,38 @@ function requireNativeJobs(jobs, wholeTest) {
       );
     }
   }
-  // Each Rust suite has two disjoint parts. The UI and desktop suites run once.
+  const targets = jobs[macOSLoopbackTargetsJob];
+  assert.equal(
+    Object.keys(jobs).at(-1),
+    macOSLoopbackTargetsJob,
+    "the macOS loopback targets job must be declared last",
+  );
+  assert.equal(targets["timeout-minutes"], 55);
+  const targetTests = targets.steps.filter(
+    ({ run }) => suitesIn(run ?? "").length,
+  );
   assert.deepEqual(
-    Object.values(macOSTests)
-      .flatMap(([, command]) => suitesIn(command))
-      .sort(),
-    [...suitesIn(wholeTest), "test:rust", "test:rust:loopback"].sort(),
+    targetTests.map((step) => [
+      step.if,
+      step.run.trim(),
+      step["continue-on-error"],
+      step["timeout-minutes"],
+    ]),
+    [[undefined, macOSLoopbackTargetsRun, undefined, 45]],
+    `${macOSLoopbackTargetsJob} must run exactly its own tests within 45 minutes`,
+  );
+  // The workspace suite has two parts and loopback has three. The UI and desktop suites run once.
+  assert.deepEqual(
+    [
+      ...Object.values(macOSTests).flatMap(([, command]) => suitesIn(command)),
+      ...suitesIn(targetTests[0].run),
+    ].sort(),
+    [
+      ...suitesIn(wholeTest),
+      "test:rust",
+      "test:rust:loopback",
+      "test:rust:loopback",
+    ].sort(),
     "the macOS jobs must run every suite of `bun run test` once",
   );
   requireWindowsUnitTests(jobs, wholeTest);
@@ -2020,8 +2050,9 @@ function checkNativeJobs(file, jobs) {
         message,
       );
   for (const id of Object.keys(nativeJobs)) {
-    const own = (step) =>
-      macOSTests[id] && step.run?.trim() === macOSTests[id][1];
+    const targetJob = id === macOSLoopbackTargetsJob;
+    const command = targetJob ? macOSLoopbackTargetsRun : macOSTests[id]?.[1];
+    const own = (step) => command && step.run?.trim() === command;
     const lost = new RegExp(`${id} must run exactly its own tests`);
     const changes = [
       [(changed) => delete changed[id], new RegExp(`${id} must be one job`)],
@@ -2038,7 +2069,7 @@ function checkNativeJobs(file, jobs) {
         new RegExp(`gate must need ${id}`),
       ],
     ];
-    if (nativeJobs[id].part)
+    if (command)
       changes.push(
         [
           (changed) =>
@@ -2051,6 +2082,15 @@ function checkNativeJobs(file, jobs) {
           lost,
         ],
       );
+    if (targetJob)
+      for (const [key, value] of [
+        ["if", "${{ false }}"],
+        ["timeout-minutes", 46],
+      ])
+        changes.push([
+          (changed) => (changed[id].steps.find(own)[key] = value),
+          lost,
+        ]);
     for (const [change, message] of changes) {
       // Not structuredClone alone: it keeps the steps that the three jobs share by an alias.
       const changed = JSON.parse(JSON.stringify(jobs));

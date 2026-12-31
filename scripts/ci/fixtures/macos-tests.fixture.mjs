@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { macOSParts } from "../native-jobs.mjs";
 import {
   macOSListName,
+  macOSLoopbackTargetCommands,
   macOSTests,
   requireEachTestOnce,
   requireEveryMacOSTest,
@@ -25,13 +26,15 @@ const target = (name, kind, more) => ({
   test: true,
   ...more,
 });
-const tests = macOSTests({
+const metadata = {
   packages: [
     {
       name: "ade-core",
       targets: [
         target("ade_core", "lib"),
         target("ade-core", "bin"),
+        target("ade-replay", "bin", { test: false }),
+        target("scan-homes", "example", { test: false }),
         target("claude_adapter", "test"),
         target("ade_cli", "test"),
         target("search", "test"),
@@ -43,7 +46,8 @@ const tests = macOSTests({
       targets: [target("other", "lib"), target("launcher", "test")],
     },
   ],
-});
+};
+const tests = macOSTests(metadata);
 
 test("each macOS job builds what its suite in package.json builds, and runs all but the libraries whole", () => {
   assert.deepEqual(macOSParts, [
@@ -83,16 +87,35 @@ test("each macOS job builds what its suite in package.json builds, and runs all 
   ]);
   assert.deepEqual(targets("control"), []);
   assert.deepEqual(targets("loopback"), []);
-  assert.deepEqual(targets("loopback-rest"), [
+  assert.deepEqual(targets("loopback-rest"), []);
+});
+
+test("the macOS loopback targets job runs the nonlibrary tests and builds the example", () => {
+  const args = [
+    "--locked",
+    "-p",
+    "ade-core",
+    "--features",
+    "test-loopback,sandbox",
+  ];
+  assert.deepEqual(macOSLoopbackTargetCommands(metadata), [
     [
+      "test",
+      ...args,
       "--bin=ade-core",
       "--test=claude_adapter",
       "--test=ade_cli",
       "--test=search",
       "--test=create",
+      "--no-fail-fast",
     ],
-    ["--doc"],
+    ["build", ...args, "--profile", "test", "--example", "scan-homes"],
+    ["test", ...args, "--doc", "--no-fail-fast"],
   ]);
+  const next = structuredClone(metadata);
+  next.packages[0].targets.push(target("another_integration", "test"));
+  const [targets] = macOSLoopbackTargetCommands(next);
+  assert.ok(targets.includes("--test=another_integration"));
 });
 
 // What libtest does with a filter: the tests with one of the paths, or with `--skip` the others.
