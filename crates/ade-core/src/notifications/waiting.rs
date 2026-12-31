@@ -21,6 +21,9 @@ pub(crate) enum Asks {
     StartUnconfirmed,
     ResumedIdle,
     LimitReset,
+    LimitNeedsStart {
+        by_room: bool,
+    },
     /// Room ended the limit with no reset over, and the agent stands.
     LimitRoom,
     LimitRefused,
@@ -86,6 +89,16 @@ impl Asks {
             WaitReason::LimitReset if wait.obstacle == Some(RestartObstacle::LimitRefusedAgain) => {
                 Self::LimitRefused
             }
+            WaitReason::LimitReset
+                if wait
+                    .paid_elsewhere
+                    .as_ref()
+                    .is_some_and(|payer| !payer.is_key()) =>
+            {
+                Self::LimitNeedsStart {
+                    by_room: wait.by_room,
+                }
+            }
             WaitReason::LimitReset if wait.by_room => Self::LimitRoom,
             reason => reason.into(),
         }
@@ -146,6 +159,21 @@ impl Asks {
             ),
             (Self::ResumedIdle, Language::Russian) => (
                 "Сессия возобновлена, но агент не продолжил: напишите ему",
+                "Открыть в «Обзоре»",
+            ),
+            (Self::LimitNeedsStart { by_room: false }, Language::English) => (
+                "The limit has reset, start the agent yourself",
+                "Open in Overview",
+            ),
+            (Self::LimitNeedsStart { by_room: false }, Language::Russian) => {
+                ("Лимит сброшен, запустите агента сами", "Открыть в «Обзоре»")
+            }
+            (Self::LimitNeedsStart { by_room: true }, Language::English) => (
+                "The limit has room again, start the agent yourself",
+                "Open in Overview",
+            ),
+            (Self::LimitNeedsStart { by_room: true }, Language::Russian) => (
+                "Лимит снова свободен, запустите агента сами",
                 "Открыть в «Обзоре»",
             ),
             (Self::LimitReset, Language::English) => (
@@ -212,7 +240,7 @@ impl Asks {
             Self::MoveBlocked => "notifications.owner_move_blocked",
             Self::StartUnconfirmed => "notifications.owner_start_unconfirmed",
             Self::ResumedIdle => "notifications.owner_resumed_idle",
-            Self::LimitReset => "notifications.owner_limit_reset",
+            Self::LimitReset | Self::LimitNeedsStart { .. } => "notifications.owner_limit_reset",
             // The same one notice of a limit that ended, whichever ended it.
             Self::LimitRoom => "notifications.owner_limit_reset",
             Self::LimitRefused => "notifications.owner_limit_reset",

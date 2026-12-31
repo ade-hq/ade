@@ -9,7 +9,8 @@ import type {
   Common_Terminal,
   Common_Waits,
 } from "../ipc/wire.generated";
-import { language, setLanguage } from "../strings";
+import { language, setLanguage, strings } from "../strings";
+import { waitWord } from "../data/projects-source";
 import {
   payerUnknown,
   restartObstacle,
@@ -112,11 +113,47 @@ test("the row and the kept letter name the file or the variable and what to do",
   });
 });
 
+test("a limit with an unconfirmed payer asks the person to start it only once", () => {
+  inEach((told) => {
+    for (const payer of [
+      { kind: "way" } as const,
+      ...hidden.map(([payer]) => payer),
+    ]) {
+      for (const byRoom of [false, true]) {
+        const wait: Common_Waits = {
+          ...waits("limit_reset", payer),
+          ...(byRoom && { by_room: true }),
+        };
+        const title = byRoom
+          ? told("Dev: лимит снова свободен", "Dev: limit has room again")
+          : told("Dev: лимит сброшен", "Dev: limit reset");
+        expect(waitTitle(tab, wait)).toBe(title);
+        expect(waitSentence(tab, wait)).toBe(title);
+        expect(waitReason(wait)).toBe(payerUnknown(wait));
+        const word = waitWord({ ...tab, waits: wait })!;
+        expect(strings.shell.card.waits[word]).toBe(
+          byRoom
+            ? told(
+                "лимит снова свободен, ждёт вас",
+                "limit has room again, waiting for you",
+              )
+            : told("лимит сброшен, ждёт вас", "limit reset, waiting for you"),
+        );
+      }
+    }
+  });
+});
+
 test("a key has its own sentences", () => {
   inEach((told) => {
     for (const kind of ["key", "key_command"] as const) {
       const paid = waits("limit_reset", { kind, path });
       expect(payerUnknown(paid)).toBeUndefined();
+      expect(waitTitle(tab, paid)).toBe(strings.waiting.limitReset(tab.title));
+      expect(waitWord({ ...tab, waits: paid })).toBe("limit_reset");
+      const room: Common_Waits = { ...paid, by_room: true };
+      expect(waitTitle(tab, room)).toBe(strings.waiting.limitRoom(tab.title));
+      expect(waitWord({ ...tab, waits: room })).toBe("limit_room");
       expect(restartObstacle(paid, "claude_code")).toBe(
         restartObstacle({ ...paid, obstacle: "metered" }, "claude_code"),
       );

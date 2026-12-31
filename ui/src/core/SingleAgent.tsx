@@ -36,6 +36,7 @@ import { SettingsSwitch } from "../components/SettingsSwitch";
 import { terminalsHosts } from "../actions/hosts";
 import { moveBlockedText, moveErrorText } from "./moves";
 import {
+  payerUnknown,
   refusedAgain,
   undatedLimitWait,
   undatedTabLine,
@@ -872,6 +873,10 @@ function waitText(terminal: Common_Terminal, wait: Common_Waits): string {
       return waitSentence(terminal, wait);
     case "limit_reset":
       if (refusedAgain(wait)) return text.waiting.limit_refused;
+      if (payerUnknown(wait))
+        return wait.by_room
+          ? text.waiting.limit_room_payer
+          : text.waiting.limit_reset_payer;
       return wait.by_room ? text.waiting.limit_room : text.waiting.limit_reset;
     default:
       return text.waiting[wait.reason];

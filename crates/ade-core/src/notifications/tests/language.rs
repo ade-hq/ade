@@ -8,7 +8,7 @@ use crate::{
     store::Store,
     tasks::ended::AfterStop,
     wire::{
-        accounts::LimitGateKind,
+        accounts::{LimitGateKind, PaidElsewhere},
         agents::AccountClient,
         control::{ControlApproval, ControlApprovalState, ControlRequester},
         session::{RestoreEntry, RestoreOutcome},
@@ -199,9 +199,37 @@ fn an_approval_without_a_project_is_named_after_adehq() {
 #[test]
 fn a_wait_after_room_says_room_and_not_a_reset() {
     let core = Core::start(|_| {});
-    for (by_room, obstacle, [english, russian]) in [
+    for (by_room, obstacle, paid_elsewhere, [english, russian]) in [
+        (
+            false,
+            Some(RestartObstacle::Metered),
+            Some(PaidElsewhere::unnamed()),
+            [
+                "The limit has reset, start the agent yourself",
+                "Лимит сброшен, запустите агента сами",
+            ],
+        ),
         (
             true,
+            Some(RestartObstacle::Metered),
+            Some(PaidElsewhere::unnamed()),
+            [
+                "The limit has room again, start the agent yourself",
+                "Лимит снова свободен, запустите агента сами",
+            ],
+        ),
+        (
+            false,
+            Some(RestartObstacle::Metered),
+            Some(PaidElsewhere::by_key()),
+            [
+                "The limit has reset, but the agent did not go on: write to it",
+                "Лимит сброшен, но агент не продолжил: напишите ему",
+            ],
+        ),
+        (
+            true,
+            None,
             None,
             [
                 "The limit has room again, but the agent did not go on: write to it",
@@ -211,6 +239,7 @@ fn a_wait_after_room_says_room_and_not_a_reset() {
         (
             true,
             Some(RestartObstacle::LimitRefusedAgain),
+            None,
             [
                 "The limit refused again, write to the agent",
                 "Лимит отказал снова, напишите агенту",
@@ -218,6 +247,7 @@ fn a_wait_after_room_says_room_and_not_a_reset() {
         ),
         (
             false,
+            None,
             None,
             [
                 "The limit has reset, but the agent did not go on: write to it",
@@ -230,7 +260,7 @@ fn a_wait_after_room_says_room_and_not_a_reset() {
             reason: WaitReason::LimitReset,
             since: "2026-12-24T10:00:00.000Z".into(),
             obstacle,
-            paid_elsewhere: None,
+            paid_elsewhere,
             by_room,
         };
         core.says(

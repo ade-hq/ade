@@ -105,6 +105,10 @@ export function waitTitle(terminal: Common_Terminal, wait: Common_Waits) {
   if (terminal.agent?.notes.includes("ownership_question"))
     return `${terminal.title}: ${strings.terminal.role.copyQuestion}`;
   if (refusedAgain(wait)) return strings.waiting.limitRefused(terminal.title);
+  if (wait.reason === "limit_reset" && payerUnknown(wait))
+    return wait.by_room
+      ? strings.waiting.limitRoomPayer(terminal.title)
+      : strings.waiting.limitResetPayer(terminal.title);
   if (wait.by_room) return strings.waiting.limitRoom(terminal.title);
   if (keptLetter(wait)) return strings.waiting.payer.letterKept(terminal.title);
   if (wait.reason === "unread")

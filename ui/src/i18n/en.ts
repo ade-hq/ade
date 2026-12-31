@@ -2170,6 +2170,8 @@ export const en = {
       /** The role's state while its limit has reset and it stands (ADE-529). */
       limitWasReset: "Limit reset",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
+      limitPayer: (account: string | null, room: boolean) =>
+        `The limit of ${account ? `account “${account}”` : "the account"} ${room ? "has room again" : "has reset"}.`,
       limitReset: (account: string | null, restart: boolean) =>
         `The limit of ${account ? `account “${account}”` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
       /** The same where the account shows room and no announced reset is over (ADE-987). */
@@ -2601,6 +2603,8 @@ export const en = {
         resumed_idle: "Session resumed, write to the agent",
         limit_reset: "Limit reset, write to the agent",
         limit_room: "The limit has room again, write to the agent",
+        limit_reset_payer: "Limit reset, start the agent",
+        limit_room_payer: "The limit has room again, start the agent",
         limit_refused: "The limit refused again, write to the agent",
         try_failed: "the try after the limit reset failed, start the agent",
       },
@@ -3365,6 +3369,8 @@ export const en = {
     limitReset: (role: string) => `${role}: limit reset, write to the agent`,
     limitRoom: (role: string) =>
       `${role}: the limit has room again, write to the agent`,
+    limitResetPayer: (role: string) => `${role}: limit reset`,
+    limitRoomPayer: (role: string) => `${role}: limit has room again`,
     limitRefused: (role: string) =>
       `${role}: the limit refused again, write to the agent`,
     tryFailed: (role: string) => `${role}: the try failed, start the agent`,
@@ -5432,6 +5438,8 @@ export const en = {
         resumed_idle: "session resumed, needs a message",
         limit_reset: "limit reset, needs a message",
         limit_room: "the limit has room again, needs a message",
+        limit_reset_payer: "limit reset, waiting for you",
+        limit_room_payer: "limit has room again, waiting for you",
         limit_refused: "the limit refused again, needs a message",
         try_failed: "the try failed, start the agent",
         unread: "has unread messages",
