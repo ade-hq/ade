@@ -2777,17 +2777,37 @@ impl Manager {
         row: TerminalRecord,
     ) -> Result<()> {
         let terminal = self.load_view(service, store, row.clone())?;
+        self.publish_terminal_view(service, store, &row, terminal);
+        Ok(())
+    }
+
+    fn publish_terminal_view(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+        terminal: Terminal,
+    ) {
         let project = terminal.project_id.clone();
         service
             .hub
             .publish(SubscriptionData::TerminalUpdated { terminal }, project);
-        crate::tasks::status::terminal_changed(service, store, &row);
+        crate::tasks::status::terminal_changed(service, store, row);
         self.wait_changed.notify_waiters();
-        Ok(())
     }
 
     /// `handed_in` can come or go while a stopped tab stays as it is (tasks.md 2.8).
     pub(crate) fn publish_hand_in(&self, service: &Service, store: &Store, role: &str) {
+        self.publish_hand_in_change(service, store, role, false);
+    }
+
+    /// A later stop changes only an existing hand-in. A recovery still waiting
+    /// at a limit publishes the complete tab when its answer changes.
+    pub(crate) fn publish_stopped_hand_in(&self, service: &Service, store: &Store, role: &str) {
+        self.publish_hand_in_change(service, store, role, true);
+    }
+
+    fn publish_hand_in_change(&self, service: &Service, store: &Store, role: &str, stopped: bool) {
         let Ok(Some(role)) = store.role(role) else {
             return;
         };
@@ -2797,8 +2817,11 @@ impl Manager {
         let row = (role.terminal_id)
             .and_then(|id| store.terminal(&id).ok().flatten())
             .filter(|row| row.state == State::Exited && row.closed_at.is_none());
-        if let Some(row) = row {
-            let _ = self.publish_updated(service, store, row);
+        if let Some(row) = row
+            && let Ok(terminal) = self.load_view(service, store, row.clone())
+            && (!stopped || (terminal.handed_in.is_some() && terminal.limit_goes_on != Some(true)))
+        {
+            self.publish_terminal_view(service, store, &row, terminal);
         }
     }
 
