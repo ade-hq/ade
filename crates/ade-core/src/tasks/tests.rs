@@ -36,6 +36,7 @@ mod mail;
 mod not_done;
 mod sprints;
 mod strictness;
+mod takeover;
 
 const BOUND: Duration = Duration::from_secs(8);
 const FEATURES: [&str; 2] = ["agents", "tasks"];
