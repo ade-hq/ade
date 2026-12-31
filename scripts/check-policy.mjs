@@ -2360,7 +2360,7 @@ const phoneRows = [
     "job-minutes": job,
   })),
 );
-// The script from the part argument to its end, comments left out. The nine groups stand in the
+// The script from the part argument to its end, comments left out. The ten groups stand in the
 // order a whole run takes them; the first word after `phone_group` is the part.
 const phoneScript = `part=all
 if [[ $# -gt 1 ]]; then
@@ -2389,6 +2389,7 @@ phone_group 1 "$core" control
 phone_group 2 "$core" owner-pages
 phone_group 2 "$core" return
 phone_group 2 "$core" windows
+phone_group 1 "$core" attachments
 done`;
 
 function requirePhoneParts(jobs, script) {

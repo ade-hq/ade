@@ -21,6 +21,7 @@ const suites = [
   "owner-pages",
   "return",
   "windows",
+  "attachments",
 ];
 if (
   !fixtureBinary ||
@@ -29,7 +30,7 @@ if (
   (suite !== undefined && (!suites.includes(suite) || !coreBinary))
 )
   throw new Error(
-    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner|control|owner-pages|return|windows]]",
+    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner|control|owner-pages|return|windows|attachments]]",
   );
 
 const site = resolve(".tmp/phone-site");
@@ -68,6 +69,26 @@ const server = createServer(async (request, response) => {
       if (cut !== null) link.cut(cut);
       response.writeHead(204).end();
       return;
+    }
+    if (request.method === "POST" && suite === "attachments" && core) {
+      const carrier = new URL(request.url, "http://localhost").searchParams.get(
+        "carrier",
+      );
+      if (
+        pathname === "/_phone-e2e/attachments/start" &&
+        (carrier === "lan" || carrier === "relay")
+      ) {
+        const scene = await core.attachmentScene(carrier);
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(JSON.stringify(scene));
+        return;
+      }
+      if (pathname === "/_phone-e2e/attachments/capture") {
+        const capture = await core.attachmentCapture();
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(JSON.stringify(capture));
+        return;
+      }
     }
     // ADE-57: each accounts test pairs anew and starts without accounts.
     if (
@@ -261,16 +282,26 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}`;
-  if (!coreBinary || suite === "return" || suite === "size-owner")
+  if (
+    !coreBinary ||
+    suite === "return" ||
+    suite === "size-owner" ||
+    suite === "attachments"
+  )
     link = await startLink(relay);
   if (coreBinary) {
     core = await startRealCore(coreBinary, origin, relay, {
       accounts:
         suite === "accounts" ||
         suite === "single-agent" ||
-        suite === "owner-pages",
+        suite === "owner-pages" ||
+        suite === "attachments",
       claudeAccount: suite === "single-agent" || suite === "owner-pages",
-      control: suite === "control" || suite === "owner-pages",
+      control:
+        suite === "control" ||
+        suite === "owner-pages" ||
+        suite === "attachments",
+      attachments: suite === "attachments",
       ownerPages: suite === "owner-pages",
     });
     if (core.build !== build)

@@ -66,4 +66,6 @@ for project in "${projects[@]}"; do
   phone_group 2 "$core" return
   # ADE-748: two windows of one browser, which hold one connection between them.
   phone_group 2 "$core" windows
+  # ADE-1206: pictures and files over LAN and the relay, with a real core.
+  phone_group 1 "$core" attachments
 done
