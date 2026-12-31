@@ -562,7 +562,7 @@ It goes to connections with the `agents` feature. The core publishes `terminal.u
 
 **What the views do.** They use the words of 9.2 only while the tab has no `restore_limit`, no `refused_starts` and no wait but `unread`. A limit or a refused start keeps the look it has today. So does every terminal without the field: a failure, a stop by a person, a lost tab.
 
-- The words stand in place of «Остановлен» wherever a role's state is named, and on the card in the middle of the tab, with the round, the time `at` and the quiet line.
+- The words stand in place of «Остановлен» wherever a role's state is named, and on the card in the middle of the tab, with the round, the time `at` and the quiet line. The project's card has two words for a verdict and for `ready`, and keeps «остановлен» for `blocked` and `declined`.
 - Without `dispatch_queued` and `person_stop` the card has the quiet line. With either the quiet line is left out, and a waiting line that the tab shows today stays.
 - «Показать вывод» comes first, and «Запустить» (or «Продолжить», by today's rule) is a quiet second action.
 - The lines about who pays and what a start costs stay wherever they show today.
@@ -2036,6 +2036,7 @@ New strings, in `ru.ts` and `en.ts`. The names are proposals for the card's scre
 | `handed_in`, by `verdict`: `approve`; `changes` | «Ревью сдано: одобрено»; «Ревью сдано: нужны правки» | "Review handed in: approved"; "Review handed in: changes requested" |
 | `handed_in`, by `result`: `ready`; `blocked`; `declined` | «Работа сдана»; «Работа не сдана: нужно решение»; «Задача возвращена: не для этой роли» | "Work handed in"; "Not handed in: needs a decision"; "Task handed back: not for this role" |
 | the header's chip on a phone, by `verdict` | «Одобрено»; «Нужны правки» | "Approved"; "Changes requested" |
+| `handed_in` on the project's card: a `verdict`; `result` `ready` | «ревью сдано»; «работа сдана» | "review handed in"; "work handed in" |
 | under the words of `handed_in` | «Круг {round} · {time}» | "Round {round} · {time}" |
 | the quiet line | «Если появится ещё работа, adehq запустит агента снова.» | "adehq starts this agent again if there is more work for it." |
 | the input of a stopped dialogue whose terminal has `handed_in` | «Чтобы написать агенту, запустите его.» | "Start the agent to send it a message." |

@@ -2766,6 +2766,7 @@ export const ru: typeof en = {
         declined: "Задача возвращена: не для этой роли",
       },
       short: { approve: "Одобрено", changes: "Нужны правки" },
+      card: { review: "ревью сдано", work: "работа сдана" },
       round: (round: number, time: string) =>
         `Круг ${numbers.format(round)} · ${time}`,
       quiet: "Если появится ещё работа, adehq запустит агента снова.",

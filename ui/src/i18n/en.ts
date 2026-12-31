@@ -2773,6 +2773,8 @@ export const en = {
       },
       /** The header's chip on a phone says the verdict alone. */
       short: { approve: "Approved", changes: "Changes requested" },
+      /** The project's card, among its lower-case states. */
+      card: { review: "review handed in", work: "work handed in" },
       round: (round: number, time: string) =>
         `Round ${numbers.format(round)} · ${time}`,
       quiet: "adehq starts this agent again if there is more work for it.",

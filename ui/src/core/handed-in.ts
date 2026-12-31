@@ -32,6 +32,13 @@ export function handedInTitle(hand: Common_HandedIn): string {
     : text.result[hand.result];
 }
 
+/** For the project's card. Work that was not done keeps the word of a stop. */
+export function handedInCard(hand: Common_HandedIn): string | undefined {
+  const text = strings.terminal.handedIn.card;
+  if ("verdict" in hand) return text.review;
+  return hand.result === "ready" ? text.work : undefined;
+}
+
 /** The round and the time of the hand-in, under the title. */
 export function handedInRound(hand: Common_HandedIn): string {
   return strings.terminal.handedIn.round(hand.round, strings.team.at(hand.at));
