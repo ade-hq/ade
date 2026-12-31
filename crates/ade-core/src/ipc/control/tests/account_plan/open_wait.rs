@@ -1451,7 +1451,14 @@ async fn manual_mail_fixture(
     core: &Core,
     owner: &mut Client,
     listen: bool,
-) -> (Value, Client, Value, Launch, Account, Option<Client>) {
+) -> (
+    Value,
+    Client,
+    Value,
+    Launch,
+    Account,
+    Option<crate::tasks::wait::EventWait>,
+) {
     core.service().pty.test_park_periodic_gate_checks();
     core.service().pty.test_queue_turn_gates();
     let pair = Pair::claude(core, owner, false).await;
@@ -1466,18 +1473,23 @@ async fn manual_mail_fixture(
         pm["role"]["id"].as_str().unwrap(),
         terminal["id"].as_str().unwrap(),
     );
-    // Hold a real event.wait open before inserting the letter, without publishing it yet.
+    // Keep the registered wait open until the press. finish() would poll the store.
     let listener = if listen {
-        let (mut open, _) = core.capability(&launch).await;
-        open.send(&json!({"t":"req","id":1,"op":"event.wait","args":{"for":[{"kind":"mail"}],"wait_ms":20_000}})).await;
-        wait("the PM is listening", || {
+        let caller = crate::ipc::Caller::Role {
+            role_id: role.into(),
+            terminal_id: terminal_id.into(),
+            generation: 1,
+            seat: crate::wire::control::ControlSet::Pm,
+        };
+        let waits =
+            serde_json::from_value(json!({"for":[{"kind":"mail"}],"wait_ms":20_000})).unwrap();
+        let open = crate::tasks::wait::prepare(&core.service(), &caller, &waits).unwrap();
+        assert!(
             core.service()
                 .mail
                 .waits
                 .takes_mail_now(role, terminal_id, 1)
-                .then_some(())
-        })
-        .await;
+        );
         Some(open)
     } else {
         None
@@ -1718,6 +1730,49 @@ async fn an_event_wait_for_the_mail_settles_the_press_without_a_restart() {
     assert_eq!(
         reply["ok"], true,
         "the active mailbox wait settles the press: {reply}"
+    );
+    assert_eq!(ok(&reply)["terminal"]["generation"], 1);
+    same_mail_session(&core, &pm, &launch);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mailbox_press_after_event_wait_took_the_letter_keeps_the_session() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let (pm, _peer, args, launch, _, _) = manual_mail_fixture(&core, &mut owner, false).await;
+    let role = pm["role"]["id"].as_str().unwrap();
+    let shared = core.service().store_handle().unwrap();
+    let id = shared.lock().unwrap().role_queued_mail(role).unwrap()[0]
+        .id
+        .clone();
+    let (mut recipient, _) = core.capability(&launch).await;
+    let taken = recipient
+        .req(
+            "event.wait",
+            json!({"for":[{"kind":"mail"}],"wait_ms":20_000}),
+        )
+        .await;
+    assert_eq!(ok(&taken)["state"], "met", "{taken}");
+    assert_eq!(ok(&taken)["messages"][0]["id"], id);
+    wait("the event wait records the letter's delivery", || {
+        shared
+            .lock()
+            .unwrap()
+            .role_queued_mail(role)
+            .unwrap()
+            .is_empty()
+            .then_some(())
+    })
+    .await;
+    assert!(!core.service().mail.waits.takes_mail_now(
+        role,
+        pm["terminal"]["id"].as_str().unwrap(),
+        1
+    ));
+    let reply = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(
+        reply["ok"], true,
+        "the delivered letter settles the press: {reply}"
     );
     assert_eq!(ok(&reply)["terminal"]["generation"], 1);
     same_mail_session(&core, &pm, &launch);
