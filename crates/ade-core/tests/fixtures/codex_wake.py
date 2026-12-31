@@ -35,6 +35,7 @@ PERSON = "ADE1223 exact message from person"
 RACE = "ADE1223 racing message from person"
 ANSWER = "Loopback fixture reply"
 TRUST = "Trust all and continue"
+HOOKS_READY = b"\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/hooks"
 COLS, ROWS = 120, 36
 
 
@@ -79,10 +80,25 @@ class Model(http.server.BaseHTTPRequestHandler):
         with self.server.lock:
             self.server.calls.append((arrived, body))
             number = len(self.server.calls)
+        # This provider is reachable only inside the probe namespace. Its client
+        # runs with a scratch home and synthetic input. Log the JSON body alone.
+        if number == 2:
+            print("second synthetic provider request headers " + json.dumps({
+                name: value if name.lower() in {"content-type", "content-length", "user-agent",
+                                               "accept", "host", "originator"}
+                else "[omitted]"
+                for name, value in self.headers.items()
+            }))
+            print("second synthetic provider request body " + json.dumps(body))
+        title = seed_title_request(body)
+        reply = json.dumps({"title": "Seed wake probe"}) if title else ANSWER
+        if title:
+            print(f"provider request {number} asks for an automatic thread title"
+                  " (synthetic usage: 1 input + 1 output token)")
         response_id = f"response-{number}"
         item = {
             "type": "message", "role": "assistant", "id": f"message-{number}",
-            "content": [{"type": "output_text", "text": ANSWER}],
+            "content": [{"type": "output_text", "text": reply}],
         }
         events = [
             {"type": "response.created", "response": {"id": response_id}},
@@ -107,6 +123,15 @@ def input_text(body, role=None):
             for item in body["input"] if item.get("type") == "message"
             and (role is None or item["role"] == role)
             for part in item["content"] if part.get("type") == "input_text"]
+
+
+def seed_title_request(body):
+    schema = ((body.get("text") or {}).get("format") or {}).get("schema") or {}
+    return schema.get("required") == ["title"] and any(
+        text.startswith("Generate a concise, single-line task title")
+        and text.endswith(f"\n\nUser prompt:\n{SEED}")
+        for text in input_text(body, "user")
+    )
 
 
 def exact(call, expected):
@@ -331,36 +356,66 @@ trust_level = "trusted"
     def start(self):
         terminal = self.terminal
         if self.held:
-            self.wait("visible review of the new Stop hook", lambda: TRUST in terminal.view())
+            # Codex draws the dialog before discarding typeahead. Its blocked
+            # record comes from the input loop after that drain.
+            self.wait("interactive review of the new Stop hook",
+                      lambda: HOOKS_READY in terminal.raw and TRUST in terminal.view())
             print(terminal.view())
             terminal.write("2")
-            self.wait("explicit Trust all selection", lambda: any(
-                line.lstrip().startswith("›") and TRUST in line
-                for line in terminal.view().splitlines()
-            ))
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline:
+                terminal.pump(min(0.04, max(0, deadline - time.monotonic())))
+            selected = next((line.strip() for line in terminal.view().splitlines()
+                             if line.lstrip().startswith("›") and TRUST in line), None)
+            assert selected, "Trust all must be selected before Enter"
+            print(f"confirmed Trust all row before Enter: {selected}")
             terminal.write("\r")
             self.wait("hook review has cleared", lambda: TRUST not in terminal.view())
         self.wait("vendor composer", lambda: terminal.composer().startswith("›"))
         terminal.write(SEED)
         self.wait("seed in composer", lambda: SEED in terminal.composer())
         terminal.write("\r")
+        self.live_thread = self.thread()
         exact(self.request(1), SEED)
+
+    def observed_requests(self):
+        turns, titles = [], []
+        for number, call in enumerate(self.provider.snapshot(), 1):
+            body = call[1]
+            metadata = body.get("client_metadata") or {}
+            thread, turn = metadata.get("thread_id"), metadata.get("turn_id")
+            assert thread and turn, f"provider request {number} has no thread/turn identity"
+            if thread == self.live_thread:
+                assert input_text(body, "user"), f"request {number} has no user input"
+                turns.append(call)
+            else:
+                assert seed_title_request(body), (
+                    f"provider request {number} for unexpected thread {thread}, turn {turn}"
+                )
+                titles.append(number)
+        return turns, titles
 
     def request(self, number):
         def received():
-            calls = self.provider.snapshot()
+            calls, _ = self.observed_requests()
             return calls[number - 1] if len(calls) >= number else None
-        return self.wait(f"provider request {number}", received)
+        return self.wait(f"live-thread provider request {number}", received)
 
     def quiet(self, requests):
+        _, titles_before = self.observed_requests()
         end = time.monotonic() + QUIET
         while time.monotonic() < end:
             self.terminal.pump(0.04)
-            calls = self.provider.snapshot()
-            assert len(calls) == requests, f"expected {requests} calls, got {len(calls)}"
+            calls, titles = self.observed_requests()
+            assert len(calls) == requests, (
+                f"expected {requests} live-thread calls, got {len(calls)}"
+            )
             if self.held:
                 assert not select.select([self.listener], [], [], 0)[0], "unexpected new Stop"
-        print(f"quiet window {QUIET}s, provider request total={requests}")
+        print(f"quiet window {QUIET}s, live-thread request total={requests}, "
+              f"title calls seen so far={titles}, new during window={titles[len(titles_before):]}")
+        if len(titles) > max(1, len(titles_before)):
+            print(f"FINDING: automatic title sampling repeated during the quiet window: {titles}")
 
     def records(self):
         paths = list((self.home / "sessions").rglob("rollout-*.jsonl"))
@@ -550,6 +605,11 @@ def main(case, vendor):
             else:
                 assert case in {"stop-mail", "stop-submit", "stop-menu"}, case
                 held_stop(scene, case)
+            calls, titles = scene.observed_requests()
+            print(f"provider total: {len(calls)} live-thread calls, {len(titles)} automatic "
+                  f"title calls; title usage (synthetic): {len(titles)} input + {len(titles)} output")
+            if len(titles) > 1:
+                print(f"FINDING: automatic title sampling repeated in this case: {titles}")
         except BaseException:
             if scene is not None:
                 print("failed TUI screen\n" + scene.terminal.view())
