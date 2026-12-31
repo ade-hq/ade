@@ -501,83 +501,85 @@ async function report(info: TestInfo, metrics: object) {
 }
 
 for (const count of [500, 2000]) {
-  test(`measures start, section changes and search with ${count} tasks`, async ({
-    page,
-  }, info) => {
-    test.setTimeout(240_000);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    const start = { ready: [] as number[], board: [] as number[] };
-    for (let run = 0; run < repeats; run++) {
-      await open(page, count);
-      const times = await startTimes(page);
-      start.ready.push(times.ready);
-      start.board.push(times.board);
-    }
-    await expect(
-      page.locator(".built-in-board .board-card").first(),
-    ).toBeVisible();
+  test(
+    `measures start, section changes and search with ${count} tasks`,
+    { tag: "@nightly-webkit" },
+    async ({ page }, info) => {
+      test.setTimeout(240_000);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const start = { ready: [] as number[], board: [] as number[] };
+      for (let run = 0; run < repeats; run++) {
+        await open(page, count);
+        const times = await startTimes(page);
+        start.ready.push(times.ready);
+        start.board.push(times.board);
+      }
+      await expect(
+        page.locator(".built-in-board .board-card").first(),
+      ).toBeVisible();
 
-    const sections = {
-      overviewToTasks: [] as number[],
-      tasksToOverview: [] as number[],
-      overviewToAgents: [] as number[],
-    };
-    await page.getByRole("tab", { name: "Обзор", exact: true }).click();
-    await expect(
-      page.getByRole("tab", { name: "Обзор", exact: true }),
-    ).toHaveAttribute("aria-selected", "true");
-    for (let run = 0; run < repeats; run++) {
-      sections.overviewToTasks.push(
-        await switchTab(page, "Задачи", boardContent),
-      );
-      sections.tasksToOverview.push(
-        await switchTab(page, "Обзор", overviewContent),
-      );
-      sections.overviewToAgents.push(
-        await switchTab(page, "Агенты", agentsContent),
-      );
-      await switchTab(page, "Обзор", overviewContent);
-    }
+      const sections = {
+        overviewToTasks: [] as number[],
+        tasksToOverview: [] as number[],
+        overviewToAgents: [] as number[],
+      };
+      await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+      await expect(
+        page.getByRole("tab", { name: "Обзор", exact: true }),
+      ).toHaveAttribute("aria-selected", "true");
+      for (let run = 0; run < repeats; run++) {
+        sections.overviewToTasks.push(
+          await switchTab(page, "Задачи", boardContent),
+        );
+        sections.tasksToOverview.push(
+          await switchTab(page, "Обзор", overviewContent),
+        );
+        sections.overviewToAgents.push(
+          await switchTab(page, "Агенты", agentsContent),
+        );
+        await switchTab(page, "Обзор", overviewContent);
+      }
 
-    await switchTab(page, "Задачи", boardContent);
-    const search = {
-      event: [] as number[],
-      work: [] as number[],
-      frame: [] as number[],
-    };
-    const settled: number[] = [];
-    // The board's own rule (TaskBoard.tsx): the key and the title, lower case.
-    const matching = Array.from({ length: count }, (_, n) => task(n + 1))
-      .filter((item) =>
-        `${item.key} ${item.title}`.toLocaleLowerCase("ru").includes(query),
-      )
-      .map((item) => item.key);
-    expect(matching.length).toBeGreaterThan(0);
-    for (let run = 0; run < repeats; run++) {
-      const typed = await typeSearch(page, matching);
-      search.event.push(...typed.event);
-      search.work.push(...typed.work);
-      search.frame.push(...typed.frame);
-      settled.push(typed.settled);
-    }
+      await switchTab(page, "Задачи", boardContent);
+      const search = {
+        event: [] as number[],
+        work: [] as number[],
+        frame: [] as number[],
+      };
+      const settled: number[] = [];
+      // The board's own rule (TaskBoard.tsx): the key and the title, lower case.
+      const matching = Array.from({ length: count }, (_, n) => task(n + 1))
+        .filter((item) =>
+          `${item.key} ${item.title}`.toLocaleLowerCase("ru").includes(query),
+        )
+        .map((item) => item.key);
+      expect(matching.length).toBeGreaterThan(0);
+      for (let run = 0; run < repeats; run++) {
+        const typed = await typeSearch(page, matching);
+        search.event.push(...typed.event);
+        search.work.push(...typed.work);
+        search.frame.push(...typed.frame);
+        settled.push(typed.settled);
+      }
 
-    await report(info, {
-      tasks: count,
-      engine: info.project.name,
-      userAgent: await page.evaluate(() => navigator.userAgent),
-      start: { ready: summary(start.ready), board: summary(start.board) },
-      sections: {
-        overviewToTasks: summary(sections.overviewToTasks),
-        tasksToOverview: summary(sections.tasksToOverview),
-        overviewToAgents: summary(sections.overviewToAgents),
-      },
-      search: {
-        query,
-        eventPerCharacter: summary(search.event),
-        workPerCharacter: summary(search.work),
-        framePerCharacter: summary(search.frame),
-        lastCharacterToSettled: summary(settled),
-      },
-    });
-  });
+      await report(info, {
+        tasks: count,
+        engine: info.project.name,
+        userAgent: await page.evaluate(() => navigator.userAgent),
+        start: { ready: summary(start.ready), board: summary(start.board) },
+        sections: {
+          overviewToTasks: summary(sections.overviewToTasks),
+          tasksToOverview: summary(sections.tasksToOverview),
+          overviewToAgents: summary(sections.overviewToAgents),
+        },
+        search: {
+          query,
+          eventPerCharacter: summary(search.event),
+          workPerCharacter: summary(search.work),
+          framePerCharacter: summary(search.frame),
+          lastCharacterToSettled: summary(settled),
+        },
+      });
+    },
+  );
 }
