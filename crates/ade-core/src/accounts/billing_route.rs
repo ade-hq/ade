@@ -937,15 +937,9 @@ fn read_resume_codex_provider(
     };
     let directory = fs.canonicalize(&directory?).map_err(|_| NoPlan::Unproven)?;
     let database = directory.join(CODEX_STATE_DB);
-    // A configured row can still name the payer after the rollout has gone.
-    let provider = sqlite_provider(service, &database, id, busy_wait)?;
-    if read == ResumeProviderRead::Admission {
-        return provider.map(Some).ok_or(NoPlan::Unproven);
-    }
-    if provider == Some(false)
-        || (provider.is_some() && !matches!(store, CodexResumeStore::Adopted))
-    {
-        return Ok(provider);
+    let provider = sqlite_provider(service, &database, id, busy_wait);
+    if provider == Ok(Some(false)) {
+        return provider;
     }
     let paths = service.platform.paths.as_ref();
     let (home, confined) = match store {
@@ -959,11 +953,18 @@ fn read_resume_codex_provider(
         ),
         _ => (home.to_owned(), None),
     };
-    match crate::dialogue::codex::find_session_meta(&home.join("sessions"), id, confined) {
-        Ok(None) => Ok(None),
-        Ok(Some(_)) => provider.map(Some).ok_or(NoPlan::Unproven),
-        Err(_) => Err(NoPlan::Unproven),
+    let rollout = rollout_provider(&home.join("sessions"), id, confined)?;
+    if rollout == Some(false) {
+        return Ok(rollout);
     }
+    let provider = provider?;
+    if read == ResumeProviderRead::Disclosure && rollout.is_none() {
+        return match store {
+            CodexResumeStore::Adopted => Ok(None),
+            CodexResumeStore::Assigned | CodexResumeStore::Legacy => Ok(provider),
+        };
+    }
+    provider.map(Some).ok_or(NoPlan::Unproven)
 }
 
 /// The subscription launch strips these shell overrides before applying the settings
