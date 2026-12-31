@@ -2849,8 +2849,13 @@ async fn prove_codex(core: &Core, terminal: &Value, launch: &Launch, resume: boo
     // running generation. The hook's parent is observed after that boundary.
     let id = terminal["id"].as_str().unwrap();
     let generation = terminal["generation"].as_u64().unwrap();
-    wait("the running Codex generation", || {
+    let stage = Cell::new("running terminal in store");
+    let message =
+        std::fmt::from_fn(|f| write!(f, "Codex generation {generation}: missing {}", stage.get()));
+    wait(message, || {
+        stage.set("running terminal in store");
         terminal_generation(core, terminal, generation)?;
+        stage.set("live session or vacant native host slot");
         core.service()
             .pty
             .test_set_prompt_codex_host(id, Recorded::Native(host))

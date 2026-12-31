@@ -46,6 +46,37 @@ fn told(core: &Core) -> usize {
     trace.iter().filter(notice).count()
 }
 
+// Carrier only. With no native process in the table, let record_codex publish its
+// own verdict before the test tries to supply the stand-in's host.
+fn empty_process_table(core: &Core) -> Arc<RebootCodexProcesses> {
+    Arc::new(RebootCodexProcesses {
+        machine: core.machine.clone(),
+        program: core.root.path().canonicalize().unwrap().join("bin/codex"),
+        interactive: Mutex::default(),
+    })
+}
+
+async fn force_observer(core: &Core, terminal: &Value) {
+    let generation = terminal["generation"].as_u64().unwrap();
+    if std::env::var("ADE1213_GENERATION").unwrap() != generation.to_string() {
+        return;
+    }
+    wait(
+        format!("observer verdict for generation {generation}"),
+        || {
+            let state = adapter(core, terminal)?;
+            state["binding"]["notes"]
+                .as_array()?
+                .contains(&json!("launch_shape"))
+                .then_some(())
+        },
+    )
+    .await;
+    let running = terminal_generation(core, terminal, generation).is_some();
+    eprintln!("ADE-1213 generation={generation} running={running} observer=launch_shape");
+    assert!(running, "the generation must still be running");
+}
+
 impl Worker {
     /// A Codex role whose first turn is over.
     async fn idle(core: &Core) -> Self {
@@ -57,6 +88,7 @@ impl Worker {
         let started = start_codex(&mut owner, &project, &account, "worker").await;
         let launch = launches.recv_timeout(BOUND).unwrap();
         write_codex_rollout(&account, &launch);
+        force_observer(core, &started["terminal"]).await;
         prove_codex(core, &started["terminal"], &launch, false).await;
         let worker = Self {
             owner,
@@ -290,6 +322,8 @@ async fn the_unread_letter_is_the_last_reason_of_a_tab() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_letter_gives_one_notice_after_five_minutes_and_none_after_a_restart() {
     let mut core = Core::start(FakeContainment::Cgroup);
+    let processes = empty_process_table(&core);
+    core.service().set_test_codex_processes(processes.clone());
     let mut worker = Worker::idle(&core).await;
     let state = core.service().platform.paths.dirs().state.clone();
     fs::write(state.join("ui-settings.json"), r#"{"language":"en"}"#).unwrap();
@@ -325,7 +359,7 @@ async fn one_letter_gives_one_notice_after_five_minutes_and_none_after_a_restart
     assert_eq!(worker.shown().await["waits"]["id"], wait_id);
     drop(service);
 
-    core.restart();
+    core.restart_with_codex_processes(Some(processes));
     let before = told(&core);
     worker.owner = window(&core).await;
     let resume = json!({"role_id": worker.role, "expect_generation": 1, "session": "resume"});
@@ -359,6 +393,7 @@ async fn one_letter_gives_one_notice_after_five_minutes_and_none_after_a_restart
     service.pty.test_type(worker.id(), b"Go on\r");
     let later = now() + IDLE;
     assert_eq!(worker.reason_at(&core, later).await, Value::Null);
+    force_observer(&core, &worker.terminal).await;
     prove_codex(&core, &worker.terminal, &worker.launch, true).await;
     worker.begins(&core).await;
     worker.ends(&core).await;
