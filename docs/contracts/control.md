@@ -81,7 +81,7 @@ Clients that sandbox their commands can block the socket. Codex's Linux sandbox 
 | 1 | Refused by a check of the operation, or failed. | Read the code on standard error. |
 | 2 | Wrong usage; nothing was sent. | Fix the command. |
 | 3 | Not allowed: `permission_denied`, `unauthenticated`, `capability_revoked`, `session_expired`. | Ask the role whose set allows it. When the line says that the session is closed or has run out, open it again (3.4). |
-| 4 | `ade terminal wait` ended with no event. | Wait again. |
+| 4 | `ade terminal wait` reached its deadline without an event. | Wait again if the condition is still expected. |
 | 5 | The operation is pending, unknown or unconfirmed. This covers a pending return stop, a stop with possible survivors, an unconfirmed launch brief (6.4), a mail delivery wait that expired (tasks 9.1), or a lost answer. | Look before repeating. |
 | 6 | The owner's approval is pending, denied or expired (section 5). | Run the same command again after the decision. |
 | 7 | No usable core: not running, too old, without role control (3.3), or the socket is blocked. | Tell the owner. |
@@ -689,6 +689,8 @@ Result: `{met: [{terminal_id, generation, condition, at}], tabs, as_of}`, with `
 
 A wait holds no thread: the request completes through the dispatcher's asynchronous path, as `terminal.input` does (`Execution::Input`). It ends when the connection closes, and at an ordered stop of the core it is answered with `shutting_down` at once. `control.approval.wait` works the same way and counts toward the 256. One call lasts at most a minute, so an update of the core never waits for one; `ade` repeats it until `--timeout`, connects again when the core restarted, and exits 4 when nothing came. A restart ends every role tab, so a wait for one from outside then answers `ended`.
 
+When `ade terminal wait` watches one generation for `brief_running`, `turn_ended`, `at_rest` or `needs_owner`, it exits 1 as soon as the generation has ended without any requested condition. It prints `Agent ended before this happened: <condition>` with the client exit code when available. JSON contains the `ended` event and its `exit_status` when available. Requests that include `ended` or `launch_settled`, and requests for multiple tabs, keep their usual event and deadline rules.
+
 ### 7.4 Idle compaction and reread (R7)
 
 #### Role settings
@@ -981,7 +983,7 @@ Who calls. The lead works in its own shell, outside every role tab, and runs ste
 Step 5, in this order:
 
 1. Exit 5 with `unknown`, or no exit code at all because the command was cut off: resolve the operation by its `op_id` (2.5), with `ade operation <op_id> --session <name>`, until it is `succeeded` or `failed`. The screen says nothing before that, since it is not known whether there is a tab or whose launch it shows. If no core answers, the assignment stays pending, as in step 8. `succeeded` gives the generation; `ade terminal wait <key> --until launch_settled --session <name>` then gives the launch state.
-2. `unverified`: `ade terminal read <key> --session <name>`. At a trust dialog, ask the owner to answer it in the tab, then `ade terminal wait <key> --until brief_running --session <name>`. At any other screen that does not move on, step 8.
+2. `unverified`: `ade terminal read <key> --session <name>`. At a trust dialog, ask the owner to answer it in the tab, then `ade terminal wait <key> --until brief_running --session <name>`. Exit 1 means the generation ended before the brief was confirmed. At any other screen that does not move on, step 8.
 3. `exited`, or an operation that `failed`: step 8.
 4. `role_running`: the role already has a live generation, most likely from an earlier try at this task. Nothing new was started; look at that one with `ade role show <key> --session <name>` and go on from its launch state.
 5. Any other refusal with `admitted: false` (exits 1 to 3, 6 and 7): nothing was started. Correct the cause and repeat step 4, or give the task to another worker at once.

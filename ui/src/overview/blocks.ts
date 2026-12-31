@@ -16,9 +16,8 @@ export const blockIds = [
   "limits",
   "worktree",
   "load",
-  "deploy",
-  "models",
   "spend",
+  "deploy",
 ] as const;
 
 export type BlockId = (typeof blockIds)[number];
@@ -95,26 +94,18 @@ export const overviewBlocks: readonly BlockSpec[] = [
     compact: true,
   },
   {
-    id: "deploy",
-    title: text.deploy.title,
-    span: { columns: 12, rows: 1 },
-    minSpan: { columns: 4, rows: 1 },
-    hideable: true,
-    compact: true,
-  },
-  {
-    id: "models",
-    title: text.models.title,
-    span: { columns: 12, rows: 1 },
-    minSpan: { columns: 4, rows: 1 },
-    hideable: true,
-    compact: true,
-  },
-  {
     id: "spend",
     title: text.spend.title,
     span: { columns: 12, rows: 1 },
     minSpan: { columns: 3, rows: 1 },
+    hideable: true,
+    compact: true,
+  },
+  {
+    id: "deploy",
+    title: text.deploy.title,
+    span: { columns: 12, rows: 1 },
+    minSpan: { columns: 4, rows: 1 },
     hideable: true,
     compact: true,
   },

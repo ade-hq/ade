@@ -71,6 +71,7 @@ function bridge(
     accounts: typeof accounts;
     epoch: string;
     output: string;
+    refuseCodexStorage?: boolean;
     /** The core takes answers to an agent's question (waiting.md 6). */
     answers?: boolean;
   },
@@ -248,6 +249,26 @@ function bridge(
           case "terminal.respawn":
           case "agent.relaunch":
             if (!target) break;
+            if (frame.op === "agent.relaunch" && setup.refuseCodexStorage) {
+              return send({
+                t: "res",
+                id: frame.id,
+                ev,
+                ok: false,
+                error: {
+                  code: "spawn_failed",
+                  message: "The synthetic Codex sessions link has no target.",
+                  retryable: false,
+                  admitted: false,
+                  details: {
+                    platform_code: "sandbox_setup_failed",
+                    what: "codex_sandbox_storage",
+                    reason: "missing",
+                    storage: "sessions",
+                  },
+                },
+              });
+            }
             return hold({
               ...target,
               state: "running",
@@ -562,6 +583,144 @@ test("an agent started from the menu gets the focus", async ({ page }) => {
   await expect(input(page)).toBeFocused();
   await typed(page, claude);
 });
+
+for (const language of ["en", "ru"] as const) {
+  for (const width of [390, 1024, 1200, 1440]) {
+    test(
+      `ADE-1207 shows the last client error and output at ${width} in ${language}`,
+      {
+        tag: width === 390 ? [] : "@webkit",
+        annotation: [
+          {
+            type: "why-widths",
+            description:
+              "Capture the exit, output and refusal at each requested layout width.",
+          },
+          {
+            type: "why-languages",
+            description:
+              "Confirm the localized headings and refusal while the Codex text stays verbatim.",
+          },
+          ...(width === 390
+            ? [
+                {
+                  type: "why-engines",
+                  description:
+                    "Verify opening the output, closing it with Escape and restoring focus in both mobile engines.",
+                },
+              ]
+            : []),
+        ],
+      },
+      async ({ page, browserName }, info) => {
+        await page.addInitScript(
+          (value) => localStorage.setItem("ade.ui.language.v1", value),
+          language,
+        );
+        const failure =
+          "Failed to start a fresh session through the app server: thread-store internal error: Read-only file system (os error 30)";
+        const tail = "x".repeat(300 - failure.length) + failure;
+        const output = `Earlier error: omitted from the card\r\n\x1b[31mError: ${tail}\x1b[0m\r\nNeutral final line\r\n`;
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 1000,
+        });
+        const stopped: Common_Terminal = {
+          ...role,
+          ...ended,
+          agent: { ...role.agent!, client: "codex", state: "ended" },
+          exit: { ...ended.exit, status: { kind: "unix_code", code: 1 } },
+        };
+        await addCoreBridge(page, bridge, {
+          project: teamProject,
+          terminals: [stopped],
+          created: claude,
+          roles: roles.map((item) =>
+            item.id === stopped.agent?.role_id
+              ? { ...item, client: "codex" }
+              : item,
+          ),
+          accounts,
+          epoch,
+          output,
+          refuseCodexStorage: true,
+        });
+        await page.goto(`/?project=${teamProject.id}&tab=terminals`);
+        if (width === 390)
+          await page
+            .getByRole("button", {
+              name: language === "en" ? "Terminal" : "Терминал",
+              exact: true,
+            })
+            .click();
+        const card = page.locator(".stopped-role");
+        await expect(card.getByRole("status")).toHaveText(
+          language === "en"
+            ? "Agent ended with an error (exit code 1)"
+            : "Агент завершился с ошибкой (код выхода 1)",
+        );
+        await expect(card.locator(".stopped-role-error")).toHaveText(
+          `${language === "en" ? "Codex said:" : "Codex сообщил:"} ${tail}`,
+        );
+        const toggle = card.getByRole("button", {
+          name: language === "en" ? "Show output" : "Показать вывод",
+        });
+        if (browserName === "webkit") {
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          await shot(page, {
+            path: info.outputPath(`ade-1207-ended-${language}-${width}.png`),
+            animations: "disabled",
+          });
+        }
+        await toggle.click();
+        const transcript = page.locator(".terminal-transcript");
+        await expect(transcript).toContainText("Earlier error");
+        await expect(transcript).toContainText("os error 30");
+        await expect(transcript).toContainText("Neutral final line");
+        if (width === 390) {
+          const pane = page.locator(".role-view-terminal:visible");
+          const cardBox = (await card.boundingBox())!;
+          const paneBox = (await pane.boundingBox())!;
+          expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(
+            Math.min(width, paneBox.x + paneBox.width),
+          );
+        }
+        if (browserName === "webkit") {
+          await shot(page, {
+            path: info.outputPath(`ade-1207-output-${language}-${width}.png`),
+            animations: "disabled",
+          });
+        }
+        await transcript.locator("pre").press("Escape");
+        await expect(transcript).toHaveCount(0);
+        await expect(toggle).toBeFocused();
+        await card
+          .getByRole("button", {
+            name: language === "en" ? "Start" : "Запустить",
+            exact: true,
+          })
+          .click();
+        const refusal = page.getByRole("alert").filter({
+          hasText:
+            language === "en"
+              ? "Codex was not started: the sandbox cannot open a folder it needs"
+              : "Codex не запущен: песочница не открывает нужную ему папку",
+        });
+        await expect(refusal).toContainText(
+          language === "en"
+            ? "The folder “sessions” that this account links to is not on the disk. Start the agent without the sandbox or on another account."
+            : "Папки «sessions», на которую ссылается аккаунт, нет на диске. Запустите агента без песочницы или на другом аккаунте.",
+        );
+        if (browserName === "webkit") {
+          await shot(page, {
+            path: info.outputPath(`ade-1207-refused-${language}-${width}.png`),
+            animations: "disabled",
+          });
+        }
+      },
+    );
+  }
+}
 
 test("a stopped role started again gets the focus", async ({ page }) => {
   await open(page, [{ ...role, ...ended }]);

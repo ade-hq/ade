@@ -22,33 +22,45 @@ pub(super) struct Program {
 
 impl Program {
     pub(super) fn start(core: &Core, failure: Failure) -> (Self, mpsc::Receiver<Launch>) {
+        Self::start_with(core, failure, |_, _| {})
+    }
+
+    pub(super) fn start_with(
+        core: &Core,
+        failure: Failure,
+        on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+    ) -> (Self, mpsc::Receiver<Launch>) {
         let program = Self {
             fails: Default::default(),
             questions: Default::default(),
         };
         let (fails, questions) = (program.fails.clone(), program.questions.clone());
-        let launches = fake_codex_with_requests(core, move |ctx, method| {
-            if method != "account/rateLimits/read" {
-                return;
-            }
-            questions.fetch_add(1, Ordering::SeqCst);
-            if !fails.load(Ordering::SeqCst) {
-                return;
-            }
-            match failure {
-                Failure::NoNetwork => {
-                    let error =
-                        json!({"code":-32603,"message":"failed to fetch codex rate limits"});
-                    let answer = json!({"id":1,"error":error});
-                    let _ = ctx.write_out(format!("{answer}\n").as_bytes());
+        let launches = fake_codex_with(
+            core,
+            move |ctx, method| {
+                if method != "account/rateLimits/read" {
+                    return;
                 }
-                Failure::Silent => {
-                    while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
-                        ctx.next_event(true, BOUND)
-                    {}
+                questions.fetch_add(1, Ordering::SeqCst);
+                if !fails.load(Ordering::SeqCst) {
+                    return;
                 }
-            }
-        });
+                match failure {
+                    Failure::NoNetwork => {
+                        let error =
+                            json!({"code":-32603,"message":"failed to fetch codex rate limits"});
+                        let answer = json!({"id":1,"error":error});
+                        let _ = ctx.write_out(format!("{answer}\n").as_bytes());
+                    }
+                    Failure::Silent => {
+                        while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                            ctx.next_event(true, BOUND)
+                        {}
+                    }
+                }
+            },
+            on_launch,
+        );
         (program, launches)
     }
 
@@ -130,6 +142,7 @@ async fn shown(owner: &mut Client, account: &Account) -> Value {
 async fn resume_after_a_failed_question(kind: Failure, old: i64) {
     let core = core("reading_min_interval_ms = 1\n");
     core.service().pty.test_queue_turn_gates();
+    core.service().pty.test_park_periodic_gate_checks();
     let (program, launches) = Program::start(&core, kind);
     let mut team = Team::start(&core).await;
     let (account, worker, first) = team.codex(&core, &launches).await;
@@ -164,6 +177,7 @@ async fn a_silent_codex_does_not_open_a_used_up_account_to_a_resume() {
 async fn a_good_answer_after_a_failed_question_opens_the_account_to_a_resume() {
     let core = core("reading_min_interval_ms = 1\n");
     core.service().pty.test_queue_turn_gates();
+    core.service().pty.test_park_periodic_gate_checks();
     let (program, launches) = Program::start(&core, Failure::NoNetwork);
     let mut team = Team::start(&core).await;
     let (account, worker, first) = team.codex(&core, &launches).await;
@@ -187,7 +201,7 @@ async fn a_good_answer_after_a_failed_question_opens_the_account_to_a_resume() {
     assert_eq!(launch.session, first.session);
     assert!(launches.try_recv().is_err(), "one press starts once");
     assert!(
-        launch.args.last().unwrap().contains("ade mail inbox"),
+        first_message(&launch).unwrap().contains("ade mail inbox"),
         "{:?}",
         launch.args
     );
@@ -290,6 +304,7 @@ async fn used_up_without_a_reset(
     i64,
 ) {
     core.service().pty.test_queue_turn_gates();
+    core.service().pty.test_park_periodic_gate_checks();
     let (program, launches) = Program::start(core, Failure::NoNetwork);
     let mut team = Team::start(core).await;
     let (account, worker, first) = team.codex(core, &launches).await;

@@ -122,6 +122,9 @@ const TerminalView = lazy(async () => ({
 const TerminalTranscript = lazy(async () => ({
   default: (await import("../terminal/Transcript")).TerminalTranscript,
 }));
+const TerminalExitLine = lazy(async () => ({
+  default: (await import("../terminal/Transcript")).TerminalExitLine,
+}));
 const text = strings.terminal;
 const roleViews = ["terminal", "dialogue"] as const;
 const managedRoleViews = ["dialogue", "letters"] as const;
@@ -173,6 +176,7 @@ function stoppedRoleLabel(terminal: Common_Terminal) {
 
 function StoppedCard(props: {
   terminal: Common_Terminal;
+  client: CoreClient | undefined;
   transcript: string | undefined;
   expanded: boolean;
   disabled: boolean;
@@ -181,9 +185,33 @@ function StoppedCard(props: {
   startRef: (element: HTMLDivElement) => void;
 }) {
   const recovery = useRoleRecovery(() => props.terminal.agent?.role_id);
+  const failedGeneration = () => {
+    const { exit, agent, id, generation } = props.terminal;
+    if (!agent || exit?.reason !== "exited") return;
+    const { status } = exit;
+    if (
+      status.kind === "unix_signal" ||
+      ("code" in status && status.code !== 0)
+    )
+      return `${id}:${generation}`;
+  };
   return (
     <div class="stopped-role">
       <p role="status">{stoppedRoleLabel(props.terminal)}</p>
+      <Show when={props.client} keyed>
+        {(client) => (
+          <Show when={failedGeneration()} keyed>
+            {(_generationKey) => (
+              <TerminalExitLine
+                client={client}
+                terminalId={props.terminal.id}
+                generation={props.terminal.generation}
+                name={props.terminal.agent!.client}
+              />
+            )}
+          </Show>
+        )}
+      </Show>
       <Show when={props.terminal.exit?.at}>
         {(at) => (
           <Show
@@ -2484,6 +2512,7 @@ export function ProjectTerminals(props: {
       {(current) => (
         <StoppedCard
           terminal={current()}
+          client={client()}
           transcript={transcriptShown() ? transcriptId : undefined}
           expanded={transcriptOpen()}
           disabled={!client()}

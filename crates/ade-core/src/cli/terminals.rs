@@ -70,9 +70,8 @@ pub(super) async fn wait(
     } else {
         Value::Null
     };
-    let terminals = client
-        .call("terminal.list", closed_tab_scope(&scope))
-        .await?;
+    let list_scope = closed_tab_scope(&scope);
+    let terminals = client.call("terminal.list", list_scope.clone()).await?;
     let watch = wait
         .tabs
         .iter()
@@ -98,6 +97,22 @@ pub(super) async fn wait(
         until: wait.until.clone(),
         wait_ms: 0,
     };
+    let end_is_failure = args.watch.len() == 1
+        && !wait.until.contains(&ControlCondition::Ended)
+        && !wait.until.contains(&ControlCondition::LaunchSettled);
+    let original_tab = end_is_failure
+        .then(|| find(&terminals["terminals"], "id", &args.watch[0].terminal_id))
+        .flatten();
+    // Preserve the unsupported answer for a live tab that cannot confirm rest.
+    if end_is_failure
+        && (wait.until != [ControlCondition::AtRest]
+            || original_tab.is_some_and(|tab| {
+                tab["agent"]["client"] == "claude_code"
+                    || matches!(tab["state"].as_str(), Some("exited" | "closed" | "lost"))
+            }))
+    {
+        args.until.push(ControlCondition::Ended);
+    }
     // Keep a snapshot for the deadline even when the final connection goes away.
     let mut result = wait_slice(
         client,
@@ -127,6 +142,48 @@ pub(super) async fn wait(
         }
     }
     let met = has_event(&result);
+    let ended_early = end_is_failure
+        && result["met"].as_array().is_some_and(|events| {
+            !events.is_empty() && events.iter().all(|event| event["condition"] == "ended")
+        });
+    if ended_early {
+        let event = &result["met"][0];
+        let id = &args.watch[0].terminal_id;
+        let status = if let Some(status) = original_tab.and_then(|tab| exit_status(tab, event)) {
+            Some(status.clone())
+        } else {
+            client
+                .call("terminal.list", list_scope)
+                .await
+                .ok()
+                .and_then(|tabs| {
+                    find(&tabs["terminals"], "id", id)
+                        .and_then(|tab| exit_status(tab, event))
+                        .cloned()
+                })
+        };
+        if json {
+            if let Some(status) = status {
+                result["met"][0]["exit_status"] = status;
+            }
+            println!("{result}");
+        } else {
+            let requested = serde_json::to_value(&wait.until).expect("wait conditions serialize");
+            let names = requested
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(",");
+            let exit = status
+                .as_ref()
+                .and_then(|status| status["code"].as_i64())
+                .map_or_else(String::new, |code| format!(" (exit code {code})"));
+            println!("Agent ended before this happened: {names}{exit}");
+        }
+        return Ok(ExitCode::FAILURE);
+    }
     if json {
         println!("{result}");
     } else if met {
@@ -165,6 +222,12 @@ pub(super) async fn wait(
         println!("No watched condition was met before the deadline.");
     }
     Ok(ExitCode::from(if met { 0 } else { 4 }))
+}
+
+fn exit_status<'a>(tab: &'a Value, event: &Value) -> Option<&'a Value> {
+    (tab["generation"] == event["generation"])
+        .then(|| tab["exit"].get("status"))
+        .flatten()
 }
 
 fn limit_reset_line(

@@ -1414,6 +1414,92 @@ async fn another_task_cannot_replace_the_letter_of_a_held_carried_codex_start() 
     assert!(carried_work(&task).is_empty());
 }
 
+struct WatcherPause(Arc<crate::pty::tests_hook::Gate>);
+
+impl WatcherPause {
+    fn at(step: &'static str, op: Uuid) -> Self {
+        Self(crate::pty::tests_hook::park_at(step, &op.to_string()))
+    }
+
+    async fn reached(&self, step: &str) {
+        tokio::time::timeout(BOUND, self.0.arrived())
+            .await
+            .unwrap_or_else(|_| panic!("Codex watcher did not reach {step}"));
+    }
+}
+
+impl Drop for WatcherPause {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+async fn proceed_over_old_pass(silent_proof: bool) {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (launches, questions) = hook_program(&core, usize::MAX);
+    let service = core.service();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    let (_, args) = start_request(&mut owner, &project, &account).await;
+    let op = Uuid::now_v7();
+    assert_hold(&owner.mutation("agent.start", args, op).await);
+
+    let step = if silent_proof {
+        "Codex proof unanswered"
+    } else {
+        "Codex release refused"
+    };
+    let previous = WatcherPause::at(step, op);
+    let until = now() + FIVE_HOURS;
+    let hold = || super::holds::write_hold(&super::holds::store(&core), &account.id, until);
+    if silent_proof {
+        save_hook_approval(&account, CURRENT_HASH, true);
+    } else {
+        hold();
+    }
+    previous.reached(step).await;
+    assert_eq!(questions.load(Ordering::SeqCst), usize::from(silent_proof));
+    if silent_proof {
+        hold();
+    }
+    let next = WatcherPause::at("Codex pass after Proceed", op);
+    ok(&hook_start_action(&mut owner, op, "decline").await);
+    ok(&hook_start_action(&mut owner, op, "proceed").await);
+    assert_eq!(held_starts(&mut owner).await[0]["state"], "starting");
+    drop(previous);
+    next.reached("Codex pass after Proceed").await;
+
+    let starts = held_starts(&mut owner).await;
+    assert_eq!(starts[0]["state"], "starting");
+    assert!(starts[0]["blocker"].is_null(), "{starts}");
+    let (_, retry) = service.pty.test_codex_task_attempt(op).unwrap();
+    let failures = service.pty.test_codex_task_failures(op);
+    let delay = retry.map(|at| at.saturating_duration_since(std::time::Instant::now()));
+    assert!(
+        retry.is_none(),
+        "{step} delayed Proceed by {delay:?}, failures {failures:?}, no blocker"
+    );
+    assert_eq!(failures, (0, 0));
+    drop(next);
+
+    let blocker = wait_blocker(&core, op, "account_held").await;
+    assert_eq!(blocker["retryable"], true);
+    assert_eq!(blocker["details"]["until"], timestamp(until));
+    assert_eq!(service.pty.test_codex_task_failures(op), (0, 1));
+    assert_no_child_task(launches.try_iter());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_codex_release_refusal_cannot_delay_proceed() {
+    proceed_over_old_pass(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_silent_codex_proof_cannot_delay_proceed() {
+    proceed_over_old_pass(true).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_later_person_stop_blocks_both_codex_hook_release_paths() {
     for proceed in [false, true] {

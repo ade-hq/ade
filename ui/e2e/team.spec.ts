@@ -1514,7 +1514,7 @@ test.describe("Overview with a full project limits preview", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
   test(
-    "Models stays beside the limits and follows Deploy in keyboard order",
+    "Usage stays beside the limits and follows Load in keyboard order",
     {
       tag: "@chromium",
     },
@@ -1522,23 +1522,22 @@ test.describe("Overview with a full project limits preview", () => {
       await openPage(page, "/?project=demo-lotos");
       const limits = summaryCard(page, "Лимиты проекта");
       const rows = limits.locator("[data-account]:visible");
+      const load = overview(page).locator('[data-block="load"]');
       const deploy = overview(page).locator('[data-block="deploy"]');
-      const models = summaryCard(page, "Модели");
-      const expense = summaryCard(page, "Расход");
-      const modelsToggle = models.getByRole("button", {
-        name: "Модели",
-        exact: true,
+      const usage = overview(page).locator('[data-block="spend"]');
+      const usageToggle = usage.getByRole("button", {
+        name: /^Расход/,
       });
-      const modelsLink = models.getByRole("link", {
-        name: "Все модели",
+      const usageLink = usage.getByRole("link", {
+        name: "Весь расход",
         exact: true,
       });
       await expect(rows).toHaveCount(3);
-      await expect(modelsLink).toBeVisible();
+      await expect(usageLink).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
       const location = async () => {
-        const above = (await deploy.boundingBox())!;
-        const box = (await models.boundingBox())!;
+        const above = (await load.boundingBox())!;
+        const box = (await usage.boundingBox())!;
         return {
           offset: box.y - above.y - above.height,
           x: box.x - above.x,
@@ -1547,7 +1546,7 @@ test.describe("Overview with a full project limits preview", () => {
       };
       const folded = await location();
       expect(folded.x).toBe(0);
-      expect(folded.width).toBe((await deploy.boundingBox())?.width);
+      expect(folded.width).toBe((await load.boundingBox())?.width);
       expect(folded.offset).toBeCloseTo(12, 0);
       await limits.getByRole("button", { name: "Показать все (4)" }).click();
       await expect(rows).toHaveCount(4);
@@ -1558,46 +1557,47 @@ test.describe("Overview with a full project limits preview", () => {
       await expect(rows).toHaveCount(3);
       expect(await location()).toEqual(folded);
 
-      await deploy.getByRole("button", { name: /Деплой/ }).focus();
+      await load.getByRole("button", { name: /Нагрузка/ }).focus();
       await page.keyboard.press("Tab");
-      await expect(modelsToggle).toBeFocused();
+      await expect(usageToggle).toBeFocused();
       await page.keyboard.press("Tab");
-      await expect(modelsLink).toBeFocused();
+      await expect(usageLink).toBeFocused();
       await page.keyboard.press("Tab");
       await expect(
-        expense.getByRole("button", { name: "Расход", exact: true }),
+        deploy.getByRole("button", { name: /Деплой/ }),
       ).toBeFocused();
 
       await openPage(page, "/?data=worst&project=worst-payments-gateway");
       await expect(limits.locator(".ov-limit-windows:visible")).toHaveCount(0);
-      await expect(modelsLink).toBeVisible();
-      const statusDeploy = (await deploy.boundingBox())!;
-      const statusLimits = (await limits.boundingBox())!;
-      const statusModels = (await models.boundingBox())!;
-      expect(statusModels.width).toBeGreaterThan(statusDeploy.width);
-      expect(statusModels.y).toBeGreaterThanOrEqual(
-        statusLimits.y + statusLimits.height,
+      await expect(usageLink).toBeVisible();
+      const statusLoad = (await load.boundingBox())!;
+      const statusUsage = (await usage.boundingBox())!;
+      expect(statusUsage.x).toBe(statusLoad.x);
+      expect(statusUsage.width).toBe(statusLoad.width);
+      expect(statusUsage.y - statusLoad.y - statusLoad.height).toBeCloseTo(
+        12,
+        0,
       );
     },
   );
 });
 
 test(
-  "the Models link stays on one line and inside its narrow card at 1200px",
+  "the Usage link stays on one line and inside its narrow card at 1200px",
   { tag: "@webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 1200, height: 900 });
     await openPage(page, "/?project=demo-lotos");
     const limits = summaryCard(page, "Лимиты проекта");
-    const models = summaryCard(page, "Модели");
-    const deploy = overview(page).locator('[data-block="deploy"]');
-    const link = models.getByRole("link", { name: "Все модели", exact: true });
+    const usage = overview(page).locator('[data-block="spend"]');
+    const load = overview(page).locator('[data-block="load"]');
+    const link = usage.getByRole("link", { name: "Весь расход", exact: true });
     await expect(limits.locator(".ov-limit-windows:visible")).toHaveCount(3);
     await expect(link).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     await expect
-      .poll(async () => (await models.boundingBox())?.width)
-      .toBe((await deploy.boundingBox())?.width);
+      .poll(async () => (await usage.boundingBox())?.width)
+      .toBe((await load.boundingBox())?.width);
     expect(
       await link.evaluate((anchor) => {
         const label = Array.from(anchor.childNodes).find(
@@ -1622,35 +1622,35 @@ test(
 );
 
 test(
-  "Expense follows Models in the narrow Overview column",
+  "Usage follows Load in the narrow Overview column",
   { tag: "@webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 1200, height: 900 });
     await openPage(page, "/?project=demo-lotos");
     const limits = summaryCard(page, "Лимиты проекта");
-    const models = summaryCard(page, "Модели");
-    const expense = summaryCard(page, "Расход");
+    const load = overview(page).locator('[data-block="load"]');
+    const expense = overview(page).locator('[data-block="spend"]');
     await expect(limits.locator(".ov-limit-windows:visible")).toHaveCount(3);
     await expect(expense).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     await expect
       .poll(async () => {
-        const [spend, model] = await Promise.all([
+        const [spend, above] = await Promise.all([
           expense.boundingBox(),
-          models.boundingBox(),
+          load.boundingBox(),
         ]);
-        return spend && model
-          ? { left: spend.x - model.x, width: spend.width - model.width }
+        return spend && above
+          ? { left: spend.x - above.x, width: spend.width - above.width }
           : null;
       })
       .toEqual({ left: 0, width: 0 });
     const spend = (await expense.boundingBox())!;
-    const model = (await models.boundingBox())!;
-    expect(spend.y - (model.y + model.height)).toBeCloseTo(12, 0);
-    await models.getByRole("link", { name: "Все модели" }).focus();
+    const above = (await load.boundingBox())!;
+    expect(spend.y - (above.y + above.height)).toBeCloseTo(12, 0);
+    await load.getByRole("button", { name: /Нагрузка/ }).focus();
     await page.keyboard.press("Tab");
     await expect(
-      expense.getByRole("button", { name: "Расход", exact: true }),
+      expense.getByRole("button", { name: /^Расход/ }),
     ).toBeFocused();
   },
 );
@@ -1667,19 +1667,20 @@ test(
   async ({ page }) => {
     await page.setViewportSize({ width: 1200, height: 900 });
     await openPage(page, "/?project=demo-lotos");
-    const expense = summaryCard(page, "Расход");
-    const toggle = expense.getByRole("button", { name: "Расход", exact: true });
+    const expense = overview(page).locator('[data-block="spend"]');
+    const toggle = expense.getByRole("button", { name: /^Расход/ });
     await toggle.press("Enter");
     const panel = expense.locator(".ov-row-panel");
     await expect(panel).toBeVisible();
-    await expect(panel.locator(".ov-model")).toHaveCount(3);
+    await expect(panel.locator(".ov-spend-model")).toHaveCount(3);
+    await panel.locator("summary").click();
     await page.evaluate(() => document.fonts.ready);
 
     const content = await expense.evaluate((card) => {
       const area = card.getBoundingClientRect();
-      const list = card.querySelector(".ov-model-list");
+      const table = card.querySelector(".ov-spend-table");
       const selectors =
-        ".ov-spend-summary, .usage-kinds dt, .usage-kinds dd, .ov-model-name, .ov-model-count";
+        ".ov-spend-summary, .usage-kinds dt, .usage-kinds dd, .ov-spend-table th, .ov-spend-table td, .ov-spend-model-name";
       const clipped = Array.from(card.querySelectorAll<HTMLElement>(selectors))
         .filter((element) => {
           if (!element.getClientRects().length) return false;
@@ -1689,11 +1690,10 @@ test(
         })
         .map((element) => element.textContent?.trim());
       return {
-        columns:
-          list && getComputedStyle(list).gridTemplateColumns.split(" ").length,
+        columns: table?.querySelectorAll("thead th").length,
         clipped,
       };
     });
-    expect(content).toEqual({ columns: 1, clipped: [] });
+    expect(content).toEqual({ columns: 4, clipped: [] });
   },
 );

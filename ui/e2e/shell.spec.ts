@@ -28,8 +28,8 @@ const blocks = [
   "Лимиты проекта",
   "Worktree",
   "Нагрузка (ПК)",
+  "Расход",
   "Деплой (сервер)",
-  "Модели",
 ];
 
 /** The button that opens a block in place; it lies under the whole block. */
@@ -743,8 +743,8 @@ test.describe("Blocks that open in place at 1440x900", () => {
 test.describe("Overview layout at 1440x900", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  // A layout saved on this device for Лотос: CI first, «Модели» hidden,
-  // «Расход» before it, and an id the registry no longer knows.
+  // A legacy layout for Лотос: CI first, both usage cards hidden,
+  // and an id the registry no longer knows.
   const key = `ade.ui.overview.v1:${lotos}`;
   const stored = JSON.stringify({
     order: [
@@ -759,7 +759,7 @@ test.describe("Overview layout at 1440x900", () => {
       "models",
       "gone",
     ],
-    hidden: ["models"],
+    hidden: ["models", "spend"],
     span: {},
   });
   const cells = (page: Page) =>
@@ -774,6 +774,9 @@ test.describe("Overview layout at 1440x900", () => {
       name: "Модели",
       exact: true,
     });
+
+  const spend = (page: Page) =>
+    page.getByRole("heading", { level: 3, name: /^Расход/ });
 
   test("a stored layout renders in its order with a block hidden", async ({
     page,
@@ -791,9 +794,9 @@ test.describe("Overview layout at 1440x900", () => {
       "worktree",
       "load",
       "deploy",
-      "spend",
     ]);
     await expect(models(page)).toHaveCount(0);
+    await expect(spend(page)).toHaveCount(0);
     const box = async (name: string) => {
       const found = await page
         .getByRole("region", { name, exact: true })
@@ -810,6 +813,28 @@ test.describe("Overview layout at 1440x900", () => {
     await capture(page, info, "layout-stored");
   });
 
+  test("ADE-1149 a new layout with only Usage hidden survives reload", async ({
+    page,
+  }) => {
+    await openOverview(page, lotos);
+    await expect(spend(page)).toBeVisible();
+    const visible = await cells(page);
+    await page.evaluate(
+      ([name, order]) => {
+        localStorage.setItem(
+          name,
+          JSON.stringify({ version: 2, order, hidden: ["spend"], span: {} }),
+        );
+      },
+      [key, visible] as const,
+    );
+    await page.reload();
+    await expect(page.locator("[data-ui-ready]")).toBeVisible();
+    await expect(page.locator('.ov-cell[data-block="load"]')).toBeVisible();
+    await expect(spend(page)).toHaveCount(0);
+    expect(await cells(page)).toEqual(visible.filter((id) => id !== "spend"));
+  });
+
   test("«Сбросить расположение» restores the default", async ({ page }) => {
     await page.addInitScript(
       ([name, value]) => localStorage.setItem(name ?? "", value ?? ""),
@@ -817,11 +842,13 @@ test.describe("Overview layout at 1440x900", () => {
     );
     await openOverview(page, lotos);
     await expect(models(page)).toHaveCount(0);
+    await expect(spend(page)).toHaveCount(0);
 
     await page.getByRole("tab", { name: "Настройки", exact: true }).click();
     await page.getByRole("button", { name: "Сбросить расположение" }).click();
     await page.getByRole("tab", { name: "Обзор", exact: true }).click();
-    await expect(models(page)).toBeVisible();
+    await expect(models(page)).toHaveCount(0);
+    await expect(spend(page)).toBeVisible();
     expect(await cells(page)).toEqual([
       "pm",
       "waiting",
@@ -829,9 +856,8 @@ test.describe("Overview layout at 1440x900", () => {
       "limits",
       "worktree",
       "load",
-      "deploy",
-      "models",
       "spend",
+      "deploy",
     ]);
     expect(await page.evaluate((name) => localStorage.getItem(name), key)).toBe(
       null,
@@ -951,14 +977,7 @@ for (const { width, height } of [
     }) => {
       await openOverview(page, lotos);
       const grid = page.locator(".ov-grid");
-      for (const area of [
-        "ci",
-        "worktree",
-        "load",
-        "deploy",
-        "models",
-        "spend",
-      ]) {
+      for (const area of ["ci", "worktree", "load", "deploy", "spend"]) {
         const card = grid.locator(`.ov-${area}`);
         const button = card.locator(".ov-disclosure-hit");
         await button.focus();

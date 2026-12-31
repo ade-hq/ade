@@ -4,6 +4,7 @@ import type {
   Common_AccountLimitGate,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { shareWindowName } from "../usage/texts";
 import { standingCeiling } from "./unmeasured";
 
 const text = strings.accounts.gate;
@@ -55,15 +56,15 @@ export function gateLine(
 export function shareText(
   limit: number | null | undefined,
   gate: Common_AccountLimitGate,
-): string {
+): string | null {
+  if (limit == null) return null;
   const line = gateLine("share", limit, gate);
   if (line) return line;
   // A share that is set has no state only where use cannot be measured.
-  if (limit != null && gate.state === "none")
-    return strings.accounts.unmeasured.notCounted;
+  if (gate.state === "none") return strings.accounts.unmeasured.notCounted;
   return gate.percent == null
     ? text.unknown
-    : text.used(gate.percent, limit ?? null);
+    : text.used(gate.percent, limit, shareWindowName(gate.window));
 }
 
 /** A gate on a role's account as the role header reads it. */

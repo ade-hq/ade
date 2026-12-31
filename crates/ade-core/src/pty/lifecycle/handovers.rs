@@ -14,11 +14,12 @@ use crate::{
     },
     wire::accounts::{LimitVerdict, MoveSkipReason},
     wire::agents::{
-        AdapterHandoverAction as Action, AdapterHandoverFailure, AdapterHandoverKind,
-        AdapterHandoverNote as Note, AdapterHandoverNoteMode, AdapterHandoverNoteReason as Reason,
-        AdapterHandoverNoteState as NoteState, AdapterHandoverPart, AdapterHandoverPhase as Phase,
-        AdapterHandoverRequest, AdapterHandoverTarget, AdapterRole, AdapterSessionMode,
-        AdapterVerification, HandoverConfirmArgs, HandoverConfirmResult, RelaunchArgs,
+        AccountClient, AdapterHandoverAction as Action, AdapterHandoverFailure,
+        AdapterHandoverKind, AdapterHandoverNote as Note, AdapterHandoverNoteMode,
+        AdapterHandoverNoteReason as Reason, AdapterHandoverNoteState as NoteState,
+        AdapterHandoverPart, AdapterHandoverPhase as Phase, AdapterHandoverRequest,
+        AdapterHandoverTarget, AdapterRole, AdapterSessionMode, AdapterVerification,
+        HandoverConfirmArgs, HandoverConfirmResult, RelaunchArgs,
     },
     wire::common::is_code,
 };
@@ -446,17 +447,22 @@ impl Manager {
         let project = role_project(store, args.role_id)?;
         let operations = self.project_role_operations(&project);
         let id = Uuid::now_v7();
-        let antigravity_pin = if args.source.stands()
+        let client = args.pick.selected.tuple.client;
+        let mut checked = if args.source.stands()
             || matches!(
                 args.source,
                 ManagedSource::Gate | ManagedSource::GateRestart
             )
-            || args.pick.selected.tuple.client == crate::wire::agents::AccountClient::Antigravity
+            || client == AccountClient::Antigravity
+            || client == AccountClient::Codex && real_sandbox(service, SandboxMode::Worktree)
         {
             self.check_successor(service, store, &args, (&project, id))?
         } else {
             None
         };
+        let antigravity_pin = checked
+            .as_mut()
+            .and_then(|plan| plan.antigravity_pin.take());
         let mut flow = {
             let _order = operations.lock().expect("role operations poisoned");
             let _turn = repository_turn(service, store, &project)?;
@@ -623,7 +629,7 @@ impl Manager {
             flow
         };
         let result = (|| {
-            flow.stop(None)?;
+            flow.stop(None, checked.as_ref())?;
             #[cfg(test)]
             self.pass_gate(&flow.row.terminal_id);
             flow.enter_build()?;
@@ -636,15 +642,15 @@ impl Manager {
     /// sign-in of the account, its room, who pays and the launch itself. A client can take a
     /// quarter of a minute to answer, so nothing is held meanwhile. `managed_handover` then looks
     /// at the agent, its input and the plan once more before it stops anything. For an agent that a
-    /// gate has stopped only the account is asked about: its own session can have been refused there
-    /// because of who pays, and a new one would cost the same money.
+    /// gate has stopped, check the account. A sandboxed Codex successor also needs its launch plan
+    /// for the storage check.
     fn check_successor(
         &self,
         service: &Service,
         store: &SharedStore,
         args: &ManagedHandover<'_>,
         (project, id): (&str, Uuid),
-    ) -> Result<Option<AntigravityPin>> {
+    ) -> Result<Option<LaunchPlan>> {
         let (role, terminal, location, record, row) = {
             let operations = self.project_role_operations(project);
             let _order = operations.lock().expect("role operations poisoned");
@@ -694,7 +700,9 @@ impl Manager {
                 account()?;
             }
         }
-        if !args.source.stands() && client != crate::wire::agents::AccountClient::Antigravity {
+        let codex_storage =
+            client == AccountClient::Codex && real_sandbox(service, role.sandbox_preference().mode);
+        if !args.source.stands() && client != AccountClient::Antigravity && !codex_storage {
             return Ok(None);
         }
         let judged = by_time(args.recovery.as_ref());
@@ -707,8 +715,10 @@ impl Manager {
             &row,
             (Gates::Strict, judged, None, None),
         )?;
-        pick.pin(service, &account()?, &mut launch.plan)?;
-        Ok(launch.plan.antigravity_pin.take())
+        if args.source.stands() || client == AccountClient::Antigravity {
+            pick.pin(service, &account()?, &mut launch.plan)?;
+        }
+        Ok(Some(launch.plan))
     }
 
     pub(super) fn relaunch_handover(
@@ -722,7 +732,7 @@ impl Manager {
         let project = role_project(store, &args.role_id)?;
         let operations = self.project_role_operations(&project);
         let wait = Duration::from_millis(args.wait_ms.unwrap_or(0).into());
-        let mut flow = {
+        let (mut flow, checked) = {
             let _order = operations.lock().expect("role operations poisoned");
             let _turn = repository_turn(service, store, &project)?;
             let press = {
@@ -861,6 +871,7 @@ impl Manager {
                     HandoverAccount::Choice
                 }
             });
+            let sandbox_mode = sandbox.mode;
             request_record.sandbox = args.sandbox.map(|_| sandbox);
             request_record.sandbox_saved = Some(role.sandbox_preference());
             request_record.profile = args.profile;
@@ -920,6 +931,13 @@ impl Manager {
                 (!wait.is_zero() && session.running().is_some()).then_some(wait),
             );
             let mut db = store.lock().expect("store poisoned");
+            sandbox_storage_preflight(
+                service,
+                sandbox_mode,
+                &db,
+                &checked.plan,
+                row.request.to.account_id.as_deref(),
+            )?;
             let decision = (picked.as_ref()).and_then(|pick| pick.admitted(None, generation + 1));
             let mut changes = vec![Change::PutHandover(&row)];
             changes.extend(managed_plan::history::changes(decision.as_ref()));
@@ -951,12 +969,12 @@ impl Manager {
             {
                 return flow.finish_failure(&mut db, internal());
             }
-            flow
+            (flow, checked.plan)
         };
         crate::projects::create::fault::point("handover_waiting_idle");
         let result = (|| {
             flow.begin_stop(wait)?;
-            flow.stop(args.grace_ms)?;
+            flow.stop(args.grace_ms, Some(&checked))?;
             flow.enter_build()?;
             flow.build(false, false)
         })();
@@ -1320,7 +1338,7 @@ impl Flow<'_> {
         }
     }
 
-    fn stop(&mut self, grace_ms: Option<u32>) -> Result<()> {
+    fn stop(&mut self, grace_ms: Option<u32>, checked: Option<&LaunchPlan>) -> Result<()> {
         crate::projects::create::fault::point("handover_stopping");
         // The project is free during the PTY close. A concurrent explicit
         // stop holds the project lock and runs after this tab's close.
@@ -1340,9 +1358,21 @@ impl Flow<'_> {
         {
             let mut db = self.store.lock().expect("store poisoned");
             active(&db, &self.row)?;
+            let to = &self.row.request.to;
             if let Err(cause) = self
                 .check_sandbox(&db, &live_role(&db, &self.row.role_id)?)
-                .and_then(|_| refuse_held(&db, self.row.request.to.account_id.as_deref()))
+                .and_then(|mode| {
+                    if to.client == AccountClient::Codex && real_sandbox(self.service, mode) {
+                        sandbox_storage_preflight(
+                            self.service,
+                            mode,
+                            &db,
+                            checked.ok_or_else(stale)?,
+                            to.account_id.as_deref(),
+                        )?;
+                    }
+                    refuse_held(&db, to.account_id.as_deref())
+                })
                 .and_then(|()| match &self.pick {
                     // The outgoing agent goes on when the account no longer takes the new one.
                     Some(pick) if !self.unattended() => {

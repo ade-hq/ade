@@ -504,7 +504,7 @@ jobs:
         shell: bash
         run: bash scripts/ci/tests-in-memory.sh
       # `test:rust` and `test:rust:loopback` run in five parts each, every test in one of them. The
-      # library's first part takes the longest integration tests along (scripts/ci/rust-tests.mjs).
+      # loopback library's first part also runs claude_adapter (scripts/ci/rust-tests.mjs).
       - name: Run the core library's Rust tests
         if: matrix.suite == 'core-library'
         timeout-minutes: 18

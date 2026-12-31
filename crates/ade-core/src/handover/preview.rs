@@ -326,7 +326,7 @@ impl Snapshot {
             role_brief: store
                 .first_prompt(&role.id)
                 .map_err(|_| internal())?
-                .map(|text| crate::agents::introductions::team(&text).into_owned()),
+                .map(|text| crate::agents::introductions::handover(&text)),
             role,
             project_name: project.name,
             default_branch: project.default_branch,

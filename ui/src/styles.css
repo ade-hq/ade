@@ -191,7 +191,8 @@ button:not(:disabled, :where(.roster-start [aria-disabled="true"])):active {
 }
 
 button:disabled,
-.roster-start button[aria-disabled="true"] {
+.roster-start button[aria-disabled="true"],
+.role-tab-header .core-confirm > .danger[aria-disabled="true"] {
   background: color-mix(in srgb, var(--accent-primary) 28%, var(--surface));
   color: var(--text-muted);
   cursor: not-allowed;

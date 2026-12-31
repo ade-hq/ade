@@ -205,7 +205,6 @@ for (const { width, height } of [
         "Worktree",
         "Нагрузка (ПК)",
         "Деплой (сервер)",
-        "Модели",
         "Расход",
       ]) {
         await expect(

@@ -9481,7 +9481,7 @@ test.describe("ADE-1055 quota rounding", () => {
       await expect(left).toBeVisible();
       await expect(
         plan.getByText(
-          "Израсходовано 24 % при пределе проекта 30 % (неделя, Sonnet)",
+          "Занято 24 % недели (Sonnet) из 30 %, отведённых проекту. Работа вне adehq тоже считается.",
           { exact: true },
         ),
       ).toBeVisible();
@@ -10805,6 +10805,226 @@ test(
     await expect
       .poll(view.relaunches)
       .toMatchObject([{ session: "new", expect_account_id: free.id }]);
+  },
+);
+
+test(
+  "ADE-1168 the first enabled restart confirmation relaunches once",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "A keyboard restart during a pointer press must be answerable in Chromium and WebKit.",
+    },
+  },
+  async ({ page }) => {
+    const free: Common_Account = {
+      ...antigravitySubscription,
+      id: "01a254bc-f780-7004-8004-5eed00000490",
+      overage: "none",
+    };
+    await page.clock.install();
+    await addLateAnswers(page);
+    const view = await runningAntigravity(page, free);
+    await view.openMenu();
+    const menuButton = view.menu.getByRole("button", {
+      name: view.role.newSession,
+      exact: true,
+    });
+
+    await holdAnswers(page, "account.resolve");
+    const gestures = await menuButton.evaluateHandle((menu) => {
+      const events: { type: string; trusted: boolean; target: string }[] = [];
+      for (const type of [
+        "pointerdown",
+        "pointerup",
+        "pointercancel",
+        "click",
+        "blur",
+      ]) {
+        window.addEventListener(
+          type,
+          (event) => {
+            const button =
+              event.target instanceof Element && event.target.closest("button");
+            events.push({
+              type,
+              trusted: event.isTrusted,
+              target:
+                button === menu
+                  ? "menu"
+                  : button && button.matches(".core-confirm button.danger")
+                    ? "yes"
+                    : "away",
+            });
+          },
+          type !== "blur",
+        );
+      }
+      return events;
+    });
+    const question = page.locator(".core-confirm");
+    const yes = question.locator("button.danger");
+    const target = await menuButton.boundingBox();
+    if (!target) throw new Error("The restart menu has no pointer target");
+    await page.mouse.move(
+      target.x + target.width / 2,
+      target.y + target.height / 2,
+    );
+    await page.mouse.down();
+    try {
+      await page.keyboard.press("Control+K");
+      const palette = page.getByRole("dialog", {
+        name: ru.shell.palette.title,
+      });
+      const label = ru.actions.labels.roleRestart;
+      await palette.getByRole("combobox").fill(label);
+      await expect(
+        palette.getByRole("option", { name: label, exact: true }),
+      ).toBeVisible();
+      await page.keyboard.press("Enter");
+      await answerIsLate(page);
+      await expect(yes).toBeDisabled();
+      await expect(yes).toHaveText(view.words.checkingCharges);
+      await expect(menuButton).toHaveCount(0);
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+    } finally {
+      await page.mouse.move(1, 1);
+      await page.mouse.up();
+    }
+    const release = await gestures.jsonValue();
+    expect(
+      release,
+      "Releasing away must leave the hold on its pointerup timer",
+    ).toEqual([
+      { type: "pointerdown", trusted: true, target: "menu" },
+      { type: "pointerup", trusted: true, target: "away" },
+    ]);
+
+    await page.clock.runFor(399);
+    await answerWith(page, "account.resolve", resolvedLaunch(free, "role"));
+    const before = await receivedTimes(page, "account.resolve");
+    await releaseAnswers(page);
+    await expect
+      .poll(() => receivedTimes(page, "account.resolve"))
+      .toBeGreaterThan(before);
+    expect(await view.relaunches()).toEqual([]);
+
+    // Click as soon as consent is enabled.
+    const checkingAt399 = !(await yes.isEnabled());
+    if (checkingAt399) {
+      await expect(yes).toHaveText(view.words.checkingCharges);
+      await page.clock.runFor(1);
+    }
+    await expect(yes).toBeEnabled();
+    await expect(yes).toHaveText(view.role.confirmYes(view.role.newSession));
+    const payer = question.getByText(
+      view.words.startsOn(free.label, view.words.roleAccount),
+      { exact: true },
+    );
+    const showedFreeAccount = await payer.isVisible();
+    const button = await yes.boundingBox();
+    if (!button) throw new Error("The confirmation has no pointer target");
+    await page.mouse.click(
+      button.x + button.width / 2,
+      button.y + button.height / 2,
+    );
+    expect((await gestures.jsonValue()).slice(release.length)).toEqual([
+      { type: "pointerdown", trusted: true, target: "yes" },
+      { type: "pointerup", trusted: true, target: "yes" },
+      { type: "click", trusted: true, target: "yes" },
+    ]);
+    await expect
+      .poll(view.relaunches, {
+        message: "The first enabled Yes relaunches once",
+      })
+      .toMatchObject([{ session: "new", expect_account_id: free.id }]);
+    expect(showedFreeAccount, "Yes showed the account it authorized").toBe(
+      true,
+    );
+    expect(checkingAt399, "Yes waits for the held account at 399 ms").toBe(
+      true,
+    );
+  },
+);
+
+test(
+  "ADE-1168 a changed payer during a Yes press waits for fresh consent",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "A press on changed terms must keep keyboard focus in Chromium and WebKit.",
+    },
+  },
+  async ({ page }, info) => {
+    const previous = legacyIncluded;
+    const next: Common_Account = { ...planned, overage: "none" };
+    const role = savedLegacyRole(legacyStopped(true));
+    const op = "account.plan.preview";
+    await addLateAnswers(page);
+    const view = await open(page, "ru", 1200, {
+      accounts: [previous, next],
+      roles: [role],
+      previews: {
+        new: preview(previous, "start"),
+        resume: preview(previous, "resume"),
+      },
+    });
+    await askCodexRestartFromPalette(page);
+    const question = page.getByRole("group", {
+      name: view.role.confirmRunning,
+    });
+    const yes = question.locator("button.danger");
+    const previousLine = question.getByText(previous.label);
+    const nextLine = question.getByText(next.label);
+    await expect(previousLine).toBeVisible();
+    await expect(yes).toBeEnabled();
+    await yes.focus();
+    await expect(yes).toBeFocused();
+
+    const button = await yes.boundingBox();
+    if (!button) throw new Error("The confirmation has no pointer target");
+    await page.mouse.move(
+      button.x + button.width / 2,
+      button.y + button.height / 2,
+    );
+    await page.mouse.down();
+    try {
+      await holdAnswers(page, op);
+      await answerWith(page, op, preview(next, "resume"));
+      const reads = await resumePreviewTimes(page, role.id);
+      await publishEvent(page, "account.updated", 800, {
+        account: { ...previous, updated_at: new Date().toISOString() },
+      });
+      await expect
+        .poll(() => resumePreviewTimes(page, role.id))
+        .toBeGreaterThan(reads);
+      const before = await receivedTimes(page, op);
+      await releaseAnswers(page);
+      await expect.poll(() => receivedTimes(page, op)).toBeGreaterThan(before);
+      await expect(yes).toBeDisabled();
+      await expect(yes).toHaveText(view.words.checkingCharges);
+      await expect(previousLine).toBeVisible();
+      await expect(nextLine).toHaveCount(0);
+      await expect(yes).toBeFocused();
+      await shot(page, {
+        path: info.outputPath("ade-1168-checking-ru-1200.png"),
+      });
+      expect(await view.relaunches()).toEqual([]);
+    } finally {
+      await page.mouse.up();
+    }
+
+    await expect(nextLine).toBeVisible();
+    await expect(previousLine).toHaveCount(0);
+    await expect(yes).toBeEnabled();
+    await expect(yes).toBeFocused();
+    expect(await view.relaunches()).toEqual([]);
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "resume", expect_account_id: next.id }]);
   },
 );
 

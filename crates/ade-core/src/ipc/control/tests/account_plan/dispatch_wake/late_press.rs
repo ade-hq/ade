@@ -59,10 +59,19 @@ async fn resume_after_a_late_answer(late: Late) {
     let (asked, first_question) = mpsc::channel();
     let (release, held_answer) = mpsc::channel();
     let held_answer = Mutex::new(held_answer);
-    let launches = fake_codex_with_requests(&core, move |_, method| {
-        if method == "account/rateLimits/read" && hold_once.swap(false, Ordering::SeqCst) {
+    let released = AtomicBool::new(false);
+    let launches = fake_codex_with_requests(&core, move |ctx, method| {
+        if method != "account/rateLimits/read" {
+            return;
+        }
+        if hold_once.swap(false, Ordering::SeqCst) {
             asked.send(now()).unwrap();
             held_answer.lock().unwrap().recv_timeout(BOUND).unwrap();
+            released.store(true, Ordering::SeqCst);
+        } else if released.load(Ordering::SeqCst) {
+            // The account clock can ask again before the test thread joins the held reader.
+            let home = ctx.environment().get(OsStr::new("CODEX_HOME")).unwrap();
+            fs::write(Path::new(home).join(TELLS_NO_LIMITS), "").unwrap();
         }
     });
     let mut team = Team::start(&core).await;
@@ -94,8 +103,6 @@ async fn resume_after_a_late_answer(late: Late) {
     }
     release.send(()).unwrap();
     reading.join().unwrap();
-    // Nothing that is asked from here on brings numbers.
-    fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
 
     press_at_the_used_up_window(&core, team, (&account, &worker, &first), &launches, full_at).await;
 }

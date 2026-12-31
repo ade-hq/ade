@@ -622,6 +622,14 @@ pub(super) fn apply_changes(
             } => {
                 super::control::connect_created_memory(connection, project, roles, files)?;
             }
+            Change::PutTeamRules { role, text } => {
+                connection.execute(
+                    "UPDATE roles SET first_prompt = ?2 WHERE id = ?1 AND removed_at IS NULL
+                     AND first_prompt IS NULL AND project_id IN
+                        (SELECT id FROM projects WHERE agent_mode = 'team')",
+                    params![role, text],
+                )?;
+            }
             Change::PutRoleIntroduction { role, text } => {
                 super::creations::put_introduction(connection, role, text)?
             }

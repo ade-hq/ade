@@ -21,10 +21,11 @@ export interface OverviewLayout {
   span: Readonly<Partial<Record<BlockId, Span>>>;
 }
 
-export const layoutVersion = 1;
+const layoutKeyVersion = 1;
+const savedLayoutVersion = 2;
 
 export function layoutKey(projectId: string): string {
-  return `ade.ui.overview.v${String(layoutVersion)}:${projectId}`;
+  return `ade.ui.overview.v${String(layoutKeyVersion)}:${projectId}`;
 }
 
 export const defaultLayout: OverviewLayout = {
@@ -59,7 +60,7 @@ export function normalizeLayout(value: unknown): OverviewLayout {
   const listed = Array.isArray(stored.order) ? stored.order : [];
   const order: BlockId[] = [];
   for (const id of listed)
-    if (isBlockId(id) && !order.includes(id)) order.push(id);
+    if (id !== "spend" && isBlockId(id) && !order.includes(id)) order.push(id);
   // A block the stored order lacks goes right after its default predecessor.
   blockIds.forEach((id, index) => {
     if (order.includes(id)) return;
@@ -69,13 +70,19 @@ export function normalizeLayout(value: unknown): OverviewLayout {
       .find((prior) => order.includes(prior));
     order.splice(before ? order.indexOf(before) + 1 : 0, 0, id);
   });
-  const hidden = (Array.isArray(stored.hidden) ? stored.hidden : []).filter(
-    (id): id is BlockId => isBlockId(id) && blockSpec(id).hideable,
+  const savedHidden = Array.isArray(stored.hidden) ? stored.hidden : [];
+  // A legacy layout hid Usage only if both of its old blocks were hidden.
+  const hideSpend =
+    savedHidden.includes("spend") &&
+    (stored.version === savedLayoutVersion || savedHidden.includes("models"));
+  const hidden = savedHidden.filter(
+    (id): id is BlockId =>
+      isBlockId(id) && blockSpec(id).hideable && (id !== "spend" || hideSpend),
   );
   const span: Partial<Record<BlockId, Span>> = {};
   const spans = record(stored.span) ?? {};
   for (const [id, raw] of Object.entries(spans)) {
-    if (!isBlockId(id)) continue;
+    if (!isBlockId(id) || id === "spend") continue;
     const clamped = clampSpan(id, raw);
     if (clamped) span[id] = clamped;
   }
@@ -98,7 +105,10 @@ function writeStored(projectId: string, layout: OverviewLayout | null): void {
   else memory.delete(projectId);
   try {
     if (layout)
-      localStorage.setItem(layoutKey(projectId), JSON.stringify(layout));
+      localStorage.setItem(
+        layoutKey(projectId),
+        JSON.stringify({ ...layout, version: savedLayoutVersion }),
+      );
     else localStorage.removeItem(layoutKey(projectId));
   } catch {
     // Storage is off or full: `memory` keeps the layout for this page.
@@ -144,14 +154,6 @@ export interface PlacedBlock {
   columns: number;
   rows: number;
   fillTrack?: boolean;
-}
-
-export type ModelsPlacement = "below" | "beside";
-
-interface SpendColumn {
-  rows: string[];
-  limitRows: number;
-  columns: number;
 }
 
 /**
@@ -202,33 +204,18 @@ export function placeBlocks(
   return { blocks, rows };
 }
 
-/** Full-width rows that move up beside «Лимиты проекта». */
-const rowsBesideLimits = 3;
+type Placement = ReturnType<typeof placeBlocks>;
 
-/**
- * ADE-206, the arrangement chosen in ADE-201 (round 4): «Лимиты проекта» is
- * taller than CI beside it. When CI starts the row at the left edge, the
- * limits fill the rest of it, and the next three blocks are one-line rows the
- * width of the grid (Worktree, Нагрузка, Деплой by default), those rows move
- * up into CI's columns and the limits run down beside them.
- * The last of the three rows becomes a flexible track. Its card fills the
- * track beside a short, folded limits preview so the columns end level.
- * With a taller preview or an open list, the card keeps its content height.
- * A full quota preview can also take Models under Deploy. It keeps its
- * content height while its track takes the remaining room beside Limits.
- * Any other arrangement stays as placed.
- */
-export function besideLimits(
-  placed: { blocks: PlacedBlock[]; rows: string[] },
-  models: ModelsPlacement,
-): {
-  blocks: PlacedBlock[];
-  rows: string[];
-  spendColumn?: SpendColumn;
+/** Put the contiguous compact rows below CI into its column beside Limits. */
+export function besideLimits(placed: Placement): Placement & {
   sharedLimitRows?: string[];
 } {
   const ci = placed.blocks.find((block) => block.id === "ci");
   const limits = placed.blocks.find((block) => block.id === "limits");
+  const narrowUsage = (block: PlacedBlock): PlacedBlock =>
+    block.id === "spend"
+      ? { ...block, columns: ci?.columns ?? blockSpec("ci").span.columns }
+      : block;
   if (
     !ci ||
     !limits ||
@@ -239,80 +226,47 @@ export function besideLimits(
     limits.column !== ci.columns ||
     ci.columns + limits.columns !== gridColumns
   )
-    return placed;
-  const under: PlacedBlock[] = [];
-  for (let step = 1; step <= rowsBesideLimits; step++) {
-    const inRow = placed.blocks.filter(
-      (block) =>
-        block.row <= limits.row + step &&
-        block.row + block.rows > limits.row + step,
-    );
-    const [row] = inRow;
-    if (
-      inRow.length !== 1 ||
-      !row ||
-      row.row !== limits.row + step ||
-      row.rows !== 1 ||
-      row.columns !== gridColumns ||
-      !blockSpec(row.id).compact
-    )
-      return placed;
-    under.push(row);
-  }
-  const last = under.at(-1)?.id;
-  const next = placed.blocks.find((block) => block.id === "models");
-  const canMoveModels =
-    last === "deploy" &&
-    next?.row === limits.row + rowsBesideLimits + 1 &&
-    next.columns === gridColumns &&
-    next.rows === 1;
-  const moveModels = canMoveModels && models === "beside";
-  if (moveModels) under.push(next);
-  const moved = new Set(under.map((block) => block.id));
-  const finalRow = limits.row + under.length;
-  const spend = placed.blocks.find((block) => block.id === "spend");
-  const packSpend =
-    under.at(-1)?.id === "models" &&
-    spend?.row === finalRow + 1 &&
-    spend.columns === gridColumns &&
-    spend.rows === 1;
-  const shareStrip =
-    last === "models" && under[0]?.id === "worktree" && under[1]?.id === "load";
-  const tracks = (flexibleRow: number) =>
-    placed.rows.map((track, index) =>
-      index === flexibleRow ? "minmax(max-content, 1fr)" : track,
-    );
+    return { ...placed, blocks: placed.blocks.map(narrowUsage) };
 
+  const under: PlacedBlock[] = [];
+  for (const block of placed.blocks.slice(placed.blocks.indexOf(limits) + 1)) {
+    if (
+      block.row !== limits.row + under.length + 1 ||
+      block.rows !== 1 ||
+      block.columns !== gridColumns ||
+      !blockSpec(block.id).compact
+    )
+      break;
+    under.push(block);
+  }
+  if (under.length === 0)
+    return { ...placed, blocks: placed.blocks.map(narrowUsage) };
+
+  const last = under.at(-1);
+  const bottom = limits.row + under.length;
+  const shareStrip =
+    under[0]?.id === "worktree" &&
+    under[1]?.id === "load" &&
+    !under.some(({ id }) => id === "deploy");
   return {
     blocks: placed.blocks.map((block) =>
-      block.id === "limits"
+      block === limits
         ? { ...block, rows: 1 + under.length }
-        : moved.has(block.id)
-          ? {
-              ...block,
-              columns: ci.columns,
-              fillTrack: !moveModels && block.id === last,
-            }
-          : block,
+        : under.includes(block)
+          ? { ...block, columns: ci.columns, fillTrack: block === last }
+          : narrowUsage(block),
     ),
-    rows: tracks(finalRow),
+    rows: placed.rows.map((track, index) =>
+      index === bottom ? "minmax(max-content, 1fr)" : track,
+    ),
     ...(shareStrip && {
-      // The three min-content tracks can grow for the spanning Limits
-      // card. Models has a fixed maximum and keeps its content height.
       sharedLimitRows: placed.rows.map((track, index) =>
-        index === finalRow
+        index === bottom && last?.id === "spend"
           ? "minmax(min-content, 0px)"
-          : index >= limits.row && index < finalRow
+          : index >= limits.row && index <= bottom
             ? "min-content"
             : track,
       ),
-    }),
-    ...(packSpend && {
-      spendColumn: {
-        rows: tracks(finalRow + 1),
-        limitRows: under.length + 2,
-        columns: ci.columns,
-      },
     }),
   };
 }

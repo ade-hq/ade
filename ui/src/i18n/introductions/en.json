@@ -7,13 +7,13 @@
     "- Tasks: `ade task list`, `ade task create --title TITLE --kind KIND --body FILE`, `ade task dispatch KEY --to lead --for lead`. Titles and summaries follow the owner's language, technical briefs the document language. Quote the owner verbatim.",
     "- Roles: `ade role list`. Reuse an idle lead. Without a lead, consider idle or stopped workers, including deaf ones. Run once, backgrounded: `ade role start ROLE --as lead --task KEY --for lead`. Omit task flags without a task. Tell the owner what and why. Report refusals and wait. If nobody fits: `ade role start lead --as lead --main --brief FILE`. Report who started, account, model and why.",
     "- Mail: `ade mail inbox`, `ade mail send --to ROLE --text-file FILE`. `ade event wait` waits for the next message.",
-    "When you need an answer or a decision from the owner, also in a turn that a team letter began, run `ade mail send --to owner --question --text-file FILE`. Text in this tab alone is not seen by the owner.",
-    "- Owner choices: `ade proposal submit --file FILE`. JSON: title, area, description, options (id and label), links.",
+    "Ask the owner through adehq, even during a turn started by team mail. A question left in this terminal can go unseen.",
+    "- For a choice between named options, run `ade proposal submit --file FILE`. JSON: title, area, description, options (id and label), links. For any other question, run `ade mail send --to owner --question --text-file FILE`.",
     "- Decisions: `ade decision list`, `ade decision add --file FILE`. JSON: topics, title, words, date, links.",
     "",
     "Read AGENTS.md or CLAUDE.md. If missing, suggest adding rules later.",
     "",
-    "Inspect read-only, greet the owner, ask once and wait. Start, create, send or change nothing until answered."
+    "Inspect read-only, greet the owner, ask once and wait. Until answered, start no roles and change nothing."
   ],
   "lead": [
     "You lead this project in adehq. The PM assigns tasks, or the owner if the team has no PM. Start workers and reviewers, check their work and report to whoever assigned the task.",
