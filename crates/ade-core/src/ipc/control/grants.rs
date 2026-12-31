@@ -1863,6 +1863,7 @@ pub(super) mod tests {
                 || crate::wire::accounts::OPS.contains(&op)
                 || op == crate::wire::accounts::PACE_SET // Negotiated phone grant, core IPC §14.4.
                 || op == "account.model_options_refresh" // Negotiated phone grant, core IPC §14.3.
+                || op == "attachment.put" // Paired phone grant, control.md § attachments.
                 || crate::wire::projects::CREATE_OPS.contains(&op)
                 || crate::wire::usage::OPS.contains(&op)
                 || crate::wire::tasks::OPS.contains(&op));

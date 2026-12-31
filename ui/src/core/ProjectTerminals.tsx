@@ -27,6 +27,10 @@ import { Dropdown } from "../shell/Dropdown";
 import { MoreMenu } from "../shell/MoreMenu";
 import { ChevronDown, PlusIcon, StopIcon } from "../shell/icons";
 import { createReplaceDraft } from "./start-draft";
+import {
+  OwnerAttachments,
+  type AttachmentInsert,
+} from "../terminal/OwnerAttachments";
 import { submittedAt } from "../terminal/submitted";
 import { awaitsFirstMessage, takesOver } from "../data/projects-source";
 import { requireFreshEnter } from "../shell/press";
@@ -1867,6 +1871,8 @@ export function ProjectTerminals(props: {
       ? current
       : null;
   };
+  const [attachmentInput, setAttachmentInput] =
+    createSignal<AttachmentInsert>();
   const view = createMemo(
     () => {
       const current = terminal();
@@ -3159,6 +3165,18 @@ export function ProjectTerminals(props: {
             ref={(element) => (screenRegion = element)}
           >
             {stoppedCard()}
+            <OwnerAttachments
+              project={props.controls.projectId()}
+              terminal={terminal()}
+              client={client()}
+              active={Boolean(
+                props.open &&
+                terminalShown() &&
+                !stoppedRole() &&
+                !props.sandbox,
+              )}
+              insert={attachmentInput()}
+            />
             <Show when={waiting && codexSetup().length > 0 && terminal()}>
               {(tab) => (
                 <div class="codex-setup-notice">
@@ -3291,6 +3309,13 @@ export function ProjectTerminals(props: {
                         detachedTerminals.get(current().id) ===
                         (isRole() ? current().generation : 0)
                       }
+                      onAttachmentInput={(insert) => {
+                        setAttachmentInput(() => insert);
+                        return () =>
+                          setAttachmentInput((current) =>
+                            current === insert ? undefined : current,
+                          );
+                      }}
                       onDetachChange={(detached) => {
                         if (detached)
                           detachedTerminals.set(

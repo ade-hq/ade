@@ -414,6 +414,7 @@ struct Features {
     project_branches: bool,
     project_memory: bool,
     terminal_files: bool,
+    attachments: bool,
     agent_answer: bool,
     late_waits: LateWaits,
 }
@@ -457,6 +458,7 @@ impl Features {
             project_branches: has(crate::wire::projects::BRANCHES_FEATURE),
             project_memory: has(crate::wire::projects::MEMORY_FEATURE),
             terminal_files: has(crate::wire::terminals::FILE_FEATURE),
+            attachments: has(crate::wire::attachments::FEATURE),
             agent_answer: has(crate::wire::agents::ANSWER_FEATURE),
             late_waits: LateWaits {
                 unread: has(crate::wire::terminals::UNREAD_WAIT_FEATURE),
@@ -505,6 +507,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         project_branches,
         project_memory: _,
         terminal_files: _,
+        attachments,
         agent_answer,
         late_waits: _,
     } = features;
@@ -594,6 +597,10 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
                     .into_iter()
                     .flatten(),
             )
+            .chain(
+                (attachments && principal.kind == PrincipalKind::Phone)
+                    .then_some(&crate::wire::attachments::OP),
+            )
             .chain(create_ops)
             .chain(task_ops.iter().filter(|op| {
                 task_phone_op(op)
@@ -675,6 +682,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     // A file opens in an editor on this machine, so only the window here asks where it is.
     let terminal_files = requested.terminal_files && principal.kind == PrincipalKind::Owner;
     // An agent never answers for the person, so no role and no `ade` caller gets it.
+    let attachments = requested.attachments && agents && owner;
     let agent_answer = requested.agent_answer && agents && owner;
     let late_waits = LateWaits {
         unread: requested.late_waits.unread && agents && owner,
@@ -767,6 +775,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(project_branches.then(|| crate::wire::projects::BRANCHES_FEATURE.to_owned()))
             .chain(project_memory.then(|| crate::wire::projects::MEMORY_FEATURE.to_owned()))
             .chain(terminal_files.then(|| crate::wire::terminals::FILE_FEATURE.to_owned()))
+            .chain(attachments.then(|| crate::wire::attachments::FEATURE.to_owned()))
             .chain(agent_answer.then(|| crate::wire::agents::ANSWER_FEATURE.to_owned()))
             .chain(
                 (late_waits.unread).then(|| crate::wire::terminals::UNREAD_WAIT_FEATURE.to_owned()),
@@ -842,6 +851,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 project_branches,
                 project_memory,
                 terminal_files,
+                attachments,
                 agent_answer,
                 late_waits,
             },
@@ -861,6 +871,7 @@ pub(crate) fn granted(principal: &Principal, op: &str) -> bool {
         PrincipalKind::Owner => true,
         PrincipalKind::Phone => {
             PHONE_OPS.contains(&op)
+                || op == crate::wire::attachments::OP
                 || crate::wire::accounts::OPS.contains(&op)
                 || op == crate::wire::accounts::PACE_SET
                 || op == crate::wire::accounts::MODEL_CATALOG_REFRESH
@@ -1323,6 +1334,7 @@ pub(crate) async fn connection(
     }
     // Detaching terminal streams also shares the renderer and store locks.
     let _ = tokio::task::spawn_blocking(move || {
+        service.attachments.disconnect(id);
         service.pty.disconnect(&service, id);
         service.approvals.gone(&service, id);
         if lan {

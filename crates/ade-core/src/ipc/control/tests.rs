@@ -37,6 +37,7 @@ use crate::{
 
 mod account_plan;
 mod agent_answer;
+mod attachments;
 mod cleanup_settings;
 mod failed_read;
 mod held_press;

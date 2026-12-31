@@ -399,6 +399,7 @@ export class CoreClient {
         "project_branches",
         "project_memory_discovery",
         "terminal_files",
+        "attachments",
         "project_run",
         "owner_pages",
         "worktree_cleanup",
