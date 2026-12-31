@@ -4926,6 +4926,72 @@ test.describe("a picked client", () => {
       });
     },
   );
+
+  // ADE-1174: news of an account can come while the button is down on a row of an open list.
+  for (const [news, when] of [
+    [true, "an account's news comes before the release"],
+    [false, "nothing comes, the control"],
+  ] as const)
+    test(
+      `A held press on the plan's item of the client list chooses it, ${when}, new role 390`,
+      {
+        annotation: {
+          type: "why-engines",
+          description:
+            "each engine decides for itself where a click goes when the pressed row is redrawn",
+        },
+      },
+      async ({ page }) => {
+        const form = await openPlanForm(page, "new role", "ru", {
+          previews: { ...byPlan, new: claudeByPlan },
+          byClient: {
+            codex: { ...preview(null, "start"), retry_at: today.next },
+          },
+        });
+        const { view, client, account } = form;
+        const item = ru.terminal.single.clientByPlan;
+        const planLine = form.line("Claude Code", "Opus 5.6");
+        await form.pick(client, "Codex");
+        await expect(account).toContainText(view.words.byPlanNone);
+        await expect(planLine).toHaveCount(0);
+
+        // The closed account list is drawn from the same accounts as the client list.
+        const spare = page.locator(
+          `.start-account [data-value="${chosen.id}"]`,
+        );
+        await expect(spare).toContainText(chosen.label);
+
+        await client.click();
+        const list = page.getByRole("listbox", {
+          name: ru.terminal.single.client,
+          exact: true,
+        });
+        const row = list.getByRole("option", { name: item, exact: true });
+        const middle = async () => {
+          const box = (await row.boundingBox())!;
+          return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        };
+        await row.hover();
+        const before = await middle();
+        await page.mouse.down();
+        if (news) {
+          const renamed = { ...chosen, label: "Codex 3 renamed" };
+          await publishEvent(page, "account.updated", 2, { account: renamed });
+          await expect(spare).toContainText(renamed.label);
+        }
+        // The item stands where it was pressed, so the release is over it.
+        const after = await middle();
+        expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeLessThan(
+          1,
+        );
+        await page.mouse.up();
+
+        await expect(client).toHaveText(item);
+        await expect(list).toBeHidden();
+        await expect(planLine).toBeVisible();
+        expect(await view.changed()).toEqual([]);
+      },
+    );
 });
 
 // ADE-620 (pick.md, "The client a person chose"): the agent stays on that client until the person
