@@ -1,0 +1,143 @@
+name: ADE-1206 OpenCode attachment proof
+
+on:
+  push:
+    branches: ["real/ade-1206/opencode"]
+    paths:
+      - .github/workflows/opencode-attachments-carrier.yml
+      - crates/ade-core/tests/opencode_attachments_real.rs
+      - crates/ade-core/tests/fixtures/opencode_attachments_stand_in.rs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-1206-opencode-attachments-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  attachment-types:
+    name: OpenCode attachment test types
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      - name: Install build libraries
+        timeout-minutes: 10
+        run: bash scripts/ci/hosted-setup.sh build
+
+      - name: Check attachment test types with warnings denied
+        timeout-minutes: 20
+        run: |
+          mkdir -p ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+          cargo clippy --locked -p ade-core --features test-loopback --test opencode_attachments_real -- -D warnings
+
+  attachments:
+    name: OpenCode attachments ${{ matrix.version }}
+    if: github.repository == 'ade-hq/ade'
+    needs: attachment-types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        # Official Linux x64 pins and archive hashes from opencode-real.yml.
+        include:
+          - version: "2.4.1"
+            sha256: 9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47
+          - version: "2.5.1"
+            sha256: 44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      - name: Download the official build and check its hash
+        timeout-minutes: 5
+        env:
+          VERSION: ${{ matrix.version }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          grep -F 'matches!(version.trim(), "2.4.1" | "2.5.1")' crates/ade-core/src/agents/opencode.rs
+          url="https://github.com/anomalyco/opencode/releases/download/v$VERSION/opencode-linux-x64.tar.gz"
+          mkdir "$RUNNER_TEMP/opencode"
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' "$url" -o "$RUNNER_TEMP/opencode.tar.gz" || {
+            echo "::error title=Download failed::$url could not be fetched. No client cases ran."
+            exit 1
+          }
+          echo "$SHA256  $RUNNER_TEMP/opencode.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/opencode.tar.gz" -C "$RUNNER_TEMP/opencode" opencode
+
+      - name: Install build libraries and the user bus
+        timeout-minutes: 10
+        run: bash scripts/ci/hosted-setup.sh build user-bus
+
+      - name: Build the core and the four cases
+        timeout-minutes: 20
+        run: |
+          mkdir -p ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+          cargo test --locked -p ade-core --features test-loopback --test opencode_attachments_real --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          cases=$(jq -er 'select(.target.name? == "opencode_attachments_real" and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          [[ -x $cases ]]
+          echo "CASES=$cases" >> "$GITHUB_ENV"
+
+      - name: Run each case in its own process on loopback only
+        timeout-minutes: 12
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
+          cat > "$RUNNER_TEMP/opencode-attachment-cases.sh" <<'EOS'
+          set -euo pipefail
+          interfaces=$(ip -o link show | cut -d: -f2 | tr -d ' ')
+          [[ $interfaces == lo ]] || { echo '::error title=Wrong setup::expected only loopback'; exit 1; }
+          have=$("$ADE_OPENCODE" --version)
+          echo "The build says: $have"
+          [[ $have == "opencode v$VERSION" ]] || { echo '::error title=Wrong build::--version names another version'; exit 1; }
+          cd crates/ade-core
+          found=$("$CASES" --ignored --list | grep -c ': test$') || true
+          [[ $found == 4 ]] || { echo "::error title=Wrong cases::$found cases found, expected four"; exit 1; }
+          failed=0
+          for case_name in \
+            ignored_png_reaches_chat_completions_after_enter \
+            quoted_ignored_note_is_read_by_opencode_after_enter \
+            missing_png_path_stays_text_after_enter \
+            file_completion_records_ignored_file_candidates_without_enter
+          do
+            "$CASES" --ignored --exact --list "$case_name" | grep -Fx "$case_name: test"
+            if ! "$CASES" --ignored --exact --nocapture "$case_name"; then failed=1; fi
+          done
+          exit "$failed"
+          EOS
+          runtime="/run/user/$(id -u)"
+          sudo unshare --net -- bash -c '
+            set -e
+            ip link set lo up
+            exec sudo -u "$0" -- env -i "$@"' "$(id -un)" \
+            CI=true HOME="$RUNNER_TEMP/first-home" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" LANG=C.UTF-8 \
+            XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
+            CASES="$CASES" RUST_BACKTRACE=1 VERSION="$VERSION" ADE_OPENCODE="$RUNNER_TEMP/opencode/opencode" \
+            systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
+            bash "$RUNNER_TEMP/opencode-attachment-cases.sh" 2>&1 | tee "$RUNNER_TEMP/opencode-attachments.log"
+
+      - name: Keep the complete attachment proof log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 5
+        with:
+          name: opencode-attachment-proof-${{ matrix.version }}
+          path: ${{ runner.temp }}/opencode-attachments.log
