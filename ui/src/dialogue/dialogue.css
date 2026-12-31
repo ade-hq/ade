@@ -52,19 +52,11 @@
   overflow-wrap: normal;
 }
 
-/* Keep the controls at the top of the card when the account and charge arrive.
-   The notes have their own row, including while the account is being read. */
+/* Keep the controls at the top of the card when the account and charge arrive. */
 .stopped-role-notes {
   flex: 1 0 100%;
   min-inline-size: 0;
   font-size: var(--text-sm);
-  min-block-size: 4lh;
-}
-
-@media (width >= 70rem) {
-  .stopped-role-notes {
-    min-block-size: 2lh;
-  }
 }
 
 .stopped-role .stopped-role-notes p {

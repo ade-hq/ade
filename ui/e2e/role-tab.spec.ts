@@ -1049,6 +1049,11 @@ for (const scene of ["unproven", "openai", "new"] as const) {
       } else {
         await expect(start).toBeEnabled();
         await expect(tab.getByText(firstSentence)).toHaveCount(0);
+        await expect(
+          page
+            .locator(".role-view-terminal .stopped-role")
+            .getByText(firstSentence),
+        ).toHaveCount(0);
       }
       expect(await sentTimes(page, "agent.relaunch")).toBe(0);
     },
@@ -1125,6 +1130,11 @@ test(
       page.locator(".role-view-terminal .stopped-role"),
     ).toContainText("Аккаунт платный: работа тратит деньги.");
     await expect(tab).not.toContainText(
+      "Не удалось подтвердить, что работа спишется с подписки.",
+    );
+    await expect(
+      page.locator(".role-view-terminal .stopped-role"),
+    ).not.toContainText(
       "Не удалось подтвердить, что работа спишется с подписки.",
     );
     expect(await sentTimes(page, "agent.relaunch")).toBe(0);

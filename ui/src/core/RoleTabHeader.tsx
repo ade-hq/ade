@@ -2949,6 +2949,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
           </p>
         )}
       </Show>
+      {checkChargesAction()}
     </>
   );
   const startAction = () => <RoleAction {...startActionProps()} />;
@@ -4235,7 +4236,6 @@ function createRoleTab(props: RoleTabHeaderProps) {
       <Show when={props.stoppedNotesMount} keyed fallback={launchNotes()}>
         {(mount) => <Portal mount={mount}>{launchNotes()}</Portal>}
       </Show>
-      {checkChargesAction()}
       <Show when={props.terminal.state === "exited" && props.heldTask}>
         {(task) => (
           <div class="role-tab-limit">

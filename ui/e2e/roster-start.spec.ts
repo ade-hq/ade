@@ -533,11 +533,18 @@ for (const language of ["en", "ru"] as const) {
         await expect(heading.locator("[data-launch-account]")).toContainText(
           account.label,
         );
-        for (const [words, count] of lines)
+        for (const [words, count] of lines) {
           await expect(
             heading.getByText(words, { exact: true }),
             "the tab gives the same cost hint",
           ).toHaveCount(count);
+          if (!count)
+            await expect(
+              page
+                .locator(".role-tab-header")
+                .getByText(words, { exact: true }),
+            ).toHaveCount(0);
+        }
         if (warning)
           await expect(startOnTab).toHaveAccessibleDescription(
             new RegExp(warning),
@@ -738,6 +745,10 @@ test(
           header.getByText(line, { exact: true }),
           `${tab.title}: the tab uses the model for the next launch`,
         ).toHaveCount(count);
+        if (!count)
+          await expect(
+            page.locator(".role-tab-header").getByText(line, { exact: true }),
+          ).toHaveCount(0);
       }
       await projectTab(page, ru.team.roster.title).click();
     }
