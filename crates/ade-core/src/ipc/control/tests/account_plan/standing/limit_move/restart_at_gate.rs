@@ -346,8 +346,10 @@ fn competing_core_is_refused(core: &Core) {
 async fn gate_restart_tells_once_after_the_choice_is_interrupted() {
     let mut scene = Scene::new().await;
     scene.listen_in_english();
-    let service = scene.core.service();
-    service.notifications.test_capture(&service);
+    {
+        let service = scene.core.service();
+        service.notifications.test_capture(&service);
+    }
     scene.cut_before_move_row(100).await;
     let before = scene.stop_notices();
     assert!(

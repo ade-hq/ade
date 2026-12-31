@@ -1860,7 +1860,6 @@ mod refusals {
             assert!(text.starts_with(&why), "{text}");
         }
         *vendor.unanswered.lock().unwrap() = Some(pair.first.home.clone());
-        let asked_before = vendor.asked_of(&pair.second);
         core.restart_with(reopened);
         drop(owner);
         let mut owner = core.owner().await;
@@ -1893,17 +1892,17 @@ mod refusals {
                 assert_eq!(row.to_account_id, pair.second.id);
                 assert_eq!(row.state, MoveState::Failed);
                 assert!(row.outcome.is_none());
+                let cause = row.failure.as_ref().expect("copy refusal");
+                assert_eq!(cause.code, "not_ready");
+                assert_eq!(
+                    cause.details.get("reason"),
+                    Some(&json!("claude_copy_approval"))
+                );
             } else {
                 assert!(rows.is_empty());
             }
             let told = stop_notices(&core);
             if moves {
-                if !full_spare {
-                    assert!(
-                        vendor.asked_of(&pair.second) > asked_before,
-                        "the choice must ask the spare with the stored 20% reading"
-                    );
-                }
                 let [(to, text)] = told.as_slice() else {
                     panic!("ADE-1195: one stop notice after the reopen: {told:?}");
                 };
@@ -1970,7 +1969,7 @@ mod refusals {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn closing_during_a_gate_stop_tells_once_when_the_spare_cannot_answer() {
+    async fn closing_during_a_gate_stop_tells_once_when_copy_to_the_spare_needs_approval() {
         if can_ask_claude() {
             close_during_gate_stop(true, false).await;
         }
