@@ -2320,6 +2320,7 @@ test.describe("role menu during a state change", () => {
   test("the opening frame follows the toggle on the same side, then the menu stays still @webkit", async ({
     page,
   }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await page.setViewportSize({ width: 390, height: 844 });
     await addCoreBridge(page, coreBridge, {
       project,

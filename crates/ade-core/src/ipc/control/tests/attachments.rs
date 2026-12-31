@@ -816,6 +816,9 @@ async fn revoking_a_paired_phone_discards_its_unfinished_upload() {
     );
     assert_eq!(ok(&part)["next_offset"], 2);
 
+    let folder = tab.root.join(".adehq/attachments");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+
     let devices = owner.req("device.list", json!({})).await;
     let device = &ok(&devices)["devices"][0]["id"];
     ok(&owner
@@ -826,7 +829,6 @@ async fn revoking_a_paired_phone_discards_its_unfinished_upload() {
     assert_eq!(bye["t"], "bye");
     assert_eq!(bye["code"], "capability_revoked");
     assert!(phone.read().unwrap().is_close());
-    let folder = tab.root.join(".adehq/attachments");
     tokio::time::timeout(BOUND, async {
         while fs::read_dir(&folder).unwrap().count() != 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;

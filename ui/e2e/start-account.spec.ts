@@ -6992,7 +6992,7 @@ for (const [language, width, overage] of [
         .soft(card.locator(".role-launch-cost + button").and(check))
         .toBeVisible();
       await expect
-        .soft(tab.locator(".role-tab-header").and(check))
+        .soft(tab.locator(".role-tab-header").locator(check))
         .toHaveCount(0);
     }
     await expect(
