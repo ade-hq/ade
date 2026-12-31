@@ -1,0 +1,114 @@
+name: ADE-1168 restart confirmation proof
+
+on:
+  push:
+    branches: [real/ade-1168-confirm-red]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  SPEC: ui/e2e/start-account.spec.ts
+  CASE: "ADE-1168 the first enabled restart confirmation relaunches once$"
+
+jobs:
+  types:
+    name: Probe types (${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [held, released]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the source matches the assigned base
+        run: |
+          base=554463ac4ab206b40d19bc544dc42e3f255491b1
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" HEAD -- . ":(exclude)$SPEC" ':(exclude).github/workflows/ade-1168-confirm-red.yml'
+          git diff --check "$base" HEAD
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public tree
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Let the pointer hold expire in the control
+        if: matrix.arm == 'released'
+        run: |
+          test "$(grep -Fc '// Click as soon as consent is enabled.' "$SPEC")" -eq 1
+          sed -i 's|// Click as soon as consent is enabled\.|await page.clock.runFor(1);|' "$SPEC"
+      - name: Check probe types
+        run: bun run types
+
+  browsers:
+    name: Restart confirmation (${{ matrix.engine }})
+    needs: types
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ENGINE: ${{ matrix.engine }}
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public tree
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Build unchanged product
+        run: bun run build
+      - name: Install Playwright engines
+        run: node node_modules/@playwright/test/cli.js install --with-deps chromium webkit
+      - name: Click the first enabled Yes during the hold
+        id: held
+        run: |
+          mkdir -p artifacts/ade-1168
+          node node_modules/@playwright/test/cli.js test "$SPEC" --project="$ENGINE" \
+            --grep "$CASE" --workers=1 --retries=0 --reporter=line --trace=retain-on-failure \
+            --output=artifacts/ade-1168/held |& tee artifacts/ade-1168/held.log
+      - name: Let the pointer hold expire in the control
+        id: release
+        if: ${{ !cancelled() && (steps.held.outcome == 'success' || steps.held.outcome == 'failure') }}
+        run: |
+          test "$(grep -Fc '// Click as soon as consent is enabled.' "$SPEC")" -eq 1
+          sed -i 's|// Click as soon as consent is enabled\.|await page.clock.runFor(1);|' "$SPEC"
+      - name: Click the first enabled Yes after the hold expires
+        if: ${{ !cancelled() && steps.release.outcome == 'success' }}
+        run: |
+          node node_modules/@playwright/test/cli.js test "$SPEC" --project="$ENGINE" \
+            --grep "$CASE" --workers=1 --retries=0 --reporter=line --trace=retain-on-failure \
+            --output=artifacts/ade-1168/released |& tee artifacts/ade-1168/released.log
+      - name: Upload full probe logs and failure traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1168-confirm-${{ matrix.engine }}
+          path: artifacts/ade-1168/
+          if-no-files-found: ignore
