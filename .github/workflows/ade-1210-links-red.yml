@@ -1,0 +1,85 @@
+name: ADE-1210 address click proof
+
+on:
+  push:
+    branches: [real/ade-1210-links-red]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  SPEC: ui/e2e/terminal-keys.spec.ts
+  CASE: "ADE-1210 a plain address click opens once under mouse capture$"
+
+jobs:
+  types:
+    name: Probe types
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the source matches the assigned base
+        run: |
+          base=1b6c0823c63b0ca9038504256c7236f5edc8a0e3
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" HEAD -- . ":(exclude)$SPEC" ':(exclude).github/workflows/ade-1210-links-red.yml'
+          git diff --check "$base" HEAD
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public tree
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Check probe types
+        run: bun run types
+
+  browsers:
+    name: Address click (Chromium)
+    needs: types
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public tree
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Build unchanged product
+        run: bun run build
+      - name: Install Playwright Chromium
+        run: node node_modules/@playwright/test/cli.js install --with-deps chromium
+      - name: Click the captured address
+        run: |
+          mkdir -p artifacts/ade-1210
+          node node_modules/@playwright/test/cli.js test "$SPEC" --project=chromium \
+            --grep "$CASE" --workers=1 --retries=0 --reporter=line --trace=retain-on-failure \
+            --output=artifacts/ade-1210/click |& tee artifacts/ade-1210/click.log
+      - name: Upload full probe logs and failure traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1210-links-chromium
+          path: artifacts/ade-1210/
+          if-no-files-found: ignore
