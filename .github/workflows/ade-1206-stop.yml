@@ -1,0 +1,161 @@
+name: ADE-1206 policy and shutdown evidence
+on:
+  push:
+    branches: [real/ade-1206-stop]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  OLD: 07b0897f794882ac2b0c01ef813e04c16dbca6ba
+  FIX: dacaf54063fb0c476a0dc9930296f66e56f49bb3
+  PREFIX: ipc::control::tests::account_plan
+jobs:
+  policy:
+    name: macOS policy (${{ matrix.arm }})
+    runs-on: macos-15
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [empty, staged]
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select the unmodified fixture or inject one empty read
+        shell: bash
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD^)" = "$FIX"
+          test "$(git rev-parse "$FIX^")" = "$OLD"
+          if [[ "$ARM" == empty ]]; then
+            git diff "$FIX" HEAD -- crates/ade-core/src/ipc/control/tests/account_plan/codex_task_hook_wait.rs > "$RUNNER_TEMP/empty.patch"
+            git checkout --detach "$OLD"
+            git apply "$RUNNER_TEMP/empty.patch"
+          else
+            git checkout --detach "$FIX"
+          fi
+          git log -1 --oneline
+          git diff --stat
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &assets
+        name: Build the web assets embedded by the core
+        shell: bash
+        run: |
+          set -eu
+          bash scripts/ci/hosted-setup.sh bun
+          bun install --frozen-lockfile
+          bun run build
+      - name: Check the empty policy and the staged replacement
+        shell: bash
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -eu
+          path="$PREFIX::codex_task_hook_wait"
+          paused="$path::a_paused_project_keeps_the_held_task_and_starts_it_after_the_pause"
+          held="$path::an_account_on_hold_keeps_its_order_without_a_hook_question"
+          log="$RUNNER_TEMP/policy.log"
+          if [[ "$ARM" == empty ]]; then
+            status=0
+            cargo test --locked -p ade-core --features sandbox --lib -- --exact --nocapture "$paused" > "$log" 2>&1 || status=$?
+            cat "$log"
+            test "$status" = 101
+            grep -F 'ADE-1206 empty policy state=Reorder' "$log"
+            grep -F 'waiting for the held Codex order reports its blocker' "$log"
+            grep -F '0 passed; 1 failed;' "$log"
+          else
+            for round in {1..20}; do
+              echo "ADE-1206 staged round $round"
+              cargo test --locked -p ade-core --features sandbox --lib -- --exact --nocapture "$paused" "$held" > "$log" 2>&1 || { cat "$log"; exit 1; }
+              cat "$log"
+              grep -Fq '2 passed; 0 failed;' "$log"
+            done
+          fi
+  shutdown:
+    name: Windows loopback (${{ matrix.head }}, ${{ matrix.arm }})
+    runs-on: windows-2025
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        head: [release, main]
+        arm: [silent, neighbours]
+    steps:
+      - name: Keep line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+      - *checkout
+      - name: Apply only the test diagnostics to the selected head
+        shell: bash
+        env:
+          HEAD_NAME: ${{ matrix.head }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD^)" = "$FIX"
+          test "$(git rev-parse "$FIX^")" = "$OLD"
+          base="$OLD"
+          if [[ "$HEAD_NAME" == main ]]; then
+            base=30c2b87579561335da6e598b9a992d08f1915762
+          fi
+          git diff "$FIX" HEAD -- crates/ade-core/src ':!**/codex_task_hook_wait.rs' > "$RUNNER_TEMP/stop.patch"
+          git checkout --detach "$base"
+          git apply "$RUNNER_TEMP/stop.patch"
+          git log -1 --oneline
+          git diff --stat
+      - *node
+      - *assets
+      - name: Use the Windows test drive
+        shell: bash
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Observe the holder through the stop deadline
+        shell: bash
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -eu
+          path="$PREFIX::dispatch_wake::stop_after_question"
+          log="$RUNNER_TEMP/stop.log"
+          tests=("$path::stop_the_core_during_a_silent_question")
+          rounds=1
+          if [[ "$ARM" == neighbours ]]; then
+            rounds=32
+            tests=(
+              "$path::a_second_press_while_codex_is_asked_starts_nothing_and_asks_no_second_time"
+              "$path::a_press_after_the_stop_asks_and_codex_says_used_up"
+              "$path::a_press_after_the_stop_asks_once_and_starts_at_once_with_room"
+              "$path::a_press_after_the_stop_asks_the_person_when_the_question_fails"
+              "$path::a_press_after_the_stop_asks_the_person_when_codex_is_silent"
+              "$path::a_press_after_a_stop_is_not_told_that_the_stopped_one_is_under_way"
+              "$path::a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer"
+              "$path::a_yes_ends_with_another_reset_or_other_numbers_at_the_same_stop"
+            )
+          fi
+          failed=0
+          for ((round=1; round<=rounds; round++)); do
+            echo "ADE-1206 $ARM round $round"
+            status=0
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- --exact --test-threads=4 --nocapture "${tests[@]}" > "$log" 2>&1 || status=$?
+            cat "$log"
+            grep -Fq "running ${#tests[@]} test" "$log"
+            grep -Fq 'begin program_question' "$log"
+            grep -Fq 'stop_begin' "$log"
+            if [[ "$status" != 0 ]]; then
+              test "$status" = 101
+              grep -Fq 'the core did not stop by itself' "$log"
+              failed=1
+            fi
+          done
+          exit "$failed"

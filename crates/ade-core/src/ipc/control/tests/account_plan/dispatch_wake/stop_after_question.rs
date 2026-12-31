@@ -579,6 +579,25 @@ async fn a_second_press_while_codex_is_asked_starts_nothing_and_asks_no_second_t
     assert_eq!(scene.program.questions() - asked, 1);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_the_core_during_a_silent_question() {
+    let scene = Scene::new(Failure::Silent).await;
+    scene.program.fail(&scene.account);
+    let asked = scene.program.questions();
+    let (op, args) = scene.args(Road::Resume);
+    let mut other = scene.core.owner().await;
+    other.id += 1;
+    other
+        .send(&json!({"t":"req","id":other.id,"op":op,"args":args,"op_id":Uuid::now_v7()}))
+        .await;
+    wait("Codex is asked", || {
+        (scene.program.questions() > asked).then_some(())
+    })
+    .await;
+    drop(other);
+    drop(scene);
+}
+
 /// The person stops the agent while Codex is asked, and presses once more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_press_after_a_stop_is_not_told_that_the_stopped_one_is_under_way() {

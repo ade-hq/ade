@@ -145,6 +145,12 @@ impl fmt::Display for StartError {
 impl std::error::Error for StartError {}
 
 pub(crate) struct Service {
+    #[cfg(test)]
+    probe_id: usize,
+    #[cfg(test)]
+    probe_store: Mutex<std::sync::Weak<Mutex<Store>>>,
+    #[cfg(test)]
+    probes: Mutex<Vec<(&'static str, std::sync::Weak<()>)>>,
     pub(crate) platform: Arc<Platform>,
     pub(crate) decoder: Decoder,
     pub(crate) hub: Hub,
@@ -226,6 +232,57 @@ pub(crate) struct Service {
     // until every such task has dropped the service and, as the store shares
     // this guard, until the store's connection has closed.
     guard: Arc<InstanceGuard>,
+}
+
+#[cfg(test)]
+pub(crate) struct StopProbe {
+    id: usize,
+    name: &'static str,
+    _active: Arc<()>,
+}
+
+#[cfg(test)]
+impl Drop for StopProbe {
+    fn drop(&mut self) {
+        eprintln!("ADE-1206 {} {} end {}", now(), self.id, self.name);
+    }
+}
+
+#[cfg(test)]
+impl Service {
+    pub(crate) fn stop_probe(&self, name: &'static str) -> StopProbe {
+        let active = Arc::new(());
+        let mut probes = self.probes.lock().unwrap();
+        probes.retain(|(_, weak)| weak.strong_count() != 0);
+        probes.push((name, Arc::downgrade(&active)));
+        eprintln!("ADE-1206 {} {} begin {name}", now(), self.probe_id);
+        StopProbe {
+            id: self.probe_id,
+            name,
+            _active: active,
+        }
+    }
+
+    pub(crate) fn stop_snapshot(&self, phase: &str) {
+        let active: Vec<_> = self
+            .probes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, weak)| weak.strong_count() != 0)
+            .map(|(name, _)| *name)
+            .collect();
+        let store = self.probe_store.lock().unwrap().strong_count();
+        let service = self
+            .self_weak
+            .get()
+            .map_or(0, std::sync::Weak::strong_count);
+        eprintln!(
+            "ADE-1206 {} {} {phase} service={service} store={store} active={active:?}",
+            now(),
+            self.probe_id
+        );
+    }
 }
 
 impl Service {
@@ -368,6 +425,16 @@ impl Service {
             owner_pages_previews: Default::default(),
             task_status_last: Mutex::new(std::collections::HashMap::new()),
             self_weak: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            probe_id: {
+                static NEXT: std::sync::atomic::AtomicUsize =
+                    std::sync::atomic::AtomicUsize::new(1);
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            },
+            #[cfg(test)]
+            probe_store: Mutex::new(std::sync::Weak::new()),
+            #[cfg(test)]
+            probes: Mutex::new(Vec::new()),
             runtime_handle: std::sync::OnceLock::new(),
             mail: Default::default(),
             git,
@@ -707,6 +774,10 @@ impl Service {
             Ok((store, status, installation_id, backup)) => {
                 let mut slot = self.store.write().expect("store slot poisoned");
                 *slot = Some(store.clone());
+                #[cfg(test)]
+                {
+                    *self.probe_store.lock().unwrap() = Arc::downgrade(&store);
+                }
                 drop(slot);
                 self.open_reader(&store.lock().expect("store poisoned"));
                 let restored = match self.restore_window_close(&store) {
@@ -1580,6 +1651,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             drop(io);
             closing.close_reader();
             let store = closing.store.write().expect("store slot poisoned").take();
+            #[cfg(test)]
+            closing.stop_snapshot("before_store_close");
             let closed = match store {
                 None => true,
                 Some(store) => Arc::try_unwrap(store).is_ok_and(|store| {
@@ -1609,6 +1682,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 }
             } else {
                 closing.trace("store.close_unconfirmed");
+                #[cfg(test)]
+                closing.stop_snapshot("close_unconfirmed");
             }
             closing.platform.trace.flush(Duration::from_secs(2));
         })

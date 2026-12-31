@@ -35,12 +35,16 @@ impl Program {
             questions: Default::default(),
         };
         let (fails, questions) = (program.fails.clone(), program.questions.clone());
+        let service = Arc::downgrade(&core.service());
         let launches = fake_codex_with(
             core,
             move |ctx, method| {
                 if method != "account/rateLimits/read" {
                     return;
                 }
+                let _program = service
+                    .upgrade()
+                    .map(|core| core.stop_probe("program_question"));
                 questions.fetch_add(1, Ordering::SeqCst);
                 if !fails.load(Ordering::SeqCst) {
                     return;

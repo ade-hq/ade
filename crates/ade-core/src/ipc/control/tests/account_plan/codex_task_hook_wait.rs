@@ -880,6 +880,19 @@ async fn a_paused_project_keeps_the_held_task_and_starts_it_after_the_pause() {
     let op = Uuid::now_v7();
     let before = task_assignments(&mut owner, &task).await;
     assert_hold(&owner.mutation("agent.start", args, op).await);
+    core.write_pick_policy("");
+    wait("empty policy seen by the held order", || {
+        let store = core.service().store_handle().unwrap();
+        let db = store.lock().expect("store poisoned");
+        let start = db.codex_task_start(&op.to_string()).unwrap()?;
+        (start.state == crate::store::codex_task_starts::State::Reorder).then(|| {
+            eprintln!(
+                "ADE-1206 empty policy state={:?} blocker={:?}",
+                start.state, start.blocker
+            );
+        })
+    })
+    .await;
     core.pause_project(&project);
     let blocker = wait_blocker(&core, op, "project_paused").await;
     assert_eq!(blocker["retryable"], true);

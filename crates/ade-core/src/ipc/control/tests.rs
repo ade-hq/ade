@@ -714,7 +714,18 @@ impl Core {
 impl Drop for Core {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
+            if let Some(service) = self.service.upgrade() {
+                service.stop_snapshot("stop_begin");
+            }
             if self.lifetime.stop(BOUND).unwrap() == Stopped::Forced {
+                if let Some(service) = self.service.upgrade() {
+                    service.stop_snapshot("forced_at_bound");
+                } else {
+                    eprintln!(
+                        "ADE-1206 {} forced_at_bound service=gone",
+                        crate::supervisor::now()
+                    );
+                }
                 // The stop waited out its whole bound: something still holds the service.
                 assert!(
                     thread::panicking(),
@@ -724,6 +735,7 @@ impl Drop for Core {
                 return;
             }
             thread.join().unwrap().unwrap();
+            eprintln!("ADE-1206 {} stop_complete", crate::supervisor::now());
         }
     }
 }

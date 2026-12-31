@@ -534,7 +534,11 @@ impl Service {
         let service = self.self_weak.get().and_then(Weak::upgrade)?;
         let runtime = self.runtime_handle.get()?;
         let (done, replied) = mpsc::sync_channel(1);
+        #[cfg(test)]
+        let quota = service.stop_probe("pressed_quota_task");
         runtime.spawn_blocking(move || {
+            #[cfg(test)]
+            let _quota = quota;
             let answer = if Instant::now() < until {
                 service.read_pressed_limits(&id, after_stop).ok()
             } else {

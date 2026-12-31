@@ -485,6 +485,8 @@ impl Service {
         proof: Option<&mut Option<super::agy_usage::Proof>>,
     ) -> Result<ReadLimitsResult> {
         let handle = self.store_handle().ok_or_else(internal)?;
+        #[cfg(test)]
+        let _reading = self.stop_probe("read_limits_with_store");
         {
             let store = handle.lock().expect("store poisoned");
             let row = get(&store, id)?;
@@ -600,12 +602,16 @@ impl Service {
         }
         self.require_account_home(&row)?;
         let asked_at = now();
+        #[cfg(test)]
+        let question = self.stop_probe("codex_read_report");
         let answer = codex::read_report(
             &self.platform,
             &row,
             self.accounts.vendor_timeout,
             read.charge_question.as_deref(),
         );
+        #[cfg(test)]
+        drop(question);
         let mut store = handle.lock().expect("store poisoned");
         let current = get(&store, id)?;
         self.require_account_home(&row)?;
