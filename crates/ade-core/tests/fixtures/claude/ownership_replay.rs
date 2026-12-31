@@ -894,14 +894,19 @@ fn a_stopped_role_can_continue_the_proven_copy_of_its_conversation() {
     ));
     assert_eq!(resumed["role"]["id"], setup.first["role"]["id"]);
     assert_eq!(resumed["terminal"]["generation"], generation + 1);
+    // The fake PTY reports its creation before the client thread records its arguments.
+    poll("the third launch after agent.start", || {
+        (setup.claude.launches() >= 3).then_some(())
+    });
     let launches = setup.claude.launches.lock().unwrap();
     assert!(
-        launches
-            .last()
-            .unwrap()
+        launches[2]
             .args
             .windows(2)
-            .any(|args| args[0] == "--resume" && args[1] == NEW_ID)
+            .any(|args| args[0] == "--resume" && args[1] == NEW_ID),
+        "{} launches, third arguments: {:?}",
+        launches.len(),
+        launches[2].args
     );
 }
 
