@@ -1,0 +1,129 @@
+name: ADE-1223 Codex wake proof
+
+on:
+  push:
+    branches: ["real/ade-1223-wake"]
+    paths:
+      - .github/workflows/codex-wake-real.yml
+      - crates/ade-core/tests/codex_wake_real.rs
+      - crates/ade-core/tests/fixtures/codex_wake.py
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  types:
+    if: github.repository == 'ade-hq/ade'
+    name: Clippy (${{ matrix.arm }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [queue, held-stop]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check probe sources without running either arm
+        run: |
+          mkdir -p ui/dist
+          printf '<title>Vendor wake proof</title>\n' > ui/dist/index.html
+          cargo clippy --locked -p ade-core --features test-loopback --tests -- -D warnings
+          /usr/bin/python3 -m py_compile crates/ade-core/tests/fixtures/codex_wake.py
+
+  proof:
+    needs: types
+    if: github.repository == 'ade-hq/ade'
+    name: Vendor Codex ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # Match the official Linux x86-64 assets used by codex-real.yml.
+        include:
+          - version: "0.178.0"
+            sha256: 0509630fd2a65c6dd96b3bb6fdd7e3922c78899b324be86748f6fc3535b8705f
+          - version: "0.180.0"
+            sha256: 5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify official binary and install fixture tools
+        timeout-minutes: 8
+        env:
+          VERSION: ${{ matrix.version }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          set -euo pipefail
+          name=codex-x86_64-unknown-linux-musl
+          url=https://github.com/openai/codex/releases/download/rust-v$VERSION/$name.tar.gz
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' "$url" -o "$RUNNER_TEMP/codex.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/codex.tar.gz" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/codex"
+          tar -xzf "$RUNNER_TEMP/codex.tar.gz" -C "$RUNNER_TEMP/codex" "$name"
+          mv "$RUNNER_TEMP/codex/$name" "$RUNNER_TEMP/codex/codex"
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends python3-pyte python3-websocket
+          /usr/bin/python3 -I -c 'import pyte, websocket'
+          dpkg-query -W python3-pyte python3-websocket
+
+      - name: Build ignored case binary
+        timeout-minutes: 22
+        run: |
+          mkdir -p ui/dist
+          printf '<title>Vendor wake proof</title>\n' > ui/dist/index.html
+          cargo test --locked -p ade-core --features test-loopback --test codex_wake_real --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/wake-build.json"
+          cases=$(jq -r 'select(.target.name? == "codex_wake_real" and .executable != null) | .executable' "$RUNNER_TEMP/wake-build.json")
+          [[ -x $cases ]]
+          echo "CASES=$cases" >> "$GITHUB_ENV"
+
+      - name: Run both arms with only loopback
+        timeout-minutes: 8
+        env:
+          VERSION: ${{ matrix.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wake-home" "$RUNNER_TEMP/wake-scratch"
+          cat > "$RUNNER_TEMP/wake.sh" <<'EOS'
+          set -euo pipefail
+          [[ $(ip -o link show | wc -l) == 1 ]]
+          [[ $(ip -o link show | cut -d: -f2 | xargs) == lo ]]
+          [[ -z $(ip route show default) ]]
+          have=$("$ADE_CODEX" --version)
+          echo "Vendor binary reports $have"
+          [[ $have == "codex-cli $VERSION" ]]
+          listed=$("$CASES" --ignored --list)
+          found=$(grep -c ': test$' <<< "$listed") || true
+          [[ $found == 5 ]]
+          failed=0
+          for case in queue_preserves_draft queue_races_person_submit held_stop_continues_once \
+              held_stop_releases_on_submit held_stop_releases_on_menu_enter; do
+            grep -Fxq "$case: test" <<< "$listed"
+            echo "::group::$case (Codex $VERSION)"
+            "$CASES" "$case" --exact --ignored --nocapture || failed=1
+            echo '::endgroup::'
+          done
+          exit "$failed"
+          EOS
+          sudo unshare --net -- bash -ec 'ip link set lo up; exec sudo -u "$0" -- env -i "$@"' "$(id -un)" \
+            CI=true HOME="$RUNNER_TEMP/wake-home" PATH=/usr/bin:/bin TMPDIR="$RUNNER_TEMP/wake-scratch" \
+            ADE_CODEX_WAKE_LOOPBACK=1 ADE_CODEX="$RUNNER_TEMP/codex/codex" VERSION="$VERSION" \
+            CASES="$CASES" RUST_BACKTRACE=1 /bin/bash "$RUNNER_TEMP/wake.sh" 2>&1 \
+            | tee "$RUNNER_TEMP/codex-wake.log"
+
+      - name: Keep the full case log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codex-wake-${{ matrix.version }}
+          path: ${{ runner.temp }}/codex-wake.log
+          if-no-files-found: ignore
