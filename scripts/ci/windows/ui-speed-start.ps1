@@ -119,10 +119,11 @@ for ($start = 1; $start -le $Starts; $start++) {
 }
 Stop-Core
 
-# The first start apart as the cold one; the median of the others.
-$warm = @($times | Select-Object -Skip ($null -eq $cold ? 0 : 1) | Sort-Object)
-$middle = [Math]::Floor($warm.Count / 2)
-$median = !$warm.Count ? $null : $warm.Count % 2 ? $warm[$middle] : ($warm[$middle - 1] + $warm[$middle]) / 2
+# The first start apart as the cold one; the median of the others. Not `$warm`: names are not
+# case sensitive, and `$Warm` is the switch parameter, which cannot hold a list.
+$others = @($times | Select-Object -Skip ($null -eq $cold ? 0 : 1) | Sort-Object)
+$middle = [Math]::Floor($others.Count / 2)
+$median = !$others.Count ? $null : $others.Count % 2 ? $others[$middle] : ($others[$middle - 1] + $others[$middle]) / 2
 $summary = [ordered]@{
     build = $Name
     program = Split-Path -Leaf $path
