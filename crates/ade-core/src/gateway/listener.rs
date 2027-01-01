@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use ade_platform::Paths;
+use ade_platform::{HostOs, Paths, host_os};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -167,7 +167,7 @@ async fn bind_port(port: u16) -> Result<TcpListener, BindError> {
         let kind = error.kind();
         // Windows also reports access denied for an excluded or exclusively held port.
         if kind == io::ErrorKind::AddrInUse
-            || cfg!(windows) && kind == io::ErrorKind::PermissionDenied
+            || host_os() == HostOs::Windows && kind == io::ErrorKind::PermissionDenied
         {
             BindError::AddressInUse(address)
         } else {
@@ -195,8 +195,11 @@ async fn bind_free_port(dynamic: &RangeInclusive<u16>) -> Result<(u16, TcpListen
     Err(BindError::NoFreePort)
 }
 
-#[cfg(target_os = "linux")]
+/// The ports the system hands out by itself. Linux names its range; elsewhere it is the usual one.
 fn dynamic_ports() -> RangeInclusive<u16> {
+    if host_os() != HostOs::Linux {
+        return 49152..=65535;
+    }
     let range = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
         .ok()
         .and_then(|text| {
@@ -206,11 +209,6 @@ fn dynamic_ports() -> RangeInclusive<u16> {
             (first <= last && numbers.next().is_none()).then_some(first..=last)
         });
     range.unwrap_or(32768..=60999)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn dynamic_ports() -> RangeInclusive<u16> {
-    49152..=65535
 }
 
 async fn respond(mut stream: TcpStream, passes: &Passes) -> io::Result<()> {
