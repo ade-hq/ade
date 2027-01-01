@@ -890,3 +890,586 @@ fn merge_rechecks_the_reviewer_after_the_task_kind_target_or_step_changes() {
         }
     });
 }
+
+fn section(id: &str, scope: &str) -> Value {
+    json!({"id": id, "scope": scope, "paths": []})
+}
+
+/// A research task of the PM. Its subject is a report and not a commit.
+fn report_task(repo: &Repo) -> String {
+    let created = repo
+        .call(
+            &repo.pm,
+            "task.create",
+            json!({"project_id":repo.project, "kind":"research", "title":"Read the report"}),
+        )
+        .unwrap();
+    repo.no_ci();
+    created["task"]["id"].as_str().unwrap().to_owned()
+}
+
+/// The worker takes the task and hands in a report with this text.
+fn hand_in(repo: &Repo, id: &str, text: &str) -> Value {
+    repo.call(
+        &repo.pm,
+        "task.dispatch",
+        json!({"task_id":id, "to":crate::tasks::caller_holder(&repo.worker), "purpose":"work"}),
+    )
+    .unwrap();
+    let handed = repo
+        .call(
+            &repo.worker,
+            "task.return",
+            json!({"task_id":id, "result":"ready", "summary":"Hand in", "report":text}),
+        )
+        .unwrap();
+    handed["task"]["report_id"].clone()
+}
+
+fn approve_report(repo: &Repo, id: &str, report: &Value) -> String {
+    let receipt = repo
+        .call(
+            &repo.reviewer,
+            "review.submit",
+            json!({
+                "task_id":id, "of":{"kind":"report","report_id":report},
+                "verdict":"approve", "findings":[], "report":"Read the assigned section"
+            }),
+        )
+        .unwrap();
+    receipt["receipt_id"].as_str().unwrap().to_owned()
+}
+
+/// The person closes the task by hand, and what is still given out is taken back.
+fn close(repo: &Repo, id: &str, outcome: &str) -> Result<JsonObject, crate::tasks::TaskFault> {
+    let mut args = json!({"task_id":id, "outcome":outcome, "withdraw":true});
+    if outcome == "superseded" {
+        let next = repo
+            .call(
+                &repo.pm,
+                "task.create",
+                json!({"project_id":repo.project, "kind":"research", "title":"Read it again"}),
+            )
+            .unwrap();
+        args["superseded_by"] = next["task"]["id"].clone();
+    }
+    repo.call(&Caller::Owner, "task.close", args)
+}
+
+/// The page of the task, as the person reads it.
+fn page(repo: &Repo, id: &str) -> Value {
+    repo.call(&Caller::Owner, "task.get", json!({"task":{"task_id":id}}))
+        .unwrap()["task"]
+        .clone()
+}
+
+/// The row of the task in the list of all tasks, as the person reads it.
+fn row(repo: &Repo, id: &str) -> Value {
+    let args = json!({"project_id":repo.project, "state":"all"});
+    let request = json!({"t":"req", "id":1, "op":"task.list", "args":args});
+    let listed = repo
+        .core
+        .service
+        .dispatch_task_as(&Caller::Owner, &repo.principal, request)
+        .unwrap();
+    let mut rows = listed["tasks"].as_array().unwrap().iter();
+    rows.find(|task| task["id"] == id).cloned().unwrap()
+}
+
+fn review_item(check: &Value) -> Value {
+    let mut items = check["members"][0]["items"].as_array().unwrap().iter();
+    items
+        .find(|item| item["name"] == "review_approved")
+        .cloned()
+        .unwrap()
+}
+
+/// Neither the merge check nor a manual merged close lets the report through: a part is open.
+#[track_caller]
+fn assert_parts_pending(repo: &Repo, id: &str) {
+    let check = repo.check(&[id]);
+    assert_eq!(check["ready"], false, "{check}");
+    let item = review_item(&check);
+    assert_eq!(item["state"], "fail", "{check}");
+    assert_eq!(item["reason"], "parts_pending", "{check}");
+    let refused = close(repo, id, "merged").unwrap_err();
+    assert_eq!(refused.code, ErrorCode::MergeRefused, "{refused:?}");
+    assert_eq!(refused.details["items"][0]["reason"], "parts_pending");
+}
+
+/// Both let it through.
+#[track_caller]
+fn assert_merges(repo: &Repo, id: &str) {
+    let check = repo.check(&[id]);
+    let state = review_item(&check)["state"].clone();
+    assert!(
+        !matches!(state.as_str(), Some("fail" | "pending")),
+        "{check}"
+    );
+    let closed = close(repo, id, "merged").unwrap();
+    assert_eq!(closed["task"]["outcome"], "merged");
+}
+
+/// The core again over the same store and repository, as after an update. `between` has the
+/// store while no core has it open.
+async fn reopen(repo: Repo, between: impl FnOnce(&Connection)) -> Repo {
+    let Repo {
+        core,
+        path,
+        db,
+        project,
+        pm,
+        worker,
+        reviewer,
+        base,
+        jobs,
+        ..
+    } = repo;
+    drop(db);
+    let database = core.database();
+    let Core {
+        service,
+        running,
+        root,
+        ..
+    } = core;
+    drop(service);
+    drop(running);
+    {
+        let db = Connection::open(&database).unwrap();
+        between(&db);
+    }
+    let canonical = root.path().canonicalize().unwrap();
+    let (mut platform, machine) = fake::platform(FakeConfig::new(&canonical)).unwrap();
+    let mut env = platform.shells.base_environment(false).unwrap().env;
+    env.set("PATH", canonical.as_os_str());
+    let git = canonical.join("git-fixture");
+    let fixture_path = path.clone();
+    let fixture_config = canonical.join("global.gitconfig");
+    machine.register_program(
+        &git,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args.ends_with(&["remote".into(), "get-url".into(), "origin".into()]) {
+                ctx.write_out(format!("{ORIGIN}\n").as_bytes()).unwrap();
+                ctx.exit(0);
+                return;
+            }
+            let output = git_command(&fixture_path, &fixture_config, &args);
+            ctx.write_out(&output.stdout).unwrap();
+            ctx.exit(u32::try_from(output.status.code().unwrap_or(128)).unwrap());
+        }),
+    );
+    machine.register_program(
+        canonical.join("gh"),
+        Arc::new(|ctx: ProcCtx, args| {
+            let response = if args.first().is_some_and(|arg| arg == "auth") {
+                "fixture-only\n"
+            } else if args.iter().any(|arg| arg.contains("/check-runs?")) {
+                "[{\"check_runs\":[]}]"
+            } else {
+                ctx.exit(2);
+                return;
+            };
+            ctx.write_out(response.as_bytes()).unwrap();
+            ctx.exit(0);
+        }),
+    );
+    platform.shells = Arc::new(FixtureShells {
+        delegate: platform.shells,
+        git: Some((git, env)),
+        refresh_pause: None,
+    });
+    let lifetime = machine.another_instance().lifetime;
+    let (send, receive) = sync_channel(1);
+    let thread = thread::spawn(move || {
+        run_service(
+            platform,
+            Options::default(),
+            ipc::default_limits(),
+            Some(vec![Ipv4Addr::LOCALHOST]),
+            |service| send.send(service.clone()).unwrap(),
+        )
+    });
+    let core = Core {
+        service: receive.recv_timeout(BOUND).unwrap(),
+        running: Running::new(lifetime, thread),
+        machine,
+        root,
+    };
+    let mut owner = core.owner(&FEATURES).await;
+    owner.ready().await;
+    let principal = serde_json::from_value(owner.welcome["principal"].clone()).unwrap();
+    let db = Connection::open(core.database()).unwrap();
+    Repo {
+        core,
+        path,
+        db,
+        project,
+        principal,
+        pm,
+        worker,
+        reviewer,
+        base,
+        jobs,
+    }
+}
+
+/// Event: the first of two sections of a report is approved, nobody has the second one, and the
+/// PM asks for another look at the first with a plan that names it alone.
+#[test]
+fn a_new_plan_for_a_report_cannot_leave_out_a_section_that_nobody_approved() {
+    run(async {
+        for reopened in [false, true] {
+            let repo = Repo::new().await;
+            let id = report_task(&repo);
+            let report = hand_in(&repo, &id, "Two-part report");
+            let first = section("a", "First section");
+            let second = section("b", "Second section");
+            dispatch(&repo, &id, "a", Some(json!([first, second]))).unwrap();
+            approve_report(&repo, &id, &report);
+
+            let refused = dispatch(&repo, &id, "a", Some(json!([first]))).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
+            assert_eq!(refused.details["pointer"], "/args/review_plan");
+            assert!(
+                refused.message.contains("Second section"),
+                "{}",
+                refused.message
+            );
+            assert_parts_pending(&repo, &id);
+            if reopened {
+                // The hold comes from the store and not from the core that wrote it.
+                let repo = reopen(repo, |_| {}).await;
+                assert_parts_pending(&repo, &id);
+                continue;
+            }
+            dispatch(&repo, &id, "b", None).unwrap();
+            approve_report(&repo, &id, &report);
+            assert_merges(&repo, &id);
+        }
+    });
+}
+
+/// Event: the same, and the worker hands in a second version before the PM asks again. No
+/// approval is carried to another version, so the second section would be lost just the same.
+#[test]
+fn a_changed_report_keeps_every_declared_section_in_the_next_plan() {
+    run(async {
+        let repo = Repo::new().await;
+        let id = report_task(&repo);
+        let report = hand_in(&repo, &id, "Two-part report");
+        let first = section("a", "First section");
+        let second = section("b", "Second section");
+        dispatch(&repo, &id, "a", Some(json!([first, second]))).unwrap();
+        approve_report(&repo, &id, &report);
+        let changed = hand_in(&repo, &id, "Two-part report, second version");
+        assert_ne!(changed, report);
+
+        let refused = dispatch(&repo, &id, "a", Some(json!([first]))).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
+        assert_eq!(refused.details["pointer"], "/args/review_plan");
+        assert!(
+            refused.message.contains("Second section"),
+            "{}",
+            refused.message
+        );
+        assert_parts_pending(&repo, &id);
+
+        // Both sections are read again in the new version.
+        dispatch(&repo, &id, "a", Some(json!([first, second]))).unwrap();
+        approve_report(&repo, &id, &changed);
+        assert_parts_pending(&repo, &id);
+        dispatch(&repo, &id, "b", None).unwrap();
+        approve_report(&repo, &id, &changed);
+        assert_merges(&repo, &id);
+    });
+}
+
+/// What a closed task says of who accepted it: in its stored close, and in the review line of
+/// its page and of its row.
+#[track_caller]
+fn assert_accepted(repo: &Repo, id: &str, by: Option<&str>, scene: &str) {
+    let closed = page(repo, id);
+    assert_eq!(closed["close"]["verdict"], "approve", "{scene}");
+    let stored = &closed["close"]["accepted"];
+    match by {
+        Some(receipt) => {
+            assert_eq!(stored["by"], "review", "{scene}");
+            assert_eq!(stored["receipt_id"], receipt, "{scene}");
+        }
+        None => assert!(stored.is_null(), "{scene}: {stored}"),
+    }
+    for read in [closed, row(repo, id)] {
+        let review = &read["review"];
+        assert_eq!(review["covers"], by.is_some(), "{scene}: {review}");
+        assert_eq!(review["accepted_by"].is_null(), by.is_none(), "{scene}");
+    }
+}
+
+/// Event: one of two sections is approved, and the task is given up.
+#[test]
+fn a_close_without_a_merge_takes_a_report_as_accepted_only_when_every_part_approved() {
+    run(async {
+        for outcome in ["abandoned", "superseded", "unknown"] {
+            for every_part in [false, true] {
+                let repo = Repo::new().await;
+                let id = report_task(&repo);
+                let report = hand_in(&repo, &id, "Two-part report");
+                let plan = json!([
+                    section("a", "First section"),
+                    section("b", "Second section")
+                ]);
+                dispatch(&repo, &id, "a", Some(plan)).unwrap();
+                let mut last = approve_report(&repo, &id, &report);
+                if every_part {
+                    dispatch(&repo, &id, "b", None).unwrap();
+                    last = approve_report(&repo, &id, &report);
+                }
+                close(&repo, &id, outcome).unwrap();
+                let by = every_part.then_some(last.as_str());
+                assert_accepted(&repo, &id, by, &format!("{outcome}, {every_part}"));
+            }
+        }
+    });
+}
+
+/// The same for a commit, and for a split that the person called off with no whole review
+/// before it.
+#[test]
+fn a_close_without_a_merge_takes_a_commit_as_accepted_only_when_every_part_approved() {
+    run(async {
+        for scene in ["one part", "every part", "called off"] {
+            let repo = Repo::new().await;
+            repo.commit("a.txt", "a", "Implement part A");
+            let head = repo.commit("b.txt", "b", "Implement part B");
+            let (id, _) = repo.task(None);
+            repo.no_ci();
+            let plan = json!([part("a", "Part A", "a.txt"), part("b", "Part B", "b.txt")]);
+            let given = dispatch(&repo, &id, "a", Some(plan)).unwrap();
+            let mut last = submit(&repo, &id, &head, "a.txt", false);
+            match scene {
+                "every part" => {
+                    dispatch(&repo, &id, "b", None).unwrap();
+                    last = submit(&repo, &id, &head, "b.txt", false);
+                }
+                "called off" => {
+                    repo.call(
+                        &Caller::Owner,
+                        "task.recall",
+                        json!({
+                            "assignment_id":given["assignment_id"],
+                            "why":"No split after all", "split_round":true
+                        }),
+                    )
+                    .unwrap();
+                }
+                _ => {}
+            }
+            close(&repo, &id, "abandoned").unwrap();
+            let by = (scene == "every part").then_some(last.as_str());
+            assert_accepted(&repo, &id, by, scene);
+        }
+    });
+}
+
+/// Event: the task is given up while a reviewer has it and has not answered.
+#[test]
+fn a_close_counts_only_the_review_rounds_that_somebody_answered() {
+    run(async {
+        for scene in [
+            "nobody answered",
+            "one answered and one not",
+            "one part answered and one not",
+        ] {
+            let repo = Repo::new().await;
+            repo.commit("a.txt", "a", "Implement part A");
+            let head = repo.commit("b.txt", "b", "Implement part B");
+            let (id, _) = repo.task(None);
+            repo.no_ci();
+            repo.call(
+                &Caller::Owner,
+                "task.update",
+                json!({"task_id":id,"max_review_rounds":2}),
+            )
+            .unwrap();
+            let ask = || {
+                repo.call(
+                    &repo.pm,
+                    "task.dispatch",
+                    json!({
+                        "task_id":id, "purpose":"review",
+                        "to":crate::tasks::caller_holder(&repo.reviewer),
+                    }),
+                )
+                .unwrap();
+            };
+            let answered = match scene {
+                "nobody answered" => {
+                    ask();
+                    Value::Null
+                }
+                "one answered and one not" => {
+                    ask();
+                    submit(&repo, &id, &head, "a.txt and b.txt", false);
+                    ask();
+                    json!(1)
+                }
+                _ => {
+                    let plan = json!([part("a", "Part A", "a.txt"), part("b", "Part B", "b.txt")]);
+                    dispatch(&repo, &id, "a", Some(plan)).unwrap();
+                    submit(&repo, &id, &head, "a.txt", false);
+                    dispatch(&repo, &id, "b", None).unwrap();
+                    json!(1)
+                }
+            };
+            close(&repo, &id, "abandoned").unwrap();
+            let closed = page(&repo, &id);
+            assert_eq!(closed["close"]["reviews"], answered, "{scene}");
+            if answered.is_null() {
+                assert!(closed["review"].is_null(), "{scene}: {}", closed["review"]);
+            } else {
+                assert_eq!(closed["review"]["rounds_used"], answered, "{scene}");
+            }
+
+            repo.call(
+                &Caller::Owner,
+                "task.reopen",
+                json!({"task_id":id,"why":"Taken up again"}),
+            )
+            .unwrap();
+            let earlier = page(&repo, &id)["earlier_closes"][0].clone();
+            assert_eq!(earlier["outcome"], "abandoned", "{scene}");
+            assert_eq!(earlier["reviews"], answered, "{scene}");
+        }
+    });
+}
+
+/// The list and the page say the same of the task's review and of its step.
+#[track_caller]
+fn assert_same_in_list_and_page(repo: &Repo, id: &str, stage: &str) -> Value {
+    let (listed, opened) = (row(repo, id), page(repo, id));
+    assert_eq!(listed["review"], opened["review"], "{stage}");
+    assert_eq!(listed["step"], opened["step"], "{stage}");
+    opened
+}
+
+/// Event: the PM gives the first review of a task out and looks at the board and at the task.
+#[test]
+fn the_list_and_the_page_agree_on_a_review_from_its_first_minute() {
+    run(async {
+        let ask = |repo: &Repo, id: &str| {
+            repo.call(
+                &repo.pm,
+                "task.dispatch",
+                json!({
+                    "task_id":id, "purpose":"review",
+                    "to":crate::tasks::caller_holder(&repo.reviewer),
+                }),
+            )
+            .unwrap()
+        };
+        let repo = Repo::new().await;
+        repo.commit("a.txt", "a", "Implement work");
+        let (id, head) = repo.task(None);
+        repo.no_ci();
+
+        let given = ask(&repo, &id);
+        let running = assert_same_in_list_and_page(&repo, &id, "before the first answer");
+        assert_eq!(running["step"], "review");
+        assert_eq!(
+            running["review"]["hold"]["reviewer"]["assignment_id"],
+            given["assignment_id"]
+        );
+        repo.call(
+            &repo.pm,
+            "task.recall",
+            json!({"assignment_id":given["assignment_id"],"why":"Review request withdrawn"}),
+        )
+        .unwrap();
+        let recalled = assert_same_in_list_and_page(&repo, &id, "after a recall");
+        assert!(recalled["review"].is_null(), "{}", recalled["review"]);
+        ask(&repo, &id);
+        submit(&repo, &id, &head, "a.txt", false);
+        let answered = assert_same_in_list_and_page(&repo, &id, "after an answer");
+        assert_eq!(answered["review"]["verdict"], "approve");
+        close(&repo, &id, "abandoned").unwrap();
+        let closed = assert_same_in_list_and_page(&repo, &id, "closed");
+        assert_eq!(closed["review"]["rounds_used"], 1);
+
+        // A review that was running when the store went to step 51 has no slot.
+        let repo = Repo::new().await;
+        repo.commit("a.txt", "a", "Implement work");
+        let (id, _) = repo.task(None);
+        repo.no_ci();
+        let given = ask(&repo, &id);
+        repo.db
+            .execute(
+                "UPDATE task_assignments SET review_slot = NULL WHERE id = ?1",
+                [given["assignment_id"].as_str().unwrap()],
+            )
+            .unwrap();
+        let running = assert_same_in_list_and_page(&repo, &id, "a review from before step 51");
+        assert_eq!(
+            running["review"]["hold"]["reviewer"]["assignment_id"],
+            given["assignment_id"]
+        );
+    });
+}
+
+/// Event: a task was approved on the release before review parts, the update installs step 51,
+/// and the person merges on that approval.
+#[test]
+fn an_approval_from_before_step_51_still_merges_the_task() {
+    run(async {
+        let repo = Repo::new().await;
+        repo.commit("a.txt", "a", "Implement work");
+        let (id, head) = repo.task(None);
+        repo.no_ci();
+        let receipt = repo.review(&id, &head, "approve", "Read a.txt");
+
+        let repo = reopen(repo, |db| {
+            // The store as step 50 left it: an assignment has no column for its part.
+            db.execute_batch(
+                "ALTER TABLE task_assignments DROP COLUMN review_slot;
+                 PRAGMA user_version = 50;",
+            )
+            .unwrap();
+        })
+        .await;
+        let read = |sql: &str| -> i64 { repo.db.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(read("PRAGMA user_version"), 51);
+        assert_eq!(
+            read("SELECT count(*) FROM task_assignments WHERE review_slot IS NOT NULL"),
+            0
+        );
+
+        let check = repo.check(&[&id]);
+        assert_eq!(check["ready"], true, "{check}");
+        assert_eq!(check["members"][0]["covered_by"][0]["receipt_id"], receipt);
+        assert_eq!(page(&repo, &id)["review"]["rounds_used"], 1);
+        let approved = repo
+            .call(
+                &Caller::Owner,
+                "merge.approve",
+                json!({
+                    "project_id":repo.project, "integration_head":head,
+                    "members":[{"task_id":id,"head":head}]
+                }),
+            )
+            .unwrap();
+        repo.move_target(&head);
+        repo.call(
+            &Caller::Owner,
+            "merge.record",
+            json!({
+                "project_id":repo.project, "receipt_id":approved["receipt"]["id"],
+                "commit":head, "accept_unverified":false
+            }),
+        )
+        .unwrap();
+        let merged = page(&repo, &id);
+        assert_eq!(merged["close"]["outcome"], "merged");
+        assert_eq!(merged["close"]["reviews"], 1);
+        assert_eq!(merged["merge"]["commit"], head);
+    });
+}
