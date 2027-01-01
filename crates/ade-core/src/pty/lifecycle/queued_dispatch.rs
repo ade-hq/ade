@@ -275,8 +275,13 @@ impl Manager {
                     // The approval is a later word than a stop until then.
                     *first = roles::First::default();
                 }
+                // A move of the agent runs, or its handover is unfinished. The entry stays as it
+                // is, and a later pass says where the work goes.
                 if error.code == ErrorCode::Conflict
-                    && error.details.get("state").and_then(Value::as_str) == Some("moving")
+                    && matches!(
+                        error.details.get("state").and_then(Value::as_str),
+                        Some("moving" | "handing_over")
+                    )
                 {
                     continue;
                 }
@@ -353,7 +358,8 @@ impl Manager {
     /// The queue's own start for this entry. Where it went to another account of the plan and
     /// that account's start was refused, the entry keeps the hold of the agent's own account:
     /// nothing is told of an account that the work never reached, and no card is kept for it.
-    /// That the agent or the work changed is answered as on the own account.
+    /// That the agent or the work changed, moves or is handed over is answered as on the own
+    /// account.
     fn resume_dispatch(
         &self,
         service: &Arc<Service>,
@@ -377,7 +383,10 @@ impl Manager {
                     && !(refused.code == ErrorCode::Conflict
                         && refused.details.get("reason").and_then(Value::as_str)
                             == Some("changed"))
-                    && refused.details.get("state").and_then(Value::as_str) != Some("moving") =>
+                    && !matches!(
+                        refused.details.get("state").and_then(Value::as_str),
+                        Some("moving" | "handing_over")
+                    ) =>
             {
                 Err(hold)
             }
