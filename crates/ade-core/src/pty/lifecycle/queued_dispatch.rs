@@ -340,8 +340,9 @@ impl Manager {
     }
 
     /// The queue's own start for this entry. Where it went to another account of the plan and
-    /// that start was refused, the entry keeps the hold of the agent's own account: nothing is
-    /// told of an account that the work never reached.
+    /// that account's start was refused, the entry keeps the hold of the agent's own account:
+    /// nothing is told of an account that the work never reached. That the agent or the work
+    /// changed is answered as on the own account.
     fn resume_dispatch(
         &self,
         service: &Arc<Service>,
@@ -364,6 +365,9 @@ impl Manager {
                 if refused.code != ErrorCode::ApprovalRequired
                     && refused.code != ErrorCode::ApprovalInvalid
                     && !roles::changed_while_asked(&refused)
+                    && !(refused.code == ErrorCode::Conflict
+                        && refused.details.get("reason").and_then(Value::as_str)
+                            == Some("changed"))
                     && refused.details.get("state").and_then(Value::as_str) != Some("moving") =>
             {
                 Err(hold)
@@ -875,6 +879,12 @@ impl Manager {
                 if roles::role_terminal(&store, role)?.generation != row.generation {
                     return Ok(None);
                 }
+                // The plan's look takes its time. A handover, a move or a person's stop that came
+                // meanwhile leaves no copy behind, and a move may be copying this conversation.
+                super::handovers::refuse(&store, &role.id)?;
+                moves::refuse_moving(&session)?;
+                let live = roles::live_role(&store, &role.id)?;
+                let _ = roles::person_stop::check_release(&store, &live, None)?;
                 let target = pick.recheck(service, &store, None)?;
                 let before = recovery::previous_session_home(service, &store, row, &target, id)?;
                 let allowed = recovery::copy_allowed(
