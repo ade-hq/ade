@@ -16,7 +16,6 @@ import {
   changedAnswers,
   chargedClients,
   chargePages,
-  creditBalance,
   manualChargeQuestion,
   programChargeLine,
   programChecksCharges,
@@ -152,9 +151,6 @@ export function ExtraChargesDialog(props: {
                         </Show>
                       </p>
                     )}
-                  </Show>
-                  <Show when={creditBalance(account)}>
-                    {(balance) => <p>{balance()}</p>}
                   </Show>
                   <Show when={asksTopUp()}>
                     <fieldset class="extra-charges-top-up" disabled={saving()}>

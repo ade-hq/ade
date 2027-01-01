@@ -7137,7 +7137,6 @@ export const ru: typeof en = {
       checkFailed: "Сейчас проверить не удалось.",
       checkAgain: "Проверить ещё раз",
       enabled: "Доплата включена: после лимита тратятся деньги",
-      credits: (balance: string) => `Кредитов на балансе: ${balance}`,
       automaticTopUp: (name: string) =>
         `Включено ли автопополнение у «${name}»? Кредитов сейчас ноль, но с автопополнением OpenAI может купить их сам.`,
       topUpWhere: "Settings, Usage",

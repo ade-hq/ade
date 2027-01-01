@@ -42,7 +42,6 @@ import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
 import {
   askedAccounts,
-  creditBalance,
   programChargeLine,
   programChecksCharges,
 } from "./extra-charges";
@@ -1336,9 +1335,6 @@ function AccountItem(props: {
           <div class="accounts-note">
             <Show when={programChargeLine(account())}>
               {(line) => <p aria-live="polite">{line()}</p>}
-            </Show>
-            <Show when={creditBalance(account())}>
-              {(balance) => <p>{balance()}</p>}
             </Show>
             <Show when={!chargesAfterSignIn()}>
               <button

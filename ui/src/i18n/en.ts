@@ -7100,7 +7100,6 @@ export const en = {
       checkFailed: "It could not be checked just now.",
       checkAgain: "Check again",
       enabled: "Extra charges are on: usage after the limit costs money",
-      credits: (balance: string) => `Credit balance: ${balance}`,
       automaticTopUp: (name: string) =>
         `Is automatic top-up on for “${name}”? It has no credits now, but with top-up on OpenAI can buy them by itself.`,
       topUpWhere: "Settings, Usage",
