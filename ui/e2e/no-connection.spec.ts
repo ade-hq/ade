@@ -915,6 +915,8 @@ for (const [language, width] of [
         test.skip(browserName !== "chromium", "one browser checks the forms");
         await open(page, `/?project=${teamId}&tab=agents`, {
           launches: ["started"],
+          // As the core does: the client's default account answers `account.resolve`.
+          resolveNoAccount: true,
         });
         const panel = page.getByRole("tabpanel", { name: "Агенты" });
         const add = panel.getByRole("button", {
@@ -960,6 +962,8 @@ for (const [language, width] of [
         test.skip(browserName !== "chromium", "one browser checks the forms");
         await open(page, `/?project=${teamId}&tab=agents`, {
           launches: ["spawn_failed", "started"],
+          // As the core does: the client's default account answers `account.resolve`.
+          resolveNoAccount: true,
         });
         const panel = page.getByRole("tabpanel", { name: "Агенты" });
         const form = panel.getByRole("form", { name: "Добавить роль" });

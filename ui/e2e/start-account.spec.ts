@@ -4581,7 +4581,7 @@ test.describe("a plan whose accounts cannot start", () => {
       const scene = {
         previews: byPlan,
         refusals: [refusal],
-        ...(unplanned ? { unplanned } : {}),
+        ...(unplanned ? { unplanned, unusable: { claude_code: refusal } } : {}),
       };
       await open(page, "ru", 390, scene, "agents");
       const { start } = await startForm(page, "ru");
@@ -13153,6 +13153,7 @@ test(
     const warning = page.getByText(ru.core.antigravityRoute.warning, {
       exact: true,
     });
+    await expect(form.start).toBeEnabled({ timeout: 6_500 });
     const moved = await pressThroughAnswer(page, form.start, async () => {
       await expect.poll(() => receivedTimes(page, op)).toBeGreaterThan(answers);
       await expect(warning).toHaveCount(0);

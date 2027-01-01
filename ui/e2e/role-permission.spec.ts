@@ -189,6 +189,8 @@ async function open(page: Page, path: string, setup: Partial<ControlSetup>) {
     approvals: [],
     sessions: [],
     consents: [],
+    // As the core does: the client's default account answers `account.resolve`.
+    resolveNoAccount: true,
     ...setup,
   });
   await page.goto(path);

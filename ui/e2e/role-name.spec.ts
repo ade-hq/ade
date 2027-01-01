@@ -149,6 +149,8 @@ test(
       roles: [{ ...worker, title: "Разработка", legacy_title: "Development" }],
       terminals: [{ ...tab, title: "Development", title_user: "Разработка" }],
       launches: ["started"],
+      // As the core does: the client's default account answers `account.resolve`.
+      resolveNoAccount: true,
     });
     await page.goto(`/?project=${teamId}&tab=agents`);
     const panel = page.getByRole("tabpanel", { name: "Agents" });
