@@ -3323,3 +3323,372 @@ fn a_moved_registration_rolls_back_memory_connection_and_fails_the_creation() {
         .unwrap();
     assert_eq!(sources, 0);
 }
+
+// A Start now role that the person removes before its first launch (ADE-1191).
+
+const REMOVED_PM_PROMPT: &str = "The brief of the PM that the creation saved.";
+const WAITING_LEAD_PROMPT: &str = "The brief of the lead that waits.";
+const OTHER_NOW_PROMPT: &str = "The brief of the second role that starts now.";
+const PERSONS_PM_PROMPT: &str = "The brief the person gave their own PM.";
+
+/// A team creation with every role saved and no start admitted.
+struct BeforeFirstLaunch {
+    core: Core,
+    account: String,
+    creation: String,
+    project: String,
+    pm: String,
+    lead: String,
+    qa: String,
+}
+
+/// The account signs out after the approval, so the start of the PM is refused. The core then stops
+/// and starts again, and the account signs in again: a continue has nothing else in its way.
+fn stopped_before_the_first_launch(key: &str) -> Option<BeforeFirstLaunch> {
+    let (mut core, pause) = start_pausing_after_register()?;
+    let account = core.account("Main");
+    let mut args = team(key, Some(&account));
+    args["roles"][0]["prompt"] = json!(REMOVED_PM_PROMPT);
+    args["roles"][1]["prompt"] = json!(WAITING_LEAD_PROMPT);
+    let mut qa = role("qa", "now", Some(&account));
+    qa["prompt"] = json!(OTHER_NOW_PROMPT);
+    args["roles"].as_array_mut().unwrap().push(qa);
+    let (plan, hash) = core.plan(&args);
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    let mut creator = core.another();
+    let create = thread::spawn(move || {
+        creator.call(
+            "project.create",
+            json!({"args": args, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the registration to end", |_| {
+        pause.path().join("after_register.reached").exists()
+    });
+    core.sign_out(&account);
+    let _ = core.call("account.check_sign_in", json!({"account_id": account}));
+    fs::write(pause.path().join("after_register.go"), b"").unwrap();
+    let response = create.join().unwrap();
+    assert_eq!(error_code(&response), "account_unusable", "{response}");
+    let failed = failed_creation(&mut core);
+    assert_eq!(failed["failure"]["step"], "start", "{failed}");
+    let creation = failed["id"].as_str().unwrap().to_owned();
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+
+    // The state under test: three saved roles, none with a tab, a generation or a launch.
+    let roles = core.roles(&project);
+    assert_eq!(roles.len(), 3, "{roles:?}");
+    for saved in &roles {
+        assert_eq!(saved["state"], "never_started", "{saved}");
+        assert_eq!(saved["terminal_id"], Value::Null, "{saved}");
+    }
+    let id_of = |key: &str| {
+        roles.iter().find(|saved| saved["key"] == key).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (pm, lead, qa) = (id_of("pm"), id_of("lead"), id_of("qa"));
+    assert!(launched_roles(&core).is_empty());
+    assert_eq!(core.launches(), 0);
+
+    core.crash_and_restart(None);
+    core.sign_in(&account);
+    Some(BeforeFirstLaunch {
+        core,
+        account,
+        creation,
+        project,
+        pm,
+        lead,
+        qa,
+    })
+}
+
+impl BeforeFirstLaunch {
+    fn remove_pm(&mut self) {
+        let removed = self.core.mutate("role.remove", json!({"role_id": self.pm}));
+        assert_eq!(removed["ok"], true, "{removed}");
+        assert_eq!(
+            saved_roles(&self.core, "pm"),
+            [(self.pm.clone(), true, None)]
+        );
+    }
+
+    /// The person's own role under the removed key. Returns its id once its one launch is counted.
+    fn person_starts_a_pm(&mut self) -> String {
+        let started = self.core.mutate(
+            "agent.start",
+            json!({
+                "project_id": self.project, "role": {"key": "pm", "title": "My own PM"},
+                "client": "claude_code", "account_id": self.account,
+                "prompt": PERSONS_PM_PROMPT
+            }),
+        );
+        assert_eq!(started["ok"], true, "{started}");
+        let mine = started["result"]["role"]["id"].as_str().unwrap().to_owned();
+        assert_ne!(mine, self.pm);
+        until_launches(&mut self.core, 1);
+        mine
+    }
+}
+
+impl Core {
+    /// Undo `sign_out`.
+    fn sign_in(&mut self, account: &str) {
+        let state = self.base.join("claude-state");
+        for name in entries(&state) {
+            if name.starts_with("signedout-") {
+                fs::remove_file(state.join(name)).unwrap();
+            }
+        }
+        self.check_sign_in(account);
+    }
+}
+
+/// Key and role id of every launch the store admitted.
+fn launched_roles(core: &Core) -> Vec<(String, String)> {
+    core.database()
+        .prepare(
+            "SELECT r.key, r.id FROM generations g JOIN terminals t ON t.id = g.terminal_id
+             JOIN roles r ON r.id = t.role_id ORDER BY r.key, r.id, g.n",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn launch_of(key: &str, id: &str) -> (String, String) {
+    (key.to_owned(), id.to_owned())
+}
+
+/// Every role ever saved under the key, oldest first: id, whether removed, and the stored prompt.
+fn saved_roles(core: &Core, key: &str) -> Vec<(String, bool, Option<String>)> {
+    core.database()
+        .prepare(
+            "SELECT id, removed_at IS NOT NULL, first_prompt FROM roles WHERE key = ?1 ORDER BY id",
+        )
+        .unwrap()
+        .query_map([key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// What the person set on a role, as the client sees it.
+fn as_the_person_made_it(core: &mut Core, project: &str, id: &str) -> Value {
+    let roles = core.roles(project);
+    let found = roles.iter().find(|role| role["id"] == id).unwrap();
+    json!([
+        found["key"],
+        found["title"],
+        found["client"],
+        found["model"],
+        found["effort"],
+        found["terminal_id"]
+    ])
+}
+
+/// How often each brief reached a client: the removed PM's, the person's PM's, qa's and the lead's.
+fn briefs_sent(core: &Core) -> [usize; 4] {
+    let arguments =
+        fs::read_to_string(core.base.join("claude-state/arguments")).unwrap_or_default();
+    [
+        REMOVED_PM_PROMPT,
+        PERSONS_PM_PROMPT,
+        OTHER_NOW_PROMPT,
+        WAITING_LEAD_PROMPT,
+    ]
+    .map(|brief| arguments.matches(brief).count())
+}
+
+fn assert_the_lead_waits(core: &mut Core, project: &str, lead: &str) {
+    assert_eq!(
+        saved_roles(core, "lead"),
+        [(lead.to_owned(), false, Some(WAITING_LEAD_PROMPT.to_owned()))]
+    );
+    let roles = core.roles(project);
+    let waiting = roles.iter().find(|role| role["id"] == lead).unwrap();
+    assert_eq!(waiting["state"], "never_started", "{waiting}");
+}
+
+/// The creation's page must not say that the removed role was started. The wire has no item state
+/// for a removed role yet, so the positive report is not asserted here.
+fn assert_the_removed_pm_is_not_reported_started(creation: &Value) {
+    let items = start_items(creation);
+    assert!(
+        items.contains(&("qa".to_owned(), "started".to_owned())),
+        "{creation}"
+    );
+    assert!(
+        !items
+            .iter()
+            .any(|(key, state)| key == "pm" && state.starts_with("started")),
+        "{creation}"
+    );
+}
+
+#[test]
+fn a_removed_start_now_role_stays_removed_when_the_creation_continues() {
+    let Some(mut stopped) = stopped_before_the_first_launch("removed-pm") else {
+        return;
+    };
+    stopped.remove_pm();
+    let response = stopped.core.continue_creation(&stopped.creation);
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    let BeforeFirstLaunch {
+        core,
+        project,
+        pm,
+        lead,
+        qa,
+        ..
+    } = &mut stopped;
+    assert_eq!(
+        saved_roles(core, "pm"),
+        [(pm.clone(), true, None)],
+        "a continue must not make the removed role again"
+    );
+    assert_eq!(launched_roles(core), [launch_of("qa", qa)]);
+    until_launches(core, 1);
+    assert_eq!(briefs_sent(core), [0, 0, 1, 0]);
+    assert_eq!(core.role_account(pm), None);
+    assert_eq!(core.terminals(project).len(), 1);
+    assert_the_lead_waits(core, project, lead);
+    assert_the_removed_pm_is_not_reported_started(creation);
+}
+
+#[test]
+fn an_interrupted_start_now_role_starts_with_its_prompt_when_the_creation_continues() {
+    let Some(mut stopped) = stopped_before_the_first_launch("kept-pm") else {
+        return;
+    };
+    let response = stopped.core.continue_creation(&stopped.creation);
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    let BeforeFirstLaunch {
+        core,
+        account,
+        project,
+        pm,
+        lead,
+        qa,
+        ..
+    } = &mut stopped;
+    assert_eq!(
+        saved_roles(core, "pm"),
+        [(pm.clone(), false, Some(REMOVED_PM_PROMPT.to_owned()))]
+    );
+    assert_eq!(
+        launched_roles(core),
+        [launch_of("pm", pm), launch_of("qa", qa)]
+    );
+    until_launches(core, 2);
+    assert_eq!(briefs_sent(core), [1, 0, 1, 0]);
+    assert_eq!(core.role_account(pm).as_deref(), Some(account.as_str()));
+    assert_eq!(core.terminals(project).len(), 2);
+    assert_the_lead_waits(core, project, lead);
+    assert_eq!(
+        start_items(creation),
+        [
+            ("pm".to_owned(), "started".to_owned()),
+            ("qa".to_owned(), "started".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn a_persons_running_role_with_a_removed_key_is_left_as_it_is_by_a_continue() {
+    let Some(mut stopped) = stopped_before_the_first_launch("own-running-pm") else {
+        return;
+    };
+    stopped.remove_pm();
+    let mine = stopped.person_starts_a_pm();
+    let before = as_the_person_made_it(&mut stopped.core, &stopped.project, &mine);
+    let saved_before = saved_roles(&stopped.core, "pm");
+    let response = stopped.core.continue_creation(&stopped.creation);
+    let BeforeFirstLaunch {
+        core,
+        project,
+        pm,
+        lead,
+        qa,
+        ..
+    } = &mut stopped;
+    // The person's role first, then the outcome of the creation.
+    assert_eq!(as_the_person_made_it(core, project, &mine), before);
+    assert_eq!(saved_roles(core, "pm"), saved_before);
+    assert_eq!(
+        launched_roles(core)
+            .into_iter()
+            .filter(|(key, _)| key == "pm")
+            .collect::<Vec<_>>(),
+        [launch_of("pm", &mine)]
+    );
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    assert_eq!(
+        launched_roles(core),
+        [launch_of("pm", &mine), launch_of("qa", qa)]
+    );
+    until_launches(core, 2);
+    assert_eq!(briefs_sent(core), [0, 1, 1, 0]);
+    assert_eq!(core.role_account(pm), None);
+    assert_eq!(core.terminals(project).len(), 2);
+    assert_the_lead_waits(core, project, lead);
+    assert_the_removed_pm_is_not_reported_started(creation);
+}
+
+#[test]
+fn a_persons_stopped_role_with_a_removed_key_is_not_started_by_a_continue() {
+    let Some(mut stopped) = stopped_before_the_first_launch("own-stopped-pm") else {
+        return;
+    };
+    stopped.remove_pm();
+    let mine = stopped.person_starts_a_pm();
+    let halted = stopped.core.mutate(
+        "agent.stop",
+        json!({"role_id": mine, "expect_generation": 1, "stop_now": true}),
+    );
+    assert_eq!(halted["ok"], true, "{halted}");
+    let project = stopped.project.clone();
+    stopped.core.until("the person's role to end", |core| {
+        core.roles(&project)
+            .iter()
+            .any(|role| role["id"] == mine.as_str() && role["state"] == "ended")
+    });
+    let before = as_the_person_made_it(&mut stopped.core, &project, &mine);
+    let saved_before = saved_roles(&stopped.core, "pm");
+    let response = stopped.core.continue_creation(&stopped.creation);
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    let BeforeFirstLaunch {
+        core, pm, lead, qa, ..
+    } = &mut stopped;
+    assert_eq!(
+        launched_roles(core),
+        [launch_of("pm", &mine), launch_of("qa", qa)],
+        "a continue must not start the person's role"
+    );
+    until_launches(core, 2);
+    assert_eq!(briefs_sent(core), [0, 1, 1, 0]);
+    assert_eq!(as_the_person_made_it(core, &project, &mine), before);
+    assert_eq!(saved_roles(core, "pm"), saved_before);
+    let roles = core.roles(&project);
+    let own = roles
+        .iter()
+        .find(|role| role["id"] == mine.as_str())
+        .unwrap();
+    assert_eq!(own["state"], "ended", "{own}");
+    assert_eq!(core.role_account(pm), None);
+    assert_the_lead_waits(core, &project, lead);
+    assert_the_removed_pm_is_not_reported_started(creation);
+}
