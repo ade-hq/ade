@@ -1935,12 +1935,18 @@ async fn a_held_codex_start_whose_account_became_a_linked_key_stops_with_the_cha
 
     // The order is over: a look that is due at once does not try it again.
     let service = core.service();
-    let passes = service.pty.test_codex_task_attempt(op).map(|(passes, _)| passes);
+    let passes = service
+        .pty
+        .test_codex_task_attempt(op)
+        .map(|(passes, _)| passes);
     assert!(passes.is_some(), "the held order was looked at");
     service.pty.test_retry_codex_task_start(op);
     assert_eq!(held_starts(&mut owner).await, starts);
     assert_eq!(
-        service.pty.test_codex_task_attempt(op).map(|(passes, _)| passes),
+        service
+            .pty
+            .test_codex_task_attempt(op)
+            .map(|(passes, _)| passes),
         passes,
         "a refused order must not be tried again"
     );

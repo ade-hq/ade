@@ -153,8 +153,15 @@ async fn project_start_names_the_role_held_on_a_linked_key_and_starts_the_others
     .await;
 
     let failures = started["failures"].as_array().unwrap();
-    assert_eq!(failures.len(), 1, "only the keyed role is refused: {started}");
-    assert_eq!(failures[0]["role_id"], keyed.role["role"]["id"], "{started}");
+    assert_eq!(
+        failures.len(),
+        1,
+        "only the keyed role is refused: {started}"
+    );
+    assert_eq!(
+        failures[0]["role_id"], keyed.role["role"]["id"],
+        "{started}"
+    );
     assert_eq!(
         failures[0]["error"]["details"]["reason"], "key_spending_off",
         "{started}"
