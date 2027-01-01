@@ -270,7 +270,8 @@ fn launch_passes_the_session_id_and_adds_hooks_after_the_owners() {
             .get(OsStr::new("QWEN_CODE_SYSTEM_DEFAULTS_PATH")),
         Some(
             root.path()
-                .join("generation/qwen-defaults.json")
+                .join("generation")
+                .join("qwen-defaults.json")
                 .as_os_str()
         ),
     );

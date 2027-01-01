@@ -38,7 +38,6 @@ use crate::supervisor::Service;
 
 #[cfg(feature = "test-loopback")]
 pub(crate) struct Listener {
-    socket: StdListener,
     authority: String,
     origin: String,
     token: Arc<str>,
@@ -50,7 +49,7 @@ impl Listener {
     pub(crate) fn bind(
         options: &crate::supervisor::LoopbackOptions,
         paths: &dyn ade_platform::Paths,
-    ) -> io::Result<Self> {
+    ) -> io::Result<(Self, TcpListener)> {
         let directory = options
             .port_file
             .parent()
@@ -71,6 +70,8 @@ impl Listener {
         let socket = StdListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
         socket.set_nonblocking(true)?;
         let address = socket.local_addr()?;
+        // Tokio owns the original socket. A duplicated Windows socket can block its next accept.
+        let socket = TcpListener::from_std(socket)?;
         let mut proof = [0; 32];
         getrandom::fill(&mut proof).map_err(|error| io::Error::other(error.to_string()))?;
         let token: Arc<str> = STANDARD.encode(proof).into();
@@ -79,7 +80,6 @@ impl Listener {
             .create_new(true)
             .open(&options.port_file)?;
         let listener = Self {
-            socket,
             authority: address.to_string(),
             origin: options.origin.clone(),
             token,
@@ -90,11 +90,7 @@ impl Listener {
             &serde_json::json!({"port": address.port(), "token": &*listener.token}),
         )?;
         file.write_all(b"\n")?;
-        Ok(listener)
-    }
-
-    pub(crate) fn socket(&self) -> io::Result<TcpListener> {
-        TcpListener::from_std(self.socket.try_clone()?)
+        Ok((listener, socket))
     }
 
     pub(crate) fn spawn(
