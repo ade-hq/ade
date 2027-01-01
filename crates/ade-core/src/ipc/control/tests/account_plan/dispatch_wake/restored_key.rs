@@ -34,6 +34,7 @@ async fn restoring_a_backup_switches_spending_off_before_queued_dispatch_can_sta
     let mut peer = verified_claude(&core, &first["terminal"], &launch, false).await;
     idle(&core, &mut peer, &first["terminal"], &launch).await;
     let (worker, resumed) = team.resume(&first, &core.launches).await;
+    let _resumed_peer = verified_claude(&core, &worker["terminal"], &resumed, true).await;
     let terminal = &worker["terminal"];
     let args = team.assignment(&worker, "Spending before restore").await;
     let task = args["task_id"].clone();

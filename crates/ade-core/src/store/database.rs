@@ -2608,8 +2608,7 @@ mod tests {
         );
         assert!(profile_rows(&upgraded.connection, STOPS).is_empty());
 
-        // Seven copies are more than the first and the five newest, so the copy of 47 is gone.
-        let copies = assert_migration_backups_with_gone(
+        let copies = assert_migration_backups(
             &upgraded,
             &[
                 (46, 47),
@@ -2620,7 +2619,6 @@ mod tests {
                 (51, 52),
                 (52, 53),
             ],
-            &[47],
         );
         let backup = connect(&copies[0], OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         assert_table_rows(&backup, 46, &old_rows);
@@ -2631,6 +2629,8 @@ mod tests {
         drop(upgraded);
         let reopened = Store::open(paths, &guard).unwrap();
         assert_table_rows(&reopened.connection, 53, &upgraded_rows);
+        // Seven copies are more than the first and the five newest, so this open removed the one
+        // of 47.
         assert_eq!(
             assert_migration_backups_with_gone(
                 &reopened,
