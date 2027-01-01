@@ -929,7 +929,15 @@ async fn a_return_that_waits_for_the_yes_is_not_sent_past_it_to_a_worker_the_per
     );
     let mut again = work.worker.clone();
     again["terminal"]["generation"] = json!(2);
-    let mut peer = claude_peer(&core, &started, &again).await;
+    // The session goes on where it stood: its start says that it was resumed, and what it has
+    // written so far is left as it is.
+    let (mut peer, _) = core.hello(started.pid, None, FEATURES).await;
+    let resumed = json!({"transcript_path":transcript(&started), "source":"resume"});
+    hook(&mut peer, &again, &started.session, "SessionStart", resumed).await;
+    reason(
+        &peer.req("core.status", json!({})).await,
+        "capability_required",
+    );
     let typed = json!({"prompt":"Check the dates first"});
     hook(
         &mut peer,
