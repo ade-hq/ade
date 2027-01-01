@@ -801,9 +801,17 @@ async fn launch_result(
     let key = field(&result["role"], "key").to_owned();
     let mut tab = json!({"launch": result["role"]["control"]["launch"], "agent_state": terminal["agent"]["state"],
         "last_error": terminal["agent"]["last_error"]});
-    if brief && tab["launch"]["state"] == "spawned" {
+    let launch = &tab["launch"];
+    let until = match (brief, launch["state"].as_str(), launch["reason"].as_str()) {
+        (true, Some("spawned"), _) => Some(["launch_settled", "ended"]),
+        // A Codex launch has `no_source` at once, and that settles it. Its brief gets the same
+        // 30 s, and the command ends the moment it is confirmed (control.md 6.4).
+        (true, Some("unverified"), Some("no_source")) => Some(["brief_running", "ended"]),
+        _ => None,
+    };
+    if let Some(until) = until {
         let watched = json!({"watch":[{"terminal_id":id,"generation":generation}],
-            "until":["launch_settled","ended"],"wait_ms":30_000});
+            "until":until,"wait_ms":30_000});
         if let Ok(reply) = client.wait_call("terminal.wait", watched, 30_000).await
             && let Some(current) = reply["tabs"].get(0)
         {
