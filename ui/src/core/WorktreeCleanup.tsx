@@ -321,6 +321,11 @@ export function createCleanup(props: CleanupProps) {
         })
       : [];
   });
+  // ADE-1238: every row of the list asks for its own, so by id and not by a
+  // walk through all of them.
+  const rowOf = createMemo(
+    () => new Map(rows().map((row) => [row.worktree.id, row] as const)),
+  );
   const ticked = ({ worktree: { id }, folder }: Row) =>
     isTicked(folder, choices().get(id), refused().has(id));
 
@@ -399,7 +404,7 @@ export function createCleanup(props: CleanupProps) {
     failure,
     rows,
     /** A folder's row, once the core has judged it. */
-    row: (id: string) => rows().find((row) => row.worktree.id === id),
+    row: (id: string) => rowOf().get(id),
     ticked,
     tick(row: Row, value: boolean) {
       setChoices((all) =>
