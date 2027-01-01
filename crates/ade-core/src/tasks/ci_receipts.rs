@@ -16,6 +16,7 @@ use crate::{
     git::{RepositoryIdentity, git, verify_identity_with},
     hosts::{CommitChecks, HostError, Operation},
     ipc::{Caller, error, internal},
+    meter::{Part, Spent},
     store::{Store, StoreError},
     strictness::{Commits, merge_checks},
     supervisor::{Service, now},
@@ -554,7 +555,9 @@ fn refresh_checks(
         Some(checks) => Ok(checks.clone()),
         None => target.checks_now(store).map_err(|_| ())?.ok_or(()),
     };
+    let turn = Spent::on(Part::CiTurn);
     let _serial = service.ci_receipts.reads.lock().expect("CI reads poisoned");
+    drop(turn);
     let store = service.store_handle().ok_or(())?;
     let (project, checks, by_step, old) = {
         let store = store.lock().expect("store poisoned");
@@ -580,7 +583,10 @@ fn refresh_checks(
     if !commit(&target.head) {
         return Err(());
     }
-    service.ci.wait_for_read();
+    {
+        let _turn = Spent::on(Part::CiTurn);
+        service.ci.wait_for_read();
+    }
     let poll_read = poll_reason.map(|reason| poll_git::Read {
         service,
         store: &store,

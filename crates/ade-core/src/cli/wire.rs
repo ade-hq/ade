@@ -2,7 +2,7 @@ use std::{io, time::Duration};
 
 use ade_platform::{Platform, PlatformError};
 use serde_json::Value;
-use tokio::time::{Instant, sleep_until, timeout_at};
+use tokio::time::{Instant, error::Elapsed, sleep_until, timeout_at};
 use uuid::Uuid;
 
 use crate::{
@@ -253,7 +253,7 @@ impl<'a> Client<'a> {
         let ahead = if write { self.ahead.take() } else { self.ahead };
         let starts = matches!(op, "agent.start" | "agent.relaunch");
         let mut said = self.said;
-        let answer = self.exchange(&frame, request.id, Instant::now() + answer_bound, write);
+        let answer = self.answered(&frame, request.id, Instant::now() + answer_bound, write);
         let first = saying_after(answer, || {
             if starts && !said {
                 eprintln!("{GOES_ON}");
@@ -262,8 +262,14 @@ impl<'a> Client<'a> {
         })
         .await;
         self.said = said;
+        let late = first.is_err();
+        let first = first.ok().flatten();
         if op_id.is_none() && (write || ahead.is_none()) {
-            return first.unwrap_or_else(|| Err(Failure::unknown(None)));
+            return first.unwrap_or_else(|| {
+                let mut lost = Failure::unknown(None);
+                lost.late = late;
+                Err(lost)
+            });
         }
         let mut last = match first {
             Some(result) if settled(&result) => return result,
@@ -307,6 +313,21 @@ impl<'a> Client<'a> {
         deadline: Instant,
         write: bool,
     ) -> Option<Result<Value, Failure>> {
+        self.answered(frame, id, deadline, write)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// The same, and `Err` where the deadline came while the connection stood. `None` is an
+    /// exchange that ended by itself without an answer.
+    async fn answered(
+        &mut self,
+        frame: &str,
+        id: u32,
+        deadline: Instant,
+        write: bool,
+    ) -> Result<Option<Result<Value, Failure>>, Elapsed> {
         timeout_at(deadline, async {
             self.wire.send(frame).await.ok()?;
             loop {
@@ -331,8 +352,6 @@ impl<'a> Client<'a> {
             }
         })
         .await
-        .ok()
-        .flatten()
     }
 }
 
@@ -487,6 +506,7 @@ fn bye_error(frame: Value, during_hello: bool) -> Option<Failure> {
 mod tests {
     use std::{
         ops::Range,
+        process::ExitCode,
         sync::{
             Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
@@ -875,6 +895,16 @@ mod tests {
         held: bool,
         ready: impl Fn(&Value) -> Option<(u64, Value)> + Send + Sync + 'static,
     ) -> (Result<(), Failure>, Duration, Vec<Value>, bool) {
+        let (ended, waited, asked, said) = outside_exit(words, held, ready).await;
+        (ended.map(|_| ()), waited, asked, said)
+    }
+
+    /// The same, with the exit code of a command that ended without a failure.
+    async fn outside_exit(
+        words: &[&str],
+        held: bool,
+        ready: impl Fn(&Value) -> Option<(u64, Value)> + Send + Sync + 'static,
+    ) -> (Result<ExitCode, Failure>, Duration, Vec<Value>, bool) {
         let root = tempfile::tempdir().unwrap();
         let (platform, mut listener, _guard) = endpoint_gone_for(root.path(), 0..0);
         let auth = Auth {
@@ -944,7 +974,16 @@ mod tests {
         let waited = started.elapsed();
         server.abort();
         let asked = asked.lock().unwrap().clone();
-        (ended.map(|_| ()), waited, asked, client.said)
+        (ended, waited, asked, client.said)
+    }
+
+    /// An exit code shows what it is only in its debug form.
+    fn exit_code(ended: &Result<ExitCode, Failure>) -> String {
+        format!("{:?}", ended.as_ref().ok())
+    }
+
+    fn exits(code: u8) -> String {
+        format!("{:?}", Some(ExitCode::from(code)))
     }
 
     /// The operations in the order of their first request.
@@ -1124,6 +1163,231 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn alpha() -> Value {
+        json!({"projects":[{"id":"project","key":"alpha"}]})
+    }
+
+    /// Event: trial 5 (ADE-1244). `ade merge check` took longer than the command waits for an
+    /// answer, the lead read that the core's answer was lost and went to look for what had
+    /// changed. A check merges nothing, and its late answer says so (tasks.md 9.1). It is asked
+    /// once, and the 30 s and the exit code stay.
+    #[tokio::test(start_paused = true)]
+    async fn a_merge_check_whose_answer_comes_late_says_that_nothing_was_merged() {
+        let words = ["merge", "check", "SHOP-1", "--project", "alpha"];
+        for late in [25, 40] {
+            let (ended, waited, asked, _) =
+                outside_held(&words, true, move |request| {
+                    match request["op"].as_str()? {
+                        "project.list" => Some((0, alpha())),
+                        "task.get" => Some((0, json!({"task":{"id":"task","key":"SHOP-1"}}))),
+                        "merge.check" => Some((
+                            late,
+                            json!({"check":{"ready":true,"items":[],"members":[]}}),
+                        )),
+                        _ => None,
+                    }
+                })
+                .await;
+            let sent = asked.iter().filter(|ask| ask["op"] == "merge.check");
+            assert_eq!(sent.count(), 1, "{late}: a check is asked once");
+            assert_eq!(waited.as_secs(), late.min(30), "{late}");
+            let failure = match ended {
+                Ok(()) => {
+                    assert_eq!(late, 25, "an answer after the 30 s is no answer");
+                    continue;
+                }
+                Err(failure) => failure,
+            };
+            assert_eq!(
+                (failure.exit, failure.error.code.as_str(), late),
+                (5, "unknown", 40)
+            );
+            assert_eq!(
+                failure.error.message,
+                "The check took too long and its answer did not arrive. Nothing was merged.",
+                "the late answer of a check"
+            );
+            assert_eq!(failure.hint, "Run the same command again.");
+        }
+    }
+
+    /// Only the late answer has that text. A connection that breaks before the 30 s is a lost
+    /// answer, as for every other command (tasks.md 9.1).
+    #[tokio::test(start_paused = true)]
+    async fn a_merge_check_whose_connection_breaks_keeps_the_lost_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, mut listener, _guard) = endpoint_gone_for(root.path(), 0..0);
+        let server = tokio::spawn(async move {
+            let mut wire = Local::new(listener.accept().await.unwrap().stream);
+            receive(&mut wire, HELLO_BYTES).await.unwrap();
+            let welcome = json!({
+                "t":"welcome","protocol":1,
+                "core":{"version":"1","instance_id":Uuid::now_v7(),
+                    "boot":"fixture","state":"ready","started_at":"2026-01-01T00:00:00Z"},
+                "features":["control"],"limits":crate::ipc::default_limits(),
+                "principal":{"kind":"cli","via":"cli-approval"},"grants":[]
+            });
+            wire.send(&welcome.to_string()).await.unwrap();
+            loop {
+                let request = receive(&mut wire, HELLO_BYTES).await.unwrap();
+                let result = match request["op"].as_str().unwrap() {
+                    "project.list" => alpha(),
+                    "task.get" => json!({"task":{"id":"task","key":"SHOP-1"}}),
+                    "merge.check" => {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        // The connection ends here, with the check unanswered.
+                        return;
+                    }
+                    other => panic!("an unexpected request: {other}"),
+                };
+                let reply = json!({"t":"res","id":request["id"],"ev":0,"ok":true,"result":result});
+                wire.send(&reply.to_string()).await.unwrap();
+            }
+        });
+        let auth = Auth {
+            scheme: AuthScheme::CliApproval,
+            proof: None,
+        };
+        let words = ["merge", "check", "SHOP-1", "--project", "alpha"];
+        let args = crate::cli::Args::parse(words.iter().map(Into::into).collect(), false)
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        let started = Instant::now();
+        let mut client = Client::open(&platform, auth)
+            .await
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        let failure = crate::cli::commands::execute(&mut client, args)
+            .await
+            .expect_err("the check has no answer");
+        server.await.unwrap();
+        assert_eq!(started.elapsed().as_secs(), 5);
+        assert_eq!((failure.exit, failure.error.code.as_str()), (5, "unknown"));
+        assert_eq!(failure.error.message, "The core's answer was lost");
+        assert_eq!(
+            failure.hint,
+            "Check the current state in ADE before repeating."
+        );
+    }
+
+    /// A core that starts or relaunches `dev` at once with `launch`, and answers the command's
+    /// wait for that launch as `wait` says: after how many seconds, the condition that was met and
+    /// the launch that the tab shows then.
+    fn launching(
+        op: &'static str,
+        launch: Value,
+        wait: (u64, Option<&'static str>, Value),
+    ) -> impl Fn(&Value) -> Option<(u64, Value)> + Send + Sync + 'static {
+        move |request| match request["op"].as_str()? {
+            "project.list" => Some((0, alpha())),
+            "role.list" => Some((
+                0,
+                json!({"roles":[{"id":"role","key":"dev","terminal_id":"tab"}]}),
+            )),
+            "terminal.list" => Some((0, json!({"terminals":[{"id":"tab","generation":1}]}))),
+            named if named == op => Some((
+                0,
+                json!({"role":{"key":"dev","control":{"launch":launch}},
+                    "terminal":{"id":"tab","generation":2,"agent":{}}}),
+            )),
+            "terminal.wait" => {
+                let (after, met, shown) = &wait;
+                let met: Vec<_> = met
+                    .iter()
+                    .map(|condition| {
+                        json!({"terminal_id":"tab","generation":2,"condition":condition,
+                            "at":"2026-01-01T00:00:00Z"})
+                    })
+                    .collect();
+                Some((
+                    *after,
+                    json!({"met":met,"tabs":[{"terminal_id":"tab","generation":2,"launch":shown}]}),
+                ))
+            }
+            "terminal.read" => Some((
+                0,
+                json!({"terminal":{"id":"tab","generation":2},"lines":["Codex"]}),
+            )),
+            _ => None,
+        }
+    }
+
+    /// Event: trial 5 (ADE-1244). A Codex launch has `no_source` from its first moment, so the
+    /// command said "Started, brief not confirmed" in the same second, and the worker took the
+    /// brief seconds later. With a brief the command waits for it, for the 30 s of every launch,
+    /// and ends the moment the brief is confirmed (control.md 6.4).
+    #[tokio::test(start_paused = true)]
+    async fn a_codex_start_with_a_brief_waits_thirty_seconds_for_the_brief() {
+        let brief = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(brief.path(), "Go on.").unwrap();
+        let brief = brief.path().to_str().unwrap();
+        let start = [
+            "role",
+            "start",
+            "dev",
+            "--project",
+            "alpha",
+            "--main",
+            "--client",
+            "codex",
+            "--brief",
+            brief,
+        ];
+        let relaunch = ["role", "relaunch", "dev", "--project", "alpha", "--resume"];
+        let with_brief = [&relaunch[..], &["--brief", brief]].concat();
+        let unconfirmed = json!({"state":"unverified","reason":"no_source"});
+        let tab = json!({"terminal_id":"tab","generation":2});
+        fn waits(asked: &[Value]) -> Vec<Value> {
+            let waits = asked.iter().filter(|ask| ask["op"] == "terminal.wait");
+            waits.map(|ask| ask["args"].clone()).collect()
+        }
+        let scenes = [
+            (
+                7,
+                Some("brief_running"),
+                json!({"state":"brief_running","evidence":"turn_start"}),
+                0,
+            ),
+            (30, None, unconfirmed.clone(), 5),
+            (3, Some("ended"), json!({"state":"exited"}), 1),
+        ];
+        for (words, op) in [
+            (&start[..], "agent.start"),
+            (&with_brief[..], "agent.relaunch"),
+        ] {
+            for (after, met, shown, exit) in &scenes {
+                let core = launching(op, unconfirmed.clone(), (*after, *met, shown.clone()));
+                let (ended, waited, asked, _) = outside_exit(words, true, core).await;
+                assert_eq!(
+                    waits(&asked),
+                    [json!({"watch":[tab],"until":["brief_running","ended"],"wait_ms":30_000})],
+                    "{words:?}, {after}: the command waits for the brief"
+                );
+                assert_eq!(waited.as_secs(), *after, "{words:?}");
+                assert_eq!(exit_code(&ended), exits(*exit), "{words:?}, {after}");
+                let screens = asked.iter().filter(|ask| ask["op"] == "terminal.read");
+                assert_eq!(
+                    screens.count(),
+                    usize::from(*exit != 0),
+                    "{words:?}, {after}"
+                );
+            }
+        }
+
+        // Another client still waits for its report, and nobody waits without a brief.
+        let claude = start.map(|word| if word == "codex" { "claude_code" } else { word });
+        let settled = (4, Some("launch_settled"), json!({"state":"brief_running"}));
+        let core = launching("agent.start", json!({"state":"spawned"}), settled.clone());
+        let (ended, waited, asked, _) = outside_exit(&claude, true, core).await;
+        assert_eq!(
+            waits(&asked),
+            [json!({"watch":[tab],"until":["launch_settled","ended"],"wait_ms":30_000})]
+        );
+        assert_eq!((waited.as_secs(), exit_code(&ended)), (4, exits(0)));
+        let core = launching("agent.relaunch", unconfirmed, settled);
+        let (ended, waited, asked, _) = outside_exit(&relaunch, true, core).await;
+        assert_eq!(waits(&asked), [] as [Value; 0], "no brief, no wait");
+        assert_eq!((waited.as_secs(), exit_code(&ended)), (0, exits(0)));
     }
 
     const THIRTY_SECONDS: Range<Duration> = Duration::from_secs(30)..Duration::from_millis(30_100);
