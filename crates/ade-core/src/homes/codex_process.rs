@@ -11,7 +11,7 @@
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ade_platform::{HostOs, ProcessFacts, host_os};
@@ -209,20 +209,32 @@ pub enum Recorded {
 pub const POLL: Duration = Duration::from_millis(50);
 pub const DEADLINE: Duration = Duration::from_secs(5);
 
-/// Polls every 50 ms for at most 5 s after the spawn (3.3). `sleep` is the clock, so the fixtures
-/// run without waiting.
+/// Polls every 50 ms using a monotonic five-second deadline (3.3).
+/// Fixtures supply their own clock to drive the same poll by rounds.
 pub fn record(procs: &dyn Procs, root: u32, shape: &Shape, sleep: &dyn Fn(Duration)) -> Recorded {
+    let started = Instant::now();
+    record_with_clock(procs, root, shape, &|| started.elapsed(), sleep)
+}
+
+fn record_with_clock(
+    procs: &dyn Procs,
+    root: u32,
+    shape: &Shape,
+    elapsed: &dyn Fn() -> Duration,
+    sleep: &dyn Fn(Duration),
+) -> Recorded {
     if *shape == Shape::Unresolved {
         return Recorded::LaunchShape;
     }
-    let rounds = DEADLINE.as_millis() / POLL.as_millis();
-    for round in 0..=rounds {
+    loop {
         if let Some(stamp) = observe(procs, root, shape) {
             return Recorded::Native(stamp);
         }
-        if round < rounds {
-            sleep(POLL);
+        let remaining = DEADLINE.saturating_sub(elapsed());
+        if remaining.is_zero() {
+            break;
         }
+        sleep(POLL.min(remaining));
     }
     Recorded::LaunchShape
 }
@@ -373,7 +385,13 @@ mod tests {
     }
 
     fn run(table: &Table, root: u32, shape: &Shape) -> Recorded {
-        record(table, root, shape, &|_| *table.round.borrow_mut() += 1)
+        let elapsed = || {
+            let round = *table.round.borrow();
+            POLL * round
+        };
+        record_with_clock(table, root, shape, &elapsed, &|_| {
+            *table.round.borrow_mut() += 1
+        })
     }
 
     #[test]
