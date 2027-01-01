@@ -914,35 +914,53 @@ describe("the core-backed team source", () => {
   // merge conditions. Another child stands in a tab behind.
   test("a shown task that counts by another's step is read again when a step changes, and one out of sight when it is shown (ADE-1130)", async () => {
     const values = {
-      tests: "own_change",
-      review: "session",
-      rounds: 2,
-      care: "ask",
-      ci: "project",
+      usual: {
+        tests: "own_change",
+        review: "session",
+        rounds: 2,
+        care: "ask",
+        ci: "project",
+      },
+      fast: {
+        tests: "none",
+        review: "session",
+        rounds: 1,
+        care: "look",
+        ci: "skip",
+      },
     } as const;
     const by = { kind: "owner" } as const;
-    const own = { step: "usual", source: "task", values, by, at } as const;
-    const fromParent = { ...own, source: "parent" } as const;
-    const parent = summary("t1", "ALPHA-1", { strictness: own });
-    const child = summary("t2", "ALPHA-2", {
-      parent_id: "t1",
-      head: "b2",
-      strictness: fromParent,
-    });
-    const behind = summary("t3", "ALPHA-3", {
-      parent_id: "t1",
-      head: "c3",
-      strictness: fromParent,
-    });
-    const fill = (core: FakeCore, body: string) => {
+    /** The core's tables while the parent is at `step`: both children count by it. */
+    const fill = (core: FakeCore, body: string, step: "usual" | "fast") => {
+      const own = {
+        step,
+        source: "task",
+        values: values[step],
+        by,
+        at,
+      } as const;
+      const fromParent = { ...own, source: "parent" } as const;
+      const parent = summary("t1", "ALPHA-1", { strictness: own });
+      const child = summary("t2", "ALPHA-2", {
+        parent_id: "t1",
+        head: "b2",
+        strictness: fromParent,
+      });
+      const behind = summary("t3", "ALPHA-3", {
+        parent_id: "t1",
+        head: "c3",
+        strictness: fromParent,
+      });
       core.tasks = [parent, child, behind];
       core.details.set("t1", detail(parent));
       core.details.set("t2", detail(child, { body }));
       core.details.set("t3", detail(behind, { body }));
     };
     const core = new FakeCore();
-    fill(core, "before the change");
+    fill(core, "before the change", "usual");
     const { link, changes, connect } = await follow(core);
+    /** The step the page has for the task, and where it comes from. */
+    const counts = (key: string) => last(changes, key)?.strictness?.counts;
     /** A page says that it shows the task; a source without the word says nothing. */
     const show = (key: string) =>
       (link as typeof link & { show?: (key: string) => () => void }).show?.(
@@ -990,8 +1008,10 @@ describe("the core-backed team source", () => {
     expect(read).toEqual({ t2: 1, t3: 1 });
     expect(checked).toEqual({ t2: 1, t3: 1 });
 
-    // The parent goes to Fast.
-    fill(core, "after the change");
+    expect(counts("ALPHA-2")).toEqual({ step: "usual", source: "parent" });
+
+    // The parent goes to Fast, and the core answers so from now on.
+    fill(core, "after the change", "fast");
     await stepChanged(core);
     core.holding.delete("merge.check");
     core.answerHeld("merge.check");
@@ -1002,15 +1022,19 @@ describe("the core-backed team source", () => {
     // What was asked before the change never came onto the page.
     expect(bodies()).not.toContain("before the change");
     expect(bodies().at(-1)).toBe("after the change");
-    // The one behind was not asked.
+    // The page has the child at the step its parent has now.
+    expect(counts("ALPHA-2")).toEqual({ step: "fast", source: "parent" });
+    // The one behind was not asked, and still has the step it was read with.
     expect(core.reads("t3")).toBe(read.t3);
     expect(checks(core, "t3")).toBe(checked.t3);
+    expect(counts("ALPHA-3")).toEqual({ step: "usual", source: "parent" });
 
     // Its tab comes forward: read once. Behind and forward again: nothing.
     const forward = show("ALPHA-3");
     await settle();
     expect(core.reads("t3")).toBe(read.t3 + 1);
     expect(checks(core, "t3")).toBe(checked.t3 + 1);
+    expect(counts("ALPHA-3")).toEqual({ step: "fast", source: "parent" });
     forward();
     const again = show("ALPHA-3");
     await settle();
@@ -1026,7 +1050,7 @@ describe("the core-backed team source", () => {
 
     // The connection drops and comes back: both are shown as before.
     const next = new FakeCore();
-    fill(next, "after the change");
+    fill(next, "after the change", "fast");
     await connect(null);
     await connect(next);
     await settle();
