@@ -1908,7 +1908,7 @@ impl Manager {
                 terminal.limit_move = store.limit_move(&terminal.id, &account.account_id, now())?;
             }
             (terminal.letters_held, terminal.payer_unanswered) =
-                self.letters_held(service, store, &terminal, unread > 0)?;
+                self.letters_held(service, store, &terminal, unread.0 > 0)?;
             let at = now();
             let reading = crate::agents::waits::read_with_mail(
                 store,

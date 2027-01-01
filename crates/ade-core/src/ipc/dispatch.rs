@@ -1118,7 +1118,7 @@ impl Service {
                     let answer = outcome.finish(answer).await;
                     service.finish_call(connection, id, trace, Ok(Some(answer)));
                 });
-                return;
+                return None;
             }
             (_, result) => result,
         };

@@ -2,10 +2,11 @@ import { Show, createSignal } from "solid-js";
 import { accountSettingsId } from "../accounts/AccountPlanStatus";
 import type { CoreClient } from "../ipc/client";
 import type { Common_Terminal } from "../ipc/wire.generated";
+import { requireFreshEnter } from "../shell/press";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { beginsPress, heldLine } from "./letters-held";
-import { RoleAction, dropRepeatedEnter } from "./RoleTabHeader";
+import { RoleAction } from "./RoleTabHeader";
 import { waitsForDecision } from "./waits-for-decision";
 
 const text = strings.terminal.role.lettersHeld;
@@ -72,7 +73,7 @@ export function LettersHeldLine(props: {
           class="role-tab-limit"
           data-letters-held={now().id}
           ref={(element) => {
-            element.addEventListener("keydown", dropRepeatedEnter, true);
+            requireFreshEnter(element);
             element.addEventListener("keydown", begins, true);
             element.addEventListener("pointerdown", begins, true);
           }}
