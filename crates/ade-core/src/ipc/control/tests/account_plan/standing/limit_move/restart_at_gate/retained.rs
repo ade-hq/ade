@@ -550,8 +550,20 @@ impl QueuedTask {
     /// `before` sets its hooks on the scene ahead of the task, which the queue takes at once.
     /// `config` adds its lines to the core's settings.
     async fn prepared_with<T>(
+        figures: (bool, u8, bool),
+        config: &str,
+        before: impl FnOnce(&Scene) -> T,
+    ) -> (Self, T) {
+        Self::prepared_for(figures, config, false, before).await
+    }
+
+    /// With `recovers` the worker goes on by itself after a reset. It is told so while it stands
+    /// idle, ahead of the hooks and the task: a gate that a hook holds keeps the project's order
+    /// of its roles, which this setting waits for.
+    async fn prepared_for<T>(
         (moves, used, proved_off): (bool, u8, bool),
         config: &str,
+        recovers: bool,
         before: impl FnOnce(&Scene) -> T,
     ) -> (Self, T) {
         // A minute of the queue lasts 600 ms here.
@@ -640,6 +652,17 @@ impl QueuedTask {
             "the scene's proof that the vendor charges no extra"
         );
 
+        if recovers {
+            let saved = store(&scene.core)
+                .lock()
+                .unwrap()
+                .recovery_policy(scene.role_id())
+                .unwrap();
+            let policy = json!({"role_id": scene.role.id, "on_reboot": false, "on_crash": false,
+                "on_reset": true, "authority": "ade",
+                "expect_revision": saved.map_or(0, |policy| policy.revision)});
+            ok(&scene.owner.req("role.recovery.set", policy).await);
+        }
         let hooks = before(&scene);
         let created = lead
             .mutation(
@@ -814,7 +837,7 @@ impl QueuedTask {
 
     /// `recovers`: the worker goes on by itself after a reset, switched on before the stop.
     async fn stopped_without_room_and(recovers: bool) -> Self {
-        let (mut queued, stopping) = Self::prepared_with((true, 98, false), "", |scene| {
+        let (mut queued, stopping) = Self::prepared_for((true, 98, false), "", recovers, |scene| {
             tests_hook::park_at("after gate reserves end", scene.id())
         })
         .await;
@@ -822,18 +845,6 @@ impl QueuedTask {
             stopping.parks_within(BOUND),
             "the gate never chose to stop the idle worker"
         );
-        if recovers {
-            let scene = &mut queued.scene;
-            let saved = store(&scene.core)
-                .lock()
-                .unwrap()
-                .recovery_policy(scene.role_id())
-                .unwrap();
-            let policy = json!({"role_id": scene.role.id, "on_reboot": false, "on_crash": false,
-                "on_reset": true, "authority": "ade",
-                "expect_revision": saved.map_or(0, |policy| policy.revision)});
-            ok(&scene.owner.req("role.recovery.set", policy).await);
-        }
         let scene = &queued.scene;
         scene.pair.second.reading(&scene.core, 100, scene.reset);
         stopping.open();
