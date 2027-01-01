@@ -1,0 +1,175 @@
+name: ADE-1233 frames
+
+# Throwaway carrier: frames of two scenes at one pinned revision. The scene inputs are written in
+# the run and are in no branch.
+on:
+  push:
+    branches: [real/ade-1233-frames]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BASE: 1f44bbb9d94cc99ab4dede1401746024a5c14153
+
+jobs:
+  frames:
+    name: ADE-1233 frames (chromium)
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the source is the pinned revision
+        run: |
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          git diff --exit-code "$BASE" HEAD -- . ':(exclude).github/workflows/ade-1233-frames.yml'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public tree
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Build page
+        run: bun run build
+      - name: Install Playwright
+        run: node node_modules/@playwright/test/cli.js install --with-deps chromium
+      - name: Capture the two scenes
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/ade-1233
+          # Scene 1: the existing waiting fixture, with the blocked worker running in the managed dialogue.
+          cat > ui/e2e/ade-1233-frames.spec.ts <<'SPEC'
+          import { expect, test } from "@playwright/test";
+          import { shot } from "./support/core-build";
+          import { addControlCore, workerTerminal } from "./support/control-core";
+          import { besideOtherTabs } from "./support/waiting-core";
+
+          const words = { ru: "Открыть диалог", en: "Open dialogue" } as const;
+
+          for (const language of ["ru", "en"] as const)
+            for (const width of [390, 1440])
+              test(
+                `ADE-1233 frame only: move row of a running managed-dialogue agent, ${language} ${String(width)}`,
+                { tag: "@chromium" },
+                async ({ page }, info) => {
+                  const setup = besideOtherTabs();
+                  setup.waiting.terminals = setup.waiting.terminals.map((tab) =>
+                    tab.id === workerTerminal && tab.agent
+                      ? {
+                          ...tab,
+                          state: "running" as const,
+                          agent: { ...tab.agent, notes: ["managed_dialogue" as const] },
+                        }
+                      : tab,
+                  );
+                  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+                  await addControlCore(page, {
+                    available: true,
+                    sessions: [],
+                    consents: [],
+                    ...setup,
+                  });
+                  await page.addInitScript(
+                    (value) => localStorage.setItem("ade.ui.language.v1", value),
+                    language,
+                  );
+                  await page.goto("/?section=overview");
+                  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+                  const item = page.locator(
+                    `.waiting-kind[data-kind="moves"] [data-waiting="${workerTerminal}"]`,
+                  );
+                  const opener = item.getByRole("button");
+                  await expect(opener).toContainText(words[language]);
+                  await item.scrollIntoViewIfNeeded();
+                  const at = `${language}-${String(width)}`;
+                  const row = await item.evaluate((node) => ({
+                    text: (node as HTMLElement).innerText,
+                    title: node.querySelector("button")?.getAttribute("title"),
+                    box: node.getBoundingClientRect().toJSON(),
+                  }));
+                  console.log(`ADE1233_MOVE ${at} ${JSON.stringify(row)}`);
+                  await shot(item, { path: info.outputPath(`move-row-${at}.png`) });
+                  await shot(page, { path: info.outputPath(`move-page-${at}.png`) });
+                  await opener.click();
+                  await expect(
+                    page.locator('.terminal-tab[aria-selected="true"]'),
+                  ).toHaveAttribute("data-terminal", workerTerminal);
+                  await page.waitForTimeout(500);
+                  const views = {
+                    dialogue: await page.locator(".role-view-dialogue").isVisible(),
+                    terminal: await page.locator(".role-view-terminal").isVisible(),
+                  };
+                  console.log(`ADE1233_PRESSED ${at} ${JSON.stringify(views)}`);
+                  await shot(page, { path: info.outputPath(`move-pressed-${at}.png`) });
+                  expect.soft(views).toEqual({ dialogue: true, terminal: false });
+                },
+              );
+          SPEC
+          # Scene 2: the existing ADE-1199 refusal case, measured and framed at en 1440. No expectation changes.
+          cat > artifacts/ade-1233/insert.ts <<'INSERT'
+          if (language === "en" && width === 1440) {
+            const ends = await row.evaluate((node) => {
+              const box = (part: Element | null) => part?.getBoundingClientRect().toJSON();
+              const opener = node.querySelector(".ov-row");
+              const mail = node.querySelector(".read-waiting-mail");
+              const said = node.querySelector(".read-waiting-mail-status");
+              const range = document.createRange();
+              if (said) range.selectNodeContents(said);
+              return {
+                item: box(node),
+                row: box(opener),
+                rowPaddingEnd: opener ? getComputedStyle(opener).paddingInlineEnd : null,
+                rowParts: [...(opener?.children ?? [])].map((part) => ({
+                  name: part.getAttribute("class"),
+                  box: box(part),
+                })),
+                mail: box(mail),
+                mailPaddingEnd: mail ? getComputedStyle(mail).paddingInlineEnd : null,
+                button: box(node.querySelector(".read-waiting-mail > button")),
+                status: box(said),
+                statusLines: [...range.getClientRects()].map((line) => ({
+                  left: line.left,
+                  right: line.right,
+                  top: line.top,
+                })),
+              };
+            });
+            console.log(`ADE1233_ENDS ${JSON.stringify(ends)}`);
+            await shot(row, { path: info.outputPath("mail-row-en-1440-refused.png") });
+          }
+          INSERT
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const path = "ui/e2e/read-waiting-mail.spec.ts";
+          const src = readFileSync(path, "utf8");
+          const anchor = "await expect(status).toHaveText(refusal);";
+          if (src.split(anchor).length !== 2) throw new Error(anchor);
+          const body = readFileSync("artifacts/ade-1233/insert.ts", "utf8");
+          writeFileSync(path, src.replace(anchor, () => anchor + "\n" + body));
+          JS
+          selection=(--config=ui/playwright.config.ts --project=chromium
+            --grep='ADE-1233 frame only|ADE-1199 the mailbox press explains the removed project account'
+            ui/e2e/ade-1233-frames.spec.ts ui/e2e/read-waiting-mail.spec.ts)
+          node node_modules/@playwright/test/cli.js test "${selection[@]}" --list --reporter=list | tee artifacts/ade-1233/selected.log
+          grep -Fx 'Total: 5 tests in 2 files' artifacts/ade-1233/selected.log
+          node node_modules/@playwright/test/cli.js test "${selection[@]}" --workers=1 --retries=0 --reporter=line \
+            --trace=retain-on-failure --output=artifacts/ade-1233/frames |& tee artifacts/ade-1233/cases.log
+      - name: Upload frames and logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1233-frames
+          path: artifacts/ade-1233/
+          if-no-files-found: ignore
