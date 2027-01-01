@@ -9161,6 +9161,9 @@ export const en = {
         duty: "A duty role",
         outside: "A launcher outside adehq",
       },
+      /** A switch is on while «Nobody» stands (ADE-1103). */
+      nobodyReturns:
+        "While this is Nobody, adehq will not bring this role back.",
       authorityHints: {
         none: "Only you resume the role.",
         ade: "adehq waits for room on the account and resumes the session itself.",
