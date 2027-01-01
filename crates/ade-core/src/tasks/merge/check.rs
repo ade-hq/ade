@@ -1,6 +1,6 @@
 use super::{
-    super::{ci_receipts, coverage, independence},
-    Input, TaskFault,
+    super::{ci_receipts, coverage, independence, review_parts},
+    Input, TaskFault, reviews,
 };
 use crate::{
     git::{MergeRead, task_worktree_status},
@@ -51,6 +51,7 @@ impl CheckItem {
             state,
             reason: reason.map(str::to_owned),
             evidence: TaskMergeCheckItemEvidence {
+                review_hold: None,
                 receipt_ids: None,
                 commits: None,
                 detail: None,
@@ -69,6 +70,13 @@ impl CheckItem {
     }
     fn reason(name: TaskMergeCheckItemName, reason: Option<&str>) -> Self {
         reason.map_or_else(|| Self::pass(name), |reason| Self::fail(name, reason))
+    }
+    fn reviewer(reason: Option<&str>, policy: TaskIndependence) -> Self {
+        let mut item = Self::reason(ReviewIndependent, reason);
+        if reason.is_some() {
+            item.0.evidence.detail = Some(independence::reviewer_needed(policy).into());
+        }
+        item
     }
     pub(super) fn commits(mut self, commits: Vec<String>) -> Self {
         if !commits.is_empty() {
@@ -306,7 +314,7 @@ impl Member {
         let policy = &self.judged.policy;
         let (reviewed, independent, covered_by) =
             self.review_items(git, policy.independence, &subject)?;
-        let review = self.journal.latest(&self.task);
+        let review = self.journal.merge_review(&self.task, &subject);
         let open = self.journal.findings.iter().any(|finding| {
             finding.severity == TaskFindingSeverity::Blocking && finding.action.is_none()
         });
@@ -336,8 +344,33 @@ impl Member {
                 let clean = self.worktree_item(service)?;
                 let files = if !policy.require_files_named {
                     CheckItem::skip(FilesNamed)
+                } else if let Some(slot) = self
+                    .journal
+                    .latest_slot(&self.task)
+                    .filter(|slot| slot.split() && !slot.called_off)
+                {
+                    if let Some(parts) = slot.evidence(&self.journal) {
+                        let unnamed = parts.iter().any(|(receipt, _)| {
+                            receipt
+                                .files
+                                .as_ref()
+                                .is_none_or(|files| files.unnamed_count > 0)
+                        });
+                        CheckItem::reason(FilesNamed, unnamed.then_some("unnamed")).receipts(
+                            parts
+                                .iter()
+                                .map(|(receipt, _)| receipt.id.clone())
+                                .collect(),
+                        )
+                    } else {
+                        CheckItem::skip(FilesNamed)
+                    }
                 } else {
-                    let files = if let Some(text) = &self.review_text {
+                    let current_text = self
+                        .review_text
+                        .as_ref()
+                        .filter(|_| review == self.journal.latest(&self.task));
+                    let files = if let Some(text) = current_text {
                         Some(coverage::report_files(
                             repo.runner,
                             repo.path,
@@ -423,6 +456,83 @@ impl Member {
         policy: TaskIndependence,
         subject: &TaskSubject,
     ) -> Result<(CheckItem, CheckItem, Vec<TaskMergeMemberCoveredByItem>), TaskFault> {
+        if let Some(hold) = self.journal.review_hold(&self.task) {
+            let mut approved = CheckItem::fail(ReviewApproved, reviews::hold_reason(&hold));
+            approved.0.evidence.review_hold = Some(Box::new(reviews::explain_review_hold(
+                hold,
+                &self.journal,
+                &self.task,
+                subject,
+                &self.judged.policy,
+                &self.authors,
+            )));
+            return Ok((approved, CheckItem::skip(ReviewIndependent), Vec::new()));
+        }
+        if let Some(reason) = self.journal.called_off_refusal(&self.task, subject) {
+            return Ok((
+                CheckItem::fail(ReviewApproved, reason),
+                CheckItem::skip(ReviewIndependent),
+                Vec::new(),
+            ));
+        }
+        if let Some(slot) = self
+            .journal
+            .latest_slot(&self.task)
+            .filter(|slot| slot.split() && !slot.called_off)
+        {
+            let round = slot.outcome(&self.journal, subject, || {
+                let TaskSubject::Commit { base, head } = subject else {
+                    return Err(internal());
+                };
+                let repo = git.ok_or_else(git_unavailable)?;
+                review_parts::manifest_at(repo.runner, repo.path, base, head)
+            })?;
+            let receipts: Vec<_> = round
+                .parts
+                .iter()
+                .map(|part| part.receipt.id.clone())
+                .collect();
+            let authors = independence::Authors::new(&self.authors);
+            let reason = round
+                .parts
+                .iter()
+                .find_map(|part| independence::review_reason(policy, &authors, part.receipt));
+            let approved =
+                CheckItem::reason(ReviewApproved, round.reason).receipts(receipts.clone());
+            let independent = if receipts.is_empty() {
+                CheckItem::skip(ReviewIndependent)
+            } else {
+                CheckItem::reviewer(reason, policy).receipts(receipts)
+            };
+            let mut covered = Vec::new();
+            if round.reason != Some("stale") {
+                use TaskMergeMemberCoveredByItemHow::{Carried, Same};
+                use TaskMergeMemberCoveredByItemKind::{FixVerification, Review};
+                for part in &round.parts {
+                    covered.push(TaskMergeMemberCoveredByItem {
+                        receipt_id: part.receipt.id.clone(),
+                        kind: Review,
+                        how: if part.carried && part.verification.is_none() {
+                            Carried
+                        } else {
+                            Same
+                        },
+                    });
+                }
+                covered.extend(
+                    round
+                        .parts
+                        .into_iter()
+                        .filter_map(|part| part.verification)
+                        .map(|verification| TaskMergeMemberCoveredByItem {
+                            receipt_id: verification.id.clone(),
+                            kind: FixVerification,
+                            how: Same,
+                        }),
+                );
+            }
+            return Ok((approved, independent, covered));
+        }
         if policy == TaskIndependence::None {
             return Ok((
                 CheckItem::skip(ReviewApproved),
@@ -430,7 +540,7 @@ impl Member {
                 Vec::new(),
             ));
         }
-        let Some(review) = self.journal.latest(&self.task) else {
+        let Some(review) = self.journal.merge_review(&self.task, subject) else {
             return Ok((
                 CheckItem::fail(ReviewApproved, "none"),
                 CheckItem::skip(ReviewIndependent),
@@ -476,9 +586,9 @@ impl Member {
         };
         let approved = CheckItem::reason(ReviewApproved, reason)
             .receipts(sources.iter().map(|(id, _, _)| (*id).clone()).collect());
-        let independent = CheckItem::reason(
-            ReviewIndependent,
+        let independent = CheckItem::reviewer(
             independence::review_reason(policy, &independence::Authors::new(&self.authors), review),
+            policy,
         )
         .receipts(vec![review.id.clone()]);
         let mut covered_by = Vec::new();

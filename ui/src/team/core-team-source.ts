@@ -43,7 +43,11 @@ import { strings } from "../strings";
 import { createPacer } from "../usage/refresh";
 import { raisedToOwner } from "../waiting/raised";
 import { createDemoTeamSource } from "./demo-team-source";
-import { mergeChecksKey, type TaskJournalActions } from "./task-actions";
+import {
+  mergeChecksKey,
+  permitsTaskAction,
+  type TaskJournalActions,
+} from "./task-actions";
 import {
   stoppedOf,
   type HolderStop,
@@ -1164,6 +1168,16 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           }),
       },
       board: {
+        mayAllowReviewRound(key) {
+          const client = core.currentClient();
+          const id = feed.byKey.get(key);
+          return Boolean(
+            client &&
+            id &&
+            ready(feed) &&
+            permitsTaskAction(client.welcome, "task.update", projectId, [id]),
+          );
+        },
         create: (args) =>
           boardWrite(feed, "task.create", {
             ...args,
@@ -1316,11 +1330,16 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           regression,
         });
       },
-      async recall(key, why) {
-        const id = idOf(feed, key);
-        const assignment = feed.byId.get(id)?.holder?.assignment_id;
+      async recall(key, why, review) {
+        const assignment =
+          review?.assignmentId ??
+          feed.byId.get(idOf(feed, key))?.holder?.assignment_id;
         if (!assignment) return;
-        await mutate(feed, "task.recall", { assignment_id: assignment, why });
+        await mutate(feed, "task.recall", {
+          assignment_id: assignment,
+          why,
+          ...(review?.splitRound ? { split_round: true } : {}),
+        });
       },
     };
   }

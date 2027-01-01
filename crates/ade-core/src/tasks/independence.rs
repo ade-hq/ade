@@ -107,6 +107,15 @@ pub(crate) fn review_reason(
         .filter(|reason| *reason != "same_vendor" || review.same_maker_id.is_none())
 }
 
+pub(crate) fn reviewer_needed(policy: TaskIndependence) -> &'static str {
+    match policy {
+        TaskIndependence::Vendor => {
+            "The task needs a reviewer from a different maker than every author."
+        }
+        _ => "The task needs a reviewer who did not write it.",
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Candidate {
     id: String,

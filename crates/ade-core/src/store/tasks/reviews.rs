@@ -1,5 +1,5 @@
 use super::*;
-use crate::wire::tasks::*;
+use crate::{tasks::review_parts::Slot, wire::tasks::*};
 use std::collections::BTreeMap;
 
 pub(super) fn put_review(
@@ -89,6 +89,9 @@ pub(super) fn put_same_maker(
 
 #[derive(Default)]
 pub(crate) struct Reviews {
+    pub(crate) slots: Vec<(String, Slot)>,
+    review_terms: BTreeMap<String, TaskIndependence>,
+    pub(crate) rounds_used: u64,
     pub(crate) receipts: Vec<TaskReviewReceipt>,
     pub(crate) findings: Vec<TaskFinding>,
     pub(crate) verifications: Vec<TaskFixVerification>,
@@ -96,10 +99,157 @@ pub(crate) struct Reviews {
 }
 
 impl Reviews {
+    pub(crate) fn latest_slot(&self, task: &TaskRecord) -> Option<&Slot> {
+        let receipt = self.latest(task)?;
+        self.slot(receipt)
+    }
+
+    fn slot(&self, receipt: &TaskReviewReceipt) -> Option<&Slot> {
+        self.slots
+            .iter()
+            .find(|(id, _)| id == &receipt.assignment_id)
+            .map(|(_, slot)| slot)
+    }
+
+    pub(crate) fn review_hold(&self, task: &TaskRecord) -> Option<TaskReviewHold> {
+        if task.summary.state != TaskState::Open {
+            return None;
+        }
+        let reviewer = task
+            .summary
+            .holder
+            .as_ref()
+            .filter(|holder| holder.purpose == TaskPurpose::Review)
+            .cloned();
+        let split = self.slots.last().filter(|(id, slot)| {
+            slot.opening == task.opened_at
+                && slot.split()
+                && !slot.called_off
+                && reviewer
+                    .as_ref()
+                    .is_none_or(|holder| &holder.assignment_id == id)
+        });
+        let parts_left =
+            split.map(|(_, slot)| slot.missing_parts(self).max(u64::from(reviewer.is_some())));
+        if reviewer.is_none() && parts_left.is_none_or(|left| left == 0) {
+            return None;
+        }
+        Some(TaskReviewHold {
+            reviewer,
+            split_assignment_id: split.map(|(id, _)| id.clone()),
+            parts_left,
+            previous_approval: None,
+        })
+    }
+
+    pub(crate) fn project_review_hold(&self, task: &mut TaskRecord) {
+        if self.review_hold(task).is_some()
+            && task
+                .summary
+                .holder
+                .as_ref()
+                .is_none_or(|holder| holder.purpose != TaskPurpose::Work)
+        {
+            task.summary.step = TaskStep::Review;
+        }
+    }
+
+    pub(crate) fn prior_whole_approval(
+        &self,
+        task: &TaskRecord,
+        subject: &TaskSubject,
+        before_round: u64,
+    ) -> Option<&TaskReviewReceipt> {
+        self.receipts
+            .iter()
+            .rev()
+            .find(|receipt| {
+                millis(&receipt.at).is_ok_and(|at| at >= task.opened_at)
+                    && self
+                        .slot(receipt)
+                        .is_none_or(|slot| slot.number < before_round && !slot.called_off)
+            })
+            .filter(|receipt| {
+                receipt.part.is_none()
+                    && receipt.verdict == TaskVerdict::Approve
+                    && receipt.subject == *subject
+            })
+    }
+
+    pub(crate) fn merge_review(
+        &self,
+        task: &TaskRecord,
+        subject: &TaskSubject,
+    ) -> Option<&TaskReviewReceipt> {
+        if let Some(slot) = self.latest_slot(task).filter(|slot| slot.called_off) {
+            self.prior_whole_approval(task, subject, slot.number)
+        } else {
+            self.latest(task)
+        }
+    }
+
+    pub(crate) fn called_off_refusal(
+        &self,
+        task: &TaskRecord,
+        subject: &TaskSubject,
+    ) -> Option<&'static str> {
+        let slot = self.latest_slot(task).filter(|slot| slot.called_off)?;
+        self.split_call_off_refusal(task, subject, slot)
+    }
+
+    pub(crate) fn split_call_off_refusal(
+        &self,
+        task: &TaskRecord,
+        subject: &TaskSubject,
+        slot: &Slot,
+    ) -> Option<&'static str> {
+        let previous = self.prior_whole_approval(task, subject, slot.number);
+        let unresolved = self
+            .receipts
+            .iter()
+            .rev()
+            .take_while(|receipt| previous.is_none_or(|old| old.round < receipt.round))
+            .any(|receipt| {
+                self.slot(receipt).is_some_and(|round| {
+                    round.opening == task.opened_at
+                        && (round.called_off || round.same_round(slot))
+                        && receipt.verdict == TaskVerdict::Changes
+                        && self
+                            .verification(receipt)
+                            .is_none_or(|fix| fix.subject != *subject)
+                })
+            });
+        if unresolved {
+            Some("changes")
+        } else {
+            previous.is_none().then_some("none")
+        }
+    }
+
+    pub(crate) fn latest_plan(&self, task: &TaskRecord) -> Option<&Slot> {
+        self.slots
+            .last()
+            .filter(|(_, slot)| slot.opening == task.opened_at && !slot.called_off)
+            .map(|(_, slot)| slot)
+    }
+
     pub(crate) fn latest<'a>(&'a self, task: &TaskRecord) -> Option<&'a TaskReviewReceipt> {
         self.receipts
             .last()
             .filter(|receipt| millis(&receipt.at).is_ok_and(|at| at >= task.opened_at))
+    }
+
+    pub(crate) fn admitted_independence(
+        &self,
+        assignment_id: &str,
+        current: TaskIndependence,
+    ) -> TaskIndependence {
+        self.slots
+            .iter()
+            .find(|(id, _)| id == assignment_id)
+            .map(|(_, slot)| slot.independence)
+            .or_else(|| self.review_terms.get(assignment_id).copied())
+            .unwrap_or(current)
     }
 
     pub(crate) fn verification(&self, review: &TaskReviewReceipt) -> Option<&TaskFixVerification> {
@@ -111,6 +261,57 @@ impl Reviews {
 }
 
 impl Store {
+    pub(crate) fn task_review_slots(
+        &self,
+        id: &str,
+        opened_at: Option<Millis>,
+        occupied_only: bool,
+    ) -> Result<Vec<(String, Slot)>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT a.id, a.review_slot FROM task_assignments a
+             WHERE a.task_id = ?1 AND a.review_slot IS NOT NULL
+               AND (?2 IS NULL OR json_extract(a.review_slot, '$.opening') = ?2)
+               AND (NOT ?3 OR a.ended_at IS NULL OR EXISTS
+                    (SELECT 1 FROM review_receipts r WHERE r.assignment_id = a.id))
+             ORDER BY json_extract(review_slot, '$.opening'),
+                      json_extract(review_slot, '$.number'), started_at, id",
+            params![id, opened_at, occupied_only],
+            |row| Ok((row.get("id")?, from_json(row, "review_slot")?)),
+        )
+    }
+
+    pub(crate) fn task_review_grant(
+        &self,
+        task: &TaskRecord,
+        rounds_used: u64,
+        max_rounds: u64,
+    ) -> Result<Option<i64>, StoreError> {
+        if rounds_used < max_rounds {
+            return Ok(None);
+        }
+        read_one(
+            &self.connection,
+            "SELECT e.n FROM task_events e
+             WHERE e.task_id = ?1 AND e.kind = 'updated'
+               AND json_extract(e.data, '$.allow_review_round.opening') = ?2
+               AND json_extract(e.data, '$.allow_review_round.rounds_used') = ?3
+               AND json_extract(e.data, '$.allow_review_round.max_rounds') = ?4
+               AND NOT EXISTS (SELECT 1 FROM task_assignments a
+                 WHERE a.task_id = e.task_id AND json_extract(a.review_slot, '$.grant') = e.n
+                   AND (a.ended_at IS NULL OR EXISTS
+                        (SELECT 1 FROM review_receipts r WHERE r.assignment_id = a.id)))
+             ORDER BY e.n DESC LIMIT 1",
+            params![
+                task.summary.id,
+                timestamp(task.opened_at),
+                integer(rounds_used)?,
+                integer(max_rounds)?
+            ],
+            |row| row.get(0).map_err(StoreError::from),
+        )
+    }
+
     pub(crate) fn task_has_reviews(&self, task_id: &str) -> Result<bool, StoreError> {
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM review_receipts WHERE task_id = ?1)",
@@ -120,16 +321,24 @@ impl Store {
     }
 
     pub(crate) fn task_reviews(&self, task_id: &str) -> Result<Reviews, StoreError> {
+        let slots = self.task_review_slots(task_id, None, true)?;
         let receipts = read_many(
             &self.connection,
             "SELECT r.*, p.sha256, p.bytes, p.text IS NOT NULL AS kept FROM review_receipts r
              JOIN task_reports p ON p.id = r.report_id WHERE r.task_id = ?1 ORDER BY r.round",
             [task_id],
             |row| {
+                let assignment_id: String = row.get("assignment_id")?;
+                let slot = slots
+                    .iter()
+                    .find(|(id, _)| *id == assignment_id)
+                    .map(|(_, slot)| slot);
                 Ok(TaskReviewReceipt {
                     id: row.get("id")?,
                     task_id: task_id.into(),
-                    assignment_id: row.get("assignment_id")?,
+                    assignment_id,
+                    budget_round: slot.map(|slot| slot.number),
+                    part: slot.and_then(Slot::part),
                     round: unsigned(row.get("round")?)?,
                     subject: from_json(row, "subject")?,
                     by: from_json(row, "by_actor")?,
@@ -205,7 +414,29 @@ impl Store {
         }
         let mut receipts: Vec<_> = by_id.into_values().collect();
         receipts.sort_by_key(|receipt| receipt.round);
+        use crate::wire::strictness::StrictnessReview;
+        let terms = read_many(
+            &self.connection,
+            "SELECT id, json_extract(strictness, '$.values.review') AS review
+             FROM task_assignments WHERE task_id = ?1 AND purpose = 'review'
+               AND json_extract(strictness, '$.step') <> 'own'",
+            [task_id],
+            |row| {
+                let review: StrictnessReview = from_text(row, "review")?;
+                let independence = match review {
+                    StrictnessReview::None => TaskIndependence::None,
+                    StrictnessReview::Session => TaskIndependence::Role,
+                    StrictnessReview::Vendor | StrictnessReview::Several => {
+                        TaskIndependence::Vendor
+                    }
+                };
+                Ok((row.get::<_, String>("id")?, independence))
+            },
+        )?;
         Ok(Reviews {
+            slots,
+            review_terms: terms.into_iter().collect(),
+            rounds_used: self.task_review_rounds_in_opening(task_id)?,
             receipts,
             findings: result.into_values().collect(),
             verifications: read_many(

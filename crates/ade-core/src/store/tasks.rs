@@ -266,6 +266,37 @@ impl Store {
         if let Some(task) = &mut task {
             crate::strictness::show(self, task)?;
             self.with_task_ci(&mut task.summary)?;
+            if task.summary.state == TaskState::Open
+                && task.summary.holder.as_ref().is_none_or(|holder| {
+                    matches!(holder.purpose, TaskPurpose::Plan | TaskPurpose::Lead)
+                })
+                && self
+                    .task_review_slots(&task.summary.id, Some(task.opened_at), true)?
+                    .last()
+                    .is_some_and(|(_, slot)| slot.split())
+            {
+                let journal = self.task_reviews(&task.summary.id)?;
+                journal.project_review_hold(task);
+                if journal.latest_slot(task).is_some_and(|slot| {
+                    if slot.called_off {
+                        let still_offered = match &slot.subject {
+                            crate::wire::tasks::TaskSubject::Commit { head, .. } => {
+                                task.summary.head.as_ref() == Some(head)
+                            }
+                            crate::wire::tasks::TaskSubject::Report { report_id, .. } => {
+                                task.summary.report_id.as_ref() == Some(report_id)
+                            }
+                        };
+                        !still_offered || journal.called_off_refusal(task, &slot.subject).is_some()
+                    } else {
+                        slot.split()
+                            && slot.summary_verdict(&journal, Some(&slot.subject))
+                                == Some(crate::wire::tasks::TaskReviewSummaryVerdict::Changes)
+                    }
+                }) {
+                    task.summary.step = crate::wire::tasks::TaskStep::Review;
+                }
+            }
         }
         Ok(task)
     }
@@ -542,8 +573,14 @@ impl Store {
                         })
                     },
                 )?;
+                let slot: Option<crate::tasks::review_parts::Slot> =
+                    optional_json(row, "review_slot")?;
                 Ok(TaskAssignment {
                     id,
+                    budget_round: slot.as_ref().map(|slot| slot.number),
+                    part: slot
+                        .as_ref()
+                        .and_then(crate::tasks::review_parts::Slot::part),
                     task_id: task_id.into(),
                     parent_id: row.get("parent_id")?,
                     holder,
@@ -1217,9 +1254,22 @@ impl Store {
     }
 
     pub(crate) fn task_used_review_rounds(&self, task: &TaskRecord) -> Result<u64, StoreError> {
+        self.task_review_rounds_in_opening(&task.summary.id)
+    }
+
+    fn task_review_rounds_in_opening(&self, id: &str) -> Result<u64, StoreError> {
         unsigned(self.connection.query_row(
-            "SELECT count(*) FROM review_receipts WHERE task_id = ?1 AND at >= ?2",
-            params![task.summary.id, task.opened_at],
+            "SELECT
+               (SELECT count(DISTINCT json_extract(a.review_slot, '$.number'))
+                FROM task_assignments a
+                WHERE a.task_id = t.id AND json_extract(a.review_slot, '$.opening') = t.opened_at
+                  AND (a.ended_at IS NULL OR EXISTS
+                       (SELECT 1 FROM review_receipts r WHERE r.assignment_id = a.id)))
+               + (SELECT count(*) FROM review_receipts r WHERE r.task_id = t.id AND r.at >= t.opened_at
+                  AND NOT EXISTS (SELECT 1 FROM task_assignments a
+                                  WHERE a.id = r.assignment_id AND a.review_slot IS NOT NULL))
+             FROM tasks t WHERE t.id = ?1",
+            [id],
             |row| row.get::<_, i64>(0),
         )?)
     }

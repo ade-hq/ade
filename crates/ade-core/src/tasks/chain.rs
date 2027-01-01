@@ -119,6 +119,8 @@ fn succession(
         subject: None,
         continues: None,
         same_maker_id: None,
+        budget_round: None,
+        part: None,
         state: TaskAssignmentState::Open,
         end: None,
         worker_ended: None,
@@ -236,6 +238,7 @@ pub(crate) struct Dispatch<'a> {
     pub(crate) launch: Option<&'a TerminalRecord>,
     pub(crate) subject: Option<TaskSubject>,
     pub(crate) review_pool: Option<&'a super::independence::Pool>,
+    pub(crate) review_manifest: Option<&'a crate::git::ReviewManifest>,
     /// The checks can be read that the task's step asks for.
     pub(crate) checks: bool,
     pub(crate) at: Millis,
@@ -262,6 +265,7 @@ pub(crate) fn dispatch(
         launch,
         subject,
         review_pool,
+        review_manifest,
         checks,
         at,
     } = request;
@@ -430,6 +434,8 @@ pub(crate) fn dispatch(
         subject,
         continues: args.continues.clone(),
         same_maker_id: None,
+        budget_round: None,
+        part: None,
         state: TaskAssignmentState::Open,
         end: None,
         worker_ended: None,
@@ -462,23 +468,42 @@ pub(crate) fn dispatch(
     } else {
         None
     };
-    let (review_round, exception) = if purpose == TaskPurpose::Review {
-        reviews::ReviewDispatch {
+    let (slot, exception) = if purpose == TaskPurpose::Review {
+        let slot = super::review_parts::admit(
+            store,
+            task,
+            args,
+            assignment.subject.as_ref().ok_or_else(internal)?,
+            review_manifest,
+            task.max_review_rounds.unwrap_or(policy.max_review_rounds),
+            policy.independence,
+        )?;
+        let exception = reviews::ReviewDispatch {
             to: &to,
             role,
             same_maker: args.same_maker.as_ref(),
             pool: review_pool,
         }
-        .admit(store, caller, task, &policy, &list, at)?
+        .admit(store, caller, task, &policy, &list, at)?;
+        (Some(slot), exception)
     } else {
+        if args.review_plan.is_some() || args.review_part.is_some() {
+            return Err(invalid(
+                "/args/review_part",
+                "Review parts apply to a review",
+            ));
+        }
         if args.same_maker.is_some() {
             return Err(invalid(
                 "/args/same_maker",
                 "A same-maker exception applies to a review",
             ));
         }
-        (0, None)
+        (None, None)
     };
+    assignment.budget_round = slot.as_ref().map(|slot| slot.number);
+    assignment.part = slot.as_ref().and_then(super::review_parts::Slot::part);
+    let review_round = assignment.budget_round.unwrap_or(0);
     assignment.same_maker_id = exception.as_ref().map(|exception| exception.id.clone());
     let words = super::words::in_brief(store, task)?;
     let mut prompt = prompt(
@@ -558,6 +583,11 @@ pub(crate) fn dispatch(
         usize::from(takeover.is_some()),
         TaskWrite::Assign(Box::new(assignment)),
     );
+    if let Some(slot) = slot {
+        mutation
+            .writes
+            .push(TaskWrite::ReviewSlot(id.clone(), Box::new(slot)));
+    }
     if let Some(step) = step {
         mutation
             .writes
@@ -651,11 +681,22 @@ fn prompt(
     if let Some(step) = step {
         let _ = writeln!(prompt, "{step}");
     }
+    let part = assignment.part.as_ref().map_or_else(String::new, |part| {
+        let paths = if part.paths.is_empty() {
+            String::new()
+        } else {
+            format!(" Review paths: {}.", part.paths.join(", "))
+        };
+        format!(
+            "Part {} of {}: {}.{paths}\n",
+            part.position, part.total, part.scope
+        )
+    });
     match &assignment.subject {
         Some(TaskSubject::Commit { head, base }) => {
             let _ = writeln!(
                 prompt,
-                "Review commit {head} against {base}.\nThis is round {} of {}.\nSubmit the verdict: ade review submit {key} --head {head} --findings <file> --report <file>, with --approve or --changes",
+                "Review commit {head} against {base}.\nThis is round {} of {}.\n{part}Submit the verdict: ade review submit {key} --head {head} --findings <file> --report <file>, with --approve or --changes",
                 review_round,
                 task.max_review_rounds.unwrap_or(policy.max_review_rounds)
             );
@@ -663,7 +704,7 @@ fn prompt(
         Some(TaskSubject::Report { report_id, .. }) => {
             let _ = writeln!(
                 prompt,
-                "Review the report: ade task report {report_id}\nThis is round {} of {}.\nSubmit the verdict: ade review submit {key} --of-report {report_id} --findings <file> --report <file>, with --approve or --changes",
+                "Review the report: ade task report {report_id}\nThis is round {} of {}.\n{part}Submit the verdict: ade review submit {key} --of-report {report_id} --findings <file> --report <file>, with --approve or --changes",
                 review_round,
                 task.max_review_rounds.unwrap_or(policy.max_review_rounds)
             );
@@ -971,6 +1012,62 @@ pub(crate) fn recall(
 ) -> Result<TaskMutation, TaskFault> {
     planner_in_chain(store, caller, "task.recall", task)?;
     record::require_open(task)?;
+    if args.split_round == Some(true) {
+        reviews::planning_holder(store, caller, "task.recall", task)?;
+        let journal = store
+            .task_reviews(&task.summary.id)
+            .map_err(|_| internal())?;
+        let hold = journal
+            .review_hold(task)
+            .filter(|hold| hold.reviewer.is_none())
+            .ok_or_else(|| conflict("no_open_split"))?;
+        let anchor = hold
+            .split_assignment_id
+            .as_ref()
+            .ok_or_else(|| conflict("no_open_split"))?;
+        let (_, round) = journal
+            .slots
+            .iter()
+            .find(|(id, _)| id == anchor)
+            .ok_or_else(internal)?;
+        if !journal
+            .slots
+            .iter()
+            .any(|(id, slot)| Some(id) == args.assignment_id.as_ref() && slot.same_round(round))
+        {
+            return Err(conflict("stale_review_round"));
+        }
+        let mut mutation = TaskMutation::default();
+        for (id, slot) in journal
+            .slots
+            .iter()
+            .filter(|(_, slot)| slot.same_round(round))
+        {
+            let mut slot = slot.clone();
+            slot.called_off = true;
+            mutation
+                .writes
+                .push(TaskWrite::ReviewSlot(id.clone(), Box::new(slot)));
+        }
+        task.summary.step = task
+            .summary
+            .holder
+            .as_ref()
+            .map_or(TaskStep::Pm, |holder| step(holder.purpose));
+        event(
+            task,
+            &mut mutation,
+            TaskEventKind::ReviewSplitCalledOff,
+            record::actor(caller)?,
+            at,
+            TaskEventData {
+                assignment_id: Some(anchor.clone()),
+                note: Some(args.why.clone()),
+                ..Default::default()
+            },
+        );
+        return Ok(mutation);
+    }
     let root = list
         .iter()
         .find(|a| {
@@ -1011,6 +1108,13 @@ pub(crate) fn recall(
         .as_ref()
         .and_then(|id| list.iter().find(|a| &a.id == id));
     project_holder(task, parent, working(store, parent)?);
+    if root.purpose == TaskPurpose::Review {
+        let mut journal = store
+            .task_reviews(&task.summary.id)
+            .map_err(|_| internal())?;
+        journal.slots.retain(|(id, _)| id != &root.id);
+        journal.project_review_hold(task);
+    }
     Ok(mutation)
 }
 

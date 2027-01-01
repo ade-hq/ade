@@ -2,7 +2,11 @@
 // a branch (docs/contracts/strictness.md 4). A press on Draft lets agents
 // lose data, so the warning has to be on the screen before it.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import type { Common_strictness_get_result } from "../src/ipc/wire.generated";
+import type {
+  Common_TaskAssignment,
+  Common_TaskDetail,
+  Common_strictness_get_result,
+} from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
@@ -24,9 +28,11 @@ import {
   cutCore,
   everShown,
   failReads,
+  putReviewTask,
+  roundGrants,
   stepsSet,
 } from "./support/strictness-core";
-import { nothingWaits } from "./support/waiting-core";
+import { everythingWaits, nothingWaits } from "./support/waiting-core";
 
 const by = { kind: "owner" } as const;
 const usual: Common_strictness_get_result = {
@@ -156,7 +162,10 @@ for (const width of [390, 1440])
         "Нужен аккаунт другого поставщика",
       );
       await expect(step("Тщательно")).toHaveAttribute("aria-disabled", "true");
-      await expect(step("Максимум")).toContainText("Скоро");
+      await expect(step("Максимум")).toContainText(
+        "Нужен аккаунт другого поставщика",
+      );
+      await expect(step("Максимум")).toHaveAttribute("aria-disabled", "true");
       expect(await onTop(list.getByText(warning))).toBe(true);
       expect(await onTop(step("Черновик"))).toBe(true);
       await noSideScroll(page, width);
@@ -279,9 +288,18 @@ for (const width of [390, 1440])
       await toggle();
       await steps.click();
       await expect(step("Тщательно")).not.toHaveAttribute("aria-disabled");
+      await expect(step("Максимум")).not.toHaveAttribute("aria-disabled");
       expect(await onTop(list.getByText(warning))).toBe(true);
       expect(await onTop(step("Черновик"))).toBe(true);
       await shot(page, frame("list-two-providers"));
+      await steps.press("Escape");
+
+      await steps.click();
+      await shot(page, frame("list-careful"));
+      await step("Максимум").click();
+      await expect(steps).toHaveText("Максимум");
+      await steps.click();
+      await shot(page, frame("list-maximum"));
       await steps.press("Escape");
 
       // The second provider is gone: the closed row says so and has the way out.
@@ -333,6 +351,195 @@ for (const width of [390, 1440])
       });
     },
   );
+
+for (const width of [390, 1440])
+  test(`an extra review round is offered only when needed at ${String(width)}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const setup = nothingWaits();
+    const fixture = everythingWaits().waiting.tasks[0]!;
+    const opening = fixture.created_at;
+    const task: Common_TaskDetail = {
+      ...fixture,
+      review: {
+        opening,
+        rounds_used: 2,
+        max_rounds: 2,
+        covers: false,
+        verdict: "approve",
+        accepted_by: null,
+      },
+    };
+    setup.waiting.tasks = [task];
+    await addSteps(page, careful, ["main"], {}, task);
+    await addControlCore(page, {
+      ...setup,
+      available: true,
+      roles,
+      sessions: [],
+      consents: [],
+      ci: { state: "connect_github" },
+    });
+    await page.goto(`/?project=${teamId}&tab=tasks`);
+    await page
+      .getByRole("button", { name: `${task.key} ${task.title}`, exact: true })
+      .click();
+    const review = page.getByRole("region", { name: "Ревью", exact: true });
+    const toggle = review.locator(".task-part-toggle");
+    if (
+      (await toggle.count()) > 0 &&
+      (await toggle.getAttribute("aria-expanded")) === "false"
+    )
+      await toggle.click();
+    const allow = review.getByRole("button", {
+      name: "Разрешить ещё один круг",
+    });
+    await expect(allow).toBeVisible();
+
+    const running: Common_TaskAssignment = {
+      id: "01a254bc-f780-7001-8001-00000000a110",
+      task_id: task.id,
+      parent_id: null,
+      holder: { kind: "role", role_id: workerRole },
+      purpose: "review",
+      attempt: 1,
+      by: { kind: "role", role_id: leadRole, generation: 1 },
+      budget_round: 2,
+      note: null,
+      subject: { kind: "commit", base: "a".repeat(40), head: task.head! },
+      continues: null,
+      same_maker_id: null,
+      state: "open",
+      end: null,
+      worker_ended: null,
+      generations: [],
+      started_at: task.updated_at,
+    };
+    const part: Common_TaskAssignment = {
+      ...running,
+      part: {
+        id: "a",
+        scope: "Форма",
+        paths: ["form.ts"],
+        position: 1,
+        total: 2,
+      },
+      state: "ended",
+      end: { reason: "reviewed", at: task.updated_at },
+    };
+    for (const state of [
+      {
+        ...task,
+        review: {
+          ...task.review!,
+          covers: true,
+          accepted_by: "review" as const,
+        },
+      },
+      { ...task, assignments: [running] },
+      {
+        ...task,
+        review: {
+          ...task.review!,
+          parts: { round: 2, declared: 2, submitted: 1, can_continue: true },
+        },
+        assignments: [part],
+      },
+    ]) {
+      await putReviewTask(page, state);
+      await expect(allow).toHaveCount(0);
+      await putReviewTask(page, task);
+      await expect(allow).toBeVisible();
+    }
+    await review.evaluate((element) =>
+      element.scrollIntoView({ block: "start" }),
+    );
+    await page.evaluate(() => document.fonts.ready);
+    await noSideScroll(page, width);
+    await shot(page, {
+      path: info.outputPath(`round-permission-before-${String(width)}.png`),
+      animations: "disabled",
+    });
+    await allow.click();
+    await expect(review.getByText("Ещё один круг разрешён.")).toBeVisible();
+    await expect(allow).toHaveCount(0);
+    expect(await roundGrants(page)).toEqual([
+      { opening, rounds_used: 2, max_rounds: 2 },
+    ]);
+    await shot(page, {
+      path: info.outputPath(`round-permission-after-${String(width)}.png`),
+      animations: "disabled",
+    });
+  });
+
+test(
+  "the longest reviewer requirement fits the merge list at 390px",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const setup = nothingWaits();
+    const { waiting } = everythingWaits();
+    const task = waiting.tasks[0]!;
+    const check = waiting.checks[task.id]!;
+    setup.waiting.tasks = [task];
+    setup.waiting.checks[task.id] = check;
+    check.ready = false;
+    check.members[0]!.items.push({
+      name: "review_independent",
+      state: "fail",
+      reason: "unknown_vendor",
+      evidence: {},
+    });
+    await addControlCore(page, {
+      ...setup,
+      available: true,
+      roles,
+      sessions: [],
+      consents: [],
+      ci: { state: "connect_github" },
+    });
+    await page.goto(`/?project=${teamId}&tab=tasks`);
+    await page
+      .getByRole("button", { name: `${task.key} ${task.title}`, exact: true })
+      .click();
+    const merge = page.getByRole("region", { name: "Слияние", exact: true });
+    const toggle = merge.locator(".task-part-toggle");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const line = merge.getByText(
+      "поставщик ревьюера неизвестен, нужен известный и другой",
+      { exact: true },
+    );
+    await expect(line).toBeVisible();
+    await line.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready);
+    await expect
+      .poll(() =>
+        line.evaluate((element) => {
+          const row = element.closest("li")!.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const lines = Array.from(range.getClientRects());
+          return (
+            lines.length > 0 &&
+            lines.every(
+              (box) =>
+                box.left >= Math.max(row.left, 0) &&
+                box.right <= Math.min(row.right, innerWidth) &&
+                box.top >= Math.max(row.top, 0) &&
+                box.bottom <= Math.min(row.bottom, innerHeight),
+            )
+          );
+        }),
+      )
+      .toBe(true);
+    await noSideScroll(page, 390);
+    await shot(page, {
+      path: info.outputPath("merge-reviewer-requirement-390.png"),
+      animations: "disabled",
+    });
+  },
+);
 
 // Event: a person on a small laptop goes from Careful up to Fast or Draft by
 // the arrow keys and presses Enter, and the warning stood above the list's

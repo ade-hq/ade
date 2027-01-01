@@ -700,6 +700,11 @@ impl Service {
             if self.renumber_homes(&mut store).is_err() {
                 self.trace("account.home_renumber_failed");
             }
+            if crate::strictness::presets_upgraded(&store, self.platform.paths.as_ref(), now())
+                .is_err()
+            {
+                self.trace("strictness.upgrade_notice_failed");
+            }
             let store = Arc::new(Mutex::new(store));
             recovery::recover(self, &store)?;
             store.lock().expect("store poisoned").retain(now())?;

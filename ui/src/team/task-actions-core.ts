@@ -205,6 +205,9 @@ export function createTaskJournalActions(feed: ActionFeed): TaskJournalActions {
     const receipt = task.merge;
     const alreadyApproved =
       receipt?.state === "approved" &&
+      !check.members.some((member) =>
+        member.items.some((item) => item.evidence.review_hold),
+      ) &&
       comparison &&
       receipt.project_id === projectId &&
       receipt.target_before === comparison.targetHead &&

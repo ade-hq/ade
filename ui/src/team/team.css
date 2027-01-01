@@ -868,6 +868,10 @@
   white-space: nowrap;
 }
 
+.task-part-summary[data-wrap] {
+  white-space: normal;
+}
+
 .task-part-toggle .chevron {
   grid-area: chevron;
   display: inline-flex;
@@ -1160,6 +1164,16 @@
   flex-basis: 100%;
   color: var(--text-muted);
   overflow-wrap: anywhere;
+}
+
+.review-hold {
+  min-inline-size: 0;
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+.review-hold > button {
+  margin-block-start: var(--space-3);
 }
 
 .merge-item[data-state="fail"] .merge-item-reason {

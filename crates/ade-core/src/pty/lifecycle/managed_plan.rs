@@ -1603,6 +1603,8 @@ pub(super) fn active_route(
             };
             if let Some(subject) = subject.filter(|_| review.is_none()) {
                 review = Some(pick::ReviewInput {
+                    review_part: None,
+                    continuing: true,
                     task_id: task_id.clone(),
                     reviewer: reviewer.clone(),
                     subject,

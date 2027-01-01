@@ -52,12 +52,13 @@ describe("the list of steps", () => {
 
   // Event: a person with two accounts of one provider chooses Careful, and no
   // merge passes any more.
-  test("with models of one provider Careful is closed and says why", () => {
+  test("with models of one provider Careful and Maximum are closed and say why", () => {
     expect(open(stepOptions("usual", two))).toEqual([
       "draft",
       "fast",
       "usual",
       "careful",
+      "maximum",
     ]);
     const options = stepOptions("usual", one);
     expect(open(options)).toEqual(["draft", "fast", "usual"]);
@@ -65,8 +66,8 @@ describe("the list of steps", () => {
       options.find(({ value }) => value === step)?.hint;
     expect(hint("careful")).toContain(strings.core.oneMaker.refused);
     expect(hint("careful")).toContain(text.onlyMaker("Anthropic"));
-    // An account does not open Maximum, so it says only that it comes later.
-    expect(hint("maximum")).toBe(`${text.short.maximum}\n${text.soon}`);
+    expect(hint("maximum")).toContain(strings.core.oneMaker.refused);
+    expect(hint("maximum")).toContain(text.onlyMaker("Anthropic"));
     expect(hint("usual")).toBe(text.short.usualOneMaker);
   });
 

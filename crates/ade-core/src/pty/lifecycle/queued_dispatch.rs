@@ -887,6 +887,7 @@ impl Manager {
                 launch: None,
                 subject: start.subject,
                 review_pool: start.review_pool.as_ref(),
+                review_manifest: start.review_manifest.as_ref(),
                 checks: start.checks,
                 at: now(),
             },
@@ -982,6 +983,8 @@ fn task_start(
         note: entry.args.note.clone(),
         continues: entry.args.continues.clone(),
         same_maker: entry.args.same_maker.clone(),
+        review_plan: entry.args.review_plan.clone(),
+        review_part: entry.args.review_part.clone(),
     };
     let (subject, review_pool) = if args.purpose == TaskDispatchPurpose::Review {
         let subject = if let Some(head) = &task.summary.head {
@@ -1014,6 +1017,11 @@ fn task_start(
     } else {
         (None, None)
     };
+    let review_manifest = args
+        .review_part
+        .as_ref()
+        .map(|_| crate::tasks::review_parts::manifest(service, checkout.as_ref(), subject.as_ref()))
+        .transpose()?;
     let checks = strictness::checks_of_task(service, shared, &args.task_id);
     let prompt = {
         let store = shared.lock().expect("store poisoned");
@@ -1026,6 +1034,7 @@ fn task_start(
             row,
             subject.clone(),
             review_pool.as_ref(),
+            review_manifest.as_ref(),
             checks,
         )?
         .prompt
@@ -1036,6 +1045,7 @@ fn task_start(
         subject,
         prompt,
         review_pool,
+        review_manifest,
         checks,
         queued: Some((entry.view.op_id.clone(), entry.approval_revision.clone())),
         carried: false,

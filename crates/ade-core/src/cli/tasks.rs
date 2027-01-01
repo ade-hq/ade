@@ -127,6 +127,8 @@ impl Command {
                     "--continues",
                     "--cause",
                     "--same-maker",
+                    "--review-part",
+                    "--review-plan",
                 ],
                 &[],
             )?,
@@ -136,7 +138,7 @@ impl Command {
                 &["--ready", "--blocked", "--declined", "--all-done"],
                 Some("--not-done"),
             )?,
-            "recall" => Options::parse(words, &["--why", "--queued-dispatch"], &[])?,
+            "recall" => Options::parse(words, &["--why", "--queued-dispatch"], &["--split-round"])?,
             "reassign" => Options::parse(words, &["--from", "--to"], &[])?,
             "close" => Options::parse_repeating(
                 words,
@@ -314,6 +316,14 @@ impl Command {
                     command.input["queued_dispatch_id"] =
                         id(dispatch, "Queued dispatch id")?.into();
                 }
+                if options.has("--split-round") {
+                    if command.input.get("queued_dispatch_id").is_some() {
+                        return Err(Failure::usage(
+                            "--split-round cannot be combined with --queued-dispatch",
+                        ));
+                    }
+                    command.input["split_round"] = true.into();
+                }
                 if options.has("--regression") {
                     command.input["regression"] = true.into();
                 }
@@ -403,7 +413,14 @@ impl Command {
                 return Ok(exit);
             }
             let task = get(client, project, key.as_deref()).await?;
-            if self.op == "task.recall" && input.get("queued_dispatch_id").is_none() {
+            if self.op == "task.recall" && input["split_round"] == true {
+                let assignment = task["review"]["hold"]["split_assignment_id"]
+                    .as_str()
+                    .ok_or_else(|| {
+                        Failure::not_found("The task has no outstanding split review")
+                    })?;
+                input["assignment_id"] = assignment.into();
+            } else if self.op == "task.recall" && input.get("queued_dispatch_id").is_none() {
                 let holder = caller_holder(client);
                 let own = items(&task, "assignments").find(|item| {
                     item["state"] == "open" && Some(&item["holder"]) == holder.as_ref()
@@ -713,6 +730,8 @@ pub(super) struct Assignment {
     pub purpose: String,
     continues: Option<(String, String)>,
     same_maker: Option<String>,
+    review_part: Option<String>,
+    review_plan: Option<Vec<crate::wire::tasks::TaskReviewPartSpec>>,
 }
 
 impl Assignment {
@@ -736,10 +755,27 @@ impl Assignment {
         if same_maker.is_some() && purpose != "review" {
             return Err(Failure::usage("--same-maker requires --for review"));
         }
+        let review_part = options.value("--review-part").map(str::to_owned);
+        let plan_file = options.value("--review-plan");
+        if (review_part.is_some() || plan_file.is_some()) && purpose != "review" {
+            return Err(Failure::usage("Review part flags require --for review"));
+        }
+        if plan_file.is_some() && review_part.is_none() {
+            return Err(Failure::usage("--review-plan requires --review-part"));
+        }
+        let review_plan = plan_file
+            .map(|path| {
+                let text = read_file(path, "review plan", 64 * 1024)?;
+                serde_json::from_str(&text)
+                    .map_err(|_| Failure::usage("The review plan must be a JSON array of parts"))
+            })
+            .transpose()?;
         Ok(Self {
             purpose: purpose.into(),
             continues,
             same_maker,
+            review_part,
+            review_plan,
         })
     }
 
@@ -751,6 +787,12 @@ impl Assignment {
         input: &mut Value,
     ) -> Result<(), Failure> {
         input["purpose"] = json!(self.purpose);
+        if let Some(part) = &self.review_part {
+            input["review_part"] = json!(part);
+        }
+        if let Some(plan) = &self.review_plan {
+            input["review_plan"] = json!(plan);
+        }
         if let Some((name, cause)) = &self.continues {
             let role = role(client, &json!({"project_id":project}), name).await?;
             let from = items(task, "assignments")

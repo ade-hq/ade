@@ -54,7 +54,9 @@ pub use registry::{
 };
 pub use remove::remove_worktree;
 pub(crate) use remove::remove_worktree_with_approval;
-pub(crate) use review::{ProjectedTree, commit_tree, review_diff, transplant_tree};
+pub(crate) use review::{
+    ProjectedTree, ReviewManifest, commit_tree, review_diff, review_manifest, transplant_tree,
+};
 pub(crate) use runner::{
     CommandResult, ComparisonReads, IsolatedReads, read_isolated, redact_url_userinfo,
     run_git_read_bounded, sandbox_git,

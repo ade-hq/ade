@@ -20,6 +20,7 @@ import { ChevronDown } from "../components/icons";
 import { ErrorMessage, createAnswerView, useCore } from "../core/parts";
 import { CoreNotReady } from "../data/core-source";
 import { isRendered } from "../format";
+import type { Common_TaskReviewHold } from "../ipc/wire.generated";
 import { Markdown } from "../output/Markdown";
 import { useNotice } from "../shell/notice";
 import { PHONE_QUERY } from "../shell/phone";
@@ -30,7 +31,7 @@ import { strings } from "../strings";
 import { PartyLink } from "./PartyLink";
 import { Badge, KeyText, RichText, type Tone } from "./parts";
 import type { TeamSession } from "./session";
-import { withoutChecks } from "./task-wire";
+import { partyOf, withoutChecks } from "./task-wire";
 import type {
   CheckAttempt,
   TaskCheckStatus,
@@ -82,8 +83,10 @@ export function TaskPart(props: {
   phone: boolean;
   class: string;
   title: string;
-  /** The one line a folded part shows. */
+  /** The summary under the heading on a phone. */
   summary: string;
+  /** Wrap the summary and show it only while the part is folded. */
+  foldedSummary?: boolean;
   badge?: { tone: Tone; label: string } | null;
   /** Open at first on a phone. */
   open: boolean;
@@ -129,7 +132,14 @@ export function TaskPart(props: {
             <span class="task-part-name" id={titleId}>
               {props.title}
             </span>
-            <span class="task-part-summary">{props.summary}</span>
+            <Show when={!props.foldedSummary || !open()}>
+              <span
+                class="task-part-summary"
+                data-wrap={props.foldedSummary ? "" : undefined}
+              >
+                {props.summary}
+              </span>
+            </Show>
             <span class="chevron" aria-hidden="true">
               <ChevronDown />
             </span>
@@ -694,7 +704,14 @@ function RoundItem(props: { session: TeamSession; entry: ReviewRound }) {
     >
       <p class="review-entry-head">
         <span class="review-entry-name">
-          {detail.roundOf(props.entry.round)}
+          {props.entry.part
+            ? detail.reviewPart(
+                props.entry.budgetRound ?? props.entry.round,
+                props.entry.part.position,
+                props.entry.part.total,
+                props.entry.part.scope,
+              )
+            : detail.roundOf(props.entry.round)}
         </span>
         <PartyLink
           session={props.session}
@@ -830,34 +847,280 @@ export function openBlocking(log: ReviewLog | undefined): number {
   ).length;
 }
 
+function ReviewHoldBody(props: {
+  session: TeamSession;
+  hold: Common_TaskReviewHold;
+  taskId: string;
+  showCount?: boolean;
+  actionable: boolean;
+}) {
+  const words = detail.reviewHold;
+  const [selected, select] = createSignal<Common_TaskReviewHold>();
+  const target = () =>
+    props.hold.reviewer?.assignment_id ?? props.hold.split_assignment_id;
+  const reason = () => {
+    const reviewer = props.hold.reviewer;
+    if (!reviewer) return words.unassigned;
+    const name = props.session.partyName(partyOf(reviewer.holder));
+    return props.hold.parts_left ? words.part(name) : words.whole(name);
+  };
+  return (
+    <div class="review-hold">
+      <Show when={props.showCount && props.hold.parts_left}>
+        {(count) => <p>{words.count(count())}</p>}
+      </Show>
+      <p>{reason()}</p>
+      <Show when={props.actionable && target()}>
+        <button type="button" onClick={() => select(props.hold)}>
+          {props.hold.reviewer ? words.recall : words.callOff}
+        </button>
+      </Show>
+      <Show when={selected()} keyed>
+        {(hold) => (
+          <ReviewHoldDialog
+            session={props.session}
+            taskId={props.taskId}
+            hold={hold}
+            onClose={() => select(undefined)}
+          />
+        )}
+      </Show>
+    </div>
+  );
+}
+
+function ReviewHoldDialog(props: {
+  session: TeamSession;
+  taskId: string;
+  hold: Common_TaskReviewHold;
+  onClose: () => void;
+}) {
+  const words = detail.reviewHold;
+  const titleId = createUniqueId();
+  const reasonId = createUniqueId();
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
+  const notice = useNotice();
+  const splitRound = !props.hold.reviewer;
+  const title = splitRound ? words.callOff : words.recall;
+  const assignmentId =
+    props.hold.reviewer?.assignment_id ?? props.hold.split_assignment_id;
+  let dialog: HTMLDialogElement | undefined;
+  let cancel: HTMLButtonElement | undefined;
+  onSettled(() => {
+    dialog?.showModal();
+    cancel?.focus({ preventScroll: true });
+  });
+  async function submit(data: FormData) {
+    const why = String(data.get("reason") ?? "").trim();
+    if (!assignmentId || !why || busy()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await props.session.recallTask(props.taskId, why, {
+        assignmentId,
+        splitRound,
+      });
+      notice.say(
+        splitRound ? words.calledOff : detail.actions.recalled(props.taskId),
+      );
+      dialog?.close();
+    } catch (cause) {
+      setError({ cause });
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <dialog
+      class="core-dialog"
+      aria-labelledby={titleId}
+      ref={(element) => (dialog = element)}
+      onClose={props.onClose}
+      onCancel={(event) => {
+        if (busy()) event.preventDefault();
+      }}
+    >
+      <h2 id={titleId}>{title}</h2>
+      <p>
+        {splitRound
+          ? props.hold.previous_approval
+            ? words.consequence
+            : words.needsReview
+          : detail.actions.hint.recall}
+      </p>
+      <form
+        class="core-form task-action-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit(new FormData(event.currentTarget));
+        }}
+      >
+        <div class="single-agent-field">
+          <label for={reasonId}>{detail.actions.reason}</label>
+          <textarea id={reasonId} name="reason" rows="2" required />
+        </div>
+        <div class="approval-actions">
+          <button
+            ref={(element) => (cancel = element)}
+            type="button"
+            class="quiet"
+            disabled={busy()}
+            onClick={() => dialog?.close()}
+          >
+            {splitRound ? words.keepReview : detail.actions.cancel}
+          </button>
+          <button type="submit" class="primary" disabled={busy()}>
+            {title}
+          </button>
+        </div>
+        <Show when={error()}>
+          {(failure) => (
+            <ErrorMessage error={failure().cause} place={answer.place} />
+          )}
+        </Show>
+      </form>
+    </dialog>
+  );
+}
+
+export function ReviewRoundPermission(props: {
+  session: TeamSession;
+  task: Task;
+}) {
+  const [busy, setBusy] = createSignal(false);
+  const [failure, setFailure] = createSignal<{ cause: unknown }>();
+  const board = () => props.session.board;
+  const exhausted = () => {
+    const rounds = props.task.rounds;
+    return props.task.status !== "closed" &&
+      props.task.status !== "merged" &&
+      !props.task.board?.archived_at &&
+      rounds?.opening &&
+      rounds.needsNewRound &&
+      rounds.used >= rounds.max
+      ? rounds
+      : null;
+  };
+  const allow = async () => {
+    const rounds = exhausted();
+    const actions = board();
+    if (
+      busy() ||
+      !rounds?.opening ||
+      !actions?.mayAllowReviewRound?.(props.task.id)
+    )
+      return;
+    setFailure(undefined);
+    setBusy(true);
+    try {
+      await actions.update(props.task.id, {
+        allow_review_round: {
+          opening: rounds.opening,
+          rounds_used: rounds.used,
+          max_rounds: rounds.max,
+        },
+      });
+    } catch (cause) {
+      setFailure({ cause });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Show when={exhausted()}>
+      {(rounds) => (
+        <div class="team-card-meta">
+          <Show
+            when={rounds().roundGranted}
+            fallback={
+              <>
+                <p>{detail.roundLimit(rounds().used, rounds().max)}</p>
+                <Show when={board()?.mayAllowReviewRound?.(props.task.id)}>
+                  <button
+                    type="button"
+                    disabled={busy()}
+                    onClick={() => void allow()}
+                  >
+                    {detail.allowRound}
+                  </button>
+                </Show>
+              </>
+            }
+          >
+            <p role="status">{detail.roundAllowed}</p>
+          </Show>
+          <Show when={failure()}>
+            {(error) => <ErrorMessage error={error().cause} />}
+          </Show>
+        </div>
+      )}
+    </Show>
+  );
+}
+
 export function ReviewLogBody(props: {
   session: TeamSession;
   task: Task;
   log: ReviewLog;
+  actionable: boolean;
 }) {
   const rounds = () =>
     props.log.entries.filter((entry) => entry.kind === "review").length;
   return (
     <>
       <p class="team-card-meta muted">
-        {detail.roundsUsed(
-          props.task.rounds?.used ?? rounds(),
-          props.task.rounds?.max ?? props.log.maxRounds,
-        )}
+        {props.task.rounds?.partPlan
+          ? detail.partPlan(props.task.rounds.partPlan, props.task.rounds.max)
+          : detail.roundsUsed(
+              props.task.rounds?.used ?? rounds(),
+              props.task.rounds?.max ?? props.log.maxRounds,
+            )}
       </p>
+      <Show when={props.task.rounds?.hold}>
+        {(hold) => (
+          <ReviewHoldBody
+            session={props.session}
+            hold={hold()}
+            taskId={props.task.id}
+            actionable={props.actionable}
+          />
+        )}
+      </Show>
       <Show
         when={props.log.entries.length > 0}
         fallback={<p class="muted">{detail.reviewNone}</p>}
       >
         <ol class="review-entries" aria-label={detail.rounds}>
           <For each={props.log.entries}>
-            {(entry) =>
-              entry.kind === "review" ? (
-                <RoundItem session={props.session} entry={entry} />
-              ) : (
-                <FixItem session={props.session} entry={entry} />
-              )
-            }
+            {(entry) => {
+              switch (entry.kind) {
+                case "review":
+                  return <RoundItem session={props.session} entry={entry} />;
+                case "verification":
+                  return <FixItem session={props.session} entry={entry} />;
+                case "no_answer":
+                  return (
+                    <li class="review-entry" data-kind="no_answer">
+                      <p class="review-entry-head">
+                        <span class="review-entry-name">
+                          {entry.scope || detail.reviewAttempt}
+                        </span>
+                        <PartyLink
+                          session={props.session}
+                          id={entry.reviewer}
+                          place={`review-${entry.id}`}
+                        />
+                        <time class="message-time">{entry.at}</time>
+                      </p>
+                      <span class="team-badges">
+                        <Badge tone="muted">{detail.reviewNoAnswer}</Badge>
+                      </span>
+                    </li>
+                  );
+              }
+            }}
           </For>
         </ol>
       </Show>
@@ -948,13 +1211,26 @@ const itemTone: Record<MergeItem["state"], Tone> = {
   not_required: "muted",
 };
 
-function MergeItemRow(props: { item: MergeItem; target: string | null }) {
+function MergeItemRow(props: {
+  item: MergeItem;
+  target: string | null;
+  session?: TeamSession;
+  taskId?: string;
+  actionable?: boolean;
+}) {
   // The target branch by its name once the core resolved it (tasks.md 5.6).
   const name = () =>
     props.item.name === "base_contained" && props.target
       ? detail.targetItem(props.target)
       : detail.mergeItem[props.item.name];
   const noChecks = () => withoutChecks(props.item);
+  const visibleHold = () => {
+    const { reviewHold } = props.item;
+    const { session, taskId } = props;
+    return reviewHold && session && taskId
+      ? { reviewHold, session, taskId }
+      : null;
+  };
   const reason = () => {
     const code = props.item.reason;
     if (!code) return null;
@@ -976,8 +1252,23 @@ function MergeItemRow(props: { item: MergeItem; target: string | null }) {
         <Badge tone={itemTone[props.item.state]}>
           {detail.itemState[props.item.state]}
         </Badge>
-        <Show when={props.item.state !== "pass" && reason()}>
-          {(why) => <span class="merge-item-reason">{why()}</span>}
+        <Show
+          when={visibleHold()}
+          fallback={
+            <Show when={props.item.state !== "pass" && reason()}>
+              {(why) => <span class="merge-item-reason">{why()}</span>}
+            </Show>
+          }
+        >
+          {(value) => (
+            <ReviewHoldBody
+              session={value().session}
+              hold={value().reviewHold}
+              taskId={value().taskId}
+              showCount
+              actionable={props.actionable === true}
+            />
+          )}
         </Show>
       </Show>
     </li>
@@ -988,11 +1279,22 @@ export function MergeItems(props: {
   items: MergeItem[];
   label: string;
   target?: string | null;
+  session?: TeamSession;
+  taskId?: string;
+  actionable?: boolean;
 }) {
   return (
     <ul class="merge-items" aria-label={props.label}>
       <For each={props.items}>
-        {(item) => <MergeItemRow item={item} target={props.target ?? null} />}
+        {(item) => (
+          <MergeItemRow
+            item={item}
+            target={props.target ?? null}
+            session={props.session}
+            taskId={props.taskId}
+            actionable={props.actionable}
+          />
+        )}
       </For>
     </ul>
   );
@@ -1014,7 +1316,12 @@ export function failingItems(merge: Merge): number {
   ].filter((item) => item.state === "fail" || item.state === "pending").length;
 }
 
-export function MergeBody(props: { session: TeamSession; merge: Merge }) {
+export function MergeBody(props: {
+  session: TeamSession;
+  merge: Merge;
+  taskId: string;
+  actionable: boolean;
+}) {
   const stack = () => (props.merge.members?.length ?? 0) > 1;
   const unapproved = () =>
     props.merge.status === "merged" &&
@@ -1040,6 +1347,9 @@ export function MergeBody(props: { session: TeamSession; merge: Merge }) {
               items={mergeList(props.merge)}
               label={detail.mergeItems}
               target={props.merge.target}
+              session={props.session}
+              taskId={props.taskId}
+              actionable={props.actionable}
             />
           }
         >
@@ -1065,6 +1375,9 @@ export function MergeBody(props: { session: TeamSession; merge: Merge }) {
                   <MergeItems
                     items={member.items}
                     label={detail.memberItems(member.task)}
+                    session={props.session}
+                    taskId={member.task}
+                    actionable={props.actionable}
                   />
                 </li>
               )}

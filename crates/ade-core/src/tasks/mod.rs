@@ -17,6 +17,7 @@ mod raised;
 mod raised_text;
 pub(crate) mod record;
 pub(crate) mod returns;
+pub(crate) mod review_parts;
 pub(crate) mod reviews;
 pub(crate) mod sprints;
 pub(crate) mod status;
