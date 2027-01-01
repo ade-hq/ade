@@ -412,6 +412,40 @@ for (const language of ["ru", "en"] as const) {
       await expect(entry).toHaveAccessibleDescription(text.nobody);
     });
 
+    test("a chosen nobody stays when the only switch is replaced", async ({
+      page,
+      browserName,
+    }) => {
+      test.skip(browserName !== "chromium", "one browser is enough");
+      const { entry, form, authority, reset, save } = await openMenu(page);
+      await entry.click();
+      await reset.click();
+      await expect(authority).toContainText(text.ade);
+      await authority.click();
+      await page
+        .getByRole("option", { name: new RegExp(`^${text.none}`) })
+        .click();
+      await reset.click();
+      await expect(reset).not.toBeChecked();
+      const reboot = form.getByRole("switch", { name: text.reboot });
+      await reboot.click();
+      await expect(reboot).toBeChecked();
+      await expect(authority).toContainText(text.none);
+      await expect(form.getByText(text.nobody)).toBeVisible();
+      await save.click();
+      await expect(form).toHaveCount(0);
+      expect(await saves(page)).toEqual([
+        {
+          role_id: workerRole,
+          on_reboot: true,
+          on_reset: false,
+          on_crash: false,
+          authority: "none",
+          expect_revision: 0,
+        },
+      ]);
+    });
+
     test("a role saved so before says it on its recovery entry", async ({
       page,
       browserName,

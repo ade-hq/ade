@@ -115,9 +115,22 @@ export function RecoveryForm(props: {
   const [duty, setDuty] = createSignal(saved?.duty_role_id ?? "");
   const [drained, setDrained] = createSignal(false);
   // The first switch turned on while «Никто» stands chooses adehq, in the same
-  // form. A later choice of «Никто» stays, and the form says what it means.
+  // form. Once the person has chosen in the field, no switch changes it until
+  // the form is opened again.
+  let authorityChosen = false;
+  const chooseAuthority = (value: Common_RecoveryAuthority) => {
+    authorityChosen = true;
+    setAuthority(value);
+  };
   const turn = (set: (on: boolean) => void) => (on: boolean) => {
-    if (on && authority() === "none" && !onReboot() && !onReset() && !onCrash())
+    if (
+      on &&
+      !authorityChosen &&
+      authority() === "none" &&
+      !onReboot() &&
+      !onReset() &&
+      !onCrash()
+    )
       setAuthority("ade");
     set(on);
   };
@@ -237,7 +250,7 @@ export function RecoveryForm(props: {
             label: text().authorities[value],
             hint: text().authorityHints[value],
           }))}
-          onChange={setAuthority}
+          onChange={chooseAuthority}
           describedBy={unanswered() ? nobodyId : undefined}
         />
         <Show when={unanswered()}>
