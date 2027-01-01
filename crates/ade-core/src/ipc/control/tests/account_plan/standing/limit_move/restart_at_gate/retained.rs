@@ -1352,6 +1352,59 @@ async fn a_task_stays_queued_when_the_other_accounts_room_goes_before_the_start(
     queued.goes_out_on_its_own_account().await;
 }
 
+/// ADE-1143: the plan names the other account for the stopped worker, and a person stops the
+/// worker before the start looks at it for the last time. Their word holds: no conversation is
+/// written into the other account's home, nothing starts, and the task waits as stopped by the
+/// person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_goes_nowhere_when_a_person_stops_the_worker_before_the_start_elsewhere() {
+    let mut queued = QueuedTask::stopped_without_room().await;
+    let task = queued.task.as_str().unwrap().to_owned();
+    let service = queued.scene.core.service();
+    let scene = &queued.scene;
+    let source = transcript(&scene.role.launch);
+    let relative = source.strip_prefix(&scene.pair.first.home).unwrap();
+    let copied = scene.pair.second.home.join(relative);
+    assert!(source.is_file(), "the source has a conversation to copy");
+    assert!(
+        !copied.try_exists().unwrap(),
+        "the other account has no copy yet"
+    );
+    let named = service.pty.park_before_start_elsewhere(&task);
+    scene.pair.second.reading(&scene.core, 20, scene.reset);
+    assert!(
+        named.parks_within(BOUND),
+        "the plan was never asked for another account for the stopped worker"
+    );
+    let args = json!({"role_id": scene.role.id, "expect_generation": 1, "grace_ms": 0});
+    let stopped = queued
+        .scene
+        .owner
+        .mutation("agent.stop", args, Uuid::now_v7())
+        .await;
+    let _ = ok(&stopped);
+    let mark = store(&queued.scene.core)
+        .lock()
+        .unwrap()
+        .person_stop(queued.scene.role_id())
+        .unwrap();
+    assert!(mark.is_some(), "the person's stop was not kept: {stopped}");
+    named.open();
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(1500) {
+        let entry = queued.entry().await;
+        assert_eq!(entry["state"], "queued", "{entry}");
+        assert_eq!(entry["reason"], "stopped_by_person", "{entry}");
+        assert_no_launch(&queued.scene.core);
+        assert!(
+            !copied.try_exists().unwrap(),
+            "the conversation was written into the other account's home after the person's stop"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(queued.scene.generations(), [1]);
+}
+
 /// ADE-1143: the same stop for a worker that goes on by itself after a reset. Two things may then
 /// bring it back, the queue and the recovery, and where room returns on the other account only the
 /// recovery does. The brief reaches the worker once: with its start, or after a start that gave it
