@@ -252,6 +252,7 @@ impl Source {
                 resume: Some(&self.binding),
                 gated: true,
                 gates_judged: true,
+                start_bound: crate::accounts::gate::start_bound::StartBound::Open,
                 limit_check: None,
                 gates: Gates::StrictHandover,
                 codex_rights: rights.as_ref(),

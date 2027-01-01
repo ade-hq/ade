@@ -1890,6 +1890,7 @@ fn plan_successor(
             resume: None,
             gated: true,
             gates_judged,
+            start_bound: crate::accounts::gate::start_bound::StartBound::Open,
             limit_check,
             gates,
             codex_rights: None,

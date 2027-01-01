@@ -3521,6 +3521,7 @@ impl Run {
                 // agent has been stopped, so only the look right before the spawn is left.
                 gated: false,
                 gates_judged: false,
+                start_bound: crate::accounts::gate::start_bound::StartBound::Open,
                 limit_check: None,
                 gates: Gates::Strict,
                 codex_rights: if rollback {

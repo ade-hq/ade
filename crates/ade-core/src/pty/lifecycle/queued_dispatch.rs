@@ -7,7 +7,10 @@ use super::{
     store_failure,
 };
 use crate::{
-    accounts::gate::{Gates, VENDOR_UNKNOWN, allows_paid_work, asked_refusal, can_ask_limits},
+    accounts::gate::{
+        Gates, VENDOR_UNKNOWN, allows_paid_work, asked_refusal, can_ask_limits,
+        start_bound::{self, StartBound},
+    },
     control::approvals::Request as ApprovalRequest,
     ipc::{Caller, receipts},
     pty::{Session, brought_back::waits_for_a_person},
@@ -245,7 +248,7 @@ impl Manager {
                     self.pass_choice();
                     continue;
                 }
-                if held_by_limit(&error) {
+                if held_by_limit(&entry, &error) {
                     let at_limit = asked.map_or(1, |asked| asked.at_limit + 1);
                     let step = at_limit.min(ROOM_AGAIN_AFTER.len()) - 1;
                     let tried_at = Instant::now();
@@ -557,6 +560,7 @@ impl Manager {
                 resume: Some(&binding),
                 gated: true,
                 gates_judged: false,
+                start_bound: automatic_work(entry),
                 limit_check,
                 gates,
                 codex_rights: None,
@@ -768,7 +772,7 @@ impl Manager {
                 .view
                 .error
                 .as_ref()
-                .filter(|error| !held_by_person && held_by_limit(error))
+                .filter(|error| !held_by_person && held_by_limit(entry, error))
             {
                 store
                     .latest_account_move(&row.id)
@@ -1053,13 +1057,37 @@ fn with_mail(store: &Store, role: &str, prompt: &str) -> Result<String> {
 }
 
 /// The vendor's limit refused it, and neither a gate of the person nor a payer.
-pub(super) fn held_by_limit(error: &tasks::TaskFault) -> bool {
+pub(super) fn held_by_vendor_limit(error: &tasks::TaskFault) -> bool {
     error.code == ErrorCode::AccountUnusable
         && error
             .details
             .get("reason")
             .and_then(Value::as_str)
             .is_some_and(|reason| reason == VENDOR_UNKNOWN || reason == "vendor_limit_reached")
+}
+
+/// What keeps an entry in the queue until the account has room: the vendor's limit, and for work
+/// that no person gave the start bound and the project's threshold as well.
+fn held_by_limit(entry: &QueuedDispatch, error: &tasks::TaskFault) -> bool {
+    held_by_vendor_limit(error)
+        || automatic_work(entry) == StartBound::AutomaticWork
+            && error.code == ErrorCode::AccountUnusable
+            && error
+                .details
+                .get("reason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| {
+                    reason == start_bound::REACHED || reason == "project_threshold_reached"
+                })
+}
+
+/// Whether the entry keeps the start bound: a person's own dispatch goes on to the vendor's stop.
+fn automatic_work(entry: &QueuedDispatch) -> StartBound {
+    if super::managed_plan::is_person(&entry.principal) {
+        StartBound::Open
+    } else {
+        StartBound::AutomaticWork
+    }
 }
 
 /// A letter for an idle agent passes as a start by whoever gave it. One for an agent that has
@@ -1103,10 +1131,11 @@ fn limit_has_ended(service: &Service, shared: &SharedStore, entry: &QueuedDispat
         return false;
     };
     let project = Some(role.project_id.as_str());
+    let at = now();
     matches!(
-        asked_refusal(service, &store, &account, project, now(), gates),
+        asked_refusal(service, &store, &account, project, at, gates),
         Ok(None)
-    )
+    ) && start_bound::refusal(service, &account, at, automatic_work(entry)).is_none()
 }
 
 /// The letter stays in the queue, which says for what: the refusal of the start, with the account

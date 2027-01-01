@@ -32,7 +32,7 @@ use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
     accounts::{
-        gate::{self, Gates},
+        gate::{self, Gates, start_bound::StartBound},
         unknown_limit,
     },
     agents::{
@@ -122,6 +122,8 @@ pub(super) struct RoleLaunch {
     /// A move's rollback resumes the binding the move began with, which the
     /// role's current one may no longer be.
     pub(super) rollback: bool,
+    /// Automatic work keeps the start bound at every check of this launch.
+    start_bound: StartBound,
     /// A move's target must be a subscription without overage at the moment
     /// the spawn is committed: an owner's edit during the launch planning
     /// refuses it (accounts.md 5.3).
@@ -466,6 +468,7 @@ impl AntigravityPreflight {
 struct AccountCheck {
     gated: bool,
     gates: Gates,
+    start_bound: StartBound,
     codex_stop: Option<Arc<crate::accounts::restore_proof::CodexStopProof>>,
     by_person: bool,
     person_named_account: bool,
@@ -552,6 +555,9 @@ impl AccountCheck {
                 .map_err(store_failure)?
             }
         };
+        // A reading that reaches the bound between the look and the spawn leaves the work queued.
+        let refusal = refusal
+            .or_else(|| gate::start_bound::refusal(service, account, now(), self.start_bound));
         refusal.map_or(Ok(None), Err)
     }
 }
@@ -561,6 +567,7 @@ impl RoleLaunch {
         AccountCheck {
             gated: self.gated,
             gates: self.gates,
+            start_bound: self.start_bound,
             codex_stop: self.codex_stop.clone(),
             by_person: self.by_person || asks.is_some_and(is_person),
             person_named_account: self.person_named_account && asks.is_some_and(is_person),
@@ -774,6 +781,11 @@ impl RoleLaunch {
             {
                 return Err(refusal);
             }
+            if let Some(refusal) =
+                gate::start_bound::refusal(service, &account, now(), self.start_bound)
+            {
+                return Err(refusal);
+            }
         }
         self.approve_replacement(service, store, approval)?;
         Ok(())
@@ -813,6 +825,9 @@ pub(super) struct LaunchOptions<'a> {
     /// The admission of a recovery has judged those gates on the account's record as it stands
     /// after an announced reset, which the stored reading cannot show: planning does not ask them.
     pub(super) gates_judged: bool,
+    /// Whether the start is held at the start bound: only the queue's resume of an entry that no
+    /// person gave, and late mail. It goes with the launch to the last check before the spawn.
+    pub(super) start_bound: StartBound,
     /// The quota read already made or the time left to ask on this press.
     pub(super) limit_check: Option<gate::StartLimitCheck<'a>>,
     /// How this start passes the gates when it does (`gated`, `gates_judged`): `Strict` for what
@@ -3144,6 +3159,7 @@ impl Manager {
                 resume,
                 gated: true,
                 gates_judged: false,
+                start_bound: crate::accounts::gate::start_bound::StartBound::Open,
                 limit_check: Some(gate::StartLimitCheck {
                     person_named_account: is_person(&receipt.request.principal)
                         .then_some(args.account_id.as_deref())
@@ -4131,6 +4147,7 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: reads_mail,
+                start_bound: crate::accounts::gate::start_bound::StartBound::Open,
                 limit_check: Some(limit_check),
                 // The agent still stands, and the next look tries again.
                 gates: if core && args.go_on.is_some() {
@@ -5132,6 +5149,7 @@ impl Manager {
             rollback,
             // `account_check` has them.
             gates: _,
+            start_bound: _,
             person_named_account: _,
             threshold_continue: _,
             codex_stop: _,
@@ -6357,6 +6375,19 @@ fn plan_launch(
                 )?;
             }
         }
+        if gates != Gates::Skipped && options.start_bound != StartBound::Open {
+            let store = service.store_handle().ok_or_else(internal)?;
+            let row = store
+                .lock()
+                .expect("store poisoned")
+                .account(&account.account_id)
+                .map_err(store_failure)?;
+            if let Some(refusal) = row.and_then(|row| {
+                gate::start_bound::refusal(service, &row, now(), options.start_bound)
+            }) {
+                return Err(refusal);
+            }
+        }
         if role.client == AccountClient::QwenCode {
             service.apply_qwen_runtime(&mut env, &account.account_id)?;
         }
@@ -6850,6 +6881,7 @@ fn plan_launch(
         replaces_running: false,
         gated: options.gated,
         gates: options.gates,
+        start_bound: options.start_bound,
         person_named_account,
         threshold_continue: limit_check
             .threshold_stop
