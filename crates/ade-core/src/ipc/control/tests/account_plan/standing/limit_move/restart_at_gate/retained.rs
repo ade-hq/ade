@@ -539,6 +539,9 @@ impl QueuedTask {
         let mut core = looks_often("recovery_retry_ms = 100\n");
         let vendor = (!moves).then(|| with_readings(&mut core));
         let mut scene = Scene::with_core(core).await;
+        if let Some(vendor) = &vendor {
+            vendor.says(20, scene.reset);
+        }
         if !moves {
             scene.automatic(false);
         }
@@ -559,11 +562,11 @@ impl QueuedTask {
             .reports("UserPromptSubmit", json!({"prompt":"Count"}))
             .await;
         scene.role.reports("Stop", json!({})).await;
-        scene.at_ceiling(used).await;
         if let Some(vendor) = &vendor {
             // A question of the queue's own gets the same figures as the stored reading.
             vendor.says(used, scene.reset);
         }
+        scene.at_ceiling(used).await;
 
         let created = lead
             .mutation(
