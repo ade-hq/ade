@@ -253,6 +253,57 @@ fn main() {
             WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
                 e2e::close_requested(api);
             }
+            // ADE-1206 probe, branch real/ade-1206-native-drop only: what the native layer hands
+            // over for a file dragged onto the window. File names, sizes and the bytes of a file
+            // of at most 256 bytes; never a whole path.
+            #[cfg(feature = "e2e")]
+            WindowEvent::DragDrop(event) => {
+                let files = |paths: &[std::path::PathBuf]| {
+                    paths
+                        .iter()
+                        .map(|path| {
+                            let name = path
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            match std::fs::read(path) {
+                                Ok(bytes) if bytes.len() <= 256 => {
+                                    let hex: String =
+                                        bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+                                    format!(" name={name} size={} hex={hex}", bytes.len())
+                                }
+                                Ok(bytes) => format!(" name={name} size={} hex=long", bytes.len()),
+                                Err(_) => format!(" name={name} size=unread hex=unread"),
+                            }
+                        })
+                        .collect::<String>()
+                };
+                let label = window.label();
+                match event {
+                    tauri::DragDropEvent::Enter { paths, position } => println!(
+                        "ADE_E2E native-drop kind=enter label={label} x={} y={} paths={}{}",
+                        position.x,
+                        position.y,
+                        paths.len(),
+                        files(paths)
+                    ),
+                    tauri::DragDropEvent::Over { position } => println!(
+                        "ADE_E2E native-drop kind=over label={label} x={} y={}",
+                        position.x, position.y
+                    ),
+                    tauri::DragDropEvent::Drop { paths, position } => println!(
+                        "ADE_E2E native-drop kind=drop label={label} x={} y={} paths={}{}",
+                        position.x,
+                        position.y,
+                        paths.len(),
+                        files(paths)
+                    ),
+                    tauri::DragDropEvent::Leave => {
+                        println!("ADE_E2E native-drop kind=leave label={label}");
+                    }
+                    _ => println!("ADE_E2E native-drop kind=other label={label}"),
+                }
+            }
             _ => {}
         })
         .build(tauri::generate_context!())
