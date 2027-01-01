@@ -461,7 +461,13 @@ fn codex_silent_resume_stays_pending_through_passive_terminal_reports() {
     );
 
     bench.core.read("terminal.detach", json!({"stream":stream}));
-    bench.core.types(id, "Continue the proof.\r");
+    bench.core.types(id, "Continue the proof.");
+    bench.core.until("Codex shows the draft", |core| {
+        core.screen(id)
+            .contains("Continue the proof.")
+            .then_some(())
+    });
+    bench.core.types(id, "\r");
     let after_input = bench.turn(resumed, 2);
     assert_eq!(after_input.session, first.session);
 }
