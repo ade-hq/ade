@@ -3219,7 +3219,15 @@ impl Manager {
                 payer,
             ),
         );
-        let hook_wait = codex_task_start::check(service, store, &launch, attempt.held.as_ref())?;
+        let hook_wait = codex_task_start::check(service, store, &launch, attempt.held.as_ref())
+            .inspect_err(|cause| {
+                // The choice is made again without the account that cannot take the order.
+                if codex_task_start::passes_over(cause)
+                    && let Some(account) = &launch.account
+                {
+                    attempt.excluded.insert(account.account_id.clone());
+                }
+            })?;
         let _order = operations.lock().expect("role operations poisoned");
         let before = seen.take();
         let turn = repository_turn(service, store, &args.project_id)?;

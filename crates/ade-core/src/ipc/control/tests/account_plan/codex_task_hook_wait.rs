@@ -1950,6 +1950,18 @@ impl OrderAtTheBound {
         self.core.service().pty.test_retry_codex_task_start(self.op);
     }
 
+    /// A look that ends with the order waiting for its next one.
+    async fn looks_and_waits_on(&self) {
+        let service = self.core.service();
+        let (passes, _) = service.pty.test_codex_task_attempt(self.op).unwrap();
+        service.pty.test_retry_codex_task_start(self.op);
+        wait("the look that leaves the order waiting", || {
+            let (seen, next) = service.pty.test_codex_task_attempt(self.op)?;
+            (seen > passes && next.is_some()).then_some(())
+        })
+        .await;
+    }
+
     async fn assert_starts_once(&mut self) {
         assert_held_order_starts_once(
             &self.core,
@@ -2028,6 +2040,33 @@ async fn a_second_account_with_room_in_the_plan_takes_the_waiting_order_once() {
         .mutation("agent.start", order.args.clone(), order.op)
         .await;
     assert_account(ok(&replay), &second);
+}
+
+/// Event: the plan's order waits at the bound, and the second account that joins the plan has room
+/// but ADE's hooks are not approved in its folder. That account is passed over: the order keeps
+/// waiting, and after the reset it starts on the first account, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_account_without_approved_hooks_is_passed_over_and_the_order_keeps_waiting() {
+    let mut order = OrderAtTheBound::held(true).await;
+    order.release_at(99);
+    order.waits("no_eligible_option", "retry_at").await;
+
+    let second = Account::create_codex(&mut order.owner, "codex-second").await;
+    second.catalogue(&["gpt-6.2-sol"]);
+    second.reading(&order.core, 40, now() + FIVE_HOURS);
+    let both = [(&order.account, None), (&second, None)];
+    plan(&order.core, &order.project, &both, &[], false);
+    order.looks_and_waits_on().await;
+    order.waits("no_eligible_option", "retry_at").await;
+
+    order.reset_window();
+    order.look();
+    order.assert_starts_once().await;
+    let replay = order
+        .owner
+        .mutation("agent.start", order.args.clone(), order.op)
+        .await;
+    assert_account(ok(&replay), &order.account);
 }
 
 /// Event: the person cancels the order while it waits for the reset. Nothing starts when the window

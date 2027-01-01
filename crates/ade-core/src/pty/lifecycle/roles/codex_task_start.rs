@@ -22,6 +22,7 @@ const PROOF_RETRY_DEADLINE: Duration = Duration::from_secs(10);
 const RETRY_PAUSE: Duration = Duration::from_secs(2);
 const PROOF_BACKGROUND_PAUSE: Duration = Duration::from_secs(30);
 const PROOF_UNAVAILABLE: &str = "codex_hook_proof_unavailable";
+const PASSED_OVER: &str = "codex_hooks_unapproved_elsewhere";
 const PROOF_RETRIES: u8 = 2;
 const RELEASE_RETRIES: u8 = 30;
 const LIMIT_RETRIES: u8 = 3;
@@ -89,6 +90,22 @@ impl RoomWait {
             since: now(),
             next_read: Instant::now() + ROOM_READING_PAUSE,
         }
+    }
+
+    /// The wait that the stored refusal tells of, for the first look after a restart of the core.
+    fn stored(start: &HeldStart) -> Option<Self> {
+        let blocker = start
+            .blocker
+            .as_ref()
+            .filter(|blocker| stored_room(blocker))?;
+        let named = blocker.details.get("account_id").and_then(Value::as_str);
+        Some(Self {
+            accounts: (named.or(start.account_id.as_deref()).map(str::to_owned))
+                .into_iter()
+                .collect(),
+            since: now(),
+            next_read: Instant::now() + ROOM_READING_PAUSE,
+        })
     }
 
     /// Whether one of the accounts was read after the refusal and the reading has room.
@@ -199,8 +216,11 @@ pub(super) fn check(
         None,
     ) {
         proof::Proof::Current => return Ok(None),
-        // The order was held for another folder's hooks. It is ordered again for this one.
-        proof::Proof::Different { .. } | proof::Proof::NoAnswer if moved => return Err(changed()),
+        // ADE's hooks are not approved in the other account's folder. The start passes that
+        // account over, and the order keeps its wait for the first one.
+        proof::Proof::Different { .. } | proof::Proof::NoAnswer if moved => {
+            return Err(passed_over());
+        }
         proof::Proof::Different { .. } if retry.is_some() => return Err(pending(None)),
         proof::Proof::NoAnswer if retry.is_some() => return Err(proof_unavailable()),
         proof::Proof::Different { answered } => (HeldState::Waiting, answered),
@@ -304,6 +324,20 @@ fn proof_unavailable() -> Failure {
         true,
         json!({"reason":PROOF_UNAVAILABLE}),
     )
+}
+
+fn passed_over() -> Failure {
+    error(
+        ErrorCode::NotReady,
+        "adehq has no permission in the folder of the other account. The start is waiting.",
+        true,
+        json!({"reason":PASSED_OVER}),
+    )
+}
+
+/// The plan gave a waiting order an account in whose folder ADE's hooks are not approved.
+pub(super) fn passes_over(cause: &Failure) -> bool {
+    cause.details.get("reason").and_then(Value::as_str) == Some(PASSED_OVER)
 }
 
 pub(in crate::pty::lifecycle) fn has_proof_blocker(start: &HeldStart) -> bool {
@@ -553,7 +587,7 @@ fn without_room(cause: &Failure) -> bool {
 }
 
 /// How long until the time that the refusal names, when it names one that has not passed.
-fn known_time(cause: &Failure, at: i64) -> Option<Duration> {
+fn known_time<C>(cause: &crate::wire::common::Error<C>, at: i64) -> Option<Duration> {
     ["retry_at", "resets_at"]
         .iter()
         .filter_map(|key| cause.details.get(*key).and_then(Value::as_str))
@@ -561,6 +595,15 @@ fn known_time(cause: &Failure, at: i64) -> Option<Duration> {
         .filter_map(|time| u64::try_from(time.saturating_sub(at)).ok())
         .find(|wait| *wait > 0)
         .map(Duration::from_millis)
+}
+
+/// Whether a stored refusal is one that an order waits out for room. The row keeps the reason and
+/// the time of a refusal and not its candidates, so every passing refusal of the plan for want of
+/// an account counts.
+fn stored_room(blocker: &crate::wire::common::Error) -> bool {
+    let reason = blocker.details.get("reason").and_then(Value::as_str);
+    blocker.retryable
+        && reason.is_some_and(|reason| full(reason) || reason == crate::pick::NO_ELIGIBLE_OPTION)
 }
 
 fn has_unread_candidate(cause: &Failure, account: Option<&str>) -> bool {
@@ -794,7 +837,14 @@ impl Manager {
             .codex_task_orders
             .lock()
             .expect("Codex starts poisoned");
+        // The core restarted while the order waited for room: the wait is read from the row.
+        let restored = (!runtime.contains_key(op))
+            .then(|| RoomWait::stored(&start))
+            .flatten();
         let order = runtime.entry(op.clone()).or_default();
+        if restored.is_some() {
+            order.room_wait = restored;
+        }
         if order.next_attempt.is_some_and(|at| at > Instant::now()) {
             // An order that waits for room looks sooner only when a newer reading shows room.
             let Some(room) = order
@@ -989,8 +1039,25 @@ impl Manager {
             {
                 Ok(())
             }
+            Err(cause) if passes_over(&cause) => {
+                self.keep_room_wait(&start);
+                Ok(())
+            }
             Err(cause) => self.record_blocker(service, store, &start, StartFailure::Release(cause)),
         }
+    }
+
+    /// No account of the plan can take the order at this look. It keeps the reason that it shows
+    /// and looks again by the pause of that refusal.
+    fn keep_room_wait(&self, start: &HeldStart) {
+        let blocker = start.blocker.as_ref();
+        let known = blocker.and_then(|blocker| known_time(blocker, now()));
+        let mut runtime = self
+            .codex_task_orders
+            .lock()
+            .expect("Codex starts poisoned");
+        let order = runtime.entry(start.op_id.clone()).or_default();
+        ReleaseRetry::UntilRoom(known).next(order, Instant::now());
     }
 
     fn delay_codex_proof(&self, op: &str) -> bool {
@@ -1538,5 +1605,76 @@ mod retry_tests {
             json!({"reason":"billing_unverified", "account_id":"a"}),
         );
         assert!(waits(&unusable).is_none());
+    }
+
+    /// The core restarts while an order waits for room. Its first look reads the wait from what
+    /// the row kept of the refusal: the reason and the time, without the candidates.
+    #[test]
+    fn a_stored_refusal_for_room_is_a_wait_for_room_after_a_restart() {
+        let at = 1_800_000_000_000;
+        let reset = crate::supervisor::timestamp(at + 3_600_000);
+        let stored = |lasting: bool, details: Value| {
+            let mut kept = refusal(ErrorCode::NoAccount, !lasting, details);
+            kept.details.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "reason" | "account_id" | "until" | "resets_at" | "retry_at"
+                )
+            });
+            crate::pty::wire_failure(kept)
+        };
+
+        let plan = stored(
+            false,
+            json!({"reason":"no_eligible_option", "retry_at":reset,
+                "candidates":[{"account_id":"a", "reasons":["no_room"]}]}),
+        );
+        assert!(stored_room(&plan));
+        assert_eq!(known_time(&plan, at), Some(Duration::from_secs(3_600)));
+        // The plan's refusal without a known time waits by the long pause.
+        let untimed = stored(false, json!({"reason":"no_eligible_option"}));
+        assert!(stored_room(&untimed));
+        assert_eq!(known_time(&untimed, at), None);
+        for reason in [
+            "no_room",
+            "project_threshold_reached",
+            "vendor_limit_reached",
+        ] {
+            let named = stored(
+                false,
+                json!({"reason":reason, "account_id":"a", "resets_at":reset}),
+            );
+            assert!(stored_room(&named), "{reason}");
+            assert_eq!(known_time(&named, at), Some(Duration::from_secs(3_600)));
+        }
+
+        // A refusal that asks for a new order is no wait, whatever its reason.
+        assert!(!stored_room(&stored(
+            true,
+            json!({"reason":"no_eligible_option"})
+        )));
+        // Nor is a wait for something other than room.
+        for reason in [
+            super::super::super::managed_plan::PAUSED,
+            "account_held",
+            "sign_in_check",
+            "limits_unknown",
+            PROOF_UNAVAILABLE,
+        ] {
+            assert!(
+                !stored_room(&stored(false, json!({"reason":reason}))),
+                "{reason}"
+            );
+        }
+    }
+
+    /// An account of the plan in whose folder ADE's hooks are not approved is passed over, and
+    /// the refusal that says so is no reason of its own to count or to end the order.
+    #[test]
+    fn an_account_without_approved_hooks_is_passed_over() {
+        assert!(passes_over(&passed_over()));
+        assert!(!passes_over(&changed()));
+        assert!(!passes_over(&proof_unavailable()));
+        assert!(!passes_over(&pending(None)));
     }
 }
