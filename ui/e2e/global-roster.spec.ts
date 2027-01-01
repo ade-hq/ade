@@ -744,7 +744,12 @@ async function addCore(
     ],
     roles: roles.map(roleOf),
     accounts: [
-      claudeAccount,
+      options.coverStoppedPayers
+        ? {
+            ...claudeAccount,
+            sign_in: { ...claudeAccount.sign_in, method: "claude.ai" },
+          }
+        : claudeAccount,
       codexAccount,
       ...(options.holdMissingAccount ? [] : [qwenAccount]),
       longAccount,

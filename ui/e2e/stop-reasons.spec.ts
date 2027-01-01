@@ -20,21 +20,14 @@ import type {
 import { expectColumns } from "./support/columns";
 import { shot } from "./support/core-build";
 import {
-  accounts,
   addControlCore,
   ago,
   ahead,
   leadRole,
-  mainAccount,
   roles,
   teamId,
   terminals,
 } from "./support/control-core";
-import {
-  addLateAnswers,
-  answerWith,
-  releaseAnswers,
-} from "./support/late-answer";
 import { nothingWaits } from "./support/waiting-core";
 
 type Language = "ru" | "en";
@@ -926,35 +919,8 @@ for (const [language, width] of [
   test(`a stop that adehq made says why and what follows, ${at}`, async ({
     page,
   }, info) => {
-    const height = width === 390 ? 2600 : 1500;
-    await page.setViewportSize({ width, height });
-    await page.addInitScript(
-      (value) => localStorage.setItem("ade.ui.language.v1", value),
-      language,
-    );
-    const covered = {
-      ...accounts.find(({ id }) => id === mainAccount)!,
-      overage: "none" as const,
-    };
-    const { setup, listed } = world(language, ownStops);
-    await addLateAnswers(page, "account.resolve");
-    await addControlCore(page, {
-      available: true,
-      sessions: [],
-      consents: [],
-      roles: listed,
-      accounts: accounts.map((account) =>
-        account.id === covered.id ? covered : account,
-      ),
-      ...setup,
-    });
-    await page.goto(`/?project=${teamId}&tab=agents`);
-    await expect(page.locator("[data-ui-ready]")).toBeVisible();
-    await answerWith(page, "account.resolve", {
-      binding: terminals[0]!.accounts![0],
-      account: covered,
-    });
-    await releaseAnswers(page);
+    const height = width === 390 ? 3200 : 1900;
+    await open(page, language, width, height, "agents", ownStops);
     for (const [n, stop] of ownStops.entries()) {
       const line = rosterLine(page, n);
       await expect(line).toHaveText(pattern(stop.words[language], true));
