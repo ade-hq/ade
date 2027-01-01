@@ -1300,6 +1300,16 @@ mod tests {
     }
 
     fn assert_migration_backups(store: &Store, expected: &[(u64, u64)]) -> Vec<PathBuf> {
+        assert_migration_backups_with_gone(store, expected, &[])
+    }
+
+    /// `gone`: the versions whose copies the keeping rule has removed (core-ipc.md 6.4). Their
+    /// records stay, and their files must not be there.
+    fn assert_migration_backups_with_gone(
+        store: &Store,
+        expected: &[(u64, u64)],
+        gone: &[u64],
+    ) -> Vec<PathBuf> {
         let records: Vec<_> = store
             .connection
             .prepare("SELECT path, from_version, to_version FROM backups ORDER BY rowid")
@@ -1330,7 +1340,11 @@ mod tests {
                 let path = directory.join(name);
                 assert_eq!(path.parent(), Some(directory.as_path()));
                 assert_eq!(backup_version(&path), Some(*from));
-                assert_eq!(verify_backup(&path, Some(*from)).unwrap(), Verdict::Valid);
+                if gone.contains(from) {
+                    assert!(!file_exists(&path).unwrap());
+                } else {
+                    assert_eq!(verify_backup(&path, Some(*from)).unwrap(), Verdict::Valid);
+                }
                 path
             })
             .collect();
@@ -1339,7 +1353,12 @@ mod tests {
             .map(|entry| entry.unwrap().path())
             .collect();
         actual.sort();
-        let mut recorded = paths.clone();
+        let mut recorded: Vec<_> = records
+            .iter()
+            .zip(&paths)
+            .filter(|((_, from, _), _)| !gone.contains(from))
+            .map(|(_, path)| path.clone())
+            .collect();
         recorded.sort();
         assert_eq!(actual, recorded);
         let status = store.status().unwrap();
@@ -2589,7 +2608,8 @@ mod tests {
         );
         assert!(profile_rows(&upgraded.connection, STOPS).is_empty());
 
-        let copies = assert_migration_backups(
+        // Seven copies are more than the first and the five newest, so the copy of 47 is gone.
+        let copies = assert_migration_backups_with_gone(
             &upgraded,
             &[
                 (46, 47),
@@ -2600,6 +2620,7 @@ mod tests {
                 (51, 52),
                 (52, 53),
             ],
+            &[47],
         );
         let backup = connect(&copies[0], OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         assert_table_rows(&backup, 46, &old_rows);
@@ -2611,7 +2632,7 @@ mod tests {
         let reopened = Store::open(paths, &guard).unwrap();
         assert_table_rows(&reopened.connection, 53, &upgraded_rows);
         assert_eq!(
-            assert_migration_backups(
+            assert_migration_backups_with_gone(
                 &reopened,
                 &[
                     (46, 47),
@@ -2621,7 +2642,8 @@ mod tests {
                     (50, 51),
                     (51, 52),
                     (52, 53)
-                ]
+                ],
+                &[47],
             ),
             copies
         );
