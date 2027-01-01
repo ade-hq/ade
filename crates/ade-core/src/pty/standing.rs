@@ -94,14 +94,19 @@ impl SignedIn {
     pub(super) fn answered(service: &Service, row: &AccountRecord, before: Mark) -> Self {
         Self {
             // Where the settings name a token the client names no plan, so its answer has no mark.
-            mark: (service.accounts.proofs.plan_mark(row)).unwrap_or(before),
+            mark: if recovery_payer::scoped() {
+                before
+            } else {
+                service.accounts.proofs.plan_mark(row).unwrap_or(before)
+            },
             folder: row.file_id.clone(),
         }
     }
 
-    /// Whether another sign-in in its place would show.
+    /// Whether another sign-in in its place would show. On macOS the client keeps it in the keychain,
+    /// where adehq does not look.
     pub(super) fn is_seen(&self) -> bool {
-        self.mark != Mark::Elsewhere
+        !recovery_payer::scoped()
     }
 
     /// Whether the account still has it. Only the files are looked at, so this may run under a lock.
