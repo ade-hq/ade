@@ -1223,6 +1223,22 @@ impl QueuedTask {
         next.open();
     }
 
+    /// The cards of the project, whatever their state.
+    async fn cards(&mut self) -> Vec<Value> {
+        let project = json!({"project_id": self.scene.pair.project});
+        let list = self.scene.owner.req("control.approval.list", project).await;
+        ok(&list)["approvals"].as_array().unwrap().clone()
+    }
+
+    /// What a person's yes to the task is bound to: it changes when that yes is used up or
+    /// taken back.
+    fn approval_revision(&self) -> String {
+        let revision = "SELECT approval_revision FROM task_dispatch_queue WHERE op_id = ?1";
+        (self.scene.core.db())
+            .query_row(revision, [self.op.as_str().unwrap()], |row| row.get(0))
+            .unwrap()
+    }
+
     /// Whether the project's yes to a copy onto the other account stands.
     fn copy_approved(&self) -> bool {
         let scene = &self.scene;
@@ -1457,6 +1473,129 @@ async fn a_task_is_not_copied_to_an_account_whose_login_changed_after_the_yes() 
         "the project's yes outlived the login that it was given for"
     );
     queued.waits_stopped().await;
+}
+
+/// ADE-1143: the worker's own account may charge extra, so a person was asked for the task there
+/// and said yes. The room of that account is gone before the start. That yes names the worker's
+/// own account: the task is not taken to another one with it. The card stays approved, the task
+/// stays bound to it, and no conversation is written into the other account's home.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_with_a_yes_for_its_own_account_is_not_taken_to_another() {
+    let mut queued = QueuedTask::stopped_without_room().await;
+    let scene = &mut queued.scene;
+    let charges = json!({"account_id": scene.pair.first.id, "overage": "unknown"});
+    ok(&scene.owner.req("account.update", charges).await);
+    // Room is back on the worker's own account, and the queue asks a person before it starts.
+    scene.pair.first.reading(&scene.core, 20, scene.reset);
+    let began = Instant::now();
+    let card = loop {
+        let asked = (queued.cards().await.into_iter())
+            .find(|card| card["state"] == "pending" && card["op"] == "task.dispatch");
+        if let Some(card) = asked {
+            break card;
+        }
+        assert_no_launch(&queued.scene.core);
+        let entry = queued.entry().await;
+        assert_eq!(entry["state"], "queued", "{entry}");
+        assert!(
+            began.elapsed() < 2 * BOUND,
+            "the scene's question about the worker's own account never came: {entry}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let scene = &mut queued.scene;
+    assert_eq!(card["reasons"], json!(["overage_account"]), "{card}");
+    let terms = &card["subject"]["terms"];
+    assert_eq!(terms["account_id"], scene.pair.first.id, "{card}");
+    // The room is gone again before the person answers.
+    scene.pair.first.reading(&scene.core, 98, scene.reset);
+    let yes = json!({"approval_id": card["id"], "decision": "approve"});
+    let decided = scene.owner.req("control.approval.decide", yes).await;
+    assert_eq!(ok(&decided)["approval"]["state"], "approved", "{decided}");
+    let began = Instant::now();
+    loop {
+        assert_no_launch(&queued.scene.core);
+        let entry = queued.entry().await;
+        assert_eq!(entry["state"], "queued", "{entry}");
+        let details = &entry["error"]["details"];
+        if details["account_id"] == queued.scene.pair.first.id && details["limit_percent"] == 98 {
+            break;
+        }
+        assert!(
+            began.elapsed() < 2 * BOUND,
+            "the scene's task with a yes never waited for room again: {entry}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let bound_to = queued.approval_revision();
+
+    queued
+        .tries_and_leaves_the_other_account_alone(|scene| {
+            scene.pair.second.reading(&scene.core, 20, scene.reset);
+        })
+        .await;
+    let cards = queued.cards().await;
+    let state = (cards.iter())
+        .find(|one| one["id"] == card["id"])
+        .map(|one| one["state"].clone());
+    assert_eq!(
+        state,
+        Some(json!("approved")),
+        "the person's yes for the worker's own account was taken back: {cards:?}"
+    );
+    assert_eq!(
+        queued.approval_revision(),
+        bound_to,
+        "the task is no longer bound to the person's yes"
+    );
+    let entry = queued.entry().await;
+    assert_eq!(entry["state"], "queued", "{entry}");
+    let details = &entry["error"]["details"];
+    assert_eq!(details["account_id"], queued.scene.pair.first.id, "{entry}");
+    assert_eq!(details["limit_percent"], 98, "{entry}");
+    assert_eq!(queued.scene.generations(), [1]);
+}
+
+/// ADE-1143: the plan ranks an account of another client ahead of the second Claude account,
+/// and both have room. The conversation is one of Claude Code, which no other client can take
+/// up: the task goes out on the second Claude account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_goes_out_on_the_next_account_of_the_conversations_own_client() {
+    let mut queued = QueuedTask::stopped_without_room().await;
+    let scene = &mut queued.scene;
+    let codex = fake_codex(&scene.core);
+    let other = Account::register(
+        &scene.core,
+        &mut scene.owner,
+        "codex",
+        AccountClient::Codex,
+        false,
+    )
+    .await;
+    other.catalogue(&["gpt-6.2-sol"]);
+    other.reading(&scene.core, 20, scene.reset);
+    scene.pair.second.reading(&scene.core, 20, scene.reset);
+    let ranked = [
+        (&scene.pair.first, None),
+        (&other, None),
+        (&scene.pair.second, None),
+    ];
+    plan(&scene.core, &scene.pair.project, &ranked, &[], true);
+
+    let launch = queued.starts().await;
+    let scene = &queued.scene;
+    assert_resume(&launch, &scene.pair.second, &scene.role.launch);
+    assert!(
+        launch.args.last().unwrap().contains(BOUND_BRIEF),
+        "{:?}",
+        launch.args
+    );
+    queued.admitted_once().await;
+    assert_eq!(queued.scene.generations(), [1, 2]);
+    assert!(
+        codex.try_recv().is_err(),
+        "the other client was started for a conversation of Claude Code"
+    );
 }
 
 /// ADE-1143: the plan names the other account for the stopped worker, and its room is gone before
