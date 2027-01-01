@@ -533,10 +533,21 @@ struct QueuedTask {
 
 impl QueuedTask {
     /// The worker rests after one turn while its account reads `used` percent of the window that
-    /// ends at the scene's reset. The other account keeps its room.
+    /// ends at the scene's reset. The other account keeps its room. Nothing proves that the
+    /// vendor charges no extra on the worker's account.
     async fn given(moves: bool, used: u8) -> Self {
+        Self::given_with(moves, used, false).await
+    }
+
+    /// With `proved_off` Claude itself says in a fresh reading that extra usage is off on the
+    /// worker's account, which lifts the default start bound to the vendor's stop.
+    async fn given_with(moves: bool, used: u8, proved_off: bool) -> Self {
         // A minute of the queue lasts 600 ms here.
-        let mut core = looks_often("recovery_retry_ms = 100\n");
+        let mut core = looks_often(if proved_off {
+            "recovery_retry_ms = 100\nreading_min_interval_ms = 1\n"
+        } else {
+            "recovery_retry_ms = 100\n"
+        });
         let vendor = (!moves).then(|| with_readings(&mut core));
         let mut scene = Scene::with_core(core).await;
         if let Some(vendor) = &vendor {
@@ -567,6 +578,43 @@ impl QueuedTask {
             vendor.says(used, scene.reset);
         }
         scene.at_ceiling(used).await;
+        if proved_off {
+            let vendor = vendor.as_ref().expect("a project that waits");
+            // The client has been updated since the accounts were added, and its full reply
+            // carries the charge switch beside the same window.
+            vendor.updated.store(true, Ordering::SeqCst);
+            *vendor.charge_windows.lock().unwrap() = Some((used.into(), scene.reset));
+            crate::ipc::control::tests::account_plan::standing::extra_usage::extra_usage_for(
+                vendor,
+                &mut scene.owner,
+                &scene.pair.first,
+                false,
+            )
+            .await;
+            let listed = scene.owner.req("account.list", json!({})).await;
+            let row = ok(&listed)["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == scene.pair.first.id)
+                .unwrap();
+            assert!(
+                row["limits"]["windows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|window| {
+                        window["name"] == "five_hour"
+                            && window["used_percent"].as_f64() == Some(f64::from(used))
+                    }),
+                "{row}"
+            );
+        }
+        assert_eq!(
+            Self::extra_usage_proved_off(&scene),
+            proved_off,
+            "the scene's proof that the vendor charges no extra"
+        );
 
         let created = lead
             .mutation(
@@ -592,6 +640,17 @@ impl QueuedTask {
             task,
             op,
         }
+    }
+
+    /// Whether the vendor's own fresh answer proves extra usage off on the worker's account.
+    fn extra_usage_proved_off(scene: &Scene) -> bool {
+        let row = store(&scene.core)
+            .lock()
+            .unwrap()
+            .account(&scene.pair.first.id)
+            .unwrap()
+            .unwrap();
+        row.vendor_off(now()).is_some()
     }
 
     async fn entry(&mut self) -> Value {
@@ -753,4 +812,33 @@ async fn a_queued_task_at_the_threshold_waits_where_the_project_waits() {
     let mut queued = QueuedTask::given(false, 99).await;
     queued.waits_at(99).await;
     queued.goes_out_once_with_room().await;
+}
+
+/// ADE-1143: where Claude proves extra usage off, the default start bound is lifted to the vendor's
+/// stop. The task goes out at once on the same account, in a project that waits as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_task_at_the_bound_goes_out_at_once_where_extra_usage_is_proved_off() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        println!("Claude Code quota probing is unavailable on this platform");
+        return;
+    }
+    let mut queued = QueuedTask::given_with(false, 98, true).await;
+    let scene = &queued.scene;
+    let launch = scene
+        .core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the queued task starts its worker without a wait");
+    assert_resume(&launch, &scene.pair.first, &scene.role.launch);
+    assert!(
+        launch.args.last().unwrap().contains(BOUND_BRIEF),
+        "{:?}",
+        launch.args
+    );
+    wait("the queued task starts generation 2", || {
+        terminal_generation(&scene.core, &scene.role.terminal, 2)
+    })
+    .await;
+    queued.admitted_once().await;
+    assert!(queued.scene.moves().is_empty());
 }

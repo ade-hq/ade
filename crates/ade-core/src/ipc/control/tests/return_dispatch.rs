@@ -978,6 +978,19 @@ mod at_the_bound {
             work.queue(&mut planner.lead_client, op, AGAIN).await;
             let reset = (now() / 1000 + 3600) * 1000;
             reading(&core, &pair.first.id, USED, reset);
+            // Nothing proves that the vendor charges no extra here, so the default bound stands.
+            let proved_off = core
+                .service()
+                .store_handle()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .account(&pair.first.id)
+                .unwrap()
+                .unwrap()
+                .vendor_off(now())
+                .is_some();
+            assert!(!proved_off, "the scene must not prove extra usage off");
             work.end_turn().await;
             Self {
                 core,
