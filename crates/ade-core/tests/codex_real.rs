@@ -393,6 +393,10 @@ fn linked_history(
 fn codex_silent_resume_stays_pending_through_passive_terminal_reports() {
     let mut bench = Bench::start();
     let project = bench.core.project("silent-resume");
+    bench.core.read(
+        "project.set_agent_mode",
+        json!({"project_id": project, "mode": "team"}),
+    );
     let started = bench.core.write(
         "agent.start",
         json!({"project_id":project,"role":{"key":"pm","title":"PM"},
