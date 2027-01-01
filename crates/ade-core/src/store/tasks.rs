@@ -1253,23 +1253,30 @@ impl Store {
         journal::review_round(&self.connection, task)
     }
 
+    /// The rounds of this opening that are taken: answered, or given out and not answered yet.
     pub(crate) fn task_used_review_rounds(&self, task: &TaskRecord) -> Result<u64, StoreError> {
-        self.task_review_rounds_in_opening(&task.summary.id)
+        self.task_review_rounds_in_opening(&task.summary.id, false)
     }
 
-    fn task_review_rounds_in_opening(&self, id: &str) -> Result<u64, StoreError> {
+    /// The rounds of this opening that somebody answered, for a close. A round in which one part
+    /// was answered is one, and a review that nobody answered is none.
+    pub(crate) fn task_answered_review_rounds(&self, task: &TaskRecord) -> Result<u64, StoreError> {
+        self.task_review_rounds_in_opening(&task.summary.id, true)
+    }
+
+    fn task_review_rounds_in_opening(&self, id: &str, answered: bool) -> Result<u64, StoreError> {
         unsigned(self.connection.query_row(
             "SELECT
                (SELECT count(DISTINCT json_extract(a.review_slot, '$.number'))
                 FROM task_assignments a
                 WHERE a.task_id = t.id AND json_extract(a.review_slot, '$.opening') = t.opened_at
-                  AND (a.ended_at IS NULL OR EXISTS
+                  AND ((NOT ?2 AND a.ended_at IS NULL) OR EXISTS
                        (SELECT 1 FROM review_receipts r WHERE r.assignment_id = a.id)))
                + (SELECT count(*) FROM review_receipts r WHERE r.task_id = t.id AND r.at >= t.opened_at
                   AND NOT EXISTS (SELECT 1 FROM task_assignments a
                                   WHERE a.id = r.assignment_id AND a.review_slot IS NOT NULL))
              FROM tasks t WHERE t.id = ?1",
-            [id],
+            params![id, answered],
             |row| row.get::<_, i64>(0),
         )?)
     }

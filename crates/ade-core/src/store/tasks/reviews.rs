@@ -312,9 +312,13 @@ impl Store {
         )
     }
 
+    /// Whether the list has a review to show for the task, as its page does: an answer, or a
+    /// review that is given out now and has none yet.
     pub(crate) fn task_has_reviews(&self, task_id: &str) -> Result<bool, StoreError> {
         Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM review_receipts WHERE task_id = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM review_receipts WHERE task_id = ?1)
+                 OR EXISTS(SELECT 1 FROM task_assignments
+                           WHERE task_id = ?1 AND purpose = 'review' AND ended_at IS NULL)",
             [task_id],
             |row| row.get(0),
         )?)
@@ -436,7 +440,7 @@ impl Store {
         Ok(Reviews {
             slots,
             review_terms: terms.into_iter().collect(),
-            rounds_used: self.task_review_rounds_in_opening(task_id)?,
+            rounds_used: self.task_review_rounds_in_opening(task_id, false)?,
             receipts,
             findings: result.into_values().collect(),
             verifications: read_many(

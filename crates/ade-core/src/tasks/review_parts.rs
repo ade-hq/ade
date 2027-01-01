@@ -561,12 +561,14 @@ pub(crate) fn admit(
                         &format!("Name review part {} for {path}", scope.spec.scope,),
                     ));
                 }
-                if next.is_none() {
-                    return Err(invalid(
-                        "/args/review_plan",
-                        &format!("Name review part {}", scope.spec.scope),
-                    ));
-                }
+            }
+            // A report has no paths to miss: a part that no approval of this version carries
+            // stays in the plan by its name, or nobody would read it.
+            if next.is_none() {
+                return Err(invalid(
+                    "/args/review_plan",
+                    &format!("Name review part {}", scope.spec.scope),
+                ));
             }
         }
     }

@@ -6,7 +6,9 @@ use crate::{
     ipc::{Caller, error, internal},
     store::{
         Millis, Store,
-        tasks::{TaskJournalEntry, TaskMutation, TaskRecord, TaskWrite, millis},
+        tasks::{
+            CloseEvidence, Reviews, TaskJournalEntry, TaskMutation, TaskRecord, TaskWrite, millis,
+        },
     },
     supervisor::timestamp,
     wire::tasks::*,
@@ -42,6 +44,74 @@ pub(crate) fn close(
         at,
     )?;
     Ok(mutation)
+}
+
+/// What accepted the whole of the work at a close without a merge receipt: a whole review, or a
+/// split in which every part stands, by the rule of the merge check. The approval or the
+/// verification of one part accepts nothing. A split that was called off gives an older whole
+/// approval back only for the same subject.
+fn accepted_whole(
+    task: &TaskRecord,
+    journal: &Reviews,
+    evidence: &CloseEvidence,
+    covers: impl Fn(&TaskSubject) -> bool,
+) -> Option<TaskCloseAccepted> {
+    let by_review = |receipt: &TaskReviewReceipt| TaskCloseAccepted {
+        by: TaskCloseAcceptedBy::Review,
+        receipt_id: receipt.id.clone(),
+    };
+    let by_lead = |verification: &TaskFixVerification| TaskCloseAccepted {
+        by: TaskCloseAcceptedBy::Lead,
+        receipt_id: verification.id.clone(),
+    };
+    match journal.latest_slot(task) {
+        Some(slot) if slot.called_off => {
+            let mut answered = journal
+                .receipts
+                .iter()
+                .rev()
+                .filter(|receipt| millis(&receipt.at).is_ok_and(|at| at >= task.opened_at));
+            let subject = answered
+                .find(|receipt| covers(&receipt.subject))
+                .map(|receipt| &receipt.subject)?;
+            journal
+                .merge_review(task, subject)
+                .filter(|_| journal.called_off_refusal(task, subject).is_none())
+                .map(by_review)
+        }
+        Some(slot) if slot.split() => {
+            if !covers(&slot.subject) {
+                return None;
+            }
+            // The subject is the one of the round, so no file list is read.
+            let round = slot
+                .outcome(journal, &slot.subject, || Err(internal()))
+                .ok()?;
+            if round.reason.is_some() {
+                return None;
+            }
+            let verified = round.parts.iter().find_map(|part| part.verification);
+            verified
+                .map(by_lead)
+                .or_else(|| round.parts.last().map(|part| by_review(part.receipt)))
+        }
+        _ => {
+            let last = evidence.reviews.last();
+            let verified = evidence.verified.as_ref().filter(|verification| {
+                last.is_some_and(|(id, _, _)| id == &verification.review_id)
+                    && covers(&verification.subject)
+            });
+            verified.map(by_lead).or_else(|| {
+                last.filter(|(_, verdict, subject)| {
+                    *verdict == TaskVerdict::Approve && covers(subject)
+                })
+                .map(|(id, _, _)| TaskCloseAccepted {
+                    by: TaskCloseAcceptedBy::Review,
+                    receipt_id: id.clone(),
+                })
+            })
+        }
+    }
 }
 
 pub(crate) fn close_with_receipt(
@@ -110,17 +180,15 @@ pub(crate) fn close_with_receipt(
     };
     let manual_merge = args.outcome == TaskOutcome::Merged && merge.is_none();
     let is_report = task.summary.head.is_none() && task.summary.report_id.is_some();
-    let journal = if manual_merge && is_report {
-        let journal = store
-            .task_reviews(&task.summary.id)
-            .map_err(|_| internal())?;
-        if let Some(hold) = journal.review_hold(task) {
-            return Err(reviews::hold_refusal(task, &hold));
-        }
-        Some(journal)
-    } else {
-        None
-    };
+    let journal = store
+        .task_reviews(&task.summary.id)
+        .map_err(|_| internal())?;
+    if manual_merge
+        && is_report
+        && let Some(hold) = journal.review_hold(task)
+    {
+        return Err(reviews::hold_refusal(task, &hold));
+    }
     if !outstanding.is_empty() && args.withdraw != Some(true) {
         return Err(error(
             TaskErrorCode::TaskBusy.into(),
@@ -184,27 +252,14 @@ pub(crate) fn close_with_receipt(
         TaskSubject::Report { sha256, .. } => report_sha.as_ref() == Some(sha256),
     };
     let last_review = evidence.reviews.last();
-    let mut accepted =
-        if let Some(receipt) = &receipt {
-            receipt.accepted.clone()
-        } else if let Some(verification) = evidence.verified.as_ref().filter(|v| {
-            last_review.is_some_and(|(id, _, _)| id == &v.review_id) && covers(&v.subject)
-        }) {
-            Some(TaskCloseAccepted {
-                by: TaskCloseAcceptedBy::Lead,
-                receipt_id: verification.id.clone(),
-            })
-        } else {
-            last_review
-                .filter(|(_, verdict, subject)| *verdict == TaskVerdict::Approve && covers(subject))
-                .map(|(id, _, _)| TaskCloseAccepted {
-                    by: TaskCloseAcceptedBy::Review,
-                    receipt_id: id.clone(),
-                })
-        };
+    let mut accepted = if let Some(receipt) = &receipt {
+        receipt.accepted.clone()
+    } else {
+        accepted_whole(task, &journal, &evidence, &covers)
+    };
     let policy = reviews::policy(store, task)?;
     let was_reviewed = assignments.iter().any(|a| a.purpose == TaskPurpose::Review);
-    if let Some(journal) = journal.filter(|_| was_reviewed) {
+    if manual_merge && is_report && was_reviewed {
         let subject = super::returns::report_subject(store, task)?.ok_or_else(internal)?;
         let called_off = journal
             .latest_slot(task)
@@ -405,8 +460,9 @@ pub(crate) fn close_with_receipt(
                     .and_then(calculate_gate)
             })
     };
+    // A review that is withdrawn with this close was not answered, and is no round of it.
     let rounds = store
-        .task_used_review_rounds(task)
+        .task_answered_review_rounds(task)
         .map_err(|_| internal())?;
     let reviews = (rounds > 0 || manual_merge).then_some(rounds);
     let serious = (!evidence.reviews.is_empty()).then_some(evidence.findings.len() as u64);
