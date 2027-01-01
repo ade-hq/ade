@@ -26,6 +26,8 @@ import {
   sentTimes,
 } from "./support/late-answer";
 
+test.describe.configure({ mode: "parallel" });
+
 const defaultPolicy = JSON.parse(
   readFileSync(
     new URL(

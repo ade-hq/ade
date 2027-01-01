@@ -22,7 +22,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
-      CANDIDATE: 41ed145eea495ac5e32e2718968ecb308bafd031
+      CANDIDATE: 151ba7fb308d5a9be921f2e6bb6426bb296b2f72
       ADE_BROWSER_NIGHT: "true"
       ADE_BROWSER_TIMINGS: "1"
       ADE_BROWSER_SHARD: ${{ matrix.shard }}
