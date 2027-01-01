@@ -307,7 +307,7 @@ mod sandbox {
         let mut peer = verified_claude(&core, &started["terminal"], &first, false).await;
         idle(&core, &mut peer, &started["terminal"], &first).await;
         pair.first.reading(&core, 100, reset);
-        enforce(&core, &pair.project);
+        check_gates(&core, &pair.project);
         let away = last_launch(&core);
         assert_resume(&away, &pair.second, &first);
         let terminal = json!({"id":started["terminal"]["id"],"generation":2});
@@ -411,12 +411,14 @@ mod sandbox {
         assert_eq!(refusals.len(), 1, "{refusals:?}");
         assert_eq!(refusals[0]["code"], "spawn_failed", "{refusals:?}");
         assert_eq!(refusals[0]["terminal_id"], terminal["id"]);
-        let choices = choices.lock().unwrap();
-        assert!(!choices.is_empty());
-        assert!(
-            choices.iter().all(|account| *account == pair.first.id),
-            "{choices:?}"
-        );
+        {
+            let choices = choices.lock().unwrap();
+            assert!(!choices.is_empty());
+            assert!(
+                choices.iter().all(|account| *account == pair.first.id),
+                "{choices:?}"
+            );
+        }
         assert!(pending_failback(&core, started), "the return is still due");
         assert!(terminal_generation(&core, &terminal, 2).is_some());
         assert!(core.machine.identity_of(away.pid).is_some());
