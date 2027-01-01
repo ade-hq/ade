@@ -204,7 +204,7 @@ fn one_press_sets_the_task_step_that_a_pm_proposes() {
                 "task":{
                     "task_id":fix["id"],"key":fix["key"],
                     "before_source":"project","after_source":"task",
-                    "checks":{"mode":"none"},
+                    "checks":{"mode":"all"},"destination_checks":{"mode":"all"},
                 },
             })
         );
