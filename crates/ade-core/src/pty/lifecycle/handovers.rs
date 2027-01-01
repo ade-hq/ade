@@ -462,7 +462,7 @@ impl Manager {
         };
         let antigravity_pin = checked
             .as_mut()
-            .and_then(|plan| plan.antigravity_pin.take());
+            .and_then(|launch| launch.plan.antigravity_pin.take());
         let mut flow = {
             let _order = operations.lock().expect("role operations poisoned");
             let _turn = repository_turn(service, store, &project)?;
@@ -607,6 +607,15 @@ impl Manager {
                 _replacing: None,
                 row,
             };
+            if args.source.stands()
+                && let Err(cause) =
+                    flow.preflight_stop(&db, &role, checked.as_ref(), true, || Ok(()))
+            {
+                if let Some(process) = &process {
+                    process.writer.release_handover_hold();
+                }
+                return Err(cause);
+            }
             let decision = (flow.pick.as_ref())
                 .and_then(|pick| pick.admitted(Some(&flow.row.id), args.generation + 1));
             if let Err(cause) =
@@ -650,7 +659,7 @@ impl Manager {
         store: &SharedStore,
         args: &ManagedHandover<'_>,
         (project, id): (&str, Uuid),
-    ) -> Result<Option<LaunchPlan>> {
+    ) -> Result<Option<RoleLaunch>> {
         let (role, terminal, location, record, row) = {
             let operations = self.project_role_operations(project);
             let _order = operations.lock().expect("role operations poisoned");
@@ -718,7 +727,7 @@ impl Manager {
         if args.source.stands() || client == AccountClient::Antigravity {
             pick.pin(service, &account()?, &mut launch.plan)?;
         }
-        Ok(Some(launch.plan))
+        Ok(Some(launch))
     }
 
     pub(super) fn relaunch_handover(
@@ -938,6 +947,7 @@ impl Manager {
                 &checked.plan,
                 row.request.to.account_id.as_deref(),
             )?;
+            check_restart_sandbox(service, &db, sandbox_mode, &checked.row, &checked.plan)?;
             let decision = (picked.as_ref()).and_then(|pick| pick.admitted(None, generation + 1));
             let mut changes = vec![Change::PutHandover(&row)];
             changes.extend(managed_plan::history::changes(decision.as_ref()));
@@ -969,7 +979,7 @@ impl Manager {
             {
                 return flow.finish_failure(&mut db, internal());
             }
-            (flow, checked.plan)
+            (flow, checked)
         };
         crate::projects::create::fault::point("handover_waiting_idle");
         let result = (|| {
@@ -1223,6 +1233,33 @@ impl Flow<'_> {
         Ok(mode)
     }
 
+    fn preflight_stop(
+        &self,
+        store: &Store,
+        role: &AdapterRole,
+        checked: Option<&RoleLaunch>,
+        outgoing_running: bool,
+        recheck_account: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let mode = self.check_sandbox(store, role)?;
+        let to = &self.row.request.to;
+        if to.client == AccountClient::Codex && real_sandbox(self.service, mode) {
+            sandbox_storage_preflight(
+                self.service,
+                mode,
+                store,
+                &checked.ok_or_else(stale)?.plan,
+                to.account_id.as_deref(),
+            )?;
+        }
+        recheck_account()?;
+        if outgoing_running && real_sandbox(self.service, mode) {
+            let checked = checked.ok_or_else(stale)?;
+            check_restart_sandbox(self.service, store, mode, &checked.row, &checked.plan)?;
+        }
+        Ok(())
+    }
+
     /// The plan replaces the agent with nobody there. A person's replacement has their receipt.
     fn unattended(&self) -> bool {
         self.pick.is_some() && self.receipt.is_none()
@@ -1338,7 +1375,7 @@ impl Flow<'_> {
         }
     }
 
-    fn stop(&mut self, grace_ms: Option<u32>, checked: Option<&LaunchPlan>) -> Result<()> {
+    fn stop(&mut self, grace_ms: Option<u32>, checked: Option<&RoleLaunch>) -> Result<()> {
         crate::projects::create::fault::point("handover_stopping");
         // The project is free during the PTY close. A concurrent explicit
         // stop holds the project lock and runs after this tab's close.
@@ -1359,28 +1396,19 @@ impl Flow<'_> {
             let mut db = self.store.lock().expect("store poisoned");
             active(&db, &self.row)?;
             let to = &self.row.request.to;
-            if let Err(cause) = self
-                .check_sandbox(&db, &live_role(&db, &self.row.role_id)?)
-                .and_then(|mode| {
-                    if to.client == AccountClient::Codex && real_sandbox(self.service, mode) {
-                        sandbox_storage_preflight(
-                            self.service,
-                            mode,
-                            &db,
-                            checked.ok_or_else(stale)?,
-                            to.account_id.as_deref(),
-                        )?;
-                    }
-                    refuse_held(&db, to.account_id.as_deref())
-                })
-                .and_then(|()| match &self.pick {
+            if let Err(cause) = self.preflight_stop(
+                &db,
+                &live_role(&db, &self.row.role_id)?,
+                checked,
+                process.is_some(),
+                || {
+                    refuse_held(&db, to.account_id.as_deref())?;
                     // The outgoing agent goes on when the account no longer takes the new one.
-                    Some(pick) if !self.unattended() => {
-                        pick.recheck_admitted(self.service, &db, None).map(|_| ())
+                    if let Some(pick) = &self.pick
+                        && !self.unattended()
+                    {
+                        pick.recheck_admitted(self.service, &db, None)?;
                     }
-                    _ => Ok(()),
-                })
-                .and_then(|()| {
                     if self.receipt.is_some()
                         && let Some(id) = &self.row.request.to.account_id
                     {
@@ -1398,8 +1426,8 @@ impl Flow<'_> {
                         )?;
                     }
                     Ok(())
-                })
-            {
+                },
+            ) {
                 if let Some(process) = &process {
                     process.writer.release_handover_hold();
                 }

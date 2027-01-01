@@ -1489,3 +1489,237 @@ fn a_restart_within_the_sandbox_rebuilds_mounts_in_generation_three() {
         }
     }
 }
+
+const HANDOVER_TRANSCRIPT: &str = "Continue with the work already in this checkout.";
+
+fn mounting_handover() -> MountingRestart {
+    let case = mounting_restart();
+    let account = &case.first["terminal"]["accounts"][0]["account_id"];
+    sandbox_reading(&case.fixture, account, false, "claude_statusline");
+    let line = json!({"type":"user","message":{"content":HANDOVER_TRANSCRIPT}});
+    fs::write(case.fixture.transcript(&case.first), format!("{line}\n")).unwrap();
+    case
+}
+
+fn sandbox_handover_args(first: &Value) -> Value {
+    json!({
+        "role_id": first["role"]["id"],
+        "expect_generation": first["terminal"]["generation"],
+        "session": "new",
+        "sandbox": "worktree",
+        "handover": {"note":"skip","confirm":false},
+    })
+}
+
+fn redirect_handover_mount(case: &MountingRestart) {
+    let elsewhere = case
+        .fixture
+        ._root
+        .path()
+        .join("handover-redirected-remotes");
+    fs::create_dir(&elsewhere).unwrap();
+    ade_platform::fixture_fs::link_directory(&elsewhere, &case.common.join("logs/refs/remotes"))
+        .unwrap();
+}
+
+fn assert_handover_mount_failure(reply: Value, admitted: bool) {
+    assert_eq!(
+        reply["error"]["details"]["platform_code"], "sandbox_launch_failed",
+        "{reply}"
+    );
+    assert_eq!(
+        reply["error"]["message"], "A sandbox path was moved or redirected",
+        "{reply}"
+    );
+    failed(reply, "spawn_failed", admitted);
+}
+
+fn handover_generations_after(case: &MountingRestart, generation: i64) -> i64 {
+    let terminal = case.first["terminal"]["id"].as_str().unwrap();
+    case.fixture
+        .db()
+        .query_row(
+            "SELECT count(*) FROM generations WHERE terminal_id = ?1 AND n > ?2",
+            params![terminal, generation],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn assert_handover_source_running(case: &mut MountingRestart) {
+    case.fixture.assert_identity(&case.first, &case.first);
+    let source = &case.first["terminal"];
+    let tab = case.fixture.listed().remove(0);
+    assert_eq!(tab["state"], "running", "{tab}");
+    assert_eq!(tab["process"], source["process"], "{tab}");
+    let pid = source["process"]["pid"]
+        .as_u64()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!(case.fixture.machine.identity_of(pid).is_some());
+    assert_eq!(
+        tab["agent"]["session"]["id"],
+        source["agent"]["session"]["id"]
+    );
+    assert_eq!(tab["agent"]["session"]["verification"], "verified");
+    assert_eq!(tab["agent"]["sandbox"], "off");
+    assert_eq!(handover_generations_after(case, 1), 0);
+    assert!(case.sandbox.launches.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_handover_into_the_sandbox_refuses_a_redirected_mount_before_admission() {
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return;
+    }
+    let mut case = mounting_handover();
+    redirect_handover_mount(&case);
+    let reply = case
+        .fixture
+        .write("agent.relaunch", sandbox_handover_args(&case.first));
+
+    assert_handover_mount_failure(reply, false);
+    assert_handover_source_running(&mut case);
+    let role = case.first["role"]["id"].as_str().unwrap();
+    let handovers: i64 = case
+        .fixture
+        .db()
+        .query_row(
+            "SELECT count(*) FROM role_handovers WHERE role_id = ?1",
+            [role],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(handovers, 0);
+    let roles = ok(case.fixture.read("role.list", json!({})));
+    assert_eq!(roles["roles"][0]["sandbox"], "off");
+    assert!(roles["roles"][0]["handover"].is_null());
+}
+
+#[test]
+fn a_handover_into_the_sandbox_starts_one_successor_when_mounts_are_intact() {
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return;
+    }
+    let mut case = mounting_handover();
+    let result = ok(case
+        .fixture
+        .write("agent.relaunch", sandbox_handover_args(&case.first)));
+
+    let handover = &result["handover"];
+    assert_eq!(handover["phase"], "done", "{result}");
+    assert_eq!(handover["from"]["generation"], 1);
+    assert_eq!(handover["to"]["generation"], 2);
+    assert_eq!(handover["pack_kept"], true);
+    let id = handover["id"].as_str().unwrap();
+    let pack = case.work.join(".adehq/handover").join(id);
+    let transcript = fs::read_to_string(pack.join("transcript.md")).unwrap();
+    assert!(transcript.contains(HANDOVER_TRANSCRIPT), "{transcript}");
+
+    case.fixture.assert_identity(&case.first, &result);
+    let tab = case.fixture.listed().remove(0);
+    assert_eq!(tab["generation"], 2);
+    assert_eq!(tab["state"], "running");
+    assert_ne!(tab["process"], case.first["terminal"]["process"]);
+    assert!(tab["agent"]["session"]["id"].is_string(), "{tab}");
+    assert_ne!(
+        tab["agent"]["session"]["id"],
+        case.first["terminal"]["agent"]["session"]["id"]
+    );
+    assert_eq!(tab["agent"]["sandbox"], "worktree");
+    assert_eq!(result["role"]["sandbox"], "worktree");
+    assert_eq!(handover_generations_after(&case, 2), 0);
+
+    let launches = case.sandbox.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    for source in [case.work, case.common.join("logs/refs/remotes")] {
+        assert!(launches[0].contains(&source), "{source:?}: {launches:?}");
+    }
+}
+
+#[cfg(feature = "test-loopback")]
+struct ReleaseHandoverStop(PathBuf);
+
+#[cfg(feature = "test-loopback")]
+impl Drop for ReleaseHandoverStop {
+    fn drop(&mut self) {
+        let _ = fs::write(&self.0, b"");
+    }
+}
+
+#[cfg(feature = "test-loopback")]
+#[test]
+fn a_handover_into_the_sandbox_keeps_the_source_if_a_mount_changes_after_admission() {
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return;
+    }
+    const PAUSE: &str = "ADE_HANDOVER_MOUNT_PAUSE";
+    let point = "handover_stopping";
+    let Some(pause) = std::env::var_os(PAUSE) else {
+        let pause = tempfile::tempdir().unwrap();
+        let test = format!(
+            "{}::a_handover_into_the_sandbox_keeps_the_source_if_a_mount_changes_after_admission",
+            module_path!().split_once("::").unwrap().1,
+        );
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env(PAUSE, pause.path())
+            .env(
+                "ADE_TEST_CREATE_FAULT",
+                format!("{point}=pause:{}", pause.path().display()),
+            )
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        assert!(
+            child.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{stderr}"
+        );
+        return;
+    };
+    let pause = PathBuf::from(pause);
+    let mut case = mounting_handover();
+    let mut sender = connect_control(&case.fixture, json!({"scheme":"peer"}));
+    let release = ReleaseHandoverStop(pause.join(format!("{point}.go")));
+    write(
+        &case.fixture,
+        &mut *sender,
+        "agent.relaunch",
+        &sandbox_handover_args(&case.first),
+        None,
+        Uuid::now_v7(),
+    );
+    until("the handover stop fence", || {
+        pause
+            .join(format!("{point}.reached"))
+            .is_file()
+            .then_some(())
+    });
+    assert_handover_source_running(&mut case);
+    let roles = ok(case.fixture.read("role.list", json!({})));
+    let held = &roles["roles"][0]["handover"];
+    assert_eq!(held["phase"], "stopping", "{held}");
+    assert_eq!(held["running"], "outgoing", "{held}");
+    assert_eq!(held["input_held"], true, "{held}");
+    redirect_handover_mount(&case);
+    drop(release);
+
+    let reply = case.fixture.core.read(&mut *sender);
+    assert_handover_mount_failure(reply, true);
+    let roles = ok(case.fixture.read("role.list", json!({})));
+    let failed = &roles["roles"][0]["handover"];
+    assert_eq!(failed["phase"], "failed", "{failed}");
+    assert_eq!(failed["failure"]["phase"], "stopping", "{failed}");
+    assert_eq!(failed["failure"]["code"], "spawn_failed", "{failed}");
+    assert_eq!(
+        failed["failure"]["reason"], "sandbox_launch_failed",
+        "{failed}"
+    );
+    assert_eq!(failed["running"], "outgoing", "{failed}");
+    assert_eq!(failed["input_held"], false, "{failed}");
+    assert!(failed["to"]["generation"].is_null(), "{failed}");
+    assert_eq!(roles["roles"][0]["sandbox"], "off");
+    assert_handover_source_running(&mut case);
+}
