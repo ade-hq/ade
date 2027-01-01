@@ -1,31 +1,53 @@
 use super::*;
-use crate::ipc::control::tests::account_plan::spending::{
-    linked_claude, spending, start_line, turn_spending_on,
+use crate::ipc::control::tests::account_plan::{
+    key_without_limit::mark_key_without_limit,
+    spending::{spending, start_line, turn_spending_on},
 };
 
+// No road starts an agent or queues a dispatch for it on a linked key at this head, with spending
+// on too. So the scene is made in this order: the worker starts on a subscription, its dispatch is
+// queued and held before the queue's first look, and only then does the account get its key through
+// the store and its spending through the real operation. The backup holds them together. The real
+// road, a worker started on a key that could start, is owed by the card that wires starts to the
+// gateway.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restoring_a_backup_switches_spending_off_before_queued_dispatch_can_start() {
     let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut team = Team::start(&core).await;
-    let account = linked_claude(&core, &mut team.owner).await;
-    turn_spending_on(&mut team.owner, &account, 300, 0).await;
-    let started = start_line(&mut team.owner, &team.project, &account, "worker").await;
-    let first = ok(&started);
-    let launch = last_launch(&core);
+    let account = Account::register(
+        &core,
+        &mut team.owner,
+        "worker-subscription",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let (first, launch) = core
+        .launch(
+            &mut team.owner,
+            &team.project,
+            &account.id,
+            "worker",
+            "worker",
+        )
+        .await;
     let mut peer = verified_claude(&core, &first["terminal"], &launch, false).await;
     idle(&core, &mut peer, &first["terminal"], &launch).await;
-    let (worker, resumed) = team.resume(first, &core.launches).await;
+    let (worker, resumed) = team.resume(&first, &core.launches).await;
     let terminal = &worker["terminal"];
     let args = team.assignment(&worker, "Spending before restore").await;
     let task = args["task_id"].clone();
 
     let operations = core.service().pty.project_role_operations(&team.project);
+    let look = (core.service().pty).park_before_dispatch_pass(task.as_str().unwrap());
+    let first_look = look.clone();
     let (ready, held) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
     let fence = tokio::task::spawn_blocking(move || {
         let _guard = operations.lock().unwrap();
         ready.send(()).unwrap();
         let _ = released.blocking_recv();
+        first_look.open();
     });
     held.await.unwrap();
     let answer = dispatch(&mut team.owner, args).await;
@@ -36,11 +58,19 @@ async fn restoring_a_backup_switches_spending_off_before_queued_dispatch_can_sta
     );
     let detail = task_detail(&mut team.owner, &task).await;
     assert_eq!(detail["queued_dispatches"][0]["state"], "queued");
+    assert!(
+        look.parks_within(BOUND),
+        "the queue did not come to its first look"
+    );
+    mark_key_without_limit(&core, &account);
+    turn_spending_on(&mut team.owner, &account, 300, 0).await;
+    let detail = task_detail(&mut team.owner, &task).await;
+    assert_eq!(detail["queued_dispatches"][0]["state"], "queued");
 
     let backup = core
         .root
         .path()
-        .join("ade-v45-20261228T000000.000000000Z.sqlite3");
+        .join("ade-v53-20261228T000000.000000000Z.sqlite3");
     core.db()
         .execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
         .unwrap();
