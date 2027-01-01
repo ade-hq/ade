@@ -616,6 +616,24 @@ impl Manager {
         )
     }
 
+    /// Stamps a held order with its account's payment terms as they stand now. No road holds a
+    /// start on a linked key yet, so a case makes one from an order held before the key was linked.
+    #[cfg(test)]
+    pub(crate) fn test_stamp_codex_task_payment(
+        &self,
+        service: &Service,
+        db: &mut Store,
+        op: Uuid,
+    ) {
+        let mut start = db.codex_task_start(&op.to_string()).unwrap().unwrap();
+        start.terms = payment_terms(service, db, start.account_id.as_deref()).unwrap();
+        db.apply(&[Change::PutCodexTaskStart {
+            start: &start,
+            first_prompt: None,
+        }])
+        .unwrap();
+    }
+
     #[cfg(test)]
     pub(crate) fn test_retry_codex_task_start(&self, op: Uuid) {
         self.codex_task_orders
