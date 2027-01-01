@@ -2549,6 +2549,238 @@ async fn a_waiting_default_codex_replacement_starts_once_on_an_unchanged_target(
     waiting_for_a_routed_codex_replacement(false, RoutedCodexPayer::Unchanged).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_legacy_codex_resume_can_return_to_the_old_default_after_an_unapproved_resume() {
+    legacy_codex_resume_back_to_the_old_default(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_legacy_codex_resume_can_return_to_the_old_default_after_an_approved_resume() {
+    legacy_codex_resume_back_to_the_old_default(true).await;
+}
+
+async fn set_legacy_codex_default(
+    owner: &mut Client,
+    picker: &mut Client,
+    project: &str,
+    role: &str,
+    account: &Account,
+) {
+    ok(&owner
+        .req("account.set_default", json!({"account_id":account.id}))
+        .await);
+    let resolution = picker
+        .req(
+            "account.resolve",
+            json!({"project_id":project,"role_id":role,"client":"codex"}),
+        )
+        .await;
+    let binding = &ok(&resolution)["binding"];
+    assert_eq!(binding["resolved_by"], "client_default", "{resolution}");
+    assert_eq!(binding["account_id"], account.id, "{resolution}");
+}
+
+fn assert_legacy_codex_resume(launch: &Launch, account: &Account, session: &str) {
+    assert_eq!(launch.session, session);
+    assert_eq!(
+        launch.env.get(OsStr::new("CODEX_HOME")),
+        Some(account.home.as_os_str())
+    );
+    assert!(
+        launch
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "resume" && pair[1] == session),
+        "the Codex fixture must receive the original session in the resume argv"
+    );
+}
+
+async fn legacy_codex_resume_back_to_the_old_default(approved: bool) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let source = Account::create_codex(&mut owner, "source").await;
+    let target = Account::create_codex(&mut owner, "target").await;
+    for account in [&source, &target] {
+        account.catalogue(&[MODEL]);
+        if account.id == source.id || approved {
+            super::paid_sign_in::trust_hooks(&core, account);
+        }
+        ok(&owner
+            .req("account.check_sign_in", json!({"account_id":account.id}))
+            .await);
+        account.reading(&core, 20, now() + FIVE_HOURS);
+    }
+    let started = start_codex(&mut owner, &project, &source, "worker").await;
+    assert_account(&started, &source);
+    let terminal = &started["terminal"];
+    let terminal_id = terminal["id"].as_str().unwrap();
+    let role_id = started["role"]["id"].as_str().unwrap();
+    assert_eq!(terminal["generation"], 1, "{started}");
+    let first = launches.recv_timeout(BOUND).unwrap();
+    let original = core.machine.identity_of(first.pid).unwrap();
+    write_codex_rollout(&source, &first);
+    let service = core.service();
+    let history = service.ensure_codex_store().unwrap();
+    let rollout = history.join("sessions/2026/12/18").join(format!(
+        "rollout-2026-12-18T00-00-00-{}.jsonl",
+        first.session
+    ));
+    put_thread(
+        &history.join("sqlite/state_5.sqlite"),
+        &first.session,
+        "openai",
+    );
+    prove_codex(&core, terminal, &first, false).await;
+    wait("generation 1 has the verified shared Codex session", || {
+        let state = adapter(&core, terminal)?;
+        let session = &state["binding"]["session"];
+        (session["id"] == first.session
+            && session["verification"] == "verified"
+            && session["resumable"] == true)
+            .then_some(())
+    })
+    .await;
+
+    let shared = service.store_handle().unwrap();
+    assert_eq!(
+        shared
+            .lock()
+            .unwrap()
+            .project_account_plan(&project)
+            .unwrap()
+            .mode,
+        crate::store::account_plan::AccountPlanMode::Legacy
+    );
+    under_lock(&core, || {
+        core.db()
+            .execute("DELETE FROM role_accounts WHERE role_id = ?1", [role_id])
+            .unwrap();
+    });
+    let mut picker = directory_test_picker(&core).await;
+    for account in [&source, &target] {
+        set_legacy_codex_default(&mut owner, &mut picker, &project, role_id, account).await;
+    }
+    assert!(!service.codex_trust_pending(&source.id, true));
+    assert_eq!(service.codex_trust_pending(&target.id, true), !approved);
+    assert_eq!(core.machine.identity_of(first.pid), Some(original));
+
+    let resume_args = |generation, account: &Account| {
+        json!({"role_id":role_id,"expect_generation":generation,
+            "session":"resume","expect_account_id":account.id})
+    };
+    let replacement = owner
+        .mutation("agent.relaunch", resume_args(1, &target), Uuid::now_v7())
+        .await;
+    let replacement = ok(&replacement);
+    let second_terminal = &replacement["terminal"];
+    assert_eq!(replacement["role"]["id"], role_id);
+    assert_eq!(second_terminal["id"], terminal_id);
+    assert_eq!(second_terminal["generation"], 2);
+    assert_account(replacement, &target);
+    let second = launches.recv_timeout(BOUND).unwrap();
+    assert_legacy_codex_resume(&second, &target, &first.session);
+    assert!(core.machine.identity_of(first.pid).is_none());
+    assert!(move_states(&core, terminal).is_empty());
+    wait(
+        "generation 2 is running with the pending Codex session",
+        || {
+            terminal_generation(&core, second_terminal, 2)?;
+            let state = adapter(&core, second_terminal)?;
+            let session = &state["binding"]["session"];
+            (session["id"] == first.session && session["verification"] == "pending").then_some(())
+        },
+    )
+    .await;
+    if approved {
+        prove_codex(&core, second_terminal, &second, true).await;
+        wait("the approved replacement confirms its session", || {
+            let state = adapter(&core, second_terminal)?;
+            (state["binding"]["session"]["verification"] == "verified").then_some(())
+        })
+        .await;
+    }
+
+    let stopped = owner
+        .mutation(
+            "agent.stop",
+            json!({"role_id":role_id,"expect_generation":2}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let stopped = ok(&stopped);
+    assert_eq!(stopped["terminal"]["state"], "exited", "{stopped}");
+    let ended = shared
+        .lock()
+        .unwrap()
+        .generation(terminal_id, 2)
+        .unwrap()
+        .unwrap();
+    assert!(ended.ended_at.is_some(), "{ended:?}");
+    assert_eq!(ended.survivors, crate::wire::terminals::Survivors::None);
+    assert!(core.machine.identity_of(second.pid).is_none());
+    assert!(launches.try_recv().is_err());
+    assert_eq!(
+        crate::dialogue::codex::session_meta(&rollout).unwrap()["id"],
+        first.session
+    );
+    let stopped_binding = adapter(&core, second_terminal).unwrap()["binding"]["session"].clone();
+
+    set_legacy_codex_default(&mut owner, &mut picker, &project, role_id, &source).await;
+    let answer = owner
+        .mutation("agent.relaunch", resume_args(2, &source), Uuid::now_v7())
+        .await;
+    if answer["ok"] != true {
+        let rows = shared
+            .lock()
+            .unwrap()
+            .generations(Some(terminal_id))
+            .unwrap();
+        let launched_after_stop = launches.try_recv().is_ok();
+        let refusal = &answer["error"];
+        let refused_session = refusal["code"] == "not_resumable"
+            && matches!(
+                refusal["details"]["reason"].as_str(),
+                Some("pending" | "unverified")
+            )
+            && rows.len() == 2
+            && rows[1].ended_at.is_some()
+            && !launched_after_stop;
+        assert!(
+            !refused_session,
+            "the old default must resume the same Codex session after ordinary Stop: {answer}; stopped session: {stopped_binding}; two generations, no third launch"
+        );
+        panic!(
+            "unexpected post-Stop result: {answer}; stopped session: {stopped_binding}; generations: {}; extra launch: {launched_after_stop}",
+            rows.len()
+        );
+    }
+    let resumed = ok(&answer);
+    let third_terminal = &resumed["terminal"];
+    assert_eq!(resumed["role"]["id"], role_id);
+    assert_eq!(third_terminal["id"], terminal_id);
+    assert_eq!(third_terminal["generation"], 3);
+    assert_account(resumed, &source);
+    let third = launches.recv_timeout(BOUND).unwrap();
+    assert_legacy_codex_resume(&third, &source, &first.session);
+    prove_codex(&core, third_terminal, &third, true).await;
+    wait(
+        "the old default has the same verified Codex session again",
+        || {
+            let state = adapter(&core, third_terminal)?;
+            let session = &state["binding"]["session"];
+            (session["id"] == first.session
+                && session["verification"] == "verified"
+                && session["resumable"] == true)
+                .then_some(())
+        },
+    )
+    .await;
+    assert!(move_states(&core, terminal).is_empty());
+    assert!(launches.try_recv().is_err());
+}
+
 enum RoutedCodexPayer {
     ForeignProvider,
     TargetKey,
