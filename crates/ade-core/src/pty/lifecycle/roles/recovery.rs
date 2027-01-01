@@ -682,6 +682,7 @@ impl Heard {
                             &question.env,
                             codex,
                             question.check,
+                            None,
                         )
                     });
                 if matches!(told, Ok(true))

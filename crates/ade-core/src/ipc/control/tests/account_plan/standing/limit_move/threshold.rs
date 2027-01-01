@@ -2785,6 +2785,7 @@ struct ConsentCase {
     first: Option<Launch>,
     payer_reads: Arc<AtomicUsize>,
     quota_reads: Arc<AtomicUsize>,
+    payer_reads_at_quota: Arc<AtomicUsize>,
 }
 
 impl ConsentCase {
@@ -2802,13 +2803,16 @@ impl ConsentCase {
         service.pty.test_queue_turn_gates();
         let payer_reads = Arc::new(AtomicUsize::new(0));
         let quota_reads = Arc::new(AtomicUsize::new(0));
+        let payer_reads_at_quota = Arc::new(AtomicUsize::new(0));
         let payer = payer_reads.clone();
         let quota = quota_reads.clone();
+        let payer_at_quota = payer_reads_at_quota.clone();
         core.launches = fake_codex_with_requests(&core, move |_, method| match method {
             "account/read" => {
                 payer.fetch_add(1, Ordering::SeqCst);
             }
             "account/rateLimits/read" => {
+                payer_at_quota.store(payer.load(Ordering::SeqCst), Ordering::SeqCst);
                 quota.fetch_add(1, Ordering::SeqCst);
             }
             _ => {}
@@ -2949,6 +2953,7 @@ impl ConsentCase {
             first,
             payer_reads,
             quota_reads,
+            payer_reads_at_quota,
         }
     }
 
@@ -3203,6 +3208,8 @@ async fn already_saved_codex_yes(road: ConsentRoad, limit: ConsentLimit) {
     let (payer_before, quota_before) = case.requests();
     let refused = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
     let (payer_after, quota_after) = case.requests();
+    let payer_reads_before_quota = (quota_after > quota_before)
+        .then(|| case.payer_reads_at_quota.load(Ordering::SeqCst) - payer_before);
     let details = &refused["error"]["details"];
     let replacement = &details[limit.field()];
     eprintln!(
@@ -3219,6 +3226,7 @@ async fn already_saved_codex_yes(road: ConsentRoad, limit: ConsentLimit) {
             },
             "payer_reads": payer_after - payer_before,
             "quota_reads": quota_after - quota_before,
+            "payer_reads_before_quota": payer_reads_before_quota,
         })
     );
 
@@ -3235,7 +3243,20 @@ async fn already_saved_codex_yes(road: ConsentRoad, limit: ConsentLimit) {
         offer[limit.evidence()],
         "the old yes must receive a different question: {refused}"
     );
-    assert_eq!(quota_after - quota_before, 0, "quota reads on the old yes");
+    assert_eq!(payer_after - payer_before, 1, "payer checks on the old yes");
+    let (quota_reads, payer_before_quota) = match limit {
+        ConsentLimit::Full => (1, Some(1)),
+        ConsentLimit::Unknown => (0, None),
+    };
+    assert_eq!(
+        quota_after - quota_before,
+        quota_reads,
+        "quota reads on the old yes"
+    );
+    assert_eq!(
+        payer_reads_before_quota, payer_before_quota,
+        "payer checks before quota on the old yes"
+    );
     let row = full_yes_account(&case.core, &case.account);
     assert_eq!(row.account.sign_in.identity.as_deref(), Some(CONSENT_OTHER));
 }
@@ -3536,6 +3557,200 @@ async fn consent_claude_full_yes_refuses_a_live_key() {
     assert_eq!(vendor.status_after.lock().unwrap().len() - statuses, 1);
     assert_eq!(vendor.asked_of(&account), quota);
     assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_claude_full_yes_starts_once_with_an_unchanged_configured_token() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    core.service().pty.test_park_periodic_gate_checks();
+    let vendor = with_readings(&mut core);
+    vendor.updated.store(true, Ordering::SeqCst);
+    *vendor.method.lock().unwrap() = Some("oauth_token");
+    vendor.says(20, in_an_hour());
+    let mut owner = consent_owner(&core).await;
+    let project = core.project("consent");
+    let account = Account::register(
+        &core,
+        &mut owner,
+        "source",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let settings = json!({"env":{"CLAUDE_CODE_OAUTH_TOKEN":"fixture"}});
+    fs::write(account.home.join("settings.json"), settings.to_string()).unwrap();
+    ok(&owner
+        .req("account.check_sign_in", json!({"account_id":account.id}))
+        .await);
+    let service = core.service();
+    assert!(service.signed_in_by_token(&full_yes_account(&core, &account)));
+    let read = now();
+    account.reading_at(&core, 100, in_an_hour(), read);
+    let mut args = json!({
+        "project_id":project,"role":{"key":"worker","title":"Worker"},
+        "client":"claude_code","account_id":account.id,
+        "cwd":{"kind":"project"},"control":{"set":"worker"},
+    });
+    let offered = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    let offer = &offered["error"]["details"]["confirm_full_limit"];
+    assert_eq!(offer["read_at"], timestamp(read), "{offered}");
+    assert_no_launch(&core);
+
+    args["expect_account_id"] = json!(account.id);
+    args["confirm_full_limit"] = json!({
+        "read_at":offer["read_at"],"confirm_extra_charge":offer["may_charge_extra"] == true,
+    });
+    let statuses = vendor.status_after.lock().unwrap().len();
+    let quota = vendor.asked_of(&account);
+    let started = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(ok(&started)["terminal"]["generation"], 1);
+    assert_account(ok(&started), &account);
+    assert_home(&last_launch(&core), &account);
+    assert_no_launch(&core);
+    assert_eq!(vendor.status_after.lock().unwrap().len() - statuses, 1);
+    assert_eq!(vendor.asked_of(&account), quota);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_mailbox_full_yes_with_fresh_room_still_refuses_possible_or_unknown_charges() {
+    use crate::{
+        store::{Change, tasks::NewMail},
+        wire::tasks::{TaskActor, TaskMailKind, TaskMailbox},
+    };
+
+    // The third scenario learns of the switch from the usage reply itself. Windows does not
+    // have that usage probe, and still exercises both refusals when the state is already saved.
+    let saved = [Some("possible"), Some("unknown")];
+    let live = (ade_platform::host_os() != ade_platform::HostOs::Windows).then_some(None);
+    for overage in saved.into_iter().chain(live) {
+        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let service = core.service();
+        service.pty.test_park_periodic_gate_checks();
+        service.pty.test_queue_turn_gates();
+        drop(core.owner().await);
+        let features = [
+            FEATURES,
+            &["unread_wait", "read_waiting_mail", "confirm_full_limit"],
+        ]
+        .concat();
+        let (mut owner, _) = core.hello(core.owner_pid, None, &features).await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let (pm, launch) = core
+            .launch(&mut owner, &pair.project, &pair.first.id, "pm", "pm")
+            .await;
+        let terminal = &pm["terminal"];
+        let mut peer = verified_claude(&core, terminal, &launch, false).await;
+        hook(&mut peer, terminal, "UserPromptSubmit", json!({
+            "hook_event_name":"UserPromptSubmit","session_id":launch.session,"prompt":"Take ALPHA-1",
+        })).await;
+        hook(
+            &mut peer,
+            terminal,
+            "Stop",
+            json!({
+                "hook_event_name":"Stop","session_id":launch.session,"background_tasks":[],
+            }),
+        )
+        .await;
+        wait("the inbox role's turn ended", || {
+            (!adapter(&core, terminal)?["last_stop"].is_null()).then_some(())
+        })
+        .await;
+        idle(&core, &mut peer, terminal, &launch).await;
+
+        let role = pm["role"]["id"].as_str().unwrap();
+        let id = terminal["id"].as_str().unwrap();
+        store(&core)
+            .lock()
+            .unwrap()
+            .apply(&[Change::PutMail(&NewMail {
+                id: Uuid::now_v7().to_string(),
+                project_id: pair.project.clone(),
+                task_id: None,
+                from: TaskActor::Owner,
+                owner_source: None,
+                to: TaskMailbox::Role {
+                    role_id: role.into(),
+                },
+                kind: TaskMailKind::Note,
+                text: "Read the build result.".into(),
+                reply_to: None,
+                sent_at: now(),
+            })])
+            .unwrap();
+        service.pty.test_look_for_wait(&service, id, now() + 61_000);
+        let account = &pair.first;
+        let read = now();
+        let reset = in_an_hour();
+        account.reading_at(&core, 100, reset, read);
+        let mut args = json!({
+            "role_id":role,"expect_generation":1,"session":"resume",
+            "read_mail":launch.session,"expect_account_id":account.id,
+        });
+        let offered = owner
+            .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+            .await;
+        let offer = &offered["error"]["details"]["confirm_full_limit"];
+        assert_eq!(offer["read_at"], timestamp(read), "{offered}");
+        assert_ne!(offer["may_charge_extra"], true, "{offered}");
+        assert!(terminal_generation(&core, terminal, 1).is_some());
+        assert_no_launch(&core);
+
+        wait("a room reading newer than the offer", || {
+            (now() > read).then_some(())
+        })
+        .await;
+        account.reading(&core, 20, reset);
+        let vendor = with_readings(&mut core);
+        vendor.updated.store(true, Ordering::SeqCst);
+        if let Some(overage) = overage {
+            ok(&owner
+                .req(
+                    "account.update",
+                    json!({"account_id":account.id,"overage":overage}),
+                )
+                .await);
+            *vendor.unanswered.lock().unwrap() = Some(account.home.clone());
+        } else {
+            assert_eq!(
+                service.start_verdict(&full_yes_account(&core, account)),
+                crate::wire::accounts::LimitVerdict::Room
+            );
+            assert!(service.extra_charges_need_reading(&full_yes_account(&core, account)));
+            vendor
+                .extra_usage
+                .lock()
+                .unwrap()
+                .insert(account.home.clone(), true);
+            *vendor.charge_windows.lock().unwrap() = Some((20, reset));
+        }
+        args["confirm_full_limit"] =
+            json!({"read_at":offer["read_at"],"confirm_extra_charge":false});
+        let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+        let error = &refused["error"];
+        assert_eq!(error["code"], "metered_target", "{overage:?}: {refused}");
+        assert_eq!(error["admitted"], false, "{refused}");
+        assert_eq!(
+            error["details"]["missing"],
+            json!(["enforced_cap", "confirm_spend"])
+        );
+        assert!(terminal_generation(&core, terminal, 1).is_some());
+        assert_eq!(
+            adapter(&core, terminal).unwrap()["binding"]["session"]["id"],
+            launch.session
+        );
+        assert_no_launch(&core);
+        assert_eq!(vendor.status_after.lock().unwrap().len(), 1);
+        if overage.is_none() {
+            assert_eq!(
+                vendor.asked_of(account),
+                1,
+                "the mailbox must renew the charge reading"
+            );
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

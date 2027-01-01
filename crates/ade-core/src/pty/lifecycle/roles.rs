@@ -127,6 +127,7 @@ pub(super) struct RoleLaunch {
     /// refuses it (accounts.md 5.3).
     pub(super) non_metered: bool,
     mail_payer: Option<read_mail::PayerProof>,
+    confirmed_payer: Option<route::ConfirmedPayer>,
     mail_resume: Option<late_mail::Source>,
     /// This pin proves the payer for an account named by an agent. The approval
     /// still checks the person's current answer about extra charges.
@@ -646,8 +647,8 @@ impl RoleLaunch {
         crate::accounts::gate::refuse_held(store, &account.account_id)
     }
 
-    /// The one question before a start that an agent asks for (accounts.md 4.4), unless the plan or
-    /// the move has `asked` it right now.
+    /// Before reading the approval, validate a person's live payer proof even when the route has
+    /// already asked for limits. An agent's start keeps its own one question (accounts.md 4.4).
     pub(super) fn ask_payer(
         &self,
         service: &Service,
@@ -655,6 +656,15 @@ impl RoleLaunch {
         asks: &Principal,
         asked: bool,
     ) -> Result<PayerAsked> {
+        if let Some(payer) = &self.confirmed_payer {
+            let account = self.account.as_ref().ok_or_else(internal)?;
+            payer.recheck(
+                service,
+                &store.lock().expect("store poisoned"),
+                &account.account_id,
+                self.gates,
+            )?;
+        }
         let account = self.account.as_ref().filter(|_| !asked);
         let Some(account) = account.map(|account| account.account_id.as_str()) else {
             return Ok(PayerAsked::ELSEWHERE);
@@ -1771,6 +1781,13 @@ impl Manager {
             held,
             ..StartAttempt::default()
         };
+        if let Some(payer) = attempt
+            .held
+            .as_ref()
+            .and_then(|held| held.confirmed_payer.clone())
+        {
+            attempt.pressed.keep_confirmed_payer(payer);
+        }
         self.start_role_choosing(
             service,
             store,
@@ -2944,6 +2961,16 @@ impl Manager {
             task_prompt = Some(with_start_message(brief, args.prompt.as_deref()));
         }
         if let Some((client, account)) = &chosen {
+            if route::asks_confirmed_payer(*client, gates) {
+                route::shown(args.expect_account_id.as_deref(), Some(account))?;
+                pressed_charges.check_confirmed_payer(
+                    service,
+                    store,
+                    (*client, account),
+                    location.cwd.as_path(),
+                    gates,
+                )?;
+            }
             let role = (project.id.as_str(), role.id.as_str());
             let (to, prior_read) = (
                 (*client, account.as_str()),
@@ -3009,7 +3036,7 @@ impl Manager {
                     false,
                 ))
             });
-        let mut launch = plan_start(
+        let mut launch = plan_launch(
             service,
             role,
             row,
@@ -3044,6 +3071,9 @@ impl Manager {
             },
             past.as_ref(),
             task_start.as_ref().map(|task| &task.args),
+            None,
+            None,
+            Some((pressed_charges, args.expect_account_id.as_deref())),
         )?;
         route::shown(
             args.expect_account_id.as_deref(),
@@ -3953,6 +3983,13 @@ impl Manager {
         });
         let mail_account = if reads_mail {
             let id = args.expect_account_id.as_deref().ok_or_else(internal)?;
+            pressed.check_confirmed_payer(
+                service,
+                store,
+                (role.client, id),
+                location.cwd.as_path(),
+                gates,
+            )?;
             read_mail::read_before_gates(service, store, id, pressed)?;
             Some(id)
         } else {
@@ -4022,6 +4059,7 @@ impl Manager {
             task_start.as_ref().map(|start| &start.args),
             (read_mail && prompt.is_none()).then_some(&mut mail_prompt),
             dialogue_source.as_ref(),
+            Some((pressed, args.expect_account_id.as_deref())),
         )
         .map_err(|cause| window_close::keep_restore_reason(restore_limit, cause))?;
         let prompt = prompt.or(mail_prompt);
@@ -4412,6 +4450,9 @@ impl Manager {
                         position.set(process.map(|one| one.writer.owner_input().position));
                     }
                     if let Some(account) = &launch.account {
+                        if let Some(proof) = &launch.confirmed_payer {
+                            proof.recheck(service, store, &account.account_id, launch.gates)?;
+                        }
                         gate::check_unknown_press(
                             service,
                             store,
@@ -5004,6 +5045,7 @@ impl Manager {
             codex_stop: _,
             non_metered: _,
             mail_payer,
+            confirmed_payer,
             mail_resume,
             named_antigravity_pin: _,
             // Only the question before the start needs it.
@@ -5100,6 +5142,9 @@ impl Manager {
                     return Err(not_found("account", &account.account_id));
                 };
                 service.require_account_home(&record)?;
+                if let Some(proof) = &confirmed_payer {
+                    proof.recheck_account(service, &store, &record, account_check.gates)?;
+                }
                 if mail_payer.is_none()
                     && let Some(proof) = &plan.antigravity_pin
                 {
@@ -6041,7 +6086,7 @@ pub(super) fn plan_start(
     starts: Option<&crate::wire::tasks::TaskAssignArgs>,
 ) -> Result<RoleLaunch> {
     plan_launch(
-        service, role, row, location, project, options, past, starts, None, None,
+        service, role, row, location, project, options, past, starts, None, None, None,
     )
 }
 
@@ -6057,6 +6102,7 @@ fn plan_launch(
     starts: Option<&crate::wire::tasks::TaskAssignArgs>,
     mail_prompt: Option<&mut Option<String>>,
     dialogue_source: Option<&dialogue_mode::Source>,
+    consent: Option<(&super::managed_plan::PressedCharges, Option<&str>)>,
 ) -> Result<RoleLaunch> {
     let local_proof = crate::accounts::restore_proof::CodexStopRead::default();
     let mut limit_check = options.limit_check.unwrap_or_default();
@@ -6126,6 +6172,7 @@ fn plan_launch(
         env.set("DISABLE_UPDATES", "1");
     }
     let cwd = row.cwd_canonical.as_path();
+    let mut confirmed_payer = None;
     let (account, scenario) = if let Some(local) = &role.local {
         (local::client(&service.platform, cwd, &env, local)?, None)
     } else if project.origin == ProjectOrigin::Sandbox {
@@ -6167,15 +6214,41 @@ fn plan_launch(
         } else {
             Gates::Skipped
         };
+        let consent = consent.filter(|_| route::asks_confirmed_payer(role.client, options.gates));
         let account = LaunchAccount::resolve(
             service,
             &resolve,
             cwd,
             &env,
-            gates,
+            if consent.is_some() {
+                Gates::Skipped
+            } else {
+                gates
+            },
             managed,
             Some(limit_check),
         )?;
+        if let Some((pressed, expected)) = consent {
+            let id = account.account_id.as_str();
+            route::shown(expected, Some(id))?;
+            let store = service.store_handle().ok_or_else(internal)?;
+            pressed.check_confirmed_payer(
+                service,
+                &store,
+                (role.client, id),
+                cwd,
+                options.gates,
+            )?;
+            confirmed_payer = pressed.confirmed_payer();
+            if gates != Gates::Skipped {
+                service.check_start_gates_with_read(
+                    id,
+                    Some(&role.project_id),
+                    gates,
+                    limit_check,
+                )?;
+            }
+        }
         if role.client == AccountClient::QwenCode {
             service.apply_qwen_runtime(&mut env, &account.account_id)?;
         }
@@ -6645,6 +6718,7 @@ fn plan_launch(
         rollback: false,
         non_metered: false,
         mail_payer: None,
+        confirmed_payer,
         mail_resume: None,
         named_antigravity_pin: false,
         unnamed: false,

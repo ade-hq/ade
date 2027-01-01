@@ -265,6 +265,17 @@ impl PayerProof {
             billing_route::pin_antigravity_subscription(service, &account, &mut launch.plan, None)
                 .map_err(|cause| cause.error(id))?;
         } else {
+            let sign_in = if let Some(proof) = &launch.confirmed_payer {
+                proof.recheck(
+                    service,
+                    &shared.lock().expect("store poisoned"),
+                    id,
+                    launch.gates,
+                )?;
+                proof.claude_sign_in.as_ref()
+            } else {
+                None
+            };
             service
                 .own_recovery_route(
                     &account,
@@ -272,6 +283,7 @@ impl PayerProof {
                     &launch.plan.spec.env,
                     billing_route::CodexBilling::New,
                     OwnRecoveryRoute::AfterOtherReset,
+                    sign_in,
                 )
                 .map_err(|cause| match cause {
                     RouteFailure::Wait(_) => managed_plan::payer_unanswered(id),

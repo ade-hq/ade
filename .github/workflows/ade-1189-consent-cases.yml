@@ -24,10 +24,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arm: baseline
+          - arm: repair
             mode: native
             features: sandbox
-          - arm: baseline
+          - arm: repair
             mode: loopback
             features: test-loopback,sandbox
     if: github.repository == 'ade-hq/ade'
@@ -45,7 +45,7 @@ jobs:
       - name: Prepare Linux fixtures
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^)" = "bdeb1ba77f90511ddaf8e3a6c2c7f1990c0cff65"
+          test "$(git rev-parse HEAD^)" = "5809dff45006c8525293387b1676deb23e90ec4a"
           git show -s --format="%H %T"
           bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - run: bun install --frozen-lockfile
@@ -73,8 +73,10 @@ jobs:
             consent_claude_full_yes_refuses_a_live_key
             consent_saved_codex_unknown_yes_refuses_a_change_already_saved
             consent_phone_full_yes_fences_the_owners_old_generation
+            consent_claude_full_yes_starts_once_with_an_unchanged_configured_token
+            consent_mailbox_full_yes_with_fresh_room_still_refuses_possible_or_unknown_charges
           )
-          expected=17
+          expected=19
           result=0
           cargo test --locked -p ade-core --lib --features "$FEATURES" -- "${names[@]}" --show-output 2>&1 | tee cases.log || result=$?
           grep -Ex "running $expected tests?" cases.log

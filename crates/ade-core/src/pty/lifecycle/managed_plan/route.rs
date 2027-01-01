@@ -19,7 +19,7 @@ use crate::{
     store::Change,
     wire::{
         accounts::{
-            AccountBinding, AccountGateStop, LimitGateKind, Payer, ResolvedBy,
+            AccountBinding, AccountGateStop, AccountSignIn, LimitGateKind, Payer, ResolvedBy,
             parse_limit_timestamp,
         },
         agents::{AdapterSessionMode, RelaunchArgs},
@@ -305,6 +305,193 @@ fn unusable(account: &str, reason: &str) -> super::super::Failure {
         false,
         json!({"account_id": account, "reason": reason}),
     )
+}
+
+/// A live subscription check belongs to one account and one press, including its retries.
+#[derive(Clone)]
+pub(in crate::pty::lifecycle) struct ConfirmedPayer {
+    account: AccountRecord,
+    codex_revision: u64,
+    claude_token: bool,
+    pub(in crate::pty::lifecycle) claude_sign_in: Option<AccountSignIn>,
+}
+
+impl ConfirmedPayer {
+    pub(in crate::pty::lifecycle) fn new(store: &Store, account: AccountRecord) -> Self {
+        let codex_revision = store.codex_payer_revision(&account.account.id);
+        Self {
+            account,
+            codex_revision,
+            claude_token: false,
+            claude_sign_in: None,
+        }
+    }
+
+    pub(in crate::pty::lifecycle) fn recheck(
+        &self,
+        service: &Service,
+        store: &Store,
+        id: &str,
+        gates: Gates,
+    ) -> Result<()> {
+        shown(Some(&self.account.account.id), Some(id))?;
+        let row = store
+            .account(id)
+            .map_err(store_failure)?
+            .ok_or_else(changed)?;
+        self.recheck_account(service, store, &row, gates)
+    }
+
+    pub(in crate::pty::lifecycle) fn recheck_account(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: &AccountRecord,
+        gates: Gates,
+    ) -> Result<()> {
+        self.recheck_registration(row)?;
+        service.require_account_home(row)?;
+        let id = &row.account.id;
+        let sign_in = &row.account.sign_in;
+        let proved = &self.account.account.sign_in;
+        if row.account.client == AccountClient::Codex {
+            if !store.codex_quota_scope_matches(row, Some(self.codex_revision))
+                || !accounts::extra_usage::same_codex_payer(proved, sign_in)
+            {
+                return Err(confirmed_codex_payer_changed(id, gates));
+            }
+        } else if sign_in.state != proved.state
+            || sign_in.method != proved.method
+            || service.signed_in_by_token(row) != self.claude_token
+            || service.accounts.proofs.names_a_key(row)
+        {
+            return Err(unusable(id, "billing_unverified"));
+        }
+        Ok(())
+    }
+
+    fn recheck_registration(&self, row: &AccountRecord) -> Result<()> {
+        let before = &self.account;
+        let id = &row.account.id;
+        shown(Some(&before.account.id), Some(id))?;
+        if row.account.client != before.account.client
+            || row.account.kind != before.account.kind
+            || row.file_id != before.file_id
+            || row.canonical != before.canonical
+            || row.profile_retired
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
+}
+
+fn confirmed_codex_payer_changed(id: &str, gates: Gates) -> super::super::Failure {
+    match gates {
+        Gates::PressedAtUnknown(_) => accounts::unknown_limit::retry(),
+        _ => unusable(id, "reading_unknown"),
+    }
+}
+
+pub(in crate::pty::lifecycle) fn asks_confirmed_payer(client: AccountClient, gates: Gates) -> bool {
+    gates.confirmation_pointer().is_some()
+        && matches!(client, AccountClient::Codex | AccountClient::ClaudeCode)
+}
+
+impl PressedCharges {
+    pub(in crate::pty::lifecycle) fn keep_confirmed_payer(&mut self, payer: ConfirmedPayer) {
+        *self.confirmed_payer.get_mut() = Some(payer);
+    }
+
+    pub(in crate::pty::lifecycle) fn confirmed_payer(&self) -> Option<ConfirmedPayer> {
+        self.confirmed_payer.borrow().clone()
+    }
+
+    pub(in crate::pty::lifecycle) fn check_confirmed_payer(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        (client, id): (AccountClient, &str),
+        cwd: &Path,
+        gates: Gates,
+    ) -> Result<()> {
+        if asks_confirmed_payer(client, gates) {
+            self.ask_pressed_payer(service, db, (client, id), cwd, gates)?;
+        }
+        Ok(())
+    }
+
+    fn ask_pressed_payer(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        (client, id): (AccountClient, &str),
+        cwd: &Path,
+        gates: Gates,
+    ) -> Result<()> {
+        let confirming = gates.confirmation_pointer().is_some();
+        let mut payer = {
+            let store = db.lock().expect("store poisoned");
+            gate::refuse_held(&store, id)?;
+            if let Some(proved) = self.confirmed_payer.borrow().as_ref() {
+                return proved.recheck(service, &store, id, gates);
+            }
+            let account = store
+                .account(id)
+                .map_err(store_failure)?
+                .ok_or_else(changed)?;
+            if account.account.client != client {
+                return Err(changed());
+            }
+            ConfirmedPayer::new(&store, account)
+        };
+        if client == AccountClient::ClaudeCode && confirming {
+            payer.claude_token = match gates {
+                Gates::PressedAtUnknown(press) => press.claude_token,
+                _ => service.signed_in_by_token(&payer.account),
+            };
+        }
+        let env = billing_environment(service, client)?;
+        let answer = self.wait.with_time(|until| match client {
+            AccountClient::ClaudeCode => service
+                .check_pressed_own_claude_payer(&payer.account, cwd, &env, until)
+                .map(|(sign_in, plan)| (Some(sign_in), plan)),
+            _ => service
+                .check_pressed_own_codex_payer(&payer.account, cwd, &env, until)
+                .map(|same| (None, same)),
+        });
+        let claude_sign_in = match answer {
+            Err(accounts::moves::RouteFailure::Wait(_)) => return Err(payer_unanswered(id)),
+            Err(accounts::moves::RouteFailure::GiveUp(_)) => {
+                return Err(unusable(id, "billing_unverified"));
+            }
+            Ok((None, false)) if confirming => {
+                return Err(confirmed_codex_payer_changed(id, gates));
+            }
+            Ok((Some(_), plan)) if confirming && plan == payer.claude_token => {
+                return Err(unusable(id, "billing_unverified"));
+            }
+            Ok((sign_in, _)) => sign_in,
+        };
+        if confirming {
+            let store = db.lock().expect("store poisoned");
+            let current = store
+                .account(id)
+                .map_err(store_failure)?
+                .ok_or_else(changed)?;
+            if claude_sign_in.is_some() {
+                // The answer may have brought the saved sign-in up to date. Keep the account
+                // registration fence from before the question and use the new row for sign-in.
+                payer.recheck_registration(&current)?;
+                payer.account = current.clone();
+                payer.claude_sign_in = claude_sign_in;
+            }
+            payer.recheck_account(service, &store, &current, gates)?;
+            payer.account = current;
+            *self.confirmed_payer.borrow_mut() = Some(payer);
+        }
+        Ok(())
+    }
 }
 
 /// Whether the account cannot start now, unlike a failure to find that out.
@@ -841,6 +1028,18 @@ impl Press {
             return Ok(None);
         };
         let project = self.role.project_id.as_str();
+        if !preview
+            && asks_confirmed_payer(client, self.gates)
+            && match &self.source {
+                None => self.client.is_none_or(|wanted| wanted == client),
+                Some(source) => source.account_id == account_id,
+            }
+        {
+            shown(self.confirmed_account.as_deref(), Some(&account_id))?;
+            pressed
+                .check_confirmed_payer(service, db, (client, &account_id), &self.cwd, self.gates)
+                .map_err(|cause| choice_refusal(cause, &self.role.id, &account_id))?;
+        }
         let (applies, checked) = match &self.source {
             None if self.client.is_some_and(|wanted| wanted != client) => (false, Ok(false)),
             None => {
@@ -1001,28 +1200,15 @@ impl Press {
                 && gate::refresh_full_before_press(service, &row, now());
             (row, read_due, refresh_full)
         };
+        let client = row.account.client;
+        let threshold = self.threshold_stop.is_some();
+        let live_payer = matches!(client, AccountClient::ClaudeCode | AccountClient::Codex);
+        if live_payer && (threshold || confirming && !preview) {
+            pressed.ask_pressed_payer(service, db, (client, id), &self.cwd, self.gates)?;
+        }
         let mut asked_by_agent = false;
-        if self.threshold_stop.is_some() {
-            let client = row.account.client;
-            if matches!(client, AccountClient::ClaudeCode | AccountClient::Codex) {
-                let env = billing_environment(service, client)?;
-                let payer = pressed.wait.with_time(|until| {
-                    if client == AccountClient::ClaudeCode {
-                        service.check_pressed_own_claude_payer(&row, &self.cwd, &env, until)
-                    } else {
-                        service.check_pressed_own_codex_payer(&row, &self.cwd, &env, until)
-                    }
-                });
-                match payer {
-                    Ok(()) => {}
-                    Err(accounts::moves::RouteFailure::Wait(_)) => {
-                        return Err(payer_unanswered(id));
-                    }
-                    Err(accounts::moves::RouteFailure::GiveUp(_)) => {
-                        return Err(unusable(id, "billing_unverified"));
-                    }
-                }
-            } else if !super::charge_route_verified(service, row, &self.cwd)? {
+        if threshold {
+            if !live_payer && !super::charge_route_verified(service, row, &self.cwd)? {
                 return Err(unusable(id, "billing_unverified"));
             }
             if pressed.may_ask(id) && (read_due || refresh_full) {
