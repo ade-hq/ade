@@ -813,6 +813,13 @@ impl Manager {
                 .codex_task_orders
                 .lock()
                 .expect("Codex starts poisoned");
+            // One reading brings one look, whatever that look ends with.
+            if let Some(room) = runtime
+                .get_mut(op)
+                .and_then(|order| order.room_wait.as_mut())
+            {
+                room.since = now();
+            }
         }
         let order = runtime.entry(op.clone()).or_default();
         #[cfg(test)]
