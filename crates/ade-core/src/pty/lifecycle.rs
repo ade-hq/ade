@@ -63,9 +63,9 @@ use crate::{
     ipc::{Receipt, error, internal, not_found, object, operation_view},
     notifications::Language,
     store::{
-        Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
-        OperationProgress, OperationScope, OperationTarget, Store, TerminalRecord, UnitKind,
-        saved_session, store_attempt,
+        AccountRecord, Change, Completion, EndReason, GenerationRecord, GenerationState,
+        OperationLookup, OperationProgress, OperationScope, OperationTarget, ProjectRecord, Store,
+        TerminalRecord, UnitKind, WorktreeRecord, saved_session, store_attempt,
     },
     supervisor::{Service, now, project_view},
     wire::{
@@ -2510,11 +2510,65 @@ fn prepare_sandbox(
     plan: &LaunchPlan,
     spec: &mut LaunchSpec,
 ) -> Result<worktree_sandbox::Prepared> {
-    let platform = &service.platform;
-    let paths = platform.paths.as_ref();
-    let client = plan.generation.binding.client;
-    let (project, tree, account) = {
-        let db = store.lock().expect("store poisoned");
+    let target = SandboxTarget::read(&store.lock().expect("store poisoned"), row, plan)?;
+    sandbox_bindings(
+        service,
+        row,
+        plan,
+        spec,
+        &target,
+        |bindings, checkout, spec| {
+            let platform = &service.platform;
+            platform
+                .paths
+                .ensure_private_dir(bindings.generation)
+                .map_err(spawn_failure)?;
+            bindings
+                .prepare(platform, &service.git, checkout, spec)
+                .map_err(sandbox_io)
+        },
+    )
+}
+
+fn check_restart_sandbox(
+    service: &Service,
+    store: &Store,
+    mode: SandboxMode,
+    row: &TerminalRecord,
+    plan: &LaunchPlan,
+) -> Result<()> {
+    if !real_sandbox(service, mode) {
+        return Ok(());
+    }
+    let target = SandboxTarget::read(store, row, plan)?;
+    let mut spec = plan.spec.clone();
+    spec.cwd = row.cwd_canonical.as_path().into();
+    crate::ipc::control::callers::cli_environment(
+        &service.platform.paths.dirs().data,
+        &mut spec.env,
+    );
+    sandbox_bindings(
+        service,
+        row,
+        plan,
+        &mut spec,
+        &target,
+        |bindings, checkout, spec| {
+            bindings
+                .check(&service.platform, checkout, spec)
+                .map_err(sandbox_io)
+        },
+    )
+}
+
+struct SandboxTarget {
+    project: ProjectRecord,
+    tree: WorktreeRecord,
+    account: Option<AccountRecord>,
+}
+
+impl SandboxTarget {
+    fn read(db: &Store, row: &TerminalRecord, plan: &LaunchPlan) -> Result<Self> {
         let tree = db
             .worktree(row.worktree_id.as_deref().ok_or_else(internal)?)
             .map_err(store_failure)?
@@ -2531,20 +2585,45 @@ fn prepare_sandbox(
                     .ok_or_else(|| sandbox_error("The selected account is missing"))
             })
             .transpose()?;
-        (project, tree, account)
-    };
+        Ok(Self {
+            project,
+            tree,
+            account,
+        })
+    }
+}
+
+fn sandbox_bindings<T>(
+    service: &Service,
+    row: &TerminalRecord,
+    plan: &LaunchPlan,
+    spec: &mut LaunchSpec,
+    SandboxTarget {
+        project,
+        tree,
+        account,
+    }: &SandboxTarget,
+    use_bindings: impl FnOnce(
+        worktree_sandbox::Bindings<'_>,
+        &worktree_sandbox::Checkout<'_>,
+        &mut LaunchSpec,
+    ) -> Result<T>,
+) -> Result<T> {
+    let platform = &service.platform;
+    let paths = platform.paths.as_ref();
+    let client = plan.generation.binding.client;
     if tree.state != worktrees::State::Ready
         || tree.location == worktrees::Location::Main
         || row.project_id.as_deref() != Some(project.id.as_str())
     {
         return Err(sandbox_error("The selected linked worktree changed"));
     }
-    let checkout = sandbox_checkout(service, &project, &tree)?;
+    let checkout = sandbox_checkout(service, project, tree)?;
     let plain_codex = client == crate::wire::agents::AccountClient::Codex
         && account
             .as_ref()
             .is_none_or(|record| crate::accounts::plain_home(&record.account));
-    let mut storage = match &account {
+    let mut storage = match account {
         Some(record) if record.account.client == client => record
             .sandbox_storage(paths, &spec.env, service.shared_history(record).as_deref())
             .map_err(|_| sandbox_error("The selected client home or shared storage changed"))?,
@@ -2568,9 +2647,6 @@ fn prepare_sandbox(
         return Err(sandbox_error("The ADE socket is unavailable"));
     };
     let directory = generation_directory(service, row);
-    paths
-        .ensure_private_dir(&directory)
-        .map_err(spawn_failure)?;
     let mut executables = vec![ade_platform::own_exe().map_err(sandbox_io)?.to_owned()];
     if let Some(cli) = spec.env.get(OsStr::new("ADE_CLI")) {
         executables.push(PathBuf::from(cli));
@@ -2581,17 +2657,19 @@ fn prepare_sandbox(
             executables.push(hook);
         }
     }
-    worktree_sandbox::Bindings {
-        client,
-        owner: paths.home(),
-        storage: &storage,
-        generation: &directory,
-        state: &sandbox_state(service, &row.id, row.generation),
-        socket: &socket,
-        executables: &executables,
-    }
-    .prepare(platform, &service.git, &checkout, spec)
-    .map_err(sandbox_io)
+    use_bindings(
+        worktree_sandbox::Bindings {
+            client,
+            owner: paths.home(),
+            storage: &storage,
+            generation: &directory,
+            state: &sandbox_state(service, &row.id, row.generation),
+            socket: &socket,
+            executables: &executables,
+        },
+        &checkout,
+        spec,
+    )
 }
 
 pub(crate) fn finish_sandbox(service: &Service, terminal: &str, generation: u64) {

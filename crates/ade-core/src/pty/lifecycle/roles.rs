@@ -713,18 +713,15 @@ impl RoleLaunch {
         service: &Arc<Service>,
         store: &Store,
         approval: &LaunchApproval,
-    ) -> Result<Checked> {
+    ) -> Result<(Checked, SandboxMode)> {
         let terms = approval.terms(service, store, &self.role, &self.row)?;
         let checked = service
             .approvals
             .check(service, store, &approval.request, terms.clone())?;
         LaunchApproval::require_planned_account(&terms, self.account.as_ref())?;
-        self.preflight_replacement(
-            service,
-            store,
-            terms.subject.terms.sandbox.unwrap_or_default(),
-        )?;
-        Ok(checked)
+        let mode = terms.subject.terms.sandbox.unwrap_or_default();
+        self.preflight_replacement(service, store, mode)?;
+        Ok((checked, mode))
     }
 
     /// Ask the launch checks while an idle-dispatch source is still alive.
@@ -4373,7 +4370,8 @@ impl Manager {
                 &launch.role,
                 launch.person_stop_release.as_deref(),
             )?;
-            let checked = launch.approve_replacement(service, &store, &approval)?;
+            let (checked, mode) = launch.approve_replacement(service, &store, &approval)?;
+            check_restart_sandbox(service, &store, mode, &launch.row, &launch.plan)?;
             let decision = (launch.account_pick.as_ref())
                 .and_then(|pick| pick.admitted(None, launch.row.generation));
             let changes = history::changes(decision.as_ref());
@@ -4474,11 +4472,9 @@ impl Manager {
                     check_go_on(store, &launch)?;
                     if let Some(approval) = &launch.approval {
                         approval.recheck(service, store, &launch.role, &launch.row)?;
-                        launch.preflight_replacement(
-                            service,
-                            store,
-                            approval.sandbox(store, &launch.role)?.mode,
-                        )?;
+                        let mode = approval.sandbox(store, &launch.role)?.mode;
+                        launch.preflight_replacement(service, store, mode)?;
+                        check_restart_sandbox(service, store, mode, &launch.row, &launch.plan)?;
                     }
                     if switching_running {
                         let _ = person_stop::check_release(store, &launch.role, None)?;

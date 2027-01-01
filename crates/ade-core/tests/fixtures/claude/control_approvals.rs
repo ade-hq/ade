@@ -1437,3 +1437,55 @@ fn a_restart_into_the_sandbox_refuses_a_linked_mount_source_and_keeps_the_role_w
     );
     assert!(sandbox.launches.lock().unwrap().is_empty());
 }
+
+#[test]
+fn a_restart_within_the_sandbox_rebuilds_mounts_in_generation_three() {
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return; // The mounts are Bubblewrap's.
+    }
+    let MountingRestart {
+        mut fixture,
+        sandbox,
+        common,
+        work,
+        first,
+    } = mounting_restart();
+    let second = ok(fixture.relaunch(&first, "new", json!({"sandbox":"worktree"})));
+    assert_eq!(second["terminal"]["generation"], 2);
+    assert_eq!(second["terminal"]["agent"]["sandbox"], "worktree");
+    assert_eq!(second["role"]["sandbox"], "worktree");
+    fixture.verify(&second, "startup");
+    let session = &second["terminal"]["agent"]["session"]["id"];
+    sandbox_report(
+        &mut fixture,
+        &second["terminal"],
+        "UserPromptSubmit",
+        json!({"hook_event_name":"UserPromptSubmit","session_id":session}),
+    );
+    until("generation 2 at work in the sandbox", || {
+        let tab = &fixture.listed()[0];
+        (tab["generation"] == 2
+            && tab["state"] == "running"
+            && tab["agent"]["state"] == "running"
+            && tab["agent"]["sandbox"] == "worktree")
+            .then_some(())
+    });
+    assert_eq!(sandbox.launches.lock().unwrap().len(), 1);
+    let remotes = common.join("logs/refs/remotes");
+    fs::remove_dir(&remotes).unwrap();
+
+    let third = ok(fixture.relaunch(&second, "new", json!({})));
+    assert_eq!(third["terminal"]["generation"], 3);
+    assert_eq!(third["terminal"]["agent"]["sandbox"], "worktree");
+    assert_eq!(third["role"]["sandbox"], "worktree");
+    assert_eq!(fixture.listed()[0]["state"], "running");
+    fixture.assert_identity(&second, &third);
+    let launches = sandbox.launches.lock().unwrap();
+    assert_eq!(launches.len(), 2);
+    assert!(remotes.is_dir());
+    for mounted in launches.iter() {
+        for source in [&work, &remotes] {
+            assert!(mounted.contains(source), "{source:?}: {mounted:?}");
+        }
+    }
+}
