@@ -418,10 +418,7 @@ test("a replaced Codex key leaves the idle worker's unread row in the Overview",
   await expect(refusal).toHaveCount(0);
   await expect(unread).toHaveCount(1);
   await expect(
-    unread.getByText(
-      "Разработчик 2: не прочитано писем: 1. Напишите агенту, чтобы он продолжил",
-      { exact: true },
-    ),
+    unread.getByText("Разработчик 2 не прочитал 1 письмо", { exact: true }),
   ).toBeVisible();
 });
 
