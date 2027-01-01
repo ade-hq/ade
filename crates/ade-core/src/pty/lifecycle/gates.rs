@@ -1104,6 +1104,8 @@ impl Manager {
                                     .is_some_and(|check| check.kind == LimitGateKind::VendorLimit)
                         })
                         .and_then(|adapter| vendor_prompt_at_stop(adapter, &process, last_write));
+                    #[cfg(test)]
+                    crate::pty::tests_hook::passes("before gate input fence", &session.id);
                     if !turn_ended {
                         Decision::Pending(reason)
                     } else if let Some(quiet_at) = quiet_at {
