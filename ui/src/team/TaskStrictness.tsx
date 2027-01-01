@@ -1,7 +1,7 @@
 // «Строгость задачи»: the step that counts for a task and where it comes
 // from, and the picker of its own step (docs/contracts/strictness.md 4). A
 // choice is previewed with the checks of the branch and set by «Применить».
-import { Show, createSignal } from "solid-js";
+import { Show, createEffect, createSignal } from "solid-js";
 import { ErrorMessage, createAnswerView, useAway } from "../core/parts";
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
@@ -47,6 +47,15 @@ export function TaskStrictnessPart(props: {
       ? held.step
       : "inherit";
   };
+  // What was applied here stands until the core's word catches up with it.
+  // Any stored step that comes after is the newer word, also another one set
+  // on the phone meanwhile, so what was chosen here goes.
+  createEffect(stored, (now, before) => {
+    if (before === undefined || now === before || applied() === undefined)
+      return;
+    setPicked(undefined);
+    setApplied(undefined);
+  });
   const picker = () =>
     props.active && props.session.setTaskStrictness
       ? props.held.picker
