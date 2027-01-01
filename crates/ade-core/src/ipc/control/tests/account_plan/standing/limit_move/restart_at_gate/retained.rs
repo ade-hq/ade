@@ -1186,6 +1186,53 @@ impl QueuedTask {
         assert!(asked.is_none(), "the person is asked for the task: {list}");
     }
 
+    /// One whole try of the held task with what the case has `staged`, from the queue's look at
+    /// the task to its next one. Through it no conversation is written into the other account's
+    /// home, nobody is asked and nothing starts.
+    async fn tries_and_leaves_the_other_account_alone(&mut self, staged: impl FnOnce(&Scene)) {
+        let task = self.task.as_str().unwrap().to_owned();
+        let service = self.scene.core.service();
+        let copied = self.copy_elsewhere();
+        let door = service.pty.park_before_dispatch_pass(&task);
+        staged(&self.scene);
+        assert!(
+            door.parks_within(BOUND),
+            "the queue stopped trying the held task"
+        );
+        let next = service.pty.park_before_dispatch_pass(&task);
+        door.open();
+        // The queue comes back to a held task after nine seconds at most here, and only when the
+        // try before has ended.
+        let began = Instant::now();
+        loop {
+            let ended = next.parks_within(Duration::from_millis(50));
+            assert!(
+                !copied.try_exists().unwrap(),
+                "the conversation was written into the other account's home"
+            );
+            self.asks_nobody().await;
+            assert_no_launch(&self.scene.core);
+            if ended {
+                break;
+            }
+            assert!(
+                began.elapsed() < 2 * BOUND,
+                "the queue stopped trying the held task"
+            );
+        }
+        next.open();
+    }
+
+    /// Whether the project's yes to a copy onto the other account stands.
+    fn copy_approved(&self) -> bool {
+        let scene = &self.scene;
+        store(&scene.core)
+            .lock()
+            .unwrap()
+            .allows_claude_copy(&scene.pair.project, &scene.pair.second.id)
+            .unwrap()
+    }
+
     async fn stays_held_through(&mut self, looks: Duration) {
         let began = Instant::now();
         while began.elapsed() < looks {
@@ -1360,21 +1407,55 @@ async fn a_task_starts_nobody_on_another_account_whose_payer_is_not_proved() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_starts_nobody_on_another_account_that_a_key_pays_for() {
     let mut queued = QueuedTask::stopped_without_room().await;
-    let copied = queued.copy_elsewhere();
+    queued
+        .tries_and_leaves_the_other_account_alone(|scene| {
+            std::fs::write(scene.pair.second.home.join("auth-method"), "api_key").unwrap();
+            scene.pair.second.reading(&scene.core, 20, scene.reset);
+        })
+        .await;
+    queued.waits_stopped().await;
+}
+
+/// ADE-1143: the project said yes to a copy onto the other account, and adehq has seen who was
+/// signed in there. Then somebody signs that client in to another organization, outside adehq.
+/// The client is asked who is signed in before anything is written: the yes was given for the
+/// login that was there, so it is gone, and no conversation lies in that home.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_is_not_copied_to_an_account_whose_login_changed_after_the_yes() {
+    let mut queued = QueuedTask::stopped_without_room().await;
     let scene = &queued.scene;
-    std::fs::write(scene.pair.second.home.join("auth-method"), "api_key").unwrap();
-    scene.pair.second.reading(&scene.core, 20, scene.reset);
-    // The queue comes back to a held task after 0.6 and then 3 seconds here.
-    let began = Instant::now();
-    while began.elapsed() < Duration::from_millis(4500) {
-        assert!(
-            !copied.try_exists().unwrap(),
-            "the conversation was written into the home of an account that a key pays for"
-        );
-        queued.asks_nobody().await;
-        assert_no_launch(&queued.scene.core);
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let signed_in = scene.pair.second.home.join(CLAUDE_ORGANIZATION_FIXTURE);
+    std::fs::write(&signed_in, Uuid::now_v7().to_string()).unwrap();
+    let (row, cwd) = {
+        let shared = store(&scene.core);
+        let store = shared.lock().unwrap();
+        let row = store.account(&scene.pair.second.id).unwrap().unwrap();
+        let cwd = store.terminal(scene.id()).unwrap().unwrap().cwd_canonical;
+        (row, cwd)
+    };
+    let service = scene.core.service();
+    let seen =
+        tokio::task::spawn_blocking(move || service.claude_resume_owner(&row, cwd.as_path()))
+            .await
+            .unwrap();
+    assert!(
+        seen.is_some(),
+        "the other account's client did not say who is signed in"
+    );
+    assert!(
+        queued.copy_approved(),
+        "the login that is seen first keeps the project's yes"
+    );
+    queued
+        .tries_and_leaves_the_other_account_alone(|scene| {
+            std::fs::write(&signed_in, Uuid::now_v7().to_string()).unwrap();
+            scene.pair.second.reading(&scene.core, 20, scene.reset);
+        })
+        .await;
+    assert!(
+        !queued.copy_approved(),
+        "the project's yes outlived the login that it was given for"
+    );
     queued.waits_stopped().await;
 }
 
