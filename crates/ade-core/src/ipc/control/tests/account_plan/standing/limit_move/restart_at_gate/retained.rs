@@ -850,7 +850,18 @@ impl QueuedTask {
 
     /// `recovers`: the worker goes on by itself after a reset, switched on before the stop.
     async fn stopped_without_room_and(recovers: bool) -> Self {
-        Self::stopped_without_room_with(recovers, |_| ()).await
+        let queued = Self::stopped_without_room_with(recovers, |_| ()).await;
+        let scene = &queued.scene;
+        let service = scene.core.service();
+        let role = scene.role.id.as_str().unwrap();
+        let db = store(&scene.core);
+        wait("the automatic move to give up the stop", || {
+            let db = db.lock().unwrap();
+            (!crate::supervisor::duty::moving_after_stop(&service, &db, role, scene.id()).unwrap())
+                .then_some(())
+        })
+        .await;
+        queued
     }
 
     /// `client` may put another double of the client in before the worker starts.
@@ -2468,6 +2479,69 @@ async fn a_queued_task_keeps_its_place_when_the_core_ends_during_the_move_for_it
     );
     queued.admitted_once().await;
     assert_eq!(queued.scene.generations(), [1, 2, 3]);
+}
+
+/// ADE-1143: an ended worker's tab leaves the limit answer open until the gate settles the stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_at_the_bound_shows_no_limit_answer_until_the_gate_settles() {
+    let (queued, (stopping, settling)) =
+        QueuedTask::prepared_with((true, 98, false), "", |scene| {
+            (
+                ReleaseOnDrop(tests_hook::park_at("after gate reserves end", scene.id())),
+                ReleaseOnDrop(tests_hook::park_at(
+                    "before gate settles the stop",
+                    scene.id(),
+                )),
+            )
+        })
+        .await;
+    let scene = &queued.scene;
+    assert!(
+        stopping.0.parks_within(BOUND),
+        "the gate did not stop the worker"
+    );
+    scene.pair.second.reading(&scene.core, 100, scene.reset);
+    drop(stopping);
+    assert!(
+        settling.0.parks_within(BOUND),
+        "the gate did not settle the stop"
+    );
+    scene.gate_ended_source("start_bound");
+
+    let features: Vec<_> = FEATURES.iter().copied().chain(["limit_goes_on"]).collect();
+    let (mut window, welcome) = scene
+        .core
+        .hello(scene.core.owner_pid, None, &features)
+        .await;
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("limit_goes_on")),
+        "{welcome}"
+    );
+    let tab = gate_restart_tab(&mut window, scene).await;
+    assert!(tab["limit_goes_on"].is_null(), "{tab}");
+
+    window.keep_events();
+    ok(&window
+        .req("events.subscribe", json!({"topics": ["terminals"]}))
+        .await);
+    drop(settling);
+    tokio::time::timeout(BOUND, async {
+        loop {
+            let frame = window.read_frame().await;
+            let tab = &frame["data"]["terminal"];
+            if frame["name"] == "terminal.updated"
+                && tab["id"] == scene.id()
+                && tab["limit_goes_on"] == false
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the ended tab must give its limit answer after the gate settles the stop");
 }
 
 /// ADE-1143: the tab of a worker stopped at the start bound says that its limit has room only on a
