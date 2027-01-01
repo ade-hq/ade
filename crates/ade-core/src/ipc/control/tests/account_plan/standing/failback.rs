@@ -66,7 +66,6 @@ async fn a_return_waits_for_a_silent_client_and_keeps_the_conversation() {
     assert_resume(&last_launch(&core), &pair.first, &second);
 }
 
-#[cfg(target_os = "linux")]
 mod sandbox {
     use super::*;
     use crate::pick::after_choice;
@@ -242,6 +241,9 @@ mod sandbox {
     }
 
     async fn idle_failback(redirected: bool) {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
         let mounts = Arc::new(MountingSandbox::default());
         let installed = mounts.clone();
         let mut core = Core::start_fixture_with_platform(
