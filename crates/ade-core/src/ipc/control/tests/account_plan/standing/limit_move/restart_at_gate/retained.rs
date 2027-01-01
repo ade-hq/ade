@@ -1259,20 +1259,31 @@ async fn a_task_waits_for_the_yes_to_a_copy_and_goes_out_soon_after_it() {
     );
     queued.waits_stopped().await;
 
-    // The person's yes, as the waiting screen and the plan editor save it.
+    // The person's yes, as the waiting screen saves it: the accounts that the plan offers for a
+    // copy go back as they were read, and the plan itself is left out.
     let scene = &queued.scene;
-    let features: Vec<_> = FEATURES.iter().copied().chain(["account_plan"]).collect();
+    let features: Vec<_> = (FEATURES.iter().copied())
+        .chain(["account_plan", "claude_copy_approval"])
+        .collect();
     let mut editor = scene
         .core
         .hello(scene.core.owner_pid, None, &features)
         .await
         .0;
     let project = json!({"project_id": scene.pair.project});
-    let saved = editor.req("account.plan.get", project).await;
+    let read = editor.req("account.plan.get", project).await;
+    let saved = ok(&read);
+    let eligible = saved["claude_copy_accounts"]["eligible"].clone();
+    assert!(
+        eligible
+            .as_array()
+            .is_some_and(|offered| offered.iter().any(|id| id == &json!(scene.pair.second.id))),
+        "the plan does not offer the second account for a copy: {saved}"
+    );
     let yes = json!({
         "project_id": scene.pair.project,
-        "revision": ok(&saved)["revision"],
-        "claude_copy_accounts": [scene.pair.first.id, scene.pair.second.id],
+        "revision": saved["revision"],
+        "claude_copy_accounts": eligible,
     });
     ok(&editor.req("account.plan.set", yes).await);
     assert!(
