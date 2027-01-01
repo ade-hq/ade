@@ -86,14 +86,11 @@ impl Scene {
         }
     }
 
-    /// The owner's order, held for the Codex hook approval. `by_plan`: the plan chooses the
-    /// account; otherwise the owner names it.
-    async fn order(&mut self, by_plan: bool) -> Order {
-        let (task, mut args) = start_request(&mut self.owner, &self.project, &self.account).await;
-        if by_plan {
-            args["by_plan"] = json!(true);
-            args.as_object_mut().unwrap().remove("account_id");
-        }
+    /// The owner's order on the account they name, held for the Codex hook approval. The plan
+    /// gives no order to this account today: it counts a subscription with a known ChatGPT payer
+    /// and unknown extra charges as metered, so the plan's half of these cases comes with b2a.
+    async fn order(&mut self) -> Order {
+        let (task, args) = start_request(&mut self.owner, &self.project, &self.account).await;
         let before = task_assignments(&mut self.owner, &task).await;
         let op = Uuid::now_v7();
         assert_hold(&self.owner.mutation("agent.start", args.clone(), op).await);
@@ -127,7 +124,7 @@ impl Scene {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persons_held_order_on_a_named_account_starts_at_99_percent() {
     let mut scene = Scene::at_90_percent().await;
-    let order = scene.order(false).await;
+    let order = scene.order().await;
     scene.release_at_99_percent();
 
     let Scene {
@@ -149,27 +146,25 @@ async fn a_persons_held_order_on_a_named_account_starts_at_99_percent() {
 }
 
 /// Event: between the order and the hook approval another person signs in to the account's folder.
-/// Neither the person's order nor the plan's starts on the new payer, at any level of the window.
+/// The person's order does not start on the new payer, at any level of the window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_payer_changed_before_the_release_starts_neither_order() {
-    for by_plan in [false, true] {
-        let mut scene = Scene::at_90_percent().await;
-        let order = scene.order(by_plan).await;
-        fs::write(
-            scene.account.home.join(CODEX_ACCOUNT_ANSWER),
-            payer_answer("different@example.invalid"),
-        )
-        .unwrap();
-        scene.release_at_99_percent();
+async fn a_payer_changed_before_the_release_does_not_start_the_persons_order() {
+    let mut scene = Scene::at_90_percent().await;
+    let order = scene.order().await;
+    fs::write(
+        scene.account.home.join(CODEX_ACCOUNT_ANSWER),
+        payer_answer("different@example.invalid"),
+    )
+    .unwrap();
+    scene.release_at_99_percent();
 
-        let blocker = wait_blocker(&scene.core, order.op, "codex_hook_payment_changed").await;
-        assert_eq!(blocker["retryable"], false, "by_plan={by_plan}: {blocker}");
-        assert_eq!(
-            blocker["details"]["account_id"], scene.account.id,
-            "by_plan={by_plan}: {blocker}"
-        );
-        let starts = held_starts(&mut scene.owner).await;
-        assert_eq!(starts[0]["state"], "reorder", "by_plan={by_plan}: {starts}");
-        scene.assert_nothing_started(&order).await;
-    }
+    let blocker = wait_blocker(&scene.core, order.op, "codex_hook_payment_changed").await;
+    assert_eq!(blocker["retryable"], false, "{blocker}");
+    assert_eq!(
+        blocker["details"]["account_id"], scene.account.id,
+        "{blocker}"
+    );
+    let starts = held_starts(&mut scene.owner).await;
+    assert_eq!(starts[0]["state"], "reorder", "{starts}");
+    scene.assert_nothing_started(&order).await;
 }
