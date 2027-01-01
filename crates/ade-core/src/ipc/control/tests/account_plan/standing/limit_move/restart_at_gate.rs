@@ -774,7 +774,7 @@ async fn gate_restart_keeps_a_told_retry_when_the_core_closes_before_its_first_t
 
     scene.reopen_and_listen().await;
     let receipt = scene.interrupted(&old);
-    assert_eq!(scene.moves(), [receipt.clone()]);
+    assert_eq!(scene.moves().as_slice(), std::slice::from_ref(&receipt));
     assert_eq!(scene.generations(), [1]);
     notices.extend(scene.stop_notices());
 

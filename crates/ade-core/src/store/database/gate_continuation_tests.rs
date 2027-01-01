@@ -163,8 +163,8 @@ fn upgrade_preserves_gate_stops_and_interrupted_moves() {
     };
     let key = ("t-move".to_owned(), 1);
     assert_eq!(
-        upgraded.import_interrupted_gate_moves(5).unwrap(),
-        [key.clone()]
+        upgraded.import_interrupted_gate_moves(5).unwrap().as_slice(),
+        std::slice::from_ref(&key)
     );
     assert_eq!(rows(), 0);
     assert_eq!(upgraded.import_interrupted_gate_moves(5).unwrap(), [key]);
