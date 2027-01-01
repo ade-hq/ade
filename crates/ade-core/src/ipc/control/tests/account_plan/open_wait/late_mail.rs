@@ -2438,3 +2438,109 @@ async fn a_mailbox_press_resumes_on_the_roles_chosen_account_in_the_plan() {
         ));
     }
 }
+
+// Road 1 of the linked key (ADE-924): the button that reads the letters would stop the running
+// source first, so a key with no spending limit is named before anything is stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mailbox_press_on_a_linked_key_with_spending_off_starts_nobody() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, _peer, launch) =
+        claude_with_an_earlier_mailbox_turn(&core, &mut owner, &pair).await;
+    let (press, queued) = prepare_membership_mailbox_press(
+        &core,
+        &mut owner,
+        &source,
+        &pair.project,
+        &pair.first,
+        &launch.session,
+    )
+    .await;
+    key_without_limit::mark_key_without_limit(&core, &pair.first);
+    let before = launch.input_bytes.load(Ordering::Acquire);
+
+    let reply = owner
+        .mutation("agent.relaunch", press, Uuid::now_v7())
+        .await;
+
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["code"], "account_unusable", "{reply}");
+    assert_eq!(
+        reply["error"]["details"]["reason"], "key_spending_off",
+        "the key's own reason comes before the words for a paid account: {reply}"
+    );
+    assert_eq!(
+        reply["error"]["details"]["account_id"], pair.first.id,
+        "{reply}"
+    );
+    expect_no_launch(&core.launches);
+    linked_key_roads::assert_no_key_handed_out(&core);
+    assert_mailbox_source_preserved(
+        &core,
+        &mut owner,
+        &source,
+        &pair.first,
+        &launch.session,
+        &queued,
+    )
+    .await;
+    assert_eq!(launch.input_bytes.load(Ordering::Acquire), before);
+}
+
+// Road 2 of the linked key (ADE-924): the source is already stopped for its letters when its
+// account turns out to be a key with no spending limit. Nobody resumes by itself, the letter
+// stays unread, and the person's own Start names the key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_mail_on_a_linked_key_with_spending_off_resumes_nobody_and_names_the_key() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, _peer, launch) = silent_claude_pm(&core, &mut owner, &pair, false).await;
+    let terminal = &source["terminal"];
+    let role = source["role"]["id"].as_str().unwrap();
+    let generation = terminal["generation"].as_u64().unwrap();
+    assert_home(&launch, &pair.first);
+    establish_quiet(&core, terminal);
+    let stopped = ReleaseOnDrop::at(STOPPED, terminal);
+    let finished = ReleaseOnDrop::at(FINISHED, terminal);
+    let queued = queue_ci_notices(&core, &pair.project, role, 1);
+    regular_look(&core, terminal, 2);
+    stopped.reached(STOPPED).await;
+    let ended_at = source_end(&core, terminal);
+    assert_no_replacement_record(&core, terminal);
+    key_without_limit::mark_key_without_limit(&core, &pair.first);
+    drop(stopped);
+    finished.reached(FINISHED).await;
+
+    assert_no_replacement_record(&core, terminal);
+    assert_no_launch(&core);
+    linked_key_roads::assert_no_key_handed_out(&core);
+    // The tab keeps the general words for a start that did not happen.
+    assert_stopped_mail_work(&mut owner, &source, ended_at, generation, "start").await;
+    assert_eq!(queued_ids(&core, role), queued);
+    assert_no_offer(&mut owner, &pair.project).await;
+    assert_eq!(launch.input_bytes.load(Ordering::Acquire), 0);
+    drop(finished);
+
+    let mut start = stop(&source);
+    start["session"] = json!("resume");
+    let refused = owner
+        .mutation("agent.relaunch", start, Uuid::now_v7())
+        .await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["code"], "account_unusable", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["reason"], "key_spending_off",
+        "the person's Start names the key: {refused}"
+    );
+    assert_eq!(
+        refused["error"]["details"]["account_id"], pair.first.id,
+        "{refused}"
+    );
+    expect_no_launch(&core.launches);
+    assert_no_replacement_record(&core, terminal);
+    assert_eq!(source_end(&core, terminal), ended_at);
+    assert_eq!(queued_ids(&core, role), queued);
+    linked_key_roads::assert_no_key_handed_out(&core);
+}
