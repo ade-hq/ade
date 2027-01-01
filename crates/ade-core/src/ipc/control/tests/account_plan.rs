@@ -115,7 +115,7 @@ impl Account {
         Self::from_response(&response, client)
     }
 
-    async fn create_codex(owner: &mut Client, name: &str) -> Self {
+    pub(super) async fn create_codex(owner: &mut Client, name: &str) -> Self {
         let response = owner
             .mutation(
                 "account.create",
@@ -136,7 +136,7 @@ impl Account {
     }
 
     #[track_caller]
-    fn reading(&self, core: &Core, percent: u8, reset: i64) {
+    pub(super) fn reading(&self, core: &Core, percent: u8, reset: i64) {
         self.reading_at(core, percent, reset, now());
     }
 
@@ -175,7 +175,7 @@ impl Account {
         ).unwrap();
     }
 
-    fn catalogue(&self, models: &[&str]) {
+    pub(super) fn catalogue(&self, models: &[&str]) {
         let models: Vec<_> = models.iter().map(|model| json!({
             "slug":model, "visibility":"list", "supported_reasoning_levels":[{"effort":"high"}],
         })).collect();
@@ -360,7 +360,7 @@ fn assert_no_launch(core: &Core) {
     assert!(core.launches.try_recv().is_err());
 }
 
-fn fake_codex(core: &Core) -> mpsc::Receiver<Launch> {
+pub(super) fn fake_codex(core: &Core) -> mpsc::Receiver<Launch> {
     fake_codex_with_probe(core, |_| {})
 }
 
