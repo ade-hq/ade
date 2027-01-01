@@ -908,6 +908,141 @@ describe("the core-backed team source", () => {
     expect(steps()).toBe(followed + 1);
   });
 
+  // Event: the person reads a child task in the window and answers on the
+  // phone the PM's card that makes its parent Fast. No `task.updated` comes
+  // for the child, and its page still shows two rounds of review and the old
+  // merge conditions. Another child stands in a tab behind.
+  test("a shown task that counts by another's step is read again when a step changes, and one out of sight when it is shown (ADE-1130)", async () => {
+    const values = {
+      tests: "own_change",
+      review: "session",
+      rounds: 2,
+      care: "ask",
+      ci: "project",
+    } as const;
+    const by = { kind: "owner" } as const;
+    const own = { step: "usual", source: "task", values, by, at } as const;
+    const fromParent = { ...own, source: "parent" } as const;
+    const parent = summary("t1", "ALPHA-1", { strictness: own });
+    const child = summary("t2", "ALPHA-2", {
+      parent_id: "t1",
+      head: "b2",
+      strictness: fromParent,
+    });
+    const behind = summary("t3", "ALPHA-3", {
+      parent_id: "t1",
+      head: "c3",
+      strictness: fromParent,
+    });
+    const fill = (core: FakeCore, body: string) => {
+      core.tasks = [parent, child, behind];
+      core.details.set("t1", detail(parent));
+      core.details.set("t2", detail(child, { body }));
+      core.details.set("t3", detail(behind, { body }));
+    };
+    const core = new FakeCore();
+    fill(core, "before the change");
+    const { link, changes, connect } = await follow(core);
+    /** A page says that it shows the task; a source without the word says nothing. */
+    const show = (key: string) =>
+      (link as typeof link & { show?: (key: string) => () => void }).show?.(
+        key,
+      ) ?? (() => undefined);
+    const checks = (of: FakeCore, id: string) =>
+      of
+        .sent("merge.check")
+        .filter((request) =>
+          (request.args as { task_ids: string[] }).task_ids.includes(id),
+        ).length;
+    const stepChanged = async (of: FakeCore) => {
+      of.harness.frame({
+        t: "evt",
+        sub: 7,
+        ev: 900,
+        name: "strictness.updated",
+        data: { project_id: projectId },
+      } as unknown as ServerFrame);
+      flush();
+      await settle();
+    };
+    const bodies = () =>
+      changes
+        .filter(
+          (change): change is Extract<TeamChange, { kind: "task" }> =>
+            change.kind === "task" && change.task.id === "ALPHA-2",
+        )
+        .map((change) => change.task.request?.body);
+
+    // The other child was read, and its tab went behind.
+    link.open("ALPHA-3");
+    show("ALPHA-3")();
+    await settle();
+    // The child is on the screen, in two views, and its first read is still
+    // out: the task came, its merge check has not.
+    core.holding.add("merge.check");
+    link.open("ALPHA-2");
+    const view = show("ALPHA-2");
+    const other = show("ALPHA-2");
+    await settle();
+    expect(core.held.map((request) => request.op)).toEqual(["merge.check"]);
+    const read = { t2: core.reads("t2"), t3: core.reads("t3") };
+    const checked = { t2: checks(core, "t2"), t3: checks(core, "t3") };
+    expect(read).toEqual({ t2: 1, t3: 1 });
+    expect(checked).toEqual({ t2: 1, t3: 1 });
+
+    // The parent goes to Fast.
+    fill(core, "after the change");
+    await stepChanged(core);
+    core.holding.delete("merge.check");
+    core.answerHeld("merge.check");
+    await settle();
+    // The shown child: one task and one merge check more, for two views.
+    expect(core.reads("t2")).toBe(read.t2 + 1);
+    expect(checks(core, "t2")).toBe(checked.t2 + 1);
+    // What was asked before the change never came onto the page.
+    expect(bodies()).not.toContain("before the change");
+    expect(bodies().at(-1)).toBe("after the change");
+    // The one behind was not asked.
+    expect(core.reads("t3")).toBe(read.t3);
+    expect(checks(core, "t3")).toBe(checked.t3);
+
+    // Its tab comes forward: read once. Behind and forward again: nothing.
+    const forward = show("ALPHA-3");
+    await settle();
+    expect(core.reads("t3")).toBe(read.t3 + 1);
+    expect(checks(core, "t3")).toBe(checked.t3 + 1);
+    forward();
+    const again = show("ALPHA-3");
+    await settle();
+    expect(core.reads("t3")).toBe(read.t3 + 1);
+    expect(checks(core, "t3")).toBe(checked.t3 + 1);
+
+    // One of the two views closes. The next change is still one read.
+    view();
+    await stepChanged(core);
+    expect(core.reads("t2")).toBe(read.t2 + 2);
+    expect(checks(core, "t2")).toBe(checked.t2 + 2);
+    expect(core.reads("t3")).toBe(read.t3 + 2);
+
+    // The connection drops and comes back: both are shown as before.
+    const next = new FakeCore();
+    fill(next, "after the change");
+    await connect(null);
+    await connect(next);
+    await settle();
+    expect({ t2: next.reads("t2"), t3: next.reads("t3") }).toEqual({
+      t2: 1,
+      t3: 1,
+    });
+    await stepChanged(next);
+    expect({ t2: next.reads("t2"), t3: next.reads("t3") }).toEqual({
+      t2: 2,
+      t3: 2,
+    });
+    other();
+    again();
+  });
+
   test("a question about a task created while away keeps its task (B4, round 2)", async () => {
     const first = new FakeCore();
     first.tasks = [summary("t1", "ALPHA-1")];

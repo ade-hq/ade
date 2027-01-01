@@ -221,6 +221,68 @@ fn one_press_sets_the_task_step_that_a_pm_proposes() {
     });
 }
 
+/// The PM's command for the task under the operation id it was first sent with.
+fn propose_under(
+    shop: &Shop<'_>,
+    by: &Caller,
+    task: &Value,
+    step: Value,
+    why: &str,
+    op: Uuid,
+) -> Result<Value, TaskFault> {
+    let args = json!({"project_id":shop.project,"task_id":task["id"],"step":step,"why":why});
+    let message = json!({"t":"req","id":1,"op":"strictness.set","op_id":op,"args":args});
+    shop.send_as(
+        by,
+        &crate::tasks::tests::mail::principal(shop.core, by),
+        message,
+    )
+}
+
+/// The cards of the project that wait for the person.
+fn waiting(shop: &Shop<'_>) -> usize {
+    let args = serde_json::from_value(json!({"project_id":shop.project})).unwrap();
+    let service = &shop.core.service;
+    let listed = json!(service.approvals.list(service, &args).unwrap());
+    let cards = listed["approvals"].as_array().unwrap();
+    cards
+        .iter()
+        .filter(|card| card["state"] == "pending")
+        .count()
+}
+
+/// Event: the PM's command gives up waiting for the card, the person presses Yes a minute later,
+/// and the PM's client sends the very same command again, under the operation id it had. The press
+/// wrote no receipt for it (strictness.md 4), so the repeat has to find the step held.
+#[test]
+fn the_same_command_after_the_yes_reads_the_step_and_asks_nobody() {
+    run(async {
+        let core = Core::start();
+        let shop = Shop::new(&core).await;
+        let owner = Caller::Owner;
+        shop.set(&owner, json!("usual"), json!({})).unwrap();
+        let fix = task(&shop, json!({}));
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &shop.project, "planner", "pm");
+        let op = Uuid::now_v7();
+        let words = "This one may go fast.";
+
+        let asked = card(propose_under(&shop, &pm, &fix, json!("fast"), words, op));
+        assert_eq!(waiting(&shop), 1);
+        let before = journal_rows(&shop, &fix);
+        assert_eq!(shop.answer(&asked, "approve").unwrap()["state"], "used");
+        assert_eq!(journal_rows(&shop, &fix), before + 1);
+        assert_eq!(waiting(&shop), 0);
+
+        let again = propose_under(&shop, &pm, &fix, json!("fast"), words, op).unwrap();
+        assert_eq!(again["strictness"]["step"], "fast");
+        assert_eq!(again["strictness"]["by"], json!({"kind":"owner"}));
+        assert_eq!(counts(&shop, &fix), (json!("fast"), json!("task")));
+        assert_eq!(journal_rows(&shop, &fix), before + 1);
+        assert_eq!(waiting(&shop), 0);
+    });
+}
+
 /// Event: while the card waits, the person changes the project's step themselves.
 #[test]
 fn a_press_on_a_card_whose_terms_changed_writes_no_task_step() {
