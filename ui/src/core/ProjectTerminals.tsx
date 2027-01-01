@@ -193,8 +193,18 @@ function revealStoppedCard(card: HTMLElement) {
     scroller.clientHeight -
     (parseFloat(style.scrollPaddingBlockStart) || 0) -
     (parseFloat(style.scrollPaddingBlockEnd) || 0);
-  const room = parseFloat(getComputedStyle(card).scrollMarginBlockEnd);
   const start = card.querySelector(".role-tab-action > button");
+  const output = card.querySelector(":scope > button");
+  // A late font can wrap Show output below Start and Continue in Dialogue.
+  // Only reserve a row while those buttons still share the first one.
+  const pendingWrap =
+    document.fonts.status === "loading" &&
+    card.querySelector(".dialogue-mode-buttons > button") &&
+    start &&
+    output &&
+    output.getBoundingClientRect().top < start.getBoundingClientRect().bottom;
+  card.toggleAttribute("data-pending-wrap", Boolean(pendingWrap));
+  const room = parseFloat(getComputedStyle(card).scrollMarginBlockEnd);
   const target =
     card.getBoundingClientRect().height + room <= space ? card : start;
   revealQuietly(target, {
@@ -202,6 +212,7 @@ function revealStoppedCard(card: HTMLElement) {
     inline: "nearest",
     behavior: "instant",
   });
+  card.removeAttribute("data-pending-wrap");
 }
 
 function StoppedCard(props: {
