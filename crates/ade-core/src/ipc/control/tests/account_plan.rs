@@ -20,6 +20,7 @@ mod keep_model;
 mod kept_client;
 mod kept_reserve;
 mod last_look;
+mod late_codex_native;
 mod late_or_never;
 mod mail_wake;
 mod model_rows;
