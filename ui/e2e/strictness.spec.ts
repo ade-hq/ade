@@ -3,15 +3,23 @@
 // lose data, so the warning has to be on the screen before it.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type {
+  Common_ControlApproval,
+  Common_StrictnessStep,
+  Common_StrictnessValues,
   Common_TaskAssignment,
+  Common_TaskCiChecks,
   Common_TaskDetail,
+  Common_TaskStrictnessChoice,
   Common_strictness_get_result,
 } from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
 import {
+  accounts,
   addControlCore,
   ago,
+  ahead,
   agentRole,
+  controlRequests,
   leadRole,
   nightAccount,
   publishTerminal,
@@ -29,8 +37,11 @@ import {
   everShown,
   failReads,
   putReviewTask,
+  putTasks,
   roundGrants,
+  stepsAsked,
   stepsSet,
+  taskStepsSet,
 } from "./support/strictness-core";
 import { everythingWaits, nothingWaits } from "./support/waiting-core";
 
@@ -387,6 +398,8 @@ for (const width of [390, 1440])
       .click();
     const review = page.getByRole("region", { name: "Ревью", exact: true });
     const toggle = review.locator(".task-part-toggle");
+    await expect(review).toBeVisible();
+    if (width === 390) await expect(toggle).toBeVisible();
     if (
       (await toggle.count()) > 0 &&
       (await toggle.getAttribute("aria-expanded")) === "false"
@@ -786,5 +799,675 @@ test(
     ).toHaveAttribute("aria-expanded", "true");
     await expect(pickers).toHaveCount(1);
     await expect(pickers).toHaveAccessibleName("Строгость для всех веток");
+  },
+);
+
+// ADE-1130: a task has a step of its own (strictness.md 3 and 4).
+const everyCheck: Common_TaskCiChecks = { mode: "all" };
+const stepValues = {
+  draft: { tests: "none", review: "none", rounds: 1, care: "go", ci: "skip" },
+  fast: {
+    tests: "none",
+    review: "session",
+    rounds: 1,
+    care: "look",
+    ci: "skip",
+  },
+  usual: {
+    tests: "own_change",
+    review: "session",
+    rounds: 2,
+    care: "ask",
+    ci: "project",
+  },
+  careful: {
+    tests: "own_change",
+    review: "vendor",
+    rounds: 2,
+    care: "plan",
+    ci: "all",
+  },
+  maximum: {
+    tests: "first",
+    review: "vendor",
+    rounds: 4,
+    care: "plan",
+    ci: "all",
+  },
+} satisfies Record<string, Common_StrictnessValues>;
+type Named = keyof typeof stepValues;
+
+/** What a choice gives a task for `main`, which waits for every check. */
+const choiceFor = (
+  step: Named,
+  more: Partial<Common_TaskStrictnessChoice> = {},
+): Common_TaskStrictnessChoice => ({
+  step,
+  counts: step,
+  source: "task",
+  values: stepValues[step],
+  rounds: stepValues[step].rounds,
+  checks: everyCheck,
+  ...more,
+});
+
+/**
+ * PAY-7 is set to Fast in a project at Usual with models of one maker; PAY-8
+ * goes by the project.
+ */
+const tasksWithSteps = (): [Common_TaskDetail, Common_TaskDetail] => {
+  const [first, second] = everythingWaits().waiting.tasks;
+  const at = ago(40);
+  return [
+    {
+      ...first!,
+      strictness: {
+        step: "fast",
+        source: "task",
+        values: stepValues.fast,
+        by,
+        at,
+      },
+      destination_checks: everyCheck,
+      strictness_picker: {
+        destination: "main",
+        choices: [
+          {
+            step: null,
+            counts: "usual",
+            source: "project",
+            values: stepValues.usual,
+            rounds: 2,
+            checks: everyCheck,
+          },
+          choiceFor("draft", { destination_checks: everyCheck }),
+          choiceFor("fast", { destination_checks: everyCheck }),
+          choiceFor("usual"),
+          choiceFor("careful", { unavailable: "one_maker" }),
+          choiceFor("maximum", { unavailable: "one_maker" }),
+        ],
+      },
+    },
+    {
+      ...second!,
+      strictness: {
+        step: "usual",
+        source: "project",
+        values: stepValues.usual,
+        by: { kind: "core" },
+        at: ago(3 * 24 * 60),
+      },
+    },
+  ];
+};
+
+const taskSource = "Выбрано для этой задачи";
+const stillChecked = "Для ветки main всё равно нужны проверки: CI.";
+const noMaker =
+  "Нужен аккаунт другого поставщика: код проверяет не та модель, что его писала.";
+
+// Event: the person makes one small fix quick. The list must mark that task
+// alone, and the page must say before the press that data may be lost and that
+// `main` still waits for its checks.
+for (const width of [390, 800, 1440])
+  test(
+    `the step of a task is read in the list and chosen on its page at ${String(width)}px`,
+    {
+      annotation: [
+        {
+          type: "why-widths",
+          description:
+            "the chip beside the status, the lines of the picker and the line about the branch wrap differently on a phone, a tablet and a desktop",
+        },
+        {
+          type: "why-engines",
+          description:
+            "the window on Linux and the iPhone are WebKit, Windows and Android are Chromium, and the list that opens over the task page is placed by each engine itself",
+        },
+      ],
+    },
+    async ({ page }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const [task, other] = tasksWithSteps();
+      const setup = nothingWaits();
+      setup.waiting.tasks = [task, other];
+      await addSteps(page, usual, ["main"], {}, task);
+      await addControlCore(page, {
+        ...setup,
+        available: true,
+        roles,
+        sessions: [],
+        consents: [],
+        ci: { state: "connect_github" },
+      });
+      await page.goto(`/?project=${teamId}&tab=tasks`);
+      const row = (of: Common_TaskDetail) =>
+        page.getByRole("button", {
+          name: `${of.key} ${of.title}`,
+          exact: true,
+        });
+      await expect(row(other)).toBeVisible();
+
+      // One chip: a task that goes by the project has none.
+      const chip = page.locator(".board-step");
+      await expect(chip).toHaveCount(1);
+      await expect(chip).toHaveText("Быстро");
+      await expect(chip).toHaveAttribute("title", taskSource);
+      await page.evaluate(() => document.fonts.ready);
+      await noSideScroll(page, width);
+      await shot(page, {
+        path: info.outputPath(`task-step-list-${String(width)}.png`),
+        animations: "disabled",
+      });
+
+      await row(task).click();
+      const part = page.getByRole("region", {
+        name: "Строгость задачи",
+        exact: true,
+      });
+      const toggle = part.locator(".task-part-toggle");
+      await expect(part).toBeVisible();
+      if (width === 390) await expect(toggle).toBeVisible();
+      if (
+        (await toggle.count()) > 0 &&
+        (await toggle.getAttribute("aria-expanded")) === "false"
+      )
+        await toggle.click();
+      // The page names the source in the words of the chip's hint.
+      const now = part.locator(".task-strictness-now");
+      await expect(now).toHaveText(`Быстро · ${taskSource}`);
+      const branch = part.locator(".task-strictness-destination");
+      await expect(branch).toHaveText(stillChecked);
+
+      const name = "Строгость задачи";
+      const steps = part.getByRole("combobox", { name, exact: true });
+      await steps.click();
+      const list = page.getByRole("listbox", { name, exact: true });
+      const option = (name: string) =>
+        list.getByRole("option", { name: new RegExp(`^${name}`) });
+      await expect(list.getByRole("option")).toHaveCount(6);
+      await expect(option("Как у проекта \\(Обычно\\)")).toBeVisible();
+      // Each step says what it gives this task, from its settings.
+      const ci = "Слияние ждёт CI.";
+      for (const [step, line] of [
+        ["Черновик", `Без тестов. Код никто не проверяет. ${ci}`],
+        [
+          "Быстро",
+          `Без тестов. Код читает другой агент, один круг проверки. ${ci}`,
+        ],
+        [
+          "Обычно",
+          `Тесты к своей правке. Код читает другой агент, до 2 кругов проверки. ${ci}`,
+        ],
+        [
+          "Тщательно",
+          `Тесты к своей правке. Код проверяет модель другого поставщика, до 2 кругов проверки. ${ci}`,
+        ],
+        [
+          "Максимум",
+          `Сначала тест, потом код. Код проверяет модель другого поставщика, до 4 кругов проверки. ${ci}`,
+        ],
+      ] as const)
+        await expect(option(step)).toContainText(line);
+      // The warning stands over Draft and Fast and over nothing else.
+      const loose = list
+        .locator(".dropdown-group")
+        .filter({ hasText: warning });
+      await expect(loose).toHaveCount(1);
+      await expect(loose.getByRole("option")).toHaveCount(2);
+      await expect(loose.getByRole("option").nth(0)).toContainText("Черновик");
+      await expect(loose.getByRole("option").nth(1)).toContainText("Быстро");
+      // The project has models of one maker.
+      for (const step of ["Тщательно", "Максимум"]) {
+        await expect(option(step)).toHaveAttribute("aria-disabled", "true");
+        await expect(option(step)).toContainText(noMaker);
+      }
+      for (const step of ["Черновик", "Быстро", "Обычно"])
+        await expect(option(step)).not.toHaveAttribute("aria-disabled", "true");
+      await page.evaluate(() => document.fonts.ready);
+      await noSideScroll(page, width);
+      await shot(page, {
+        path: info.outputPath(`task-step-picker-${String(width)}.png`),
+        animations: "disabled",
+      });
+
+      // Draft: the warning and the branch's checks are read before the press.
+      await option("Черновик").click();
+      const preview = part.locator(".task-strictness-preview");
+      await expect(preview).toContainText(warning);
+      await expect(preview).toContainText("Код никто не проверяет.");
+      await expect(preview).toContainText(stillChecked);
+      await preview.getByRole("button", { name: "Отмена" }).click();
+      await expect(preview).toHaveCount(0);
+      await expect(now).toHaveText(`Быстро · ${taskSource}`);
+      expect(await taskStepsSet(page)).toEqual([]);
+
+      // Usual asks for the checks itself, so the branch adds none.
+      await steps.click();
+      await option("Обычно").click();
+      await expect(preview).toContainText("Тесты к своей правке.");
+      await expect(preview).not.toContainText(warning);
+      await expect(preview.locator(".task-strictness-destination")).toHaveCount(
+        0,
+      );
+      await preview.getByRole("button", { name: "Применить" }).click();
+      await expect(now).toHaveText(`Обычно · ${taskSource}`);
+      await expect(branch).toHaveCount(0);
+      expect(await taskStepsSet(page)).toEqual([
+        { task_id: task.id, step: "usual" },
+      ]);
+      await noSideScroll(page, width);
+    },
+  );
+
+// Event: in a project of one agent the person writes down a small fix and,
+// before anybody has it, makes it quick on their phone. The step is the
+// task's own, so it is chosen on the page and stands in the list without a
+// holder. Then the same task is set from the window beside the phone, and the
+// phone must show that word, not the one it applied itself. A step picked
+// and not yet applied stays theirs when the core's word of the applied one
+// comes.
+for (const width of [390, 1440])
+  test(
+    `the step of a task that nobody holds yet is chosen on its page and stands in the list at ${String(width)}px`,
+    {
+      tag: "@chromium",
+      annotation: [
+        {
+          type: "why-widths",
+          description:
+            "the part of the step is a line that opens in place on a phone and a block on a desktop, and the chip stands in the list with no state beside it at both",
+        },
+      ],
+    },
+    async ({ page }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const [held] = tasksWithSteps();
+      const own = (step: Named) => ({
+        strictness: {
+          step,
+          source: "task" as const,
+          values: stepValues[step],
+          by,
+          at: ago(1),
+        },
+        ...(step === "draft" || step === "fast"
+          ? { destination_checks: everyCheck }
+          : {}),
+      });
+      const task: Common_TaskDetail = {
+        ...held,
+        // As the core makes a task where nobody can take it yet.
+        step: "lead",
+        status: "waiting",
+        holder: null,
+        head: null,
+        ci: "none",
+        strictness: {
+          step: "usual",
+          source: "project",
+          values: stepValues.usual,
+          by: { kind: "core" },
+          at: ago(3 * 24 * 60),
+        },
+      };
+      delete task.destination_checks;
+      const setup = nothingWaits();
+      setup.waiting.tasks = [task];
+      await addSteps(page, usual, ["main"], {}, task);
+      await addControlCore(page, {
+        ...setup,
+        available: true,
+        roles,
+        sessions: [],
+        consents: [],
+        ci: { state: "connect_github" },
+      });
+      await page.goto(`/?project=${teamId}&tab=tasks`);
+      const row = page.getByRole("button", {
+        name: `${task.key} ${task.title}`,
+        exact: true,
+      });
+      await expect(row).toBeVisible();
+      await putTasks(page, [task]);
+      const chip = page.locator(".board-step");
+      await expect(chip).toHaveCount(0);
+
+      await row.click();
+      const name = "Строгость задачи";
+      const part = page.getByRole("region", { name, exact: true });
+      const toggle = part.locator(".task-part-toggle");
+      const opened = async () => {
+        await expect(part).toBeVisible();
+        if (width === 390) await expect(toggle).toBeVisible();
+        if (
+          (await toggle.count()) > 0 &&
+          (await toggle.getAttribute("aria-expanded")) === "false"
+        )
+          await toggle.click();
+      };
+      await opened();
+      const now = part.locator(".task-strictness-now");
+      await expect(now).toHaveText("Обычно · От проекта");
+      const steps = part.getByRole("combobox", { name, exact: true });
+      const value = steps.locator(".dropdown-value");
+      await expect(value).toHaveText("Как у проекта (Обычно)");
+      const list = page.getByRole("listbox", { name, exact: true });
+      const preview = part.locator(".task-strictness-preview");
+      const choose = async (step: string) => {
+        await steps.click();
+        await list
+          .getByRole("option", { name: new RegExp(`^${step}`) })
+          .click();
+        await preview.getByRole("button", { name: "Применить" }).click();
+        await expect(preview).toHaveCount(0);
+      };
+      await page.evaluate(() => document.fonts.ready);
+      await noSideScroll(page, width);
+      await part.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`task-step-unheld-page-${String(width)}.png`),
+        animations: "disabled",
+      });
+      await steps.click();
+      await expect(list.getByRole("option")).toHaveCount(6);
+      await page.keyboard.press("Escape");
+      await expect(list).toBeHidden();
+
+      await choose("Быстро");
+      await expect(now).toHaveText(`Быстро · ${taskSource}`);
+      await expect(value).toHaveText("Быстро");
+      expect(await taskStepsSet(page)).toEqual([
+        { task_id: task.id, step: "fast" },
+      ]);
+
+      // The window beside the phone sets Draft for the same task.
+      await putReviewTask(page, { ...task, ...own("draft") });
+      await expect(now).toHaveText(`Черновик · ${taskSource}`);
+      await expect(value).toHaveText("Черновик");
+      await expect(preview).toHaveCount(0);
+      // Fast can be chosen again: it is no longer what the task has.
+      await choose("Быстро");
+      await expect(now).toHaveText(`Быстро · ${taskSource}`);
+      await expect(value).toHaveText("Быстро");
+      expect(await taskStepsSet(page)).toEqual([
+        { task_id: task.id, step: "fast" },
+        { task_id: task.id, step: "fast" },
+      ]);
+
+      // The person picks Draft without applying it. Another window sets Usual,
+      // and Draft is still the person's choice in this picker.
+      await steps.click();
+      await list.getByRole("option", { name: /^Черновик/ }).click();
+      await expect(preview).toContainText(warning);
+      await putReviewTask(page, { ...task, ...own("usual") });
+      await expect(now).toHaveText(`Обычно · ${taskSource}`);
+      await expect(value).toHaveText("Черновик");
+      await expect(preview).toContainText("Код никто не проверяет.");
+      await preview.getByRole("button", { name: "Отмена" }).click();
+      await expect(preview).toHaveCount(0);
+      await expect(value).toHaveText("Обычно");
+      expect(await taskStepsSet(page)).toHaveLength(2);
+
+      // The list marks the task, though it has no state to name beside it yet.
+      await page.locator(".team-back").click();
+      await expect(row).toBeVisible();
+      await expect(chip).toHaveCount(1);
+      await expect(chip).toBeVisible();
+      await expect(chip).toHaveText("Обычно");
+      await expect(chip).toHaveAttribute("title", taskSource);
+      await noSideScroll(page, width);
+      await chip.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`task-step-unheld-list-${String(width)}.png`),
+        animations: "disabled",
+      });
+    },
+  );
+
+/** The PM proposes this step for a task that is merged into `main`. */
+const taskProposal = (
+  serial: number,
+  key: string,
+  from: Common_StrictnessStep | null,
+  step: Common_StrictnessStep | null,
+  words: string,
+): Common_ControlApproval => ({
+  id: `01a254bc-f780-7005-8005-00000001130${String(serial)}`,
+  project_id: teamId,
+  requester: {
+    kind: "role",
+    role_id: "01a254bc-f780-7002-8002-000000001130",
+    key: "pm",
+    title: "PM",
+  },
+  op: "strictness.set",
+  reasons: ["strictness"],
+  subject: {
+    terms: {
+      strictness: {
+        branch: "main",
+        from,
+        before: from ?? "usual",
+        step,
+        after: step ?? "usual",
+        task: {
+          task_id: `01a254bc-f780-7006-8006-00000001130${String(serial)}`,
+          key,
+          before_source: from ? "task" : "project",
+          after_source: step ? "task" : "project",
+          checks: everyCheck,
+          ...(step === "fast" ? { destination_checks: everyCheck } : {}),
+        },
+      },
+    },
+    branch: "main",
+    text: words,
+    text_truncated: false,
+  },
+  state: "pending",
+  created_at: ago(serial),
+  expires_at: ahead(12 * 60 - serial),
+  decided_at: null,
+});
+
+// Event: the PM proposes Careful for a task while the project has accounts of
+// two makers. The person removes one of them while the card waits, so a yes
+// would be refused, and later adds it again.
+for (const width of [390, 800, 1440])
+  test(
+    `a step proposed for a task closes its yes while a second maker is missing at ${String(width)}px`,
+    {
+      annotation: [
+        {
+          type: "why-widths",
+          description:
+            "the task, the two steps with their sources, the checks that stay and the reason under them stand in columns that a phone, a tablet and a desktop wrap differently",
+        },
+        {
+          type: "why-engines",
+          description:
+            "the window on Linux and the iPhone are WebKit, Windows and Android are Chromium, and each draws a closed button and the reason under it in its own way",
+        },
+      ],
+    },
+    async ({ page }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const quick = taskProposal(
+        1,
+        "PAY-7",
+        null,
+        "fast",
+        "Срок карты правьте быстро, это одна строка.",
+      );
+      const strict = taskProposal(
+        2,
+        "PAY-8",
+        null,
+        "careful",
+        "Журнал возвратов проверяйте как следует.",
+      );
+      const reset = taskProposal(
+        3,
+        "PAY-9",
+        "careful",
+        null,
+        "Для выгрузки ничего отдельного, пусть будет как у проекта.",
+      );
+      await addSteps(page, careful, ["main"]);
+      // A core that has a task's step to approve offers tasks.
+      await addControlCore(page, {
+        available: true,
+        waiting: nothingWaits().waiting,
+        approvals: [quick, strict, reset],
+        roles,
+        sessions: [],
+        consents: [],
+        ci: { state: "connect_github" },
+      });
+      await page.goto(`/?project=${teamId}`);
+      const waiting = page.getByRole("region", { name: "Ждёт вас" });
+      const card = ({ id }: Common_ControlApproval) =>
+        waiting.locator(`[data-approval="${id}"]`);
+      const shown = async (of: Common_ControlApproval) => {
+        const row = card(of).locator(".approval-row");
+        if ((await row.getAttribute("aria-expanded")) === "false")
+          await row.click();
+        return card(of);
+      };
+      const yes = (of: Common_ControlApproval) =>
+        card(of).getByRole("button", { name: "Разрешить" });
+
+      // The PM's card: the task, its step now and after, the checks that stay.
+      const fast = await shown(quick);
+      await expect(fast.locator(".approval-what")).toHaveText(
+        `Строгость задачи PAY-7: Быстро · ${taskSource}`,
+      );
+      const facts = fast.locator(".approval-facts");
+      await expect(facts).toContainText("Обычно · От проекта");
+      await expect(facts).toContainText(`Быстро · ${taskSource}`);
+      await expect(facts).toContainText("Останутся проверки");
+      await expect(facts).toContainText("CI");
+      await expect(fast).toContainText(warning);
+      await expect(fast).toContainText(
+        "Срок карты правьте быстро, это одна строка.",
+      );
+      await page.evaluate(() => document.fonts.ready);
+      await noSideScroll(page, width);
+      await shot(fast, {
+        path: info.outputPath(`task-step-card-${String(width)}.png`),
+        animations: "disabled",
+      });
+
+      // Two makers: every yes is open.
+      const closed = await shown(strict);
+      await shown(reset);
+      await expect(closed.locator(".approval-what")).toHaveText(
+        `Строгость задачи PAY-8: Тщательно · ${taskSource}`,
+      );
+      for (const asked of [quick, strict, reset])
+        await expect(yes(asked)).toBeEnabled();
+      await expect(closed).not.toContainText(noMaker);
+
+      // The second maker leaves: the reason stands there without a press.
+      await changeAccounts(
+        page,
+        { name: "account.removed", data: { account_id: nightAccount } },
+        { [teamId]: lost },
+      );
+      await expect(closed).toContainText(noMaker);
+      await expect(yes(strict)).toBeDisabled();
+      await expect(
+        closed.getByRole("button", { name: "Отклонить" }),
+      ).toBeEnabled();
+      // A step that asks for no second maker, and a step taken away, stay open.
+      await expect(yes(quick)).toBeEnabled();
+      await expect(yes(reset)).toBeEnabled();
+      await expect(card(quick)).not.toContainText(noMaker);
+      await expect(card(reset)).not.toContainText(noMaker);
+      await noSideScroll(page, width);
+      await shot(closed, {
+        path: info.outputPath(`task-step-card-closed-${String(width)}.png`),
+        animations: "disabled",
+      });
+
+      // It comes back, and the yes opens.
+      const back = accounts.find(({ id }) => id === nightAccount)!;
+      await changeAccounts(
+        page,
+        { name: "account.added", data: { account: back } },
+        { [teamId]: careful },
+      );
+      await expect(yes(strict)).toBeEnabled();
+      await expect(closed).not.toContainText(noMaker);
+      expect(
+        (await controlRequests(page)).filter(
+          ({ op }) => op === "control.approval.decide",
+        ),
+      ).toEqual([]);
+    },
+  );
+
+// Event: the person answers the PM's Careful for a task on the waiting list of
+// all projects and has opened no project in this window, so nothing follows
+// that project's tasks. The account of the second maker is removed on the
+// phone, and later added again.
+test(
+  "a step proposed for a task closes its yes on the waiting list of all projects, where no project is open",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const strict = taskProposal(
+      2,
+      "PAY-8",
+      null,
+      "careful",
+      "Журнал возвратов проверяйте как следует.",
+    );
+    await addSteps(page, careful, ["main"]);
+    const { waiting } = nothingWaits();
+    await addControlCore(page, {
+      available: true,
+      waiting,
+      approvals: [strict],
+      sessions: [],
+      consents: [],
+    });
+    await page.goto("/?section=overview");
+    const card = page
+      .locator(".waiting-page")
+      .locator(`[data-approval="${strict.id}"]`);
+    // A proposed step stands open at once.
+    const row = card.locator(".approval-row");
+    if ((await row.getAttribute("aria-expanded")) === "false")
+      await row.click();
+    const yes = card.getByRole("button", { name: "Разрешить" });
+    await expect(yes).toBeEnabled();
+    await expect(card).not.toContainText(noMaker);
+    // The card has read the steps while the project had two makers.
+    await expect.poll(() => stepsAsked(page)).toContain(teamId);
+
+    await changeAccounts(
+      page,
+      { name: "account.removed", data: { account_id: nightAccount } },
+      { [teamId]: lost },
+    );
+    await expect(card).toContainText(noMaker);
+    await expect(yes).toBeDisabled();
+    await expect(card.getByRole("button", { name: "Отклонить" })).toBeEnabled();
+
+    const back = accounts.find(({ id }) => id === nightAccount)!;
+    await changeAccounts(
+      page,
+      { name: "account.added", data: { account: back } },
+      { [teamId]: careful },
+    );
+    await expect(yes).toBeEnabled();
+    await expect(card).not.toContainText(noMaker);
+    expect(
+      (await controlRequests(page)).filter(
+        ({ op }) => op === "control.approval.decide",
+      ),
+    ).toEqual([]);
   },
 );

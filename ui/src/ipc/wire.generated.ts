@@ -3986,6 +3986,7 @@ export type Common_strictness_get_result = {
 export type Common_strictness_set_args = {
   project_id: Common_Uuid7;
   branch?: Common_BranchName;
+  task_id?: Common_Uuid7;
   step: Common_StrictnessStep | null;
   own?: Common_StrictnessValues;
   why?: string;
@@ -6519,6 +6520,7 @@ export type Common_TaskSummary = {
   not_done?: Common_TaskNotDone;
   target?: Common_TaskTarget;
   strictness?: Common_StrictnessInForce;
+  destination_checks?: Common_TaskCiChecks;
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
 };
@@ -6538,6 +6540,7 @@ export type Common_TaskDetail = {
   max_review_rounds: number;
   created_by: Common_TaskActor;
   queued_dispatches?: Common_TaskQueuedDispatch[];
+  strictness_picker?: Common_TaskStrictnessPicker;
   assignments: Common_TaskAssignment[];
   reviews: Common_TaskReviewReceipt[];
   verifications: Common_TaskFixVerification[];
@@ -8739,6 +8742,15 @@ export type Common_StrictnessInForce = {
   at: Common_Timestamp;
 };
 
+export type Common_TaskCiChecks =
+  | {
+      mode: "none" | "all";
+    }
+  | {
+      mode: "required";
+      required: Common_TaskCiRequirement[];
+    };
+
 export type Common_TaskActor =
   | {
       kind: "owner" | "core";
@@ -8753,6 +8765,11 @@ export type Common_TaskActor =
       kind: "cli";
       session: Common_Slug;
     };
+
+export type Common_TaskStrictnessPicker = {
+  destination: Common_BranchName;
+  choices: Common_TaskStrictnessChoice[];
+};
 
 export type Common_TaskAssignment = {
   budget_round?: number;
@@ -9015,15 +9032,6 @@ export type Common_SprintDetails = {
 };
 
 export type Common_TaskPrefix = string;
-
-export type Common_TaskCiChecks =
-  | {
-      mode: "none" | "all";
-    }
-  | {
-      mode: "required";
-      required: Common_TaskCiRequirement[];
-    };
 
 export type Common_TaskNotice = {
   subject?: Common_TaskSubjectRef;
@@ -9592,6 +9600,28 @@ export type Common_ControlSameMaker = {
   why: string;
 };
 
+export type Common_TaskCiRequirement = {
+  check: string;
+  workflow?: string;
+  events?: string[];
+  refs?: string[];
+  runner?: {
+    hosted?: true;
+    labels?: string[];
+  };
+};
+
+export type Common_TaskStrictnessChoice = {
+  step: Common_StrictnessStep | null;
+  counts?: Common_StrictnessStep;
+  source?: "task" | "parent" | "branch" | "project" | "mixed";
+  values?: Common_StrictnessValues;
+  rounds: number;
+  checks: Common_TaskCiChecks;
+  destination_checks?: Common_TaskCiChecks;
+  unavailable?: "one_maker";
+};
+
 export type Common_TaskReviewPart = {
   id: Common_TaskReviewPartId;
   scope: string;
@@ -9702,17 +9732,6 @@ export type Common_SprintOutcomeTask = {
   outcome?: Common_SprintTaskOutcome;
 };
 
-export type Common_TaskCiRequirement = {
-  check: string;
-  workflow?: string;
-  events?: string[];
-  refs?: string[];
-  runner?: {
-    hosted?: true;
-    labels?: string[];
-  };
-};
-
 export type Pick_policy_option = {
   client: Pick_policy_client;
   model: Pick_policy_model;
@@ -9809,6 +9828,7 @@ export type Common_ControlStrictness = {
   before: Common_StrictnessStep | null;
   step: Common_StrictnessStep | null;
   after: Common_StrictnessStep | null;
+  task?: Common_ControlTaskStep;
 };
 
 export type Common_SprintTaskOutcome =
@@ -9822,6 +9842,15 @@ export type Common_SprintTaskOutcome =
       kind: "moved";
       destination_id: Common_Uuid7 | null;
     };
+
+export type Common_ControlTaskStep = {
+  task_id: Common_Uuid7;
+  key: Common_TaskKey;
+  before_source?: "task" | "parent" | "branch" | "project" | "mixed";
+  after_source?: "task" | "parent" | "branch" | "project" | "mixed";
+  checks: Common_TaskCiChecks;
+  destination_checks?: Common_TaskCiChecks;
+};
 
 export type Common_OpName =
   | "core.status"

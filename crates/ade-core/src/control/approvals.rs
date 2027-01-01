@@ -29,11 +29,11 @@ use crate::{
             ApprovalListResult, ApprovalRequiredDetails, ApprovalResult, ApprovalWaitArgs,
             ControlApproval, ControlApprovalInvalidReason as Invalid,
             ControlApprovalReason as Reason, ControlApprovalState as State, ControlApprovalSubject,
-            ControlDecision, ControlReceiptRequester, ControlRequester, ControlStrictness,
-            ControlTerms,
+            ControlDecision, ControlReceiptRequester, ControlRequester, ControlSet,
+            ControlStrictness, ControlTerms,
         },
         events::SubscriptionData,
-        tasks::{TaskActor, TaskMailKind, TaskMailbox},
+        tasks::{TaskActor, TaskMailKind, TaskMailbox, TaskRef, TaskState},
     },
 };
 
@@ -462,10 +462,10 @@ impl Approvals {
         Err(refusal)
     }
 
-    /// Nobody waits any more for an answer about the step of this branch, when the branch holds what
-    /// the PM named last.
-    pub(crate) fn proposal_held(&self, service: &Service, project: &str, branch: &str) {
-        self.forget_proposals(service, project, branch, None);
+    /// Nobody waits any more for an answer about the step of this branch or task, when it holds
+    /// what the PM named last.
+    pub(crate) fn proposal_held(&self, service: &Service, project: &str, place: Place<'_>) {
+        self.forget_proposals(service, project, place, None);
     }
 
     /// `kept`: the request that asks now, and what a yes to it would change by what counts now.
@@ -473,7 +473,7 @@ impl Approvals {
         &self,
         service: &Service,
         project: &str,
-        branch: &str,
+        place: Place<'_>,
         kept: Option<(&Key, &ControlStrictness)>,
     ) {
         let mut entries = self.entries.lock().expect("approvals poisoned");
@@ -482,7 +482,7 @@ impl Approvals {
             entry.card.state == State::Pending
                 && entry.card.project_id.as_deref() == Some(project)
                 && proposed.is_some_and(|proposed| {
-                    proposed.branch == branch && kept != Some((&entry.key, proposed))
+                    Place::of(proposed) == place && kept != Some((&entry.key, proposed))
                 })
         }) {
             transition(service, entry, State::Expired, now());
@@ -501,7 +501,7 @@ impl Approvals {
     ) -> Error<ErrorCode> {
         if let Some(proposed) = &terms.subject.terms.strictness {
             let kept = request.key.as_ref().map(|key| (key, proposed));
-            self.forget_proposals(service, &terms.project, &proposed.branch, kept);
+            self.forget_proposals(service, &terms.project, Place::of(proposed), kept);
         }
         // The yes itself sets the step, so no request ever goes through with one.
         match self.check(service, store, request, terms) {
@@ -854,6 +854,89 @@ impl Wait {
     }
 }
 
+/// What a proposed step is for. A task keeps its proposal when it is merged elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place<'a> {
+    Branch(&'a str),
+    Task(&'a str),
+}
+
+impl<'a> Place<'a> {
+    fn of(proposed: &'a ControlStrictness) -> Self {
+        match &proposed.task {
+            Some(task) => Self::Task(&task.task_id),
+            None => Self::Branch(&proposed.branch),
+        }
+    }
+}
+
+fn terms_changed(service: &Service, entry: &mut Entry, at: Millis) -> Error<ErrorCode> {
+    transition(service, entry, State::Expired, at);
+    let changed = vec!["strictness".into()];
+    invalid(&entry.card.id, Invalid::TermsChanged, Some(changed))
+}
+
+/// The yes to the proposed step of a task. The task is open, its PM may still propose in the
+/// project, and a yes would change what the card says: anything else is a changed term.
+fn press_task(
+    service: &Service,
+    store: &mut Store,
+    entry: &mut Entry,
+    project: &str,
+    proposed: &ControlStrictness,
+    task_id: &str,
+    at: Millis,
+) -> Result<()> {
+    let reference = TaskRef::Id {
+        task_id: task_id.into(),
+    };
+    let task = store.task(&reference).map_err(|_| internal())?;
+    let asker_proposes = match &entry.key.caller {
+        ControlReceiptRequester::Role { role_id } => store
+            .roles(Some(project), false)
+            .map_err(|_| internal())?
+            .into_iter()
+            .find(|role| role.id == *role_id)
+            .is_some_and(|role| {
+                let set = role.control.as_ref().map_or_else(
+                    || ControlSet::for_owner_key(&role.key),
+                    |control| control.set,
+                );
+                set == ControlSet::Pm
+            }),
+        // A session is bound to its project and its seat until it ends.
+        _ => true,
+    };
+    let Some(task) = task.filter(|task| {
+        asker_proposes
+            && task.summary.project_id == project
+            && task.summary.state == TaskState::Open
+    }) else {
+        return Err(terms_changed(service, entry, at));
+    };
+    let now = strictness::proposed_for_task(store, &task, proposed.step);
+    if now.map_err(|_| internal())? != *proposed {
+        return Err(terms_changed(service, entry, at));
+    }
+    let moved = strictness::task_step(store, task, proposed.step, at)?;
+    let Some(row) = &moved.entry else {
+        return Err(terms_changed(service, entry, at));
+    };
+    let since = store.task_max_event().map_err(|_| internal())?;
+    store
+        .apply(&[Change::UpdateTask(&moved.task, row)])
+        .map_err(|_| internal())?;
+    transition(service, entry, State::Used, at);
+    crate::tasks::publish(service, store, since);
+    service.hub.publish(
+        SubscriptionData::StrictnessUpdated {
+            project_id: project.into(),
+        },
+        None,
+    );
+    Ok(())
+}
+
 /// The yes to a proposed step sets it at once, in the person's name: the command that asked may
 /// have given up long before (strictness.md 4).
 fn press(
@@ -864,16 +947,13 @@ fn press(
     proposed: &ControlStrictness,
     at: Millis,
 ) -> Result<()> {
+    if let Some(task) = &proposed.task {
+        return press_task(service, store, entry, project, proposed, &task.task_id, at);
+    }
     let branch = proposed.branch.as_str();
     let now = strictness::proposed(store, project, branch, proposed.step);
     if now.map_err(|_| internal())? != *proposed {
-        transition(service, entry, State::Expired, at);
-        let changed = vec!["strictness".into()];
-        return Err(invalid(
-            &entry.card.id,
-            Invalid::TermsChanged,
-            Some(changed),
-        ));
+        return Err(terms_changed(service, entry, at));
     }
     let step = strictness::accepted(store, project, proposed.step, at)?;
     let change = Change::SetStrictness {
@@ -1012,7 +1092,12 @@ fn letter_text(letter: Letter, card: &ControlApproval, command: Option<&str>) ->
     let about = subject
         .role_key
         .as_deref()
-        .or_else(|| strictness.map(|proposed| proposed.branch.as_str()))
+        .or_else(|| {
+            strictness.map(|proposed| match &proposed.task {
+                Some(task) => task.key.as_str(),
+                None => proposed.branch.as_str(),
+            })
+        })
         .or(subject.worktree_path.as_deref());
     let what = about.map_or_else(|| card.op.clone(), |about| format!("{} ({about})", card.op));
     let line = command.map_or_else(String::new, |line| format!("\n{line}"));

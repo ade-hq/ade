@@ -119,7 +119,7 @@ fn moves_steps_of<'a>(change: &Change<'a>) -> Option<&'a str> {
                 .any(|field| {
                     matches!(
                         field.as_str(),
-                        "target" | "kind" | "parent_id" | "max_review_rounds"
+                        "target" | "kind" | "parent_id" | "max_review_rounds" | "strictness"
                     )
                 })
                 .then_some(task.summary.project_id.as_str())

@@ -4186,6 +4186,52 @@ export const en = {
       missingSprint: "Another sprint",
     },
     task: {
+      strictness: {
+        title: "Task strictness",
+        none: "not chosen",
+        source: {
+          task: "Set for this task",
+          parent: "From the parent task",
+          branch: "From the branch",
+          project: "From the project",
+          mixed: "From the parent task and the branch",
+        },
+        inherit: {
+          parent: "Inherit from the parent task",
+          branch: "Inherit from the branch",
+          project: "Inherit from the project",
+          mixed: "Inherit from the parent task and the branch",
+        },
+        inherited: (from: string, step: string) => `${from} (${step})`,
+        destination: (branch: string, checks: string) =>
+          `The ${branch} branch still needs its checks: ${checks}.`,
+        ci: "CI",
+        tests: {
+          none: "No tests.",
+          write: "Tests for the change, which need not be run.",
+          own_change: "Tests for the change.",
+          all: "Tests for the change, and the whole set passes before the merge.",
+          first: "The test first, then the code.",
+        },
+        review: {
+          none: "Nobody reviews the code.",
+          session: (rounds: string) =>
+            `Another agent reads the code, ${rounds}.`,
+          vendor: (rounds: string) =>
+            `A model of another provider reviews the code, ${rounds}.`,
+          several: (rounds: string) =>
+            `Models of two providers review the code separately, ${rounds}.`,
+        },
+        rounds: (count: number) =>
+          count === 1 ? "one review round" : `up to ${count} review rounds`,
+        waitsCi: "The merge waits for CI.",
+        noCi: "The merge does not wait for CI.",
+        noStep: "The project's merge settings apply.",
+        apply: "Apply",
+        cancel: "Cancel",
+        said: (key: string, step: string) =>
+          `Strictness of task ${key}: ${step}.`,
+      },
       branch: "Branch",
       holder: "Currently with",
       folder: "Folder",
@@ -9024,6 +9070,7 @@ export const en = {
         replaces: "Replaces",
         strictnessNow: "Now",
         strictnessNext: "Becomes",
+        strictnessChecks: "Checks that stay",
         task: "Task",
         reviewerMaker: "Reviewed by a model of",
       },
@@ -9046,6 +9093,15 @@ export const en = {
         } satisfies Record<Common_StrictnessStep, string>,
         none: "not chosen",
         asProject: (step: string) => `as the project (${step})`,
+        task: {
+          title: "Change task strictness?",
+          what: (key: string, step: string) =>
+            `Strictness of task ${key}: ${step}`,
+          /** The task, or what it inherits, changed while the request waited. */
+          withdrawn: (key: string) =>
+            `Task ${key} has changed, so the request was withdrawn.`,
+          noChecks: "none",
+        },
         words: "Your words, as the agent gave them",
         /** The step of the branch changed while the request waited. */
         withdrawn: (branch: string) =>

@@ -9,8 +9,8 @@ use super::{
     },
     common::{Error, Principal, Seq, Timestamp, Uuid7},
     projects::Project,
-    strictness::StrictnessStep,
-    tasks::TaskVendor,
+    strictness::{StrictnessSource, StrictnessStep},
+    tasks::{TaskCiChecks, TaskVendor},
     terminals::{State, Terminal},
 };
 
@@ -291,23 +291,46 @@ wire_struct!(ControlSession {
     created_at: Timestamp,
     expires_at: Timestamp
 });
-/// The step a PM proposes for a branch (strictness.md 4).
+/// The step a PM proposes for a branch or for a task (strictness.md 4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlStrictness {
+    /// The branch, or the one the task is merged into.
     pub branch: String,
-    /// The branch's own step now. `null`: it goes by the project's.
+    /// Its own step now. `null`: it inherits.
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub from: Option<StrictnessStep>,
-    /// What counts there now: `from`, else the project's. `null`: no step.
+    /// What counts there now: `from`, else what it inherits. `null`: no step.
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub before: Option<StrictnessStep>,
-    /// `null`: the branch goes by the project's step again.
+    /// `null`: it inherits again.
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub step: Option<StrictnessStep>,
-    /// What counts there after a yes: `step`, else the project's. `null`: no step.
+    /// What counts there after a yes: `step`, else what it inherits. `null`: no step.
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub after: Option<StrictnessStep>,
+    /// The task whose own step is proposed. Absent: the step is the branch's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<ControlTaskStep>,
+}
+
+/// What a proposed step of a task binds besides the steps themselves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlTaskStep {
+    pub task_id: Uuid7,
+    pub key: String,
+    /// Where `before` comes from. Absent: no step counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_source: Option<StrictnessSource>,
+    /// Where `after` comes from. Absent: no step counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_source: Option<StrictnessSource>,
+    /// The checks the merge waits for after a yes.
+    pub checks: TaskCiChecks,
+    /// Those of `checks` that only the branch asks for. Absent: it adds none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_checks: Option<TaskCiChecks>,
 }
 // A review by the maker of the work, where the step asks for another maker (strictness.md 2).
 wire_struct!(ControlSameMaker {

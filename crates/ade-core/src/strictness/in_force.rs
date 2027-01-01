@@ -29,12 +29,16 @@ pub(crate) struct InForce {
     /// The branch whose step counts, when it is a branch's. A part can keep the step of its
     /// parent's branch and be merged elsewhere.
     pub(super) branch: String,
+    /// The checks in `policy.ci` that only the branch the task is merged into asks for, where the
+    /// step of the task or of a task above it asks for none. None: the branch adds none.
+    pub(crate) destination_checks: Option<TaskCiChecks>,
 }
 
 impl InForce {
     pub(crate) fn show(self, summary: &mut TaskSummary) {
         summary.target = self.own_target.then_some(self.policy.target);
         summary.strictness = self.step;
+        summary.destination_checks = self.destination_checks;
     }
 
     /// Whether the step itself asks for them, whatever the policy says.
@@ -218,14 +222,32 @@ impl Steps {
         }
         let mut policy = self.policy.clone();
         policy.target = target;
+        let mut destination_checks = None;
         if let Some(step) = &step {
             lay(&mut policy, &step.values);
+            let of_place = matches!(
+                step.source,
+                StrictnessSource::Branch | StrictnessSource::Project
+            );
+            // What a task chose for itself, or took from a task above it, does not take away the
+            // checks of the branch it is merged into. The hand-in keeps the rule of the step.
+            if !of_place && policy.ci == TaskCiChecks::None {
+                let mut place = self.policy.clone();
+                if let Some(held) = self.place(&policy.target.branch, critical)? {
+                    lay(&mut place, &held.values);
+                }
+                if place.ci != TaskCiChecks::None {
+                    policy.ci.clone_from(&place.ci);
+                    destination_checks = Some(place.ci);
+                }
+            }
         }
         Ok(InForce {
             step,
             policy,
             own_target,
             branch,
+            destination_checks,
         })
     }
 
@@ -347,13 +369,17 @@ pub(crate) fn judge(store: &Store, task: &TaskRecord) -> Result<Option<InForce>,
         .transpose()
 }
 
-/// The checks a task itself asks for before a merge, by the step its summary shows.
+/// The checks a task asks for before a merge, by the step its summary shows and by the branch it is
+/// merged into.
 pub(crate) fn merge_checks(policy: &TaskPolicy, task: &TaskSummary) -> TaskCiChecks {
     let mut policy = policy.clone();
     if let Some(step) = &task.strictness {
         lay(&mut policy, &step.values);
     }
-    policy.ci
+    match &task.destination_checks {
+        Some(kept) if policy.ci == TaskCiChecks::None => kept.clone(),
+        _ => policy.ci,
+    }
 }
 
 /// The risk of a start for a task on this step when nobody names one. None: as its kind has it.
@@ -368,7 +394,7 @@ pub(crate) fn risk(kind: TaskKind, step: StrictnessStep) -> Option<Risk> {
 }
 
 /// The table of strictness.md 2. None for `own`, which holds its values itself.
-pub(super) fn values(step: StrictnessStep) -> Option<StrictnessValues> {
+pub(crate) fn values(step: StrictnessStep) -> Option<StrictnessValues> {
     use StrictnessStep::{Careful, Draft, Fast, Maximum, Own, Usual};
     use {
         StrictnessCare as Care, StrictnessCi as Ci, StrictnessReview as Review,

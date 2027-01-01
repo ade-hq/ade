@@ -1,4 +1,4 @@
-//! `ade strictness`: the steps of a project and its branches (strictness.md 4).
+//! `ade strictness`: the steps of a project, its branches and its tasks (strictness.md 4).
 
 use std::process::ExitCode;
 
@@ -11,7 +11,7 @@ use super::{
 };
 use crate::wire::strictness::{FEATURE, GET_OP, SET_OP, StrictnessStep};
 
-const USAGE: &str = "Use strictness get, or strictness set STEP --branch BRANCH --why \"WORDS\". STEP is draft, fast, usual, careful, maximum, or none to take the branch's step away";
+const USAGE: &str = "Use strictness get, or strictness set STEP (--branch BRANCH | --task KEY) --why \"WORDS\". STEP is draft, fast, usual, careful, maximum, or none to take the step of the branch or the task away";
 
 pub(super) enum Command {
     Get,
@@ -36,15 +36,18 @@ impl Command {
         if serde_json::from_value::<Option<StrictnessStep>>(step.clone()).is_err() {
             return Err(Failure::usage(USAGE));
         }
-        let options = Options::parse(options, &["--branch", "--why"], &[])?;
+        let options = Options::parse(options, &["--branch", "--task", "--why"], &[])?;
         if !options.names.is_empty() {
             return Err(Failure::usage(USAGE));
         }
-        Ok(Self::Set(json!({
-            "step":step,
-            "branch":options.require("--branch")?,
-            "why":options.require("--why")?,
-        })))
+        let why = options.require("--why")?;
+        // The key of the task stands here until the call, which sends its id.
+        Ok(Self::Set(
+            match options.one_of(&["--branch", "--task"])? {
+                "--task" => json!({"step":step, "task":options.require("--task")?, "why":why}),
+                _ => json!({"step":step, "branch":options.require("--branch")?, "why":why}),
+            },
+        ))
     }
 
     pub(super) fn receipt(&self) -> bool {
@@ -63,6 +66,11 @@ impl Command {
             Self::Set(input) => {
                 let mut input = input.clone();
                 input["project_id"] = json!(project);
+                if let Some(key) = input.as_object_mut().and_then(|input| input.remove("task")) {
+                    let task = json!({"task":{"project_id":project, "key":key}});
+                    let found = client.call("task.get", task).await?;
+                    input["task_id"] = found["task"]["id"].clone();
+                }
                 client.write(SET_OP, input, args.op_id, None).await?
             }
         };
@@ -84,7 +92,12 @@ impl Command {
             }
             Self::Set(input) => {
                 let step = result["strictness"]["step"].as_str().unwrap_or("none");
-                println!("{}\t{step}", field(input, "branch"));
+                let place = if input["task"].is_null() {
+                    "branch"
+                } else {
+                    "task"
+                };
+                println!("{}\t{step}", field(input, place));
             }
         }
         Ok(ExitCode::SUCCESS)

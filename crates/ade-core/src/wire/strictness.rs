@@ -75,6 +75,9 @@ wire_enum!(StrictnessSource {
     Mixed
 });
 
+// Why a project cannot hold a step now (strictness.md 2).
+wire_enum!(StrictnessUnavailable { OneMaker });
+
 /// The step that counts for a task (strictness.md 3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StrictnessInForce {
@@ -121,13 +124,16 @@ pub struct StrictnessSetArgs {
     /// Without it the step is the project's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The open task of this project whose own step it is. Never together with `branch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<Uuid7>,
     /// `null` takes the step away.
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub step: Option<StrictnessStep>,
     /// The values of `own`, and only of `own`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub own: Option<StrictnessValues>,
-    /// What the person said about the branch, from a PM that proposes a step.
+    /// What the person said about the branch or the task, from a PM that proposes a step.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
 }

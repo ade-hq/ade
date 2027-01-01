@@ -32,6 +32,7 @@ import type {
 const text = strings.team;
 
 /** How long a restart or a replacement takes in the concept. */
+import type { Common_StrictnessStep } from "../ipc/wire.generated";
 export const restartMs = 1600;
 
 /** States in which an agent does not move its task forward. */
@@ -118,6 +119,11 @@ export interface TeamSession {
     didRead?: (found: boolean) => void,
   ): void;
   /**
+   * The open page shows the task now; the returned function says that it no
+   * longer does (`TeamLink.show`). The demo has nothing to read again.
+   */
+  showTask(taskId: string): () => void;
+  /**
    * A task the team does not hold yet, read by key: true once it does,
    * false when the core has no such task; rejects when the read was
    * refused on a live connection. The demo holds every task it has.
@@ -142,6 +148,11 @@ export interface TeamSession {
     supersededBy: string | null,
   ): Promise<void>;
   reopenTask(taskId: string, why: string, regression: boolean): Promise<void>;
+  /** Absent where the session's source sets no step of a task. */
+  setTaskStrictness?(
+    taskId: string,
+    step: Exclude<Common_StrictnessStep, "own"> | null,
+  ): Promise<void>;
   recallTask(
     taskId: string,
     why: string,
@@ -353,6 +364,8 @@ export function createTeamSession(
       link?.open(taskId, message, didRead);
     },
 
+    showTask: (taskId) => link?.show?.(taskId) ?? (() => undefined),
+
     findTask(taskId, read) {
       return link ? link.find(taskId, read) : Promise.resolve(false);
     },
@@ -451,6 +464,11 @@ export function createTeamSession(
         draft.updatedMinutes = 0;
       });
     },
+
+    setTaskStrictness: link?.setStrictness
+      ? (taskId, step) =>
+          link.setStrictness?.(taskId, step) ?? Promise.resolve()
+      : undefined,
 
     async reopenTask(taskId, why, regression) {
       if (link) {

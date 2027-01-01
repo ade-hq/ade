@@ -35,6 +35,7 @@ import type {
   Common_ControlApprovalLetter,
 } from "../ipc/wire.generated";
 import { ListPreview } from "../overview/parts";
+import { createStrictness } from "../overview/StrictnessCard";
 import { ChevronDown, ShieldIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
 import { requireFreshEnter } from "../shell/press";
@@ -53,6 +54,8 @@ import {
   minutesSince,
   overageConsent,
   proposalWithdrawn,
+  taskStepClosed,
+  taskStepUnavailable,
   proposedStep,
   reapNames,
 } from "./approvals";
@@ -488,8 +491,27 @@ function ApprovalFacts(props: {
       <Show when={proposedStep(props.approval)}>
         {(proposed) => (
           <>
+            <Show when={proposed().task}>
+              {(task) => (
+                <>
+                  <Fact label={facts.task}>
+                    <KeyText text={task().key} />
+                  </Fact>
+                  <Fact label={facts.branch}>
+                    <span class="path" translate="no">
+                      {proposed().branch}
+                    </span>
+                  </Fact>
+                </>
+              )}
+            </Show>
             <Fact label={facts.strictnessNow}>{proposed().now}</Fact>
             <Fact label={facts.strictnessNext}>{proposed().next}</Fact>
+            <Show when={proposed().task}>
+              {(task) => (
+                <Fact label={facts.strictnessChecks}>{task().checks}</Fact>
+              )}
+            </Show>
           </>
         )}
       </Show>
@@ -620,10 +642,37 @@ function ApprovalRow(props: {
     } else setOwn(next);
   };
   const [busy, setBusy] = createSignal(false);
+  // A step proposed for a task may ask for a second maker (strictness.md 4).
+  // The page's own reading of the steps says whether the project has one, and
+  // it is read again as the project's accounts change. Until it answers, yes
+  // is open and the core decides at the press.
+  const ofTask = () =>
+    props.approval.project_id !== null &&
+    props.approval.subject.terms.strictness?.task !== undefined;
+  const steps = createStrictness(() => props.approval.project_id ?? "", ofTask);
+  // The core refused a yes for this reason before any reading said so.
+  const [refused, setRefused] = createSignal(false);
+  const closed = () =>
+    taskStepClosed(props.approval, steps.shown()) ??
+    (refused() && !steps.shown() ? `${strings.core.oneMaker.refused}.` : null);
+  const closedId = createUniqueId();
   // The core's error, or a line of this card's own.
   const [error, setError] = createSignal<{ cause: unknown } | string | null>(
     null,
   );
+  // The core's refusal of a yes says what the line of the closed yes says.
+  const refusedNow = () => {
+    const shown = error();
+    return (
+      shown !== null &&
+      typeof shown === "object" &&
+      taskStepUnavailable(props.approval, shown.cause)
+    );
+  };
+  // The second maker is back, so the refusal is no longer true.
+  createEffect(closed, (why) => {
+    if (why === null && untrack(refusedNow)) setError(null);
+  });
   const source = useContext(ProjectsSourceContext);
   const roleTitle = (key: string) => {
     const role = source.core
@@ -680,6 +729,12 @@ function ApprovalRow(props: {
         const withdrawn = proposalWithdrawn(props.approval, cause);
         // The row leaves with the request, so its card cannot say this.
         if (withdrawn) return withdrawn;
+        // The reason stands on the card, and a yes would be refused again
+        // until the project's accounts change.
+        if (taskStepUnavailable(asked, cause)) {
+          setRefused(true);
+          void steps.read();
+        }
         throw cause;
       }
       if (letter) {
@@ -799,6 +854,9 @@ function ApprovalRow(props: {
         <Show when={promotion()}>
           {(asked) => <p>{text.promotion.explanation(asked().task)}</p>}
         </Show>
+        <Show when={proposedStep(props.approval)?.task}>
+          <p>{text.strictness.task.title}</p>
+        </Show>
         <Show when={!promotion() && props.approval.subject.text}>
           {(said) => (
             <ApprovalText
@@ -819,7 +877,11 @@ function ApprovalRow(props: {
           )}
         </Show>
         <Show when={proposedStep(props.approval)?.loose}>
-          <p class="approval-loose">{text.strictness.loose}</p>
+          <p class="approval-loose">
+            {proposedStep(props.approval)?.task
+              ? strings.overview.strictness.loose
+              : text.strictness.loose}
+          </p>
         </Show>
         <p class="muted approval-expires">
           {text.expires(props.approval.expires_at)}
@@ -839,6 +901,13 @@ function ApprovalRow(props: {
             </p>
           )}
         </Show>
+        <Show when={!refusedNow() && closed()}>
+          {(why) => (
+            <p id={closedId} class="approval-changed">
+              {why()}
+            </p>
+          )}
+        </Show>
         <div class="approval-actions">
           {/* control.md 5.2: the core compares the terms again as the start
               arrives and refuses it, so there is nothing to approve. */}
@@ -846,7 +915,8 @@ function ApprovalRow(props: {
             <button
               type="button"
               class="primary"
-              disabled={busy()}
+              disabled={busy() || closed() !== null}
+              aria-describedby={closed() ? closedId : undefined}
               ref={requireFreshEnter}
               onClick={() => void decide("approve")}
             >

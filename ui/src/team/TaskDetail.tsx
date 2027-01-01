@@ -31,6 +31,7 @@ import {
   verdictTone,
 } from "./parts";
 import type { TeamSession } from "./session";
+import { TaskStrictnessPart } from "./TaskStrictness";
 import {
   createStopClock,
   silent,
@@ -422,6 +423,28 @@ function firstAttention(session: TeamSession, task: Task): PartName {
   return "path";
 }
 
+/** The step of the task: it belongs to the task, whoever holds it or nobody. */
+function StepPart(props: {
+  phone: boolean;
+  session: TeamSession;
+  task: Task;
+  active: boolean;
+}) {
+  return (
+    <Show when={props.task.strictness}>
+      {(held) => (
+        <TaskStrictnessPart
+          phone={props.phone}
+          session={props.session}
+          task={props.task}
+          held={held()}
+          active={props.active && !isClosed(props.task)}
+        />
+      )}
+    </Show>
+  );
+}
+
 function TaskParts(props: {
   session: TeamSession;
   task: Task;
@@ -559,6 +582,12 @@ function TaskParts(props: {
       </div>
 
       <div class="task-status">
+        <StepPart
+          phone={phone()}
+          session={props.session}
+          task={props.task}
+          active={props.active}
+        />
         <TaskPart
           phone={phone()}
           class="task-review"
@@ -707,6 +736,7 @@ function TaskBody(props: {
   onOpenTask: (taskId: string, opener: string) => void;
 }) {
   const titleId = createUniqueId();
+  const phone = createPhone();
   const now = createStopClock(
     () => props.task.holderStop,
     () => props.task.holderWarning,
@@ -735,6 +765,14 @@ function TaskBody(props: {
         }),
     );
   });
+  // After the opening read, so a page that opens reads once. While the page
+  // is the one on the screen, the source reads the task again when the step
+  // it counts by changes (tasks.md 7.4).
+  const showing = createMemo(() => (props.active ? props.task.id : null));
+  createEffect(
+    () => ({ session: props.session, key: showing() }),
+    ({ session, key }) => (key === null ? undefined : session.showTask(key)),
+  );
   const solo = () =>
     Boolean(
       props.task.recordId &&
@@ -860,7 +898,21 @@ function TaskBody(props: {
           </p>
         }
       >
-        <Show when={!solo()}>
+        <Show
+          when={!solo()}
+          fallback={
+            // A task that nobody holds yet has no path, thread or checks to
+            // show, and it has its step.
+            <div class="task-status">
+              <StepPart
+                phone={phone()}
+                session={props.session}
+                task={props.task}
+                active={props.active}
+              />
+            </div>
+          }
+        >
           <TaskParts
             session={props.session}
             task={props.task}

@@ -18,6 +18,7 @@ import {
   createEffect,
   createRoot,
   createSignal,
+  runWithOwner,
   untrack,
   type Accessor,
 } from "solid-js";
@@ -254,6 +255,15 @@ interface Feed {
   ];
   /** Rises when a notice of a changed step was stored, read or closed, and when `watchMakers` says so. */
   toldRevision: [Accessor<number>, (update: (value: number) => number) => void];
+  /** `watchAccounts` listens for this project. */
+  accounts: boolean;
+  /** The tasks that pages show now, by key, and how many pages show each. */
+  shown: Map<string, number>;
+  /**
+   * Opened tasks that no page showed when a step they count by may have
+   * changed: each is read when a page shows it again.
+   */
+  stale: Set<string>;
   mergeObservations: Map<string, { key: string | null; revision: number }>;
   taskActions: TaskJournalActions;
 }
@@ -326,6 +336,9 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         actionRevision: createSignal(0),
         policyRevision: createSignal(0),
         toldRevision: createSignal(0),
+        accounts: false,
+        shown: new Map(),
+        stale: new Set(),
         mergeObservations: new Map(),
         taskActions: createTaskJournalActions({
           projectId,
@@ -421,6 +434,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     feed.reads.clear();
     feed.summaries.clear();
     feed.mergeObservations.clear();
+    // The next connection reads every opened task again.
+    feed.stale.clear();
     feed.actionRevision[1]((revision) => revision + 1);
     emit(feed, { kind: "ready", ready: false });
   }
@@ -793,6 +808,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   function refreshDetail(feed: Feed, id: string) {
     void refreshRead(feed, `detail:${id}`, SETTLE_MS, async (client, epoch) => {
       if (!feed.opened.has(id)) return;
+      // This read starts after whatever made the task old.
+      feed.stale.delete(id);
       const reach = feed.reach.get(id);
       const finished = (found: boolean) => {
         if (!reach || feed.reach.get(id) !== reach || feed.epoch !== epoch)
@@ -852,6 +869,30 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     await readEnded(feed);
   }
 
+  /**
+   * A step changed somewhere in the project, and `task.updated` comes only
+   * for a task whose own step it was (tasks.md 7.4). An open task without a
+   * step of its own counts by another's; one with its own Draft or Fast
+   * still takes the checks of the branch it goes to, and its merge check
+   * covers the stack below it. So what was asked of any open task before is
+   * old. One that a page shows is read again with its merge conditions. One
+   * that is only kept is not, since a merge check can cost a dozen calls to
+   * GitHub: it is read when a page shows it again. The task whose own step
+   * changed, and the open tasks above it, are read here as well and not at its
+   * `task.updated`: the core sends this event after every journal row that
+   * names the step alone, and an idle pacer would start a read at each of
+   * the two.
+   */
+  function stepsChanged(feed: Feed) {
+    for (const id of feed.opened) {
+      const held = feed.byId.get(id);
+      if (!held || held.state !== "open") continue;
+      changed(feed, id);
+      if (feed.shown.has(held.key)) refreshDetail(feed, id);
+      else feed.stale.add(id);
+    }
+  }
+
   const refreshQuestions = (feed: Feed) =>
     refreshRead(feed, "questions", 0, async (client, epoch) => {
       await readQuestionMail(client, feed);
@@ -902,11 +943,24 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       // The end of the work closes a question that went up, and no message
       // says so.
       if (feed.raised.has(summary.id)) void refreshQuestions(feed);
-      if (feed.opened.has(summary.id)) refreshDetail(feed, summary.id);
+      // A row of the task's own step and nothing else: `strictness.updated`
+      // follows from the same change, and `stepsChanged` reads the open
+      // tasks once, this one and the ones above it among them. A task that
+      // is not open is none of its, and is read here.
+      const fields = journal?.kind === "updated" ? journal.data.fields : null;
+      const stepAlone = fields?.length === 1 && fields[0] === "strictness";
+      const readLater = (id: string) =>
+        stepAlone && feed.byId.get(id)?.state === "open";
+      if (feed.opened.has(summary.id) && !readLater(summary.id))
+        refreshDetail(feed, summary.id);
       // An open task whose stack holds this one shows its merge conditions:
       // it reads them again (tasks.md 5.4).
       for (const id of feed.opened)
-        if (id !== summary.id && below(feed, id).includes(summary.id)) {
+        if (
+          id !== summary.id &&
+          below(feed, id).includes(summary.id) &&
+          !readLater(id)
+        ) {
           changed(feed, id);
           refreshDetail(feed, id);
         }
@@ -924,8 +978,10 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       if (event.data.project_id === feed.projectId)
         emit(feed, { kind: "sprintsChanged" });
     } else if (event.name === "strictness.updated") {
-      if (event.data.project_id === feed.projectId)
+      if (event.data.project_id === feed.projectId) {
         feed.policyRevision[1]((revision) => revision + 1);
+        stepsChanged(feed);
+      }
     } else if (event.name === "mail.updated") {
       const mail = event.data.message;
       if (mail.project_id !== feed.projectId) return;
@@ -944,8 +1000,35 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     }
   }
 
+  /**
+   * One listener for a project on each live connection: an account event that
+   * may change the project's makers moves the revision of its steps, whether
+   * its tasks are followed or not. It starts when the steps are first read or
+   * the tasks first followed and stays for the life of the window, so a project
+   * that is read and followed counts one event once.
+   */
+  function watchAccounts(feed: Feed) {
+    if (feed.accounts) return;
+    feed.accounts = true;
+    // In a root of its own: the reader that asked first may go, and the
+    // others still hear.
+    runWithOwner(null, () =>
+      createRoot(() => {
+        createEffect(core.currentClient, (client) => {
+          if (!client) return;
+          const changesMakers = watchMakers(feed.projectId);
+          return client.onEvent((event) => {
+            if (changesMakers(event))
+              feed.toldRevision[1]((revision) => revision + 1);
+          });
+        });
+      }),
+    );
+  }
+
   /** Follows the project's `tasks` topic on each live connection. */
   function follow(feed: Feed) {
+    watchAccounts(feed);
     return createRoot((dispose) => {
       createEffect(core.currentClient, (client) => {
         // Reads of the earlier connection go stale, and the owner's actions
@@ -974,10 +1057,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
               return resync(client, feed);
             })
             .catch(() => undefined);
-        const changesMakers = watchMakers(feed.projectId);
         const unlisten = client.onEvent((event) => {
-          if (changesMakers(event))
-            feed.toldRevision[1]((revision) => revision + 1);
           if (!("sub" in event) || sub === undefined || event.sub !== sub)
             return;
           if (event.name === "events.lagged") {
@@ -1272,6 +1352,21 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         if (message) feed.reach.set(id, { message, didRead });
         refreshDetail(feed, id);
       },
+      show(key) {
+        feed.shown.set(key, (feed.shown.get(key) ?? 0) + 1);
+        const id = feed.byKey.get(key);
+        // Out of sight when a step changed: read now, unless a read that
+        // started since then has it already.
+        if (id && feed.stale.has(id)) refreshDetail(feed, id);
+        let showing = true;
+        return () => {
+          if (!showing) return;
+          showing = false;
+          const others = (feed.shown.get(key) ?? 1) - 1;
+          if (others > 0) feed.shown.set(key, others);
+          else feed.shown.delete(key);
+        };
+      },
       async report(reportId) {
         const client = await liveClient();
         const { text } = await client.request("task.report", {
@@ -1341,6 +1436,13 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           ...(review?.splitRound ? { split_round: true } : {}),
         });
       },
+      async setStrictness(key, step) {
+        await mutate(feed, "strictness.set", {
+          project_id: feed.projectId,
+          task_id: idOf(feed, key),
+          step,
+        });
+      },
     };
   }
 
@@ -1398,13 +1500,16 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         const feed = feedOf(projectId);
         return feed.policyRevision[0]() + feed.toldRevision[0]();
       },
-      read: async (projectId, background = false, signal) =>
-        (await liveClient()).request(
+      // Whoever reads the steps of a project hears of its accounts from then on.
+      read: async (projectId, background = false, signal) => {
+        watchAccounts(feedOf(projectId));
+        return (await liveClient()).request(
           "strictness.get",
           { project_id: projectId },
           undefined,
           { background, read: true, signal },
-        ),
+        );
+      },
       async set(projectId, step, branch) {
         const client = untrack(core.currentClient);
         if (!client) throw new CoreNotReady("disconnected");
