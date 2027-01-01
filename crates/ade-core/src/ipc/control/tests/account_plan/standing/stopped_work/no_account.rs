@@ -203,6 +203,156 @@ async fn a_recovery_that_waits_for_a_hold_names_its_end_and_no_old_one() {
     assert_no_launch(&core);
 }
 
+/// The same lift where the core makes no pass by itself, so that the case makes each one by hand.
+/// The agent's own account resets `reset_in` from now, the person has not allowed the copy of the
+/// conversation to the other account, and neither pass has run since the lift.
+async fn a_hold_is_lifted(reset_in: i64) -> (Core, Client, Pair, Worker, i64) {
+    let config = RECOVERY.replace("recovery_tick_ms = 50\n", "recovery_tick_ms = 600000\n");
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        &config,
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    recovers(&core, &mut owner, &worker, true).await;
+    let held = hold(&core, &pair.project, &pair.second).await;
+    let free = millis(&held["until"]);
+    let reset = now() + reset_in;
+    pair.first.reading(&core, 100, reset);
+    check_gates(&core, &pair.project);
+    looks_until_it_waits_for(&core, "limit").await;
+    says(&core, &worker.work, "behind the hold", Some(free), true).await;
+    lift(&core, &pair.project, &held).await;
+    (core, owner, pair, worker, reset)
+}
+
+/// The pass of the core's clock that takes a hold which is over out of the tabs' blocks.
+fn the_blocks_follow_the_holds(core: &Core) {
+    crate::pty::lifecycle::managed_plan::follow_holds(&core.service());
+}
+
+/// The pass of the core's clock in which a recovery that is due looks for an account.
+fn the_recovery_looks(core: &Core) {
+    crate::supervisor::duty::tick(&core.service());
+}
+
+/// The work names the reset of the agent's own account, and the core goes on by itself.
+#[track_caller]
+fn names_the_own_reset(core: &Core, worker: &Worker, when: &str, reset: i64) {
+    assert!(
+        says_now(core, &worker.work, Some(reset), true),
+        "{when} the work names the own reset {}: {} with the recovery {:?}",
+        timestamp(reset),
+        worker.work.ended(core),
+        episode_for(core, worker)
+    );
+}
+
+/// The recovery waits for the person's word on the copy to `account`, and keeps the reset that it
+/// knows.
+#[track_caller]
+fn waits_for_the_copy_until(core: &Core, worker: &Worker, account: &Account, reset: i64) {
+    let episode = episode_for(core, worker);
+    assert_eq!(
+        episode.state,
+        crate::store::EpisodeState::Waiting,
+        "{episode:?}"
+    );
+    assert!(episode.closed_at.is_none(), "{episode:?}");
+    assert_eq!(
+        episode.wait_reason.as_deref(),
+        Some("claude_copy_approval"),
+        "{episode:?}"
+    );
+    assert_eq!(
+        episode.account_id.as_deref(),
+        Some(account.id.as_str()),
+        "{episode:?}"
+    );
+    assert_eq!(episode.wait_due_at, Some(reset), "{episode:?}");
+}
+
+/// Event: the person lifts the hold and has not allowed the copy of the conversation to that
+/// account. The block loses the hold, and the recovery then finds the account free and may not take
+/// it. The reset of the agent's own account is known all the while: the work goes on naming it, and
+/// the tab names the account that needs the permission and no time of a next look (recovery.md,
+/// "What the interface shows").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lifted_hold_leaves_the_own_reset_on_the_work_while_the_copy_is_not_allowed() {
+    let (core, mut owner, pair, worker, reset) = a_hold_is_lifted(3 * HOUR).await;
+    the_blocks_follow_the_holds(&core);
+    names_the_own_reset(&core, &worker, "once the hold has left the block", reset);
+    the_recovery_looks(&core);
+    names_the_own_reset(&core, &worker, "after the look of the recovery", reset);
+    waits_for_the_copy_until(&core, &worker, &pair.second, reset);
+    person_hears_the_same(
+        &core,
+        &worker.started["terminal"],
+        &worker.work.ended(&core),
+    );
+
+    let view = limit_recovery_on_wire(&mut owner, &pair, &worker).await;
+    assert_eq!(view["waiting"], "claude_copy_approval", "{view}");
+    assert_eq!(view["waiting_account_id"], pair.second.id, "{view}");
+    assert!(view["next_check_at"].is_null(), "{view}");
+    assert!(view.get("waiting_reset_account_id").is_none(), "{view}");
+    assert!(view.get("waiting_reset_at").is_none(), "{view}");
+    assert_no_launch(&core);
+}
+
+/// Event: the same, and the recovery looks before the block has lost the hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_own_reset_stays_on_the_work_when_the_recovery_looks_before_the_block_loses_the_hold() {
+    let (core, _owner, pair, worker, reset) = a_hold_is_lifted(3 * HOUR).await;
+    the_recovery_looks(&core);
+    the_blocks_follow_the_holds(&core);
+    names_the_own_reset(&core, &worker, "after both passes", reset);
+    waits_for_the_copy_until(&core, &worker, &pair.second, reset);
+    assert_no_launch(&core);
+}
+
+/// Event: the agent's own account resets in three days, and for more than a day the person does not
+/// allow the copy to the account whose hold was lifted. The recovery knows that reset, so the day
+/// in which nothing is known does not run: it is not given up, and the work keeps the time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_that_knows_its_own_reset_is_not_given_up_for_a_copy_that_nobody_allows() {
+    let (core, _owner, pair, worker, reset) = a_hold_is_lifted(3 * 24 * HOUR).await;
+    the_blocks_follow_the_holds(&core);
+    the_recovery_looks(&core);
+    let waits = episode_for(&core, &worker);
+    assert_eq!(
+        waits.wait_reason.as_deref(),
+        Some("claude_copy_approval"),
+        "{waits:?}"
+    );
+    assert_eq!(
+        waits.account_id.as_deref(),
+        Some(pair.second.id.as_str()),
+        "{waits:?}"
+    );
+
+    // A day of looks has passed, and the next one is due.
+    {
+        let store = store(&core);
+        let _held = store.lock().unwrap();
+        let aged = "UPDATE recovery_episodes
+                    SET wait_started_at = wait_started_at - 86400000, due_at = ?1
+                    WHERE closed_at IS NULL AND state = 'waiting'";
+        assert_eq!(core.db().execute(aged, [now() - 1]).unwrap(), 1);
+    }
+    the_recovery_looks(&core);
+    let after = episode_for(&core, &worker);
+    assert!(
+        after.closed_at.is_none() && after.state == crate::store::EpisodeState::Waiting,
+        "given up although the agent's own account resets by itself: {after:?}"
+    );
+    names_the_own_reset(&core, &worker, "after a day without the permission", reset);
+    waits_for_the_copy_until(&core, &worker, &pair.second, reset);
+    assert_no_launch(&core);
+}
+
 /// Event: both accounts are used up. Then the recovery reaches its deadline, or the person switches
 /// it off: nobody brings the agent back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
