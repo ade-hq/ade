@@ -3042,6 +3042,17 @@ fn after_one_try(
     to: &TaskHolder,
     role: Option<&AdapterRole>,
 ) -> Result<String> {
+    start_advice(store, &episode.project_id, to, role)
+}
+
+/// How the reader of a notice starts a role that nobody brings back: the command, where the core
+/// lets this reader send it for a verified session, and otherwise that a person has to.
+pub(crate) fn start_advice(
+    store: &Store,
+    project: &str,
+    to: &TaskHolder,
+    role: Option<&AdapterRole>,
+) -> Result<String> {
     const PERSON: &str = "A person has to start it.";
     let verified = |role: &&AdapterRole| {
         let session = role.session.as_ref();
@@ -3063,14 +3074,14 @@ fn after_one_try(
             AuthScheme::CliApproval,
             None,
             Some(session.clone()),
-            store.task_session_seat(&episode.project_id, session, now())?,
+            store.task_session_seat(project, session, now())?,
         ),
     };
     let reader = Principal {
         kind,
         via,
         role_id,
-        project_id: Some(episode.project_id.clone()),
+        project_id: Some(project.to_owned()),
         generation: None,
         device_id: None,
         set,

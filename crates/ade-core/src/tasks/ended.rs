@@ -758,6 +758,7 @@ fn tell(
         cause: None,
         failed_start: None,
         move_refusal: None,
+        with_core: false,
     };
     tell_record(service, store, task, assignments, assignment, told, at)
 }
@@ -772,6 +773,8 @@ struct Told<'a> {
     failed_start: Option<&'a str>,
     /// None when the letter is reading a previously recorded stop.
     move_refusal: Option<(&'a [AccountMoveSkip], &'a MoveLetter)>,
+    /// The agent ended with an orderly stop of the core. Only the notice says it.
+    with_core: bool,
 }
 
 fn tell_record(
@@ -790,6 +793,7 @@ fn tell_record(
         cause,
         failed_start,
         move_refusal,
+        with_core,
     } = told;
     let role = match &assignment.holder {
         TaskHolder::Role { role_id } => store.role(role_id).map_err(|_| internal())?,
@@ -825,6 +829,19 @@ fn tell_record(
     } else {
         None
     };
+    // Nobody brings back an agent that ended with the core: the notice says who can start it.
+    let advice = match chain::dispatcher(assignments, assignment) {
+        Some(to)
+            if with_core
+                && ended.reason == TaskWorkerEndedReason::Exited
+                && ended.goes_on != Some(true) =>
+        {
+            let project = &task.summary.project_id;
+            let advice = crate::supervisor::duty::start_advice(store, project, &to, role.as_ref());
+            Some(advice.map_err(|_| internal())?)
+        }
+        _ => None,
+    };
     let text = StopText {
         key: &task.summary.key,
         role: role.as_ref().map_or("the worker", |role| &role.key),
@@ -834,6 +851,7 @@ fn tell_record(
         move_refusal: refusal.as_deref(),
         review,
         failed_start,
+        with_core: advice.as_deref(),
     }
     .text();
     if after_press
@@ -1030,6 +1048,7 @@ pub(crate) fn no_account(
                     cause: None,
                     failed_start: None,
                     move_refusal: Some((skipped, letter)),
+                    with_core: false,
                 };
                 tell_record(service, store, task, &assignments, assignment, told, at)?;
             }
