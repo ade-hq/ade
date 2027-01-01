@@ -37,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 4
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -47,8 +47,10 @@ jobs:
         run: |
           set -euo pipefail
           base=ab083d493af047dac31a473190f16deae03d2d78
-          test "$(git rev-parse HEAD^)" = "$base"
-          test "$(git diff --name-only "$base" HEAD)" = .github/workflows/ade-1143-recovery-stacks.yml
+          fixture=crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs
+          test "$(git rev-parse HEAD~3)" = "$base"
+          test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' .github/workflows/ade-1143-recovery-stacks.yml "$fixture")"
+          test "$(git rev-parse "HEAD:$fixture")" = 2464e472c269c99c2dfd04035eceafda96fb38c3
           node scripts/check-public.mjs
           bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
           if ! command -v gdb >/dev/null; then
