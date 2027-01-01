@@ -2029,8 +2029,8 @@ const sandboxReasons = {
     en: "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
   },
   sandbox_setup_failed: {
-    ru: "Песочница не запустилась: обычно её не разрешает система этого компьютера. Найдите в справке системы, как разрешить «user namespaces» для bwrap, или попросите администратора. Песочницу можно и выключить.",
-    en: "The sandbox did not start: usually this computer's system does not allow it. Look in the system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. You can also turn the sandbox off.",
+    ru: "Песочница не запускается на этом компьютере. Чаще всего система не разрешает bwrap создавать «user namespaces». Найдите в справке системы, как это разрешить, или попросите администратора. Песочницу можно и выключить.",
+    en: "The sandbox does not start on this computer. Most often the system does not let bwrap create “user namespaces”. Look up in the system's documentation how to allow it, or ask the administrator. You can also turn the sandbox off.",
   },
 };
 const linkedWorktreeHint = {

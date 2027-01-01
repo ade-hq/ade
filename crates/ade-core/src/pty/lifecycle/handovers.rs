@@ -1981,7 +1981,7 @@ mod tests {
         assert_eq!(failure.code, "spawn_failed");
         assert_eq!(failure.phase, Phase::Starting);
         assert_eq!(failure.what, None);
-        assert_eq!(failure.reason.as_deref(), Some("sandbox_setup_failed"));
+        assert_eq!(failure.reason.as_deref(), Some("sandbox_launch_failed"));
         assert_eq!(
             failure.message.as_deref(),
             Some("Could not start Bubblewrap")
@@ -2023,7 +2023,7 @@ mod tests {
             .unwrap_err();
         assert!(parse.to_string().contains("fixture-private"));
         let failure = stored(&sandbox_io(std::io::Error::other(parse)));
-        assert_eq!(failure.reason.as_deref(), Some("sandbox_setup_failed"));
+        assert_eq!(failure.reason.as_deref(), Some("sandbox_launch_failed"));
         assert_eq!(
             failure.message.as_deref(),
             Some("Check the sandbox paths, client settings and session bus")

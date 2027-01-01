@@ -34,6 +34,8 @@ export function sandboxReason(reason: unknown) {
       return words.bubblewrap;
     case "sandbox_setup_failed":
       return words.setupFailed;
+    case "sandbox_launch_failed":
+      return words.launchFailed;
   }
 }
 
@@ -282,6 +284,7 @@ export function reasonText(
 /** Reasons that stand for several causes: only the core's message tells which one it was. */
 const severalCauses = new Set([
   "sandbox_setup_failed",
+  "sandbox_launch_failed",
   "sandbox_linked_worktree_required",
 ]);
 

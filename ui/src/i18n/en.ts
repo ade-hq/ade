@@ -508,7 +508,9 @@ export const en = {
     bubblewrap:
       "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
     setupFailed:
-      "The sandbox did not start: usually this computer's system does not allow it. Look in the system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. You can also turn the sandbox off.",
+      "The sandbox does not start on this computer. Most often the system does not let bwrap create “user namespaces”. Look up in the system's documentation how to allow it, or ask the administrator. You can also turn the sandbox off.",
+    launchFailed:
+      "The sandbox did not start. Fix the cause shown below and start the agent again, or turn the sandbox off.",
     codexStorage: {
       title: "Codex was not started: the sandbox cannot open a folder it needs",
       missing: (folder: string) =>

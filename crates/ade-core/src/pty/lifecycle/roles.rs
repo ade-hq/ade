@@ -1160,8 +1160,11 @@ pub(super) fn sandbox_preflight(
                 false,
                 json!({"what": "sandbox_platform_unavailable"}),
             ),
-            "sandbox_setup_failed" => sandbox_error(
+            "sandbox_setup_failed" => error(
+                ErrorCode::SpawnFailed,
                 "Bubblewrap could not open a PTY in a private namespace. Check user namespaces and mount permissions",
+                false,
+                json!({"platform_code": reason}),
             ),
             _ => error(
                 ErrorCode::SpawnFailed,

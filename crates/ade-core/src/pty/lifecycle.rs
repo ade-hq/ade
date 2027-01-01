@@ -2382,7 +2382,7 @@ fn sandbox_error(message: &str) -> Failure {
         ErrorCode::SpawnFailed,
         message,
         false,
-        json!({"platform_code": "sandbox_setup_failed"}),
+        json!({"platform_code": "sandbox_launch_failed"}),
     )
 }
 

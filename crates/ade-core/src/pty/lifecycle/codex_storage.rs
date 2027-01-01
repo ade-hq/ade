@@ -28,7 +28,7 @@ fn refused(reason: &str, storage: &str, detail: String) -> Failure {
         &format!("{detail} Start the agent with --sandbox off or on another account."),
         false,
         json!({
-            "platform_code": "sandbox_setup_failed",
+            "platform_code": "sandbox_launch_failed",
             "what": "codex_sandbox_storage",
             "reason": reason,
             "storage": storage,
