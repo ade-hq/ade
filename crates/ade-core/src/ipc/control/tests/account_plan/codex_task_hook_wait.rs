@@ -1,5 +1,7 @@
 use super::*;
 
+mod release_bound;
+
 const TASK_TITLE: &str = "Review the fixture transcript";
 const TASK_PROMPT: &str = "Use the fixture transcript as evidence";
 const CURRENT_HASH: &str = "sha256:fixture-current";
