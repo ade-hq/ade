@@ -1267,7 +1267,10 @@ test(
     const card = page
       .locator(".waiting-page")
       .locator(`[data-approval="${strict.id}"]`);
-    await card.locator(".approval-row").click();
+    // A proposed step stands open at once.
+    const row = card.locator(".approval-row");
+    if ((await row.getAttribute("aria-expanded")) === "false")
+      await row.click();
     const yes = card.getByRole("button", { name: "Разрешить" });
     await expect(yes).toBeEnabled();
     await expect(card).not.toContainText(noMaker);

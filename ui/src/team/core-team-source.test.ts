@@ -1,4 +1,4 @@
-import { createSignal, flush } from "solid-js";
+import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, test } from "vitest";
 import { CoreNotReady, type CoreSource } from "../data/core-source";
 import { CoreError, type CoreClient } from "../ipc/client";
@@ -871,13 +871,25 @@ describe("the core-backed team source", () => {
       await tick();
     };
 
-    // The card reads the steps, and nothing follows the project's tasks.
+    // The row of the card reads the steps, and nothing follows the project's
+    // tasks.
     const read = steps();
-    await source.strictness?.read(projectId);
+    const row = createRoot((dispose) => {
+      void source.strictness?.read(projectId);
+      return dispose;
+    });
+    await tick();
     expect(core.sent("events.subscribe")).toEqual([]);
     expect(steps()).toBe(read);
     await say("account.removed", { account_id: "a1" });
     expect(steps()).toBe(read + 1);
+
+    // The card is answered and its row goes. What listens for the project
+    // does not go with the row that read first.
+    row();
+    flush();
+    await say("account.added", { account: { id: "a2" } });
+    expect(steps()).toBe(read + 2);
 
     // Followed as well, one event is still one change.
     const link = source.link?.(projectId);
@@ -887,7 +899,7 @@ describe("the core-backed team source", () => {
     await tick();
     expect(core.sent("events.subscribe")).toHaveLength(1);
     const followed = steps();
-    await say("account.added", { account: { id: "a2" } });
+    await say("account.removed", { account_id: "a3" });
     expect(steps()).toBe(followed + 1);
     // Another project's accounts are not this one's.
     await say("account.project.updated", {
