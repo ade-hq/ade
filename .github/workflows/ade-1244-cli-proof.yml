@@ -1,0 +1,76 @@
+name: ADE-1244 CLI proof
+
+on:
+  push:
+    branches: [real/ade-1244-cli-proof]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  proof:
+    name: CLI proof on the contract and cases commit
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the proof commit and prepare fixtures
+        run: |
+          set -euo pipefail
+          base=6447513a2f1bcc310350423f4fe10b39493e674a
+          proof=25ed0ac77d202bdef9c492e2f3bbee1530aa99fa
+          test "$(git rev-parse HEAD~2)" = "$base"
+          test "$(git rev-parse HEAD^)" = "$proof"
+          test "$(git diff --name-only "$proof" HEAD)" = .github/workflows/ade-1244-cli-proof.yml
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Compile the CLI cases
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ade-core --lib --features sandbox --no-run --message-format=json > "$RUNNER_TEMP/cli-proof-build.jsonl"
+          jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "ade_core" and .profile.test and .executable != null) | .executable] | unique | if length == 1 then .[0] else error("expected one ade-core library test binary") end' "$RUNNER_TEMP/cli-proof-build.jsonl" > "$RUNNER_TEMP/cli-proof-bin"
+      - name: Run the three named CLI cases
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          binary=$(cat "$RUNNER_TEMP/cli-proof-bin")
+          cases=(
+            cli::wire::tests::a_merge_check_whose_answer_comes_late_says_that_nothing_was_merged
+            cli::wire::tests::a_codex_start_with_a_brief_waits_thirty_seconds_for_the_brief
+            cli::wire::tests::a_merge_check_whose_connection_breaks_keeps_the_lost_answer
+          )
+          listed=$("$binary" --list)
+          for case_name in "${cases[@]}"; do
+            test "$(grep -Fxc "$case_name: test" <<< "$listed")" = 1
+          done
+          failed=0
+          for case_name in "${cases[@]}"; do
+            if timeout --kill-after=5s 90s "$binary" "$case_name" --exact --nocapture; then
+              result=0
+            else
+              result=$?
+              failed=1
+            fi
+            printf '%s exited %s\n' "$case_name" "$result"
+          done
+          exit "$failed"
