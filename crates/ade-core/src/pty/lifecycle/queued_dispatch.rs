@@ -59,6 +59,10 @@ pub(in crate::pty) struct Unanswered {
     at_limit: usize,
     tried_at: Instant,
     again_at: Instant,
+    /// The revision of the project's account plan at that try, for a task that a limit holds.
+    /// A plan saved since then, the yes to a copy of the conversation included, may open
+    /// another account for the work.
+    plan: Option<i64>,
 }
 
 enum Follow {
@@ -235,7 +239,8 @@ impl Manager {
             if !held
                 && let Some(asked) = early
                 && (asked.tried_at.elapsed() < retry(1)
-                    || !limit_has_ended(service, &shared, &entry))
+                    || !(limit_has_ended(service, &shared, &entry)
+                        || asked.plan != plan_revision(&shared, &entry)))
             {
                 continue;
             }
@@ -278,6 +283,7 @@ impl Manager {
                             at_limit,
                             tried_at,
                             again_at: tried_at + retry(ROOM_AGAIN_AFTER[step]),
+                            plan: plan_revision(&shared, &entry),
                         },
                     );
                     let at_start_bound = entry.idle_input.is_some() && held_at_start_bound(&error);
@@ -311,6 +317,7 @@ impl Manager {
                             at_limit: 0,
                             tried_at,
                             again_at: tried_at + retry(ASK_AGAIN_AFTER),
+                            plan: None,
                         },
                     );
                     #[cfg(test)]
@@ -329,6 +336,9 @@ impl Manager {
         }
     }
 
+    /// The queue's own start for this entry. Where it went to another account of the plan and
+    /// that start was refused, the entry keeps the hold of the agent's own account: nothing is
+    /// told of an account that the work never reached.
     fn resume_dispatch(
         &self,
         service: &Arc<Service>,
@@ -336,6 +346,37 @@ impl Manager {
         entry: &QueuedDispatch,
         first: &mut roles::First,
         limit_retry_due: bool,
+    ) -> Result<()> {
+        let mut own_hold = None;
+        let started = self.resume_dispatch_on(
+            service,
+            shared,
+            entry,
+            first,
+            limit_retry_due,
+            &mut own_hold,
+        );
+        match (started, own_hold) {
+            (Err(refused), Some(hold))
+                if refused.code != ErrorCode::ApprovalRequired
+                    && refused.code != ErrorCode::ApprovalInvalid
+                    && !roles::changed_while_asked(&refused)
+                    && refused.details.get("state").and_then(Value::as_str) != Some("moving") =>
+            {
+                Err(hold)
+            }
+            (started, _) => started,
+        }
+    }
+
+    fn resume_dispatch_on(
+        &self,
+        service: &Arc<Service>,
+        shared: &SharedStore,
+        entry: &QueuedDispatch,
+        first: &mut roles::First,
+        limit_retry_due: bool,
+        own_hold: &mut Option<super::Failure>,
     ) -> Result<()> {
         let ended_since = |_| chain::conflict("changed");
         let receipt = receipts::request(
@@ -577,9 +618,9 @@ impl Manager {
             limit_check.get_or_insert_with(Default::default).refresh_for = Some(id);
         }
         let source = row.clone();
-        let mut launch = roles::plan_start(
+        let on_own_account = roles::plan_start(
             service,
-            role,
+            role.clone(),
             row,
             location,
             &project,
@@ -599,7 +640,33 @@ impl Manager {
             },
             None,
             Some(&start.args),
-        )?;
+        );
+        let (mut launch, account) = match on_own_account {
+            Ok(launch) => (launch, account),
+            // The agent's own account has no room for automatic work. Where the project moves,
+            // the plan is asked for another one, and the stopped agent starts there.
+            Err(held) => {
+                let stopped = !stopping && entry.idle_input.is_none();
+                let elsewhere = stopped
+                    .then(|| {
+                        let agent = (&role, &source, &binding, &project);
+                        let work = (entry, &start, brief.as_str());
+                        self.start_elsewhere(
+                            service,
+                            shared,
+                            agent,
+                            work,
+                            (&held, account.as_deref()),
+                        )
+                    })
+                    .flatten();
+                let Some((launch, other)) = elsewhere else {
+                    return Err(held);
+                };
+                *own_hold = Some(held);
+                (launch, Some(other))
+            }
+        };
         launch.task_start = Some(start);
         let payer = match antigravity {
             Some(preflight) => preflight.payer(
@@ -723,6 +790,149 @@ impl Manager {
             false,
         )?;
         Ok(())
+    }
+
+    /// The start of a stopped agent on another account of the plan, for automatic work that its
+    /// own account holds at a limit in a project that moves. The plan is asked the question that
+    /// a move asks (`managed_plan::at_limit`): a permitted account with room under the move bound
+    /// and a known payer. The conversation is copied as the recovery copies it, with the
+    /// project's yes or the proof of one organization. `None`: nothing goes there, and the work
+    /// keeps its hold. A copy that was made stays, and the next try finds it.
+    fn start_elsewhere(
+        &self,
+        service: &Arc<Service>,
+        shared: &SharedStore,
+        (role, row, binding, project): (
+            &crate::wire::agents::AdapterRole,
+            &TerminalRecord,
+            &AdapterSession,
+            &crate::store::ProjectRecord,
+        ),
+        (entry, start, brief): (&QueuedDispatch, &TaskStart, &str),
+        (held, own): (&super::Failure, Option<&str>),
+    ) -> Option<(roles::RoleLaunch, String)> {
+        use super::{managed_plan, moves, roles::recovery};
+        use crate::wire::agents::AdapterVerification;
+        let look = || -> Result<Option<(roles::RoleLaunch, String)>> {
+            let Some(from) = own else {
+                return Ok(None);
+            };
+            let named = held.details.get("account_id").and_then(Value::as_str);
+            if automatic_work(entry) != StartBound::AutomaticWork
+                || !held_by_limit(entry, held)
+                || named != Some(from)
+                || binding.client != crate::wire::accounts::AccountClient::ClaudeCode
+            {
+                return Ok(None);
+            }
+            let Some(id) = (binding.id.as_deref())
+                .filter(|_| binding.verification == AdapterVerification::Verified)
+            else {
+                return Ok(None);
+            };
+            let (plan, adapter) = {
+                let store = shared.lock().expect("store poisoned");
+                let Some(plan) = managed_plan::read_for_move(&store, &project.id)?
+                    .filter(|plan| plan.plan.auto_move)
+                else {
+                    return Ok(None);
+                };
+                // The conversation stands where the agent's last generation ran.
+                let there = store
+                    .claude_account(&row.id, row.generation)
+                    .map_err(store_failure)?
+                    .is_some_and(|account| account.account_id == from);
+                let adapter = store
+                    .claude_generation(&row.id, row.generation)
+                    .map_err(store_failure)?
+                    .filter(|_| there);
+                let Some(adapter) = adapter else {
+                    return Ok(None);
+                };
+                (plan, adapter)
+            };
+            let cwd = row.cwd_canonical.as_path();
+            let pick = managed_plan::at_limit(service, shared, &plan, role, binding.client, from)?
+                .look(service, shared, plan, cwd, from)?;
+            #[cfg(test)]
+            self.pass_gate(&format!("{}/dispatch-elsewhere", entry.view.task_id));
+            let chosen = pick.selected.account_id.as_str();
+            let same_organization = recovery::same_organization_target(
+                service,
+                shared,
+                (&project.id, cwd),
+                &adapter,
+                chosen,
+            )?;
+            let session = self.session(row)?;
+            let (target, location, gates) = {
+                // Nothing else starts or moves the agent while its conversation is written.
+                let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+                let store = shared.lock().expect("store poisoned");
+                if roles::role_terminal(&store, role)?.generation != row.generation {
+                    return Ok(None);
+                }
+                let target = pick.recheck(service, &store, None)?;
+                let before = recovery::previous_session_home(service, &store, row, &target, id)?;
+                let allowed = recovery::copy_allowed(
+                    service,
+                    &store,
+                    &project.id,
+                    &target,
+                    same_organization.as_ref(),
+                )?;
+                let location =
+                    roles::role_location(service, &store, &project.id, &roles::role_cwd(row))?;
+                // The gates are those of the account that the work goes to.
+                let gates = letter_gates(service, &store, entry, Some(&target), &project.id)?;
+                drop(store);
+                let present = before.is_some_and(|home| {
+                    crate::claude::carry::already_present(&adapter.home, &home, id).unwrap_or(false)
+                });
+                if !present {
+                    if !allowed {
+                        return Ok(None);
+                    }
+                    moves::prepare_recovery_resume(service, &adapter, &target, id)?;
+                }
+                (target, location, gates)
+            };
+            let mut role = role.clone();
+            pick.apply(&mut role);
+            let mut launch = roles::plan_start(
+                service,
+                role,
+                row.clone(),
+                location,
+                project,
+                LaunchOptions {
+                    managed: None,
+                    account_id: Some(&target.account.id),
+                    registered_role: true,
+                    prompt: Some(brief),
+                    mail: roles::LaunchMail::WithPrompt,
+                    resume: Some(binding),
+                    gated: true,
+                    gates_judged: false,
+                    start_bound: automatic_work(entry),
+                    limit_check: None,
+                    gates: pick.gates(gates),
+                    codex_rights: None,
+                },
+                None,
+                Some(&start.args),
+            )?;
+            pick.pin(service, &target, &mut launch.plan)?;
+            // The person's choice of an account for this agent stays for their next press.
+            launch.saves_account = false;
+            launch.non_metered = true;
+            launch.account_pick = Some(Arc::new(pick));
+            Ok(Some((launch, target.account.id)))
+        };
+        look().unwrap_or_else(|_| {
+            service.trace("dispatch_queue.elsewhere_unavailable");
+            None
+        })
     }
 
     /// The letter that waits for room for this agent goes in with a start that somebody has pressed.
@@ -1337,6 +1547,15 @@ fn limit_has_ended(service: &Service, shared: &SharedStore, entry: &QueuedDispat
         asked_refusal(service, &store, &account, project, at, gates),
         Ok(None)
     ) && start_bound::refusal(service, &account, at, automatic_work(entry)).is_none()
+}
+
+/// The revision of the account plan of the project that this work belongs to, as it is saved now.
+/// Nobody is asked, and nothing is written.
+fn plan_revision(shared: &SharedStore, entry: &QueuedDispatch) -> Option<i64> {
+    let store = shared.lock().expect("store poisoned");
+    let role = store.role(&entry.view.target_role_id).ok().flatten()?;
+    let saved = store.project_account_plan(&role.project_id).ok()?;
+    Some(saved.revision)
 }
 
 /// The letter stays in the queue, which says for what: the refusal of the start, with the account

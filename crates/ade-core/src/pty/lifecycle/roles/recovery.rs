@@ -503,10 +503,10 @@ struct ExactResume {
 }
 
 /// The selected home, if this terminal previously held the verified conversation there.
-fn previous_session_home(
+pub(in crate::pty::lifecycle) fn previous_session_home(
     service: &Service,
     store: &Store,
-    exact: &ExactResume,
+    row: &TerminalRecord,
     target: &AccountRecord,
     id: &str,
 ) -> Result<Option<PathBuf>> {
@@ -514,15 +514,55 @@ fn previous_session_home(
         return Ok(None);
     };
     let held = store
-        .held_claude_session_before(
-            &exact.row.id,
-            exact.row.generation,
-            &target.account.id,
-            &home,
-            id,
-        )
+        .held_claude_session_before(&row.id, row.generation, &target.account.id, &home, id)
         .map_err(store_failure)?;
     Ok(held.then_some(home))
+}
+
+/// The account that a Claude conversation would go to without the project's yes to a copy, where
+/// the organization that owns the session is proved to own that account as well. It is read
+/// before the role's fence and compared under it (`copy_allowed`).
+pub(in crate::pty::lifecycle) fn same_organization_target(
+    service: &Service,
+    store: &SharedStore,
+    (project, cwd): (&str, &Path),
+    adapter: &crate::claude::Generation,
+    account: &str,
+) -> Result<Option<AccountRecord>> {
+    let target = {
+        let db = store.lock().expect("store poisoned");
+        if db
+            .allows_claude_copy(project, account)
+            .map_err(store_failure)?
+        {
+            None
+        } else {
+            db.account(account).map_err(store_failure)?
+        }
+    };
+    Ok(target.filter(|target| {
+        adapter.ownership_organization().is_some_and(|original| {
+            service
+                .claude_resume_owner(target, cwd)
+                .is_some_and(|owner| owner.organization == original)
+        })
+    }))
+}
+
+/// Whether the conversation may be copied into this account's home: the project said yes, or the
+/// account is still the one that was proved to be of the session's own organization.
+pub(in crate::pty::lifecycle) fn copy_allowed(
+    service: &Service,
+    db: &Store,
+    project: &str,
+    target: &AccountRecord,
+    same_organization: Option<&AccountRecord>,
+) -> Result<bool> {
+    Ok(db
+        .allows_claude_copy(project, &target.account.id)
+        .map_err(store_failure)?
+        || same_organization
+            .is_some_and(|proved| super::super::moves::same_copy_account(service, target, proved)))
 }
 
 /// A wait for numbers or for room while the account that a move left is signed out is a wait for
@@ -2639,25 +2679,13 @@ impl Manager {
     ) -> Result<Result<Carried>> {
         use super::super::{handovers, managed_plan, moves};
         let same_organization = if exact.binding.client == AccountClient::ClaudeCode {
-            let target = {
-                let db = store.lock().expect("store poisoned");
-                let id = &pick.selected.account_id;
-                if db
-                    .allows_claude_copy(&exact.project.id, id)
-                    .map_err(store_failure)?
-                {
-                    None
-                } else {
-                    db.account(id).map_err(store_failure)?
-                }
-            };
-            target.filter(|target| {
-                adapter.ownership_organization().is_some_and(|original| {
-                    service
-                        .claude_resume_owner(target, exact.location.cwd.as_path())
-                        .is_some_and(|owner| owner.organization == original)
-                })
-            })
+            same_organization_target(
+                service,
+                store,
+                (&exact.project.id, exact.location.cwd.as_path()),
+                adapter,
+                &pick.selected.account_id,
+            )?
         } else {
             None
         };
@@ -2686,7 +2714,7 @@ impl Manager {
                 checked => checked?,
             };
             let (target, history_at_target) = if exact.binding.client == AccountClient::ClaudeCode
-                && let Some(home) = previous_session_home(service, &db, exact, &target, id)?
+                && let Some(home) = previous_session_home(service, &db, &exact.row, &target, id)?
             {
                 // The role order and terminal fence still hold during the transcript read.
                 drop(db);
@@ -2707,12 +2735,13 @@ impl Manager {
             };
             if exact.binding.client == AccountClient::ClaudeCode
                 && !history_at_target
-                && !db
-                    .allows_claude_copy(&exact.project.id, &target.account.id)
-                    .map_err(store_failure)?
-                && !same_organization
-                    .as_ref()
-                    .is_some_and(|proved| moves::same_copy_account(service, &target, proved))
+                && !copy_allowed(
+                    service,
+                    &db,
+                    &exact.project.id,
+                    &target,
+                    same_organization.as_ref(),
+                )?
             {
                 return Ok(Err(moves::copy_approval_refusal(&target.account.id)));
             }
