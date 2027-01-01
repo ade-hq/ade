@@ -10,17 +10,28 @@
 // thousand folders kept the page busy for seconds after each restart, in rows
 // of «Worktree» that nobody saw. The rows are built when the tab is first
 // shown, and once built they stay, with what a person left open in them.
+//
+// The third case is a guard for what the same header keeps of that read, the
+// project's share of the role's account, around a restart: what stands while
+// the new core's read waits, that an answer of the old connection which comes
+// late changes nothing, that the new answer takes its place and that a failed
+// read leaves no share. Each of the four is a check of its own.
 import { expect, test, type Page } from "@playwright/test";
+import type { Result } from "../src/ipc/wire";
 import { shot } from "./support/core-build";
 import {
+  accounts,
   addControlCore,
   epoch,
+  mainAccount,
   teamId,
+  updateAccount,
   workerTerminal,
 } from "./support/control-core";
 import {
   addLateAnswers,
   answerIsLate,
+  answerWith,
   holdAnswers,
   receivedTimes,
   releaseAnswers,
@@ -45,7 +56,27 @@ const text = {
   folders: "Worktree",
   remove: /^Удалить worktree /,
   question: (path: string) => `Удалить папку ${path}?`,
+  share: (limit: number) => `Предел проекта ${limit} % исчерпан`,
 } as const;
+
+/** The core's answer to the read: the project's share of the role's account, reached. */
+const share = (limit: number): Result<"account.project.get"> => ({
+  settings: {
+    project_id: teamId,
+    auto_move: false,
+    allowed: [],
+    limit_share_percent: limit,
+  },
+  shares: [
+    {
+      account_id: mainAccount,
+      state: "at",
+      percent: limit + 5,
+      window: "five_hour",
+      resets_at: null,
+    },
+  ],
+});
 
 /** The folders the second case gives the project beside its main one. */
 const folders = {
@@ -58,6 +89,15 @@ type Restart = {
   stop: () => void;
   /** Another core takes the window's next connection. */
   start: () => void;
+  /** From now to its end this connection's answers to `read` are kept back. */
+  keep: () => void;
+  /** How many answers are kept back. */
+  kept: () => number;
+  /**
+   * The kept answers come, each on the connection that was asked. For after
+   * that connection's end.
+   */
+  late: () => void;
 };
 
 /**
@@ -69,11 +109,15 @@ type Restart = {
  *
  * With `folders`, every list of worktrees the core sends has these folders of
  * the project beside its main one: the fake core knows main folders only.
+ *
+ * With `read`, the answers to that operation can be kept back on a connection
+ * and given to it after its end.
  */
 function restartable(names: {
   first: string;
   later: string[];
   folders?: { project: string; paths: string[] };
+  read?: string;
 }) {
   type Message = { index: number; message: unknown };
   type Row = { project_id?: string; location?: string };
@@ -97,6 +141,21 @@ function restartable(names: {
   let restarts = 0;
   let started: Promise<void> | undefined;
   let start = () => {};
+  let keeping = false;
+  /** The requests of this connection whose answers are kept back. */
+  const awaited = new Set<number>();
+  const kept: (() => void)[] = [];
+  /** Whether this text frame answers one of those requests. */
+  const answersKept = (body: Uint8Array) => {
+    if (!awaited.size || body[0] !== 0) return false;
+    const frame = JSON.parse(decoder.decode(body.subarray(1))) as {
+      t?: string;
+      id?: number;
+    };
+    return (
+      frame.t === "res" && frame.id !== undefined && awaited.delete(frame.id)
+    );
+  };
   /** A text frame that names the core `to` where it named `from`. */
   const renamed = (body: Uint8Array, from: string, to: string) => {
     if (from === to || body[0] !== 0) return body;
@@ -136,15 +195,30 @@ function restartable(names: {
     return message;
   };
   bridge.transformCallback = (callback) => {
+    // The page counts the core's frames: a kept one leaves no gap in them.
     let next = 0;
+    let gap = 0;
     const id = transformCallback((raw) => {
       const { index, message } = raw as Message;
-      next = index + 1;
-      callback(
-        message instanceof Uint8Array
-          ? { index, message: renamed(listed(message), names.first, name) }
-          : raw,
-      );
+      if (!(message instanceof Uint8Array)) {
+        next = index + 1;
+        callback(raw);
+        return;
+      }
+      const body = renamed(listed(message), names.first, name);
+      if (answersKept(message)) {
+        gap++;
+        kept.push(() => {
+          try {
+            callback({ index: next++, message: body });
+          } catch {
+            // A connection that has ended may refuse what comes after.
+          }
+        });
+        return;
+      }
+      next = index - gap + 1;
+      callback({ index: index - gap, message: body });
     });
     goodbyes.set(id, () => {
       const said = encoder.encode(
@@ -155,7 +229,7 @@ function restartable(names: {
           reconnect_after_ms: null,
         }),
       );
-      callback({ index: next, message: new Uint8Array([0, ...said]) });
+      callback({ index: next++, message: new Uint8Array([0, ...said]) });
     });
     return id;
   };
@@ -163,6 +237,14 @@ function restartable(names: {
     if (command === "core_open") {
       await started;
       goodbye = goodbyes.get((args as { channel: { id: number } }).channel.id);
+    }
+    if (keeping && command === "core_send" && args instanceof Uint8Array) {
+      const asked = JSON.parse(decoder.decode(args.subarray(1))) as {
+        op?: string;
+        id?: number;
+      };
+      if (asked.op === names.read && asked.id !== undefined)
+        awaited.add(asked.id);
     }
     return invoke(
       command,
@@ -179,9 +261,19 @@ function restartable(names: {
       started = new Promise((resolve) => {
         start = resolve;
       });
+      // The next connection counts its requests anew.
+      keeping = false;
+      awaited.clear();
       goodbye?.();
     },
     start: () => start(),
+    keep: () => {
+      keeping = true;
+    },
+    kept: () => kept.length,
+    late: () => {
+      for (const give of kept.splice(0)) give();
+    },
   };
   Object.assign(window, { ADE_RESTART: restart });
 }
@@ -192,6 +284,13 @@ const core = (page: Page, step: keyof Restart) =>
       (window as unknown as { ADE_RESTART: Restart }).ADE_RESTART[name](),
     step,
   );
+
+/** The page has drawn whatever it was given. */
+const drawn = (page: Page) =>
+  page.evaluate(async () => {
+    for (let frame = 0; frame < 10; frame++)
+      await new Promise((done) => requestAnimationFrame(done));
+  });
 
 // The window of the desktop, where it was seen.
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -388,5 +487,143 @@ test(
     await expect(rows).toHaveCount(all);
     await expect(question).toBeVisible();
     await expect(question).toContainText(text.question(path));
+  },
+);
+
+test(
+  "a share read before a restart of the core: what stands while the new core's read waits, a late answer of the old connection, the new answer, a failed read",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The task asks for both engines. It guards the repair of the banner, which moved this read out of what an engine holds a frame for, and the order in which late answers reach the page is the engine's own.",
+    },
+  },
+  async ({ page }) => {
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    await addLateAnswers(page);
+    // From the page's load the core knows a share of the role's account.
+    await page.addInitScript(
+      ({ op, result }) => {
+        (
+          window as unknown as {
+            ADE_LATE_ANSWERS: { results: Record<string, object> };
+          }
+        ).ADE_LATE_ANSWERS.results[op] = result;
+      },
+      { op: read, result: share(40) },
+    );
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+    });
+    await page.addInitScript(restartable, { first: epoch, later, read });
+    await page.goto(
+      `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    );
+    await expect(page.locator("[data-ui-ready]")).toBeVisible();
+
+    const stopped = page.locator('[data-core="failed"]');
+    const banner = page.locator(
+      '[data-core="failed"], [data-core="connecting"]',
+    );
+    const state = page.locator(".system-state:visible");
+    // The header's line of why a ceiling or a share holds the role.
+    const line = page.locator(".project-terminals .role-tab-gate");
+    const asked = () => sentTimes(page, read);
+    const answered = () => receivedTimes(page, read);
+    const account = accounts.find((each) => each.id === mainAccount);
+    if (!account) throw new Error("The role's account is not in the fixture");
+    /** The core publishes the account anew, and the header reads again. */
+    const readAgain = async () => {
+      const before = await asked();
+      await updateAccount(page, {
+        ...account,
+        updated_at: new Date().toISOString(),
+      });
+      await expect.poll(asked).toBeGreaterThan(before);
+    };
+
+    // The scene: the tab of a role, whose header shows the share it has read.
+    await expect(
+      page.locator(".project-terminals .role-tab-header"),
+    ).toBeVisible();
+    await expect(banner).toHaveCount(0);
+    await expect(state).toHaveText(text.live);
+    await expect(line).toHaveText(text.share(40));
+
+    // A read of the old connection whose answer does not come before its end.
+    await answerWith(page, read, share(55));
+    await core(page, "keep");
+    await readAgain();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window as unknown as { ADE_RESTART: Restart }).ADE_RESTART.kept(),
+        ),
+      )
+      .toBeGreaterThan(0);
+    await expect
+      .soft(line, "the share stands while a read of the same core waits")
+      .toHaveText(text.share(40));
+
+    // The core restarts, and the new one leaves the read without an answer.
+    await core(page, "stop");
+    await expect(stopped).toHaveAttribute("data-cause", "stopped");
+    await expect(stopped).toHaveAttribute("data-trying", "");
+    await expect(state).toHaveText(text.away);
+    await holdAnswers(page, read);
+    await answerWith(page, read, share(60));
+    const [askedNow, answeredNow] = [await asked(), await answered()];
+    await core(page, "start");
+    await expect.poll(asked).toBeGreaterThan(askedNow);
+    await answerIsLate(page);
+    await expect(banner).toHaveCount(0);
+    await expect(state).toHaveText(text.live);
+    await drawn(page);
+    await expect
+      .soft(line, "the last share stands while the new core's read waits")
+      .toHaveText(text.share(40));
+
+    // The old connection's answer comes now, long after its end.
+    const before = await line.allTextContents();
+    await core(page, "late");
+    await drawn(page);
+    expect
+      .soft(
+        await line.allTextContents(),
+        "a late answer of the old connection changes nothing",
+      )
+      .toEqual(before);
+    await expect
+      .soft(line, "a late answer of the old connection is not shown")
+      .not.toHaveText(text.share(55));
+    // All of that was with the new core's read still waiting.
+    expect(await answered()).toBe(answeredNow);
+
+    // The new core answers.
+    await releaseAnswers(page);
+    await expect.poll(answered).toBeGreaterThan(answeredNow);
+    await expect
+      .soft(line, "the new core's answer takes its place")
+      .toHaveText(text.share(60));
+
+    // The core refuses the next read.
+    await page.evaluate((op) => {
+      (
+        window as unknown as { ADE_LATE_ANSWERS: { refused?: string[] } }
+      ).ADE_LATE_ANSWERS.refused = [op];
+    }, read);
+    const answeredLast = await answered();
+    await readAgain();
+    await expect.poll(answered).toBeGreaterThan(answeredLast);
+    await drawn(page);
+    await expect.soft(line, "a failed read leaves no share").toHaveCount(0);
+    await expect(banner).toHaveCount(0);
+    await expect(state).toHaveText(text.live);
   },
 );
