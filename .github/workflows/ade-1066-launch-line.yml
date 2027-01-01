@@ -1,0 +1,68 @@
+name: ADE-1066 launch line proof
+
+on:
+  push:
+    branches: [real/ade-1066-launch-line]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  proof:
+    name: launch line proof (${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    env:
+      FEATURES: ${{ matrix.features }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the test-only proof and prepare fixtures
+        run: |
+          set -euo pipefail
+          proof=a69e81e658adf5a2eb3216effd52fdea2ab9965b
+          test "$(git rev-parse HEAD^)" = "$proof"
+          test "$(git diff --name-only "$proof" HEAD)" = .github/workflows/ade-1066-launch-line.yml
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Compile the library test binary
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ade-core --lib --features "$FEATURES" --no-run --message-format=json > "$RUNNER_TEMP/ade-1066-launch-line-build.jsonl"
+          jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "ade_core" and .profile.test and .executable != null) | .executable] | unique | if length == 1 then .[0] else error("expected one ade-core library test binary") end' "$RUNNER_TEMP/ade-1066-launch-line-build.jsonl" > "$RUNNER_TEMP/ade-1066-launch-line-bin"
+      - name: Run the launch line and payer cases
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          binary=$(cat "$RUNNER_TEMP/ade-1066-launch-line-bin")
+          case_prefix=ipc::control::tests::account_plan::standing::brought_back::launch_line::
+          listed=$("$binary" --list)
+          test "$(grep -Fc "$case_prefix" <<< "$listed")" = 4
+          timeout --kill-after=5s 150s "$binary" "$case_prefix" --nocapture
