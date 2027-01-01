@@ -7,6 +7,7 @@ pub(crate) use attachments::{
 };
 mod brought_back;
 mod claude_ownership;
+pub(crate) use brought_back::{ASKING_MS, LetterWay};
 mod file;
 pub(crate) use file::find_file;
 mod hand_session;
@@ -193,6 +194,7 @@ pub(crate) struct Manager {
     codex_task_orders: Mutex<HashMap<String, lifecycle::roles::codex_task_start::Runtime>>,
     codex_hook_proof: crate::homes::codex_hooks::task_start::Cache,
     kept_off: Mutex<lifecycle::KeptOff>,
+    questions: brought_back::Questions,
 }
 
 struct Session {
@@ -1538,6 +1540,7 @@ impl Manager {
             codex_task_orders: Mutex::default(),
             codex_hook_proof: Default::default(),
             kept_off: Mutex::default(),
+            questions: Default::default(),
         }
     }
 
@@ -1904,6 +1907,8 @@ impl Manager {
             if let Some(account) = account {
                 terminal.limit_move = store.limit_move(&terminal.id, &account.account_id, now())?;
             }
+            (terminal.letters_held, terminal.payer_unanswered) =
+                self.letters_held(service, store, &terminal, unread > 0)?;
             let at = now();
             let reading = crate::agents::waits::read_with_mail(
                 store,
@@ -2042,8 +2047,8 @@ impl Manager {
                     .flatten()
                     .any(|held| held.client == adapter.binding.client)
                 && lifecycle::roles::read_mail::terminal_client(adapter.binding.client);
-            // Whatever waits for the person goes first. A letter does not: the tab's header keeps
-            // the agent's state beside it (waiting.md 2).
+            // Whatever waits for the person goes first. A letter does not, and another payer has a
+            // line of its own: the tab's header keeps the agent's state beside them (waiting.md 2).
             let waits = &terminal.waits;
             terminal.background = adapter
                 .turn
@@ -2052,9 +2057,9 @@ impl Manager {
                     terminal.state == State::Running
                         && adapter.binding.client == AccountClient::ClaudeCode
                         && adapter.binding.state == AdapterState::WaitingInput
-                        && waits
-                            .as_ref()
-                            .is_none_or(|wait| wait.reason == WaitReason::Unread)
+                        && waits.as_ref().is_none_or(|wait| {
+                            matches!(wait.reason, WaitReason::Unread | WaitReason::PayerChanged)
+                        })
                 })
                 .map(|(kind, since)| Background {
                     kind,

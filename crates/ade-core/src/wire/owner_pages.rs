@@ -86,6 +86,9 @@ pub struct Verdict {
     pub expected_verdict_revision: u32,
     pub option_id: String,
     pub words: String,
+    /// The `payer_unanswered` of the asking agent's tab whose line stood beside the button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_shown: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

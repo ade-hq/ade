@@ -100,6 +100,7 @@ impl<'a> Client<'a> {
                 "owner_pages",
                 crate::wire::worktrees::CLEANUP_FEATURE,
                 crate::wire::tasks::NOT_DONE_FEATURE,
+                crate::wire::tasks::WAIT_END_FEATURE,
                 crate::wire::strictness::FEATURE,
             ]
             .map(String::from)
@@ -796,6 +797,52 @@ mod tests {
             .unwrap_or_else(|failure| panic!("{}", failure.error.message));
         assert_eq!(result, json!({"role":null}));
         server.await.unwrap();
+    }
+
+    /// Event: `ade event wait` has an end of its own, and the answer to a slice that did not name that end
+    /// comes after it. The command asks once more, now with the end, and only that answer is its result.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_ends_only_with_the_answer_to_the_slice_that_named_its_end() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, mut listener, _guard) = endpoint_gone_for(root.path(), 0..0);
+        let server = tokio::spawn(async move {
+            let mut wire = Local::new(listener.accept().await.unwrap().stream);
+            receive(&mut wire, HELLO_BYTES).await.unwrap();
+            let welcome = json!({
+                "t":"welcome","protocol":1,
+                "core":{"version":"1","instance_id":Uuid::now_v7(),
+                    "boot":"fixture","state":"ready","started_at":"2026-01-01T00:00:00Z"},
+                "features":["control", crate::wire::tasks::WAIT_END_FEATURE],
+                "limits":crate::ipc::default_limits(),
+                "principal":{"kind":"cli","via":"cli-approval","session":"desk"},"grants":[]
+            });
+            wire.send(&welcome.to_string()).await.unwrap();
+            let mut asked = Vec::new();
+            for (after_ms, says) in [(61_500, "the late answer"), (5_000, "the last word")] {
+                let request = receive(&mut wire, HELLO_BYTES).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(after_ms)).await;
+                let reply = json!({"t":"res","id":request["id"],"ev":0,"ok":true,
+                    "result":{"state":"timeout","met":[],"messages":[],"now":says}});
+                asked.push(request["args"].clone());
+                wire.send(&reply.to_string()).await.unwrap();
+            }
+            asked
+        });
+        let mut client = Client::open(&platform, session())
+            .await
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        let mail = vec![json!({"kind":"mail"})];
+        let end = Some(Duration::from_secs(61));
+        let result = crate::cli::events::wait(&mut client, mail, end)
+            .await
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        assert_eq!(
+            result["now"], "the last word",
+            "it ended on an answer that knew nothing of its end"
+        );
+        let asked = server.await.unwrap();
+        assert_eq!(asked[0].get("ends_in_ms"), None, "the first slice");
+        assert_eq!(asked[1]["ends_in_ms"], 0, "the slice after the end");
     }
 
     /// Event: a person closes a session while its command waits for mail.

@@ -12,7 +12,7 @@ use serde_json::json;
 use super::{
     Result,
     billing_route::{self, AntigravityRefusal, CodexBilling, CodexResumeStore, NoPlan},
-    claude_question::{Live, Start},
+    claude_question::{Live, Start, by_answer},
     claude_usage::gets_no_numbers,
     departure::By,
     extra_usage::{chatgpt_sign_in, same_codex_payer},
@@ -28,12 +28,134 @@ use crate::{
         accounts::{
             AccountClient, AccountKind, AccountLimitReading, AccountOverage, AccountSignIn,
             HomeLocation, HomeState, LimitSource, LimitVerdict, MoveAsked, MoveSkipReason,
-            PaidElsewhere, Payer, SignInState, parse_limit_timestamp,
+            PaidElsewhere, PaidElsewhereKind, Payer, SignInState, parse_limit_timestamp,
         },
         agents::RolePermission,
         common::ErrorCode,
+        terminals::SignedOut,
     },
 };
+
+/// All that names another payer than the plan for an account: what its settings, those of the project
+/// or the environment name, and what its client says of its own sign-in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Payers {
+    settings: Option<PaidElsewhere>,
+    sign_in: Option<PaidElsewhere>,
+}
+
+impl Payers {
+    /// By the kind that the person gave the account.
+    pub(crate) fn by_kind() -> Self {
+        Self {
+            settings: None,
+            sign_in: Some(PaidElsewhere::by_key()),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.settings.is_none() && self.sign_in.is_none()
+    }
+
+    pub(crate) fn has(&self, payer: &PaidElsewhere) -> bool {
+        self.settings.as_ref() == Some(payer) || self.sign_in.as_ref() == Some(payer)
+    }
+
+    /// What has the person's word as an agent begins on it. A client that names a key beside one of the
+    /// settings means that one, so its answer has no word of its own for the time after it.
+    pub(crate) fn at_start(mut self) -> Self {
+        if self.settings_name_the_sign_in() {
+            self.sign_in = None;
+        }
+        self
+    }
+
+    /// Whether the settings name a key or a token. Behind an address or an unreadable file the sign-in
+    /// counts for itself.
+    fn settings_name_the_sign_in(&self) -> bool {
+        use PaidElsewhereKind::{Address, Unreadable};
+        (self.settings.as_ref()).is_some_and(|named| !matches!(named.kind, Address | Unreadable))
+    }
+
+    /// The one to name first.
+    pub(crate) fn first(&self) -> Option<PaidElsewhere> {
+        self.settings.clone().or_else(|| self.sign_in.clone())
+    }
+
+    /// Drops what is not there any more.
+    pub(crate) fn stay_in(&mut self, now: &Self) {
+        if self.settings != now.settings {
+            self.settings = None;
+        }
+        if self.sign_in != now.sign_in {
+            self.sign_in = None;
+        }
+    }
+
+    /// Takes over this one of those that are `there`.
+    pub(crate) fn take(&mut self, payer: &PaidElsewhere, there: &Self) {
+        if there.settings.as_ref() == Some(payer) {
+            self.settings.clone_from(&there.settings);
+        } else {
+            self.sign_in = Some(payer.clone());
+        }
+    }
+
+    /// What of this is not in `agreed`: of the settings the same kind, by the same file or variable. Of
+    /// a key that took the place of another one nothing is seen, since none is read. While the settings
+    /// name an agreed key or token, the client that names one means that.
+    pub(crate) fn without_a_word(&self, agreed: &Self) -> Self {
+        let known = self.settings == agreed.settings;
+        let meant = known && self.settings_name_the_sign_in();
+        Self {
+            settings: self.settings.clone().filter(|_| !known),
+            sign_in: (self.sign_in.clone()).filter(|_| !meant && self.sign_in != agreed.sign_in),
+        }
+    }
+}
+
+/// Who pays for the next turn of an agent that goes on where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaysNow {
+    Plan,
+    /// adehq knows of something else that has a name, so the client was not asked.
+    Named,
+    /// The client was asked, and something else has a name: `Service::payers` gives it. With a reason
+    /// the client has said as well that nobody is signed in to the folder.
+    Another(Option<SignedOut>),
+    /// Nobody has said who does. With a reason the client has said that nobody is signed in.
+    Untold(Option<SignedOut>),
+}
+
+/// Why the client does not name the plan of the account.
+enum NotNamed {
+    SignedOut(SignInState),
+    Route(RouteFailure),
+}
+
+impl From<RouteFailure> for NotNamed {
+    fn from(cause: RouteFailure) -> Self {
+        Self::Route(cause)
+    }
+}
+
+impl From<NotNamed> for RouteFailure {
+    fn from(why: NotNamed) -> Self {
+        match why {
+            NotNamed::SignedOut(_) => Self::GiveUp(RecoveryEndReason::SignIn),
+            NotNamed::Route(cause) => cause,
+        }
+    }
+}
+
+/// Which end of a sign-in this is, if it is one.
+pub(crate) fn signed_out(state: SignInState) -> Option<SignedOut> {
+    match state {
+        SignInState::SignedOut => Some(SignedOut::Nobody),
+        SignInState::Expired => Some(SignedOut::Expired),
+        _ => None,
+    }
+}
 
 #[derive(Clone)]
 pub(crate) enum RouteFailure {
@@ -343,9 +465,46 @@ impl Service {
         cwd: &Path,
         env: &Environment,
     ) -> bool {
+        row.account.has_no_plan() || self.named_in_settings(row, cwd, env).is_some()
+    }
+
+    /// What the settings of the account, those of the project or the environment name in place of the
+    /// plan, whatever the client says.
+    pub(crate) fn named_in_settings(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+    ) -> Option<PaidElsewhere> {
         let env = &mut env.clone();
-        let shown = self.route_shown(row, cwd, env, CodexBilling::New, Whose::AgentsOwn);
-        row.account.has_no_plan() || matches!(shown, Err(NoPlan::Named(_)))
+        match self.route_shown(row, cwd, env, CodexBilling::New, Whose::AgentsOwn) {
+            Err(NoPlan::Named(named)) => Some(named),
+            _ => None,
+        }
+    }
+
+    /// The same, and beside it what the client said last of its own sign-in. Neither hides the other.
+    pub(crate) fn payers(&self, row: &AccountRecord, cwd: &Path, env: &Environment) -> Payers {
+        // Not `has_no_plan`, which is true as well where only the client names a key.
+        if row.account.kind != AccountKind::Subscription {
+            return Payers::by_kind();
+        }
+        // A stored key stays strict: a plan that is known only by its numbers does not lift it, so it
+        // counts here without a look at `names_the_plan`, which the token below has.
+        let key = self.accounts.proofs.names_a_key(row) || row.account.payer() == Payer::Key;
+        let token = || {
+            row.account.client != AccountClient::Codex
+                && self.signed_in_by_token(row)
+                && !self.token_in_settings(row, cwd, env)
+        };
+        Payers {
+            settings: self.named_in_settings(row, cwd, env),
+            sign_in: if key {
+                Some(PaidElsewhere::by_key())
+            } else {
+                token().then(PaidElsewhere::unnamed)
+            },
+        }
     }
 
     /// What the account, its settings, those of the project and the environment name in place of the
@@ -765,7 +924,7 @@ impl Service {
                     return said(skipped(id, MoveSkipReason::SignedOut));
                 }
                 Live::SignIn(_) => return said(by_key(may_spend(id, request.confirm_spend))),
-                Live::Nobody => return said(skipped(id, MoveSkipReason::SignedOut)),
+                Live::Nobody(_) => return said(skipped(id, MoveSkipReason::SignedOut)),
                 Live::NoNumbers => return Err(skipped(id, MoveSkipReason::ReadingUnknown)),
                 live @ (Live::NoAnswer | Live::Silent) => {
                     let row = get(&handle.lock().expect("store poisoned"), id)?;
@@ -1325,6 +1484,85 @@ impl Service {
         }
     }
 
+    /// Who pays for the next turn of an agent of Claude Code on the account that it works on (accounts.md
+    /// 1.7). That is asked only to tell a change since the agent was started. So an account that can
+    /// charge extra is asked like any other, since the agent was started under exactly that, and a
+    /// stored word that nobody is signed in does not stand in for the client. Only a payer with a name
+    /// is another one. Whatever else keeps the plan from being confirmed, a folder that is gone, no
+    /// program or nobody signed in, names none.
+    pub(crate) fn pays_now(&self, row: &AccountRecord, cwd: &Path, env: &Environment) -> PaysNow {
+        let whose = Whose::AgentsOwn;
+        let shown = self.route_shown(row, cwd, &mut env.clone(), CodexBilling::New, whose);
+        if row.account.has_no_plan() || matches!(shown, Err(NoPlan::Named(_))) {
+            return PaysNow::Named;
+        }
+        if shown.is_err()
+            || self.require_account_home(row).is_err()
+            || self.account_view(row.clone()).home.state != HomeState::Ok
+        {
+            return PaysNow::Untold(None);
+        }
+        let start = Start::Unpressed {
+            renew_charges: false,
+        };
+        let over = match self.plan_signed_in(row, cwd, env, start, whose) {
+            Ok(()) => return PaysNow::Plan,
+            // A client that says nothing leaves open what it named before.
+            Err(NotNamed::Route(RouteFailure::Wait(_))) => return PaysNow::Untold(None),
+            // After it has refused a sign-in, the client says no more than that nobody is signed in.
+            Err(NotNamed::SignedOut(state)) => signed_out(row.account.sign_in.state)
+                .filter(|stored| *stored == SignedOut::Expired)
+                .or_else(|| signed_out(state)),
+            Err(NotNamed::Route(RouteFailure::GiveUp(_))) => None,
+        };
+        if self.payers(row, cwd, env).is_empty() {
+            PaysNow::Untold(over)
+        } else {
+            PaysNow::Another(over)
+        }
+    }
+
+    /// The limits and the word about extra charges are those of one sign-in (accounts.md 1.7). Where
+    /// the client has just said that it is over and adehq did not know, they go now, whoever else pays
+    /// there meanwhile. Where it names the plan after that, they are read anew before its word counts:
+    /// once, since the new sign-in is stored first. A reading that fails leaves them unknown and holds
+    /// nothing. `asked`: the account as it was before the question. Nothing where the client has said
+    /// that a sign-in is over in whose place adehq has stored another one since.
+    pub(crate) fn renews_what_is_known(
+        &self,
+        asked: &AccountRecord,
+        said: PaysNow,
+    ) -> Option<PaysNow> {
+        let id = &asked.account.id;
+        if let PaysNow::Another(Some(why)) | PaysNow::Untold(Some(why)) = said {
+            let of_this_one = self.sign_in_is_over(asked, why == SignedOut::Expired);
+            if of_this_one.is_err() {
+                self.trace("changed_payer.sign_out_failed");
+            }
+            return of_this_one.unwrap_or(true).then_some(said);
+        }
+        let stored = || {
+            let handle = self.store_handle()?;
+            get(&handle.lock().expect("store poisoned"), id).ok()
+        };
+        let Some(row) = stored() else {
+            return Some(said);
+        };
+        if said == PaysNow::Plan
+            && signed_out(row.account.sign_in.state).is_some()
+            // A token of the settings is no sign-in of the folder.
+            && self.accounts.proofs.names_the_plan(&row)
+            && self.store_live_sign_in(&row, by_answer(now())).is_ok()
+        {
+            let _ = self.read_limits_beside_session(id);
+            // It can be over again by now.
+            if let Some(why) = stored().and_then(|row| signed_out(row.account.sign_in.state)) {
+                return Some(PaysNow::Untold(Some(why)));
+            }
+        }
+        Some(said)
+    }
+
     /// Who is signed in now, before a start that an agent asked for (accounts.md 4.4). Nothing is refused
     /// for what the account costs: the start goes on to the approval, which goes by what is known of the
     /// account. A key is remembered for that (`Proofs`). One of Claude Code is not stored, so that the
@@ -1509,9 +1747,7 @@ impl Service {
             AccountClient::ClaudeCode => {
                 match self.live_claude_sign_in(row, cwd, start, claude_sign_in) {
                     Ok(Live::SignIn(live)) => Some((live, CLAUDE_PLAN_METHOD)),
-                    Ok(Live::Nobody) => {
-                        return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn));
-                    }
+                    Ok(Live::Nobody(ended)) => Some((ended, CLAUDE_PLAN_METHOD)),
                     // The client has answered, so nobody waits for it.
                     Ok(Live::NoNumbers) => {
                         let why = RecoveryEndReason::Forwarded(NO_NUMBERS.into());

@@ -1105,12 +1105,21 @@ impl Runtime {
 
     /// Whether a turn goes on or is about to begin. A message held at the limit begins none.
     pub(crate) fn busy(&self) -> bool {
-        !self.transport.ready
-            || self.transport.vendor_busy
-            || self.transport.fault
-            || !self.transport.approvals.is_empty()
-            || self.queue.0.iter().any(Turn::active)
-            || self.upcoming().is_some()
+        !self.stands() || self.upcoming().is_some()
+    }
+
+    /// Whether no turn goes on, so the next one that may begins at once.
+    pub(crate) fn stands(&self) -> bool {
+        self.transport.ready
+            && !self.transport.vendor_busy
+            && !self.transport.fault
+            && self.transport.approvals.is_empty()
+            && !self.queue.0.iter().any(Turn::active)
+    }
+
+    /// Whether a turn goes on for certain.
+    pub(crate) fn turn_runs(&self) -> bool {
+        self.transport.vendor_busy || self.queue.0.iter().any(Turn::active)
     }
 
     /// The writer has committed the relaunch stop. Keep accepting final frames.

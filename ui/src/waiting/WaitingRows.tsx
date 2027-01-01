@@ -358,7 +358,8 @@ export function QuestionRow(props: {
       <div class="ov-question-body">
         <AnswerForm
           session={{
-            answer: (_id, body) => props.waiting.answer(props.mail, body),
+            answer: (_id, body, heldShown) =>
+              props.waiting.answer(props.mail, body, heldShown),
             questionMail: () => props.mail,
           }}
           questionId={props.mail.id}
@@ -443,6 +444,7 @@ const waitIcon: Record<Common_Waits["reason"], () => JSX.Element> = {
   limit_reset: TerminalIcon,
   unread: InboxIcon,
   try_failed: TerminalIcon,
+  payer_changed: TerminalIcon,
 };
 
 /**
@@ -481,7 +483,8 @@ export function AgentRow(
           id={props.terminal.id}
           icon={<Icon />}
           title={title()}
-          whole={unread()}
+          // What to do is the last word of a changed payer's row.
+          whole={unread() || props.wait.reason === "payer_changed"}
           mail={unread() ? props.terminal : undefined}
           where={[
             props.accountWaits === undefined ? props.project : undefined,
