@@ -1843,6 +1843,7 @@ struct OrderAtTheBound {
     core: Core,
     launches: mpsc::Receiver<Launch>,
     owner: Client,
+    project: String,
     account: Account,
     task: Value,
     args: Value,
@@ -1875,6 +1876,7 @@ impl OrderAtTheBound {
             core,
             launches,
             owner,
+            project,
             account,
             task,
             args,
@@ -1905,8 +1907,8 @@ impl OrderAtTheBound {
         blocker
     }
 
-    /// The next look is scheduled later than five minutes from now, and a look that comes before
-    /// the reset finds no room and leaves the order as it was.
+    /// The next look is later than five minutes from now and no later than fifteen, and a look
+    /// that comes before the reset finds no room and leaves the order as it was.
     async fn assert_still_waits_after_five_minutes(&mut self, blocker: &Value) {
         let service = self.core.service();
         let (passes, next) = service.pty.test_codex_task_attempt(self.op).unwrap();
@@ -1914,8 +1916,8 @@ impl OrderAtTheBound {
             .unwrap()
             .saturating_duration_since(std::time::Instant::now());
         assert!(
-            until_next > Duration::from_secs(300),
-            "ADE-1143: the next look is at the known reset, not {until_next:?} from now"
+            until_next > Duration::from_secs(300) && until_next <= Duration::from_secs(900),
+            "ADE-1143: the next look waits past five minutes and comes within fifteen, not {until_next:?} from now"
         );
         service.pty.test_retry_codex_task_start(self.op);
         wait("the look before the reset", || {
@@ -1948,7 +1950,7 @@ impl OrderAtTheBound {
         self.core.service().pty.test_retry_codex_task_start(self.op);
     }
 
-    async fn assert_starts_once(mut self) {
+    async fn assert_starts_once(&mut self) {
         assert_held_order_starts_once(
             &self.core,
             &mut self.owner,
@@ -2002,6 +2004,30 @@ async fn a_named_accounts_order_at_the_vendors_limit_waits_for_the_reset_and_sta
     order.reset_window();
     order.look();
     order.assert_starts_once().await;
+}
+
+/// Event: the plan's order waits at the bound, and the person adds a second account with room to
+/// the plan. The next look starts the task there, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_account_with_room_in_the_plan_takes_the_waiting_order_once() {
+    let mut order = OrderAtTheBound::held(true).await;
+    order.release_at(99);
+    order.waits("no_eligible_option", "retry_at").await;
+
+    let second = Account::create_codex(&mut order.owner, "codex-second").await;
+    second.catalogue(&["gpt-6.2-sol"]);
+    second.reading(&order.core, 20, now() + FIVE_HOURS);
+    save_hook_approval(&second, CURRENT_HASH, true);
+    let both = [(&order.account, None), (&second, None)];
+    plan(&order.core, &order.project, &both, &[], false);
+    order.look();
+
+    order.assert_starts_once().await;
+    let replay = order
+        .owner
+        .mutation("agent.start", order.args.clone(), order.op)
+        .await;
+    assert_account(ok(&replay), &second);
 }
 
 /// Event: the person cancels the order while it waits for the reset. Nothing starts when the window

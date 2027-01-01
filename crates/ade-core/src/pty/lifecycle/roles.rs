@@ -5665,9 +5665,10 @@ impl Manager {
                 }
                 changes.push(Change::RemoveCodexTaskStart(&held.op_id));
             }
-            held_payment = held
-                .as_ref()
-                .and_then(|start| codex_task_start::HeldPayment::admitted(&store, start));
+            held_payment = held.as_ref().and_then(|start| {
+                let launched = account.as_ref().map(|account| account.account_id.as_str());
+                codex_task_start::HeldPayment::admitted(&store, start, launched)
+            });
             let decision = (account_pick.as_ref())
                 .filter(|_| admits)
                 .and_then(|pick| pick.admitted(None, row.generation))

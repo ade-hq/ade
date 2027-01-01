@@ -26,8 +26,9 @@ const PROOF_RETRIES: u8 = 2;
 const RELEASE_RETRIES: u8 = 30;
 const LIMIT_RETRIES: u8 = 3;
 const RELEASE_BACKGROUND_PAUSE: Duration = Duration::from_secs(30);
-/// Between looks of an order that waits for room and knows no reset. Each look asks Codex who is
-/// signed in, so it is rare.
+/// The longest time between looks of an order that waits for room: a raised threshold, another
+/// account in the plan or a lifted hold is found by then. Each look asks Codex who is signed in,
+/// so it is not more often.
 const ROOM_PAUSE: Duration = Duration::from_secs(15 * 60);
 /// How often a waiting order reads the store for a newer reading with room.
 const ROOM_READING_PAUSE: Duration = Duration::from_secs(30);
@@ -121,6 +122,8 @@ pub(super) struct Retry {
     scoped: bool,
     staged_role: bool,
     without_trust: bool,
+    /// The plan chose the account, so a later look may find another one.
+    by_plan: bool,
     pub(super) confirmed_payer: Option<route::ConfirmedPayer>,
 }
 
@@ -155,18 +158,22 @@ pub(super) fn check(
     let gated = launch.task_start.is_some()
         && launch.role.client == AccountClient::Codex
         && generation.binding.session_mode == AdapterSessionMode::New;
+    // The plan gives its own order to another account when the first has no room and another has.
+    // Nothing that was proved or allowed for the first folder holds there.
+    let moved = retry.is_some_and(|retry| retry.by_plan && retry.account.as_ref() != account);
     if let Some(retry) = retry {
+        let same_folder = retry.account.as_ref() == account
+            && Path::new(&retry.home) == home.as_path()
+            && Path::new(&retry.program) == program
+            && retry.scoped == scoped;
         if !gated
             || retry.role != launch.role.id
-            || retry.account.as_ref() != account
-            || Path::new(&retry.home) != home.as_path()
             || retry.cwd != role_cwd(&launch.row)
-            || Path::new(&retry.program) != program
-            || retry.scoped != scoped
+            || !(moved || same_folder)
         {
             return Err(changed());
         }
-        if retry.without_trust {
+        if retry.without_trust && !moved {
             return Ok(None);
         }
     }
@@ -191,6 +198,8 @@ pub(super) fn check(
         None,
     ) {
         proof::Proof::Current => return Ok(None),
+        // The order was held for another folder's hooks. It is ordered again for this one.
+        proof::Proof::Different { .. } | proof::Proof::NoAnswer if moved => return Err(changed()),
         proof::Proof::Different { .. } if retry.is_some() => return Err(pending(None)),
         proof::Proof::NoAnswer if retry.is_some() => return Err(proof_unavailable()),
         proof::Proof::Different { answered } => (HeldState::Waiting, answered),
@@ -354,8 +363,13 @@ pub(in crate::pty::lifecycle) struct HeldPayment {
 }
 
 impl HeldPayment {
-    pub(super) fn admitted(db: &Store, start: &HeldStart) -> Option<Self> {
+    /// `launched`: the account of the launch. An order that the plan moved to another account has
+    /// no saved terms there, and that account passes the checks of an ordinary start.
+    pub(super) fn admitted(db: &Store, start: &HeldStart, launched: Option<&str>) -> Option<Self> {
         let account = start.account_id.clone()?;
+        if launched != Some(account.as_str()) {
+            return None;
+        }
         Some(Self {
             payer_revision: db.codex_payer_revision(&account),
             account,
@@ -447,7 +461,8 @@ enum ReleaseRetry {
     WhileHeld,
     LimitReading,
     Brief,
-    /// The account has no room. The order waits for the known reset, or for the long pause.
+    /// The account has no room. The order waits for the known reset, and no longer than the long
+    /// pause.
     UntilRoom(Option<Duration>),
 }
 
@@ -472,19 +487,26 @@ impl ReleaseRetry {
     }
 
     fn next(self, order: &mut Runtime, at: Instant) -> bool {
+        let (pause, limit) = match self {
+            // A wait for room is no failed try: it has no count, and it ends the count of the
+            // refusals before it.
+            Self::UntilRoom(known) => {
+                order.release_retry = None;
+                order.next_attempt =
+                    Some(at + known.map_or(ROOM_PAUSE, |time| time.min(ROOM_PAUSE)));
+                return false;
+            }
+            Self::WhileHeld => (RELEASE_BACKGROUND_PAUSE, None),
+            Self::LimitReading => (RELEASE_BACKGROUND_PAUSE, Some(LIMIT_RETRIES)),
+            Self::Brief => (RETRY_PAUSE, Some(RELEASE_RETRIES)),
+        };
         let failures = order
             .release_retry
             .filter(|(previous, _)| *previous == self)
             .map_or(1, |(_, failures)| failures.saturating_add(1));
         order.release_retry = Some((self, failures));
-        let (pause, lasting) = match self {
-            Self::WhileHeld => (RELEASE_BACKGROUND_PAUSE, false),
-            Self::LimitReading => (RELEASE_BACKGROUND_PAUSE, failures >= LIMIT_RETRIES),
-            Self::Brief => (RETRY_PAUSE, failures >= RELEASE_RETRIES),
-            Self::UntilRoom(known) => (known.unwrap_or(ROOM_PAUSE), false),
-        };
         order.next_attempt = Some(at + pause);
-        lasting
+        limit.is_some_and(|limit| failures >= limit)
     }
 }
 
@@ -945,6 +967,7 @@ impl Manager {
                     scoped: start.scoped,
                     staged_role: start.staged_role,
                     without_trust,
+                    by_plan: start.uses_plan,
                     confirmed_payer,
                 }),
             )
@@ -1423,13 +1446,37 @@ mod retry_tests {
     fn an_order_without_room_waits_for_the_known_time_and_is_never_counted_out() {
         let mut order = Runtime::default();
         let at = Instant::now();
-        let known = Duration::from_secs(5 * 60 * 60);
+        let quarter = Duration::from_secs(15 * 60);
+        let soon = Duration::from_secs(7 * 60);
         for pass in 0..300 {
             let tick = at + Duration::from_secs(pass);
-            assert!(!ReleaseRetry::UntilRoom(Some(known)).next(&mut order, tick));
-            assert_eq!(order.next_attempt, Some(tick + known));
+            // A reset that is hours away is looked at after a quarter of an hour at the latest.
+            let far = Some(Duration::from_secs(5 * 60 * 60));
+            assert!(!ReleaseRetry::UntilRoom(far).next(&mut order, tick));
+            assert_eq!(order.next_attempt, Some(tick + quarter));
+            assert!(!ReleaseRetry::UntilRoom(Some(soon)).next(&mut order, tick));
+            assert_eq!(order.next_attempt, Some(tick + soon));
             assert!(!ReleaseRetry::UntilRoom(None).next(&mut order, tick));
-            assert_eq!(order.next_attempt, Some(tick + Duration::from_secs(900)));
+            assert_eq!(order.next_attempt, Some(tick + quarter));
+            assert!(
+                order.release_retry.is_none(),
+                "a wait for room has no count"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wait_for_room_ends_the_count_of_the_refusals_before_it() {
+        let mut order = Runtime::default();
+        let at = Instant::now();
+        for _ in 0..29 {
+            assert!(!ReleaseRetry::Brief.next(&mut order, at));
+        }
+        assert!(!ReleaseRetry::UntilRoom(None).next(&mut order, at));
+        assert!(order.release_retry.is_none());
+        // The count of brief tries starts again: the thirtieth in a row is the lasting one.
+        for pass in 0..30 {
+            assert_eq!(ReleaseRetry::Brief.next(&mut order, at), pass == 29);
         }
     }
 
