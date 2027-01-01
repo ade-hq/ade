@@ -607,6 +607,15 @@ impl Manager {
                 _replacing: None,
                 row,
             };
+            if args.source.stands()
+                && let Err(cause) =
+                    flow.preflight_stop(&db, &role, checked.as_ref(), true, || Ok(()))
+            {
+                if let Some(process) = &process {
+                    process.writer.release_handover_hold();
+                }
+                return Err(cause);
+            }
             let decision = (flow.pick.as_ref())
                 .and_then(|pick| pick.admitted(Some(&flow.row.id), args.generation + 1));
             if let Err(cause) =
@@ -1224,6 +1233,33 @@ impl Flow<'_> {
         Ok(mode)
     }
 
+    fn preflight_stop(
+        &self,
+        store: &Store,
+        role: &AdapterRole,
+        checked: Option<&RoleLaunch>,
+        outgoing_running: bool,
+        recheck_account: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let mode = self.check_sandbox(store, role)?;
+        let to = &self.row.request.to;
+        if to.client == AccountClient::Codex && real_sandbox(self.service, mode) {
+            sandbox_storage_preflight(
+                self.service,
+                mode,
+                store,
+                &checked.ok_or_else(stale)?.plan,
+                to.account_id.as_deref(),
+            )?;
+        }
+        recheck_account()?;
+        if outgoing_running && real_sandbox(self.service, mode) {
+            let checked = checked.ok_or_else(stale)?;
+            check_restart_sandbox(self.service, store, mode, &checked.row, &checked.plan)?;
+        }
+        Ok(())
+    }
+
     /// The plan replaces the agent with nobody there. A person's replacement has their receipt.
     fn unattended(&self) -> bool {
         self.pick.is_some() && self.receipt.is_none()
@@ -1360,18 +1396,12 @@ impl Flow<'_> {
             let mut db = self.store.lock().expect("store poisoned");
             active(&db, &self.row)?;
             let to = &self.row.request.to;
-            if let Err(cause) = self
-                .check_sandbox(&db, &live_role(&db, &self.row.role_id)?)
-                .and_then(|mode| {
-                    if to.client == AccountClient::Codex && real_sandbox(self.service, mode) {
-                        sandbox_storage_preflight(
-                            self.service,
-                            mode,
-                            &db,
-                            &checked.ok_or_else(stale)?.plan,
-                            to.account_id.as_deref(),
-                        )?;
-                    }
+            if let Err(cause) = self.preflight_stop(
+                &db,
+                &live_role(&db, &self.row.role_id)?,
+                checked,
+                process.is_some(),
+                || {
                     refuse_held(&db, to.account_id.as_deref())?;
                     // The outgoing agent goes on when the account no longer takes the new one.
                     if let Some(pick) = &self.pick
@@ -1395,19 +1425,9 @@ impl Flow<'_> {
                             false,
                         )?;
                     }
-                    if process.is_some() && real_sandbox(self.service, mode) {
-                        let checked = checked.ok_or_else(stale)?;
-                        check_restart_sandbox(
-                            self.service,
-                            &db,
-                            mode,
-                            &checked.row,
-                            &checked.plan,
-                        )?;
-                    }
                     Ok(())
-                })
-            {
+                },
+            ) {
                 if let Some(process) = &process {
                     process.writer.release_handover_hold();
                 }
