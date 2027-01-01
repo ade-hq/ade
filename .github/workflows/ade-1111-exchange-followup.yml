@@ -1,7 +1,7 @@
 name: ADE-1111 exchange follow-up
 on:
   push:
-    branches: [DXVSI/probe-ade-1111-exchange-followup]
+    branches: [DXVSI/probe-ade-1111-exchange-after-924]
 permissions:
   contents: read
 jobs:

@@ -10,6 +10,17 @@ REQUEST = GATEWAY / "exchange/request.rs"
 READER = Path("crates/ade-core/src/store/spending/reader.rs")
 SUITE = "gateway::exchange::tests::"
 LEDGER = "store::claude::tests::spending_reader::"
+POOL = Path("crates/ade-core/src/tasks/independence.rs")
+POOL_UNIT = ("tasks::independence::tests::"
+             "a_pool_with_a_restored_and_a_replaced_key_shows_both_as_key_spending_off")
+POOL_ROAD = ("ipc::control::tests::return_dispatch::same_maker::"
+             "a_restored_and_a_replaced_key_do_not_hide_a_usable_account_from_the_reviewer_pool")
+HELD = ("ipc::control::tests::account_plan::codex_task_hook_wait::"
+        "a_held_codex_start_on_a_linked_key_stops_when_its_spending_is_switched_off")
+MAPPED = """        Some("key_spending_off" | "key_spending_restored" | "key_spending_replaced") => {
+            KeySpendingOff
+        }"""
+UNMAPPED = '        Some("key_spending_off") => KeySpendingOff,'
 DISCONNECT = """        let upstream = self.clone();"""
 CONNECT = "let not_sent = error.is_connect() || error.is_builder();"
 OPTIONS = """else if !transport_field(name, model.provider) {
@@ -36,6 +47,8 @@ CONTROLS = [
      "assertion"),
     (SUITE + "dropping_the_connection_future_still_settles_the_received_answer", EXCHANGE,
      DISCONNECT, "", "dropping the downstream left the reservation unsettled"),
+    (POOL_UNIT, POOL, MAPPED, UNMAPPED, "a key without spending refused the whole pool"),
+    (POOL_ROAD, POOL, MAPPED, UNMAPPED, "key_spending_re"),
     (LEDGER + "gateway_and_transcript_observations_charge_the_same_answer_once", READER,
      """CASE WHEN json_extract(launch, '$.spending_gateway') IS NOT 1
                              THEN json_extract(launch, '$.spending_profile') END""",
@@ -67,6 +80,8 @@ if sys.argv[1] == "candidate":
     print(result.stdout, end="", flush=True)
     assert result.returncode == 0 and "14 passed; 0 failed" in result.stdout
     run(CONTROLS[-1][0])
+    for name in (POOL_UNIT, POOL_ROAD, HELD):
+        run(name)
 else:
     for name, path, old, new, expected in CONTROLS:
         source = path.read_bytes()
