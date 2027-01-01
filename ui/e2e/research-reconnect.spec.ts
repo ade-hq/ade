@@ -58,36 +58,43 @@ type Take =
 
 type Variant = {
   name: string;
+  history: History;
   /** How many worktrees the open project has. */
   rows: number;
   take: Take;
   engines: "both" | "webkit";
 };
 
-// All of them are the repair of the rows with «Worktree» shown and no event
-// after the snapshot, in the build whose global roster asks a role action's
-// own `data-disabled` and no longer every button's `:disabled`: three sizes of
-// the list, and at full size the control, with the two rules put back as they
-// were.
+/**
+ * What a terminal with a long history gets as its snapshot at `terminal.attach`:
+ * so many lines in so many bytes. `null` is the fake core's own answer, a
+ * refusal, as in every scene before this one.
+ */
+type History = { lines: number; bytes: number } | null;
+
+// All of them are the repair of the rows, in the build whose global roster
+// asks a role action's own `data-disabled`, with «Worktree» opened once and
+// «Терминалы» shown again, as the window stood when it was seen. They differ
+// in what the terminals' history is. The bounds are the core's own: a
+// snapshot goes in chunks of 65,536 bytes (`pty/output.rs`, CHUNK) and is at
+// most 2,097,152 bytes (`ipc/mod.rs`, max_snapshot_bytes); a terminal keeps
+// 1,000 lines unless its project says otherwise and 10,000 at most
+// (`pty/screen.rs`, DEFAULT_HISTORY and MAX_HISTORY).
 const variants: Variant[] = [
-  ...[1084, 300, 100].map((rows): Variant => ({
-    name: `C, ${rows} rows`,
-    rows,
-    take: "nothing",
-    engines: "webkit",
-  })),
-  {
-    name: "C with the two old rules back, 1084 rows",
-    rows: 1084,
-    take: "old",
-    engines: "webkit",
-  },
-];
+  // The control: no attach is answered.
+  { name: "H, no attach", history: null },
+  // The attach is answered and the history is empty.
+  { name: "H, history off", history: { lines: 0, bytes: 0 } },
+  { name: "H, 1000 lines", history: { lines: 1_000, bytes: 120_000 } },
+  { name: "H, 10000 lines", history: { lines: 10_000, bytes: 2_097_152 } },
+].map((variant) => ({
+  ...variant,
+  rows: 1084,
+  take: "nothing",
+  engines: "both",
+}));
 /** The two rules of `global-roster.css` as they were before their repair. */
-const oldRules = [
-  '.global-roster-relaunch:not([data-checking-charges], :has(.role-launch-cost, > button, button:is(:disabled, [aria-disabled="true"]) ~ .role-action-reason))',
-  '.global-roster-relaunch:not([data-checking-charges]):has(.role-launch-cost, > button, button:is(:disabled, [aria-disabled="true"]) ~ .role-action-reason) > .role-tab-action > button',
-];
+const oldRules: string[] = [];
 /** The core that comes after the first one. */
 const next = "01a254bc-f780-7000-8000-5eed000012b1";
 
@@ -103,6 +110,23 @@ type Scene = {
   events: number;
   everyMs: number;
   quietMs: number;
+  history: { lines: number; bytes: number } | null;
+  /** The terminals whose history is long; the others have a screen of it. */
+  long: string[];
+};
+
+/** One `terminal.attach` that this file answered, in ms from the snapshot. */
+type Attached = {
+  terminal: string;
+  long: boolean;
+  lines: number;
+  bytes: number;
+  chunks: number;
+  askedMs: number;
+  /** The last frame of its snapshot was given to the page. */
+  sentMs: number | null;
+  /** The page said that it has drawn the snapshot. */
+  ackedMs: number | null;
 };
 
 /** What the page built, and the time of its building alone. */
@@ -183,6 +207,12 @@ type Numbers = {
   calls: { call: string; count: number; ms: number }[];
   callsMs: number;
   callsCount: number;
+  /** The attaches from the core's goodbye on, those before the snapshot too. */
+  attaches: Attached[];
+  /** The bytes of history that the page said it has drawn after the snapshot. */
+  consumedBytes: number;
+  /** From the snapshot to the last such word of the page; 0 without one. */
+  replayDoneMs: number;
 };
 
 /** From a press to what it asked for, and to a page that answers again. */
@@ -291,6 +321,205 @@ function measured(scene: Scene) {
     frames: 0,
     bytes: 0,
     requests: 0,
+  };
+  // The terminals' history: this file answers `terminal.attach` itself.
+  type Attach = {
+    terminal: string;
+    stream: number;
+    seq: number;
+    long: boolean;
+    lines: number;
+    bytes: number;
+    chunks: number;
+    askedAt: number;
+    sentAt: number;
+    ackedAt: number;
+  };
+  const attaches: Attach[] = [];
+  let streams = 0;
+  /** The event number of the core's last own frame. */
+  let lastEv = 1;
+  const gives = new Map<number, (message: Uint8Array) => void>();
+  let give: ((message: Uint8Array) => void) | undefined;
+  // One frame a task, as the desktop's channel hands them on.
+  const waitingFrames: (() => void)[] = [];
+  const port = new MessageChannel();
+  port.port1.onmessage = () => {
+    waitingFrames.shift()?.();
+    if (waitingFrames.length) port.port2.postMessage(0);
+  };
+  const later = (step: () => void) => {
+    waitingFrames.push(step);
+    if (waitingFrames.length === 1) port.port2.postMessage(0);
+  };
+  const textFrame = (frame: object) => {
+    const said = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(said.length + 1);
+    message.set(said, 1);
+    return message;
+  };
+  /** A chunk of a snapshot, as `ui/src/ipc/wire.ts` reads a data frame. */
+  const snapshotFrame = (
+    stream: number,
+    seq: number,
+    last: boolean,
+    bytes: Uint8Array,
+  ) => {
+    const message = new Uint8Array(1 + 16 + bytes.length);
+    message[0] = 1;
+    const header = new DataView(message.buffer, 1, 16);
+    header.setUint8(0, 2);
+    header.setUint8(1, last ? 1 : 0);
+    header.setUint32(4, stream);
+    header.setBigUint64(8, BigInt(seq));
+    message.set(bytes, 17);
+    return message;
+  };
+  /** So many lines of coloured words in exactly so many bytes. */
+  const historyOf = (lines: number, bytes: number) => {
+    const buffer = new Uint8Array(bytes);
+    const each = lines ? Math.floor(bytes / lines) : 0;
+    for (let line = 0, at = 0; line < lines; line++) {
+      const end = line === lines - 1 ? bytes : at + each;
+      const head = encoder.encode(
+        `\x1b[3${(line % 7) + 1}m${String(line).padStart(6, "0")}\x1b[0m `,
+      );
+      buffer.set(head.subarray(0, Math.max(0, end - at - 2)), at);
+      for (let place = at + head.length; place < end - 2; place++)
+        buffer[place] =
+          (place - at) % 9 === 8 ? 32 : 97 + ((place + line) % 26);
+      buffer[end - 2] = 13;
+      buffer[end - 1] = 10;
+      at = end;
+    }
+    return buffer;
+  };
+  /**
+   * Answers what the page asks of a terminal's stream, if this scene has a
+   * history, and says whether it did: then the fake core does not get it.
+   */
+  const ownAnswer = (body: Uint8Array) => {
+    const history = scene.history;
+    if (!history || body[0] !== 0) return false;
+    const frame = JSON.parse(decoder.decode(body.subarray(1))) as {
+      t?: string;
+      id?: number;
+      op?: string;
+      args?: {
+        terminal_id?: string;
+        mode?: string;
+        stream?: number;
+        seq?: number;
+        cols?: number;
+        rows?: number;
+      };
+    };
+    const { id, op, args = {} } = frame;
+    const to = give;
+    if (frame.t === "ntf" && op === "stream.ack") {
+      const found = attaches.find((each) => each.stream === args.stream);
+      if (found && !found.ackedAt && (args.seq ?? 0) >= found.seq) {
+        found.ackedAt = performance.now();
+        lastEventAt = Math.max(lastEventAt, found.ackedAt);
+      }
+      return true;
+    }
+    if (frame.t !== "req" || id === undefined || !to) return false;
+    const answer = (result: object) =>
+      later(() =>
+        to(textFrame({ t: "res", id, ev: lastEv, ok: true, result })),
+      );
+    if (op === "terminal.detach") {
+      answer({ stream: args.stream });
+      return true;
+    }
+    if (op === "terminal.resize") {
+      const found = attaches.find((each) => each.stream === args.stream);
+      const { cols, rows, stream } = args;
+      answer({ size: { cols, rows } });
+      later(() =>
+        to(
+          textFrame({
+            t: "evt",
+            stream,
+            name: "stream.resized",
+            data: { seq: found?.seq ?? 0, cols, rows },
+          }),
+        ),
+      );
+      return true;
+    }
+    if (op !== "terminal.attach") return false;
+    const terminal = args.terminal_id ?? "";
+    const tab = scene.terminals.find((each) => each.id === terminal);
+    const long = scene.long.includes(terminal);
+    // A terminal without a long history has a screen of it.
+    const lines = long ? history.lines : Math.min(history.lines, 24);
+    const bytes = long ? history.bytes : Math.min(history.bytes, 24 * 120);
+    const payload = historyOf(lines, bytes);
+    const stream = ++streams;
+    const seq = 1_000_000 + bytes;
+    const size = { cols: 120, rows: 36 };
+    const generation = tab?.generation ?? 1;
+    const chunk = 65_536;
+    const attach: Attach = {
+      terminal,
+      stream,
+      seq,
+      long,
+      lines,
+      bytes,
+      chunks: Math.ceil(bytes / chunk),
+      askedAt: performance.now(),
+      sentAt: 0,
+      ackedAt: 0,
+    };
+    attaches.push(attach);
+    answer({
+      stream,
+      mode: args.mode ?? "control",
+      mode_used: "snapshot",
+      generation,
+      state: tab?.state ?? "running",
+      size,
+      // The window does not set the size here: no resize is part of the scene.
+      size_owner: false,
+      history_lines: Math.max(history.lines, 1_000),
+      output_epoch: name,
+      seq_head: seq,
+    });
+    later(() =>
+      to(
+        textFrame({
+          t: "evt",
+          stream,
+          name: "stream.snapshot",
+          data: {
+            snap: 1,
+            seq,
+            generation,
+            ...size,
+            encoding: "vt-replay-1",
+            bytes,
+          },
+        }),
+      ),
+    );
+    for (let at = 0; at < bytes; at += chunk)
+      later(() =>
+        to(
+          snapshotFrame(
+            stream,
+            seq,
+            at + chunk >= bytes,
+            payload.subarray(at, at + chunk),
+          ),
+        ),
+      );
+    later(() => {
+      attach.sentAt = performance.now();
+    });
+    return true;
   };
   const longest = {
     kind: "",
@@ -490,9 +719,20 @@ function measured(scene: Scene) {
           at: lastFrame - snapshotAt,
         });
       if (!liveAt && !document.querySelector(banner)) liveAt = now;
+      // With a history the page attaches after it is live. The case waits for
+      // every snapshot to be drawn, thirty seconds at most, and five seconds
+      // for a first attach.
+      const after = attaches.filter((each) => each.askedAt >= snapshotAt);
+      const replayed = !scene.history
+        ? true
+        : after.length
+          ? // A snapshot that is never drawn ends the case all the same.
+            after.every((each) => each.ackedAt) || now - liveAt > 30_000
+          : now - liveAt > 5_000;
       if (
         liveAt &&
         sent === scene.events &&
+        replayed &&
         now - Math.max(lastEventAt, liveAt) > scene.quietMs
       ) {
         done = true;
@@ -523,6 +763,26 @@ function measured(scene: Scene) {
           callsCount: [...calls.values()].reduce(
             (sum, { count }) => sum + count,
             0,
+          ),
+          attaches: attaches.map((each) => ({
+            terminal: each.terminal.slice(-4),
+            long: each.long,
+            lines: each.lines,
+            bytes: each.bytes,
+            chunks: each.chunks,
+            askedMs: Math.round(each.askedAt - snapshotAt),
+            sentMs: each.sentAt ? Math.round(each.sentAt - snapshotAt) : null,
+            ackedMs: each.ackedAt
+              ? Math.round(each.ackedAt - snapshotAt)
+              : null,
+          })),
+          consumedBytes: after.reduce(
+            (sum, each) => sum + (each.ackedAt ? each.bytes : 0),
+            0,
+          ),
+          replayDoneMs: Math.max(
+            0,
+            ...after.map((each) => each.ackedAt && each.ackedAt - snapshotAt),
           ),
           longFrames: longFrames.sort((a, b) => b.ms - a.ms).slice(0, 5),
         });
@@ -641,14 +901,21 @@ function measured(scene: Scene) {
     return message;
   };
   bridge.transformCallback = (callback) => {
+    // The page counts the frames it is given, and some are this file's own.
     let following = 0;
     const id = transformCallback((raw) => {
-      const { index, message } = raw as Message;
-      following = index + 1;
+      const { message } = raw as Message;
       if (!(message instanceof Uint8Array)) {
-        callback(raw);
+        callback({ ...(raw as object), index: following++ });
         return;
       }
+      if (message[0] === 0) {
+        const ev = /"ev":(\d+)/.exec(
+          decoder.decode(message.subarray(1, 160)),
+        )?.[1];
+        if (ev) lastEv = Number(ev);
+      }
+      const index = following++;
       const began = performance.now();
       const [body, snapshot] = fromCore(message);
       // The clock starts as the page is given the new core's snapshot.
@@ -671,15 +938,26 @@ function measured(scene: Scene) {
           reconnect_after_ms: null,
         }),
       );
-      callback({ index: following, message: new Uint8Array([0, ...said]) });
+      callback({ index: following++, message: new Uint8Array([0, ...said]) });
     });
+    gives.set(id, (message) =>
+      handed(message, () => callback({ index: following++, message })),
+    );
     return id;
   };
   bridge.invoke = async (command, args) => {
     if (command === "core_open") {
       await started;
-      goodbye = goodbyes.get((args as { channel: { id: number } }).channel.id);
+      const channel = (args as { channel: { id: number } }).channel.id;
+      goodbye = goodbyes.get(channel);
+      give = gives.get(channel);
     }
+    if (
+      command === "core_send" &&
+      args instanceof Uint8Array &&
+      ownAnswer(args)
+    )
+      return null;
     return invoke(
       command,
       command === "core_send" && args instanceof Uint8Array
@@ -691,6 +969,8 @@ function measured(scene: Scene) {
     stop: () => {
       name = scene.next;
       builtAtStop = built();
+      // What was attached before the core's end is not of this measure.
+      attaches.length = 0;
       watch();
       started = new Promise((resolve) => {
         start = resolve;
@@ -846,6 +1126,15 @@ for (const variant of variants)
       events: 0,
       everyMs: 100,
       quietMs: 1_000,
+      history: variant.history,
+      // Three of the seven, the shown one among them.
+      long: [
+        workerTerminal,
+        ...tabs
+          .map((tab) => tab.id)
+          .filter((id) => id !== workerTerminal)
+          .slice(0, 2),
+      ],
     } satisfies Scene);
     const live = page.locator(".system-state:visible");
     const tablist = page.getByRole("tablist", { name: "Разделы проекта" });
@@ -868,8 +1157,18 @@ for (const variant of variants)
     ).toBeVisible();
     await expect(live).toHaveText("Ядро: работает");
 
-    // A press on «Worktree» until its rows stand: the restart finds it shown.
+    // A press on «Worktree» until its rows stand, then «Терминалы» again: the
+    // restart finds the rows built and the tab of the role shown.
     const rows: Pressed | null = await folders();
+    const terminalsTab = tablist.getByRole("tab", {
+      name: "Терминалы",
+      exact: true,
+    });
+    await terminalsTab.click();
+    await expect(terminalsTab).toHaveAttribute("aria-selected", "true");
+    await expect(
+      page.locator(".project-terminals .role-tab-header"),
+    ).toBeVisible();
     // What the first showing started has ended before the core stops.
     await page.waitForTimeout(1_000);
 
@@ -1088,9 +1387,20 @@ for (const variant of variants)
     // Without its stylesheets the page may show more than one such line.
     await expect(live.first()).toHaveText("Ядро: работает");
 
+    // What the terminal's view says of itself once the measure has ended.
+    const screens = await page.locator(".terminal-screen").evaluateAll((all) =>
+      all.map((each) => ({
+        attachment: each.getAttribute("data-attachment"),
+        renderer: each.getAttribute("data-renderer"),
+        shown: (each as HTMLElement).offsetParent !== null,
+        rows: each.querySelectorAll(".xterm-rows > div").length,
+      })),
+    );
     const metrics = {
       engine: browserName,
       variant: variant.name,
+      history: variant.history,
+      screens,
       take: variant.take,
       taken,
       added: rules.added.length,
