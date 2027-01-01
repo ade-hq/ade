@@ -1,0 +1,96 @@
+name: ADE-1143 recovery thread stacks
+
+on:
+  push:
+    branches: [real/ade-1143-recovery-stacks]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  recovery:
+    name: Recovery thread stacks (${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    env:
+      FEATURES: ${{ matrix.features }}
+      TEST_CASE: ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::a_worker_that_recovers_by_itself_gets_the_brief_once_where_room_returns_elsewhere
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the source and prepare Linux fixtures
+        run: |
+          set -euo pipefail
+          base=ab083d493af047dac31a473190f16deae03d2d78
+          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git diff --name-only "$base" HEAD)" = .github/workflows/ade-1143-recovery-stacks.yml
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+          if ! command -v gdb >/dev/null; then
+            sudo timeout 60s apt-get install -y -q gdb
+          fi
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Compile the library test binary
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ade-core --lib --features "$FEATURES" --no-run --message-format=json > "$RUNNER_TEMP/recovery-build.jsonl"
+          jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "ade_core" and .profile.test and .executable != null) | .executable] | unique | if length == 1 then .[0] else error("expected one ade-core library test binary") end' "$RUNNER_TEMP/recovery-build.jsonl" > "$RUNNER_TEMP/recovery-test-bin"
+      - name: Run one case and capture all threads at 90 seconds
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          binary=$(cat "$RUNNER_TEMP/recovery-test-bin")
+          selected=$("$binary" "$TEST_CASE" --exact --list)
+          grep -Fx "$TEST_CASE: test" <<< "$selected"
+          grep -Fx "1 test, 0 benchmarks" <<< "$selected"
+
+          setsid -- "$binary" "$TEST_CASE" --exact --nocapture &
+          test_pid=$!
+          deadline=$((SECONDS + 90))
+          stop_test() {
+            kill -KILL -- "-$test_pid" 2>/dev/null || true
+          }
+          trap stop_test EXIT
+          while kill -0 "$test_pid" 2>/dev/null && ((SECONDS < deadline)); do
+            sleep 1
+          done
+          if kill -0 "$test_pid" 2>/dev/null; then
+            echo "=== ALL THREAD STACKS after 90 seconds, pid $test_pid ==="
+            debugger_status=0
+            sudo timeout --kill-after=2s 25s gdb -nx -batch -iex 'set debuginfod enabled off' -iex 'set print frame-arguments none' -p "$test_pid" -ex 'info threads' -ex 'thread apply all bt' || debugger_status=$?
+            echo "=== END THREAD STACKS, debugger status $debugger_status ==="
+            stop_test
+            wait "$test_pid" || true
+            exit 124
+          fi
+
+          result=0
+          wait "$test_pid" || result=$?
+          echo "=== CASE FINISHED within 90 seconds, status $result ==="
+          exit "$result"
