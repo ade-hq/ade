@@ -1,0 +1,92 @@
+name: ADE-1143 b2d review proof
+
+on:
+  push:
+    branches: [real/ade-1143-b2d-review-cases]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  proof:
+    name: b2d review proof (${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    env:
+      FEATURES: ${{ matrix.features }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 7
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the test-only proof and prepare fixtures
+        run: |
+          set -euo pipefail
+          base=cad16f59514562dc82af023a376086a904634b7e
+          proof=3f3c106023e2f5be5356cdaa1a7452e25c02fd91
+          test "$(git rev-parse HEAD~6)" = "$base"
+          test "$(git rev-parse HEAD~1)" = "$proof"
+          test "$(git diff --name-only "$proof" HEAD)" = .github/workflows/ade-1143-b2d-review-proof.yml
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Compile the library test binary
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ade-core --lib --features "$FEATURES" --no-run --message-format=json > "$RUNNER_TEMP/b2d-review-proof-build.jsonl"
+          jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "ade_core" and .profile.test and .executable != null) | .executable] | unique | if length == 1 then .[0] else error("expected one ade-core library test binary") end' "$RUNNER_TEMP/b2d-review-proof-build.jsonl" > "$RUNNER_TEMP/b2d-review-proof-bin"
+      - name: Run all six review cases and three guards
+        timeout-minutes: 16
+        run: |
+          set -euo pipefail
+          binary=$(cat "$RUNNER_TEMP/b2d-review-proof-bin")
+          listed=$("$binary" --list)
+          cases=(
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::a_task_starts_nobody_on_another_account_that_a_key_pays_for
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::a_task_is_not_copied_to_an_account_whose_login_changed_after_the_yes
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::a_task_with_a_yes_for_its_own_account_is_not_taken_to_another
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::the_clients_question_about_the_other_account_is_answered_once
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::a_task_goes_out_on_the_next_account_of_the_conversations_own_client
+            ipc::control::tests::return_dispatch::at_the_bound::a_return_starts_nobody_over_a_handover_saved_while_the_payer_is_asked
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::the_clients_question_waits_for_a_person_without_the_projects_yes
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::a_task_waits_for_the_yes_to_a_copy_and_goes_out_soon_after_it
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::a_task_stays_queued_when_the_other_accounts_room_goes_before_the_start
+          )
+          result=0
+          for case_name in "${cases[@]}"; do
+            test "$(grep -Fxc "$case_name: test" <<< "$listed")" = 1
+            echo "::group::$case_name"
+            if timeout --kill-after=5s 90s "$binary" "$case_name" --exact --nocapture; then
+              printf "RESULT pass %s\n" "$case_name"
+            else
+              status=$?
+              printf "RESULT exit=%s %s\n" "$status" "$case_name"
+              result=1
+            fi
+            echo '::endgroup::'
+          done
+          exit "$result"
