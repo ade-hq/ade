@@ -398,6 +398,8 @@ for (const width of [390, 1440])
       .click();
     const review = page.getByRole("region", { name: "Ревью", exact: true });
     const toggle = review.locator(".task-part-toggle");
+    await expect(review).toBeVisible();
+    if (width === 390) await expect(toggle).toBeVisible();
     if (
       (await toggle.count()) > 0 &&
       (await toggle.getAttribute("aria-expanded")) === "false"
@@ -964,6 +966,8 @@ for (const width of [390, 800, 1440])
         exact: true,
       });
       const toggle = part.locator(".task-part-toggle");
+      await expect(part).toBeVisible();
+      if (width === 390) await expect(toggle).toBeVisible();
       if (
         (await toggle.count()) > 0 &&
         (await toggle.getAttribute("aria-expanded")) === "false"
@@ -1134,6 +1138,8 @@ for (const width of [390, 1440])
       const part = page.getByRole("region", { name, exact: true });
       const toggle = part.locator(".task-part-toggle");
       const opened = async () => {
+        await expect(part).toBeVisible();
+        if (width === 390) await expect(toggle).toBeVisible();
         if (
           (await toggle.count()) > 0 &&
           (await toggle.getAttribute("aria-expanded")) === "false"
@@ -1158,6 +1164,7 @@ for (const width of [390, 1440])
       };
       await page.evaluate(() => document.fonts.ready);
       await noSideScroll(page, width);
+      await part.scrollIntoViewIfNeeded();
       await shot(page, {
         path: info.outputPath(`task-step-unheld-page-${String(width)}.png`),
         animations: "disabled",
@@ -1188,18 +1195,18 @@ for (const width of [390, 1440])
         { task_id: task.id, step: "fast" },
       ]);
 
-      // At once the person picks Draft and has not applied it. The core's word
-      // of the Fast they applied comes again, and Draft is still their choice.
+      // The person picks Draft without applying it. Another window sets Usual,
+      // and Draft is still the person's choice in this picker.
       await steps.click();
       await list.getByRole("option", { name: /^Черновик/ }).click();
       await expect(preview).toContainText(warning);
-      await putReviewTask(page, { ...task, ...own("fast") });
-      await expect(now).toHaveText(`Быстро · ${taskSource}`);
+      await putReviewTask(page, { ...task, ...own("usual") });
+      await expect(now).toHaveText(`Обычно · ${taskSource}`);
       await expect(value).toHaveText("Черновик");
       await expect(preview).toContainText("Код никто не проверяет.");
       await preview.getByRole("button", { name: "Отмена" }).click();
       await expect(preview).toHaveCount(0);
-      await expect(value).toHaveText("Быстро");
+      await expect(value).toHaveText("Обычно");
       expect(await taskStepsSet(page)).toHaveLength(2);
 
       // The list marks the task, though it has no state to name beside it yet.
@@ -1207,9 +1214,10 @@ for (const width of [390, 1440])
       await expect(row).toBeVisible();
       await expect(chip).toHaveCount(1);
       await expect(chip).toBeVisible();
-      await expect(chip).toHaveText("Быстро");
+      await expect(chip).toHaveText("Обычно");
       await expect(chip).toHaveAttribute("title", taskSource);
       await noSideScroll(page, width);
+      await chip.scrollIntoViewIfNeeded();
       await shot(page, {
         path: info.outputPath(`task-step-unheld-list-${String(width)}.png`),
         animations: "disabled",
