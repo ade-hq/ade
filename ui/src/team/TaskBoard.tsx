@@ -152,6 +152,13 @@ function TaskCard(props: {
     () => props.task.holderWarning,
   );
   const problem = () => holderProblem(props.session, props.task, now());
+  /** A task that waits for its first holder has no state to name yet. */
+  const stated = () =>
+    Boolean(
+      props.task.holder ||
+      !props.task.recordId ||
+      props.task.status !== "waiting",
+    );
   const done = () =>
     props.childrenTasks.filter((task) => boardStatus(task) === "done").length;
   const index = () =>
@@ -331,25 +338,21 @@ function TaskCard(props: {
         )}
       </Show>
       <div class="board-card-state" id={detailsId}>
-        <Show
-          when={
-            props.task.holder ||
-            !props.task.recordId ||
-            props.task.status !== "waiting"
-          }
-        >
+        <Show when={stated() || ownStepChip(props.task.strictness)}>
           <div class="board-chips">
-            <Show
-              when={problem()}
-              fallback={
-                <Badge tone={taskTone[props.task.status]}>{status()}</Badge>
-              }
-            >
-              {(stop) => (
-                <Badge tone={stop().tone} wraps>
-                  {stop().words}
-                </Badge>
-              )}
+            <Show when={stated()}>
+              <Show
+                when={problem()}
+                fallback={
+                  <Badge tone={taskTone[props.task.status]}>{status()}</Badge>
+                }
+              >
+                {(stop) => (
+                  <Badge tone={stop().tone} wraps>
+                    {stop().words}
+                  </Badge>
+                )}
+              </Show>
             </Show>
             <Show when={ownStepChip(props.task.strictness)}>
               {(chip) => (

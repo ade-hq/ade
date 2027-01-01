@@ -423,6 +423,28 @@ function firstAttention(session: TeamSession, task: Task): PartName {
   return "path";
 }
 
+/** The step of the task: it belongs to the task, whoever holds it or nobody. */
+function StepPart(props: {
+  phone: boolean;
+  session: TeamSession;
+  task: Task;
+  active: boolean;
+}) {
+  return (
+    <Show when={props.task.strictness}>
+      {(held) => (
+        <TaskStrictnessPart
+          phone={props.phone}
+          session={props.session}
+          task={props.task}
+          held={held()}
+          active={props.active && !isClosed(props.task)}
+        />
+      )}
+    </Show>
+  );
+}
+
 function TaskParts(props: {
   session: TeamSession;
   task: Task;
@@ -560,17 +582,12 @@ function TaskParts(props: {
       </div>
 
       <div class="task-status">
-        <Show when={props.task.strictness}>
-          {(held) => (
-            <TaskStrictnessPart
-              phone={phone()}
-              session={props.session}
-              task={props.task}
-              held={held()}
-              active={props.active && !isClosed(props.task)}
-            />
-          )}
-        </Show>
+        <StepPart
+          phone={phone()}
+          session={props.session}
+          task={props.task}
+          active={props.active}
+        />
         <TaskPart
           phone={phone()}
           class="task-review"
@@ -719,6 +736,7 @@ function TaskBody(props: {
   onOpenTask: (taskId: string, opener: string) => void;
 }) {
   const titleId = createUniqueId();
+  const phone = createPhone();
   const now = createStopClock(
     () => props.task.holderStop,
     () => props.task.holderWarning,
@@ -872,7 +890,21 @@ function TaskBody(props: {
           </p>
         }
       >
-        <Show when={!solo()}>
+        <Show
+          when={!solo()}
+          fallback={
+            // A task that nobody holds yet has no path, thread or checks to
+            // show, and it has its step.
+            <div class="task-status">
+              <StepPart
+                phone={phone()}
+                session={props.session}
+                task={props.task}
+                active={props.active}
+              />
+            </div>
+          }
+        >
           <TaskParts
             session={props.session}
             task={props.task}
