@@ -927,9 +927,32 @@ fn hand_in(repo: &Repo, id: &str, text: &str) -> Value {
 }
 
 fn approve_report(repo: &Repo, id: &str, report: &Value) -> String {
+    approve_report_as(repo, &repo.reviewer, id, report)
+}
+
+/// A review part given out by this caller to this reviewer.
+fn dispatch_as(
+    repo: &Repo,
+    by: &Caller,
+    to: &Caller,
+    task_id: &str,
+    part_id: &str,
+    plan: Option<Value>,
+) -> Result<JsonObject, crate::tasks::TaskFault> {
+    let mut args = json!({
+        "task_id": task_id, "to": crate::tasks::caller_holder(to),
+        "purpose": "review", "review_part": part_id
+    });
+    if let Some(plan) = plan {
+        args["review_plan"] = plan;
+    }
+    repo.call(by, "task.dispatch", args)
+}
+
+fn approve_report_as(repo: &Repo, reviewer: &Caller, id: &str, report: &Value) -> String {
     let receipt = repo
         .call(
-            &repo.reviewer,
+            reviewer,
             "review.submit",
             json!({
                 "task_id":id, "of":{"kind":"report","report_id":report},
@@ -987,14 +1010,20 @@ fn review_item(check: &Value) -> Value {
 /// Neither the merge check nor a manual merged close lets the report through: a part is open.
 #[track_caller]
 fn assert_parts_pending(repo: &Repo, id: &str) {
+    assert_refused(repo, id, "parts_pending");
+}
+
+/// Neither the merge check nor a manual merged close lets the report through, for this reason.
+#[track_caller]
+fn assert_refused(repo: &Repo, id: &str, reason: &str) {
     let check = repo.check(&[id]);
     assert_eq!(check["ready"], false, "{check}");
     let item = review_item(&check);
     assert_eq!(item["state"], "fail", "{check}");
-    assert_eq!(item["reason"], "parts_pending", "{check}");
+    assert_eq!(item["reason"], reason, "{check}");
     let refused = close(repo, id, "merged").unwrap_err();
     assert_eq!(refused.code, ErrorCode::MergeRefused, "{refused:?}");
-    assert_eq!(refused.details["items"][0]["reason"], "parts_pending");
+    assert_eq!(refused.details["items"][0]["reason"], reason);
 }
 
 /// Both let it through.
@@ -1137,16 +1166,153 @@ fn a_new_plan_for_a_report_cannot_leave_out_a_section_that_nobody_approved() {
                 refused.message
             );
             assert_parts_pending(&repo, &id);
-            if reopened {
-                // The hold comes from the store and not from the core that wrote it.
-                let repo = reopen(repo, |_| {}).await;
-                assert_parts_pending(&repo, &id);
+            if !reopened {
+                dispatch(&repo, &id, "b", None).unwrap();
+                approve_report(&repo, &id, &report);
+                assert_merges(&repo, &id);
                 continue;
             }
-            dispatch(&repo, &id, "b", None).unwrap();
-            approve_report(&repo, &id, &report);
+            // The hold and the plan come from the store and not from the core that wrote them.
+            let repo = reopen(repo, |_| {}).await;
+            assert_parts_pending(&repo, &id);
+            // The roles of before the restart have no running terminal. The person gives the
+            // parts out to a reviewer that started after it.
+            let owner = Caller::Owner;
+            let reader = running_role(&repo.db, &repo.project, "second-reader", "reviewer");
+            let refused =
+                dispatch_as(&repo, &owner, &reader, &id, "a", Some(json!([first]))).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
+            assert_eq!(refused.details["pointer"], "/args/review_plan");
+            assert!(
+                refused.message.contains("Second section"),
+                "{}",
+                refused.message
+            );
+            assert_parts_pending(&repo, &id);
+            dispatch_as(&repo, &owner, &reader, &id, "b", None).unwrap();
+            approve_report_as(&repo, &reader, &id, &report);
             assert_merges(&repo, &id);
         }
+    });
+}
+
+/// Event: the first section is approved, and the next plan keeps the id of the second section
+/// for other material, which nobody has read either.
+async fn a_part_worded_anew_is_refused(changed: bool) {
+    let repo = Repo::new().await;
+    let id = report_task(&repo);
+    let report = hand_in(&repo, &id, "Two-part report");
+    let first = section("a", "First section");
+    let second = section("b", "Second section");
+    dispatch(&repo, &id, "a", Some(json!([first, second]))).unwrap();
+    approve_report(&repo, &id, &report);
+    if changed {
+        assert_ne!(
+            hand_in(&repo, &id, "Two-part report, second version"),
+            report
+        );
+    }
+
+    let appendix = section("b", "Appendix");
+    let refused = dispatch(&repo, &id, "a", Some(json!([first, appendix]))).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
+    assert_eq!(refused.details["pointer"], "/args/review_plan");
+    assert!(
+        refused.message.contains("Second section"),
+        "{}",
+        refused.message
+    );
+    assert_parts_pending(&repo, &id);
+    if !changed {
+        // The part is free in the round that stands, and the plan of that round is set.
+        let joined = dispatch(&repo, &id, "b", Some(json!([appendix]))).unwrap_err();
+        assert_eq!(joined.code, ErrorCode::InvalidArgument, "{joined:?}");
+        assert_eq!(joined.details["pointer"], "/args/review_plan");
+        assert_parts_pending(&repo, &id);
+    }
+}
+
+#[test]
+fn a_part_of_a_report_is_not_met_by_other_words_under_its_id() {
+    run(a_part_worded_anew_is_refused(false));
+}
+
+#[test]
+fn a_part_of_a_changed_report_is_not_met_by_other_words_under_its_id() {
+    run(a_part_worded_anew_is_refused(true));
+}
+
+/// Event: both sections are approved, and the worker hands the report in once more with the same
+/// text. It is another report with the same digest. The merge asks for a new round, and a close
+/// without a merge says the same.
+#[test]
+fn a_report_handed_in_again_is_not_accepted_by_the_parts_of_the_one_before() {
+    run(async {
+        let repo = Repo::new().await;
+        let id = report_task(&repo);
+        let report = hand_in(&repo, &id, "Two-part report");
+        let plan = json!([
+            section("a", "First section"),
+            section("b", "Second section")
+        ]);
+        dispatch(&repo, &id, "a", Some(plan)).unwrap();
+        approve_report(&repo, &id, &report);
+        dispatch(&repo, &id, "b", None).unwrap();
+        approve_report(&repo, &id, &report);
+        assert_ne!(hand_in(&repo, &id, "Two-part report"), report);
+
+        assert_refused(&repo, &id, "stale");
+        close(&repo, &id, "abandoned").unwrap();
+        assert_accepted(&repo, &id, None, "approve", "handed in again");
+    });
+}
+
+/// Event: a whole review approves the report, a split follows and is called off, and the worker
+/// hands the report in once more with the same text. The whole approval was for the report
+/// before it.
+#[test]
+fn a_report_handed_in_again_is_not_accepted_by_a_whole_approval_before_a_called_off_split() {
+    run(async {
+        let repo = Repo::new().await;
+        let id = report_task(&repo);
+        let report = hand_in(&repo, &id, "Two-part report");
+        repo.call(
+            &repo.pm,
+            "task.dispatch",
+            json!({
+                "task_id":id, "purpose":"review",
+                "to":crate::tasks::caller_holder(&repo.reviewer),
+            }),
+        )
+        .unwrap();
+        approve_report(&repo, &id, &report);
+        let plan = json!([
+            section("a", "First section"),
+            section("b", "Second section")
+        ]);
+        let given = dispatch(&repo, &id, "a", Some(plan)).unwrap();
+        approve_report(&repo, &id, &report);
+        repo.call(
+            &Caller::Owner,
+            "task.recall",
+            json!({
+                "assignment_id":given["assignment_id"],
+                "why":"No split after all", "split_round":true
+            }),
+        )
+        .unwrap();
+        // For the report that was read, the whole approval counts again.
+        let check = repo.check(&[&id]);
+        let state = review_item(&check)["state"].clone();
+        assert!(
+            !matches!(state.as_str(), Some("fail" | "pending")),
+            "{check}"
+        );
+        assert_ne!(hand_in(&repo, &id, "Two-part report"), report);
+
+        assert_refused(&repo, &id, "none");
+        close(&repo, &id, "abandoned").unwrap();
+        assert_accepted(&repo, &id, None, "approve", "handed in again");
     });
 }
 
