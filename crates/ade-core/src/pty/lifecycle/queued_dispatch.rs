@@ -1078,7 +1078,7 @@ impl Manager {
     /// The agent of queued work has begun anew without it. The work goes on to that generation as
     /// new work would: into its queue where it stands idle, else as mail. Where that generation
     /// has stopped again, the work stays bound to it for the queue's own start. Work that waits
-    /// for a person's yes is never sent as mail, which asks nobody.
+    /// for a person's yes, or whose reviewer needs one, is never sent as mail, which asks nobody.
     fn follow(
         &self,
         service: &Arc<Service>,
@@ -1112,6 +1112,30 @@ impl Manager {
             }
             let held_by_person =
                 entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson);
+            // The person's stop is gone, and the agent began anew without this review. Its
+            // reviewer needs the person's yes, so it is no letter for that agent and waits no
+            // longer as held by the person: from the next pass it is work that has not asked yet,
+            // and the start that brings it asks.
+            if held_by_person && entry.args.same_maker.is_some() {
+                let Some(mut current) = store
+                    .queued_dispatch(&entry.view.op_id)
+                    .map_err(store_failure)?
+                    .filter(|current| current.view.reason == entry.view.reason)
+                else {
+                    return Ok(Follow::Deferred);
+                };
+                current.view.reason = None;
+                let task_id = &current.view.task_id;
+                let mut task = chain::find(&store, &Caller::Owner, "task.dispatch", task_id)?;
+                let mut mutation = crate::store::tasks::TaskMutation::default();
+                dispatch_queue::update(&mut task, &mut mutation, current.view, now());
+                let since = store.task_max_event().map_err(store_failure)?;
+                store
+                    .apply(&[Change::MutateTask(&task, &mutation)])
+                    .map_err(store_failure)?;
+                tasks::publish(service, &store, since);
+                return Ok(Follow::Deferred);
+            }
             // The move that took the agent off the account of this hold has failed. A person's own
             // put the agent back there. adehq's own, made for automatic work at the start bound or
             // the project's threshold, left the agent stopped: the work keeps its place and its
@@ -1205,13 +1229,12 @@ impl Manager {
                     Follow::Settled
                 });
             }
-            // A letter asks nobody. Work that waits for a person's yes, or that has not yet asked
-            // for the yes its reviewer needs, is not sent past it: the pass goes on, where a no
-            // or the end of that wait settles as before, and the work starts the agent once this
-            // generation stands idle or has ended.
-            let unheld = entry.view.error.is_none() && !held_by_person;
+            // A letter asks nobody. Work that waits for a person's yes, or whose reviewer needs
+            // one, is not sent past it, whether or not a limit holds it: the pass goes on, where
+            // a no or the end of that wait settles as before, and the work starts the agent once
+            // this generation stands idle or has ended.
             if entry.view.reason == Some(TaskDispatchQueueReason::ApprovalPending)
-                || unheld && entry.args.same_maker.is_some()
+                || entry.args.same_maker.is_some()
             {
                 return Ok(Follow::Same);
             }
