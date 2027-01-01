@@ -1283,6 +1283,11 @@ impl Runtime {
         let Some(at) = at else {
             return Ok(());
         };
+        #[cfg(test)]
+        eprintln!(
+            "ADE1066 submit id={} from={:?}",
+            next.0[at].view.id, next.0[at].from
+        );
         self.submit(next, at)
     }
 

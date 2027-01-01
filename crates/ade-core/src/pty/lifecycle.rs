@@ -1067,6 +1067,12 @@ impl Manager {
                         queue.recover(transcript.as_ref().map(|record| record.path.as_path()));
                         if let Some(prompt) = &plan.managed_prompt {
                             queue.initial(prompt, prompt_from.clone());
+                            #[cfg(test)]
+                            eprintln!(
+                                "ADE1066 queued generation={} from={prompt_from:?} queued={}",
+                                row.generation,
+                                queue.view(None, true).queued
+                            );
                         }
                         let (child, mut runtime) = Runtime::spawn(
                             &service.platform,

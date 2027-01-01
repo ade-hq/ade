@@ -625,6 +625,11 @@ pub(super) fn tick(
             // Only something that would begin a turn is a reason to look who pays for it.
             let keeps = (mail.is_some() || others)
                 && !may_begin(service, &store, &session.id, process, &adapter, stands);
+            #[cfg(test)]
+            eprintln!(
+                "ADE1066 payer generation={} stands={stands} others={others} keeps={keeps}",
+                process.generation
+            );
             let mail = if keeps && mail.is_some() {
                 // The person's own answer can go where they read what is not known.
                 let noticed = noticed.as_deref().unwrap_or_default();

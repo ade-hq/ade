@@ -3586,6 +3586,12 @@ impl Run {
         } else {
             None
         };
+        #[cfg(test)]
+        eprintln!(
+            "ADE1066 move generation={} own={own} rollback={rollback} launch_line={}",
+            self.record.generation + 1,
+            line.is_some()
+        );
         let gated = !rollback || self.unattended_pick();
         if gated {
             service.refresh_role_account(&ResolveArgs {
