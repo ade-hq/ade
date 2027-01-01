@@ -8,6 +8,8 @@ mod control;
 pub mod desktop_daily;
 pub mod dialogue;
 pub mod events;
+#[doc(hidden)]
+pub mod gateway;
 pub mod git;
 pub mod handover;
 pub mod homes;

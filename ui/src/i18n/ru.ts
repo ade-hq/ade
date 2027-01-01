@@ -1295,6 +1295,9 @@ export const ru: typeof en = {
       key_removing: "Дождитесь удаления ключа.",
       key_rejected: "Поставщик отклонил этот ключ.",
       key_spending_off: "Задайте предел расходов перед запуском на этом ключе.",
+      key_spending_replaced: "Траты выключены: ключ заменён.",
+      key_spending_restored:
+        "Траты выключены: данные adehq восстановлены из копии.",
       key_route: "Настройки клиента мешают запуску с ключом у его поставщика.",
       // ADE-183: a start the ceiling or the project's share holds (accounts.md 4.4).
       ceiling_reached:

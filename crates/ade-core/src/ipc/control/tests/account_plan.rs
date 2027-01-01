@@ -51,6 +51,7 @@ mod role_profile;
 mod room_wakes;
 mod shared_codex_home;
 mod slowdown;
+mod spending;
 mod standing;
 mod team_dialogue;
 mod unknown_cost;

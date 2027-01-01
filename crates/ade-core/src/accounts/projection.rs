@@ -706,6 +706,7 @@ pub(super) mod fixture {
                     account: Account {
                         key: None,
                         payer_ref: None,
+                        spending: None,
                         id: (*id).to_owned(),
                         client: AccountClient::ClaudeCode,
                         label,

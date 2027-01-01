@@ -25,7 +25,7 @@ pub struct UsageRecord {
 
 /// What the core takes from one line of a transcript.
 enum Row {
-    Usage(UsageRecord),
+    Usage { record: UsageRecord, complete: bool },
     Compaction,
 }
 
@@ -36,6 +36,9 @@ pub struct Transcript {
 
 pub struct Batch {
     pub records: Vec<UsageRecord>,
+    /// Indexes of Claude usage snapshots that have no completed message yet.
+    /// The display keeps its existing record stream.
+    pub(crate) unfinished: Vec<usize>,
     /// How many times Claude Code recorded a compaction here (control.md 7.4).
     pub compactions: u32,
     pub read_bytes: u64,
@@ -516,7 +519,10 @@ impl Transcript {
                 AccountClient::Antigravity => crate::agents::antigravity::decode(line, model, at),
                 AccountClient::OpenCode2 => Ok(None),
             }?;
-            Ok(record.map(Row::Usage))
+            Ok(record.map(|record| Row::Usage {
+                record,
+                complete: true,
+            }))
         })
     }
 
@@ -535,6 +541,7 @@ impl Transcript {
         let mut reader = BufReader::new(file.take(end - start));
         let mut batch = Batch {
             records: Vec::new(),
+            unfinished: Vec::new(),
             compactions: 0,
             read_bytes: start,
             unreadable: false,
@@ -554,7 +561,12 @@ impl Transcript {
                 return Ok(batch);
             }
             match decode(&line) {
-                Ok(Some(Row::Usage(record))) => batch.records.push(record),
+                Ok(Some(Row::Usage { record, complete })) => {
+                    if !complete {
+                        batch.unfinished.push(batch.records.len());
+                    }
+                    batch.records.push(record);
+                }
                 Ok(Some(Row::Compaction)) => batch.compactions += 1,
                 Ok(None) => {}
                 Err(()) => {
@@ -612,17 +624,74 @@ fn decode(line: &[u8], launch_model: Option<&str>, at: i64) -> Result<Option<Row
         .as_str()
         .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
         .map_or(at, |date| date.timestamp_millis());
-    Ok(Some(Row::Usage(UsageRecord {
-        id: message["id"]
+    Ok(Some(Row::Usage {
+        record: UsageRecord {
+            id: message["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or(())?
+                .into(),
+            model: model.into(),
+            hour: millis.div_euclid(3_600_000) * 3_600_000,
+            at: millis,
+            tokens,
+        },
+        complete: message["stop_reason"]
             .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or(())?
-            .into(),
-        model: model.into(),
-        hour: millis.div_euclid(3_600_000) * 3_600_000,
-        at: millis,
-        tokens,
-    })))
+            .is_some_and(|reason| !reason.is_empty()),
+    }))
+}
+
+#[cfg(test)]
+mod spending_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_batch_preserves_the_order_of_finished_and_unfinished_snapshots() {
+        let files = tempfile::tempdir().unwrap();
+        let path = files.path().join("transcript.jsonl");
+        let rows = [
+            ("first", None, 25),
+            ("later", Some("tool_use"), 60),
+            ("third", None, 10),
+            ("third", Some("end_turn"), 100),
+        ]
+        .map(|(id, stop_reason, output_tokens)| {
+            json!({
+                "type": "assistant",
+                "message": {
+                    "id": id,
+                    "model": "fixture",
+                    "stop_reason": stop_reason,
+                    "usage": {"input_tokens": 3, "output_tokens": output_tokens},
+                }
+            })
+        });
+        let transcript_text = rows
+            .into_iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        fs::write(&path, &transcript_text).unwrap();
+        let transcript = Transcript {
+            path,
+            session_id: "session".into(),
+        };
+        let batch = transcript.batch(0, None, None, 0).unwrap();
+
+        assert!(!batch.unreadable);
+        assert_eq!(batch.read_bytes, transcript_text.len() as u64);
+        assert_eq!(batch.unfinished, [0, 2]);
+        let response_counts = batch
+            .records
+            .iter()
+            .map(|record| (record.id.as_str(), record.tokens.output_tokens))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            response_counts,
+            [("first", 25), ("later", 60), ("third", 10), ("third", 100)]
+        );
+    }
 }
 
 #[cfg(test)]

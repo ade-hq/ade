@@ -36,6 +36,7 @@ mod own_home_tests;
 mod own_skills;
 mod plan_editor;
 mod profile_recovery;
+mod spending;
 pub(crate) use launch::{
     CLAUDE_OVERRIDES, CODEX_OVERRIDES, CODEX_SQLITE_VARIABLE, QWEN_RUNTIME_VARIABLE,
     is_account_variable, plain_home,
@@ -318,12 +319,17 @@ impl Service {
         store: &Store,
         client: Option<AccountClient>,
     ) -> std::result::Result<ListResult, StoreError> {
-        let accounts = store
+        let mut accounts = Vec::new();
+        for mut row in store
             .registered_accounts()?
             .into_iter()
             .filter(|row| client.is_none_or(|client| row.account.client == client))
-            .map(|row| self.account_view(row))
-            .collect();
+        {
+            if let Some(terms) = row.account.spending.as_mut() {
+                store.include_spending_totals(&row.account.id, terms, now())?;
+            }
+            accounts.push(self.account_view(row));
+        }
         Ok(ListResult {
             accounts,
             pending_key_adds: self.pending_key_adds(client),
@@ -1565,6 +1571,7 @@ fn new_account(
             kind,
             key: None,
             payer_ref: None,
+            spending: None,
             limit_ceiling_percent: None,
             overage: AccountOverage::Unknown,
             extra_charges: None,
@@ -1645,6 +1652,22 @@ pub(crate) fn unusable_reason(account: &Account) -> Option<&'static str> {
             AccountKeyState::Missing => "key_missing",
             AccountKeyState::Locked => "key_locked",
             AccountKeyState::Rejected => "key_rejected",
+            AccountKeyState::Stored
+                if account
+                    .spending
+                    .as_ref()
+                    .is_some_and(|terms| terms.replaced) =>
+            {
+                "key_spending_replaced"
+            }
+            AccountKeyState::Stored
+                if account
+                    .spending
+                    .as_ref()
+                    .is_some_and(|terms| terms.restored) =>
+            {
+                "key_spending_restored"
+            }
             AccountKeyState::Stored => "key_spending_off",
         });
     }

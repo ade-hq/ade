@@ -1120,6 +1120,7 @@ mod tests {
             account: Account {
                 key: None,
                 payer_ref: None,
+                spending: None,
                 id: "01a254bc-f780-7003-8003-5eed00000003".into(),
                 client: AccountClient::QwenCode,
                 label: "Qwen".into(),

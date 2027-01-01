@@ -2049,7 +2049,7 @@ impl Manager {
                 Some(monitor) if adapter.profile.current() => {
                     monitor.record(&mut store, &row.id, process.generation, &mut adapter)
                 }
-                _ => store.sync_claude_usage(&row.id, &mut adapter, true),
+                _ => store.finalize_claude_usage(&row.id, &mut adapter, at),
             };
             if let Err(cause) = usage {
                 service.trace("adapter.usage.drain_failed");
@@ -2068,7 +2068,7 @@ impl Manager {
             if !adapter.profile.current() {
                 adapter = before_drain;
                 store
-                    .sync_claude_usage(&row.id, &mut adapter, true)
+                    .finalize_claude_usage(&row.id, &mut adapter, at)
                     .map_err(store_failure)?;
             }
             if ending.captured.is_none() {
@@ -2097,6 +2097,12 @@ impl Manager {
                 }
             }
             confirm_notices(&mut store, &row.id, &adapter)?;
+            if let Some(reason) = store
+                .spending_stop_reason(&row.id, process.generation)
+                .map_err(store_failure)?
+            {
+                adapter.binding.last_error = Some(reason);
+            }
             if matches!(ending.mail_stop, Some(MailStop::SilentCodex))
                 && super::unread::verified_resume_source(&adapter).is_some()
             {
@@ -2877,6 +2883,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 }
                 let adapter_tick = time >= next_adapter;
                 let mut left_by_person = false;
+                let mut stopped_for_spending = false;
                 if adapter_tick {
                     super::hand_session::tick(&service, &store, &session, &process);
                     let permission = super::managed::tick(&service, &store, &session, &process);
@@ -2895,8 +2902,9 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         hook_review,
                     ) {
                         // New usage moves the project's share (accounts.md 4.4).
-                        Ok((account, left)) => {
+                        Ok((account, left, stopped)) => {
                             left_by_person = left;
+                            stopped_for_spending = stopped;
                             if let Some(account) = account {
                                 service.pty.usage_committed(&account);
                             }
@@ -2944,7 +2952,8 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     .expect("OpenCode monitor poisoned")
                     .as_ref()
                     .is_some_and(crate::agents::opencode::monitor::Monitor::failed_locally);
-                let over = local_failed
+                let over = stopped_for_spending
+                    || local_failed
                     || process.writer.unsettled()
                     || exit
                         .as_ref()
@@ -3059,7 +3068,7 @@ fn update_adapter(
     process: &Running,
     permission: Option<crate::agents::managed::Permission>,
     hook_review: Option<bool>,
-) -> Result<(Option<String>, bool)> {
+) -> Result<(Option<String>, bool, bool)> {
     let (overloads, limit, answered) =
         (process.managed.lock().expect("managed transport poisoned"))
             .as_mut()
@@ -3088,7 +3097,7 @@ fn update_adapter(
         .claude_generation(&session.id, process.generation)
         .map_err(store_failure)?
     else {
-        return Ok((None, false));
+        return Ok((None, false, false));
     };
     let before = adapter.clone();
     adapter.observe_spawn(now());
@@ -3135,6 +3144,18 @@ fn update_adapter(
         store
             .sync_claude_usage(&session.id, &mut adapter, false)
             .map_err(store_failure)?;
+    }
+    if let Some(reason) = store
+        .spending_stop_reason(&session.id, process.generation)
+        .map_err(store_failure)?
+    {
+        adapter.binding.last_error = Some(reason);
+        if store.save_claude(&session.id, &adapter).is_err() {
+            service.trace("adapter.update_failed");
+        }
+        // Finalization drains any complete records already on their way.
+        // Do not deliver new work or take the automatic move path.
+        return Ok((None, false, true));
     }
     // These come from the running process too.
     told.tell(&mut adapter);
@@ -3298,13 +3319,13 @@ fn update_adapter(
         false => None,
     };
     if adapter.binding.usage == before.binding.usage || !adapter.profile.current() {
-        return Ok((refused, left));
+        return Ok((refused, left, false));
     }
     let account = store
         .claude_account(&session.id, process.generation)
         .map_err(store_failure)?
         .map(|binding| binding.account_id);
-    Ok((account, left))
+    Ok((account, left, false))
 }
 
 /// Counts the calls that the session's own record has got (tasks.md 2.4). Only this tick reads

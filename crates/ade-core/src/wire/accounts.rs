@@ -137,6 +137,7 @@ pub(crate) const OPS: &[&str] = &[
     "account.key_replace",
     "account.key_remove",
     "account.key_cleanup",
+    "account.spending_set",
     "account.update",
     "account.generator.get",
     "account.generator.preview",
@@ -356,6 +357,8 @@ pub struct Account {
     pub key: Option<AccountKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payer_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spending: Option<AccountSpending>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit_ceiling_percent: Option<u8>,
     pub overage: AccountOverage,
@@ -789,6 +792,33 @@ pub struct AccountSpendCap {
     pub amount_minor: u64,
     pub currency: String,
     pub period: SpendPeriod,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSpending {
+    pub revision: u64,
+    pub on: bool,
+    pub restored: bool,
+    pub replaced: bool,
+    pub limit: Option<AccountSpendCap>,
+    pub task_limit_minor: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spent: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountSpendingSetArgs {
+    pub account_id: Uuid7,
+    pub expected_revision: u64,
+    pub on: bool,
+    pub limit: AccountSpendCap,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_limit_minor: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_spend: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

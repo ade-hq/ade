@@ -29,7 +29,8 @@ const BEFORE_PROJECT_MEMORY: u64 = BEFORE_GATE_CONTINUATIONS + 1;
 const BEFORE_CODEX_TASK_STARTS: u64 = BEFORE_PROJECT_MEMORY + 1;
 const BEFORE_REVIEW_PARTS: u64 = BEFORE_CODEX_TASK_STARTS + 1;
 const BEFORE_ACCOUNT_KEYS: u64 = BEFORE_REVIEW_PARTS + 1;
-pub(super) const SCHEMA_VERSION: u64 = BEFORE_ACCOUNT_KEYS + 1;
+const BEFORE_KEY_SPENDING: u64 = BEFORE_ACCOUNT_KEYS + 1;
+pub(super) const SCHEMA_VERSION: u64 = BEFORE_KEY_SPENDING + 1;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -231,7 +232,7 @@ fn open(
         }
     }
     let mut kept = Vec::new();
-    let connection = match version {
+    let mut connection = match version {
         None => initialize(paths, path)?,
         Some(SCHEMA_VERSION) => {
             let (connection, recorded) = open_free(path)
@@ -268,8 +269,16 @@ fn open(
         }
     };
     status.state = StoreState::Unavailable;
+    let restored = state_dir.join(restoration::SPENDING_RESTORED);
+    if file_exists(&restored)? {
+        let at = restoration::spending_restored_at(&restored)?;
+        super::spending::disable_after_restore(&mut connection, at)
+            .map_err(|error| held(status, error))?;
+        fs::remove_file(restored)?;
+        paths.sync_dir(state_dir)?;
+    }
     let last_backup = latest_backup(&connection, &backups).map_err(|error| match version {
-        // This open has changed nothing yet.
+        // A retry can safely finish opening a store already marked restored.
         Some(SCHEMA_VERSION) => held(status, error),
         _ => error,
     })?;
@@ -478,6 +487,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_codex_task_starts(&transaction)?;
     install_review_parts(&transaction)?;
     install_account_keys(&transaction)?;
+    super::spending::install_key_spending(&transaction)?;
     check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
@@ -606,6 +616,7 @@ fn migrate_transaction(
         BEFORE_CODEX_TASK_STARTS => install_codex_task_starts(&transaction)?,
         BEFORE_REVIEW_PARTS => install_review_parts(&transaction)?,
         BEFORE_ACCOUNT_KEYS => install_account_keys(&transaction)?,
+        BEFORE_KEY_SPENDING => super::spending::install_key_spending(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -1269,8 +1280,8 @@ mod tests {
     }
 
     fn assert_sandbox_migration_defaults(store: &Store, history: u32) {
-        assert_eq!(store.status().unwrap().schema_version, Some(52));
-        assert_migration_schema(&store.connection, 52);
+        assert_eq!(store.status().unwrap().schema_version, Some(53));
+        assert_migration_schema(&store.connection, 53);
         let foreign_keys: bool = store
             .connection
             .pragma_query_value(None, "foreign_keys", |row| row.get(0))
@@ -1408,6 +1419,7 @@ mod tests {
                     (49, 50),
                     (50, 51),
                     (51, 52),
+                    (52, 53),
                 ],
             );
             assert_migration_snapshot(&backups[0], 27, &v27_rows);
@@ -1505,6 +1517,7 @@ mod tests {
                     (49, 50),
                     (50, 51),
                     (51, 52),
+                    (52, 53),
                 ],
             );
             assert_migration_snapshot(&backups[0], 28, &v28_rows);
@@ -1666,6 +1679,7 @@ mod tests {
             install_project_memory,
             install_codex_task_starts,
             install_review_parts,
+            install_account_keys,
         ];
         let transaction = connection.unchecked_transaction().unwrap();
         for install in &later[..usize::try_from(version - 16).unwrap()] {
@@ -1787,7 +1801,7 @@ mod tests {
     fn check_profile_history_upgrade(from: u64) {
         use rusqlite::types::Value;
 
-        let steps: Vec<_> = (from..52).map(|version| (version, version + 1)).collect();
+        let steps: Vec<_> = (from..53).map(|version| (version, version + 1)).collect();
         let before = retirement(&[("original", 0), ("removed", 0)]);
         let after = retirement(&[("original", 1), ("removed", 0), ("replacement", 0)]);
         // Every backup the next open leaves is restored once, each in a store of its own.
@@ -1802,9 +1816,9 @@ mod tests {
             };
             assert_stored_rows(&db, from, &expected);
             let assert_upgraded = |store: &Store, retired: &ProfileRows| {
-                assert_eq!(store.status().unwrap().schema_version, Some(52));
+                assert_eq!(store.status().unwrap().schema_version, Some(53));
                 assert_eq!(store.installation_id(), installation);
-                assert_table_rows(&store.connection, 52, &expected);
+                assert_table_rows(&store.connection, 53, &expected);
                 assert_eq!(&profile_rows(&store.connection, RETIREMENT), retired);
                 assert_eq!(
                     profile_rows(
@@ -1869,7 +1883,7 @@ mod tests {
             .unwrap();
             let archived =
                 connect(&archive.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-            assert_table_rows(&archived, 52, &expected);
+            assert_table_rows(&archived, 53, &expected);
             assert_eq!(profile_rows(&archived, RETIREMENT), after);
             drop(archived);
             assert_stored_rows(&db, steps[chosen].0, &expected);
@@ -1952,6 +1966,116 @@ mod tests {
     }
 
     #[test]
+    fn a_real_restore_from_52_marks_paid_accounts_when_the_store_opens_at_53() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let legacy = populated_profile_store(paths, 52);
+        legacy
+            .execute(
+                "UPDATE accounts SET kind = 'prepaid' WHERE id = 'original'",
+                [],
+            )
+            .unwrap();
+        drop(legacy);
+        {
+            let guard = platform.lifetime.acquire_instance().unwrap();
+            drop(Store::open(paths, &guard).unwrap());
+        }
+
+        restore_first_backup(&platform, 52);
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        assert_migration_schema(&store.connection, 53);
+        let restored: (bool, bool, Option<i64>) = store
+            .connection
+            .query_row(
+                "SELECT enabled, restored, limit_minor FROM account_spending
+                 WHERE account_id = 'original'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(restored, (false, true, None));
+    }
+
+    #[test]
+    fn a_restore_counts_old_live_holds_from_install_and_an_interrupted_open_does_not_mark_twice() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        drop(populated_profile_store(paths, 52));
+        let backup = root
+            .path()
+            .join("ade-v53-20261228T000000.000000000Z.sqlite3");
+        {
+            let guard = platform.lifetime.acquire_instance().unwrap();
+            let store = Store::open(paths, &guard).unwrap();
+            store
+                .connection
+                .execute_batch(
+                    "UPDATE accounts SET kind = 'api_key' WHERE id = 'original';
+                     INSERT INTO account_spending
+                         (account_id, revision, enabled, limit_minor, period,
+                          consent_actor, consent_at, consent_revision)
+                         VALUES ('original', 3, 1, 2000, 'month', 'owner', 1, 3);
+                     INSERT INTO spending_holds
+                         (terminal_id, generation, line_id, account_id, model, amount_minor, created_at)
+                         VALUES ('t', 1, 'main', 'original', 'model', 164, 1);",
+                )
+                .unwrap();
+            paths.create_private_file(&backup).unwrap();
+            let target = sqlite_nofollow_path(&backup).unwrap();
+            store
+                .connection
+                .execute("VACUUM INTO ?1", [target.to_str().unwrap()])
+                .unwrap();
+        }
+        let before = crate::supervisor::now();
+        restoration::restore(
+            paths,
+            platform.lifetime.as_ref(),
+            &backup,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let after = crate::supervisor::now();
+        let marker = paths.dirs().state.join(restoration::SPENDING_RESTORED);
+        let offline_at = restoration::spending_restored_at(&marker).unwrap();
+        assert!((before..=after).contains(&offline_at));
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        {
+            let mut connection = open_free(&paths.dirs().state.join(DATABASE)).unwrap();
+            // Commit the startup write, then drop the writer before consuming the marker.
+            crate::store::spending::disable_after_restore(&mut connection, offline_at).unwrap();
+        }
+        assert!(file_exists(&marker).unwrap());
+        let store = Store::open(paths, &guard).unwrap();
+        assert!(!file_exists(&marker).unwrap());
+        let restored: (i64, bool, bool, i64) = store
+            .connection
+            .query_row(
+                "SELECT revision, enabled, restored, limit_minor FROM account_spending
+                 WHERE account_id = 'original'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(restored, (4, false, true, 2000));
+        let unresolved: Option<i64> = store
+            .connection
+            .query_row("SELECT unresolved_at FROM spending_holds", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            unresolved,
+            Some(offline_at),
+            "the restored hold is unresolved from the offline install"
+        );
+    }
+
+    #[test]
     fn the_copy_an_update_began_with_outlives_later_starts_and_restores() {
         let root = tempfile::tempdir().unwrap();
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
@@ -1959,11 +2083,11 @@ mod tests {
         let old = table_rows(&populated_profile_store(paths, 27));
         let guard = platform.lifetime.acquire_instance().unwrap();
         drop(Store::open(paths, &guard).unwrap());
-        assert_eq!(kept_versions(paths), (27..52).collect::<Vec<_>>());
+        assert_eq!(kept_versions(paths), (27..53).collect::<Vec<_>>());
         for _ in 0..2 {
             let store = Store::open(paths, &guard).unwrap();
             assert!(!store.status().unwrap().last_backup_missing);
-            assert_eq!(kept_versions(paths), [27, 47, 48, 49, 50, 51]);
+            assert_eq!(kept_versions(paths), [27, 48, 49, 50, 51, 52]);
         }
         drop(guard);
 
@@ -1971,7 +2095,7 @@ mod tests {
         assert_stored_rows(&paths.dirs().state.join(DATABASE), 27, &old);
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(paths, &guard).unwrap();
-        assert_table_rows(&store.connection, 52, &old);
+        assert_table_rows(&store.connection, 53, &old);
     }
 
     /// The store on disk after the second update is also what a power loss between two steps
@@ -1986,10 +2110,10 @@ mod tests {
         drop(update_to(paths, 27));
         let guard = platform.lifetime.acquire_instance().unwrap();
         drop(Store::open(paths, &guard).unwrap());
-        assert_eq!(kept_versions(paths), (20..52).collect::<Vec<_>>());
+        assert_eq!(kept_versions(paths), (20..53).collect::<Vec<_>>());
         for _ in 0..2 {
             drop(Store::open(paths, &guard).unwrap());
-            assert_eq!(kept_versions(paths), [22, 27, 47, 48, 49, 50, 51]);
+            assert_eq!(kept_versions(paths), [22, 27, 48, 49, 50, 51, 52]);
         }
         drop(guard);
         restore_first_backup(&platform, 27);
@@ -2021,8 +2145,8 @@ mod tests {
         drop(update_to(paths, 27));
         let guard = platform.lifetime.acquire_instance().unwrap();
         for (version, left) in [
-            (27, (20..52).collect::<Vec<_>>()),
-            (52, vec![22, 27, 47, 48, 49, 50, 51]),
+            (27, (20..53).collect::<Vec<_>>()),
+            (53, vec![22, 27, 48, 49, 50, 51, 52]),
         ] {
             let before = kept_backups(paths);
             for lock in [
@@ -2059,17 +2183,17 @@ mod tests {
                 .unwrap();
             reader
         };
-        drop(empty_profile_store(paths, 51));
+        drop(empty_profile_store(paths, 52));
         let guard = platform.lifetime.acquire_instance().unwrap();
         let reader = read();
         assert_eq!(
             refused_open(paths, &guard).state,
             StoreState::MigrationFailed
         );
-        assert_eq!(kept_versions(paths), [51]);
+        assert_eq!(kept_versions(paths), [52]);
         drop(reader);
         drop(Store::open(paths, &guard).unwrap());
-        assert_eq!(kept_versions(paths), [51, 51]);
+        assert_eq!(kept_versions(paths), [52, 52]);
 
         connect(&db, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .unwrap()
@@ -2079,7 +2203,7 @@ mod tests {
         assert_eq!(refused_open(paths, &guard).state, StoreState::Locked);
         drop(reader);
         drop(Store::open(paths, &guard).unwrap());
-        assert_eq!(kept_versions(paths), [51, 51]);
+        assert_eq!(kept_versions(paths), [52, 52]);
     }
 
     #[test]
@@ -2116,7 +2240,7 @@ mod tests {
         drop(Store::open(paths, &guard).unwrap());
         for _ in 0..2 {
             drop(Store::open(paths, &guard).unwrap());
-            assert_eq!(kept_versions(paths), [28, 31, 47, 48, 49, 50, 51]);
+            assert_eq!(kept_versions(paths), [28, 31, 48, 49, 50, 51, 52]);
         }
         drop(guard);
         restore_first_backup(&platform, 28);
@@ -2131,19 +2255,19 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
         let paths = platform.paths.as_ref();
-        let old = table_rows(&empty_profile_store(paths, 51));
+        let old = table_rows(&empty_profile_store(paths, 52));
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(paths, &guard).unwrap();
-        let copy = assert_migration_backups(&store, &[(51, 52)]).remove(0);
+        let copy = assert_migration_backups(&store, &[(52, 53)]).remove(0);
         drop(store);
         for day in 1..=6 {
-            let name = format!("ade-v51-999901{day:02}T000000.000000000Z.sqlite3");
+            let name = format!("ade-v52-999901{day:02}T000000.000000000Z.sqlite3");
             fs::copy(&copy, copy.with_file_name(name)).unwrap();
         }
         for _ in 0..2 {
             drop(Store::open(paths, &guard).unwrap());
-            assert_eq!(kept_versions(paths), [51; 6]);
-            assert_stored_rows(&copy, 51, &old);
+            assert_eq!(kept_versions(paths), [52; 6]);
+            assert_stored_rows(&copy, 52, &old);
         }
     }
 
@@ -2159,7 +2283,7 @@ mod tests {
         for _ in 0..2 {
             let store = Store::open(paths, &guard).unwrap();
             assert!(!store.status().unwrap().last_backup_missing);
-            assert_eq!(kept_versions(paths), [28, 47, 48, 49, 50, 51]);
+            assert_eq!(kept_versions(paths), [28, 48, 49, 50, 51, 52]);
         }
         drop(guard);
 
@@ -2179,9 +2303,9 @@ mod tests {
         }
         let guard = platform.lifetime.acquire_instance().unwrap();
         drop(Store::open(paths, &guard).unwrap());
-        assert_eq!(kept_versions(paths), (22..52).collect::<Vec<_>>());
+        assert_eq!(kept_versions(paths), (22..53).collect::<Vec<_>>());
         drop(Store::open(paths, &guard).unwrap());
-        assert_eq!(kept_versions(paths), [26, 27, 47, 48, 49, 50, 51]);
+        assert_eq!(kept_versions(paths), [26, 27, 48, 49, 50, 51, 52]);
     }
 
     #[test]
@@ -2216,7 +2340,7 @@ mod tests {
         let paths = platform.paths.as_ref();
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(paths, &guard).unwrap();
-        assert_eq!(store.status().unwrap().schema_version, Some(52));
+        assert_eq!(store.status().unwrap().schema_version, Some(53));
         assert!(store.status().unwrap().last_backup.is_none());
         let connection = &store.connection;
         connection
@@ -2250,20 +2374,20 @@ mod tests {
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
         let guard = platform.lifetime.acquire_instance().unwrap();
         let fresh = Store::open(platform.paths.as_ref(), &guard).unwrap();
-        for from in 27..52 {
+        for from in 27..53 {
             let root = tempfile::tempdir().unwrap();
             let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
             let paths = platform.paths.as_ref();
             drop(empty_profile_store(paths, from));
             let guard = platform.lifetime.acquire_instance().unwrap();
             let store = Store::open(paths, &guard).unwrap();
-            assert_migration_schema(&store.connection, 52);
+            assert_migration_schema(&store.connection, 53);
             assert_eq!(
                 profile_rows(&store.connection, OBJECTS),
                 profile_rows(&fresh.connection, OBJECTS),
                 "from version {from}"
             );
-            let steps: Vec<_> = (from..52).map(|version| (version, version + 1)).collect();
+            let steps: Vec<_> = (from..53).map(|version| (version, version + 1)).collect();
             assert_migration_backups(&store, &steps);
         }
     }
@@ -2274,7 +2398,7 @@ mod tests {
         let (fresh_platform, _) = fake::platform(FakeConfig::new(fresh_root.path())).unwrap();
         let fresh_guard = fresh_platform.lifetime.acquire_instance().unwrap();
         let fresh = Store::open(fresh_platform.paths.as_ref(), &fresh_guard).unwrap();
-        assert_migration_schema(&fresh.connection, 52);
+        assert_migration_schema(&fresh.connection, 53);
         assert!(fresh.status().unwrap().last_backup.is_none());
 
         let root = tempfile::tempdir().unwrap();
@@ -2294,7 +2418,7 @@ mod tests {
 
         let guard = platform.lifetime.acquire_instance().unwrap();
         let upgraded = Store::open(paths, &guard).unwrap();
-        assert_table_rows(&upgraded.connection, 52, &old_rows);
+        assert_table_rows(&upgraded.connection, 53, &old_rows);
         assert_eq!(
             profile_rows(&upgraded.connection, MIGRATION_OBJECTS),
             profile_rows(&fresh.connection, MIGRATION_OBJECTS)
@@ -2313,6 +2437,7 @@ mod tests {
                 (49, 50),
                 (50, 51),
                 (51, 52),
+                (52, 53),
             ],
         )
         .remove(0);
@@ -2327,7 +2452,7 @@ mod tests {
         let (fresh_platform, _) = fake::platform(FakeConfig::new(fresh_root.path())).unwrap();
         let fresh_guard = fresh_platform.lifetime.acquire_instance().unwrap();
         let fresh = Store::open(fresh_platform.paths.as_ref(), &fresh_guard).unwrap();
-        assert_migration_schema(&fresh.connection, 52);
+        assert_migration_schema(&fresh.connection, 53);
         assert!(fresh.status().unwrap().last_backup.is_none());
 
         let root = tempfile::tempdir().unwrap();
@@ -2357,7 +2482,7 @@ mod tests {
 
         let guard = platform.lifetime.acquire_instance().unwrap();
         let upgraded = Store::open(paths, &guard).unwrap();
-        assert_table_rows(&upgraded.connection, 52, &old_rows);
+        assert_table_rows(&upgraded.connection, 53, &old_rows);
         assert_eq!(
             profile_rows(&upgraded.connection, MIGRATION_OBJECTS),
             profile_rows(&fresh.connection, MIGRATION_OBJECTS)
@@ -2376,6 +2501,7 @@ mod tests {
                 (49, 50),
                 (50, 51),
                 (51, 52),
+                (52, 53),
             ],
         )
         .remove(0);
@@ -2398,7 +2524,7 @@ mod tests {
         let (fresh_platform, _) = fake::platform(FakeConfig::new(fresh_root.path())).unwrap();
         let fresh_guard = fresh_platform.lifetime.acquire_instance().unwrap();
         let fresh = Store::open(fresh_platform.paths.as_ref(), &fresh_guard).unwrap();
-        assert_migration_schema(&fresh.connection, 52);
+        assert_migration_schema(&fresh.connection, 53);
         assert_migration_backups(&fresh, &[]);
         let fresh_default = profile_rows(&fresh.connection, DEFAULT);
         assert_eq!(
@@ -2443,7 +2569,7 @@ mod tests {
 
         let guard = platform.lifetime.acquire_instance().unwrap();
         let upgraded = Store::open(paths, &guard).unwrap();
-        assert_table_rows(&upgraded.connection, 52, &old_rows);
+        assert_table_rows(&upgraded.connection, 53, &old_rows);
         assert_eq!(
             profile_rows(&upgraded.connection, MIGRATION_OBJECTS),
             profile_rows(&fresh.connection, MIGRATION_OBJECTS)
@@ -2463,7 +2589,15 @@ mod tests {
 
         let copies = assert_migration_backups(
             &upgraded,
-            &[(46, 47), (47, 48), (48, 49), (49, 50), (50, 51), (51, 52)],
+            &[
+                (46, 47),
+                (47, 48),
+                (48, 49),
+                (49, 50),
+                (50, 51),
+                (51, 52),
+                (52, 53),
+            ],
         );
         let backup = connect(&copies[0], OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         assert_table_rows(&backup, 46, &old_rows);
@@ -2473,11 +2607,19 @@ mod tests {
         let upgraded_rows = table_rows(&upgraded.connection);
         drop(upgraded);
         let reopened = Store::open(paths, &guard).unwrap();
-        assert_table_rows(&reopened.connection, 52, &upgraded_rows);
+        assert_table_rows(&reopened.connection, 53, &upgraded_rows);
         assert_eq!(
             assert_migration_backups(
                 &reopened,
-                &[(46, 47), (47, 48), (48, 49), (49, 50), (50, 51), (51, 52)]
+                &[
+                    (46, 47),
+                    (47, 48),
+                    (48, 49),
+                    (49, 50),
+                    (50, 51),
+                    (51, 52),
+                    (52, 53)
+                ]
             ),
             copies
         );
@@ -2501,18 +2643,19 @@ mod tests {
 
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(paths, &guard).unwrap();
-        assert_table_rows(&store.connection, 52, &old);
+        assert_table_rows(&store.connection, 53, &old);
         assert!(store.memory_sources("p", None).unwrap().is_empty());
         assert!(store.memory_sources("p", Some("r")).unwrap().is_empty());
         let backup =
-            assert_migration_backups(&store, &[(48, 49), (49, 50), (50, 51), (51, 52)]).remove(0);
+            assert_migration_backups(&store, &[(48, 49), (49, 50), (50, 51), (51, 52), (52, 53)])
+                .remove(0);
         assert_stored_rows(&backup, 48, &old);
 
         let fresh_root = tempfile::tempdir().unwrap();
         let (fresh_platform, _) = fake::platform(FakeConfig::new(fresh_root.path())).unwrap();
         let fresh_guard = fresh_platform.lifetime.acquire_instance().unwrap();
         let fresh = Store::open(fresh_platform.paths.as_ref(), &fresh_guard).unwrap();
-        assert_migration_schema(&fresh.connection, 52);
+        assert_migration_schema(&fresh.connection, 53);
         let fresh_schema = profile_rows(&fresh.connection, MIGRATION_OBJECTS);
         assert_eq!(
             profile_rows(&store.connection, MIGRATION_OBJECTS),
@@ -2539,7 +2682,7 @@ mod tests {
 
         let guard = platform.lifetime.acquire_instance().unwrap();
         let reopened = Store::open(paths, &guard).unwrap();
-        assert_table_rows(&reopened.connection, 52, &old);
+        assert_table_rows(&reopened.connection, 53, &old);
         assert_eq!(
             profile_rows(&reopened.connection, MIGRATION_OBJECTS),
             fresh_schema
@@ -2554,7 +2697,7 @@ mod tests {
         let (fresh_platform, _) = fake::platform(FakeConfig::new(fresh_root.path())).unwrap();
         let fresh_guard = fresh_platform.lifetime.acquire_instance().unwrap();
         let fresh = Store::open(fresh_platform.paths.as_ref(), &fresh_guard).unwrap();
-        assert_migration_schema(&fresh.connection, 52);
+        assert_migration_schema(&fresh.connection, 53);
         assert_migration_backups(&fresh, &[]);
 
         for (from, steps) in [
@@ -2571,9 +2714,10 @@ mod tests {
                     (49, 50),
                     (50, 51),
                     (51, 52),
+                    (52, 53),
                 ][..],
             ),
-            (49, &[(49, 50), (50, 51), (51, 52)][..]),
+            (49, &[(49, 50), (50, 51), (51, 52), (52, 53)][..]),
         ] {
             let root = tempfile::tempdir().unwrap();
             let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
@@ -2604,7 +2748,7 @@ mod tests {
 
             let guard = platform.lifetime.acquire_instance().unwrap();
             let upgraded = Store::open(paths, &guard).unwrap();
-            assert_table_rows(&upgraded.connection, 52, &old_rows);
+            assert_table_rows(&upgraded.connection, 53, &old_rows);
             assert_eq!(
                 profile_rows(&upgraded.connection, MIGRATION_OBJECTS),
                 profile_rows(&fresh.connection, MIGRATION_OBJECTS)
@@ -2629,11 +2773,11 @@ mod tests {
             let upgraded_rows = table_rows(&upgraded.connection);
             drop(upgraded);
             let reopened = Store::open(paths, &guard).unwrap();
-            assert_table_rows(&reopened.connection, 52, &upgraded_rows);
+            assert_table_rows(&reopened.connection, 53, &upgraded_rows);
             if from == 49 {
                 assert_eq!(assert_migration_backups(&reopened, steps), copies);
             } else {
-                assert_eq!(kept_versions(paths), [42, 47, 48, 49, 50, 51]);
+                assert_eq!(kept_versions(paths), [42, 48, 49, 50, 51, 52]);
             }
         }
     }
@@ -2668,12 +2812,12 @@ mod tests {
         drop(failed);
 
         let upgraded = Store::open(paths, &guard).unwrap();
-        assert_table_rows(&upgraded.connection, 52, &old_rows);
+        assert_table_rows(&upgraded.connection, 53, &old_rows);
         assert!(upgraded.codex_task_starts().unwrap().is_empty());
         assert!(backup.exists());
-        assert_eq!(kept_versions(paths), [49, 49, 50, 51]);
+        assert_eq!(kept_versions(paths), [49, 49, 50, 51, 52]);
         let successful = PathBuf::from(upgraded.status().unwrap().last_backup.unwrap());
-        assert_stored_rows(&successful, 51, &old_rows);
+        assert_stored_rows(&successful, 52, &old_rows);
         assert_ne!(successful, backup);
     }
 
@@ -2721,11 +2865,11 @@ mod tests {
         drop(failed);
 
         let upgraded = Store::open(paths, &guard).unwrap();
-        assert_table_rows(&upgraded.connection, 52, &old_rows);
+        assert_table_rows(&upgraded.connection, 53, &old_rows);
         assert!(backup.exists());
-        assert_eq!(kept_versions(paths), [50, 50, 51]);
+        assert_eq!(kept_versions(paths), [50, 50, 51, 52]);
         let successful = PathBuf::from(upgraded.status().unwrap().last_backup.unwrap());
-        assert_stored_rows(&successful, 51, &old_rows);
+        assert_stored_rows(&successful, 52, &old_rows);
         assert_ne!(successful, backup);
     }
 
@@ -2739,7 +2883,7 @@ mod tests {
         let old = table_rows(&populated_profile_store(paths, 37));
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(paths, &guard).unwrap();
-        assert_table_rows(&store.connection, 52, &old);
+        assert_table_rows(&store.connection, 53, &old);
         assert_eq!(
             profile_rows(&store.connection, "SELECT local FROM roles"),
             vec![vec![Value::Null]]
@@ -2762,19 +2906,20 @@ mod tests {
                 (49, 50),
                 (50, 51),
                 (51, 52),
+                (52, 53),
             ],
         );
         assert_stored_rows(&backups[0], 37, &old);
     }
 
     fn assert_reopened_v38_backups(paths: &dyn Paths, store: &Store, original: &[PathBuf]) {
-        assert_eq!(kept_versions(paths), [38, 47, 48, 49, 50, 51]);
+        assert_eq!(kept_versions(paths), [38, 48, 49, 50, 51, 52]);
         let kept = kept_backups(paths);
         assert_eq!(
             kept.iter().map(|(_, path)| path).collect::<Vec<_>>(),
             original[..1]
                 .iter()
-                .chain(&original[9..])
+                .chain(&original[10..])
                 .collect::<Vec<_>>()
         );
         for (version, path) in kept {
@@ -2830,11 +2975,12 @@ mod tests {
                 (49, 50),
                 (50, 51),
                 (51, 52),
+                (52, 53),
             ],
         );
         drop(store);
         let store = Store::open(paths, &guard).unwrap();
-        assert_table_rows(&store.connection, 52, &rows_after_upgrade);
+        assert_table_rows(&store.connection, 53, &rows_after_upgrade);
         assert_reopened_v38_backups(paths, &store, &backups_after_upgrade);
         let titles = store
             .connection
@@ -2914,7 +3060,7 @@ mod tests {
         drop(before);
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(paths, &guard).unwrap();
-        assert_eq!(store.status().unwrap().schema_version, Some(52));
+        assert_eq!(store.status().unwrap().schema_version, Some(53));
         for (id, saved, legacy, removed) in [
             ("development", "Разработка", Some("Development"), false),
             ("lead", "Лид", Some("Lead"), false),
@@ -3010,7 +3156,7 @@ mod tests {
             let names: std::collections::HashSet<_> =
                 roles.iter().map(|role| role.shown_title()).collect();
             assert_eq!(names.len(), roles.len());
-            assert_eq!(store.status().unwrap().schema_version, Some(52));
+            assert_eq!(store.status().unwrap().schema_version, Some(53));
         };
         check(&store);
         let backups = assert_migration_backups(
@@ -3030,6 +3176,7 @@ mod tests {
                 (49, 50),
                 (50, 51),
                 (51, 52),
+                (52, 53),
             ],
         );
         let before_step_40 = connect(&backups[1], OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
@@ -3086,10 +3233,10 @@ mod tests {
         let store = Store::open(paths, &guard).unwrap();
         assert_eq!(
             store.status().unwrap().schema_version,
-            Some(52),
+            Some(53),
             "the existing v38 dispatch queue must survive the upgrade"
         );
-        assert_table_rows(&store.connection, 52, &saved);
+        assert_table_rows(&store.connection, 53, &saved);
         assert_eq!(
             profile_rows(
                 &store.connection,
@@ -3114,6 +3261,7 @@ mod tests {
                 (49, 50),
                 (50, 51),
                 (51, 52),
+                (52, 53),
             ],
         );
         assert_stored_rows(&backups[0], 38, &saved);
@@ -3145,7 +3293,7 @@ mod tests {
         );
         drop(store);
         let reopened = Store::open(paths, &guard).unwrap();
-        assert_eq!(reopened.status().unwrap().schema_version, Some(52));
+        assert_eq!(reopened.status().unwrap().schema_version, Some(53));
         assert_eq!(
             profile_rows(
                 &reopened.connection,
@@ -3236,7 +3384,7 @@ mod tests {
 
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(paths, &guard).unwrap();
-        assert_migration_schema(&store.connection, 52);
+        assert_migration_schema(&store.connection, 53);
         assert_eq!(profile_rows(&store.connection, DISPATCH_QUEUE_ROWS), queue);
         assert!(profile_rows(&store.connection, HOLDS).is_empty());
         let backup = assert_migration_backups(
@@ -3251,6 +3399,7 @@ mod tests {
                 (49, 50),
                 (50, 51),
                 (51, 52),
+                (52, 53),
             ],
         )
         .remove(0);
@@ -3285,7 +3434,7 @@ mod tests {
         )
         .unwrap();
         let archived = connect(&archive.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        assert_migration_schema(&archived, 52);
+        assert_migration_schema(&archived, 53);
         assert_eq!(profile_rows(&archived, DISPATCH_QUEUE_ROWS), held_queue);
         assert_eq!(profile_rows(&archived, HOLDS), holds);
         drop(archived);
@@ -3303,7 +3452,7 @@ mod tests {
 
         let guard = platform.lifetime.acquire_instance().unwrap();
         let reopened = Store::open(paths, &guard).unwrap();
-        assert_migration_schema(&reopened.connection, 52);
+        assert_migration_schema(&reopened.connection, 53);
         assert_eq!(
             profile_rows(&reopened.connection, DISPATCH_QUEUE_ROWS),
             queue
@@ -3410,7 +3559,7 @@ mod tests {
             drop(older);
             let guard = platform.lifetime.acquire_instance().unwrap();
             let store = Store::open(paths, &guard).unwrap();
-            assert_eq!(store.status().unwrap().schema_version, Some(52));
+            assert_eq!(store.status().unwrap().schema_version, Some(53));
             let saved = store.project_account_plan("p").unwrap();
             assert_eq!(
                 saved.mode,
@@ -3446,7 +3595,7 @@ mod tests {
         };
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(paths, &guard).unwrap();
-        assert_table_rows(&store.connection, 52, &old);
+        assert_table_rows(&store.connection, 53, &old);
         assert_eq!(
             profile_rows(&store.connection, "SELECT local_engine FROM usage_buckets"),
             vec![vec![Value::Null]]
@@ -3470,6 +3619,7 @@ mod tests {
                 (49, 50),
                 (50, 51),
                 (51, 52),
+                (52, 53),
             ],
         );
         assert_stored_rows(&backups[0], 36, &old);
@@ -3579,7 +3729,7 @@ mod tests {
         };
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(paths, &guard).unwrap();
-        assert_table_rows(&store.connection, 52, &old);
+        assert_table_rows(&store.connection, 53, &old);
         assert_eq!(
             profile_rows(&store.connection, "SELECT not_done FROM tasks"),
             vec![vec![rusqlite::types::Value::Null]]
@@ -3605,6 +3755,7 @@ mod tests {
                 (49, 50),
                 (50, 51),
                 (51, 52),
+                (52, 53),
             ],
         );
         assert_stored_rows(&backups[0], 34, &old);
@@ -3730,7 +3881,7 @@ mod tests {
             };
             let guard = platform.lifetime.acquire_instance().unwrap();
             let store = Store::open(paths, &guard).unwrap();
-            assert_table_rows(&store.connection, 52, &repaired);
+            assert_table_rows(&store.connection, 53, &repaired);
             assert_second_live_account_refused(&store.connection);
         }
     }
@@ -4045,7 +4196,7 @@ mod tests {
 
         let guard = platform.lifetime.acquire_instance().unwrap();
         let mut store = Store::open(paths, &guard).unwrap();
-        assert_eq!(store.status().unwrap().schema_version, Some(52));
+        assert_eq!(store.status().unwrap().schema_version, Some(53));
         let backup: String = store
             .connection
             .query_row(
@@ -4805,7 +4956,7 @@ mod tests {
         };
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(paths, &guard).unwrap();
-        assert_eq!(store.status().unwrap().schema_version, Some(52));
+        assert_eq!(store.status().unwrap().schema_version, Some(53));
         let mut new = old.clone();
         new[1].push(Value::Null);
         new[1].push(Value::Null);
@@ -4839,6 +4990,7 @@ mod tests {
                 (49, 50),
                 (50, 51),
                 (51, 52),
+                (52, 53),
             ],
         );
         assert_migration_snapshot(&backups[0], 30, &old);
@@ -4852,7 +5004,7 @@ mod tests {
         let old = table_rows(&populated_profile_store(paths, 32));
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(paths, &guard).unwrap();
-        assert_table_rows(&store.connection, 52, &old);
+        assert_table_rows(&store.connection, 53, &old);
         let backups = assert_migration_backups(
             &store,
             &[
@@ -4876,6 +5028,7 @@ mod tests {
                 (49, 50),
                 (50, 51),
                 (51, 52),
+                (52, 53),
             ],
         );
         assert_stored_rows(&backups[0], 32, &old);
@@ -4915,7 +5068,7 @@ mod tests {
         let old = table_rows(&populated_profile_store(paths, 31));
         let guard = platform.lifetime.acquire_instance().unwrap();
         let mut store = Store::open(paths, &guard).unwrap();
-        assert_table_rows(&store.connection, 52, &old);
+        assert_table_rows(&store.connection, 53, &old);
         let backups = assert_migration_backups(
             &store,
             &[
@@ -4940,6 +5093,7 @@ mod tests {
                 (49, 50),
                 (50, 51),
                 (51, 52),
+                (52, 53),
             ],
         );
         assert_stored_rows(&backups[0], 31, &old);

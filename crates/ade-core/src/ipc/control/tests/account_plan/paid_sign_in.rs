@@ -465,6 +465,67 @@ fn reasons(response: &Value) -> Value {
     error["details"]["reasons"].clone()
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn migration_53_keeps_the_per_start_payment_question_without_a_limit() {
+    for (client, kind) in CLIENTS.into_iter().flat_map(|client| {
+        ["api_key", "prepaid"]
+            .into_iter()
+            .map(move |kind| (client, kind))
+    }) {
+        let mut case = Case::new(client).await;
+        let row = (kind, "none", Some(methods(client).0));
+        case.without_numbers(row, None).await;
+
+        // Reopen exactly what a v52 installation had, with the existing account
+        // and its payer classification already stored.
+        {
+            let handle = store(&case.core);
+            let _held = handle.lock().unwrap();
+            case.core
+                .db()
+                .execute_batch(
+                    "BEGIN;
+                     DROP TABLE spending_charges;
+                     DROP TABLE spending_holds;
+                     DROP TABLE account_spending;
+                     PRAGMA user_version = 52;
+                     COMMIT;",
+                )
+                .unwrap();
+        }
+        case.core.restart();
+        case.codex = codex_that_says(&case.core, case.answer.clone());
+        case.owner = case.core.owner().await;
+        let backup: (i64, i64) = case
+            .core
+            .db()
+            .query_row("SELECT from_version, to_version FROM backups", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(backup, (52, 53));
+        assert_said(&case.core, &case.own, row);
+
+        let mut lead = case.lead().await;
+        let first = case.names(&mut lead, "first-paid", &case.own).await;
+        assert_eq!(reasons(&first), json!(["api_account"]));
+        case.nobody_launched();
+        let mut person = case.core.owner().await;
+        let pressed = case.names(&mut person, "person-paid", &case.own).await;
+        assert_account(ok(&pressed), &case.own);
+        case.launched();
+        let again = case.names(&mut lead, "second-paid", &case.own).await;
+        assert_eq!(reasons(&again), json!(["api_account"]));
+        case.nobody_launched();
+        let spending: (i64, i64) = case.core.db().query_row(
+            "SELECT (SELECT count(*) FROM account_spending), (SELECT count(*) FROM spending_holds)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(spending, (0, 0));
+    }
+}
+
 /// Event: a person has put a key into the account's settings, and goes on in the session that lives
 /// there. By the plan nobody starts there. The person can name the account, and another agent's
 /// press is asked of the person first.

@@ -18,6 +18,7 @@ use super::database::{
 };
 
 const PENDING: &str = ".restore-pending";
+pub(super) const SPENDING_RESTORED: &str = ".spending-restored";
 const REPLACEMENT: &str = "replacement.sqlite3";
 const ARCHIVE_TIME: &str = "%Y%m%dT%H%M%S%.9fZ";
 const MAX_DESKTOP_JOURNAL_BYTES: u64 = 4096;
@@ -309,6 +310,14 @@ fn install(
     remove_if_exists(&state.join(DATABASE))?;
     copy_and_sync(paths, source, &state.join(DATABASE))?;
     verify_installed()?;
+    // Publish the spending reset before removing the offline fence. The next
+    // open applies it after migration, before any client can use the store.
+    let spending = state.join(SPENDING_RESTORED);
+    remove_if_exists(&spending)?;
+    let mut mark = paths.create_private_file(&spending)?;
+    writeln!(mark, "{}", crate::supervisor::now())?;
+    paths.sync_file(&mark)?;
+    drop(mark);
     paths.sync_dir(state)?;
     fs::remove_file(marker)?;
     paths.sync_dir(state)?;
@@ -317,6 +326,17 @@ fn install(
 
 pub(super) fn restore_pending(state: &Path) -> Result<bool, StoreError> {
     file_exists(&state.join(PENDING))
+}
+
+pub(super) fn spending_restored_at(marker: &Path) -> Result<i64, StoreError> {
+    let mut stamp = String::new();
+    open_regular_nofollow(marker)?
+        .take(64)
+        .read_to_string(&mut stamp)?;
+    stamp
+        .strip_suffix('\n')
+        .and_then(|text| text.parse().ok())
+        .ok_or(StoreError::InvalidData("invalid spending restore mark"))
 }
 
 pub(super) fn repair_file_mode(paths: &dyn Paths, path: &Path) {
@@ -329,7 +349,10 @@ pub(super) fn repair_file_mode(paths: &dyn Paths, path: &Path) {
 }
 
 pub(super) fn repair_state_modes(paths: &dyn Paths, state: &Path) -> Result<(), StoreError> {
-    for name in DATABASE_FILES.into_iter().chain([PENDING]) {
+    for name in DATABASE_FILES
+        .into_iter()
+        .chain([PENDING, SPENDING_RESTORED])
+    {
         repair_file_mode(paths, &state.join(name));
     }
     for entry in fs::read_dir(state)? {

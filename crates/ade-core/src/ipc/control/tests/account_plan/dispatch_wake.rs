@@ -6,6 +6,7 @@ use super::*;
 mod failed_read;
 mod in_settings;
 mod late_press;
+mod restored_key;
 mod stop_after_question;
 
 const BRIEF: &str = "Check the example and write the findings";

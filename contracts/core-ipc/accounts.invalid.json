@@ -2706,6 +2706,38 @@
           "account_id": "019c0000-0000-7000-8000-000000000001"
         }
       }
+    },
+    {
+      "name": "account spending is only denominated in US dollars",
+      "ref": "accounts.schema.json#/$defs/spending_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.spending_set",
+        "op_id": "019c0000-0000-7000-8000-000000000002",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "expected_revision": 0,
+          "on": true,
+          "limit": {
+            "amount_minor": 2000,
+            "currency": "EUR",
+            "period": "month"
+          },
+          "confirm_spend": true
+        }
+      }
+    },
+    {
+      "name": "a successful spending change includes the account",
+      "ref": "accounts.schema.json#/$defs/spending_set_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {}
+      }
     }
   ]
 }

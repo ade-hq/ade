@@ -25,6 +25,12 @@ export function KeyControls(props: {
   ref?: (element: HTMLElement) => void;
 }) {
   const vendor = keyVendorInfo[props.client];
+  const spendingOff = () => {
+    const spending = props.account.spending;
+    if (spending?.replaced) return strings.core.unusable.key_spending_replaced;
+    if (spending?.restored) return strings.core.unusable.key_spending_restored;
+    return text.spendingOff;
+  };
   const action = createAction(props.core);
   const [replace, setReplace] = createSignal(false);
   const [confirmRemove, setConfirmRemove] = createSignal(false);
@@ -171,7 +177,7 @@ export function KeyControls(props: {
               modelsUnavailable={catalogue()?.catalog?.error === "unsupported"}
             />
             <Show when={!replace()}>
-              <p class="muted account-key-spending-note">{text.spendingOff}</p>
+              <p class="muted account-key-spending-note">{spendingOff()}</p>
             </Show>
           </Show>
           <Show when={!replace() && !confirmRemove()}>
