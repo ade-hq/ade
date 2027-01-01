@@ -1299,15 +1299,18 @@ fn mounting_restart() -> MountingRestart {
                 .canonicalize(&common.as_path().join("worktrees/sandbox"))
                 .unwrap();
             let tree = Uuid::now_v7().to_string();
+            // Seen after `git worktree add`: an older time makes reconciliation replace the row.
+            let seen = chrono::Utc::now().timestamp_millis();
             db.execute(
-                "INSERT INTO worktrees (id, project_id, path, canonical_path, file_id, admin_dir, location, origin, branch, state, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?3, ?4, ?5, 'sibling', 'ade', 'sandbox-fixture', 'ready', 1, 1)",
+                "INSERT INTO worktrees (id, project_id, path, canonical_path, file_id, admin_dir, location, origin, branch, state, created_at, updated_at, seen_at)
+                 VALUES (?1, ?2, ?3, ?3, ?4, ?5, 'sibling', 'ade', 'sandbox-fixture', 'ready', 1, ?6, ?6)",
                 params![
                     tree,
                     project,
                     canonical.as_str(),
                     paths.file_id(canonical.as_path()).unwrap().as_str(),
                     admin.as_str(),
+                    seen,
                 ],
             )
             .unwrap();
