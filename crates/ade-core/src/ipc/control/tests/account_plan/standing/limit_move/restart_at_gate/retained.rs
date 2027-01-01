@@ -1252,6 +1252,85 @@ async fn recovery_starts_the_worker_while_the_queue_is_held(between_the_looks: b
     drop(peer);
 }
 
+/// ADE-1246: the worker that its recovery started has stopped again before the queue looks. The
+/// task is not refused with it. It keeps its place, bound to the stopped worker, and the queue's
+/// next due try starts that worker once with the brief, on the account where it last ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_keeps_its_place_when_the_recovered_worker_has_stopped_again() {
+    let mut queued = QueuedTask::stopped_without_room_and(true).await;
+    let task = queued.task.as_str().unwrap().to_owned();
+    let scene = &mut queued.scene;
+    let service = scene.core.service();
+    let start = service.pty.park_before_dispatch_pass(&task);
+    assert!(
+        start.parks_within(Duration::from_secs(15)),
+        "the queue never came back to the held task"
+    );
+    std::thread::sleep(Duration::from_millis(2));
+    under_lock(&scene.core, || {
+        scene.pair.second.reading(&scene.core, 20, scene.reset);
+    });
+    let recovered = scene
+        .core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the recovery never started the stopped worker");
+    assert_resume(&recovered, &scene.pair.second, &scene.role.launch);
+    let back = json!({"id": scene.role.terminal["id"], "generation": 2});
+    wait("the generation of the recovery", || {
+        terminal_generation(&scene.core, &scene.role.terminal, 2)
+    })
+    .await;
+    let peer = verified_claude(&scene.core, &back, &recovered, true).await;
+    // From here only the queue may start the worker: its recovery is switched off, and then its
+    // client ends by itself.
+    let saved = store(&scene.core)
+        .lock()
+        .unwrap()
+        .recovery_policy(scene.role_id())
+        .unwrap()
+        .expect("the policy that was switched on");
+    let off = json!({"role_id": scene.role.id, "on_reboot": false, "on_crash": false,
+        "on_reset": false, "authority": "ade", "expect_revision": saved.revision});
+    ok(&scene.owner.req("role.recovery.set", off).await);
+    tests_hook::tree(&service.pty, scene.id())
+        .signal(Signal::Terminate)
+        .unwrap();
+    wait("the end of the recovered worker", || {
+        let ended = store(&scene.core)
+            .lock()
+            .unwrap()
+            .generation(scene.id(), 2)
+            .unwrap()?;
+        ended.ended_at.map(|_| ())
+    })
+    .await;
+    drop(peer);
+    assert_no_launch(&scene.core);
+
+    // The queue's own start now finds a later generation that no longer runs.
+    start.open();
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(1500) {
+        let entry = queued.entry().await;
+        assert_ne!(
+            entry["state"], "refused",
+            "the task was refused with the worker that stopped again: {entry}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let launch = queued.starts().await;
+    let scene = &queued.scene;
+    assert_resume(&launch, &scene.pair.second, &recovered);
+    assert!(
+        launch.args.last().unwrap().contains(BOUND_BRIEF),
+        "{:?}",
+        launch.args
+    );
+    queued.admitted_once().await;
+    assert_eq!(queued.scene.generations(), [1, 2, 3]);
+}
+
 /// ADE-1143: the move that the queue made for the task gives up, since the moved worker never
 /// answers on the other account. The worker stays stopped. The task is not refused and no letter
 /// stands in for it: it keeps its place with the limit and its time, bound to the stopped worker,
