@@ -537,8 +537,7 @@ fn an_adopted_home_keeps_the_one_server_handed_over_and_reports_the_other() {
     let scratch = machine.root.join("scratch");
     let plan = claude_scratch(&scratch);
     let plain = machine.plain(Client::ClaudeCode);
-    let sidecar = machine
-        .home()
+    let sidecar = PathBuf::from(canonical_text(&machine, &machine.home()))
         .join(".claude.json")
         .to_string_lossy()
         .into_owned();
@@ -1132,15 +1131,19 @@ fn the_adopted_manifest_records_live_hashes_of_the_handed_over_targets() {
     let plain = machine.plain(Client::ClaudeCode);
     put(&plain.root, "CLAUDE.md", "mine\n");
     put(&machine.home(), ".claude.json", CLAUDE_JSON);
-    let home = machine.home().to_string_lossy().into_owned();
+    let home = PathBuf::from(canonical_text(&machine, &machine.home()));
+    let adopted_home = PathBuf::from(canonical_text(&machine, &plain.root));
     let handed = vec![
         HandedTarget {
-            id: TargetId::file(format!("{home}/.claude/CLAUDE.md")),
+            id: TargetId::file(adopted_home.join("CLAUDE.md").to_string_lossy()),
             kind: TargetKind::File,
             scope: Scope::AdoptedHome,
         },
         HandedTarget {
-            id: TargetId::key(format!("{home}/.claude.json"), &["mcpServers", "alpha"]),
+            id: TargetId::key(
+                home.join(".claude.json").to_string_lossy(),
+                &["mcpServers", "alpha"],
+            ),
             kind: TargetKind::Key,
             scope: Scope::PlainHomeSidecar,
         },
@@ -1171,7 +1174,7 @@ fn the_adopted_manifest_records_live_hashes_of_the_handed_over_targets() {
 
     // A target that is not there cannot be recorded.
     let missing = vec![HandedTarget {
-        id: TargetId::file(format!("{home}/.claude/rules/none.md")),
+        id: TargetId::file(adopted_home.join("none.md").to_string_lossy()),
         kind: TargetKind::File,
         scope: Scope::AdoptedHome,
     }];
