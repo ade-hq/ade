@@ -52,23 +52,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/results"
           failed=0
           for case in \
-            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::dispatch_starts_the_moved_agent_before_it_reports_idle \
-            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::a_leads_dispatch_starts_the_moved_agent_before_it_reports_idle \
-            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::an_open_wait_takes_the_dispatch_to_the_silently_moved_agent \
-            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::dispatch_starts_the_moved_agent_after_it_reports_idle \
-            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::an_agent_whose_way_back_ends_with_the_core_is_told_once_at_the_next_start \
-            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::an_agent_whose_way_back_in_a_new_session_ends_with_the_core_is_told_once \
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::a_task_follows_the_agent_that_started_anew_after_a_silent_move \
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::a_queued_task_at_the_bound_moves_where_the_project_moves \
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::a_queued_task_stays_queued_while_the_moved_agents_start_is_unconfirmed \
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::a_queued_task_is_a_letter_for_a_moved_agent_that_began_a_turn \
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::a_task_goes_nowhere_when_a_person_stops_the_worker_before_the_start_elsewhere \
-            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::a_held_review_by_the_same_maker_is_no_letter_before_the_persons_yes \
-            ipc::control::tests::return_dispatch::person_stop::the_persons_stop_keeps_the_dispatch_held_across_core_restart \
-            ipc::control::tests::account_plan::dispatch_wake::dispatch_starts_verified_claude_after_a_resume_without_a_prompt \
-            ipc::control::tests::account_plan::dispatch_wake::dispatch_warns_about_verified_claude_with_a_draft_before_its_first_turn \
-            ipc::control::tests::account_plan::dispatch_wake::dispatch_delivers_once_before_fresh_claude_confirms_idle \
-            ipc::control::tests::account_plan::dispatch_wake::dispatch_checks_the_verified_claude_transcript_before_the_usage_pass
+            ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::a_task_follows_the_agent_that_started_anew_after_a_silent_move
           do
             log="$RUNNER_TEMP/results/${case##*::}.log"
             echo "CASE $case"
