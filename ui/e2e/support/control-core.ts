@@ -716,6 +716,11 @@ export type ControlSetup = {
   recordTerminalLists?: boolean;
   terminals?: Common_Terminal[];
   /**
+   * `account.resolve` answers as the core does without a role or a project
+   * preference: the client's default account, else `no_account`.
+   */
+  resolveNoAccount?: true;
+  /**
    * What `agent.start` and `agent.relaunch` answer, in order. Without it the
    * bridge refuses both. The requests are recorded with the control ones.
    * `held` refuses an account on hold until that moment (pick.md, holds).
@@ -1861,6 +1866,27 @@ function controlBridge(setup: BridgeSetup) {
       case "worktree.list":
         return reply(id, { worktrees: mainFolders(args.project_id) });
       case "account.resolve":
+        if (setup.resolveNoAccount) {
+          // accounts/mod.rs: the client's default, or `no_account` with the client and, when it
+          // has accounts that nobody made the default, `no_default`.
+          const own = (setup.accounts ?? []).filter(
+            (item) => item.client === args.client,
+          );
+          const chosen = own.find((item) => item.is_default);
+          if (chosen)
+            return reply(id, {
+              account: chosen,
+              binding: {
+                account_id: chosen.id,
+                client: chosen.client,
+                resolved_by: "client_default",
+              },
+            });
+          return refuse(id, "no_account", {
+            client: args.client,
+            ...(own.length ? { reason: "no_default" } : {}),
+          });
+        }
         if (!setup.fullLimit?.refusesResolve) break;
         if (setup.fullLimit.noDefault)
           return refuse(id, "no_account", {
