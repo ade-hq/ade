@@ -581,8 +581,11 @@ export function ProjectPage(props: {
           );
         }, null);
       };
-      const finish = (step?: () => void) => {
-        enter?.stop();
+      const finish = (
+        step?: () => void,
+        { keepChoosingEnter = false } = {},
+      ) => {
+        if (!keepChoosingEnter) enter?.stop();
         if (step) {
           if (ticket) ticket.act(step);
           else step();
@@ -628,7 +631,9 @@ export function ProjectPage(props: {
           return finish(open);
         const choosingEnter = sawBusy ? enter?.state() : undefined;
         if (choosingEnter === "down") return wait();
-        if (choosingEnter === "held") return finish(open);
+        // The choosing Enter can repeat while openRole waits to focus Start.
+        if (choosingEnter === "held")
+          return finish(open, { keepChoosingEnter: true });
         finish(() => pressStart(start, role.key));
       };
       requestAnimationFrame(look);

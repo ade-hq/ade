@@ -344,6 +344,7 @@ function onInput(event: Event) {
     event.preventDefault();
     return;
   }
+  if (enter) enter.waitingForStart = false;
   arrival.armed = false;
   arrival.inputs += 1;
 }
