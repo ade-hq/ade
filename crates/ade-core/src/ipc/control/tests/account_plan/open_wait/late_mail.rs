@@ -6,7 +6,7 @@ use super::{super::dispatch_wake::terminal_call, *};
 use crate::{
     pty::tests_hook::{Gate, park_at},
     store::{
-        Change,
+        Change, EpisodeState,
         tasks::{Notice, PlainNotice},
     },
     wire::tasks::{TaskHolder, TaskMailDeliveryState, TaskMailKind, TaskNotice, TaskNoticeEvent},
@@ -354,12 +354,12 @@ async fn late_ci_notices_resume_a_persons_silent_claude_continue_once() {
     assert_eq!(replacement.input_bytes.load(Ordering::Acquire), 0);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn late_ci_mail_resumes_a_silently_restored_claude_pm() {
-    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-    let mut owner = mailbox_window(&core).await;
-    let pair = Pair::claude(&core, &mut owner, false).await;
-    let (first, first_peer, launch) = silent_claude_pm(&core, &mut owner, &pair, false).await;
+async fn restore_silent_claude_pm(
+    core: &mut Core,
+    owner: &mut Client,
+    pair: &Pair,
+) -> (Value, Client, Launch, Client) {
+    let (first, first_peer, launch) = silent_claude_pm(core, owner, pair, false).await;
     let closed = owner
         .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
         .await;
@@ -371,28 +371,43 @@ async fn late_ci_mail_resumes_a_silently_restored_claude_pm() {
         service.pty.test_park_periodic_gate_checks();
         service.pty.test_queue_turn_gates();
     });
-    let mut restored_window = mailbox_window(&core).await;
-    let restored = last_launch(&core);
+    let restored_window = mailbox_window(core).await;
+    let restored = last_launch(core);
     assert_resume(&restored, &pair.first, &launch);
     assert_eq!(first_message(&restored), None);
     let terminal = wait("the restored generation", || {
-        terminal_generation(&core, &first["terminal"], 2)
+        terminal_generation(core, &first["terminal"], 2)
     })
     .await;
-    let mut peer = verified_claude(&core, &terminal, &restored, true).await;
-    idle(&core, &mut peer, &terminal, &restored).await;
-    let binding = adapter(&core, &terminal).unwrap();
+    let mut peer = verified_claude(core, &terminal, &restored, true).await;
+    idle(core, &mut peer, &terminal, &restored).await;
+    let binding = adapter(core, &terminal).unwrap();
     assert_eq!(binding["brought_back"], true);
     assert_eq!(binding["binding"]["state"], "waiting_input");
     assert!(binding["last_prompt_submit"].is_null());
     assert!(binding["turn"]["end"].is_null());
     assert_eq!(restored.input_bytes.load(Ordering::Acquire), 0);
-    let role = first["role"]["id"].as_str().unwrap();
-    assert!(queued_ids(&core, role).is_empty());
-    establish_quiet(&core, &terminal);
+    assert!(queued_ids(core, first["role"]["id"].as_str().unwrap()).is_empty());
+    (
+        json!({"role":first["role"],"terminal":terminal}),
+        restored_window,
+        restored,
+        peer,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_resumes_a_silently_restored_claude_pm() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, mut restored_window, restored, _peer) =
+        restore_silent_claude_pm(&mut core, &mut owner, &pair).await;
+    let terminal = &source["terminal"];
+    let role = source["role"]["id"].as_str().unwrap();
+    establish_quiet(&core, terminal);
     let queued = queue_ci_notices(&core, &pair.project, role, 1);
-    regular_look(&core, &terminal, 2);
-    let source = json!({"role":first["role"],"terminal":terminal});
+    regular_look(&core, terminal, 2);
     let (tab, resumed) = replacement(
         &core,
         &mut restored_window,
@@ -415,6 +430,186 @@ async fn late_ci_mail_resumes_a_silently_restored_claude_pm() {
     expect_no_launch(&core.launches);
     assert_live_source(&core, &tab, &resumed.session);
     assert_eq!(resumed.input_bytes.load(Ordering::Acquire), 0);
+}
+
+fn record_claude_background_note(launch: &Launch) {
+    // The client wrote this to its transcript without submitting a model request.
+    let row = json!({
+        "type":"user","timestamp":timestamp(now()),"sessionId":launch.session,
+        "uuid":Uuid::now_v7(),"promptId":Uuid::now_v7(),"version":"2.1.358",
+        "origin":{"kind":"task-notification"},"promptSource":"system","rowSource":"harness",
+        "queueTranscriptOnly":true,"queueSkipAttachments":true,
+        "message":{"role":"user","content":"Background shell command didn't finish before the previous session ended"}
+    });
+    append_claude_transcript_entry(launch, &row);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_resumes_a_silent_claude_pm_after_a_background_note() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, mut window, restored, _peer) =
+        restore_silent_claude_pm(&mut core, &mut owner, &pair).await;
+    let terminal = &source["terminal"];
+    let role = source["role"]["id"].as_str().unwrap();
+    record_claude_background_note(&restored);
+    establish_quiet(&core, terminal);
+    let queued = queue_ci_notices(&core, &pair.project, role, 1);
+    regular_look(&core, terminal, 2);
+    let (tab, resumed) = replacement(
+        &core,
+        &mut window,
+        &source,
+        &restored,
+        &pair.first,
+        1,
+        "silent window restore after the Claude background note",
+    )
+    .await;
+    let _replacement_peer =
+        take_late_letters(&core, &mut window, &source, &tab, &resumed, &queued).await;
+    expect_no_launch(&core.launches);
+    assert_live_source(&core, &tab, &resumed.session);
+    assert_eq!(resumed.input_bytes.load(Ordering::Acquire), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typing_after_a_claude_background_note_preserves_a_silent_pm_and_its_letter() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, mut window, restored, _peer) =
+        restore_silent_claude_pm(&mut core, &mut owner, &pair).await;
+    let terminal = &source["terminal"];
+    let role = source["role"]["id"].as_str().unwrap();
+    record_claude_background_note(&restored);
+    input(&mut window, terminal, "eA==").await;
+    wait(
+        "the live Claude process received the one typed character",
+        || (restored.input_bytes.load(Ordering::Acquire) == 1).then_some(()),
+    )
+    .await;
+    establish_quiet(&core, terminal);
+    let queued = queue_ci_notices(&core, &pair.project, role, 1);
+    regular_look(&core, terminal, 2);
+    expect_no_launch(&core.launches);
+    assert_live_source(&core, terminal, &restored.session);
+    assert_eq!(queued_ids(&core, role), queued);
+    let row = listed_mailbox_pm(&mut window, &source).await;
+    assert_eq!(row["waits"]["reason"], "unread", "{row}");
+    assert_eq!(row["unread_mail_count"], 1, "{row}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_wakes_a_confirmed_claude_pm_while_recovery_is_still_watching() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (first, mut peer, launch) = silent_claude_pm(&core, &mut owner, &pair, false).await;
+    let role = first["role"]["id"].as_str().unwrap();
+    let original = &first["terminal"];
+    reboot_policy(&mut owner, &first).await;
+    // A completed turn with no standing wait returns silently through the real recovery writer.
+    turn(&mut peer, original, &launch, None).await;
+    ended(&core, original, 1).await;
+    drop(peer);
+    core.restart_with(|service| {
+        service.pty.test_park_periodic_gate_checks();
+        service.pty.test_queue_turn_gates();
+    });
+    let mut window = mailbox_window(&core).await;
+    let restored = last_launch(&core);
+    assert_resume(&restored, &pair.first, &launch);
+    assert_eq!(first_message(&restored), None);
+    let terminal = wait("the silent recovery generation", || {
+        terminal_generation(&core, original, 2)
+    })
+    .await;
+    let mut peer = verified_claude(&core, &terminal, &restored, true).await;
+    idle(&core, &mut peer, &terminal, &restored).await;
+    watched(&core, 2).await;
+    let binding = adapter(&core, &terminal).unwrap();
+    assert_eq!(binding["binding"]["state"], "waiting_input");
+    assert!(binding["last_prompt_submit"].is_null());
+    assert!(binding["turn"]["end"].is_null());
+    assert!(queued_ids(&core, role).is_empty());
+    record_claude_background_note(&restored);
+    establish_quiet(&core, &terminal);
+    let queued = queue_ci_notices(&core, &pair.project, role, 1);
+    let episode_id = {
+        let shared = core.service().store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        let episode = store
+            .open_episode(role)
+            .unwrap()
+            .expect("recovery still owns the watch");
+        assert_eq!(episode.cause, RecoveryCause::Reboot);
+        assert_eq!(episode.state, EpisodeState::Watching);
+        assert_eq!(episode.target_generation, Some(2));
+        assert!(episode.confirmed_at.is_some());
+        assert!(episode.closed_at.is_none());
+        episode.id
+    };
+    let stopped = ReleaseOnDrop::at(STOPPED, &terminal);
+    regular_look(&core, &terminal, 2);
+    stopped.reached(STOPPED).await;
+    // Let the recovery writer see the ended source before the mail successor is admitted.
+    let service = core.service();
+    let passes = service.recovery.passes_begun();
+    wait(
+        "a recovery pass between the stop and the mail successor",
+        || {
+            crate::supervisor::duty::tick(&service);
+            (service.recovery.passes_begun() > passes && service.recovery.try_writer().is_some())
+                .then_some(())
+        },
+    )
+    .await;
+    drop(stopped);
+    let source = json!({"role":first["role"],"terminal":terminal});
+    let (tab, resumed) = replacement(
+        &core,
+        &mut window,
+        &source,
+        &restored,
+        &pair.first,
+        1,
+        "confirmed silent return with its recovery episode still watching",
+    )
+    .await;
+    let _replacement_peer =
+        take_late_letters(&core, &mut window, &source, &tab, &resumed, &queued).await;
+    expect_no_launch(&core.launches);
+    assert_live_source(&core, &tab, &resumed.session);
+    assert_eq!(resumed.input_bytes.load(Ordering::Acquire), 0);
+    let db = core.db();
+    let superseded: u32 = db
+        .query_row(
+            "SELECT count(*) FROM recovery_history
+             WHERE episode_id = ?1 AND kind = 'cancelled' AND reason = 'superseded'",
+            [&episode_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(superseded, 1);
+    let attempts: u32 = db
+        .query_row(
+            "SELECT attempts FROM recovery_episodes WHERE id = ?1 AND closed_at IS NOT NULL",
+            [&episode_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(attempts, 1, "recovery must not launch a second time");
+    let notices: u32 = db
+        .query_row(
+            "SELECT count(*) FROM recovery_history
+             WHERE episode_id = ?1 AND kind IN ('failed', 'owner_notice', 'pm_notice')",
+            [&episode_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(notices, 0, "superseding recovery must not report a failure");
 }
 
 async fn assert_manual_mail(owner: &mut Client, source: &Value, count: usize) {

@@ -460,8 +460,8 @@ impl Manager {
         drop(wait);
         if late_mail
             || (adapter.binding.client == AccountClient::Codex
-                && adapter.binding.state == AdapterState::WaitingInput
-                && stands(adapter))
+                && (adapter.binding.session.verification == AdapterVerification::Pending
+                    || (adapter.binding.state == AdapterState::WaitingInput && stands(adapter))))
         {
             self.look_for_late_mail(service, store, &session, &process, adapter, at);
         }

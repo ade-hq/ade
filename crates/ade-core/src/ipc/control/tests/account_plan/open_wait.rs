@@ -325,6 +325,206 @@ async fn brought_back(core: &mut Core, peer: Client) -> (Launch, Option<String>)
     (launch, message)
 }
 
+fn record_claude_user_entry(launch: &Launch, text: &str) {
+    let row = json!({"type":"user","timestamp":timestamp(now()),"sessionId":launch.session,
+        "uuid":Uuid::now_v7(),"message":{"role":"user","content":text}});
+    append_claude_transcript_entry(launch, &row);
+}
+
+fn append_claude_transcript_entry(launch: &Launch, row: &Value) {
+    use std::io::Write as _;
+
+    let mut record = fs::OpenOptions::new()
+        .append(true)
+        .open(transcript(launch))
+        .unwrap();
+    writeln!(record, "{row}").unwrap();
+}
+
+async fn begin_recovery_test_turn(
+    core: &Core,
+    peer: &mut Client,
+    terminal: &Value,
+    launch: &Launch,
+    prompt: &str,
+) {
+    record_claude_user_entry(launch, prompt);
+    hook(
+        peer,
+        terminal,
+        "UserPromptSubmit",
+        json!({"hook_event_name":"UserPromptSubmit","session_id":launch.session,"prompt":prompt}),
+    )
+    .await;
+    wait("the new turn is running before the restart cuts it", || {
+        let state = adapter(core, terminal)?;
+        (state["binding"]["state"] == "running" && state["last_prompt_submit"].is_number())
+            .then_some(())
+    })
+    .await;
+}
+
+fn recovery_continuations(core: &Core, role: &str) -> Vec<(String, i64, String)> {
+    let db = core.db();
+    let mut rows = db
+        .prepare(
+            "SELECT episode_id, to_generation, reason FROM recovery_history
+             WHERE role_id = ?1 AND kind = 'continuation' ORDER BY seq",
+        )
+        .unwrap();
+    rows.query_map([role], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_core_restarts_continue_two_cut_claude_turns_in_one_recovery_episode() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, first) = start_role(&core, &mut owner, &pair, "pm", None).await;
+    let terminal = &started["terminal"];
+    let role = started["role"]["id"].as_str().unwrap();
+    let mut peer = verified_claude(&core, terminal, &first, false).await;
+    reboot_policy(&mut owner, &started).await;
+    begin_recovery_test_turn(
+        &core,
+        &mut peer,
+        terminal,
+        &first,
+        "Investigate the failing build.",
+    )
+    .await;
+
+    let line = format!("{} {}", restart_line(&core), addition(&core));
+    let (second, message) = brought_back(&mut core, peer).await;
+    assert_resume(&second, &pair.first, &first);
+    assert_eq!(message.as_deref(), Some(line.as_str()));
+    let second_tab = json!({"id":terminal["id"],"generation":2});
+    let mut peer = verified_claude(&core, &second_tab, &second, true).await;
+    begin_recovery_test_turn(&core, &mut peer, &second_tab, &second, &line).await;
+    watched(&core, 2).await;
+    let episode = wait("the first continuation was delivered", || {
+        let history = recovery_continuations(&core, role);
+        history
+            .iter()
+            .find(|(_, generation, reason)| *generation == 2 && reason == "delivered")
+            .map(|(episode, _, _)| episode.clone())
+    })
+    .await;
+    let (third, message) = brought_back(&mut core, peer).await;
+    assert_resume(&third, &pair.first, &second);
+    let history = recovery_continuations(&core, role);
+    assert_eq!(
+        message.as_deref(),
+        Some(line.as_str()),
+        "the second cut must carry a new continuation in the same episode: {history:?}",
+    );
+    record_claude_user_entry(&third, &line);
+    let third_tab = json!({"id":terminal["id"],"generation":3});
+    let _peer = verified_claude(&core, &third_tab, &third, true).await;
+    watched(&core, 3).await;
+    wait("the second continuation was delivered", || {
+        recovery_continuations(&core, role)
+            .iter()
+            .any(|(_, generation, reason)| *generation == 3 && reason == "delivered")
+            .then_some(())
+    })
+    .await;
+    assert_eq!(
+        recovery_continuations(&core, role),
+        [(2, "sent"), (2, "delivered"), (3, "sent"), (3, "delivered")]
+            .map(|(generation, reason)| (episode.clone(), generation, reason.to_owned())),
+    );
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_launch_that_fails_before_run_delivers_the_cut_continuation_once() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_retry_ms = 600000\nrecovery_tick_ms = 50\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, source) = start_role(&core, &mut owner, &pair, "pm", None).await;
+    let terminal = &started["terminal"];
+    let id = terminal["id"].as_str().unwrap();
+    let role = started["role"]["id"].as_str().unwrap();
+    let mut peer = verified_claude(&core, terminal, &source, false).await;
+    reboot_policy(&mut owner, &started).await;
+    begin_recovery_test_turn(
+        &core,
+        &mut peer,
+        terminal,
+        &source,
+        "Investigate the failing build.",
+    )
+    .await;
+    drop(peer);
+    let settings = core
+        .service()
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("agents")
+        .join(id)
+        .join("2");
+    fs::write(&settings, "prevent generation two from preparing settings").unwrap();
+    core.restart();
+    let episode = wait("the admitted attempt failed before Run", || {
+        let shared = core.service().store_handle()?;
+        let store = shared.lock().unwrap();
+        let ended = store.generation(id, 2).unwrap()?;
+        let episode = store.open_episode(role).unwrap()?;
+        (ended.end_reason == Some(crate::store::EndReason::SpawnFailed)
+            && episode.state == crate::store::EpisodeState::Waiting
+            && episode.attempts == 1)
+            .then_some(episode.id)
+    })
+    .await;
+    assert_no_launch(&core);
+    assert_eq!(
+        recovery_continuations(&core, role),
+        [(episode.clone(), 2, "sent".to_owned())]
+    );
+    fs::remove_file(settings).unwrap();
+    assert_eq!(
+        core.db()
+            .execute(
+                "UPDATE recovery_episodes SET due_at = 0 WHERE id = ?1 AND state = 'waiting'",
+                [&episode],
+            )
+            .unwrap(),
+        1,
+    );
+    crate::supervisor::duty::tick(&core.service());
+    let retried = last_launch(&core);
+    assert_resume(&retried, &pair.first, &source);
+    let line = format!("{} {}", restart_line(&core), addition(&core));
+    assert_eq!(first_message(&retried), Some(line.as_str()));
+    record_claude_user_entry(&retried, &line);
+    let tab = json!({"id":id,"generation":3});
+    let _peer = verified_claude(&core, &tab, &retried, true).await;
+    watched(&core, 3).await;
+    wait("the first actual Run delivers the line", || {
+        (recovery_continuations(&core, role).len() == 3).then_some(())
+    })
+    .await;
+    assert_eq!(
+        recovery_continuations(&core, role),
+        [(2, "sent"), (3, "sent"), (3, "delivered")].map(|(generation, reason)| (
+            episode.clone(),
+            generation,
+            reason.to_owned()
+        )),
+    );
+    assert_no_launch(&core);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_tells_a_lead_whose_ended_turn_had_a_wait_and_each_restart_costs_one_turn() {
     let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

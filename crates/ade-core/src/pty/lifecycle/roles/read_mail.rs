@@ -62,6 +62,12 @@ pub(super) enum MailInput {
     Codex(WakeInput, Option<i64>),
 }
 
+pub(super) enum MailSource {
+    Terminal,
+    Codex,
+    SilentCodex(i64),
+}
+
 /// The same live client must still own the session and must have no work or input to lose.
 /// An inbox delivery or a newly opened wait settles the press on the original generation.
 pub(super) fn source(
@@ -84,7 +90,7 @@ pub(super) fn source(
         role,
         row,
         (args.expect_generation, args.read_mail.as_deref(), account),
-        false,
+        MailSource::Terminal,
     )?
     else {
         return Ok(None);
@@ -112,11 +118,22 @@ pub(super) fn source_for(
     role: &AdapterRole,
     row: &TerminalRecord,
     (generation, session_id, account_id): (u64, Option<&str>, Option<&str>),
-    codex: bool,
+    source: MailSource,
 ) -> Result<Option<MailInput>> {
     expect_generation(row.generation, Some(generation))?;
-    let binding = verified_binding(role)?;
-    if binding.id.as_deref() != session_id || binding.client != role.client {
+    let codex = !matches!(source, MailSource::Terminal);
+    let silent_at = match source {
+        MailSource::SilentCodex(at) => Some(at),
+        _ => None,
+    };
+    let live_binding = silent_at
+        .is_none()
+        .then(|| verified_binding(role))
+        .transpose()?;
+    let matches_binding = |binding: &AdapterSession| {
+        binding.id.as_deref() == session_id && binding.client == role.client
+    };
+    if live_binding.is_some_and(|binding| !matches_binding(binding)) {
         return Err(not_resumable("session_mismatch"));
     }
     let account = store
@@ -158,6 +175,13 @@ pub(super) fn source_for(
         return Err(crate::pty::rest::refused(false));
     }
     super::super::handovers::refuse(store, &role.id)?;
+    let binding = if let Some(at) = silent_at {
+        crate::pty::unread::pristine_codex_mail(&process, &adapter, at)
+            .filter(|binding| matches_binding(binding))
+            .ok_or_else(|| crate::pty::rest::refused(false))?
+    } else {
+        live_binding.ok_or_else(internal)?
+    };
     check_lease(store, role, row, binding, true)?;
     if crate::agents::waits::unread_letters(store, &role.id)
         .map_err(store_failure)?
@@ -181,9 +205,10 @@ pub(super) fn source_for(
             json!({"reason": "queued_input"}),
         ));
     }
-    if adapter.binding.state != AdapterState::WaitingInput
-        || adapter.binding.session.id != binding.id
-        || adapter.binding.session.verification != AdapterVerification::Verified
+    if (silent_at.is_none()
+        && (adapter.binding.state != AdapterState::WaitingInput
+            || adapter.binding.session.id != binding.id
+            || adapter.binding.session.verification != AdapterVerification::Verified))
         || (!codex && (!process.at_rest(&adapter, last_write) || !process.deaf(&adapter)))
         || process.managed_busy()
         || process.has_owed_observations()
@@ -204,10 +229,13 @@ pub(super) fn source_for(
             || (adapter.turn.end.is_none() && input.person != 0)
             || !crate::pty::return_stop::codex_between_turns(&adapter)
             || adapter.carried().is_some()
-            || !matches!(
-                process.left_by_turns(&[]),
-                crate::agents::turn_end::Left::Nothing
-            )
+            // The process comparison starts at the first turn report. The silent source
+            // already proves there has been no first turn, including a carried turn.
+            || (silent_at.is_none()
+                && !matches!(
+                    process.left_by_turns(&[]),
+                    crate::agents::turn_end::Left::Nothing
+                ))
             || process.ownership_waits()
             || process.gate_pending.load(Ordering::Acquire)
         {

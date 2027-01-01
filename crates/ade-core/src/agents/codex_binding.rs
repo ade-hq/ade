@@ -372,6 +372,30 @@ pub(crate) fn last_turn_done(state: &Generation) -> Option<bool> {
     }))
 }
 
+/// A turn begun by this generation after the launch line, using only its part of the rollout.
+/// A shutdown's interrupted turn is still unfinished work.
+pub(crate) fn cut_turn_after(state: &Generation, sent_at: i64) -> bool {
+    if state.binding.state != AdapterState::Ended {
+        return false;
+    }
+    let cut =
+        || {
+            let bound = bound_at(state)?;
+            let ended = parse_limit_timestamp(&state.binding.state_since)?;
+            let rollout = rollout_state_through(&bound_path(state)?, ended)?;
+            let began = rollout.began?;
+            Some(
+                began > bound.max(sent_at)
+                    && (rollout.shown == AdapterState::Running
+                        || matches!(rollout.end, Some((TurnOutcome::Interrupted, _))))
+                    && state.turn.end.as_ref().is_none_or(|end| {
+                        end.at < began || end.outcome == TurnOutcome::Interrupted
+                    }),
+            )
+        };
+    cut() == Some(true)
+}
+
 pub(crate) fn running_now(state: &Generation) -> bool {
     bound_rollout(state).is_some_and(|rollout| rollout.shown == AdapterState::Running)
 }
@@ -946,6 +970,89 @@ mod tests {
         let start = parse_limit_timestamp("2026-12-11T00:00:01.000Z");
         assert_eq!(began(&[&started, &limited]), start);
         assert_eq!(began(&[&limited]), None);
+    }
+
+    const CUT_LINE_AT: i64 = 1_797_000_000_010;
+    const CUT_END_AT: i64 = CUT_LINE_AT + 10;
+
+    fn cut_rollout(records: &[(i64, &str, &str)]) -> (tempfile::TempDir, Generation, PathBuf) {
+        use crate::supervisor::timestamp;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let path = sessions.join("rollout-2026-12-11T00-00-00-s-1.jsonl");
+        let header = json!({"type": "session_meta", "payload": {"id": "s-1"}});
+        let mut text = format!("{header}\n");
+        for (at, kind, turn) in records {
+            let row = json!({"type": "event_msg", "timestamp": timestamp(*at), "payload": {
+                "type": kind, "turn_id": turn
+            }});
+            text.push_str(&format!("{row}\n"));
+        }
+        std::fs::write(&path, text).unwrap();
+
+        let mut state = generation();
+        state.home = dir.path().to_path_buf();
+        state.binding.session.id = Some("s-1".into());
+        state.binding.session.verification = AdapterVerification::Verified;
+        state.binding.session.bound_at = Some(Some(timestamp(CUT_LINE_AT - 5)));
+        state.binding.state = AdapterState::Ended;
+        state.binding.state_since = timestamp(CUT_END_AT);
+        (dir, state, path)
+    }
+
+    #[test]
+    fn a_codex_turn_still_running_when_the_generation_ended_was_cut() {
+        let (_dir, state, _) = cut_rollout(&[(CUT_LINE_AT + 2, "task_started", "own")]);
+        assert!(cut_turn_after(&state, CUT_LINE_AT));
+    }
+
+    #[test]
+    fn a_codex_turn_interrupted_at_shutdown_was_cut() {
+        let (_dir, mut state, _) = cut_rollout(&[
+            (CUT_LINE_AT + 2, "task_started", "own"),
+            (CUT_END_AT, "turn_aborted", "own"),
+        ]);
+        state
+            .turn
+            .ended(CUT_END_AT, TurnOutcome::Interrupted, None, Named::default());
+        assert!(cut_turn_after(&state, CUT_LINE_AT));
+    }
+
+    #[test]
+    fn a_completed_codex_turn_was_not_cut() {
+        let (_dir, state, _) = cut_rollout(&[
+            (CUT_LINE_AT + 2, "task_started", "own"),
+            (CUT_END_AT - 1, "task_complete", "own"),
+        ]);
+        assert!(!cut_turn_after(&state, CUT_LINE_AT));
+    }
+
+    #[test]
+    fn a_codex_turn_started_before_the_line_was_not_cut_after_it() {
+        let (_dir, state, _) = cut_rollout(&[(CUT_LINE_AT - 1, "task_started", "own")]);
+        assert!(!cut_turn_after(&state, CUT_LINE_AT));
+    }
+
+    #[test]
+    fn a_codex_turn_started_by_the_successor_is_outside_the_ended_generation() {
+        let (_dir, state, _) = cut_rollout(&[(CUT_END_AT + 1, "task_started", "successor")]);
+        assert!(!cut_turn_after(&state, CUT_LINE_AT));
+    }
+
+    #[test]
+    fn a_running_codex_generation_has_no_cut_turn() {
+        let (_dir, mut state, _) = cut_rollout(&[(CUT_LINE_AT + 2, "task_started", "own")]);
+        state.binding.state = AdapterState::Running;
+        assert!(!cut_turn_after(&state, CUT_LINE_AT));
+    }
+
+    #[test]
+    fn an_unreadable_codex_rollout_cannot_prove_a_cut_turn() {
+        let (_dir, state, path) = cut_rollout(&[(CUT_LINE_AT + 2, "task_started", "own")]);
+        std::fs::write(path, b"{\"type\":\"session_meta\"").unwrap();
+        assert!(!cut_turn_after(&state, CUT_LINE_AT));
     }
 
     #[test]

@@ -203,7 +203,7 @@ impl crate::pty::Running {
 impl Manager {
     /// Whether the agent of `generation` was at rest when it was stopped for a successor that is
     /// not stored yet. `None` when it was not stopped for one.
-    fn replaced(&self, terminal: &str, generation: u64) -> Option<bool> {
+    pub(crate) fn replaced(&self, terminal: &str, generation: u64) -> Option<bool> {
         let session = self.get(terminal)?;
         let replaced = *session.replaced.lock().expect("PTY successor poisoned");
         replaced

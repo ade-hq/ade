@@ -148,13 +148,19 @@ impl DispatchReadiness {
     }
 }
 
-fn before_first_turn(process: &Running, adapter: &Generation) -> bool {
+fn no_first_turn(adapter: &Generation) -> bool {
     !adapter.prompt_passed()
         && adapter.last_input().is_none()
         && !adapter.began_turn()
         && adapter.turn.end.is_none()
-        && process.writer.owner_input().position == 0
-        && process.writer.resting_since(None)
+}
+
+fn before_first_turn(process: &Running, adapter: &Generation) -> bool {
+    no_first_turn(adapter) && no_dispatch_input(process)
+}
+
+fn no_dispatch_input(process: &Running) -> bool {
+    process.writer.owner_input().position == 0 && process.writer.resting_since(None)
 }
 
 pub(super) fn verified_resume_source(adapter: &Generation) -> Option<&AdapterSession> {
@@ -170,19 +176,42 @@ pub(super) fn verified_resume_source(adapter: &Generation) -> Option<&AdapterSes
     })
 }
 
-pub(super) fn pristine(process: &Running, adapter: &Generation) -> Option<DispatchIdle> {
+fn pristine_binding(adapter: &Generation) -> Option<&AdapterSession> {
     if adapter.binding.session.verification != AdapterVerification::Pending
-        || (idle_since(process, adapter).is_none() && adapter.carried().is_none())
-        || !before_first_turn(process, adapter)
+        || !no_first_turn(adapter)
     {
         return None;
     }
-    let prior = verified_resume_source(adapter)?;
+    verified_resume_source(adapter)
+}
+
+pub(super) fn pristine(process: &Running, adapter: &Generation) -> Option<DispatchIdle> {
+    let prior = pristine_binding(adapter)?;
+    if (idle_since(process, adapter).is_none() && adapter.carried().is_none())
+        || !no_dispatch_input(process)
+    {
+        return None;
+    }
     Some(DispatchIdle {
         position: 0,
         binding: prior.clone(),
         last_write: None,
     })
+}
+
+/// Codex mail checks the narrower person mark under the writer lock. Terminal reports can
+/// advance the dispatch position without a person touching the resumed generation.
+pub(super) fn pristine_codex_mail<'a>(
+    process: &Running,
+    adapter: &'a Generation,
+    at: i64,
+) -> Option<&'a AdapterSession> {
+    if adapter.binding.client != AccountClient::Codex
+        || !idle_since(process, adapter).is_some_and(|since| at.saturating_sub(since) >= BOUND_MS)
+    {
+        return None;
+    }
+    pristine_binding(adapter)
 }
 
 impl Unwoken {

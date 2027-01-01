@@ -20,6 +20,7 @@ use std::{
     time::Duration,
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 #[path = "fixtures/real_client.rs"]
@@ -385,6 +386,80 @@ fn linked_history(
         rollout = Some(path);
     }
     rollout.unwrap()
+}
+
+#[test]
+#[ignore = "needs the official Codex build and Bubblewrap; codex-real.yml runs it"]
+fn codex_silent_resume_stays_pending_through_passive_terminal_reports() {
+    let mut bench = Bench::start();
+    let project = bench.core.project("silent-resume");
+    let started = bench.core.write(
+        "agent.start",
+        json!({"project_id":project,"role":{"key":"pm","title":"PM"},
+            "client":"codex","account_id":bench.account,"prompt":"Begin",
+            "profile":{"permission":"full"}}),
+    );
+    let first = bench.turn(started, 1);
+    let id = &first.started["terminal"]["id"];
+    let stopped = json!({"role_id":first.started["role"]["id"],
+        "expect_generation":first.started["terminal"]["generation"]});
+    bench.core.write("agent.stop", stopped.clone());
+    let mut resume = stopped;
+    resume["session"] = json!("resume");
+    let resumed = bench.core.write("agent.relaunch", resume);
+    let generation = &resumed["terminal"]["generation"];
+    assert_eq!(resumed["terminal"]["id"], *id);
+
+    let ready = bench
+        .core
+        .until("the resumed Codex has painted its conversation", |core| {
+            core.screen(id)
+                .contains("the stand-in's answer")
+                .then(|| core.tab(id))
+        });
+    assert_eq!(ready["generation"], *generation);
+    assert_eq!(ready["agent"]["session"]["id"], first.session);
+    assert_eq!(ready["agent"]["session"]["verification"], "pending");
+    assert_eq!(bench.record(&first.session), (vec![first.rights], 1));
+
+    let attached = bench.core.read(
+        "terminal.attach",
+        json!({"terminal_id":id,"mode":"control"}),
+    );
+    let stream = &attached["stream"];
+    bench.core.read(
+        "terminal.resize",
+        json!({"stream":stream,"expect_generation":generation,
+        "cols":112,"rows":36}),
+    );
+    for report in ["\x1b[I", "\x1b[?4;5R", "\x1b[O"] {
+        let written = bench.core.read(
+            "terminal.input",
+            json!({"stream":stream,
+            "expect_generation":generation,"data":STANDARD.encode(report)}),
+        );
+        assert_eq!(written["written"], report.len());
+    }
+    let repainted = bench
+        .core
+        .until("Codex has repainted after the resize", |core| {
+            let tab = core.tab(id);
+            (tab["seq_head"] != ready["seq_head"]).then_some(tab)
+        });
+    assert_eq!(repainted["generation"], *generation);
+    assert_eq!(repainted["state"], "running");
+    assert_eq!(repainted["agent"]["session"]["verification"], "pending");
+    let (turns, ended) = bench.record(&first.session);
+    assert_eq!(
+        (turns.len(), ended),
+        (1, 1),
+        "the resume and reports open no turn"
+    );
+
+    bench.core.read("terminal.detach", json!({"stream":stream}));
+    bench.core.types(id, "Continue the proof.\r");
+    let after_input = bench.turn(resumed, 2);
+    assert_eq!(after_input.session, first.session);
 }
 
 #[test]

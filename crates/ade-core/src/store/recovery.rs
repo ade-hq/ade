@@ -558,6 +558,7 @@ impl Store {
             &self.connection,
             "SELECT s.to_generation, s.at, EXISTS (SELECT 1 FROM recovery_history d
                  WHERE d.role_id = s.role_id AND d.episode_id = s.episode_id
+                   AND d.to_generation = s.to_generation AND d.seq > s.seq
                    AND d.kind = 'continuation' AND d.reason = 'delivered')
              FROM recovery_history s
              WHERE s.role_id = ?1 AND s.episode_id = ?2

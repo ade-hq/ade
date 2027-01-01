@@ -119,7 +119,11 @@ impl WakeLine {
                     (line, context),
                     (Self::Choice { .. }, WakeContext::Question { .. })
                 );
-            return u64::from(!(certain && (empty || matches!(line, Self::SlashWord))));
+            return u64::from(
+                !(certain
+                    && (empty
+                        || matches!((line, context), (Self::SlashWord, WakeContext::Rest { .. })))),
+            );
         }
 
         *self = match (*self, bytes, context) {
