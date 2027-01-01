@@ -33,11 +33,25 @@ pub(crate) fn in_brief(
             Some(steps) => steps.critical_apart(store, project, judged)?,
             None => false,
         };
-    Ok(text::step(&Told {
+    let text = text::step(&Told {
         judged,
         reader,
         checks,
         critical_apart,
+    });
+    Ok(text.map(|mut text| {
+        use crate::wire::strictness::StrictnessStep::{Careful, Maximum, Usual};
+        if judged
+            .step
+            .as_ref()
+            .is_some_and(|step| matches!(step.step, Usual | Careful | Maximum))
+        {
+            let max = task
+                .max_review_rounds
+                .unwrap_or(judged.policy.max_review_rounds);
+            text.push_str(&format!("\nThis task has up to {max} review rounds."));
+        }
+        text
     }))
 }
 
@@ -119,7 +133,7 @@ fn of_role(
     let source = unread
         .then(|| policy::source_of(service, &registered))
         .flatten();
-    let (judged, reader, critical_apart) = {
+    let (judged, reader, critical_apart, head) = {
         let store = store.lock().expect("store poisoned");
         let (policy, _) = policy::load(&store, &registered, source.as_ref())?;
         let steps = Steps::over(&store, project, policy).map_err(failed)?;
@@ -127,16 +141,23 @@ fn of_role(
             ControlSet::Worker | ControlSet::Reviewer => work(&store, role, starts)?,
             _ => None,
         };
-        let (judged, reader) = if let Some((task, purpose)) = work {
-            let task = store.task(&TaskRef::Id { task_id: task }).map_err(failed)?;
-            let judged = steps.of(&store, &task.ok_or_else(internal)?);
+        let (judged, reader, head) = if let Some((task, purpose)) = work {
+            let task = store
+                .task(&TaskRef::Id { task_id: task })
+                .map_err(failed)?
+                .ok_or_else(internal)?;
+            let judged = steps.of(&store, &task);
             let reader = match purpose {
                 TaskPurpose::Review => Reader::Reviewer,
                 _ => Reader::Worker,
             };
-            (judged.map_err(failed)?, reader)
+            (judged.map_err(failed)?, reader, task.summary.head)
         } else if let Some(reader) = folder_reader(set) {
-            (folder(&store, &steps, worktree).map_err(failed)?, reader)
+            (
+                folder(&store, &steps, worktree).map_err(failed)?,
+                reader,
+                None,
+            )
         } else {
             return Ok(None);
         };
@@ -144,9 +165,9 @@ fn of_role(
             && steps
                 .critical_apart(&store, project, &judged)
                 .map_err(failed)?;
-        (judged, reader, critical_apart)
+        (judged, reader, critical_apart, head)
     };
-    let checks = !judged.asks_for_all_checks() || policy::checks_readable(service, &registered);
+    let checks = checks(service, &registered, &judged, head.as_deref());
     Ok(text::step(&Told {
         judged: &judged,
         reader,
@@ -183,7 +204,7 @@ fn work(
 /// Whether the checks can be read that the step of a task asks for, for its brief. True where it
 /// asks for none.
 pub(crate) fn checks_of_task(service: &Service, store: &Mutex<Store>, task: &str) -> bool {
-    let registered = {
+    let (registered, judged, head) = {
         let store = store.lock().expect("store poisoned");
         let reference = TaskRef::Id {
             task_id: task.into(),
@@ -191,15 +212,39 @@ pub(crate) fn checks_of_task(service: &Service, store: &Mutex<Store>, task: &str
         let Ok(Some(task)) = store.task(&reference) else {
             return true;
         };
-        match super::judge(&store, &task) {
-            Ok(Some(judged)) if judged.asks_for_all_checks() => {
-                store.project(&task.summary.project_id)
-            }
-            _ => return true,
-        }
+        let Ok(Some(judged)) = super::judge(&store, &task) else {
+            return true;
+        };
+        (
+            store.project(&task.summary.project_id),
+            judged,
+            task.summary.head,
+        )
     };
     match registered {
-        Ok(Some(project)) => policy::checks_readable(service, &project),
+        Ok(Some(project)) => checks(service, &project, &judged, head.as_deref()),
         _ => true,
     }
+}
+
+fn checks(
+    service: &Service,
+    project: &crate::store::ProjectRecord,
+    judged: &InForce,
+    head: Option<&str>,
+) -> bool {
+    use crate::wire::strictness::StrictnessStep::{Careful, Maximum};
+    if !judged.asks_for_all_checks() {
+        return true;
+    }
+    if judged
+        .step
+        .as_ref()
+        .is_some_and(|step| matches!(step.step, Careful | Maximum))
+    {
+        return !policy::origin_has_no_ci(service, project)
+            && !head
+                .is_some_and(|head| service.ci_receipts.known_no_merge_checks(&project.id, head));
+    }
+    policy::checks_readable(service, project)
 }

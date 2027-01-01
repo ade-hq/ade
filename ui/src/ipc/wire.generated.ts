@@ -3802,6 +3802,7 @@ export type Common_task_result = {
 };
 
 export type Common_task_update_args = {
+  allow_review_round?: Common_TaskReviewGrant;
   board?: Common_TaskBoardPatch;
   board_before_id?: Common_Uuid7 | null;
   parent_id?: Common_Uuid7 | null;
@@ -3892,6 +3893,8 @@ export type Common_sprint_complete_args = {
 };
 
 export type Common_task_dispatch_args = {
+  review_part?: Common_TaskReviewPartId;
+  review_plan?: Common_TaskReviewPartSpec[];
   task_id: Common_Uuid7;
   to: Common_TaskHolder;
   purpose: "lead" | "work" | "review";
@@ -3910,6 +3913,7 @@ export type Common_task_return_args = {
 };
 
 export type Common_task_recall_args = {
+  split_round?: true;
   assignment_id?: Common_Uuid7;
   queued_dispatch_id?: Common_Uuid7;
   why: Common_TaskText;
@@ -5121,6 +5125,8 @@ export type Common_ControlStart = {
 };
 
 export type Common_task_assign_args = {
+  review_part?: Common_TaskReviewPartId;
+  review_plan?: Common_TaskReviewPartSpec[];
   task_id: Common_Uuid7;
   purpose: "lead" | "work" | "review";
   note?: Common_TaskText;
@@ -6495,6 +6501,10 @@ export type Common_TaskSummary = {
   report_id: Common_Uuid7 | null;
   stacked_on: Common_Uuid7 | null;
   review: {
+    hold?: Common_TaskReviewHold;
+    opening?: Common_Timestamp;
+    round_granted?: boolean;
+    parts?: Common_TaskReviewProgress;
     rounds_used: number;
     max_rounds: number;
     verdict: "approve" | "changes" | null;
@@ -6567,6 +6577,7 @@ export type Common_TaskEvent = {
     | "raised"
     | "head_changed"
     | "review_submitted"
+    | "review_split_called_off"
     | "finding_resolved"
     | "fix_verified"
     | "same_maker_allowed"
@@ -6580,6 +6591,7 @@ export type Common_TaskEvent = {
   by: Common_TaskActor;
   at: Common_Timestamp;
   data: {
+    allow_review_round?: Common_TaskReviewGrant;
     queued_dispatch?: Common_TaskQueuedDispatch;
     board?: Common_TaskBoard;
     comment?: Common_TaskCommentBody;
@@ -6656,6 +6668,12 @@ export type Common_TaskUnreadDispatch = {
   resume_by_owner: boolean;
 };
 
+export type Common_TaskReviewGrant = {
+  opening: Common_Timestamp;
+  rounds_used: number;
+  max_rounds: number;
+};
+
 export type Common_TaskCommentBody = string;
 
 export type Common_Sprint = {
@@ -6691,6 +6709,14 @@ export type Common_SprintStayingTask = {
   title: string;
   status: Common_TaskBoardStatus;
   reason: "done" | "archived";
+};
+
+export type Common_TaskReviewPartId = string;
+
+export type Common_TaskReviewPartSpec = {
+  id: Common_TaskReviewPartId;
+  scope: string;
+  paths: string[];
 };
 
 export type Common_TaskText = string;
@@ -8666,6 +8692,24 @@ export type Common_TaskBoard = {
 
 export type Common_TaskPurpose = "plan" | "lead" | "work" | "review";
 
+export type Common_TaskReviewHold = {
+  reviewer?: {
+    holder: Common_TaskHolder;
+    assignment_id: Common_Uuid7;
+    purpose: Common_TaskPurpose;
+  };
+  split_assignment_id?: Common_Uuid7;
+  parts_left?: number;
+  previous_approval?: boolean;
+};
+
+export type Common_TaskReviewProgress = {
+  round: number;
+  declared: number;
+  submitted: number;
+  can_continue?: boolean;
+};
+
 export type Common_TaskCiStanding = {
   state: "not_started" | "no_change" | "approval";
   check: string;
@@ -8710,6 +8754,8 @@ export type Common_TaskActor =
     };
 
 export type Common_TaskAssignment = {
+  budget_round?: number;
+  part?: Common_TaskReviewPart;
   id: Common_Uuid7;
   task_id: Common_Uuid7;
   parent_id: Common_Uuid7 | null;
@@ -8730,6 +8776,8 @@ export type Common_TaskAssignment = {
 };
 
 export type Common_TaskReviewReceipt = {
+  budget_round?: number;
+  part?: Common_TaskReviewPart;
   id: Common_Uuid7;
   task_id: Common_Uuid7;
   assignment_id: Common_Uuid7;
@@ -9037,6 +9085,7 @@ export type Common_TaskMergeCheckItem = {
   state: "pass" | "fail" | "pending" | "not_required";
   reason: string | null;
   evidence: {
+    review_hold?: Common_TaskReviewHold;
     receipt_ids?: Common_Uuid7[];
     commits?: Common_CommitId[];
     detail?: string;
@@ -9539,6 +9588,14 @@ export type Common_ControlSameMaker = {
   title: string;
   vendors: Common_TaskVendor[];
   why: string;
+};
+
+export type Common_TaskReviewPart = {
+  id: Common_TaskReviewPartId;
+  scope: string;
+  paths: string[];
+  position: number;
+  total: number;
 };
 
 export type Common_TaskSubject =

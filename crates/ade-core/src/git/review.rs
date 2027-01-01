@@ -1,4 +1,4 @@
-use std::{ffi::OsString, path::Path};
+use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
 use super::{GitRunner, run_git_read, runner::git_failure};
 use crate::wire::common::Error;
@@ -110,4 +110,46 @@ pub(crate) fn review_diff(
         diff.paths.push(String::from_utf8_lossy(path).into_owned());
     }
     Ok(diff)
+}
+
+/// Git records both modes and object IDs for each changed path.
+pub(crate) type ReviewManifest = BTreeMap<String, String>;
+
+pub(crate) fn review_manifest(
+    git: &GitRunner,
+    path: &Path,
+    base: &str,
+    head: &str,
+) -> Result<ReviewManifest, Error> {
+    let args = [
+        "diff",
+        "--raw",
+        "-z",
+        "--no-abbrev",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-relative",
+        "--ignore-submodules=none",
+        base,
+        head,
+        "--",
+    ];
+    let bytes = run_git_read(git, path, &args.map(OsString::from))?.checked()?;
+    if bytes.is_empty() {
+        return Ok(ReviewManifest::new());
+    }
+    let invalid = || git_failure("Git returned an invalid review path");
+    let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+    let mut fields = text.strip_suffix('\0').ok_or_else(invalid)?.split('\0');
+    let mut manifest = ReviewManifest::new();
+    while let Some(record) = fields.next() {
+        let path = fields
+            .next()
+            .filter(|path| !path.is_empty())
+            .ok_or_else(invalid)?;
+        if !record.starts_with(':') || manifest.insert(path.into(), record.into()).is_some() {
+            return Err(invalid());
+        }
+    }
+    Ok(manifest)
 }

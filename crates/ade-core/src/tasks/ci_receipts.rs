@@ -495,6 +495,10 @@ impl Reader {
         self.show_ci(store, task)
     }
 
+    pub(crate) fn known_no_merge_checks(&self, project: &str, head: &str) -> bool {
+        self.has_no_checks(&Target::new(project, head, TaskWaitForChecks::Merge))
+    }
+
     /// By the last reading of the commit.
     fn has_no_checks(&self, target: &Target) -> bool {
         let silent = self.silent.lock().expect("CI memory poisoned");

@@ -43,7 +43,7 @@ pub(super) enum Write {
         client: Option<AccountClient>,
         launch: Launch,
         dialogue: bool,
-        task: Option<(String, tasks::Assignment)>,
+        task: Option<(String, Box<tasks::Assignment>)>,
     },
     Relaunch {
         name: String,
@@ -105,6 +105,8 @@ impl Write {
                         "--continues",
                         "--cause",
                         "--same-maker",
+                        "--review-part",
+                        "--review-plan",
                     ],
                     &["--main", "--dialogue"],
                 )?;
@@ -159,14 +161,21 @@ impl Write {
                     .map(|key| {
                         Ok::<_, Failure>((
                             key.to_owned(),
-                            tasks::Assignment::parse(&options, saved_checkout)?,
+                            Box::new(tasks::Assignment::parse(&options, saved_checkout)?),
                         ))
                     })
                     .transpose()?;
                 if task.is_none()
-                    && ["--for", "--continues", "--cause", "--same-maker"]
-                        .iter()
-                        .any(|flag| options.has(flag))
+                    && [
+                        "--for",
+                        "--continues",
+                        "--cause",
+                        "--same-maker",
+                        "--review-part",
+                        "--review-plan",
+                    ]
+                    .iter()
+                    .any(|flag| options.has(flag))
                 {
                     return Err(Failure::usage("Assignment flags require --task"));
                 }

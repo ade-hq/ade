@@ -46,6 +46,7 @@ import {
   MessagesBody,
   RequestBody,
   ReviewLogBody,
+  ReviewRoundPermission,
   TaskActions,
   TaskPart,
   asksOwner,
@@ -304,13 +305,20 @@ function CheckResults(props: { task: Task; checks: Checks | null }) {
   );
 }
 
+function reviewVerdict(task: Task) {
+  const verdict = task.rounds?.verdict;
+  return verdict === undefined ? lastVerdict(task.reviewLog) : verdict;
+}
+
 /** The folded line of each part on a phone. */
 function partLines(session: TeamSession, task: Task) {
   const log = task.reviewLog ?? legacyLog(task);
-  const verdict = lastVerdict(task.reviewLog);
-  const rounds = task.reviewLog
-    ? task.reviewLog.entries.filter((entry) => entry.kind === "review").length
-    : (task.review?.round ?? 0);
+  const verdict = reviewVerdict(task);
+  const rounds =
+    task.rounds?.used ??
+    (task.reviewLog
+      ? task.reviewLog.entries.filter((entry) => entry.kind === "review").length
+      : (task.review?.round ?? 0));
   const failing = failingItems(task.merge);
   const lastMessage = task.messages.at(-1);
   return {
@@ -333,10 +341,13 @@ function partLines(session: TeamSession, task: Task) {
             rounds,
             verdict
               ? detail.verdictOf[verdict]
-              : task.review
+              : !task.rounds?.partPlan && task.review
                 ? detail.verdict[task.review.verdict]
                 : "",
             openBlocking(log ?? undefined),
+            task.rounds?.partPlan
+              ? detail.partPlan(task.rounds.partPlan, task.rounds.max)
+              : undefined,
           ),
     checks: task.ciStanding
       ? detail.standing.short[task.ciStanding.state]
@@ -399,7 +410,7 @@ function firstAttention(session: TeamSession, task: Task): PartName {
   if (holderProblem(session, task, Date.now())) return "path";
   if (asksOwner(session, task)) return "messages";
   const log = task.reviewLog ?? legacyLog(task) ?? undefined;
-  if (lastVerdict(task.reviewLog) === "changes" || openBlocking(log) > 0)
+  if (reviewVerdict(task) === "changes" || openBlocking(log) > 0)
     return "review";
   if (
     task.checks?.status === "failed" ||
@@ -428,7 +439,7 @@ function TaskParts(props: {
   );
   const lines = () => partLines(props.session, props.task);
   const log = () => props.task.reviewLog;
-  const verdict = () => lastVerdict(log());
+  const verdict = () => reviewVerdict(props.task);
   return (
     <div class="task-detail-grid" data-phone={phone() ? "" : undefined}>
       <div class="task-main">
@@ -553,13 +564,14 @@ function TaskParts(props: {
           class="task-review"
           title={detail.review}
           summary={lines().review}
+          foldedSummary={props.task.rounds?.partPlan !== undefined}
           badge={
             verdict()
               ? {
                   tone: verdict() === "approve" ? "ok" : "danger",
                   label: detail.verdictOf[verdict() ?? "approve"],
                 }
-              : props.task.review
+              : !props.task.rounds?.partPlan && props.task.review
                 ? {
                     tone: verdictTone[props.task.review.verdict],
                     label: detail.verdict[props.task.review.verdict],
@@ -586,11 +598,18 @@ function TaskParts(props: {
             }
           >
             {(shown) => (
-              <ReviewLogBody
-                session={props.session}
-                task={props.task}
-                log={shown()}
-              />
+              <>
+                <ReviewRoundPermission
+                  session={props.session}
+                  task={props.task}
+                />
+                <ReviewLogBody
+                  actionable={props.active && !props.single}
+                  session={props.session}
+                  task={props.task}
+                  log={shown()}
+                />
+              </>
             )}
           </Show>
         </TaskPart>
@@ -624,7 +643,12 @@ function TaskParts(props: {
           }}
           open={first === "merge"}
         >
-          <MergeBody session={props.session} merge={props.task.merge} />
+          <MergeBody
+            session={props.session}
+            merge={props.task.merge}
+            taskId={props.task.id}
+            actionable={props.active && !props.single}
+          />
           <Show
             when={
               props.active &&
@@ -638,6 +662,7 @@ function TaskParts(props: {
             {(actions) => (
               <TaskMergeApproval
                 actions={actions()}
+                session={props.session}
                 task={props.task}
                 TaskInspection={props.TaskInspection}
               />

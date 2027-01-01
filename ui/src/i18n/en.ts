@@ -4095,6 +4095,7 @@ export const en = {
         head_changed: "Updated commit",
         dispatch_queued: "Queued dispatch",
         dispatch_settled: "Settled dispatch",
+        review_split_called_off: "Split review called off",
         review_submitted: "Submitted review",
         finding_resolved: "Resolved finding",
         fix_verified: "Verified fix",
@@ -4274,11 +4275,60 @@ export const en = {
       },
       rounds: "Review rounds",
       roundOf: (round: number) => `Round ${numbers.format(round)}`,
+      roundWithParts: (round: number, max: number, parts: number) =>
+        `Round ${numbers.format(round)} of ${numbers.format(max)}, ${numbers.format(parts)} ${parts === 1 ? "part" : "parts"}`,
+      reviewPart: (round: number, part: number, total: number, scope: string) =>
+        `Round ${numbers.format(round)}, part ${numbers.format(part)} of ${numbers.format(total)} · ${scope}`,
+      reviewHold: {
+        whole: (name: string) =>
+          `${name} is still reviewing this task. Wait for their answer or recall the reviewer.`,
+        part: (name: string) =>
+          `${name} is reviewing this part. Wait for their answer or recall the reviewer.`,
+        count: (count: number) =>
+          count === 1
+            ? "1 part left to review."
+            : `${numbers.format(count)} parts left to review.`,
+        unassigned:
+          "Nobody is reviewing the remaining parts yet. Wait until a reviewer gets them, or call off the split review.",
+        recall: "Recall reviewer",
+        callOff: "Call off split review",
+        keepReview: "Keep the review",
+        calledOff: "Split review called off",
+        consequence:
+          "The answers stay in the history. If this same commit was approved as a whole before, that approval counts again. If not, the task needs a new review.",
+        needsReview:
+          "The answers stay in the history. The task needs a new review.",
+      },
+      reviewAttempt: "Review attempt",
+      reviewNoAnswer: "no answer",
+      roundLimit: (used: number, max: number) =>
+        `Review rounds: ${numbers.format(used)}, limit ${numbers.format(max)}. Another one needs your permission.`,
+      allowRound: "Allow one more round",
+      roundAllowed: "One more round allowed.",
+      partPlan: (
+        {
+          round,
+          declared,
+          submitted,
+        }: { round: number; declared: number; submitted: number },
+        max: number,
+      ) =>
+        [
+          `Round ${numbers.format(round)} of ${numbers.format(max)}, ${numbers.format(declared)} ${declared === 1 ? "part" : "parts"}`,
+          ...(submitted < declared
+            ? [`${numbers.format(declared - submitted)} left to review`]
+            : []),
+        ].join(" · "),
       roundsUsed: (used: number, max: number) =>
         `rounds in this opening: ${numbers.format(used)} of ${numbers.format(max)}`,
-      reviewLine: (rounds: number, verdict: string, open: number) =>
+      reviewLine: (
+        rounds: number,
+        verdict: string,
+        open: number,
+        plan?: string,
+      ) =>
         [
-          `rounds: ${numbers.format(rounds)}`,
+          plan ?? `rounds: ${numbers.format(rounds)}`,
           verdict,
           ...(open > 0 ? [`open blocking: ${numbers.format(open)}`] : []),
         ]
@@ -4420,12 +4470,16 @@ export const en = {
         no_branch: "no branch",
         dirty: "unsaved changes in the working folder",
         none: "no review yet",
+        review_in_progress: "review still in progress",
+        parts_pending: "review parts still pending",
         stale: "review for an older commit",
         changes: "review requests changes",
         other_content: "what merged is not what was approved",
-        same_role: "the reviewer wrote the task",
-        same_vendor: "a model from the same provider",
-        unknown_vendor: "the model's provider is unknown",
+        same_role: "the reviewer did the task, another one is needed",
+        same_vendor:
+          "the reviewer is from the same provider, one from another is needed",
+        unknown_vendor:
+          "the reviewer's provider is unknown, one from a known, different provider is needed",
         open: "findings not settled",
         unnamed: "not every file named in the report",
         found: "an AI signature in a commit",
@@ -5591,13 +5645,13 @@ export const en = {
         draft: "No tests and no code review: built and started means done.",
         fast: "No tests. Another agent reads the code once.",
         usual:
-          "Tests and a review by another agent, for money and data by a model from another provider.",
+          "Tests and a review by another agent, for money and data by a model from another provider. Up to two rounds for ordinary work and four for money and data.",
         usualOneMaker:
-          "Tests and a review by another agent. Money and data are reviewed by the same model that wrote the code.",
+          "Tests and a review by another agent. Money and data are reviewed by the same model that wrote the code. Up to two rounds for ordinary work and four for money and data.",
         careful:
-          "All tests before the merge, and a model from another provider reviews every task.",
+          "A model from another provider reviews the task. Up to two rounds, or four for money and data.",
         maximum:
-          "Like Careful, but models from two providers review separately.",
+          "Careful's rules for money and data. Up to four rounds, with one reviewer from another provider.",
         own: "You set up the review yourself in “Merging”.",
       },
       long: {
@@ -5605,13 +5659,13 @@ export const en = {
           "No tests, and nobody reviews the code. Built and started means done.",
         fast: "No tests. One other agent reads the code once, and the author opens the result.",
         usual:
-          "Tests for its own change. Another agent reads the code, and where it touches money or data, a model from another provider. Asks before what cannot be undone.",
+          "Tests for its own change. Another agent reads the code, and where it touches money or data, a model from another provider. Asks before what cannot be undone. Up to two rounds for ordinary work and four for money and data.",
         usualOneMaker:
-          "Tests for its own change. Another agent reads the code. Money and data are reviewed by the same model that wrote the code: the project has no other. Asks before what cannot be undone.",
+          "Tests for its own change. Another agent reads the code. Money and data are reviewed by the same model that wrote the code: the project has no other. Asks before what cannot be undone. Up to two rounds for ordinary work and four for money and data.",
         careful:
-          "Test first, then code, and all tests before the merge. A model from another provider reviews every task. A plan first for something big.",
+          "The agent runs tests for the change. For money and data, it writes the test first and compares checksums. CI runs the whole suite. Without CI, the agent runs it once. A model from another provider reviews each task. Up to two rounds, or four for money and data. Large changes start with a plan.",
         maximum:
-          "Like Careful, and models from two providers review every task separately.",
+          "Every task follows Careful's rules for money and data. One reviewer from another provider, up to four rounds.",
         own: "You set up the review yourself in “Merging”.",
       },
       /** A project with one agent: nobody reviews its work. */
@@ -5620,14 +5674,12 @@ export const en = {
         fast: "No tests. The agent opens the result itself.",
         usual: "Tests for its own change. Asks before what cannot be undone.",
         careful:
-          "Test first, then code, and all tests at the end. A plan first for something big.",
-        maximum:
-          "Like Careful, and the agent compares the finished result itself.",
+          "The agent runs tests for the change. For money and data, it writes the test first and compares checksums. CI runs the whole suite. Without CI, the agent runs it once. Large changes start with a plan.",
+        maximum: "Every task follows Careful's rules for money and data.",
         own: "You set up the review yourself in “Merging”.",
       },
       needsMakerAlone: "Needs an account from another provider",
       onlyMaker: (maker: string) => `The project has only ${maker} models now.`,
-      soon: "Coming: adehq cannot run two separate reviews yet.",
       blocked: (step: string, why: string) =>
         `“${step}” cannot be chosen yet. ${why}`,
       notChosen: "Not chosen",

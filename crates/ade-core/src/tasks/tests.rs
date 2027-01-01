@@ -429,7 +429,7 @@ fn result(response: &Value) -> &Value {
     &response["result"]
 }
 
-fn add_account(database: &Path, project: &str, id: &str, client: &str, position: i64) {
+pub(super) fn add_account(database: &Path, project: &str, id: &str, client: &str, position: i64) {
     let connection = Connection::open(database).unwrap();
     connection.execute(
         "INSERT INTO accounts (id, client, label, kind, home_path, home_canonical, home_file_id,

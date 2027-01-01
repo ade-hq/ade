@@ -27,7 +27,7 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   role start KEY [--as SET] [--title TEXT] (--worktree WORKTREE | --main)
     [--client CLIENT] [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT] [--sandbox off|worktree]
     [--dialogue] [--brief FILE]
-    [--task KEY --for work|review [--continues ROLE --cause CAUSE] [--same-maker WHY]]
+    [--task KEY --for work|review [--continues ROLE --cause CAUSE] [--same-maker WHY] [--review-part ID [--review-plan FILE]]]
     For a review, use --task KEY --for review. The reviewer set is automatic.
     The project's account plan gives the client, the account and the model. Add --client in a
     project without a plan, when a person named the client, and always beside --account or --model:
@@ -86,7 +86,7 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   sprint preview UUID --to UUID|backlog
   sprint complete UUID --to UUID|backlog --preview TOKEN
   task dispatch [KEY] --to ROLE|session:NAME --for lead|work|review [--note TEXT]
-    [--continues ROLE --cause limit|exited|replaced] [--same-maker WHY]
+    [--continues ROLE --cause limit|exited|replaced] [--same-maker WHY] [--review-part ID [--review-plan FILE]]
   task return [KEY] --ready|--blocked|--declined --summary TEXT [--head COMMIT] [--report FILE]
     --ready also takes --all-done, or --not-done \"WHAT: WHY\" for each thing left out
   task reassign --from ROLE|session:NAME --to ROLE|session:NAME [KEY...]

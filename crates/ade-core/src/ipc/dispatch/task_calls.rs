@@ -359,6 +359,7 @@ impl Service {
                             })
                             .map_err(|_| internal())?
                             .ok_or_else(internal)?;
+                        summary.step = task.summary.step;
                         task.summary = summary.clone();
                         if task.summary.state == TaskState::Closed {
                             let policy = reviews::policy(&store, &task)?;
@@ -937,6 +938,9 @@ impl Service {
             }
             let mut ready_checkout = None;
             let mut subject = None;
+            let scoped =
+                matches!(request, Request::TaskDispatch(call) if call.args.review_part.is_some());
+            let mut review_manifest = scoped.then(crate::git::ReviewManifest::new);
             let ready_return = match request {
                 Request::TaskReturn(call) => {
                     let assignments = chain::assignments(&store, &task)?;
@@ -974,7 +978,16 @@ impl Service {
                             } else {
                                 Err(internal())
                             };
-                            return Ok((None, Some(tip), review.then_some(reviewed)));
+                            let manifest = if scoped && review {
+                                Some(tasks::review_parts::manifest(
+                                    self,
+                                    Some(checkout),
+                                    Some(reviewed.as_ref().map_err(Clone::clone)?),
+                                )?)
+                            } else {
+                                None
+                            };
+                            return Ok((None, Some(tip), review.then_some(reviewed), manifest));
                         }
                         let ready = match request {
                             Request::TaskReturn(call) => checkout.ready(
@@ -988,7 +1001,7 @@ impl Service {
                             }
                             _ => return Err(internal()),
                         };
-                        Ok((Some(ready), None, None))
+                        Ok((Some(ready), None, None, None))
                     } else if matches!(request, Request::TaskReturn(call) if call.args.head.is_some())
                         && task.summary.worktree_id.is_none()
                     {
@@ -996,7 +1009,7 @@ impl Service {
                     } else if update || review || task.summary.worktree_id.is_some() {
                         Err(returns::git_unavailable())
                     } else {
-                        Ok((None, None, None))
+                        Ok((None, None, None, None))
                     }
                 })();
                 store = shared.lock().expect("store poisoned");
@@ -1019,7 +1032,7 @@ impl Service {
                 {
                     continue;
                 }
-                let (ready, tip, reviewed) = observation?;
+                let (ready, tip, reviewed, manifest) = observation?;
                 if let Some(tip) = tip {
                     let since = store.task_max_event().map_err(|_| internal())?;
                     store
@@ -1030,6 +1043,9 @@ impl Service {
                 }
                 ready_checkout = ready;
                 subject = reviewed.transpose()?;
+                if manifest.is_some() {
+                    review_manifest = manifest;
+                }
             }
             let mut review_pool = None;
             if let Request::TaskDispatch(call) = request
@@ -1099,6 +1115,8 @@ impl Service {
                         note: args.note.clone(),
                         continues: args.continues.clone(),
                         same_maker: args.same_maker.clone(),
+                        review_plan: args.review_plan.clone(),
+                        review_part: args.review_part.clone(),
                     };
                     let returning =
                         tasks::dispatch_queue::returning(&store, role.as_ref(), args.purpose)?;
@@ -1115,6 +1133,7 @@ impl Service {
                             launch: returning.as_ref(),
                             subject,
                             review_pool: review_pool.as_ref(),
+                            review_manifest: review_manifest.as_ref(),
                             checks,
                             at,
                         },
@@ -1370,9 +1389,11 @@ impl Service {
 }
 
 struct ReviewSummaryInputs {
+    round_granted: bool,
     policy: TaskPolicy,
     checkout: Option<returns::Checkout>,
     report: Option<TaskSubject>,
+    assignments: Vec<TaskAssignment>,
 }
 
 impl ReviewSummaryInputs {
@@ -1389,7 +1410,12 @@ impl ReviewSummaryInputs {
             self.checkout.as_ref(),
             self.report,
             &self.policy,
+            &self.assignments,
         );
+        if let Some(review) = &mut task.summary.review {
+            review.opening = Some(crate::supervisor::timestamp(task.opened_at));
+            review.round_granted = self.round_granted;
+        }
     }
 }
 
@@ -1398,7 +1424,10 @@ fn review_inputs(
     task: &crate::store::tasks::TaskRecord,
     journal: &crate::store::tasks::Reviews,
 ) -> Result<Option<ReviewSummaryInputs>, TaskFault> {
-    if journal.latest(task).is_none() {
+    if journal.latest(task).is_none()
+        && journal.latest_plan(task).is_none()
+        && journal.review_hold(task).is_none()
+    {
         return Ok(None);
     }
     let report = if task.summary.report_id.is_some() {
@@ -1406,15 +1435,31 @@ fn review_inputs(
     } else {
         None
     };
+    let policy = reviews::policy(store, task)?;
+    let max = task.max_review_rounds.unwrap_or(policy.max_review_rounds);
+    let round_granted = store
+        .task_review_grant(task, journal.rounds_used, max)
+        .map_err(|_| internal())?
+        .is_some();
     Ok(Some(ReviewSummaryInputs {
-        policy: reviews::policy(store, task)?,
+        round_granted,
+        policy,
         checkout: returns::Checkout::load(store, task, None)?,
         report,
+        assignments: if journal.latest_plan(task).is_some_and(|plan| plan.split())
+            || journal
+                .latest_slot(task)
+                .is_some_and(|slot| slot.called_off)
+        {
+            chain::assignments(store, task)?
+        } else {
+            Vec::new()
+        },
     }))
 }
 
 enum ReviewObservation {
-    Submission(Option<TaskReviewReceiptFiles>, bool),
+    Submission(Option<TaskReviewReceiptFiles>, bool, Option<TaskSubject>),
     Verification(Box<(TaskRecord, TaskMutation, TaskResult)>),
     SameMaker(Pool),
 }
@@ -1497,7 +1542,18 @@ impl Service {
             let mut verification_evidence = None;
             let planned = match request {
                 Request::ReviewSubmit(call) => {
-                    let (_, subject) = reviews::submitting(caller, &task, &list, &call.args.of)?;
+                    let (assignment, subject) =
+                        reviews::submitting(caller, &task, &list, &call.args.of)?;
+                    let slot = if assignment.part.is_some() {
+                        store
+                            .task_review_slots(id, Some(task.opened_at), true)
+                            .map_err(|_| internal())?
+                            .into_iter()
+                            .find(|(id, _)| id == &assignment.id)
+                            .map(|(_, slot)| slot)
+                    } else {
+                        None
+                    };
                     let report = task
                         .summary
                         .report_id
@@ -1506,7 +1562,13 @@ impl Service {
                         .transpose()?
                         .flatten();
                     drop(store);
-                    let files = reviews::files(self, checkout.as_ref(), subject, &call.args.report);
+                    let files = reviews::files(
+                        self,
+                        checkout.as_ref(),
+                        subject,
+                        &call.args.report,
+                        slot.as_ref(),
+                    );
                     let current = reviews::offered(
                         self,
                         checkout.as_ref(),
@@ -1519,11 +1581,23 @@ impl Service {
                         .and_then(|checkout| checkout.path(self).ok())
                         .map(|path| (&self.git, path));
                     let covers = current.as_ref().is_some_and(|current| {
+                        if let Some(slot) = &slot {
+                            return slot.subject == *current
+                                || tasks::review_parts::manifest(
+                                    self,
+                                    checkout.as_ref(),
+                                    Some(current),
+                                )
+                                .is_ok_and(|manifest| {
+                                    matches!(current, TaskSubject::Commit { .. })
+                                        && slot.covers(&manifest, &[])
+                                });
+                        }
                         tasks::coverage::coverage(repo, subject, current)
                             .is_ok_and(|evidence| evidence != tasks::coverage::Coverage::Stale)
                     });
                     store = shared.lock().expect("store poisoned");
-                    files.map(|files| ReviewObservation::Submission(files, covers))
+                    files.map(|files| ReviewObservation::Submission(files, covers, current))
                 }
                 Request::ReviewVerifyFix(call) => {
                     let evidence = reviews::verify_evidence(&store, &task, &call.args)?;
@@ -1585,7 +1659,10 @@ impl Service {
             }
             let mut allowed = None;
             let (mutation, result) = match (request, planned?) {
-                (Request::ReviewSubmit(call), ReviewObservation::Submission(files, covers)) => {
+                (
+                    Request::ReviewSubmit(call),
+                    ReviewObservation::Submission(files, covers, current),
+                ) => {
                     let list = chain::assignments(&store, &task)?;
                     let (mut mutation, result) = reviews::submit(
                         &store,
@@ -1593,7 +1670,7 @@ impl Service {
                         &mut task,
                         &call.args,
                         &list,
-                        (files, covers),
+                        (files, covers, current.as_ref()),
                         now(),
                     )?;
                     *return_stop =

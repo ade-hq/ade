@@ -651,7 +651,8 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture
         .db()
         .execute_batch(
-            "DROP TRIGGER codex_task_starts_remove_project;
+            "ALTER TABLE task_assignments DROP COLUMN review_slot;
+             DROP TRIGGER codex_task_starts_remove_project;
              DROP TRIGGER codex_task_starts_remove_role;
              DROP TABLE codex_task_starts;
              DROP TABLE project_memory_sources;
@@ -728,7 +729,7 @@ fn an_older_store_migrates_with_every_role_off() {
         .unwrap();
     let platform = fixture.machine.another_instance();
     (fixture.core, fixture.connection) = connect(platform, &fixture.machine, &fixture.bin);
-    assert_eq!(fixture.count("PRAGMA user_version"), 50);
+    assert_eq!(fixture.count("PRAGMA user_version"), 51);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM role_recovery"), 0);
     assert!(fixture.role_view(&role).get("recovery").is_none());
 

@@ -7,6 +7,7 @@ import { createDemoTeamSource } from "./demo-team-source";
 import type { HolderStop, HolderWarning } from "./stop";
 import type { TaskJournalActions } from "./task-actions";
 import type {
+  Common_TaskReviewHold,
   Common_Sprint,
   Common_SprintDetails,
   Common_sprint_preview_result,
@@ -197,11 +198,13 @@ export type Coverage =
   /** `commit` is null for an earlier report. */
   | { kind: "stale"; commit: string | null };
 
-/** One independent review round. */
+/** One submitted review receipt. */
 export interface ReviewRound {
   kind: "review";
   id: string;
   round: number;
+  budgetRound?: number;
+  part?: { position: number; total: number; scope: string };
   reviewer: Party;
   makers: Maker[];
   verdict: "approve" | "changes";
@@ -214,6 +217,15 @@ export interface ReviewRound {
   findingIds: string[];
   /** Changed files the report does not name; null for a report. */
   unnamed: string[] | null;
+}
+
+/** An assignment that ended without submitting a verdict. */
+export interface ReviewWithoutAnswer {
+  kind: "no_answer";
+  id: string;
+  reviewer: Party;
+  at: string;
+  scope?: string;
 }
 
 /** The lead's own check of a fix, between rounds (tasks.md 5.2). */
@@ -243,7 +255,7 @@ export interface FindingRecord {
 
 export interface ReviewLog {
   /** Rounds and the lead's checks in the order they happened. */
-  entries: (ReviewRound | FixCheck)[];
+  entries: (ReviewRound | FixCheck | ReviewWithoutAnswer)[];
   findings: FindingRecord[];
   maxRounds: number;
 }
@@ -327,6 +339,7 @@ export const mergeItemNames = [
 export type MergeItemName = (typeof mergeItemNames)[number];
 
 export interface MergeItem {
+  reviewHold?: Common_TaskReviewHold;
   name: MergeItemName;
   state: "pass" | "fail" | "pending" | "not_required";
   reason: string | null;
@@ -440,7 +453,16 @@ export interface Task {
   /** What looks wrong about a holder that runs (tasks.md 2.4). */
   holderWarning?: HolderWarning | null;
   /** The review round now and the limit, for the board's row. */
-  rounds?: { used: number; max: number } | null;
+  rounds?: {
+    used: number;
+    max: number;
+    opening?: string;
+    roundGranted?: boolean;
+    needsNewRound?: boolean;
+    partPlan?: { round: number; declared: number; submitted: number };
+    hold?: Common_TaskReviewHold;
+    verdict?: "approve" | "changes" | null;
+  } | null;
   /** The record's parts beyond the board's row are read when it opens. */
   partial?: boolean;
   /** How a closed task ended. */
@@ -670,6 +692,7 @@ export type TeamChange =
   | { kind: "ready"; ready: boolean };
 
 export interface BoardActions {
+  mayAllowReviewRound?(key: string): boolean;
   create(
     args: Omit<Common_task_create_args, "project_id" | "kind">,
   ): Promise<string>;
@@ -745,7 +768,11 @@ export interface TeamLink {
     supersededBy: string | null,
   ): Promise<void>;
   reopen(taskId: string, why: string, regression: boolean): Promise<void>;
-  recall(taskId: string, why: string): Promise<void>;
+  recall(
+    taskId: string,
+    why: string,
+    review?: { assignmentId: string; splitRound: boolean },
+  ): Promise<void>;
 }
 
 export interface TeamSource {

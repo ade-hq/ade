@@ -9,6 +9,7 @@ use crate::{
 
 #[derive(Debug)]
 pub(crate) enum TaskWrite {
+    ReviewSlot(String, Box<crate::tasks::review_parts::Slot>),
     Assign(Box<TaskAssignment>),
     /// The step an assignment was given out under (strictness.md 8).
     Strictness(String, Box<crate::wire::strictness::StrictnessInForce>),
@@ -160,6 +161,12 @@ fn put_mutation(
                     ],
                 )?;
                 attach_active_generation(connection, &assignment.id, role, at)?;
+            }
+            TaskWrite::ReviewSlot(id, slot) => {
+                connection.execute(
+                    "UPDATE task_assignments SET review_slot = ?2 WHERE id = ?1",
+                    params![id, to_json(slot.as_ref())?],
+                )?;
             }
             TaskWrite::Strictness(id, step) => {
                 connection.execute(
@@ -742,6 +749,7 @@ struct EndedWork {
     key: String,
     purpose: TaskPurpose,
     subject: Option<TaskSubject>,
+    review_slot: Option<crate::tasks::review_parts::Slot>,
     prior: Option<TaskWorkerEnded>,
     role: Option<String>,
     dispatcher: Option<TaskHolder>,
@@ -756,6 +764,7 @@ fn ended_work(row: &Row<'_>) -> Result<EndedWork, StoreError> {
         key: row.get("key")?,
         purpose: from_text(row, "purpose")?,
         subject: optional_json(row, "subject")?,
+        review_slot: optional_json(row, "review_slot")?,
         prior: optional_json(row, "worker_ended")?,
         role: row.get("role")?,
         dispatcher: holder(row.get("parent_role")?, row.get("parent_session")?)
@@ -781,7 +790,7 @@ pub(in crate::store) fn end_generation(
         params![generation.terminal_id, number], |row| Ok(row.get(0)?))?;
     let rows = read_many(
         connection,
-        "SELECT a.id, a.task_id, t.project_id, t.key, a.purpose, a.subject, a.by_actor, a.worker_ended,
+        "SELECT a.id, a.task_id, t.project_id, t.key, a.purpose, a.subject, a.review_slot, a.by_actor, a.worker_ended,
                 r.key AS role, p.role_id AS parent_role, p.session AS parent_session
          FROM assignment_generations g JOIN task_assignments a ON a.id = g.assignment_id
          JOIN tasks t ON t.id = a.task_id LEFT JOIN task_assignments p ON p.id = a.parent_id
@@ -838,7 +847,11 @@ pub(in crate::store) fn end_generation(
             }
             let review = if work.purpose == TaskPurpose::Review {
                 notice.subject = work.subject.as_ref().map(subject_ref);
-                Some((review_round(connection, &work.task)?, work.subject.as_ref()))
+                let (round, part) = match &work.review_slot {
+                    Some(slot) => (slot.number, slot.part()),
+                    None => (review_round(connection, &work.task)?, None),
+                };
+                Some((round, work.subject.as_ref(), part))
             } else {
                 None
             };

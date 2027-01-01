@@ -61,6 +61,7 @@ fn steps(
             .map(|(name, step)| ((*name).into(), chosen(*step, 2)))
             .collect(),
         two_makers: OnceCell::new(),
+        previous_presets: false,
     }
 }
 
