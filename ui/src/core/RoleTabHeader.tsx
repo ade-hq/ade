@@ -222,7 +222,6 @@ import { onlyPm } from "./sent-role";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { expectArrival, focusQuietly } from "../actions/arrival";
 import { roleHosts, type RoleHost } from "../actions/hosts";
-import { dropRepeatedEnter } from "../actions/keys";
 import type { ActionState } from "../actions/types";
 import { dialogueModeLabel, dialogueModes } from "../dialogue/mode-switch";
 import { isRendered } from "../format";
