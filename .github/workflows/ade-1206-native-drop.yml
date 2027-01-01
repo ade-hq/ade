@@ -101,7 +101,7 @@ jobs:
         run: |
           set -eu
           bash scripts/ci/hosted-setup.sh bun build display keyring locales
-          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0
+          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0 imagemagick
       - *cargo
       - *assets
       - &build
@@ -127,10 +127,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # macOS only after the Linux job, as in the probe.
   macos:
     name: macOS
-    needs: linux-x11
+    needs: compile
     if: github.repository == 'ade-hq/ade'
     runs-on: macos-15
     timeout-minutes: 55

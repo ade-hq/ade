@@ -36,6 +36,14 @@ function Say([string] $line) {
     [Console]::Out.Flush()
 }
 
+# Real pixels in this process whatever the display scale becomes: -4 is per-monitor aware, v2.
+# Without it Windows converts the coordinates of arm S, and a press misses its window.
+Add-Type -Namespace Ade -Name Dpi -MemberDefinition @'
+[DllImport("user32.dll", SetLastError = true)]
+public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+'@
+$realPixels = [Ade.Dpi]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))
+
 if ($Mode -ne 'driver') {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     $form = [Windows.Forms.Form]::new()
@@ -102,7 +110,6 @@ public struct INPUT { public uint type; public MOUSEINPUT mi; }
 public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 [DllImport("user32.dll", SetLastError = true)]
 public static extern uint SendInput(uint count, INPUT[] inputs, int size);
-[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out RECT rect);
 [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
@@ -120,7 +127,7 @@ public static uint Mouse(int x, int y, uint flags) {
     return SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT)));
 }
 '@
-$null = [Ade.Pointer]::SetProcessDPIAware()
+Say "driver real-pixels=$realPixels"
 $screenWidth = [Ade.Pointer]::GetSystemMetrics(0)
 $screenHeight = [Ade.Pointer]::GetSystemMetrics(1)
 Say "screen ${screenWidth}x${screenHeight}"
@@ -288,8 +295,8 @@ try {
         Say "--- arm ${arm}: the adehq window"
         if ($arm -eq 'S') {
             $scaled = [Ade.Pointer]::SystemParametersInfo(0x009F, 1, [IntPtr]::Zero, 1)
-            Say "display scale one step up: asked=$scaled"
             Start-Sleep -Seconds 3
+            Say "display scale one step up: asked=$scaled screen=$([Ade.Pointer]::GetSystemMetrics(0))x$([Ade.Pointer]::GetSystemMetrics(1))"
         }
         $notes = Join-Path $out "notes-$arm"
         $null = New-Item -ItemType Directory -Force -Path (Join-Path $notes 'lan')
@@ -304,7 +311,7 @@ try {
             Say "ARM windows $arm adehq=not-started reason=page-not-ready"
             Shot "adehq-$arm-not-ready"
             Stop-Process -Id $window.Process.Id -Force -ErrorAction SilentlyContinue
-            if ($arm -eq 'P') { $status = 1 }
+            $status = 1
             continue
         }
         Start-Sleep -Seconds 1
@@ -313,7 +320,7 @@ try {
         if ($handle -eq [IntPtr]::Zero) {
             Say "ARM windows $arm adehq=not-started reason=no-window-on-screen"
             Stop-Process -Id $window.Process.Id -Force -ErrorAction SilentlyContinue
-            if ($arm -eq 'P') { $status = 1 }
+            $status = 1
             continue
         }
         # Left of the helper windows, whatever the runner's screen is. 0x0014: no z-order, no activation.
@@ -324,7 +331,10 @@ try {
         Say "adehq window: $($rect.Left),$($rect.Top) $($rect.Right - $rect.Left)x$($rect.Bottom - $rect.Top)"
         $toX = [Math]::Min([int](($rect.Left + $rect.Right) / 2), $sourceX - 120)
         $toY = [Math]::Min([int](($rect.Top + $rect.Bottom) / 2), $screenHeight - 100)
+        $presses = @(Read-Log $source.Log | Where-Object { $_ -eq 'SOURCE mouse-down' }).Count
         Invoke-Drag ($sourceX + 90) ($sourceY + 90) $toX $toY "adehq-$arm"
+        $begun = @(Read-Log $source.Log | Where-Object { $_ -eq 'SOURCE mouse-down' }).Count -gt $presses
+        Say "drag begun=$begun"
         Start-Sleep -Seconds 1
         # A click where the file was let go: the web view's own word for that point. Twice, since
         # the first click on a window that is not the active one may only bring it forward.
@@ -342,8 +352,8 @@ try {
         Stop-Process -Id $window.Process.Id -Force -ErrorAction SilentlyContinue
         Read-Log $window.Log | Where-Object { $_.StartsWith('ADE_E2E ') } | ForEach-Object { Say $_ }
         $position = Write-Verdict $arm $window.Log
-        # Arm S fails the run only when the scale was taken and the points differ.
-        if ($position -eq 'differs' -or ($arm -eq 'P' -and $position -ne 'match')) { $status = 1 }
+        # Arm S may say that the runner has no second scale. Once it took one, only a match passes.
+        if ($position -ne 'match' -and -not ($arm -eq 'S' -and $position -eq 'unsupported')) { $status = 1 }
     }
     Read-Log $source.Log | ForEach-Object { Say $_ }
 } finally {

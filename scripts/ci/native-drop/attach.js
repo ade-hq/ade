@@ -20,8 +20,9 @@
     element instanceof Element && element.getClientRects().length > 0;
   const text = (element) => element?.textContent?.trim() ?? "";
   const words = (value) => value.replace(/\s+/g, "_").slice(0, 200) || "none";
+  // A card that is not on the page yet has no buttons: its scope is null then.
   const button = (label, scope = document) =>
-    all("button", scope).find(
+    all("button", scope ?? document.createElement("div")).find(
       (element) =>
         shown(element) &&
         (text(element) === label ||
@@ -119,11 +120,19 @@
       () => false,
     );
     await log(`strip text=${words(strip())}`);
+    // The stand-in reports "running" once a line is sent: an Enter would show here.
+    await sleep(1_500);
+    const state =
+      document
+        .querySelector(".project-terminals .role-tab-state")
+        ?.getAttribute("data-state") ?? "unread";
     await log(
-      `verdict prompt=${prompt ? "shown" : "never"} inserted=${inserted ? "yes" : "no"}`,
+      `verdict prompt=${prompt ? "shown" : "never"} state=${state} inserted=${inserted ? "yes" : "no"}`,
     );
     clearInterval(watch);
-    await call("e2e_finish", { failures: prompt && inserted ? 0 : 1 });
+    await call("e2e_finish", {
+      failures: prompt && inserted && state === "waiting_input" ? 0 : 1,
+    });
   } catch (error) {
     clearInterval(watch);
     await log(`failed ${String(error).slice(0, 200)}`);

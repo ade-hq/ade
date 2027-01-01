@@ -158,7 +158,8 @@ if [[ ! -s $root/port.json ]]; then
   echo "ARM linux-x11 P adehq=not-started reason=no-test-core"
   exit 1
 fi
-# The project with one agent and the account its start needs (adapters.md 8).
+# The project, which has one agent until someone asks for a team, and the account its start needs
+# (adapters.md 8).
 if ! node --input-type=module -e '
   const { ownerRequest } = await import(process.argv[1]);
   const [port, path] = process.argv.slice(2);
@@ -173,9 +174,6 @@ if ! node --input-type=module -e '
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
   }
-  await ask("project.set_agent_mode", { project_id: project.id, mode: "single" }).catch(
-    (error) => console.log(`agent mode left as it is: ${error.message}`),
-  );
   await ask(
     "account.create",
     { client: "claude_code", label: "Claude drop", kind: "subscription", make_default: true },
@@ -199,7 +197,12 @@ env -u WAYLAND_DISPLAY -u LANGUAGE -u LC_ALL -u LC_MESSAGES -u LC_CTYPE LANG=ru_
   ADE_E2E_SCRIPT="$here/attach.js" "$desktop" >"$log" 2>&1 &
 pid=$!
 pids+=("$pid")
-if ! await_line "$log" "drop-attach ready" 1800; then
+for ((i = 0; i < 1800; i++)); do
+  ! grep -Eq 'drop-attach (ready|failed)' "$log" || break
+  kill -0 "$pid" 2>/dev/null || break
+  sleep 0.1
+done
+if ! grep -Fq 'drop-attach ready' "$log"; then
   shot adehq-P-not-ready
   grep -E '^ADE_E2E ' "$log" || tail -n 40 "$log"
   echo "ARM linux-x11 P adehq=not-started reason=terminal-not-ready"
@@ -226,10 +229,12 @@ kill "$pid" 2>/dev/null || true
 grep -E '^ADE_E2E ' "$log" || true
 cat "$out/source.log"
 
-prompt=never inserted=no published=none
+prompt=never inserted=no published=none state=unread
 ! grep -q -F 'drop-attach prompt text=' "$log" || prompt=shown
 ! grep -q -F 'drop-attach verdict' "$log" ||
   inserted=$(sed -n 's/.*drop-attach verdict .* inserted=\([a-z]*\).*/\1/p' "$log" | head -n 1)
+! grep -q -F 'drop-attach verdict' "$log" ||
+  state=$(sed -n 's/.*drop-attach verdict .* state=\([a-z_]*\) .*/\1/p' "$log" | head -n 1)
 folder="$project/.adehq/attachments"
 if [[ -d $folder ]]; then
   while IFS= read -r -d '' file; do
@@ -240,6 +245,6 @@ if [[ -d $folder ]]; then
     fi
   done < <(find "$folder" -type f -print0)
 fi
-echo "ARM linux-x11 P prompt=$prompt published=$published inserted=$inserted"
+echo "ARM linux-x11 P prompt=$prompt published=$published inserted=$inserted agent=$state"
 [[ $prompt == shown && $published == match && $inserted == yes ]] &&
   grep -Fq 'ADE_E2E finished failures=0' "$log"
