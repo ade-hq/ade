@@ -48,6 +48,8 @@ async function open(
     sessions: [],
     consents: [],
     launches: ["started"],
+    // As the core does: the client's default account answers `account.resolve`.
+    resolveNoAccount: true,
     ...setup,
   });
   await page.goto(`/?project=${project}${path}`);
@@ -118,6 +120,7 @@ test(
       client: "claude_code",
       cwd: { kind: "project" },
       prompt: introductions.pm,
+      expect_account_id: mainAccount,
     });
   },
 );
@@ -138,6 +141,7 @@ test(
       client: "claude_code",
       cwd: { kind: "project" },
       prompt: introductions.lead,
+      expect_account_id: mainAccount,
     });
   },
 );

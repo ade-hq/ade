@@ -245,6 +245,8 @@ for (const language of ["ru", "en"] as const) {
         await open(page, `/?project=${teamId}&tab=agents`, {
           ...worker("claude_code", null, undefined, "worker"),
           launches: ["started"],
+          // As the core does: the client's default account answers `account.resolve`.
+          resolveNoAccount: true,
         });
         const panel = page.getByRole("tabpanel", { name: text.agents });
         await panel
@@ -517,6 +519,8 @@ test(
     await open(page, `/?project=${teamId}&tab=agents`, {
       ...worker("claude_code", null, undefined, "worker"),
       launches: ["started"],
+      // As the core does: the client's default account answers `account.resolve`.
+      resolveNoAccount: true,
     });
     const panel = page.getByRole("tabpanel", { name: text.agents });
     await panel.getByRole("button", { name: text.add, exact: true }).click();

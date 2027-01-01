@@ -91,7 +91,11 @@ async function newRole(
   setup: Partial<ControlSetup> = {},
 ) {
   const text = labels[language];
-  await open(page, language, `/?project=${teamId}&tab=agents`, setup);
+  await open(page, language, `/?project=${teamId}&tab=agents`, {
+    // As the core does: the client's default account answers `account.resolve`.
+    resolveNoAccount: true,
+    ...setup,
+  });
   const panel = page.getByRole("tabpanel", { name: text.agents });
   await panel.getByRole("button", { name: text.add, exact: true }).click();
   const form = panel.getByRole("form", { name: text.add });
@@ -131,6 +135,12 @@ const request = (language: Language, prompt?: string) => ({
   client: "claude_code",
   cwd: { kind: "project" },
   ...(prompt === undefined ? {} : { prompt }),
+});
+
+/** The same from the form of a new role, which names the account of the launch order. */
+const formRequest = (language: Language, prompt?: string) => ({
+  ...request(language, prompt),
+  expect_account_id: mainAccount,
 });
 
 for (const [language, widths] of [
@@ -189,7 +199,7 @@ for (const [language, widths] of [
         await expect(task).toHaveAccessibleDescription(text.answers);
         await frame(page, info, role, text.answers, "filled");
         expect(await role.start()).toEqual(
-          request(language, text.introductions.worker),
+          formRequest(language, text.introductions.worker),
         );
       });
 
@@ -199,7 +209,7 @@ for (const [language, widths] of [
         await task.fill("");
         await expect(task).toHaveAccessibleDescription(text.waits);
         await frame(page, info, role, text.waits, "emptied");
-        expect(await role.start()).toEqual(request(language));
+        expect(await role.start()).toEqual(formRequest(language));
       });
     });
 
@@ -220,7 +230,7 @@ test.describe("the rules of the first message", () => {
       await role.choose(text.reviewer);
       await expect(role.task).toHaveValue(english.reviewer);
       expect(await role.start()).toEqual({
-        ...request("ru", english.reviewer),
+        ...formRequest("ru", english.reviewer),
         control: { set: "reviewer" },
       });
     },
@@ -236,7 +246,7 @@ test.describe("the rules of the first message", () => {
       await expect(role.task).toHaveValue(`${own}\n`);
       await expect(role.task).toHaveAccessibleDescription(text.answers);
       expect(await role.start()).toEqual({
-        ...request("ru", own),
+        ...formRequest("ru", own),
         control: { set: "reviewer" },
       });
     },
@@ -252,7 +262,7 @@ test.describe("the rules of the first message", () => {
       await expect(role.task).toHaveValue("");
       await expect(role.task).toHaveAccessibleDescription(text.waits);
       expect(await role.start()).toEqual({
-        ...request("ru"),
+        ...formRequest("ru"),
         control: { set: "reviewer" },
       });
     },
@@ -273,7 +283,7 @@ test.describe("the rules of the first message", () => {
           await role.task.fill(typed);
           await expect(role.task).toHaveAccessibleDescription(text.answers);
         }
-        expect(await role.start()).toEqual(request("ru", typed));
+        expect(await role.start()).toEqual(formRequest("ru", typed));
       },
     );
 
@@ -293,8 +303,8 @@ test.describe("the rules of the first message", () => {
         .click();
       await expect(form).toBeHidden();
       expect(await starts(page)).toEqual([
-        { ...request("ru", own), managed: true },
-        { ...request("ru", own), managed: false },
+        { ...formRequest("ru", own), managed: true },
+        { ...formRequest("ru", own), managed: false },
       ]);
     },
   );

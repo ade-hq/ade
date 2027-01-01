@@ -15,10 +15,12 @@ import type {
 } from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
 import {
+  accounts,
   addControlCore,
   ago,
   controlRequests,
   eachReason,
+  keyAccount,
   leadRole,
   roles,
   teamId,
@@ -159,6 +161,11 @@ const stopped: Partial<Common_Terminal> = {
   },
 };
 
+/** The accounts of every scene, with the Codex one made the default of its client. */
+const withCodexDefault = accounts.map((item) =>
+  item.id === keyAccount ? { ...item, is_default: true } : item,
+);
+
 async function open(
   page: Page,
   language: Language,
@@ -225,6 +232,10 @@ for (const language of ["ru", "en"] as const) {
         await open(page, language, `/?project=${teamId}&tab=agents`, {
           ...team(language, {}),
           launches,
+          // As the core does, the default account of the client answers `account.resolve`:
+          // Codex has one here too.
+          resolveNoAccount: true,
+          accounts: withCodexDefault,
         });
         const panel = page.getByRole("tabpanel", { name: text.agents });
         await panel

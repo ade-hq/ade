@@ -16,8 +16,10 @@ import type {
 } from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
 import {
+  accounts,
   addControlCore,
   controlRequests,
+  keyAccount,
   publishTerminal,
   roles,
   singleId,
@@ -118,6 +120,11 @@ function worker(
       ),
   };
 }
+
+/** The accounts of every scene, with the Codex one made the default of its client. */
+const withCodexDefault = accounts.map((item) =>
+  item.id === keyAccount ? { ...item, is_default: true } : item,
+);
 
 async function open(page: Page, path: string, setup: Partial<ControlSetup>) {
   await addControlCore(page, {
@@ -247,6 +254,8 @@ for (const language of ["ru", "en"] as const) {
         await open(page, `/?project=${teamId}&tab=agents`, {
           newRolesPermission: "full",
           launches: ["started"],
+          // As the core does: the client's default account answers `account.resolve`.
+          resolveNoAccount: true,
         });
         const panel = page.getByRole("tabpanel", { name: text.agents });
         await panel
@@ -396,6 +405,10 @@ for (const language of ["ru", "en"] as const) {
           await open(page, `/?project=${teamId}&tab=agents`, {
             newRolesPermission: "full",
             launches: ["started"],
+            // As the core does, the default account of the client answers `account.resolve`:
+            // here Codex has one.
+            resolveNoAccount: true,
+            accounts: withCodexDefault,
           });
           const panel = page.getByRole("tabpanel", { name: text.agents });
           await panel
