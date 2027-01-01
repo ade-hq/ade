@@ -510,11 +510,16 @@ fn carried(received: Option<bool>, choice: Choice) -> Choice {
 
 #[cfg(test)]
 mod tests {
+    use std::{io::Write, time::Duration};
+
+    use ade_platform::fake::{FakeConfig, platform};
     use serde_json::json;
 
     use super::*;
     use crate::{
         claude::{Confirmation, SessionStartEvidence, StartSource},
+        pty::Manager,
+        store::EpisodeState,
         supervisor::timestamp,
         wire::agents::{AdapterBinding, AdapterSession, AdapterSessionMode, AdapterVerification},
     };
@@ -683,6 +688,211 @@ mod tests {
         assert_eq!(before.terminal(Reboot, SESSION), Choice::Sent);
         before.generations[0].limited = true;
         assert_eq!(before.terminal(Reboot, SESSION), Choice::AlreadySent);
+    }
+
+    fn launch_with_unrecorded_delivery(client: AccountClient, home: &Path) -> Before {
+        let mut carrying = past(client, home, 2);
+        carrying.state.binding.state_since = timestamp(AT + 20);
+        Before {
+            generations: vec![carrying, past(client, home, 1)],
+            carried: Some((2, AT, false)),
+        }
+    }
+
+    fn report_launch_prompt(past: &mut Past, at: i64) {
+        let state = &mut past.state;
+        state.ended_in = Some(AdapterState::Running);
+        match state.binding.client {
+            AccountClient::ClaudeCode => state.last_prompt_submit = Some(at),
+            AccountClient::Codex => {
+                state.binding.session.bound_at = Some(Some(timestamp(AT - 1)));
+                state.confirmation = Some(Confirmation::Confirmed(SessionStartEvidence {
+                    generation: state.generation,
+                    source: StartSource::Resume,
+                    session_id: SESSION.into(),
+                    transcript_path: None,
+                }));
+            }
+            client => panic!("unexpected client {client:?}"),
+        }
+    }
+
+    fn write_codex_turn(path: &Path, at: i64, kind: &str) {
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let row = json!({"type": "event_msg", "timestamp": timestamp(at), "payload": {
+            "type": kind, "turn_id": "continuation"
+        }});
+        writeln!(file, "{row}").unwrap();
+    }
+
+    fn assert_a_cut_launch_with_delivery_in_the_record_resends(client: AccountClient) {
+        let home = tempfile::tempdir().unwrap();
+        let mut before = launch_with_unrecorded_delivery(client, home.path());
+        let text = line(Reboot, Language::English);
+        let path = write_record(client, home.path(), &[(&text, AT + 2)]);
+        report_launch_prompt(&mut before.generations[0], AT + 5);
+        if client == AccountClient::Codex {
+            write_codex_turn(&path, AT + 5, "task_started");
+        }
+        assert_eq!(before.terminal(Reboot, SESSION), Choice::Sent);
+    }
+
+    #[test]
+    fn a_cut_claude_launch_with_delivery_in_the_record_resends() {
+        assert_a_cut_launch_with_delivery_in_the_record_resends(AccountClient::ClaudeCode);
+    }
+
+    #[test]
+    fn a_cut_codex_launch_with_delivery_in_the_record_resends() {
+        assert_a_cut_launch_with_delivery_in_the_record_resends(AccountClient::Codex);
+    }
+
+    #[test]
+    fn delivery_in_the_record_respects_no_turn_the_limit_and_a_done_turn() {
+        for client in [AccountClient::ClaudeCode, AccountClient::Codex] {
+            let home = tempfile::tempdir().unwrap();
+            let mut before = launch_with_unrecorded_delivery(client, home.path());
+            let text = line(Reboot, Language::English);
+            let path = write_record(client, home.path(), &[(&text, AT + 2)]);
+            assert_eq!(
+                before.terminal(Reboot, SESSION),
+                Choice::AlreadySent,
+                "{client:?} has no turn"
+            );
+
+            let carrying = &mut before.generations[0];
+            report_launch_prompt(carrying, AT + 5);
+            carrying.limited = true;
+            carrying.state.ended_in = Some(AdapterState::AtLimit);
+            if client == AccountClient::Codex {
+                write_codex_turn(&path, AT + 5, "task_started");
+            }
+            assert_eq!(
+                before.terminal(Reboot, SESSION),
+                Choice::AlreadySent,
+                "{client:?} reached its limit"
+            );
+
+            let carrying = &mut before.generations[0];
+            carrying.limited = false;
+            carrying.state.ended_in = Some(AdapterState::WaitingInput);
+            if client == AccountClient::Codex {
+                write_codex_turn(&path, AT + 10, "task_complete");
+            } else {
+                carrying.state.last_stop = Some(AT + 10);
+            }
+            assert_eq!(
+                before.terminal(Reboot, SESSION),
+                Choice::NothingOpen,
+                "{client:?} completed the turn"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reported_turn_with_missing_or_torn_delivery_stays_unconfirmed() {
+        for client in [AccountClient::ClaudeCode, AccountClient::Codex] {
+            let home = tempfile::tempdir().unwrap();
+            let text = line(Reboot, Language::English);
+            for turn_at in [AT, AT + 5] {
+                let mut before = launch_with_unrecorded_delivery(client, home.path());
+                report_launch_prompt(&mut before.generations[0], turn_at);
+                let path = write_record(
+                    client,
+                    home.path(),
+                    &[("Fix the build", AT + 3), (&text, AT + 7)],
+                );
+                let whole = std::fs::read(&path).unwrap();
+                let kept = whole[..whole.len() - 1]
+                    .iter()
+                    .rposition(|byte| *byte == b'\n')
+                    .unwrap()
+                    + 1;
+                std::fs::write(&path, &whole[..kept]).unwrap();
+                if client == AccountClient::Codex {
+                    write_codex_turn(&path, turn_at, "task_started");
+                }
+                assert_eq!(before.generations[0].cut_turn_after(AT), turn_at > AT);
+                assert_eq!(
+                    before.terminal(Reboot, SESSION),
+                    Choice::Unconfirmed,
+                    "{client:?}, turn at {turn_at}, missing line"
+                );
+
+                let mut file = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .unwrap();
+                file.write_all(&whole[kept..whole.len() - 20]).unwrap();
+                drop(file);
+                assert_eq!(
+                    before.terminal(Reboot, SESSION),
+                    Choice::Unconfirmed,
+                    "{client:?}, turn at {turn_at}, torn line"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_standing_roles_line_proved_by_the_record_stays_already_sent() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (platform, _) = platform(FakeConfig::new(scratch.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let root = platform.paths.canonicalize(scratch.path()).unwrap();
+        let service = Service::new(
+            platform,
+            guard,
+            root,
+            crate::ipc::default_limits(),
+            Manager::new(2_097_152, 1000, Duration::from_secs(3)),
+        )
+        .unwrap();
+        for client in [AccountClient::ClaudeCode, AccountClient::Codex] {
+            let home = tempfile::tempdir().unwrap();
+            let mut before = launch_with_unrecorded_delivery(client, home.path());
+            let text = line(Reset, Language::English);
+            let path = write_record(client, home.path(), &[(&text, AT + 2)]);
+            report_launch_prompt(&mut before.generations[0], AT + 5);
+            if client == AccountClient::Codex {
+                write_codex_turn(&path, AT + 5, "task_started");
+            }
+            let episode = Episode {
+                id: "episode".into(),
+                project_id: "project".into(),
+                role_id: "role".into(),
+                terminal_id: "terminal".into(),
+                generation: 1,
+                current_generation: 2,
+                cause: Reset,
+                state: EpisodeState::Watching,
+                revision: 0,
+                attempts: 1,
+                session: Some((client, SESSION.into())),
+                account_id: None,
+                wait_reason: None,
+                wait_due_at: None,
+                wait_started_at: None,
+                probe: 0,
+                checked_at: None,
+                due_at: None,
+                deadline_at: AT + 100,
+                op_id: None,
+                target_generation: None,
+                confirmed_at: Some(AT + 5),
+                reason: None,
+                mail_id: None,
+                notice_id: None,
+                notified_at: None,
+                opened_at: AT - 10,
+                closed_at: None,
+            };
+            assert_eq!(
+                before.after_line(&service, &episode, (2, AT, None), Choice::Sent),
+                Choice::AlreadySent,
+                "{client:?}"
+            );
+        }
     }
 
     #[test]
