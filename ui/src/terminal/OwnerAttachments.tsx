@@ -13,7 +13,15 @@ import type { Common_Terminal } from "../ipc/wire.generated";
 import { PaperclipIcon } from "../shell/icons";
 import { strings } from "../strings";
 import { runningAgent } from "./agents";
-import { photoFile, preparePhoto } from "./attachment-photo";
+import { heicPhoto, photoFile, preparePhoto } from "./attachment-photo";
+import {
+  claimDrop,
+  readDropped,
+  releaseDrop,
+  watchWindowDrops,
+  type DroppedEntry,
+  type WindowDrop,
+} from "./window-drop";
 import "./owner-attachments.css";
 
 const MIB = 1024 * 1024;
@@ -67,15 +75,37 @@ type RowState = {
   file?: File;
 };
 
-function row(source: File) {
+/** A dropped file: its size as the window told it, and how its bytes are read. */
+type Dropped = { declared: number; load: () => Promise<File> };
+
+function row(source: File, notice?: Notice, dropped?: Dropped) {
   return {
     source,
+    dropped,
     ...attachmentState<RowState>({
       progress: 0,
       writing: false,
       removed: false,
+      ...(notice === undefined ? {} : { notice }),
     }),
   };
+}
+
+/** A row for what the window found in a drop. A refused entry is never read. */
+function droppedRow(drop: string, entry: DroppedEntry, index: number) {
+  // The name alone stands in until the bytes are read.
+  const source = new File([], entry.name);
+  if ("refused" in entry) {
+    if (entry.refused === "folder") return row(source, "folder");
+    return row(source, entry.refused === "large" ? "fileLarge" : "unreadable");
+  }
+  // A HEIC photo is measured after its conversion, as from the picker.
+  if (entry.size > 10 * MIB && photoFile(source) && !heicPhoto(source))
+    return row(source, "photoLarge");
+  return row(source, undefined, {
+    declared: entry.size,
+    load: () => readDropped(drop, index, entry.name, entry.size),
+  });
 }
 
 type Row = ReturnType<typeof row>;
@@ -87,6 +117,14 @@ type Selection = {
   phone: boolean;
   autoInsert: boolean;
   upload?: Upload;
+  /** The window's drop these rows came from, while a file of it may still be read. */
+  drop?: string;
+};
+type Chosen = {
+  target: Target;
+  client: CoreClient;
+  phone: boolean;
+  stayed: boolean;
 };
 
 function sameTarget(first: Target, second: Target | undefined): boolean {
@@ -160,20 +198,25 @@ export function OwnerAttachments(props: {
   insert?: AttachmentInsert;
   /** The window's header row takes the button; a phone keeps it in the strip. */
   buttonHost?: HTMLElement;
+  /** Where a file dragged onto the window is dropped for this terminal. */
+  dropRegion?: () => HTMLElement | undefined;
 }) {
   const panel = attachmentState<{
     selection?: Selection;
     transferring: boolean;
     inserting: boolean;
     feedback?: { target: Target; notice: Notice };
-  }>({ transferring: false, inserting: false });
+    /** A file is held over this terminal and can be dropped here. */
+    held: boolean;
+  }>({ transferring: false, inserting: false, held: false });
   const [menu, setMenu] = createSignal(false);
   let files!: HTMLInputElement;
   let photos!: HTMLInputElement;
   let camera!: HTMLInputElement;
-  let choosing:
-    | { target: Target; client: CoreClient; phone: boolean; stayed: boolean }
-    | undefined;
+  let choosing: Chosen | undefined;
+  /** A drop whose files the window has not named yet. */
+  let dropping: Chosen | undefined;
+  let gone = false;
 
   const target = (): Target | undefined => {
     const tab = props.terminal;
@@ -241,10 +284,28 @@ export function OwnerAttachments(props: {
       })
       .catch(() => undefined);
 
+  /** Not read yet, and still to be: nothing refused it, or only the total did. */
+  const unread = (state: RowState) =>
+    !state.removed &&
+    !state.file &&
+    (state.notice === undefined || state.notice === "totalLarge");
+
+  /** Closes the window's files once no row can read one any more. */
+  function settle(current: Selection | undefined) {
+    if (
+      !current?.drop ||
+      current.rows.some((item) => item.dropped && unread(item.current()))
+    )
+      return;
+    releaseDrop(current.drop);
+    current.drop = undefined;
+  }
+
   function dismiss(item: Row) {
     const { preview } = item.current();
     item.update({ removed: true, preview: undefined });
     if (preview) URL.revokeObjectURL(preview);
+    settle(panel.current().selection);
   }
 
   function remove(item: Row) {
@@ -302,23 +363,34 @@ export function OwnerAttachments(props: {
       )
         panel.update({ feedback: undefined });
       if (!shown) setMenu(false);
-      if (
-        choosing &&
-        (!sameTarget(choosing.target, shown) || choosing.client !== allowed)
-      )
-        choosing.stayed = false;
+      for (const chosen of [choosing, dropping])
+        if (
+          chosen &&
+          (!sameTarget(chosen.target, shown) || chosen.client !== allowed)
+        )
+          chosen.stayed = false;
       const current = panel.current().selection;
       if (current) checkBinding(current, shown, tab, client, allowed);
     },
   );
 
   onCleanup(() => {
+    gone = true;
     const current = panel.current().selection;
     if (!current) return;
     current.autoInsert = false;
     for (const item of current.rows) dismiss(item);
     if (current.upload) void cancel(current.upload);
   });
+
+  onCleanup(
+    watchWindowDrops({
+      element: () => props.dropRegion?.(),
+      eligible: () => canChoose(panel.current(), (item) => item.current()),
+      held: (over) => panel.update({ held: over }),
+      dropped: (drop) => void dropped(drop),
+    }),
+  );
 
   function choose(input: HTMLInputElement) {
     const current = target();
@@ -351,37 +423,128 @@ export function OwnerAttachments(props: {
       panel.update({ feedback: { target: chosen.target, notice: "tooMany" } });
       return;
     }
+    await accept(
+      chosen,
+      selectedFiles.map((file) => row(file)),
+    );
+  }
+
+  /** A drop on this terminal's region, where «Прикрепить» works now. */
+  async function dropped(drop: WindowDrop) {
+    const current = target();
+    const client = permitted();
+    if (
+      !current ||
+      !client ||
+      !canChoose(panel.current(), (item) => item.current())
+    )
+      return;
+    // The drop is the newer choice: a picker still open gives nothing now.
+    choosing = undefined;
+    panel.update({ feedback: undefined });
+    if (drop.count > 8) {
+      panel.update({ feedback: { target: current, notice: "tooMany" } });
+      return;
+    }
+    const chosen: Chosen = {
+      target: current,
+      client,
+      phone: false,
+      stayed: true,
+    };
+    dropping = chosen;
+    // Nothing else is chosen while the window names the files.
+    panel.update({ transferring: true });
+    let entries: DroppedEntry[];
+    try {
+      entries = await claimDrop(drop.id);
+    } catch {
+      panel.update({ transferring: false });
+      return;
+    } finally {
+      dropping = undefined;
+    }
+    if (gone || entries.length === 0) {
+      releaseDrop(drop.id);
+      panel.update({ transferring: false });
+      return;
+    }
+    await accept(
+      chosen,
+      entries.map((entry, index) => droppedRow(drop.id, entry, index)),
+      drop.id,
+    );
+  }
+
+  async function accept(chosen: Chosen, rows: Row[], drop?: string) {
     const current: Selection = {
       target: chosen.target,
       instance: chosen.client.welcome.core.instance_id,
-      rows: selectedFiles.map(row),
+      rows,
       phone: chosen.phone,
       autoInsert: chosen.stayed && chosen.client === props.client,
+      ...(drop === undefined ? {} : { drop }),
     };
     checkBinding(current, target(), props.terminal, props.client, permitted());
     panel.update({ selection: current, transferring: true });
     try {
-      for (const item of current.rows) {
+      await prepare(current);
+      await transfer(current, chosen.client);
+    } finally {
+      panel.update({ transferring: false });
+    }
+  }
+
+  /** Reads what is still unread and makes each row's file, preview and size notice. */
+  async function prepare(current: Selection) {
+    const waiting = current.rows.filter((item) => unread(item.current()));
+    const fromDrop = waiting.filter((item) => item.dropped);
+    // Dropped files are not read while their sizes pass the total together.
+    if (
+      fromDrop.reduce(
+        (total, item) => total + (item.dropped?.declared ?? 0),
+        0,
+      ) >
+      64 * MIB
+    ) {
+      for (const item of fromDrop) item.update({ notice: "totalLarge" });
+      return;
+    }
+    try {
+      for (const item of waiting) {
         if (item.current().removed) continue;
+        let source = item.source;
+        if (item.dropped) {
+          // A tab restarted meanwhile takes nothing: its files stay unread.
+          if (!unread(item.current())) continue;
+          try {
+            source = await item.dropped.load();
+          } catch {
+            if (!item.current().removed) item.update({ notice: "unreadable" });
+            continue;
+          }
+          if (item.current().removed) continue;
+        }
         try {
-          const file = await preparePhoto(item.source, current.phone);
+          const file = await preparePhoto(source, current.phone);
           if (item.current().removed) continue;
           const photo = photoFile(file);
           let notice: Notice | undefined;
           if (photo && file.size > 10 * MIB) notice = "photoLarge";
           else if (file.size > 32 * MIB) notice = "fileLarge";
+          // Read after all: the total that kept it out no longer stands.
+          const passed = item.current().notice === "totalLarge";
           item.update({
             file,
             preview: photo ? URL.createObjectURL(file) : undefined,
-            ...(notice === undefined ? {} : { notice }),
+            ...(notice !== undefined || passed ? { notice } : {}),
           });
         } catch {
           if (!item.current().removed) item.update({ notice: "photoFormat" });
         }
       }
-      await transfer(current, chosen.client);
     } finally {
-      panel.update({ transferring: false });
+      settle(current);
     }
   }
 
@@ -419,6 +582,7 @@ export function OwnerAttachments(props: {
     current.autoInsert = true;
     panel.update({ transferring: true });
     try {
+      await prepare(current);
       await transfer(current, client);
     } finally {
       panel.update({ transferring: false });
@@ -676,6 +840,11 @@ export function OwnerAttachments(props: {
             </button>
           </Portal>
         )}
+      </Show>
+      <Show when={panel.view().held}>
+        <div class="owner-attachment-drop" role="status">
+          <span>{text().dropToAttach}</span>
+        </div>
       </Show>
       {/* In the window the strip stands only while it has something to show. */}
       <Show when={(offered() && (phone() || notice())) || rows().length > 0}>

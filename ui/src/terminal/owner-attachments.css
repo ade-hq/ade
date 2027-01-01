@@ -73,3 +73,30 @@
 .owner-attachment-row > button {
   flex: none;
 }
+
+/* A file held over the terminal in the window: a quiet frame over the whole
+   region and what a drop does. It takes no pointer, so the region under it
+   stays what the drop is aimed at. */
+.role-view-terminal:has(> .owner-attachment-drop) {
+  position: relative;
+}
+
+.owner-attachment-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--accent-primary);
+  border-radius: calc(var(--radius) / 2);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  pointer-events: none;
+}
+
+.owner-attachment-drop > span {
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) / 2);
+  background: var(--surface);
+  font-size: var(--text-sm);
+}

@@ -39,9 +39,6 @@ const CAPS: Caps = Caps {
     part: MIB,
 };
 
-/// Only WebView2 reports the point in physical pixels; GTK and macOS give the page's own units.
-const PHYSICAL_POINT: bool = cfg!(windows);
-
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Signal {
@@ -273,7 +270,7 @@ pub fn event(window: &Window, event: &DragDropEvent) {
     if drops.channel.is_none() {
         return;
     }
-    let Some(signal) = drops.event(event, scale, PHYSICAL_POINT, || {
+    let Some(signal) = drops.event(event, scale, ade_platform::DROP_POINT_PHYSICAL, || {
         Uuid::now_v7().simple().to_string()
     }) else {
         return;

@@ -8,10 +8,16 @@ export function photoFile(file: File): boolean {
   );
 }
 
+/** A photo this page converts to JPEG before its size counts. */
+export function heicPhoto(file: File): boolean {
+  return (
+    /(?:heic|heif)/iu.test(file.type) || /\.(?:heic|heif)$/iu.test(file.name)
+  );
+}
+
 export async function preparePhoto(file: File, phone: boolean): Promise<File> {
   if (!photoFile(file)) return file;
-  const heic =
-    /(?:heic|heif)/iu.test(file.type) || /\.(?:heic|heif)$/iu.test(file.name);
+  const heic = heicPhoto(file);
   const original = URL.createObjectURL(file);
   try {
     const image = new Image();

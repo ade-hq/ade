@@ -3272,6 +3272,7 @@ export function ProjectTerminals(props: {
               )}
               insert={attachmentInput()}
               buttonHost={attachHost()}
+              dropRegion={() => screenRegion}
             />
             <Show when={waiting && codexSetup().length > 0 && terminal()}>
               {(tab) => (
