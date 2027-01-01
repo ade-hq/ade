@@ -1547,7 +1547,7 @@ impl Service {
             && signed_out(row.account.sign_in.state).is_some()
             // A token of the settings is no sign-in of the folder.
             && self.accounts.proofs.names_the_plan(&row)
-            && self.store_live_sign_in(&row, by_answer(now())).is_ok()
+            && self.store_live_claude_sign_in(&row, by_answer(now())).is_ok()
         {
             let _ = self.read_limits_beside_session(id);
             // It can be over again by now.
@@ -1651,6 +1651,23 @@ impl Service {
             store.retire_codex_charge_scope(&mut current, at)
         };
         if saved.map_err(super::store_error)? {
+            self.publish_account_after_limit_answer(&store, current);
+        }
+        Ok(())
+    }
+
+    /// Store the sign-in that Claude Code names now in place of one that adehq knew to be over. Another
+    /// observation stored since the question stands.
+    fn store_live_claude_sign_in(&self, row: &AccountRecord, live: AccountSignIn) -> Result<()> {
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let mut store = handle.lock().expect("store poisoned");
+        let mut current = get(&store, &row.account.id)?;
+        if current.file_id == row.file_id
+            && current.account.sign_in == row.account.sign_in
+            && store
+                .save_account_sign_in(&mut current, live, now())
+                .map_err(super::store_error)?
+        {
             self.publish_account_after_limit_answer(&store, current);
         }
         Ok(())
