@@ -1,6 +1,6 @@
 //! A moved dialogue's launch line and subsequent messages have separate payer checks.
 use super::{
-    changed_payer::{asked_who, later},
+    changed_payer::{asked_who, later, some_looks},
     *,
 };
 use crate::{
@@ -30,14 +30,15 @@ fn texts(dialogue: &Dialogue) -> Vec<String> {
         .collect()
 }
 
-async fn submits(owner: &mut Client, role: &Role, text: &str) {
+async fn submits(owner: &mut Client, role: &Role, number: u8, text: &str) {
+    let id = format!("8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e{number:02x}");
     let answer = owner
         .req(
             "dialogue.turn",
             json!({
                 "terminal_id": role.terminal["id"],
                 "expect_generation": role.terminal["generation"],
-                "action": {"kind": "submit", "id": Uuid::now_v7(), "text": text},
+                "action": {"kind": "submit", "id": id, "text": text},
             }),
         )
         .await;
@@ -77,9 +78,9 @@ async fn moved(
     let check = Unpark(core.service().pty.park_check_of(&id));
     let (refuse, refusals) = mpsc::channel();
     *dialogue.refusals.lock().unwrap() = Some(refusals);
-    submits(owner, &role, FIRST).await;
+    submits(owner, &role, 1, FIRST).await;
     is_told(dialogue, 1).await;
-    submits(owner, &role, NEXT).await;
+    submits(owner, &role, 2, NEXT).await;
 
     let prompt = json!({"prompt_id": "turn", "prompt": FIRST});
     role.reports("UserPromptSubmit", prompt).await;
@@ -263,6 +264,10 @@ async fn a_direct_launch_on_unknown_terms_still_asks_about_its_prompt() {
             }),
         )
         .await);
+    assert!(
+        core.service().pty.silent_since(&account.id).is_none(),
+        "the core knew of a silence before the approved launch"
+    );
     agent.id += 1;
     agent
         .send(&json!({
@@ -274,14 +279,21 @@ async fn a_direct_launch_on_unknown_terms_still_asks_about_its_prompt() {
     let terminal = &ok(&started)["terminal"];
     let launch = dialogue.launch();
     let _peer = verified_claude(&core, terminal, &launch, false).await;
-    let before = asked_who(&vendor);
     later(&core, 2 * MINUTE);
     wait("the payer question for the approved launch prompt", || {
-        (asked_who(&vendor) > before).then_some(())
+        core.service().pty.silent_since(&account.id)
     })
     .await;
+    some_looks().await;
     assert!(
         texts(&dialogue).is_empty(),
         "the prompt went before the answer"
     );
+
+    vendor.says(20, now() + 60 * MINUTE);
+    *vendor.method.lock().unwrap() = Some("claude.ai");
+    later(&core, 2 * MINUTE);
+    is_told(&dialogue, 1).await;
+    some_looks().await;
+    assert_eq!(texts(&dialogue), [BRIEF]);
 }
