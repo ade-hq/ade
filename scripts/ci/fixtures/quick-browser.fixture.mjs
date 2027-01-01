@@ -357,6 +357,80 @@ test("a parallel WebKit file over the job budget runs in two disjoint slices", (
   assert.match(text, /\| Chromium \| `ui\/e2e\/long\.spec\.ts` \| 317 \|/);
 });
 
+test("a WebKit job selects a slice through anonymous groups and a whole file", () => {
+  const long = parallel("long", 317);
+  const small = spec("small", 2);
+  const counted = both([long, small]);
+  const plan = planJobs(counted);
+  const mixed = plan.rows.find(
+    ({ engine, files, slices }) =>
+      engine === "webkit" && slices?.length === 1 && files.includes(small.path),
+  );
+  assert.ok(mixed);
+  const [slice] = mixed.slices;
+  const ordinary = Array.from({ length: long.cases }, (_, index) => ({
+    ...everywhere,
+    title: `long case ${index}`,
+    id: `long-${index}`,
+  }));
+  const report = {
+    suites: [
+      {
+        file: "long.spec.ts",
+        suites: [
+          {
+            title: "outer",
+            suites: [
+              {
+                title: "",
+                suites: [{ title: "inner", specs: ordinary }],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        file: "small.spec.ts",
+        specs: [
+          { ...everywhere, title: "one", id: "small-1" },
+          { ...everywhere, title: "two", id: "small-2" },
+          {
+            ...everywhere,
+            title: "night",
+            id: "small-night",
+            tags: ["nightly-webkit"],
+          },
+        ],
+      },
+    ],
+  };
+  const end = slice.offset + slice.cases;
+  const expected = ordinary.slice(slice.offset, end);
+  const selected = sliceSelection(
+    report,
+    mixed.engine,
+    mixed.files.split(" "),
+    mixed.slices,
+  );
+  assert.deepEqual(selected.ids, [
+    ...expected.map(({ id }) => id),
+    "small-1",
+    "small-2",
+  ]);
+  assert.deepEqual(selected.list.trimEnd().split("\n"), [
+    ...expected.map(
+      ({ title }) => `[webkit] › long.spec.ts › outer › inner › ${title}`,
+    ),
+    "[webkit] › small.spec.ts",
+  ]);
+  const text = summary({ counted, helpers: [], ...plan });
+  assert.ok(
+    text.includes(
+      `| ${mixed.name} | \`${long.path}\` (cases ${slice.offset + 1} to ${end} of ${long.cases})<br>\`${small.path}\` | ${slice.cases + small.cases} |`,
+    ),
+  );
+});
+
 test("a file is reported in full when both WebKit slices cannot fit", () => {
   for (const [files, omitted, count] of [
     [[parallel("too-big", 633)], "too-big", 633],

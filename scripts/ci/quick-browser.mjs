@@ -184,7 +184,7 @@ function casesIn(report, path, engine) {
       )
       .map(({ title, id }) => ({ titles: [...parents, title], id })),
     ...(suite.suites ?? []).flatMap((inner) =>
-      visit(inner, [...parents, inner.title]),
+      visit(inner, inner.title ? [...parents, inner.title] : parents),
     ),
   ];
   return report.suites

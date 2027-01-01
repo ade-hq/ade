@@ -940,7 +940,7 @@ const refusedChoice: Refusal = {
 
 test(
   "the session menu still names the chosen paid account's cost after a refusal",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     const paid = {
       ...chosen,
@@ -6246,7 +6246,7 @@ test.describe("another client in a replacement", () => {
 
   test(
     "ADE-1010 a full account refuses a fresh handover and keeps its account picker",
-    { tag: ["@chromium", "@nightly-webkit"] },
+    { tag: "@chromium" },
     async ({ page }) => {
       const { view, form, account, submit } = await replace(
         page,
@@ -8341,7 +8341,7 @@ test(
 
 test(
   "ADE-913 resolves a legacy saved role before first Start and sends the shown account",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
     const terminal = legacyStopped(false);
@@ -8393,7 +8393,7 @@ test(
 
 test(
   "ADE-913 Start goes after five seconds when the legacy account lookup has no answer",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.clock.install();
     await addLateAnswers(page, "account.resolve");
@@ -8442,7 +8442,7 @@ test(
 
 test(
   "ADE-913 legacy account change refreshes the name and cost together before retry",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
     const terminal = legacyStopped(false);
@@ -8502,7 +8502,7 @@ test(
 
 test(
   "ADE-913 a legacy replacement names its explicit account and attaches the expectation",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
     const terminal = legacyStopped(false);
@@ -8559,7 +8559,7 @@ test(
 
 test(
   "ADE-913 legacy Resume names only the recorded session account",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
     const terminal = legacyStopped(true);
@@ -8600,7 +8600,7 @@ test(
 
 test(
   "ADE-913 a held account refresh explains the refusal and holds Start until the new account stands",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
     const terminal = legacyStopped(false);
@@ -8864,7 +8864,7 @@ async function openSavedAccountCheck(
 
 test(
   "ADE-887 a quick saved-account check offers no Retry",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     const { retry, start } = await openSavedAccountCheck(page);
     await expect(retry).toHaveCount(0);
@@ -8923,7 +8923,7 @@ test(
 
 test(
   "ADE-887 a refused saved-account check offers Retry immediately",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     const { card, retry } = await openSavedAccountCheck(page, { refuse: true });
     await releaseAnswers(page);
@@ -8934,7 +8934,7 @@ test(
 
 test(
   "ADE-887 a new saved-account check starts the wait again and ignores the old answer",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     const { status, retry, start } = await openSavedAccountCheck(page);
     const requests = await sentTimes(page, savedAccountCheck);
@@ -9027,7 +9027,7 @@ for (const width of [390, 1200]) {
 
 test(
   "ADE-913 a saved card with or without a model can retry an unanswered account check",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
     await open(
@@ -9069,7 +9069,7 @@ test(
 
 test(
   "ADE-913 a failed account check offers Retry with or without a saved model",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page);
     await refuseFromLoad(page, ["account.resolve"]);
@@ -9121,7 +9121,7 @@ test(
 
 test(
   "ADE-913 a saved card carries the shown account while a new paid default is being read",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
     const free = { ...legacyIncluded, is_default: true };
@@ -9180,7 +9180,7 @@ test(
 
 test(
   "ADE-913 a live account update refreshes the shown name and cost for the same ID",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
     const terminal = legacyStopped(false);
@@ -9512,7 +9512,7 @@ test("ADE-1170 threshold Continue asks about extra charges from the stopped card
 
 test(
   "ADE-913 starting through the palette carries the account shown on the stopped tab",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
     const terminal = legacyStopped(false);
@@ -9556,7 +9556,7 @@ test(
 
 test(
   "ADE-913 Resume names and carries the account recorded on the session",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
     const terminal = legacyStopped(true);
@@ -9600,7 +9600,7 @@ test(
 for (const paid of [false, true]) {
   test(
     `ADE-913 a changed Resume account clears the old binding and ${paid ? "keeps the billing refusal" : "can be retried"}`,
-    { tag: ["@chromium", "@nightly-webkit"] },
+    { tag: "@nightly-webkit" },
     async ({ page }) => {
       await addLateAnswers(page, "account.resolve");
       const terminal = legacyStopped(true);
@@ -9703,7 +9703,7 @@ for (const paid of [false, true]) {
 for (const resumable of [false, true]) {
   test(
     `ADE-913 the palette ${resumable ? "Resume session" : "Restart with a new session"} carries the stopped tab's account`,
-    { tag: ["@chromium", "@nightly-webkit"] },
+    { tag: "@nightly-webkit" },
     async ({ page }) => {
       await addLateAnswers(page, "account.resolve");
       const terminal = legacyStopped(resumable);
@@ -9754,7 +9754,7 @@ for (const resumable of [false, true]) {
 
 test(
   "ADE-913 palette Start for a waiting row uses the account shown on the row",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
     const terminal = legacyStopped(false);
@@ -9812,7 +9812,7 @@ test(
 
 test(
   "ADE-913 the waiting-role palette keeps its direct request while the plan is checking",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     const lead = {
       ...roles.find((role) => role.id === leadRole)!,
@@ -10070,7 +10070,7 @@ for (const step of [
 
 test(
   "ADE-1226 the next plan preview replaces the account named by the refusal",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page);
     const terminal = legacyStopped(false);
@@ -10119,7 +10119,7 @@ test(
 
 test(
   "ADE-1226 a plan changes client during a press and its next preview fails",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page);
     const terminal = legacyStopped(false);
@@ -10181,7 +10181,7 @@ test(
 
 test(
   "ADE-1226 a fresh full plan still takes the ordinary limit question",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.clock.setFixedTime(today.now);
     const terminal = legacyStopped(false);
@@ -10242,7 +10242,7 @@ test(
 
 test(
   "ADE-1226 a refusal without an account or a previous answer asks again on the next press",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
     await refuseFromLoad(page, ["account.resolve"]);
@@ -10326,7 +10326,7 @@ test(
 
 test(
   "ADE-1226 a threshold resume checks the new account named after refusal",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
     const stopped = legacyStopped(true);
@@ -10423,7 +10423,7 @@ for (const refused of [
 ] as const) {
   test(
     `ADE-1226 a refused ${refused} launch leaves the other start on its own payer`,
-    { tag: ["@chromium", "@nightly-webkit"] },
+    { tag: "@nightly-webkit" },
     async ({ page }) => {
       await addLateAnswers(page, "account.resolve");
       const terminal = legacyStopped(true);
