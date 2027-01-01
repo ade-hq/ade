@@ -99,7 +99,8 @@ impl Manager {
     }
 
     /// Holds the start of this task on another account of the plan, after the plan has named the
-    /// account and before the start looks at it for the last time.
+    /// account and its client has said who pays, and before the start looks at it for the last
+    /// time.
     #[cfg(test)]
     pub(crate) fn park_before_start_elsewhere(
         &self,
@@ -351,8 +352,8 @@ impl Manager {
 
     /// The queue's own start for this entry. Where it went to another account of the plan and
     /// that account's start was refused, the entry keeps the hold of the agent's own account:
-    /// nothing is told of an account that the work never reached. That the agent or the work
-    /// changed is answered as on the own account.
+    /// nothing is told of an account that the work never reached, and no card is kept for it.
+    /// That the agent or the work changed is answered as on the own account.
     fn resume_dispatch(
         &self,
         service: &Arc<Service>,
@@ -372,9 +373,7 @@ impl Manager {
         );
         match (started, own_hold) {
             (Err(refused), Some(hold))
-                if refused.code != ErrorCode::ApprovalRequired
-                    && refused.code != ErrorCode::ApprovalInvalid
-                    && !roles::changed_while_asked(&refused)
+                if !roles::changed_while_asked(&refused)
                     && !(refused.code == ErrorCode::Conflict
                         && refused.details.get("reason").and_then(Value::as_str)
                             == Some("changed"))
@@ -666,7 +665,9 @@ impl Manager {
                 // The agent has ended: a try comes here only for an ended agent or for an idle
                 // one that it stops. The work may have been given while the agent stood idle.
                 let stopped = !stopping;
-                let elsewhere = stopped
+                // A person's yes for this work names the agent's own account. It is not taken
+                // elsewhere, and nothing there touches it: the work waits with its yes.
+                let elsewhere = (stopped && proof.is_none())
                     .then(|| {
                         let agent = (&role, &source, &binding, &project);
                         let work = (entry, &start, brief.as_str());
@@ -724,6 +725,8 @@ impl Manager {
             // The plan can have changed while the payer and the approval were asked. The last
             // look is made where nothing else can start the agent.
             let store = shared.lock().expect("store poisoned");
+            // A handover that a person began while the payer was asked keeps the agent.
+            super::handovers::refuse(&store, &launch.role.id)?;
             let current = roles::role_terminal(&store, &launch.role)?;
             if kept_after_lost_move(&store, entry, &current)?
                 && !self.idle_dispatch_account_allowed(
@@ -816,9 +819,12 @@ impl Manager {
     /// The start of a stopped agent on another account of the plan, for automatic work that its
     /// own account holds at a limit in a project that moves. The plan is asked the question that
     /// a move asks (`managed_plan::at_limit`): a permitted account with room under the move bound
-    /// and a known payer. The conversation is copied as the recovery copies it, with the
-    /// project's yes or the proof of one organization. `None`: nothing goes there, and the work
-    /// keeps its hold. A copy that was made stays, and the next try finds it.
+    /// and a known payer, among the accounts of the conversation's own client. The client there
+    /// is asked who is signed in before anything is written, as the recovery asks it. The
+    /// conversation is copied as the recovery copies it, with the project's yes or the proof of
+    /// one organization. Nobody is asked for such a start: terms that would need a person's yes
+    /// refuse it. `None`: nothing goes there, and the work keeps its hold. A copy that was made
+    /// stays, and the next try finds it.
     fn start_elsewhere(
         &self,
         service: &Arc<Service>,
@@ -874,10 +880,29 @@ impl Manager {
             };
             let cwd = row.cwd_canonical.as_path();
             let pick = managed_plan::at_limit(service, shared, &plan, role, binding.client, from)?
+                .of_client(binding.client)
                 .look(service, shared, plan, cwd, from)?;
+            let chosen = pick.selected.account_id.as_str();
+            // Who pays there is asked of the client itself, under no lock and before anything is
+            // written into that home. Its answer also takes back a yes to the copy that was
+            // given for another login. A refusal or no answer leaves the work where it waits.
+            let asked = {
+                let store = shared.lock().expect("store poisoned");
+                store.account(chosen).map_err(store_failure)?
+            };
+            let Some(asked) = asked else {
+                return Ok(None);
+            };
+            let env = moves::billing_environment(service, binding.client)?;
+            let billing = crate::accounts::moves::BillingCheck {
+                env: &env,
+                codex_openai_thread: false,
+            };
+            if service.unpressed_route(&asked, cwd, billing).is_err() {
+                return Ok(None);
+            }
             #[cfg(test)]
             self.pass_gate(&format!("{}/dispatch-elsewhere", entry.view.task_id));
-            let chosen = pick.selected.account_id.as_str();
             let same_organization = recovery::same_organization_target(
                 service,
                 shared,
@@ -889,7 +914,7 @@ impl Manager {
             let (target, location, gates) = {
                 // Nothing else starts or moves the agent while its conversation is written.
                 let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-                let store = shared.lock().expect("store poisoned");
+                let mut store = shared.lock().expect("store poisoned");
                 if roles::role_terminal(&store, role)?.generation != row.generation {
                     return Ok(None);
                 }
@@ -901,25 +926,41 @@ impl Manager {
                 let _ = roles::person_stop::check_release(&store, &live, None)?;
                 let target = pick.recheck(service, &store, None)?;
                 let before = recovery::previous_session_home(service, &store, row, &target, id)?;
-                let allowed = recovery::copy_allowed(
-                    service,
-                    &store,
-                    &project.id,
-                    &target,
-                    same_organization.as_ref(),
-                )?;
+                let (target, present) = if let Some(home) = before {
+                    // The fence still holds while the conversation in that home is read. The
+                    // account, its home and the yes are read anew after it.
+                    drop(store);
+                    let present = crate::claude::carry::already_present(&adapter.home, &home, id)
+                        .unwrap_or(false);
+                    store = shared.lock().expect("store poisoned");
+                    let current = store.account(chosen).map_err(store_failure)?;
+                    let Some(current) = current.filter(|current| {
+                        current.account.id == target.account.id
+                            && service.account_home(current).as_deref() == Some(home.as_path())
+                    }) else {
+                        return Ok(None);
+                    };
+                    (current, present)
+                } else {
+                    (target, false)
+                };
+                if !present
+                    && !recovery::copy_allowed(
+                        service,
+                        &store,
+                        &project.id,
+                        &target,
+                        same_organization.as_ref(),
+                    )?
+                {
+                    return Ok(None);
+                }
                 let location =
                     roles::role_location(service, &store, &project.id, &roles::role_cwd(row))?;
                 // The gates are those of the account that the work goes to.
                 let gates = letter_gates(service, &store, entry, Some(&target), &project.id)?;
                 drop(store);
-                let present = before.is_some_and(|home| {
-                    crate::claude::carry::already_present(&adapter.home, &home, id).unwrap_or(false)
-                });
                 if !present {
-                    if !allowed {
-                        return Ok(None);
-                    }
                     moves::prepare_recovery_resume(service, &adapter, &target, id)?;
                 }
                 (target, location, gates)
@@ -953,6 +994,7 @@ impl Manager {
             // The person's choice of an account for this agent stays for their next press.
             launch.saves_account = false;
             launch.non_metered = true;
+            launch.plan_copy = true;
             launch.account_pick = Some(Arc::new(pick));
             Ok(Some((launch, target.account.id)))
         };

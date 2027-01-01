@@ -1698,6 +1698,15 @@ pub(super) fn at_limit(
 }
 
 impl AtLimit {
+    /// Only accounts of this client are looked at: a conversation that is resumed stays with the
+    /// client that holds it, whatever the plan ranks first.
+    pub(super) fn of_client(mut self, client: AccountClient) -> Self {
+        if let pick::Intent::Successor(successor) = &mut self.request.intent {
+            successor.client = Some(client);
+        }
+        self
+    }
+
     /// The plan's first choice, with nothing stopped and nothing moved.
     pub(super) fn look(
         self,
