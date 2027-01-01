@@ -563,8 +563,9 @@ pub(crate) fn admit(
                 }
             }
             // A report has no paths to miss: a part that no approval of this version carries
-            // stays in the plan by its name, or nobody would read it.
-            if next.is_none() {
+            // stays in the plan, or nobody would read it. Only its own words stand for it there:
+            // other words under its id would be other material.
+            if next.is_none_or(|next| !commit && next.spec != scope.spec) {
                 return Err(invalid(
                     "/args/review_plan",
                     &format!("Name review part {}", scope.spec.scope),

@@ -50,10 +50,15 @@ pub(crate) fn close(
 /// split in which every part stands, by the rule of the merge check. The approval or the
 /// verification of one part accepts nothing. A split that was called off gives an older whole
 /// approval back only for the same subject.
+///
+/// A split and a called-off split are asked about the report that is `offered` now, by its id and
+/// digest, as the merge asks them: a report handed in again with the same text is another one. A
+/// commit has none. No Git files are read here, so its round counts for its own head alone.
 fn accepted_whole(
     task: &TaskRecord,
     journal: &Reviews,
     evidence: &CloseEvidence,
+    offered: Option<&TaskSubject>,
     covers: impl Fn(&TaskSubject) -> bool,
 ) -> Option<TaskCloseAccepted> {
     let by_review = |receipt: &TaskReviewReceipt| TaskCloseAccepted {
@@ -71,22 +76,25 @@ fn accepted_whole(
                 .iter()
                 .rev()
                 .filter(|receipt| millis(&receipt.at).is_ok_and(|at| at >= task.opened_at));
-            let subject = answered
-                .find(|receipt| covers(&receipt.subject))
-                .map(|receipt| &receipt.subject)?;
+            let subject = match offered {
+                Some(report) => report,
+                None => answered
+                    .find(|receipt| covers(&receipt.subject))
+                    .map(|receipt| &receipt.subject)?,
+            };
             journal
                 .merge_review(task, subject)
                 .filter(|_| journal.called_off_refusal(task, subject).is_none())
                 .map(by_review)
         }
         Some(slot) if slot.split() => {
-            if !covers(&slot.subject) {
-                return None;
-            }
-            // The subject is the one of the round, so no file list is read.
-            let round = slot
-                .outcome(journal, &slot.subject, || Err(internal()))
-                .ok()?;
+            let subject = match offered {
+                Some(report) => report,
+                None if covers(&slot.subject) => &slot.subject,
+                None => return None,
+            };
+            // A report has no file list, and a commit is asked about the round's own subject.
+            let round = slot.outcome(journal, subject, || Err(internal())).ok()?;
             if round.reason.is_some() {
                 return None;
             }
@@ -255,7 +263,12 @@ pub(crate) fn close_with_receipt(
     let mut accepted = if let Some(receipt) = &receipt {
         receipt.accepted.clone()
     } else {
-        accepted_whole(task, &journal, &evidence, covers)
+        let offered = if is_report {
+            super::returns::report_subject(store, task)?
+        } else {
+            None
+        };
+        accepted_whole(task, &journal, &evidence, offered.as_ref(), covers)
     };
     let policy = reviews::policy(store, task)?;
     let was_reviewed = assignments.iter().any(|a| a.purpose == TaskPurpose::Review);
