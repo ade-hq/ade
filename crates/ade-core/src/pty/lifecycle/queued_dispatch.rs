@@ -13,9 +13,9 @@ use crate::{
     },
     control::approvals::Request as ApprovalRequest,
     ipc::{Caller, receipts},
-    pty::{Session, brought_back::waits_for_a_person},
+    pty::{Session, brought_back::waits_for_a_person, unread::MovedWith},
     store::{
-        AccountRecord, Change, GenerationState, TerminalRecord,
+        AccountRecord, Change, GenerationState, MoveRecord, TerminalRecord,
         tasks::{NewMail, dispatch_queue::QueuedDispatch},
     },
     strictness,
@@ -25,7 +25,7 @@ use crate::{
         record, returns, reviews,
     },
     wire::{
-        accounts::MoveOutcome,
+        accounts::{MoveOutcome, MoveState},
         agents::{AdapterRole, AdapterSession},
         common::{ErrorCode, Principal},
         tasks::{
@@ -417,7 +417,7 @@ impl Manager {
                     &entry.principal,
                     (&row, &role),
                     &entry.view.task_id,
-                    metered,
+                    (metered, moved_with(store, entry, &row)?),
                 )?
                 .idle()
                 .filter(|idle| Some(idle.position) == entry.idle_input)
@@ -808,16 +808,17 @@ impl Manager {
             }
             let (caller, task) = authority(&store, entry, &role.project_id)?;
             // The held role has already started. Deliver to that generation.
+            let moved_with = moved_with(&store, entry, &row)?;
             let idle = if held_by_person {
                 None
             } else {
-                self.dispatch_idle(
+                self.dispatch_idle_with_refusal(
                     service,
                     &store,
                     &entry.principal,
-                    &row,
-                    &role,
+                    (&row, &role),
                     &entry.view.task_id,
+                    (None, moved_with),
                 )?
                 .idle()
             };
@@ -931,13 +932,13 @@ impl Manager {
     ) -> Result<()> {
         let changed = || chain::conflict("changed");
         let idle = self
-            .dispatch_idle(
+            .dispatch_idle_with_refusal(
                 service,
                 store,
                 &entry.principal,
-                row,
-                role,
+                (row, role),
                 &entry.view.task_id,
+                (None, moved_with(store, entry, row)?),
             )?
             .idle()
             .filter(|idle| {
@@ -1087,6 +1088,56 @@ fn held_by_limit(entry: &QueuedDispatch, error: &tasks::TaskFault) -> bool {
                 .is_some_and(|reason| {
                     reason == start_bound::REACHED || reason == "project_threshold_reached"
                 })
+}
+
+/// Whether this is a queued entry of automatic work that follows its agent through a move of
+/// adehq's own onto the generation that runs now.
+///
+/// Before it has followed, the entry still names the generation that the move left and carries the
+/// hold of the start bound or the project's threshold on the account that the move took the agent
+/// off. Once it has followed, it names the running generation with the place of that agent's
+/// input, and the hold is no longer asked for, since an approval that the entry waits for clears
+/// it.
+///
+/// Two things write that pair. `follow` rebinds the entry to the moved agent. A fresh dispatch to
+/// an idle agent (`task.dispatch`) stores it as well, but only after the ordinary proof of rest
+/// with the agent's own report. So for either the bare resume of a silently moved agent starts
+/// nothing that is not free: it still wants the same verified session, no message at the launch,
+/// no input, no turn, a writer at rest and no move under way, and the fence asks again before the
+/// stop.
+fn moved_with(store: &Store, entry: &QueuedDispatch, row: &TerminalRecord) -> Result<MovedWith> {
+    let moved = store.latest_account_move(&row.id).map_err(store_failure)?;
+    Ok(follows_move(entry, row.generation, moved.as_ref()))
+}
+
+/// The judgment of `moved_with` from the tab's latest move and the generation that runs.
+fn follows_move(entry: &QueuedDispatch, running: u64, moved: Option<&MoveRecord>) -> MovedWith {
+    if entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson)
+        || automatic_work(entry) != StartBound::AutomaticWork
+    {
+        return MovedWith::Nobody;
+    }
+    let Some(moved) = moved.filter(|moved| {
+        moved.op_id.is_none()
+            && moved.state == MoveState::Done
+            && moved.outcome == Some(MoveOutcome::Moved)
+            && moved.generation + 1 == running
+    }) else {
+        return MovedWith::Nobody;
+    };
+    let followed = entry.target_generation == running && entry.idle_input.is_some();
+    let held = entry.target_generation == moved.generation
+        && entry.view.error.as_ref().is_some_and(|error| {
+            held_by_limit(entry, error)
+                && !held_by_vendor_limit(error)
+                && error.details.get("account_id").and_then(Value::as_str)
+                    == Some(moved.from_account_id.as_str())
+        });
+    if followed || held {
+        MovedWith::QueuedEntry
+    } else {
+        MovedWith::Nobody
+    }
 }
 
 fn held_at_start_bound(error: &tasks::TaskFault) -> bool {
@@ -1371,4 +1422,143 @@ fn payer_letter(
         reply_to: None,
         sent_at: now(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{
+        accounts::MoveTrigger,
+        agents::AccountClient,
+        common::{AuthScheme, Error, PrincipalKind},
+    };
+
+    const FIRST: &str = "account-first";
+
+    fn principal(kind: PrincipalKind, via: AuthScheme) -> Principal {
+        Principal {
+            kind,
+            via,
+            role_id: None,
+            project_id: None,
+            generation: None,
+            device_id: None,
+            set: None,
+            session: None,
+        }
+    }
+
+    /// An agent's task for the worker's generation `target`, as the queue stores it.
+    fn entry(target: u64, idle_input: Option<u64>, hold: Option<(&str, &str)>) -> QueuedDispatch {
+        let to = json!({"kind": "role", "role_id": "worker"});
+        let view = json!({
+            "op_id": "op", "task_id": "task", "dispatcher": {"kind": "core"},
+            "target_role_id": "worker", "purpose": "work", "attempt": 1,
+            "created_at": "2027-01-01T00:00:00.000Z", "state": "queued",
+        });
+        let mut view: crate::wire::tasks::TaskQueuedDispatch =
+            serde_json::from_value(view).unwrap();
+        view.error = hold.map(|(reason, account)| Error {
+            code: ErrorCode::AccountUnusable,
+            message: "The account cannot start this work now".into(),
+            retryable: false,
+            admitted: false,
+            details: crate::ipc::object(json!({"reason": reason, "account_id": account})),
+        });
+        QueuedDispatch {
+            view,
+            principal: principal(PrincipalKind::Role, AuthScheme::RoleCapability),
+            target_generation: target,
+            args: serde_json::from_value(json!({"task_id": "task", "to": to, "purpose": "work"}))
+                .unwrap(),
+            approval_revision: "revision".into(),
+            idle_input,
+        }
+    }
+
+    /// adehq's own finished move of the worker off generation 1 and the first account.
+    fn moved() -> MoveRecord {
+        MoveRecord {
+            move_id: "move".into(),
+            op_id: None,
+            terminal_id: "tab".into(),
+            role_key: "worker".into(),
+            has_role: true,
+            generation: 1,
+            client: AccountClient::ClaudeCode,
+            from_account_id: FIRST.into(),
+            to_account_id: "account-second".into(),
+            trigger: MoveTrigger::LimitPrompt,
+            evidence: None,
+            vendor_session_id: "session".into(),
+            state: MoveState::Done,
+            outcome: Some(MoveOutcome::Moved),
+            lost: Vec::new(),
+            carried: None,
+            failure: None,
+            created_at: 1,
+            updated_at: 2,
+            finished_at: Some(2),
+        }
+    }
+
+    /// ADE-1143: the entry that followed its moved agent stays that entry while an approval has
+    /// cleared its hold. Before it follows, the hold on the account that the move left says it.
+    #[test]
+    fn a_followed_entry_keeps_its_move_when_an_approval_clears_its_hold() {
+        let moved = moved();
+        let with = |entry: &QueuedDispatch, running| follows_move(entry, running, Some(&moved));
+        let bound = Some((start_bound::REACHED, FIRST));
+
+        // Still on the generation that the move left, with its hold.
+        assert_eq!(with(&entry(1, Some(0), bound), 2), MovedWith::QueuedEntry);
+        let threshold = Some(("project_threshold_reached", FIRST));
+        assert_eq!(
+            with(&entry(1, Some(0), threshold), 2),
+            MovedWith::QueuedEntry
+        );
+        // Followed, and the approval it waits for has cleared the hold.
+        assert_eq!(with(&entry(2, Some(0), None), 2), MovedWith::QueuedEntry);
+
+        // Not yet followed and without the hold, or held on another account.
+        assert_eq!(with(&entry(1, Some(0), None), 2), MovedWith::Nobody);
+        let elsewhere = Some((start_bound::REACHED, "account-other"));
+        assert_eq!(with(&entry(1, Some(0), elsewhere), 2), MovedWith::Nobody);
+        // The vendor's own stop is no hold of the bound.
+        let vendor = Some(("vendor_limit_reached", FIRST));
+        assert_eq!(with(&entry(1, Some(0), vendor), 2), MovedWith::Nobody);
+        // A return stands in the queue without the place of an idle agent's input.
+        assert_eq!(with(&entry(2, None, None), 2), MovedWith::Nobody);
+        // The agent has started anew since the move.
+        assert_eq!(with(&entry(2, Some(0), None), 3), MovedWith::Nobody);
+        assert_eq!(
+            follows_move(&entry(2, Some(0), None), 2, None),
+            MovedWith::Nobody
+        );
+
+        // A person's own dispatch and a person's own move are not the queue's.
+        let mut persons = entry(2, Some(0), None);
+        persons.principal = principal(PrincipalKind::Owner, AuthScheme::Peer);
+        assert_eq!(with(&persons, 2), MovedWith::Nobody);
+        let mut stopped = entry(2, Some(0), None);
+        stopped.view.reason = Some(TaskDispatchQueueReason::StoppedByPerson);
+        assert_eq!(with(&stopped, 2), MovedWith::Nobody);
+        let by_person = MoveRecord {
+            op_id: Some(Uuid::now_v7()),
+            ..moved.clone()
+        };
+        let followed = entry(2, Some(0), None);
+        assert_eq!(
+            follows_move(&followed, 2, Some(&by_person)),
+            MovedWith::Nobody
+        );
+        let rolled_back = MoveRecord {
+            outcome: Some(MoveOutcome::RolledBack),
+            ..moved.clone()
+        };
+        assert_eq!(
+            follows_move(&followed, 2, Some(&rolled_back)),
+            MovedWith::Nobody
+        );
+    }
 }
