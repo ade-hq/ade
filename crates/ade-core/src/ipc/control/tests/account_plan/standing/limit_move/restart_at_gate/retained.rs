@@ -1082,6 +1082,7 @@ async fn a_task_follows_the_agent_that_started_anew_after_a_silent_move() {
 
     let prompt = "Check the columns first";
     let args = json!({"role_id":scene.role.id,"expect_generation":2,"grace_ms":0,
+        "account_id":scene.pair.second.id,"expect_account_id":scene.pair.second.id,
         "session":"resume","prompt":prompt});
     let response = scene
         .owner
