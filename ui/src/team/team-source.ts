@@ -746,6 +746,14 @@ export interface TeamLink {
     didRead?: (found: boolean) => void,
   ): void;
   /**
+   * A page shows the task now; the returned function says that it no longer
+   * does. Counted, since two pages can show one task. A shown task is read
+   * again when the step it counts by changes (`strictness.updated`), and one
+   * that was out of sight then is read once when it is shown again. Showing
+   * alone reads nothing.
+   */
+  show?(taskId: string): () => void;
+  /**
    * A task the board's window does not hold, as a search finds an older
    * one: its row read by key. True once the team has it (review B19), false
    * only when the core says it has no such task; a read the connection

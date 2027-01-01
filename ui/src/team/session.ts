@@ -119,6 +119,11 @@ export interface TeamSession {
     didRead?: (found: boolean) => void,
   ): void;
   /**
+   * The open page shows the task now; the returned function says that it no
+   * longer does (`TeamLink.show`). The demo has nothing to read again.
+   */
+  showTask(taskId: string): () => void;
+  /**
    * A task the team does not hold yet, read by key: true once it does,
    * false when the core has no such task; rejects when the read was
    * refused on a live connection. The demo holds every task it has.
@@ -358,6 +363,8 @@ export function createTeamSession(
     openTask(taskId, message, didRead) {
       link?.open(taskId, message, didRead);
     },
+
+    showTask: (taskId) => link?.show?.(taskId) ?? (() => undefined),
 
     findTask(taskId, read) {
       return link ? link.find(taskId, read) : Promise.resolve(false);

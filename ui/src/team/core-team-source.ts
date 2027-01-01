@@ -257,6 +257,13 @@ interface Feed {
   toldRevision: [Accessor<number>, (update: (value: number) => number) => void];
   /** `watchAccounts` listens for this project. */
   accounts: boolean;
+  /** The tasks that pages show now, by key, and how many pages show each. */
+  shown: Map<string, number>;
+  /**
+   * Opened tasks that no page showed when a step they count by may have
+   * changed: each is read when a page shows it again.
+   */
+  stale: Set<string>;
   mergeObservations: Map<string, { key: string | null; revision: number }>;
   taskActions: TaskJournalActions;
 }
@@ -330,6 +337,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         policyRevision: createSignal(0),
         toldRevision: createSignal(0),
         accounts: false,
+        shown: new Map(),
+        stale: new Set(),
         mergeObservations: new Map(),
         taskActions: createTaskJournalActions({
           projectId,
@@ -425,6 +434,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     feed.reads.clear();
     feed.summaries.clear();
     feed.mergeObservations.clear();
+    // The next connection reads every opened task again.
+    feed.stale.clear();
     feed.actionRevision[1]((revision) => revision + 1);
     emit(feed, { kind: "ready", ready: false });
   }
@@ -797,6 +808,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   function refreshDetail(feed: Feed, id: string) {
     void refreshRead(feed, `detail:${id}`, SETTLE_MS, async (client, epoch) => {
       if (!feed.opened.has(id)) return;
+      // This read starts after whatever made the task old.
+      feed.stale.delete(id);
       const reach = feed.reach.get(id);
       const finished = (found: boolean) => {
         if (!reach || feed.reach.get(id) !== reach || feed.epoch !== epoch)
@@ -854,6 +867,25 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     emit(feed, { kind: "ready", ready: true });
     for (const id of feed.opened) refreshDetail(feed, id);
     await readEnded(feed);
+  }
+
+  /**
+   * A step changed somewhere in the project. An open task without a step of
+   * its own counts by another's, and no `task.updated` comes for it
+   * (tasks.md 7.4): what was asked of it before is old. One that a page shows
+   * is read again with its merge conditions. One that is only kept is not,
+   * since a merge check can cost a dozen calls to GitHub: it is read when a
+   * page shows it again.
+   */
+  function stepsChanged(feed: Feed) {
+    for (const id of feed.opened) {
+      const held = feed.byId.get(id);
+      if (!held || held.state !== "open") continue;
+      if (held.strictness?.source === "task") continue;
+      changed(feed, id);
+      if (feed.shown.has(held.key)) refreshDetail(feed, id);
+      else feed.stale.add(id);
+    }
   }
 
   const refreshQuestions = (feed: Feed) =>
@@ -928,8 +960,10 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       if (event.data.project_id === feed.projectId)
         emit(feed, { kind: "sprintsChanged" });
     } else if (event.name === "strictness.updated") {
-      if (event.data.project_id === feed.projectId)
+      if (event.data.project_id === feed.projectId) {
         feed.policyRevision[1]((revision) => revision + 1);
+        stepsChanged(feed);
+      }
     } else if (event.name === "mail.updated") {
       const mail = event.data.message;
       if (mail.project_id !== feed.projectId) return;
@@ -1299,6 +1333,21 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         feed.opened.add(id);
         if (message) feed.reach.set(id, { message, didRead });
         refreshDetail(feed, id);
+      },
+      show(key) {
+        feed.shown.set(key, (feed.shown.get(key) ?? 0) + 1);
+        const id = feed.byKey.get(key);
+        // Out of sight when a step changed: read now, unless a read that
+        // started since then has it already.
+        if (id && feed.stale.has(id)) refreshDetail(feed, id);
+        let showing = true;
+        return () => {
+          if (!showing) return;
+          showing = false;
+          const others = (feed.shown.get(key) ?? 1) - 1;
+          if (others > 0) feed.shown.set(key, others);
+          else feed.shown.delete(key);
+        };
       },
       async report(reportId) {
         const client = await liveClient();

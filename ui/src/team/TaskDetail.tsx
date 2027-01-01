@@ -765,6 +765,14 @@ function TaskBody(props: {
         }),
     );
   });
+  // After the opening read, so a page that opens reads once. While the page
+  // is the one on the screen, the source reads the task again when the step
+  // it counts by changes (tasks.md 7.4).
+  const showing = createMemo(() => (props.active ? props.task.id : null));
+  createEffect(
+    () => ({ session: props.session, key: showing() }),
+    ({ session, key }) => (key === null ? undefined : session.showTask(key)),
+  );
   const solo = () =>
     Boolean(
       props.task.recordId &&
