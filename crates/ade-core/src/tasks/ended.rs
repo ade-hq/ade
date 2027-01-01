@@ -829,7 +829,8 @@ fn tell_record(
     } else {
         None
     };
-    // Nobody brings back an agent that ended with the core: the notice says who can start it.
+    // Nobody brings back an agent that ended with the core: the notice says who can start it. Where
+    // that cannot be read, the notice keeps the words of any exit and is still sent.
     let advice = match chain::dispatcher(assignments, assignment) {
         Some(to)
             if with_core
@@ -837,8 +838,9 @@ fn tell_record(
                 && ended.goes_on != Some(true) =>
         {
             let project = &task.summary.project_id;
-            let advice = crate::supervisor::duty::start_advice(store, project, &to, role.as_ref());
-            Some(advice.map_err(|_| internal())?)
+            crate::supervisor::duty::start_advice(store, project, &to, role.as_ref())
+                .inspect_err(|_| service.trace("tasks.start_advice_failed"))
+                .ok()
         }
         _ => None,
     };
