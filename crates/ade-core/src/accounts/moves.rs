@@ -554,16 +554,7 @@ impl Service {
         if row.account.has_no_plan() || self.accounts.proofs.names_a_key(row) {
             return Some(PaidElsewhere::by_key());
         }
-        match self.route_shown(
-            row,
-            cwd,
-            &mut env.clone(),
-            CodexBilling::New,
-            Whose::AgentsOwn,
-        ) {
-            Err(NoPlan::Named(named)) => Some(named),
-            _ => None,
-        }
+        self.named_in_settings(row, cwd, env)
     }
 
     pub(crate) fn prepare_plan_billing(
