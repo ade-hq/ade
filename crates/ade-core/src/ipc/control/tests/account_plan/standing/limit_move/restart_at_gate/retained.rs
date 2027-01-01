@@ -770,7 +770,9 @@ impl QueuedTask {
             .iter()
             .filter(|one| one["id"] == entry["assignment_id"]);
         assert_eq!(given.count(), 1, "{detail}");
-        assert_eq!(assignments.len(), 1, "{detail}");
+        // The lead's own row of `task.create` is no second handing out of the work.
+        let work = assignments.iter().filter(|one| one["purpose"] == "work");
+        assert_eq!(work.count(), 1, "{detail}");
         // The queue is looked through twice a second.
         tokio::time::sleep(Duration::from_millis(1500)).await;
         assert_no_launch(&self.scene.core);
