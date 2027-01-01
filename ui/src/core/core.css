@@ -1554,6 +1554,31 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   white-space: nowrap;
 }
 
+/* A late quota reading must leave the stopped card under the same pointer.
+   Keep its row even before the account has reported a limit. */
+@container role-head (width < 52rem) {
+  .role-tab-row > .role-tab-who .role-tab-facts[data-stopped] {
+    flex-basis: 100%;
+
+    > [data-limit],
+    &:not(:has(> [data-limit]))::after {
+      order: 1;
+      flex-basis: 100%;
+      min-block-size: 1lh;
+    }
+
+    &:not(:has(> [data-limit]))::after {
+      content: "";
+    }
+
+    > [data-limit],
+    > [data-limit] dd {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+  }
+}
+
 .role-tab-facts > .role-tab-document-language {
   display: block;
   overflow-wrap: normal;

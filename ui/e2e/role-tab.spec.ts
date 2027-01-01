@@ -6,11 +6,12 @@ import {
   answerIsLate,
   answerWith,
   holdAnswers,
-  pressThroughAnswer,
   publishEvent,
+  receivedTimes,
   refuseFromLoad,
   refuseNoMore,
   releaseAnswers,
+  releaseNextAnswer,
   sentTimes,
 } from "./support/late-answer";
 import { pressInPlace } from "./support/press";
@@ -2563,7 +2564,14 @@ test.describe("role menu during a state change", () => {
       outcome: "settings",
     },
     {
-      name: "starts a new session without asking when the agent exits",
+      name: "requires a fresh Start when the agent exits before its payer is shown",
+      action: "Перезапустить с новой сессией",
+      before: resumable,
+      after: terminal,
+      outcome: "disclose",
+    },
+    {
+      name: "starts a new session without asking when the agent exits with a covered payer",
       action: "Перезапустить с новой сессией",
       before: resumable,
       after: terminal,
@@ -2578,26 +2586,38 @@ test.describe("role menu during a state change", () => {
     },
   ] as const;
 
-  for (const width of [390, 1440]) {
+  for (const { width, terminals } of [
+    { width: 390, terminals: false },
+    { width: 1440, terminals: false },
+    { width: 390, terminals: true },
+  ]) {
     for (const scenario of scenarios) {
-      test(`${scenario.name} at ${width}px`, async ({ page }, info) => {
+      if (terminals && scenario.outcome !== "disclose") continue;
+      const view = terminals ? " on the Terminals tab" : "";
+      test(`${scenario.name} at ${width}px${view}`, async ({ page }, info) => {
         await page.setViewportSize({
           width,
           height: width === 390 ? 844 : 900,
         });
+        if (scenario.outcome === "disclose") await addLateAnswers(page);
         await addCoreBridge(page, coreBridge, {
           project,
           terminal: scenario.before,
           epoch,
           at,
-          ...(scenario.outcome === "confirm"
+          ...(scenario.outcome === "confirm" || scenario.outcome === "relaunch"
             ? { accounts: [subscription], resolvesDefault: true }
             : {}),
         });
-        await page.goto(`/?project=${projectId}`);
-        const header = page
-          .getByRole("region", { name: "Агент проекта" })
-          .getByRole("region", { name: "Агент", exact: true });
+        const tab = terminals ? `&tab=terminals&terminal=${terminalId}` : "";
+        await page.goto(`/?project=${projectId}${tab}`);
+        const agent = terminals
+          ? page
+          : page.getByRole("region", { name: "Агент проекта" });
+        const header = agent.getByRole("region", {
+          name: "Агент",
+          exact: true,
+        });
         const more = header.getByRole("button", { name: "Ещё действия" });
         const menu = header.getByRole("group", { name: "Ещё действия" });
         const resume = menu.getByRole("button", {
@@ -2628,6 +2648,18 @@ test.describe("role menu during a state change", () => {
           await expect(resume).toBeEnabled();
         }
         await expect(button).toBeEnabled();
+        if (scenario.outcome === "disclose") {
+          await expect
+            .poll(() => receivedTimes(page, "account.resolve"))
+            .toBeGreaterThan(0);
+          await expect(button).toHaveAccessibleDescription("");
+        }
+        if (scenario.outcome === "relaunch") {
+          const payer =
+            "Начнётся на «Рабочий аккаунт», это аккаунт по умолчанию";
+          await expect(button).toHaveAccessibleDescription(payer);
+          await expect(menu.getByText(payer, { exact: true })).toBeVisible();
+        }
         await button.scrollIntoViewIfNeeded();
         const box = await button.boundingBox();
         if (!box) throw new Error(`No visible ${scenario.action} button`);
@@ -2690,11 +2722,14 @@ test.describe("role menu during a state change", () => {
           await expect(settings).toBeVisible();
         else await expect(settings).toHaveCount(0);
         if (scenario.outcome === "relaunch") {
-          await expect
-            .poll(requests)
-            .toEqual([
-              { role_id: roleId, expect_generation: 1, session: "new" },
-            ]);
+          await expect.poll(requests).toEqual([
+            {
+              role_id: roleId,
+              expect_generation: 1,
+              session: "new",
+              expect_account_id: accountId,
+            },
+          ]);
         } else {
           expect(await requests()).toEqual([]);
         }
@@ -2702,6 +2737,25 @@ test.describe("role menu during a state change", () => {
           "aria-expanded",
           scenario.outcome === "disabled" ? "true" : "false",
         );
+        if (scenario.outcome === "disclose") {
+          const card = terminals ? page.locator(".stopped-role") : header;
+          const start = card.getByRole("button", {
+            name: "Перезапустить с новой сессией",
+            exact: true,
+          });
+          await expect(start).toBeFocused();
+          await expect(start).toBeEnabled();
+          await expect(start).toHaveAccessibleDescription(
+            "Аккаунт может быть платным.",
+          );
+          expect(await requests()).toEqual([]);
+          await start.press("Enter");
+          await expect
+            .poll(requests)
+            .toEqual([
+              { role_id: roleId, expect_generation: 1, session: "new" },
+            ]);
+        }
       });
     }
   }
@@ -3096,7 +3150,9 @@ test.describe("starting a stopped role", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       const line = "Лимит аккаунта «Рабочий аккаунт» исчерпан, сброс в 14:00.";
-      await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
+      await expect(
+        page.locator(".stopped-role .role-tab-limit > p"),
+      ).toHaveText(line);
       await expect(
         header.getByText("Достигнут", { exact: true }),
       ).toBeVisible();
@@ -3111,7 +3167,9 @@ test.describe("starting a stopped role", () => {
         header.getByRole("button", { name: "Запустить", exact: true }),
       ).toHaveCount(0);
       await expect(start).toBeEnabled();
-      await expect(start).toHaveAccessibleDescription(line);
+      await expect(start).toHaveAccessibleDescription(
+        `${line} Аккаунт может быть платным.`,
+      );
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
@@ -3123,7 +3181,7 @@ test.describe("starting a stopped role", () => {
 
       // A stopped session cannot move by itself, so the account choice is
       // «Заменить агента»'s, with its account field focused (S3-H5).
-      const change = header.getByRole("button", {
+      const change = page.locator(".stopped-role").getByRole("button", {
         name: "Заменить агента, модель или аккаунт…",
       });
       await change.click();
@@ -3209,7 +3267,9 @@ test.describe("starting a stopped role", () => {
       );
       const line =
         "Лимит аккаунта «Рабочий аккаунт» исчерпан, сброс в 14:00. Запустить на этом аккаунте сейчас не получится: смените аккаунт.";
-      await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
+      await expect(
+        page.locator(".stopped-role .role-tab-limit > p"),
+      ).toHaveText(line);
       const start = page.locator(".stopped-role").getByRole("button", {
         name: "Запустить",
         exact: true,
@@ -3219,7 +3279,9 @@ test.describe("starting a stopped role", () => {
         header.getByRole("button", { name: "Запустить", exact: true }),
       ).toHaveCount(0);
       await expect(start).toBeEnabled();
-      await expect(start).toHaveAccessibleDescription(line);
+      await expect(start).toHaveAccessibleDescription(
+        `${line} Аккаунт может быть платным.`,
+      );
 
       await start.click();
       await expect
@@ -3553,7 +3615,7 @@ test.describe("limit gates", () => {
     const header = page
       .getByRole("tabpanel", { name: "Терминалы", exact: true })
       .locator(".role-tab-header");
-    await expect(header.locator(".role-tab-limit p")).toBeVisible();
+    await expect(page.locator(".stopped-role .role-tab-limit p")).toBeVisible();
     await expect(header.getByText("Запустите агента сами")).toHaveCount(0);
   });
 
@@ -3778,6 +3840,156 @@ test.describe("account move", () => {
   };
   const movePreview = "account.move.preview";
 
+  for (const reply of ["out of order", "during a press", "failed"] as const) {
+    test(
+      `ADE-1092 move preview belongs to the selected account (${reply})`,
+      {
+        annotation: {
+          type: "why-engines",
+          description:
+            "The picker and the held submit gesture must agree in both engines.",
+        },
+      },
+      async ({ page }) => {
+        const fourth = {
+          ...third,
+          id: "01a254bc-f780-7007-8007-5eed00000008",
+          label: "Четвёртая подписка",
+        };
+        await page.setViewportSize({ width: 390, height: 844 });
+        await addLateAnswers(page);
+        if (reply === "failed") await refuseFromLoad(page, [movePreview]);
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: restored,
+          epoch,
+          at,
+          accounts: [subscription, second, third, fourth],
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+        );
+        await page
+          .locator(".role-tab-limit")
+          .getByRole("button", {
+            name: "Перенести сессию на другой аккаунт…",
+            exact: true,
+          })
+          .click();
+        const form = page.getByRole("form", {
+          name: "Перенести на другой аккаунт",
+        });
+        const picker = form.getByRole("combobox", { name: "Аккаунт" });
+        const warning = form.getByText(/Перенос может повлечь расходы на API/);
+        const retry = form.getByRole("button", {
+          name: "Повторить",
+          exact: true,
+        });
+        const move = form.getByRole("button", {
+          name: "Перенести",
+          exact: true,
+        });
+        const pick = async (account: Common_Account) => {
+          await picker.click();
+          await page
+            .getByRole("option", { name: account.label, exact: true })
+            .click();
+        };
+        await expect(picker).toHaveText(second.label);
+        await expect.poll(() => receivedTimes(page, movePreview)).toBe(1);
+        await expect(warning).toBeVisible();
+        if (reply === "failed") await expect(retry).toBeVisible();
+
+        await holdAnswers(page, movePreview);
+        await pick(third);
+        await answerIsLate(page);
+        await expect
+          .soft(picker, "The new target is drawn before its preview replies")
+          .toHaveText(third.label, { timeout: 1_000 });
+        await expect
+          .soft(
+            warning,
+            "The previous account's warning is absent from the current target",
+          )
+          .toHaveCount(0, { timeout: 1_000 });
+        await expect.soft(retry).toHaveCount(0, { timeout: 1_000 });
+        await move.scrollIntoViewIfNeeded();
+        const bounds = (await move.boundingBox())!;
+        const point = {
+          x: bounds.x + bounds.width / 2,
+          y: bounds.y + bounds.height / 2,
+        };
+        await page.mouse.click(point.x, point.y);
+        expect(
+          await sentTimes(page, "account.move"),
+          "A press while the selected target is pending sends nothing",
+        ).toBe(0);
+
+        let target = third;
+        if (reply === "during a press") {
+          await answerWith(page, movePreview, { billing_route_verified: true });
+          await page.mouse.move(point.x, point.y);
+          await page.mouse.down();
+          try {
+            await releaseAnswers(page);
+            await expect.poll(() => receivedTimes(page, movePreview)).toBe(2);
+          } finally {
+            await page.mouse.up();
+          }
+          expect(
+            await sentTimes(page, "account.move"),
+            "An answer arriving during the press cannot authorize it",
+          ).toBe(0);
+        } else if (reply === "out of order") {
+          // Leave B queued while C goes through the existing bridge.
+          await holdAnswers(page, "account.read_limits");
+          await answerWith(page, movePreview, { billing_route_verified: true });
+          target = fourth;
+          await pick(target);
+          await expect(picker).toHaveText(target.label);
+          await expect.poll(() => receivedTimes(page, movePreview)).toBe(2);
+          await answerWith(page, movePreview, {
+            billing_route_verified: false,
+          });
+          await releaseNextAnswer(page);
+          await expect.poll(() => receivedTimes(page, movePreview)).toBe(3);
+        } else {
+          await releaseAnswers(page);
+          await expect(picker).toHaveText(third.label);
+          await expect(retry).toBeVisible();
+          await expect(warning).toContainText("Не удалось проверить");
+          expect(await sentTimes(page, "account.move")).toBe(0);
+          await refuseNoMore(page, movePreview);
+          await answerWith(page, movePreview, { billing_route_verified: true });
+          await retry.click();
+          await expect.poll(() => receivedTimes(page, movePreview)).toBe(3);
+        }
+
+        await expect(picker).toHaveText(target.label);
+        await expect(warning).toHaveCount(0);
+        await expect(retry).toHaveCount(0);
+        expect(await sentTimes(page, "account.move")).toBe(0);
+        await move.click();
+        await expect
+          .poll(() =>
+            page.evaluate(
+              () =>
+                (window as unknown as { ADE_ROLE_REQUESTS: unknown[] })
+                  .ADE_ROLE_REQUESTS,
+            ),
+          )
+          .toEqual([
+            {
+              terminal_id: terminalId,
+              expect_generation: restored.generation,
+              to_account_id: target.id,
+              expect_billing_route_verified: true,
+            },
+          ]);
+      },
+    );
+  }
+
   /** The move form of a restored role, with no charge on its first target. */
   const openRestoredMove = async (
     page: Page,
@@ -3820,11 +4032,12 @@ test.describe("account move", () => {
       move: form.getByRole("button", { name: "Перенести", exact: true }),
       /** The moves the core was asked for, once one went through. */
       moves: async (target: Common_Account) => {
-        // The overview, not shown here, has the same line.
         await expect(
           page
-            .getByRole("region", { name: "Агент", exact: true })
-            .getByText(`Сессия перенесена на «${target.label}».`),
+            .locator(".project-terminals .role-view-terminal .stopped-role")
+            .getByText(`Сессия перенесена на «${target.label}».`, {
+              exact: true,
+            }),
         ).toBeVisible({ timeout: 5000 });
         return page.evaluate(
           () =>
@@ -3835,6 +4048,176 @@ test.describe("account move", () => {
     };
   };
 
+  async function holdNewMoveTarget(page: Page, verified: boolean) {
+    const scene = await openRestoredMove(page, 390, [
+      subscription,
+      second,
+      third,
+    ]);
+    await expect.poll(() => receivedTimes(page, movePreview)).toBe(1);
+    await scene.picker.click();
+    await page.getByRole("option", { name: third.label, exact: true }).click();
+    await answerIsLate(page);
+    await answerWith(page, movePreview, { billing_route_verified: verified });
+    await expect(scene.picker).toHaveText(third.label);
+    await expect(scene.move).toBeDisabled();
+    await expect(scene.warning).toHaveCount(0);
+    const form = page.getByRole("form", {
+      name: "Перенести на другой аккаунт",
+    });
+    const checking = form.getByText("Проверяем доступность аккаунтов…", {
+      exact: true,
+    });
+    await expect(checking).toBeVisible();
+    await scene.move.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready);
+    return {
+      ...scene,
+      checking,
+      cancel: form.getByRole("button", { name: "Отмена", exact: true }),
+    };
+  }
+
+  const moveCenter = async (button: Locator) => {
+    const { x, y, width, height } = (await button.boundingBox())!;
+    return { x: x + width / 2, y: y + height / 2 };
+  };
+  const recordMoveClick = (button: Locator) =>
+    button.evaluate((element) => {
+      element.addEventListener(
+        "click",
+        () => document.documentElement.setAttribute("data-move-click", ""),
+        { once: true },
+      );
+    });
+  const followUpMoveEngines = {
+    type: "why-engines",
+    description:
+      "Both engines must deliver the real click and hold the layout.",
+  };
+
+  test(
+    "ADE-1092 a Move press cannot accept a preview after the window loses focus",
+    { annotation: followUpMoveEngines },
+    async ({ page }) => {
+      const { checking, move, moves, picker, warning } =
+        await holdNewMoveTarget(page, true);
+      await recordMoveClick(move);
+      const before = await moveCenter(move);
+      expect(
+        await move.evaluate(
+          (button, { x, y }) =>
+            button.contains(document.elementFromPoint(x, y)),
+          before,
+        ),
+      ).toBe(true);
+      await page.mouse.move(before.x, before.y);
+      await page.mouse.down();
+      try {
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              window.dispatchEvent(new Event("blur"));
+              setTimeout(resolve, 0);
+            }),
+        );
+        await releaseAnswers(page);
+        await expect.poll(() => receivedTimes(page, movePreview)).toBe(2);
+        await expect(move).toBeEnabled();
+        // Keep the release on Move even if the pending row changed its position.
+        const after = await moveCenter(move);
+        await page.mouse.move(after.x, after.y);
+      } finally {
+        await page.mouse.up();
+      }
+      await expect(
+        page.locator("html"),
+        "The release clicked Move",
+      ).toHaveAttribute("data-move-click", "");
+      expect(
+        await sentTimes(page, "account.move"),
+        "The blurred Move press sends nothing on the late verified terms",
+      ).toBe(0);
+      await expect(picker).toHaveText(third.label);
+      await expect(checking).toHaveCount(0);
+      await expect(warning).toHaveCount(0);
+      await move.click();
+      expect(await moves(third)).toEqual([
+        {
+          terminal_id: terminalId,
+          expect_generation: restored.generation,
+          to_account_id: third.id,
+          expect_billing_route_verified: true,
+        },
+      ]);
+    },
+  );
+
+  for (const verified of [true, false]) {
+    test(
+      `ADE-1092 Move and Cancel stay in place during a preview reply (${verified ? "verified" : "warning"})`,
+      { annotation: followUpMoveEngines },
+      async ({ page }) => {
+        const { cancel, checking, move, moves, picker, warning } =
+          await holdNewMoveTarget(page, verified);
+        await recordMoveClick(move);
+        const point = await moveCenter(move);
+        await page.mouse.move(point.x, point.y);
+        await page.mouse.down();
+        try {
+          const before = {
+            move: await moveCenter(move),
+            cancel: await moveCenter(cancel),
+          };
+          await releaseAnswers(page);
+          await expect.poll(() => receivedTimes(page, movePreview)).toBe(2);
+          await page.evaluate(async () => {
+            for (let frame = 0; frame < 3; frame++)
+              await new Promise((done) => requestAnimationFrame(done));
+          });
+          const after = {
+            move: await moveCenter(move),
+            cancel: await moveCenter(cancel),
+          };
+          for (const button of ["move", "cancel"] as const) {
+            const { x, y } = before[button];
+            const next = after[button];
+            expect(
+              Math.hypot(next.x - x, next.y - y),
+              `${button} during the held press: (${x}, ${y}) to (${next.x}, ${next.y})`,
+            ).toBeLessThan(1);
+          }
+          await expect(checking).toBeVisible();
+          await expect(warning).toHaveCount(0);
+        } finally {
+          await page.mouse.up();
+        }
+        await expect(
+          page.locator("html"),
+          "The release clicked Move",
+        ).toHaveAttribute("data-move-click", "");
+        expect(
+          await sentTimes(page, "account.move"),
+          "The held Move press sends nothing",
+        ).toBe(0);
+        await expect(checking).toHaveCount(0);
+        if (verified) await expect(warning).toHaveCount(0);
+        else await expect(warning).toBeVisible();
+        await expect(picker).toHaveText(third.label);
+        await expect(move).toBeEnabled();
+        await move.click();
+        expect(await moves(third)).toEqual([
+          {
+            terminal_id: terminalId,
+            expect_generation: restored.generation,
+            to_account_id: third.id,
+            ...(verified && { expect_billing_route_verified: true }),
+          },
+        ]);
+      },
+    );
+  }
+
   for (const width of [390, 1440]) {
     test(`a move pressed as the core answers sends nothing before its billing warning is seen, ${width}px`, async ({
       page,
@@ -3843,19 +4226,44 @@ test.describe("account move", () => {
         subscription,
         second,
       ]);
-      await page.evaluate((next) => {
-        const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
-          terminal: Common_Terminal,
-        ) => void;
-        update(next);
-      }, restored);
+      await page.evaluate(
+        (next) => {
+          const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+            terminal: Common_Terminal,
+          ) => void;
+          update(next);
+        },
+        {
+          ...restored,
+          agent: {
+            ...restored.agent!,
+            session: {
+              ...restored.agent!.session,
+              id: "261c4dd0-8780-44ac-8e5a-8da06a4b70b6",
+            },
+          },
+        },
+      );
       await answerIsLate(page);
-      const moved = await pressThroughAnswer(page, move, async () => {
+      await page.evaluate(() => document.fonts.ready);
+      await move.scrollIntoViewIfNeeded();
+      await expect(move).toBeDisabled();
+      const before = await moveCenter(move);
+      await page.mouse.move(before.x, before.y);
+      await page.mouse.down();
+      let moved: number;
+      try {
+        await releaseAnswers(page);
+        await expect.poll(() => receivedTimes(page, movePreview)).toBe(2);
+        const after = await moveCenter(move);
+        moved = Math.hypot(after.x - before.x, after.y - before.y);
         await expect(warning).toHaveCount(0);
         await shot(page, {
           path: info.outputPath(`ade-567-move-pressed-ru-${width}.png`),
         });
-      });
+      } finally {
+        await page.mouse.up();
+      }
       await expect(warning).toBeVisible();
       await shot(page, {
         path: info.outputPath(`ade-567-move-released-ru-${width}.png`),
@@ -3890,7 +4298,9 @@ test.describe("account move", () => {
         await picker.click();
         await page.getByRole("option", { name: third.label }).click();
         await answerIsLate(page);
-        await move.click();
+        await move.scrollIntoViewIfNeeded();
+        const point = await moveCenter(move);
+        await page.mouse.click(point.x, point.y);
       } else {
         await picker.press("ArrowDown");
         await picker.press("ArrowDown");
@@ -5597,9 +6007,12 @@ test.describe("account move", () => {
       await expect(picker).toHaveText("Третья подписка");
       // Tab reaches «Перенести», and Enter sends the move.
       await page.keyboard.press("Tab");
-      await expect(
-        header.getByRole("button", { name: "Перенести", exact: true }),
-      ).toBeFocused();
+      const applyMove = header.getByRole("button", {
+        name: "Перенести",
+        exact: true,
+      });
+      await expect(applyMove).toBeFocused();
+      await expect(applyMove).toBeEnabled();
       await page.keyboard.press("Enter");
       await expect(
         header.getByRole("button", { name: "Да, перенести" }),
