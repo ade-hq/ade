@@ -231,9 +231,9 @@ async fn nothing_is_told_while_the_tab_waits_stands_at_a_limit_or_has_a_question
                 let on_the_task = json!([{"kind": "task", "task_id": work.task}]);
                 let args = |ms: u64| json!({"for": on_the_task, "wait_ms": ms});
                 // The notice of the task itself lies there and ends the first wait.
-                let first = wait.req("event.wait", args(1_000)).await;
+                let first = wait.req("event.wait", args(0)).await;
                 let brought = ok(&first)["messages"].as_array().unwrap();
-                assert_eq!(brought.len(), 1, "{brought:?}");
+                assert_eq!(brought.len(), 1, "{first}");
                 let args = args(60_000);
                 wait.send(&json!({"t": "req", "id": 100, "op": "event.wait", "args": args}))
                     .await;
