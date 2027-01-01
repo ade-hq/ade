@@ -39,6 +39,8 @@ import type {
   Common_Terminal,
 } from "../src/ipc/wire.generated";
 
+test.describe.configure({ mode: "parallel" });
+
 const projectId = "01a254bc-f780-7001-8001-83000000001a";
 const terminalId = "01a254bc-f780-7002-8002-83000000002a";
 const roleId = "01a254bc-f780-7003-8003-83000000003a";

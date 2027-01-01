@@ -30,6 +30,8 @@ import {
   workerTerminal,
 } from "./support/control-core";
 
+test.describe.configure({ mode: "parallel" });
+
 const words = {
   ru: {
     locale: "ru-RU",

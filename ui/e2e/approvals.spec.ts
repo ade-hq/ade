@@ -35,6 +35,8 @@ import {
 } from "./support/control-core";
 import { offCentre } from "./support/labels";
 
+test.describe.configure({ mode: "parallel" });
+
 const widths = [390, 1440] as const;
 
 test("@webkit the role permissions menu identifies the Agent set by name", async ({

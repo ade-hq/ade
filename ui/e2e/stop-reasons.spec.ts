@@ -30,6 +30,8 @@ import {
 } from "./support/control-core";
 import { nothingWaits } from "./support/waiting-core";
 
+test.describe.configure({ mode: "parallel" });
+
 type Language = "ru" | "en";
 type Text = Record<Language, string>;
 type AgentState = NonNullable<Common_Terminal["agent"]>["state"];
