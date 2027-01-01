@@ -318,27 +318,33 @@ test("the parts of the Rust tests cover each target once", () => {
     "viewed_tab",
     "window_close",
   ].map((path) => `${accountPlan}${path}::`);
+  const control = [
+    ...library,
+    "--",
+    "ipc::control",
+    "--skip",
+    "ipc::control::tests::account_plan::standing::",
+    "--skip",
+    "ipc::control::tests::account_plan::dispatch_wake::",
+    "--skip",
+    "ipc::control::tests::account_plan::extra_usage::",
+    "--skip",
+    "ipc::control::tests::account_plan::failed_answers::",
+    "--skip",
+    "ipc::control::tests::account_plan::mail_wake::",
+    "--skip",
+    "ipc::control::tests::account_plan::paid_sign_in::",
+  ];
+  const controlOpenWait = openWait.filter(
+    (path) => path !== `${accountPlan}standing::limit_move::`,
+  );
   assert.deepEqual(rustTestCommands({ packages }), {
     library: [[...library, "--", "--skip", "ipc::control"]],
-    "library-control": [
-      [
-        ...library,
-        "--",
-        "ipc::control",
-        "--skip",
-        "ipc::control::tests::account_plan::standing::",
-        "--skip",
-        "ipc::control::tests::account_plan::dispatch_wake::",
-        "--skip",
-        "ipc::control::tests::account_plan::extra_usage::",
-        "--skip",
-        "ipc::control::tests::account_plan::failed_answers::",
-        "--skip",
-        "ipc::control::tests::account_plan::mail_wake::",
-        "--skip",
-        "ipc::control::tests::account_plan::paid_sign_in::",
-      ],
+    "library-control": [control],
+    "library-control-rest": [
+      [...control, ...controlOpenWait.flatMap((path) => ["--skip", path])],
     ],
+    "library-control-open-wait": [[...library, "--", ...controlOpenWait]],
     "library-control-account-plan": [
       [
         ...library,
@@ -513,6 +519,8 @@ test("Linux integration targets run once per build and a missing target is refus
       [
         "library",
         "library-control",
+        "library-control-rest",
+        "library-control-open-wait",
         "library-control-account-plan",
         "library-standing",
         "library-standing-stopped-work",

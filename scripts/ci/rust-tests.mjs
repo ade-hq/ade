@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Runs `test:rust` and `test:rust:loopback` in parts, so that CI can run them side by side: the
 // unit tests of the ade-core library and everything else.
-//   node scripts/ci/rust-tests.mjs library|library-control|library-control-account-plan|library-standing|library-standing-stopped-work|rest
+//   node scripts/ci/rust-tests.mjs library|library-control|library-control-rest|library-control-open-wait
+//   node scripts/ci/rust-tests.mjs library-control-account-plan|library-standing|library-standing-stopped-work|rest
 //   node scripts/ci/rust-tests.mjs loopback-library|loopback-tasks|loopback-open-wait|loopback-account-plan|loopback-standing|loopback-rest
 // The Windows comparison collects a separate log and exit code for each workspace command.
 //   node scripts/ci/rust-tests.mjs windows-core-library|windows-core-accounts|windows-workspace-targets|windows-workspace-libraries|windows-workspace-docs
@@ -30,6 +31,20 @@ const controlAccountPlanPaths = [
   "mail_wake",
   "paid_sign_in",
 ].map((module) => `${accountPlan}${module}::`);
+const loopbackOpenWaitPaths = [
+  "adopted_codex_recovery",
+  "answer_letters",
+  "choice",
+  "codex_task_hook_wait",
+  "introduction",
+  "kept_reserve",
+  "open_wait",
+  "room_wakes",
+  "shared_codex_home",
+  "standing::limit_move",
+  "viewed_tab",
+  "window_close",
+].map((module) => `${accountPlan}${module}::`);
 const windowsLibrary = {
   others: "windows-core-library",
   chosen: "windows-core-accounts",
@@ -45,6 +60,14 @@ const libraryParts = [
     others: "library",
     chosen: "library-control",
     paths: ["ipc::control"],
+    // Keep the combined selector for callers outside the Linux matrix.
+    controlSplit: {
+      rest: "library-control-rest",
+      openWait: "library-control-open-wait",
+      paths: loopbackOpenWaitPaths.filter(
+        (path) => !path.startsWith(standingPaths[0]),
+      ),
+    },
     second: {
       name: "library-control-account-plan",
       paths: controlAccountPlanPaths,
@@ -67,20 +90,7 @@ const libraryParts = [
     },
     third: {
       name: "loopback-open-wait",
-      paths: [
-        "adopted_codex_recovery",
-        "answer_letters",
-        "choice",
-        "codex_task_hook_wait",
-        "introduction",
-        "kept_reserve",
-        "open_wait",
-        "room_wakes",
-        "shared_codex_home",
-        "standing::limit_move",
-        "viewed_tab",
-        "window_close",
-      ].map((module) => `${accountPlan}${module}::`),
+      paths: loopbackOpenWaitPaths,
     },
     standing: "loopback-standing",
     standingPaths,
@@ -115,21 +125,27 @@ const standingFilter = (parts) => [
   ...(parts.standingSplit ? skipped([parts.standingSplit.path]) : []),
 ];
 const splitLibrary = (parts, args, core) => {
-  const { others, chosen, standing, standingSplit, paths } = parts;
+  const { others, chosen, controlSplit, standing, standingSplit, paths } =
+    parts;
   const library = [...args, "--lib", "--"];
+  const control = [
+    ...library,
+    ...paths,
+    ...skipped([...parts.standingPaths, ...sharePaths(parts)]),
+  ];
   const own = named(core.targets.filter((target) => isBeside(parts, target)));
   return {
     [others]: [
       [...library, ...skipped(paths)],
       ...(own.length ? [[...args, ...own]] : []),
     ],
-    [chosen]: [
-      [
-        ...library,
-        ...paths,
-        ...skipped([...parts.standingPaths, ...sharePaths(parts)]),
-      ],
-    ],
+    [chosen]: [control],
+    ...(controlSplit
+      ? {
+          [controlSplit.rest]: [[...control, ...skipped(controlSplit.paths)]],
+          [controlSplit.openWait]: [[...library, ...controlSplit.paths]],
+        }
+      : {}),
     ...Object.fromEntries(
       shares(parts).map((share) => [
         share.name,
@@ -146,6 +162,7 @@ const splitLibrary = (parts, args, core) => {
 const libraryPartNames = ({
   others,
   chosen,
+  controlSplit,
   second,
   third,
   standing,
@@ -153,7 +170,7 @@ const libraryPartNames = ({
 }) =>
   [
     others,
-    chosen,
+    ...(controlSplit ? [controlSplit.rest, controlSplit.openWait] : [chosen]),
     second?.name,
     third?.name,
     standing,
@@ -518,8 +535,8 @@ function main([part, ...rest]) {
     );
     return 64;
   }
-  const split = [...libraryParts, windowsLibrary].find((parts) =>
-    libraryPartNames(parts).includes(part),
+  const split = [...libraryParts, windowsLibrary].find(
+    (parts) => parts.chosen === part || libraryPartNames(parts).includes(part),
   );
   if (split) {
     const [library, beside] = parts[part];
