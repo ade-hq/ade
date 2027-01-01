@@ -349,6 +349,7 @@ type Setup = FixtureBuild & {
   /** Projects whose `role.list` answers only on `releaseRoles()`. */
   held: string[];
   holdMissingAccount?: true | "legacy";
+  coverStoppedPayers?: boolean;
   allowStoppedStart?: boolean;
   copyTarget?: string;
   starts: { role: Common_AdapterRole; terminal: Common_Terminal }[];
@@ -525,12 +526,30 @@ function coreBridge(setup: Setup) {
           auto_move: true,
           skipped: [],
         } satisfies Result<"account.plan.preview">);
-      case "account.resolve":
+      case "account.resolve": {
+        if (setup.coverStoppedPayers) {
+          const terminal = setup.terminals.find(
+            (item) =>
+              item.state !== "running" && item.agent?.role_id === args.role_id,
+          );
+          const binding = terminal?.accounts?.find(
+            (item) => item.client === args.client,
+          );
+          const account = setup.accounts.find(
+            (item) => item.id === binding?.account_id,
+          );
+          if (binding && account)
+            return reply(id, {
+              binding,
+              account,
+            } satisfies Result<"account.resolve">);
+        }
         if (setup.holdMissingAccount && args.client === "qwen_code")
           return heldAccounts.push(() =>
             refuse(id, "no_account", { client: args.client }),
           );
         return refuse(id, "unsupported", { what: op });
+      }
       case "control.approval.list":
         return reply(id, { approvals: [] });
       case "control.session.list":
@@ -704,6 +723,7 @@ async function addCore(
     terminals?: Common_Terminal[];
     starts?: RoleSpec[];
     holdMissingAccount?: true | "legacy";
+    coverStoppedPayers?: boolean;
     allowStoppedStart?: boolean;
     copyTarget?: string;
   },
@@ -734,6 +754,7 @@ async function addCore(
     unreadableCode,
     held: (options.held ?? []).map((item) => item.id),
     holdMissingAccount: options.holdMissingAccount,
+    coverStoppedPayers: options.coverStoppedPayers,
     allowStoppedStart: options.allowStoppedStart,
     copyTarget: options.copyTarget,
     starts: (options.starts ?? []).map((spec) => ({
@@ -921,7 +942,7 @@ const secondLostTab = {
   },
 } satisfies Common_Terminal;
 
-function compactActionCore(page: Page) {
+function compactActionCore(page: Page, coverStoppedPayers = false) {
   return addCore(
     page,
     [...paymentRoles, longRunning, interrupted, secondInterrupted],
@@ -930,6 +951,7 @@ function compactActionCore(page: Page) {
       terminals: [reportedModel, lostTab, secondLostTab],
       tasks: [longTask],
       allowStoppedStart: true,
+      coverStoppedPayers,
     },
   );
 }
@@ -1288,7 +1310,7 @@ test("ADE-1145 phone cards fit their content and desktop rows keep equal height"
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 900 });
-  await compactActionCore(page);
+  await compactActionCore(page, true);
   await openAgents(page, "/?section=agents");
   const rows = page.locator(".global-roster li.roster-item").filter({
     has: page.locator("a.agent-row"),

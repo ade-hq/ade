@@ -3164,6 +3164,19 @@ const roleArrivals: Arrival[] = [
     agents: "hold",
     choose: (palette) => step(palette, "Запустить агента", "Ревьюер"),
     after: async (page) => {
+      const card = page.locator(".project-terminals .stopped-role");
+      const start = card.getByRole("button", {
+        name: "Перезапустить с новой сессией",
+        exact: true,
+      });
+      await expect(start).toBeFocused();
+      await expect(
+        card.getByText("Аккаунт может быть платным.", { exact: true }),
+      ).toBeVisible();
+      expect(
+        await page.evaluate(() => window.adePaletteRun.agents),
+      ).toHaveLength(0);
+      await start.press("Enter");
       await reached(page, "agents");
       expect(
         await page.evaluate(() => window.adePaletteRun.agents[0]?.op),

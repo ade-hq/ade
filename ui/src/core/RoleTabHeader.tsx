@@ -1876,6 +1876,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
     compactPermission: boolean;
   }>();
   const menuOpen = () => menu() !== undefined;
+  const canOfferMenuResume = () => {
+    const { client, session } = agent();
+    return !props.sandbox && (client !== "codex" || session.resumable);
+  };
   const menuResumeLabel = () =>
     startsFreshAfterRecovery() ? text.resume : text.restartSession;
   const closeMenu = () => {
@@ -2016,6 +2020,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
         (menuOpen() ||
           (stopped() &&
             ((session === "new" && !props.startOnly) ||
+              (session === "resume" &&
+                !props.startOnly &&
+                startsFreshAfterRecovery() &&
+                canOfferMenuResume()) ||
               (session === "resume") ===
                 (!startsFreshAfterRecovery() &&
                   (Boolean(restoreLimit()) || !sessionReason()))))) &&
@@ -2796,12 +2804,8 @@ function createRoleTab(props: RoleTabHeaderProps) {
     // After an unreadable handover, Start uses a new session. The menu
     // still offers explicit Resume if the saved binding allows it.
     const stopped = lead() === "start" && props.terminal.state !== "starting";
-    const { client, session } = agent();
     const resume =
-      (!stopped || startsFreshAfterRecovery()) &&
-      !props.sandbox &&
-      // ADE cannot resume a Codex role's session at all.
-      (client !== "codex" || session.resumable);
+      (!stopped || startsFreshAfterRecovery()) && canOfferMenuResume();
     const continues =
       Boolean(restoreLimit()) || (!props.sandbox && !sessionReason());
     const previous = readClientPrompts.last(promptArgs());
@@ -2813,7 +2817,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
         !managedFallback(),
       payer: { resume: menuPayerRoom("resume"), new: menuPayerRoom("new") },
       compactPermission: Boolean(
-        previous && !clientPromptsLine(previous.prompts, client),
+        previous && !clientPromptsLine(previous.prompts, agent().client),
       ),
     });
   };
