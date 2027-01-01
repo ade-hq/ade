@@ -3476,7 +3476,7 @@ async fn resume_after_codex_payer_change(identity: &str) {
     if identity == CONSENT_ORIGINAL {
         assert_ne!(repaired["read_at"], offered_again["read_at"]);
     }
-    assert_eq!(repaired["may_charge_extra"], false, "{retry}");
+    assert!(repaired.get("may_charge_extra").is_none(), "{retry}");
     let yes = case.yes(limit, &repaired);
     let (payer, quota) = case.requests();
     let resumed = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
