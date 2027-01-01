@@ -519,6 +519,16 @@ async fn window_close_skips_a_retained_end_before_retry_and_restart_moves_once()
 }
 
 const BOUND_BRIEF: &str = "Count the rows that came in at the bound";
+const SAME_MAKER_WHY: &str = "No other maker has an account here";
+
+/// What the lead gives the worker.
+#[derive(Clone, Copy)]
+enum Gives {
+    Work,
+    /// ADE-1247: a review of what another agent of the worker's maker handed in, in a project
+    /// whose step is careful. The exception for the same maker needs the person's yes.
+    SameMakerReview,
+}
 
 /// ADE-1143: a task that a lead gives to the idle worker of the first account. A person's own
 /// dispatch is not held at the start bound, so the giver here is an agent.
@@ -566,15 +576,26 @@ impl QueuedTask {
         recovers: bool,
         before: impl FnOnce(&Scene) -> T,
     ) -> (Self, T) {
-        Self::prepared_by(figures, config, recovers, |_| (), |scene, _| before(scene)).await
+        let work = Gives::Work;
+        Self::prepared_by(
+            figures,
+            config,
+            recovers,
+            work,
+            |_| (),
+            |scene, _| before(scene),
+        )
+        .await
     }
 
     /// `client` may put another double of the client in before the worker starts. `before` is
-    /// given the task as well, which exists then and is not yet handed out.
+    /// given the task as well, which exists then and is not yet handed out. `gives` is what the
+    /// lead hands to the worker.
     async fn prepared_by<T>(
         (moves, used, proved_off): (bool, u8, bool),
         config: &str,
         recovers: bool,
+        gives: Gives,
         client: impl FnOnce(&mut Core),
         before: impl FnOnce(&Scene, &Value) -> T,
     ) -> (Self, T) {
@@ -611,6 +632,19 @@ impl QueuedTask {
             .await;
         let (mut lead, welcome) = scene.core.capability(&lead).await;
         assert_eq!(welcome["principal"]["kind"], "role");
+        // The author of the work that a review looks at starts as the lead does, on the account
+        // that keeps its room.
+        let author = match gives {
+            Gives::Work => None,
+            Gives::SameMakerReview => {
+                let project = &scene.pair.project;
+                let second = &scene.pair.second.id;
+                let (author, launch) = (scene.core)
+                    .launch(&mut scene.owner, project, second, "author", "worker")
+                    .await;
+                Some((author, scene.core.capability(&launch).await.0))
+            }
+        };
         scene
             .role
             .reports("UserPromptSubmit", json!({"prompt":"Count"}))
@@ -684,15 +718,27 @@ impl QueuedTask {
             )
             .await;
         let task = ok(&created)["task"]["id"].clone();
+        let mut handed = json!({"task_id": task, "to":{"kind":"role","role_id":scene.role.id},
+            "purpose":"work", "note":BOUND_BRIEF});
+        if let Some((author, mut author_peer)) = author {
+            let work = json!({"task_id": task, "purpose":"work",
+                "to":{"kind":"role","role_id":author["role"]["id"]}});
+            let assigned = lead.mutation("task.dispatch", work, Uuid::now_v7()).await;
+            assert!(ok(&assigned)["assignment_id"].is_string(), "{assigned}");
+            let report = json!({"task_id": task, "result":"ready", "summary":"Ready",
+                "report":"The rows are counted"});
+            ok(&author_peer
+                .mutation("task.return", report, Uuid::now_v7())
+                .await);
+            let careful = json!({"step":"careful","by":{"kind":"owner"},"at":timestamp(now())});
+            (scene.core.db())
+                .execute("UPDATE projects SET strictness = ?1", [careful.to_string()])
+                .unwrap();
+            handed["purpose"] = json!("review");
+            handed["same_maker"] = json!({"why": SAME_MAKER_WHY});
+        }
         let hooks = before(&scene, &task);
-        let given = lead
-            .mutation(
-                "task.dispatch",
-                json!({"task_id": task, "to":{"kind":"role","role_id":scene.role.id},
-                "purpose":"work", "note":BOUND_BRIEF}),
-                Uuid::now_v7(),
-            )
-            .await;
+        let given = lead.mutation("task.dispatch", handed, Uuid::now_v7()).await;
         let op = given["result"]["queued_dispatch"]["op_id"].clone();
         assert!(op.is_string(), "the task did not enter the queue: {given}");
         let queued = Self {
@@ -855,10 +901,19 @@ impl QueuedTask {
 
     /// `client` may put another double of the client in before the worker starts.
     async fn stopped_without_room_with(recovers: bool, client: impl FnOnce(&mut Core)) -> Self {
+        Self::stopped_without_room_given(recovers, Gives::Work, client).await
+    }
+
+    /// `gives` is what the lead hands to the worker.
+    async fn stopped_without_room_given(
+        recovers: bool,
+        gives: Gives,
+        client: impl FnOnce(&mut Core),
+    ) -> Self {
         let parked =
             |scene: &Scene, _: &Value| tests_hook::park_at("after gate reserves end", scene.id());
         let (mut queued, stopping) =
-            Self::prepared_by((true, 98, false), "", recovers, client, parked).await;
+            Self::prepared_by((true, 98, false), "", recovers, gives, client, parked).await;
         assert!(
             stopping.parks_within(BOUND),
             "the gate never chose to stop the idle worker"
@@ -1233,6 +1288,36 @@ impl QueuedTask {
         let project = json!({"project_id": self.scene.pair.project});
         let list = self.scene.owner.req("control.approval.list", project).await;
         ok(&list)["approvals"].as_array().unwrap().clone()
+    }
+
+    /// How many letters to the worker carry the brief.
+    async fn briefs_sent_on(&mut self) -> usize {
+        let scene = &mut self.scene;
+        let worker = json!({"kind":"role", "role_id": scene.role.id});
+        let mail = scene
+            .owner
+            .req(
+                "mail.list",
+                json!({"project_id": scene.pair.project, "holder": worker}),
+            )
+            .await;
+        let letters = ok(&mail)["messages"].as_array().unwrap();
+        let carries = |letter: &&Value| {
+            letter["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(BOUND_BRIEF))
+        };
+        letters.iter().filter(carries).count()
+    }
+
+    /// The exceptions for a reviewer of the work's maker that the task has recorded.
+    async fn same_maker(&mut self) -> Value {
+        let detail = self
+            .scene
+            .owner
+            .req("task.get", json!({"task":{"task_id":self.task}}))
+            .await;
+        ok(&detail)["task"]["same_maker"].clone()
     }
 
     /// What a person's yes to the task is bound to: it changes when that yes is used up or
@@ -1974,6 +2059,118 @@ async fn a_worker_that_recovers_by_itself_gets_the_brief_once_where_room_returns
     drop(peer);
 }
 
+/// ADE-1247: the task that waits for the stopped worker is a review by the maker of the work,
+/// which needs the person's yes. The worker's own recovery starts it where room returned, and it
+/// is in a turn when the queue looks. A letter would ask nobody, so the review is no letter: it
+/// stays queued until the worker stands idle, the queue's own start asks the person, and after the
+/// yes that start brings the brief, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_review_by_the_same_maker_is_no_letter_before_the_persons_yes() {
+    let review = Gives::SameMakerReview;
+    let mut queued = QueuedTask::stopped_without_room_given(true, review, |_| ()).await;
+    let scene = &queued.scene;
+    // Written later than every look before it, so the recovery's wait sees it.
+    std::thread::sleep(Duration::from_millis(2));
+    under_lock(&scene.core, || {
+        scene.pair.second.reading(&scene.core, 20, scene.reset);
+    });
+    let started = scene
+        .core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("nothing started the stopped worker where room returned");
+    assert_resume(&started, &scene.pair.second, &scene.role.launch);
+    assert!(
+        !started.args.iter().any(|arg| arg.contains(BOUND_BRIEF)),
+        "the worker's own start took the review before the yes: {:?}",
+        started.args
+    );
+    let back = json!({"id": scene.role.terminal["id"], "generation": 2});
+    // The client takes the session up again and begins the turn of the line it was started with.
+    let mut peer = verified_claude(&scene.core, &back, &started, true).await;
+    let turn = |event: &str| json!({"hook_event_name": event, "session_id": started.session});
+    let mut prompt = turn("UserPromptSubmit");
+    prompt["prompt"] = json!(started.args.last().unwrap());
+    hook(&mut peer, &back, "UserPromptSubmit", prompt).await;
+
+    // Three looks of the queue, which comes by twice a second.
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(1500) {
+        let entry = queued.entry().await;
+        assert_eq!(
+            entry["state"], "queued",
+            "the review went out as a letter before the person's yes: {entry}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(queued.briefs_sent_on().await, 0, "a letter before the yes");
+    assert_eq!(queued.same_maker().await, json!([]));
+    queued.asks_nobody().await;
+    assert_no_launch(&queued.scene.core);
+
+    // The worker ends its turn and stands idle. The queue's start of it asks the person.
+    hook(&mut peer, &back, "Stop", turn("Stop")).await;
+    idle(&queued.scene.core, &mut peer, &back, &started).await;
+    let began = Instant::now();
+    let card = loop {
+        let cards = queued.cards().await;
+        let asked = cards
+            .iter()
+            .find(|card| card["state"] == "pending" && card["op"] == "task.dispatch");
+        if let Some(card) = asked {
+            break card.clone();
+        }
+        assert!(
+            began.elapsed() < BOUND,
+            "the review never asked the person: {cards:?}"
+        );
+        assert_no_launch(&queued.scene.core);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(card["reasons"], json!(["strictness"]), "{card}");
+    assert_eq!(
+        card["subject"]["same_maker"]["why"], SAME_MAKER_WHY,
+        "{card}"
+    );
+    let entry = queued.entry().await;
+    assert_eq!(entry["state"], "queued", "{entry}");
+    assert_eq!(entry["reason"], "approval_pending", "{entry}");
+    assert_eq!(queued.briefs_sent_on().await, 0, "a letter before the yes");
+    assert_eq!(queued.same_maker().await, json!([]));
+
+    let yes = json!({"approval_id": card["id"], "decision": "approve"});
+    let decided = queued.scene.owner.req("control.approval.decide", yes).await;
+    assert_eq!(ok(&decided)["approval"]["state"], "approved", "{decided}");
+    let scene = &queued.scene;
+    let launch = scene
+        .core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the review never started the worker after the yes");
+    assert_resume(&launch, &scene.pair.second, &scene.role.launch);
+    assert!(
+        launch.args.last().unwrap().contains(BOUND_BRIEF),
+        "{:?}",
+        launch.args
+    );
+    // One delivery: `admitted_once` fails on a second handing out and on a second start.
+    queued.admitted_once().await;
+    assert_eq!(queued.same_maker().await[0]["why"], SAME_MAKER_WHY);
+    let (mut worker, _) = queued.scene.core.capability(&launch).await;
+    let inbox = worker
+        .req("mail.inbox", json!({"task_id": queued.task}))
+        .await;
+    let letters = ok(&inbox)["messages"].as_array().unwrap();
+    assert!(
+        letters.iter().all(|letter| !letter["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(BOUND_BRIEF))),
+        "the brief came as a letter too: {inbox}"
+    );
+    assert_eq!(queued.scene.generations(), [1, 2, 3]);
+    drop(peer);
+}
+
 /// ADE-1246: the queue has looked at the waiting task and is about to start its worker, and the
 /// worker's recovery starts it first. The queue then finds a later generation of the same worker.
 /// That is no refusal of the task: the next look takes the worker as it stands, and the brief
@@ -2068,6 +2265,7 @@ async fn a_first_try_is_not_refused_when_crash_recovery_starts_its_worker_first(
         (true, 20, false),
         "",
         false,
+        Gives::Work,
         |core| drop(Mortal::install(core)),
         |scene, task| {
             let service = scene.core.service();
