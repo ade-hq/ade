@@ -61,14 +61,14 @@ jobs:
           grep -o 'ADE-1238 metrics .*' out/measure.log > out/metrics.txt || true
           grep -o 'ADE-1238 rules .*' out/measure.log > out/rules.txt || true
           exit "$status"
-      # Four kinds of terminal history in two engines, three runs each: a missing line is a
+      # Five kinds of terminal history in two engines, three runs each: a missing line is a
       # case that left no numbers.
       - name: Check the numbers
         shell: bash
         run: |
           count=$(wc -l < out/metrics.txt)
-          if [[ $count -ne 24 ]]; then
-            echo "::error::Expected 24 measurements, found $count"
+          if [[ $count -ne 30 ]]; then
+            echo "::error::Expected 30 measurements, found $count"
             exit 1
           fi
           cat out/rules.txt

@@ -83,10 +83,14 @@ type History = { lines: number; bytes: number } | null;
 const variants: Variant[] = [
   // The control: no attach is answered.
   { name: "H, no attach", history: null },
-  // The attach is answered and the history is empty.
-  { name: "H, history off", history: { lines: 0, bytes: 0 } },
+  // The attach is answered with the screen alone: no line of history.
+  { name: "H, history off", history: { lines: 36, bytes: 4_320 } },
   { name: "H, 1000 lines", history: { lines: 1_000, bytes: 120_000 } },
   { name: "H, 10000 lines", history: { lines: 10_000, bytes: 2_097_152 } },
+  // A snapshot of no bytes, which the wire allows. The first run of this
+  // file did not end with it in five minutes; here it is bounded and says
+  // what the page asked.
+  { name: "H, empty snapshot", history: { lines: 0, bytes: 0 } },
 ].map((variant) => ({
   ...variant,
   rows: 1084,
@@ -207,8 +211,18 @@ type Numbers = {
   calls: { call: string; count: number; ms: number }[];
   callsMs: number;
   callsCount: number;
-  /** The attaches from the core's goodbye on, those before the snapshot too. */
+  /** The first twelve attaches from the core's goodbye on. */
   attaches: Attached[];
+  attachCount: number;
+  /** What the page asked from the snapshot on, by operation. */
+  asked: Record<string, number>;
+  /** `quiet`: all was drawn and a second passed; `bound`: the case's limit. */
+  ended: "quiet" | "bound";
+  /** The longest wait for a frame and for a timer that began when live. */
+  liveFrameGapMs: number;
+  liveFrameGapAt: number;
+  liveTimerLateMs: number;
+  liveTimerLateAt: number;
   /** The bytes of history that the page said it has drawn after the snapshot. */
   consumedBytes: number;
   /** From the snapshot to the last such word of the page; 0 without one. */
@@ -312,6 +326,11 @@ function measured(scene: Scene) {
   let builtAtStop = built();
   const frameGap = { ms: 0, at: 0 };
   const timerLate = { ms: 0, at: 0 };
+  const liveFrameGap = { ms: 0, at: 0 };
+  const liveTimerLate = { ms: 0, at: 0 };
+  const asked = new Map<string, number>();
+  /** The case ends so long after the snapshot whatever the page does. */
+  const boundMs = 40_000;
   const longFrames: LongFrame[] = [];
   const replay = {
     snapshotBytes: 0,
@@ -454,8 +473,8 @@ function measured(scene: Scene) {
     const tab = scene.terminals.find((each) => each.id === terminal);
     const long = scene.long.includes(terminal);
     // A terminal without a long history has a screen of it.
-    const lines = long ? history.lines : Math.min(history.lines, 24);
-    const bytes = long ? history.bytes : Math.min(history.bytes, 24 * 120);
+    const lines = long ? history.lines : Math.min(history.lines, 36);
+    const bytes = long ? history.bytes : Math.min(history.bytes, 36 * 120);
     const payload = historyOf(lines, bytes);
     const stream = ++streams;
     const seq = 1_000_000 + bytes;
@@ -506,7 +525,9 @@ function measured(scene: Scene) {
       ),
     );
     for (let at = 0; at < bytes; at += chunk)
-      later(() =>
+      later(() => {
+        // Before the page has it: the page answers within this call.
+        if (at + chunk >= bytes) attach.sentAt = performance.now();
         to(
           snapshotFrame(
             stream,
@@ -514,11 +535,12 @@ function measured(scene: Scene) {
             at + chunk >= bytes,
             payload.subarray(at, at + chunk),
           ),
-        ),
-      );
-    later(() => {
-      attach.sentAt = performance.now();
-    });
+        );
+      });
+    if (!bytes)
+      later(() => {
+        attach.sentAt = performance.now();
+      });
     return true;
   };
   const longest = {
@@ -718,6 +740,11 @@ function measured(scene: Scene) {
           ms: now - lastFrame,
           at: lastFrame - snapshotAt,
         });
+      if (liveAt && lastFrame >= liveAt && now - lastFrame > liveFrameGap.ms)
+        Object.assign(liveFrameGap, {
+          ms: now - lastFrame,
+          at: lastFrame - snapshotAt,
+        });
       if (!liveAt && !document.querySelector(banner)) liveAt = now;
       // With a history the page attaches after it is live. The case waits for
       // every snapshot to be drawn, thirty seconds at most, and five seconds
@@ -729,15 +756,22 @@ function measured(scene: Scene) {
           ? // A snapshot that is never drawn ends the case all the same.
             after.every((each) => each.ackedAt) || now - liveAt > 30_000
           : now - liveAt > 5_000;
-      if (
+      const quiet =
         liveAt &&
         sent === scene.events &&
         replayed &&
-        now - Math.max(lastEventAt, liveAt) > scene.quietMs
-      ) {
+        now - Math.max(lastEventAt, liveAt) > scene.quietMs;
+      if (quiet || now - snapshotAt > boundMs) {
         done = true;
         finish({
-          toLiveMs: liveAt - snapshotAt,
+          ended: quiet ? "quiet" : "bound",
+          attachCount: after.length,
+          asked: Object.fromEntries(asked),
+          liveFrameGapMs: liveFrameGap.ms,
+          liveFrameGapAt: liveFrameGap.at,
+          liveTimerLateMs: liveTimerLate.ms,
+          liveTimerLateAt: liveTimerLate.at,
+          toLiveMs: liveAt ? liveAt - snapshotAt : -1,
           frameGapMs: frameGap.ms,
           frameGapAt: frameGap.at,
           timerLateMs: timerLate.ms,
@@ -764,7 +798,7 @@ function measured(scene: Scene) {
             (sum, { count }) => sum + count,
             0,
           ),
-          attaches: attaches.map((each) => ({
+          attaches: attaches.slice(0, 12).map((each) => ({
             terminal: each.terminal.slice(-4),
             long: each.long,
             lines: each.lines,
@@ -795,6 +829,16 @@ function measured(scene: Scene) {
     const now = performance.now();
     if (snapshotAt && !done && now - lastBeat - 50 > timerLate.ms)
       Object.assign(timerLate, {
+        ms: now - lastBeat - 50,
+        at: lastBeat - snapshotAt,
+      });
+    if (
+      liveAt &&
+      !done &&
+      lastBeat >= liveAt &&
+      now - lastBeat - 50 > liveTimerLate.ms
+    )
+      Object.assign(liveTimerLate, {
         ms: now - lastBeat - 50,
         at: lastBeat - snapshotAt,
       });
@@ -952,12 +996,15 @@ function measured(scene: Scene) {
       goodbye = goodbyes.get(channel);
       give = gives.get(channel);
     }
-    if (
-      command === "core_send" &&
-      args instanceof Uint8Array &&
-      ownAnswer(args)
-    )
-      return null;
+    if (command === "core_send" && args instanceof Uint8Array) {
+      if (snapshotAt && !done && args[0] === 0) {
+        const op =
+          /"op":"([^"]+)"/.exec(decoder.decode(args.subarray(1, 200)))?.[1] ??
+          "other";
+        asked.set(op, (asked.get(op) ?? 0) + 1);
+      }
+      if (ownAnswer(args)) return null;
+    }
     return invoke(
       command,
       command === "core_send" && args instanceof Uint8Array
@@ -1096,7 +1143,7 @@ for (const variant of variants)
       "The halves are looked for in the engine that has the stall.",
     );
     // The bound of a window that never comes back; nothing else ends the case.
-    test.setTimeout(300_000);
+    test.setTimeout(120_000);
     const tabs = seven();
     const two = everythingWaits().waiting;
     await page.addInitScript(() =>
@@ -1384,8 +1431,7 @@ for (const variant of variants)
     await expect(stopped).toHaveAttribute("data-trying", "");
 
     const numbers = await measure(page);
-    // Without its stylesheets the page may show more than one such line.
-    await expect(live.first()).toHaveText("Ядро: работает");
+    const state = await live.first().textContent();
 
     // What the terminal's view says of itself once the measure has ended.
     const screens = await page.locator(".terminal-screen").evaluateAll((all) =>
@@ -1400,6 +1446,7 @@ for (const variant of variants)
       engine: browserName,
       variant: variant.name,
       history: variant.history,
+      state,
       screens,
       take: variant.take,
       taken,
@@ -1417,4 +1464,6 @@ for (const variant of variants)
       `${JSON.stringify(metrics, null, 2)}\n`,
     );
     console.log(`ADE-1238 metrics ${JSON.stringify(metrics)}`);
+    // Without its stylesheets the page may show more than one such line.
+    await expect(live.first()).toHaveText("Ядро: работает");
   });
