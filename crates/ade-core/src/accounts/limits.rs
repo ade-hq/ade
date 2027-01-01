@@ -626,6 +626,10 @@ impl Service {
             return Ok(self.limit_result(id, result.account.limits, now()));
         }
         self.require_account_home(&row)?;
+        #[cfg(test)]
+        if beside == Beside::Start && row.account.limits.is_none() {
+            let _ = codex::read_report(self, &row, None)?;
+        }
         let asked_at = now();
         let answer = codex::read_report(self, &row, read.charge_question.as_deref())?;
         let mut store = handle.lock().expect("store poisoned");
