@@ -476,7 +476,7 @@ The close record keeps what a team counts later. It covers the time since the ta
 | `first_gate` | the first final result of the required checks on any head of the task, or of a stack it was in |
 | `reviews` | the number of review rounds that somebody answered. A round read in parts is one. A review that was withdrawn or ended without a verdict is none. Verifications by the lead are not counted. |
 | `verdict` | the last independent review's, also when the lead accepted the fix afterwards |
-| `accepted` | what let the whole of the work through: `by: "review"` or `by: "lead"`, with the receipt. A round read in parts does so only when every part stands, by the rule of the merge (5.4). The approval or the verification of one part does not, at any outcome. After a split was called off, an older whole approval counts only for the same subject. |
+| `accepted` | what let the whole of the work through: `by: "review"` or `by: "lead"`, with the receipt. A round read in parts does so only when every part stands, by the rule of the merge (5.4). The approval or the verification of one part does not, at any outcome. After a split was called off, an older whole approval counts only for the same subject. A close without `merge.record` reads no Git files. So at `abandoned`, `superseded` or `unknown`, parts that stand on a later head than the one their round read, through the lead's verification of a fix, leave `accepted` null and listed in `missing`. |
 | `serious` | how many findings were blocking in any round, as found. Dropped ones count too. |
 | `findings` | what became of those: `fixed`, `backlog`, `dropped`, `open` |
 | `rollback` | one for each reopening with `regression`; 0 for a merged task without one |
