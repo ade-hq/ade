@@ -594,27 +594,6 @@ pub(crate) fn mark_unresolved(
     Ok(())
 }
 
-/// The owner operation supplies its authenticated actor and records the release
-/// alongside its receipt. Retain the row for later reconciliation.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the owner's release operation is not wired yet")
-)]
-pub(crate) fn release_unresolved(
-    tx: &Transaction<'_>,
-    line: Line<'_>,
-    owner: &str,
-    at: Millis,
-) -> Result<bool, StoreError> {
-    let changed = tx.execute(
-        "UPDATE spending_holds SET released_by = ?4, released_at = ?5
-         WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3
-         AND unresolved_at IS NOT NULL AND released_at IS NULL",
-        params![line.terminal_id, line.generation, line.id, owner, at],
-    )?;
-    Ok(changed == 1)
-}
-
 /// The price is in microdollars per million tokens. Round up once for the
 /// response after summing its token categories. Reasoning is part of output.
 pub(crate) fn response_cents(

@@ -254,41 +254,6 @@ fn dropping_attribution_preserves_the_account_charge_and_the_live_hold() {
 }
 
 #[test]
-fn released_amount_is_excluded_once_and_the_actor_and_time_stay() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    install(&connection);
-    let booked = hold("terminal", 40 * DAY);
-    let tx = connection.transaction_with_behavior(Immediate).unwrap();
-    reserve_one(&tx, &booked);
-    let release_at = booked.created_at + 1;
-    assert!(!release_unresolved(&tx, booked.line, "owner", release_at).unwrap());
-    mark_unresolved(&tx, booked.line, booked.created_at).unwrap();
-    assert!(release_unresolved(&tx, booked.line, "owner", release_at).unwrap());
-    assert!(!release_unresolved(&tx, booked.line, "someone-else", release_at + 1).unwrap());
-    tx.commit().unwrap();
-
-    assert_eq!(
-        totals(
-            &connection,
-            booked.account_id,
-            Scope::Account,
-            &SpendPeriod::Month,
-            release_at
-        )
-        .unwrap(),
-        Totals::default()
-    );
-    let release: (String, Millis) = connection
-        .query_row(
-            "SELECT released_by, released_at FROM spending_holds",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(release, ("owner".into(), release_at));
-}
-
-#[test]
 fn a_second_booking_checks_room_in_the_write_transaction() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ledger.sqlite");
