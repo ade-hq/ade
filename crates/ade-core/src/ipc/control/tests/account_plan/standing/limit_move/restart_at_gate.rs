@@ -767,6 +767,53 @@ async fn gate_restart_still_moves_a_stop_told_before_an_interrupted_automatic_mo
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_restart_keeps_a_told_retry_when_the_core_closes_before_its_first_tick() {
+    // No periodic pass: the second core closes before any tick.
+    let mut scene = plan_removal_scene().await;
+    let (mut notices, old) = told_stop_then_cut_automatic_move(&mut scene).await;
+
+    scene.reopen_and_listen().await;
+    let receipt = scene.interrupted(&old);
+    assert_eq!(scene.moves(), [receipt.clone()]);
+    assert_eq!(scene.generations(), [1]);
+    notices.extend(scene.stop_notices());
+
+    scene.reopen_and_listen().await;
+    let service = scene.core.service();
+    let tick = tokio::task::spawn_blocking(move || service.test_tick_gate_restarts());
+    let launch = scene
+        .core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the retry starts the agent on the spare");
+    assert_resume(&launch, &scene.pair.second, &scene.role.launch);
+    let terminal = json!({"id": scene.id(), "generation": 2});
+    let peer = verified_claude(&scene.core, &terminal, &launch, true).await;
+    tick.await.unwrap();
+    wait("the retried move", || {
+        let moves = scene.moves();
+        (moves
+            .iter()
+            .filter(|row| row.state == MoveState::Done)
+            .count()
+            == 1)
+            .then_some(())
+    })
+    .await;
+    notices.extend(scene.stop_notices());
+    assert_eq!(
+        notices.len(),
+        1,
+        "ADE-1227: one notice for one stop: {notices:?}"
+    );
+    let moves = scene.moves();
+    assert_eq!(moves.len(), 2, "{moves:?}");
+    assert_eq!(scene.interrupted(&old), receipt);
+    assert_eq!(scene.generations(), [1, 2]);
+    drop(peer);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gate_restart_waits_if_every_account_is_now_full() {
     let mut scene = Scene::new().await;
     let (work, _) = give_work(&mut scene).await;
