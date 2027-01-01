@@ -11,11 +11,11 @@
 // of «Worktree» that nobody saw. The rows are built when the tab is first
 // shown, and once built they stay, with what a person left open in them.
 //
-// The third case is a guard for what the same header keeps of that read, the
-// project's share of the role's account, around a restart: what stands while
-// the new core's read waits, that an answer of the old connection which comes
-// late changes nothing, that the new answer takes its place and that a failed
-// read leaves no share. Each of the four is a check of its own.
+// The third case is a guard for what the same header shows of that read, the
+// project's share of the role's account, around a restart. The share goes with
+// its core: while the new core's read waits none is shown, neither the last
+// one nor one from an answer of the old connection that comes late; the new
+// answer then shows; a failed read leaves none. Each is a check of its own.
 import { expect, test, type Page } from "@playwright/test";
 import type { Result } from "../src/ipc/wire";
 import { shot } from "./support/core-build";
@@ -491,7 +491,7 @@ test(
 );
 
 test(
-  "a share read before a restart of the core: what stands while the new core's read waits, a late answer of the old connection, the new answer, a failed read",
+  "a project's share around a restart of the core: none while the new core's read waits or from a late answer of the old connection, then the new answer, and none after a failed read",
   {
     annotation: {
       type: "why-engines",
@@ -567,9 +567,6 @@ test(
         ),
       )
       .toBeGreaterThan(0);
-    await expect
-      .soft(line, "the share stands while a read of the same core waits")
-      .toHaveText(text.share(40));
 
     // The core restarts, and the new one leaves the read without an answer.
     await core(page, "stop");
@@ -585,23 +582,17 @@ test(
     await expect(banner).toHaveCount(0);
     await expect(state).toHaveText(text.live);
     await drawn(page);
+    // Soft, here and below: one run says which of them does not hold.
     await expect
-      .soft(line, "the last share stands while the new core's read waits")
-      .toHaveText(text.share(40));
+      .soft(line, "no share is shown while the new core's read waits")
+      .toHaveCount(0);
 
     // The old connection's answer comes now, long after its end.
-    const before = await line.allTextContents();
     await core(page, "late");
     await drawn(page);
-    expect
-      .soft(
-        await line.allTextContents(),
-        "a late answer of the old connection changes nothing",
-      )
-      .toEqual(before);
     await expect
-      .soft(line, "a late answer of the old connection is not shown")
-      .not.toHaveText(text.share(55));
+      .soft(line, "a late answer of the old connection shows no share")
+      .toHaveCount(0);
     // All of that was with the new core's read still waiting.
     expect(await answered()).toBe(answeredNow);
 
@@ -609,7 +600,7 @@ test(
     await releaseAnswers(page);
     await expect.poll(answered).toBeGreaterThan(answeredNow);
     await expect
-      .soft(line, "the new core's answer takes its place")
+      .soft(line, "the new core's answer is shown")
       .toHaveText(text.share(60));
 
     // The core refuses the next read.
