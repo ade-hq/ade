@@ -751,7 +751,7 @@ mod tests {
         let mut answer = json!({"type":"assistant","message":{"id":"new","model":"opus","usage":{"input_tokens":7,"output_tokens":9}}});
         let mut boundary = json!({"type":"system","subtype":"compact_boundary"});
         let read = |value: &Value| decode(value.to_string().as_bytes(), None, 0).unwrap();
-        assert!(matches!(read(&answer), Some(Row::Usage(_))));
+        assert!(matches!(read(&answer), Some(Row::Usage { .. })));
         assert!(matches!(read(&boundary), Some(Row::Compaction)));
         for row in [&mut answer, &mut boundary] {
             row["forkedFrom"] = json!({"sessionId":"previous"});

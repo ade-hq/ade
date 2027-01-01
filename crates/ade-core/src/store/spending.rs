@@ -596,6 +596,10 @@ pub(crate) fn mark_unresolved(
 
 /// The owner operation supplies its authenticated actor and records the release
 /// alongside its receipt. Retain the row for later reconciliation.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the owner's release operation is not wired yet")
+)]
 pub(crate) fn release_unresolved(
     tx: &Transaction<'_>,
     line: Line<'_>,
