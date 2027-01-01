@@ -9024,8 +9024,6 @@ export type Common_TaskSameMaker = {
       | "key_locked"
       | "key_rejected"
       | "key_spending_off"
-      | "key_spending_restored"
-      | "key_spending_replaced"
       | "key_removing"
       | "key_route"
       | "limit_reached"

@@ -424,7 +424,11 @@ fn account_refusal(
         Some("key_missing") => KeyMissing,
         Some("key_locked") => KeyLocked,
         Some("key_rejected") => KeyRejected,
-        Some("key_spending_off") => KeySpendingOff,
+        // A key whose spending a restore or a replacement switched off reads as one reason here:
+        // the pool has no wire value of its own for either.
+        Some("key_spending_off" | "key_spending_restored" | "key_spending_replaced") => {
+            KeySpendingOff
+        }
         Some("key_removing") => KeyRemoving,
         Some("key_route") => KeyRoute,
         _ => return Err(refusal),
