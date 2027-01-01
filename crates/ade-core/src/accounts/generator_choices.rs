@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     ffi::OsStr,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -95,6 +95,7 @@ struct Context {
     detection: Detection,
     fs: StdFs,
     env: Option<Environment>,
+    requested_source: Option<PathBuf>,
 }
 
 impl Context {
@@ -105,10 +106,12 @@ impl Context {
         }
     }
 
-    fn selected_source(&self, source: &str) -> Result<&SourceHint> {
-        let path = Path::new(source);
-        generator::sources(&self.detection, &self.spec)
-            .find(|hint| hint.dir == path)
+    fn selected_source(&self) -> Result<&SourceHint> {
+        self.requested_source
+            .as_ref()
+            .and_then(|dir| {
+                generator::sources(&self.detection, &self.spec).find(|hint| &hint.dir == dir)
+            })
             .ok_or_else(|| invalid("/args/source", "rulesync_source_not_found"))
     }
 }
@@ -176,8 +179,7 @@ impl Service {
             .ok()
             .map(|base| base.env);
         let homes = generator::specs(&accounts, user_home);
-        let mut dirs = Vec::new();
-        if let Some(source) = source {
+        let requested_source = if let Some(source) = source {
             let dir = fs
                 .canonicalize(Path::new(source))
                 .map_err(|_| invalid("/args/source", "rulesync_source_not_found"))?;
@@ -191,9 +193,16 @@ impl Service {
             {
                 return Err(invalid("/args/source", "rulesync_source_inside_account"));
             }
-            dirs.push(dir);
-        }
-        let detection = generator::detect(&self.platform, env.as_ref(), &homes, &dirs);
+            Some(dir)
+        } else {
+            None
+        };
+        let detection = generator::detect(
+            &self.platform,
+            env.as_ref(),
+            &homes,
+            requested_source.as_slice(),
+        );
         Ok((
             row,
             Context {
@@ -201,6 +210,7 @@ impl Service {
                 detection,
                 fs,
                 env,
+                requested_source,
             },
         ))
     }
@@ -260,12 +270,13 @@ impl Service {
             args.source.as_deref().or(handed.as_deref()),
         )?;
         let sources: Vec<_> = generator::sources(&context.detection, &context.spec).collect();
-        let selected = match &args.source {
-            Some(source) => Some(context.selected_source(source)?),
-            None => handed
-                .as_deref()
-                .and_then(|source| context.selected_source(source).ok())
-                .or_else(|| sources.first().copied()),
+        let selected = if args.source.is_some() {
+            Some(context.selected_source()?)
+        } else {
+            context
+                .selected_source()
+                .ok()
+                .or_else(|| sources.first().copied())
         };
         let _layer = self
             .accounts
@@ -341,7 +352,7 @@ impl Service {
             fs: &context.fs,
         };
         let record = state_store.read().map_err(projection_error)?;
-        let source = context.selected_source(&args.source)?;
+        let source = context.selected_source()?;
         let line_context = self.layer_context(&context, &source.dir);
         if args.action == GeneratorLayerAction::Check {
             if record.local_file.as_deref().and_then(Path::parent) != Some(source.dir.as_path()) {
@@ -532,7 +543,7 @@ impl Service {
         if row.account.projection == Projection::Ade && handed.is_none() {
             return Err(invalid("/args/account_id", "home_already_managed"));
         }
-        let source = context.selected_source(&args.source)?;
+        let source = context.selected_source()?;
         let layer_source = LayerSource::read(&context.fs, &source.dir).map_err(projection_error)?;
         let layer = LayerPaths::new(&*self.platform.paths).layer;
         let owner_roots = owner_roots(&context.fs, &layer_source, &layer)?;
@@ -884,12 +895,18 @@ mod tests {
         .unwrap();
         let folder = paths.canonicalize(&folder).unwrap().as_path().to_owned();
         let specs = generator::specs(&created.records, paths.home());
-        let detection = generator::detect(&service.platform, None, &specs, &[folder]);
+        let detection = generator::detect(
+            &service.platform,
+            None,
+            &specs,
+            std::slice::from_ref(&folder),
+        );
         let context = Context {
             spec: specs.into_iter().next().unwrap(),
             detection,
             fs: StdFs::new(Arc::clone(paths)),
             env: None,
+            requested_source: Some(folder),
         };
         let source = context.detection.sources.first().unwrap();
         let record = LayerState {

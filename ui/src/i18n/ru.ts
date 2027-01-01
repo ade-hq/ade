@@ -5391,7 +5391,10 @@ export const ru: typeof en = {
           url
             ? `Клонирует ${url} в ${path}`
             : `Клонирует репозиторий в ${path}`,
-        commit: (who: string) => `Сделает пустой первый коммит от ${who}`,
+        commit: (who?: string) =>
+          who
+            ? `Сделает пустой первый коммит от ${who}`
+            : "Сделает пустой первый коммит",
         register: "Добавит проект в список",
         registerFolder: (path: string) =>
           `Добавит папку ${path} в список, ничего в ней не меняя`,
@@ -5404,6 +5407,14 @@ export const ru: typeof en = {
       done: "сделано",
       problems: "Что мешает",
       problem: {
+        gitConfigChecking: "Проверяем…",
+        gitConfigRetry: "Проверить снова",
+        gitConfig: (file: string | null, line?: number) => {
+          if (!file)
+            return "Не удалось прочитать настройки Git. Исправьте файл и попробуйте снова.";
+          const where = line === undefined ? file : `${file}, строка ${line}`;
+          return `Git не может прочитать ваши настройки: ${where}. Исправьте файл и попробуйте снова.`;
+        },
         cloneUrl:
           "Укажите HTTPS- или SSH-ссылку без пароля, параметров и фрагмента. Имя пользователя допускается только для SSH.",
         key: (reason: string) => `Имя папки не подходит: ${reason}`,
