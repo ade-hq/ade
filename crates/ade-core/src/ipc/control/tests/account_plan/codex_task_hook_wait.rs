@@ -1837,3 +1837,191 @@ async fn a_reordered_codex_start_does_not_silence_the_next_order_on_the_same_hom
     assert_eq!(notices.len(), 1);
     assert_no_child_task(launches.try_iter());
 }
+
+/// ADE-1143: an order released when its account has no room waits for the known reset.
+struct OrderAtTheBound {
+    core: Core,
+    launches: mpsc::Receiver<Launch>,
+    owner: Client,
+    account: Account,
+    task: Value,
+    args: Value,
+    op: Uuid,
+    before: Value,
+    reset: i64,
+}
+
+impl OrderAtTheBound {
+    /// One Codex account in the project's plan at 90% of its window, and the owner's order held
+    /// for the hook approval. `by_plan`: the plan chose the account; otherwise the owner named it.
+    async fn held(by_plan: bool) -> Self {
+        let core = Core::start(FakeContainment::Cgroup);
+        let launches = fake_codex_with_current_hook(&core);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let account = account_with_room(&core, &mut owner).await;
+        plan(&core, &project, &[(&account, None)], &[], false);
+        let reset = (now() + FIVE_HOURS) / 1000 * 1000;
+        use_window(&core, &account, 90, reset);
+        let (task, mut args) = start_request(&mut owner, &project, &account).await;
+        if by_plan {
+            args["by_plan"] = json!(true);
+            args.as_object_mut().unwrap().remove("account_id");
+        }
+        let before = task_assignments(&mut owner, &task).await;
+        let op = Uuid::now_v7();
+        assert_hold(&owner.mutation("agent.start", args.clone(), op).await);
+        Self {
+            core,
+            launches,
+            owner,
+            account,
+            task,
+            args,
+            op,
+            before,
+            reset,
+        }
+    }
+
+    /// The window fills to `used`, and then the hook approval releases the order.
+    fn release_at(&self, used: u8) {
+        use_window(&self.core, &self.account, used, self.reset);
+        save_hook_approval(&self.account, CURRENT_HASH, true);
+    }
+
+    /// The order waits with this reason and names the reset in this field.
+    async fn waits(&mut self, reason: &str, time: &str) -> Value {
+        let blocker = wait_blocker(&self.core, self.op, reason).await;
+        assert_eq!(
+            blocker["retryable"], true,
+            "ADE-1143: an order without room waits and is not to be ordered again: {blocker}"
+        );
+        assert_eq!(blocker["details"][time], timestamp(self.reset), "{blocker}");
+        let starts = held_starts(&mut self.owner).await;
+        assert_eq!(starts[0]["state"], "waiting", "{starts}");
+        assert_eq!(starts[0]["blocker"], blocker);
+        self.assert_nothing_started().await;
+        blocker
+    }
+
+    /// The next look is scheduled later than five minutes from now, and a look that comes before
+    /// the reset finds no room and leaves the order as it was.
+    async fn assert_still_waits_after_five_minutes(&mut self, blocker: &Value) {
+        let service = self.core.service();
+        let (passes, next) = service.pty.test_codex_task_attempt(self.op).unwrap();
+        let until_next = next
+            .unwrap()
+            .saturating_duration_since(std::time::Instant::now());
+        assert!(
+            until_next > Duration::from_secs(300),
+            "ADE-1143: the next look is at the known reset, not {until_next:?} from now"
+        );
+        service.pty.test_retry_codex_task_start(self.op);
+        wait("the look before the reset", || {
+            let (seen, next) = service.pty.test_codex_task_attempt(self.op)?;
+            (seen > passes && next.is_some()).then_some(())
+        })
+        .await;
+        let starts = held_starts(&mut self.owner).await;
+        assert_eq!(starts[0]["state"], "waiting", "{starts}");
+        assert_eq!(&starts[0]["blocker"], blocker);
+        self.assert_nothing_started().await;
+    }
+
+    async fn assert_nothing_started(&mut self) {
+        assert_eq!(
+            task_assignments(&mut self.owner, &self.task).await,
+            self.before,
+            "the task must stay with its dispatcher"
+        );
+        assert_no_child_task(self.launches.try_iter());
+    }
+
+    /// The window has reset and has room again.
+    fn reset_window(&self) {
+        use_window(&self.core, &self.account, 20, self.reset + FIVE_HOURS);
+    }
+
+    /// The look that the reset brings.
+    fn look(&self) {
+        self.core.service().pty.test_retry_codex_task_start(self.op);
+    }
+
+    async fn assert_starts_once(mut self) {
+        assert_held_order_starts_once(
+            &self.core,
+            &mut self.owner,
+            &self.launches,
+            &self.task,
+            self.args.clone(),
+            self.op,
+        )
+        .await;
+        assert_eq!(held_starts(&mut self.owner).await, json!([]));
+    }
+}
+
+/// The five-hour window, as the stored reading and the stand-in's next answer both say it. The
+/// reader stores a reading above the move bound as full.
+fn use_window(core: &Core, account: &Account, used: u8, reset: i64) {
+    let answer = json!({"rateLimits":{"limitId":"codex","primary":{
+        "usedPercent":used, "windowDurationMins":300, "resetsAt":reset / 1000,
+    }}});
+    fs::write(account.home.join(CODEX_LIMIT_ANSWER), answer.to_string()).unwrap();
+    if (91..100).contains(&used) {
+        super::choice::nearly_used(core, account, used, reset);
+    } else {
+        account.reading(core, used, reset);
+    }
+}
+
+/// Event: the plan chose the account at 90%, and the hook approval comes at 99%, where the plan
+/// has no room. The reset is known, so the order waits for it and starts after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_plans_order_at_the_bound_waits_for_the_known_reset_and_starts_after_it() {
+    let mut order = OrderAtTheBound::held(true).await;
+    order.release_at(99);
+    let blocker = order.waits("no_eligible_option", "retry_at").await;
+    order.assert_still_waits_after_five_minutes(&blocker).await;
+
+    order.reset_window();
+    order.look();
+    order.assert_starts_once().await;
+}
+
+/// Event: the owner named the account at 90%, and the hook approval comes when the vendor's limit
+/// is reached. The order waits for the reset like the plan's and starts after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_accounts_order_at_the_vendors_limit_waits_for_the_reset_and_starts_after_it() {
+    let mut order = OrderAtTheBound::held(false).await;
+    order.release_at(100);
+    let blocker = order.waits("vendor_limit_reached", "resets_at").await;
+    order.assert_still_waits_after_five_minutes(&blocker).await;
+
+    order.reset_window();
+    order.look();
+    order.assert_starts_once().await;
+}
+
+/// Event: the person cancels the order while it waits for the reset. Nothing starts when the window
+/// has room again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_an_order_that_waits_for_the_reset_starts_nothing() {
+    let mut order = OrderAtTheBound::held(true).await;
+    order.release_at(99);
+    wait_blocker(&order.core, order.op, "no_eligible_option").await;
+
+    ok(&hook_start_action(&mut order.owner, order.op, "cancel").await);
+    order.reset_window();
+    let replay = order
+        .owner
+        .mutation("agent.start", order.args.clone(), order.op)
+        .await;
+    assert_eq!(
+        replay["error"]["details"]["reason"], "codex_hook_start_cancelled",
+        "{replay}"
+    );
+    assert_eq!(held_starts(&mut order.owner).await, json!([]));
+    order.assert_nothing_started().await;
+}
