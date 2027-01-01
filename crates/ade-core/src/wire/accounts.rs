@@ -2154,3 +2154,51 @@ pub struct AccountPlanSetArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_copy_accounts: Option<Vec<Uuid7>>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// ADE-1143: only a page that asked for the stop kind of the start bound is sent it. A page
+    /// of an older build gets the threshold with the same figures, and one that does not know the
+    /// threshold either gets no stop kind.
+    #[test]
+    fn an_older_page_never_gets_the_start_bound_kind() {
+        let stop = json!({
+            "gate": "start_bound", "limit_percent": 98, "percent": 98,
+            "window": "five_hour", "resets_at": "2027-01-01T07:00:00.000Z",
+        });
+        let sent = |limit_policy, start_bound| {
+            let mut result = crate::ipc::object(json!({
+                "terminals": [{"agent": {"gate_stop": stop}}],
+                "ended": {"reason": "gate_stop", "gate": "start_bound"},
+            }));
+            for_page(&mut result, limit_policy, start_bound);
+            Value::Object(result)
+        };
+        let stop_of = |page: &Value| page["terminals"][0]["agent"]["gate_stop"].clone();
+        let mut threshold = stop.clone();
+        threshold["gate"] = json!("project_threshold");
+
+        let both = sent(true, true);
+        assert_eq!(stop_of(&both), stop);
+        assert_eq!(both["ended"]["gate"], "start_bound");
+
+        let with_policy = sent(true, false);
+        assert_eq!(stop_of(&with_policy), threshold);
+        assert_eq!(with_policy["ended"]["gate"], "project_threshold");
+
+        let with_kind = sent(false, true);
+        assert_eq!(stop_of(&with_kind), stop);
+        assert_eq!(with_kind["ended"]["gate"], "start_bound");
+
+        let neither = sent(false, false);
+        assert_eq!(stop_of(&neither), Value::Null);
+        assert_eq!(neither["ended"], json!({"reason": "gate_stop"}));
+
+        for older in [with_policy, neither] {
+            assert!(!older.to_string().contains("start_bound"), "{older}");
+        }
+    }
+}

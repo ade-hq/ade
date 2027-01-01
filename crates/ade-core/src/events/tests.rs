@@ -103,6 +103,45 @@ fn window_with_stopped_limit(hub: &Hub, tab: Terminal) -> ConnectionId {
     connection
 }
 
+/// ADE-1143: an event of a stop at the start bound reaches every page with a kind it knows. Only a
+/// page that asked for the kind is sent it. The others get the threshold with the same figures, or
+/// no stop kind where they do not know the threshold either.
+#[test]
+fn an_event_of_a_start_bound_stop_reaches_each_page_with_a_kind_it_knows() {
+    let stop = json!({
+        "gate": "start_bound", "limit_percent": 98, "percent": 98,
+        "window": "five_hour", "resets_at": "2026-12-08T10:00:00.000Z",
+    });
+    let mut tab = serde_json::to_value(stopped_limit_tab()).unwrap();
+    tab["agent"]["gate_stop"] = stop.clone();
+    let tab: Terminal = serde_json::from_value(tab).unwrap();
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    let asked = [(true, true), (true, false), (false, true), (false, false)];
+    let pages = asked.map(|(limit_policy, start_bound)| {
+        let (page, _) = hub.attach_with_features(true, true);
+        if limit_policy {
+            hub.enable_account_limit_policy(page);
+        }
+        if start_bound {
+            hub.enable_start_bound(page);
+        }
+        let terminals = SubscribeArgs {
+            topics: vec![Topic::Terminals],
+            cursor: None,
+            project_id: tab.project_id.clone(),
+            snapshot: None,
+        };
+        hub.subscribe(page, 1, terminals, None).unwrap();
+        assert!(next(&hub, page)["result"].is_object());
+        page
+    });
+    hub.publish(SubscriptionData::TerminalUpdated { terminal: tab }, None);
+    let sent = pages.map(|page| next(&hub, page)["data"]["terminal"]["agent"]["gate_stop"].clone());
+    let mut threshold = stop.clone();
+    threshold["gate"] = json!("project_threshold");
+    assert_eq!(sent, [stop.clone(), threshold, stop, Value::Null]);
+}
+
 #[test]
 fn a_stopped_limit_snapshot_is_the_first_answer_after_a_restart() {
     let tab = stopped_limit_tab();
