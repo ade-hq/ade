@@ -1097,6 +1097,22 @@ mod at_the_bound {
         for offer in ["confirm_full_limit", "confirm_unknown_limit"] {
             assert!(details[offer].is_null(), "nobody is asked here: {entry}");
         }
+        // The queue shows the reason, so the worker's tab is not stopped at the gate: it stopped
+        // for its hand-in.
+        let gate_stop: Option<String> = scene
+            .core
+            .db()
+            .query_row(
+                "SELECT json_extract(launch, '$.adapter.binding.gate_stop') FROM generations
+                 WHERE terminal_id = ?1 AND n = 1",
+                [scene.work.worker["terminal"]["id"].as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            gate_stop, None,
+            "the return's worker has a stop at the gate"
+        );
 
         // A newer reading of the same account shows room.
         reading(&scene.core, &scene.pair.first.id, 20, scene.reset);
