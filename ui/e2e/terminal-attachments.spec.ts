@@ -19,6 +19,7 @@ type Setup = FixtureBuild & {
   terminal: (typeof terminals)[number];
   roles: typeof roles;
   epoch: string;
+  screenLabel?: string;
 };
 
 function bridge(setup: Setup) {
@@ -30,7 +31,9 @@ function bridge(setup: Setup) {
   const enc = new TextEncoder();
   const dec = new TextDecoder();
   const terminal = setup.terminal;
-  const screen = enc.encode("\x1b[?2004hCodex fixture\r\n");
+  const screen = enc.encode(
+    `\x1b[?2004h${setup.screenLabel ?? "Codex fixture"}\r\n`,
+  );
   let holdAccounts = false;
   let accountRequests = 0;
   const pendingAccounts: number[] = [];
@@ -337,8 +340,14 @@ const file = {
   ),
 };
 
-async function open(page: Page, language: "en" | "ru") {
+async function open(
+  page: Page,
+  language: "en" | "ru",
+  mode: "codex" | "claude_code" | "shell" | "managed" = "codex",
+) {
   const base = terminals[0]!;
+  const client = mode === "codex" ? "codex" : "claude_code";
+  const shell = mode === "shell";
   await page.addInitScript(
     (locale) => localStorage.setItem("ade.ui.language.v1", locale),
     language,
@@ -349,18 +358,41 @@ async function open(page: Page, language: "en" | "ru") {
     terminal: {
       ...base,
       state: "running",
-      agent: {
-        ...base.agent!,
-        client: "codex",
-        state: "waiting_input",
-        session: { ...base.agent!.session, client: "codex" },
-      },
+      ...(shell
+        ? { shell: { program: "/bin/bash", args: [] }, accounts: [] }
+        : {}),
+      ...(mode === "claude_code"
+        ? { title: "Claude Code", title_user: "Claude Code" }
+        : {}),
+      agent: shell
+        ? undefined
+        : {
+            ...base.agent!,
+            client,
+            state: "waiting_input",
+            session: { ...base.agent!.session, client },
+            notes:
+              mode === "managed" ? ["managed_dialogue"] : base.agent!.notes,
+          },
     },
-    roles: roles.map((role) =>
-      role.terminal_id === base.id ? { ...role, client: "codex" } : role,
-    ),
+    roles: shell
+      ? roles.filter((role) => role.terminal_id !== base.id)
+      : roles.map((role) =>
+          role.terminal_id === base.id ? { ...role, client } : role,
+        ),
+    screenLabel: shell
+      ? "$ "
+      : mode === "claude_code"
+        ? "Claude Code"
+        : undefined,
   });
   await page.goto(`/?project=${teamProject.id}&tab=terminals`);
+  if (mode === "managed") {
+    await expect(
+      page.locator(".role-view-dialogue .managed-composer"),
+    ).toBeVisible();
+    return;
+  }
   await expect(
     page.locator(".project-terminals .terminal-screen"),
   ).toHaveAttribute("data-attachment", "attached");
@@ -675,5 +707,62 @@ test("an oversized photo shows its size notice with account.list held", async ({
     expect((await accountReads(page)).held).toBeGreaterThan(0);
   } finally {
     await releaseAccounts(page);
+  }
+});
+
+test("Claude Code terminal inserts a photo into the draft @webkit", async ({
+  context,
+}, info) => {
+  for (const [language, width, height] of [
+    ["ru", 390, 844],
+    ["en", 1440, 900],
+  ] as const) {
+    const page = await context.newPage();
+    await page.setViewportSize({ width, height });
+    await open(page, language, "claude_code");
+    const attachments = page.locator(".owner-attachments");
+    const words = copy[language];
+    const attach = attachments.getByRole("button", {
+      name: words.attach,
+      exact: true,
+    });
+    await expect(attach).toBeEnabled();
+    const picker = page.waitForEvent("filechooser");
+    await attach.click();
+    await (await picker).setFiles(file);
+    await count(page, "part", 1);
+    await releaseCore(page, "accept");
+    await expect(attachments.getByRole("status")).toHaveText(words.inserted);
+    await frames(page, info, language, "inserted", [width]);
+    const requests = await history(page);
+    expect(requests.map(({ action }) => action)).toEqual([
+      "begin",
+      "part",
+      "finish",
+      "insert",
+    ]);
+    expect(requests.at(-1)).not.toHaveProperty("path_only");
+    expect(requests.at(-1)).not.toHaveProperty("explicit");
+    expect(
+      await page.evaluate(
+        () => (window as unknown as WindowProbe).attachmentProbe.keys,
+      ),
+    ).toEqual([]);
+    await page.close();
+  }
+
+  for (const mode of ["shell", "managed"] as const) {
+    await test.step(`Attach is absent in ${mode}`, async () => {
+      const page = await context.newPage();
+      await open(page, "en", mode);
+      await expect(
+        page.locator(".owner-attachments").getByRole("button", {
+          name: copy.en.attach,
+          exact: true,
+          includeHidden: true,
+        }),
+      ).toHaveCount(0);
+      await page.close();
+    });
   }
 });

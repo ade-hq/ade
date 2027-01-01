@@ -462,7 +462,6 @@ impl Uploads {
                         "This photo format can be shared as a file path",
                     ));
                 }
-                let data = reference(path, *path_only)?;
                 let written = service.pty.insert_attachment(
                     service,
                     connection,
@@ -471,8 +470,9 @@ impl Uploads {
                     &binding,
                     AttachmentPaste {
                         stream: *stream,
-                        data,
-                        needs_image: photo && !*path_only,
+                        path,
+                        photo,
+                        path_only: *path_only,
                         automatic: !*explicit,
                     },
                 )?;
@@ -799,27 +799,6 @@ fn extension(name: &str) -> &str {
 fn safe_extension(extension: &str) -> bool {
     (1..=12).contains(&extension.len())
         && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
-}
-
-fn reference(path: &str, path_only: bool) -> Result<Vec<u8>> {
-    let quoted = format!("'{}'", path.replace('\'', "'\\''"));
-    // Backticks make the fallback a text reference in Codex, including when the file is an image.
-    let text = if path_only {
-        let longest = quoted
-            .split(|ch| ch != '`')
-            .map(str::len)
-            .max()
-            .unwrap_or(0);
-        let fence = "`".repeat(longest + 1);
-        format!("{fence}{quoted}{fence}")
-    } else {
-        quoted
-    };
-    let bytes = format!("\x1b[200~{text}\x1b[201~ ").into_bytes();
-    if bytes.len() > 65_536 || path.chars().any(char::is_control) {
-        return Err(storage());
-    }
-    Ok(bytes)
 }
 
 fn reclaim_checkout(service: &Service, checkout: &AttachmentCheckout, main: bool, startup: bool) {

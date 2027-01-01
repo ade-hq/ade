@@ -173,11 +173,14 @@ export function OwnerAttachments(props: {
 
   const target = (): Target | undefined => {
     const tab = props.terminal;
-    return props.active &&
-      tab?.state === "running" &&
-      runningAgent(tab) === "codex"
-      ? { project: props.project, terminal: tab.id, generation: tab.generation }
-      : undefined;
+    if (!props.active || tab?.state !== "running") return;
+    const client = runningAgent(tab);
+    if (client !== "codex" && client !== "claude_code") return;
+    return {
+      project: props.project,
+      terminal: tab.id,
+      generation: tab.generation,
+    };
   };
 
   const notice = () => {
