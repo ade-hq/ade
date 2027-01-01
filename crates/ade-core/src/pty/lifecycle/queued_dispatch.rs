@@ -94,6 +94,15 @@ impl Manager {
         self.park_restart_of(&format!("{task}/dispatch-before"))
     }
 
+    /// Holds the start of this task from the queue between its two looks at the agent.
+    #[cfg(test)]
+    pub(crate) fn park_between_dispatch_looks(
+        &self,
+        task: &str,
+    ) -> Arc<crate::pty::tests_hook::Gate> {
+        self.park_restart_of(&format!("{task}/dispatch-source"))
+    }
+
     #[cfg(test)]
     pub(crate) fn park_after_dispatch_pass(&self, op: &str) -> Arc<crate::pty::tests_hook::Gate> {
         self.park_restart_of(&format!("{op}/dispatch-after"))
@@ -470,6 +479,8 @@ impl Manager {
         if managed {
             crate::claude::managed_package::prepare(service)?;
         }
+        #[cfg(test)]
+        self.pass_gate(&format!("{}/dispatch-source", entry.view.task_id));
         let proof = proof?;
         let own_turn = self.role_turn(&project_id, &key);
         let _own_turn = own_turn.lock().expect("role turn poisoned");

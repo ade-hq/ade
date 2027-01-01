@@ -1177,13 +1177,30 @@ async fn a_worker_that_recovers_by_itself_gets_the_brief_once_where_room_returns
 /// reaches it once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_is_not_refused_when_recovery_starts_its_worker_before_the_queues_own_start() {
+    recovery_starts_the_worker_while_the_queue_is_held(false).await;
+}
+
+/// ADE-1246: the same while the queue's start waits between its two looks at the worker, where
+/// it waits for the worker's own turn and for the order of the project's starts. The recovery
+/// keeps that order for all of its start, so the queue's second look comes right after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_is_not_refused_when_recovery_starts_its_worker_between_the_queues_two_looks() {
+    recovery_starts_the_worker_while_the_queue_is_held(true).await;
+}
+
+/// `between_the_looks`: the queue's start has looked at the stopped worker once and is held before
+/// its second look. Else its pass is held before the first.
+async fn recovery_starts_the_worker_while_the_queue_is_held(between_the_looks: bool) {
     let mut queued = QueuedTask::stopped_without_room_and(true).await;
     let task = queued.task.as_str().unwrap().to_owned();
     let scene = &queued.scene;
     let service = scene.core.service();
-    // The queue comes back to the held task by its own clock, 9 seconds apart at most here, and
-    // stays at the door of its start.
-    let start = service.pty.park_before_dispatch_pass(&task);
+    // The queue comes back to the held task by its own clock, 9 seconds apart at most here.
+    let start = if between_the_looks {
+        service.pty.park_between_dispatch_looks(&task)
+    } else {
+        service.pty.park_before_dispatch_pass(&task)
+    };
     assert!(
         start.parks_within(Duration::from_secs(15)),
         "the queue never came back to the held task"
@@ -1201,7 +1218,7 @@ async fn a_task_is_not_refused_when_recovery_starts_its_worker_before_the_queues
     assert_resume(&launch, &scene.pair.second, &scene.role.launch);
     assert!(
         !launch.args.iter().any(|arg| arg.contains(BOUND_BRIEF)),
-        "the queue started the worker although its pass is held: {:?}",
+        "the queue started the worker although its start is held: {:?}",
         launch.args
     );
     let back = json!({"id": scene.role.terminal["id"], "generation": 2});
