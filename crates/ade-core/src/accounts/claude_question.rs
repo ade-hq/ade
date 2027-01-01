@@ -1291,6 +1291,7 @@ impl Service {
         row: &AccountRecord,
         cwd: &Path,
         start: Start,
+        sign_in: Option<&AccountSignIn>,
     ) -> Result<Live> {
         // No numbers and no stored word speak for a client that has named a key: until it names the
         // plan again it is asked like the target of a move.
@@ -1322,6 +1323,9 @@ impl Service {
         if start == Start::ByTime
             || start != Start::ByHand && claude_usage::unaskable(row).is_some()
         {
+            if let Some(sign_in) = sign_in {
+                return Ok(Live::SignIn(sign_in.clone()));
+            }
             let live = waited_turn().map(|turn| self.live_status(row, cwd, turn));
             return Ok(live.unwrap_or(Live::NoAnswer));
         }
@@ -1412,6 +1416,11 @@ impl Service {
             }
             Asked::Said(..) | Asked::NoAnswer => return Ok(Live::NoAnswer),
         };
+        // A confirmed mailbox press has already asked who pays. The charge question and
+        // its refusals above still apply before the live sign-in can be reused.
+        if let Some(sign_in) = sign_in {
+            return Ok(Live::SignIn(sign_in.clone()));
+        }
         let live = match turn.or_else(next_turn) {
             Some(turn) if proved => live(self.claude_status_now(row, false, Some(cwd), turn)),
             Some(turn) => self.live_status(row, cwd, turn),

@@ -2743,6 +2743,1182 @@ async fn threshold_continue_codex_full_yes_resumes_unchanged_sign_in_once() {
     .await;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConsentRoad {
+    FirstStart,
+    AllAccountsFirstStart,
+    Plan,
+    SavedChoice,
+    NoPlan,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConsentLimit {
+    Full,
+    Unknown,
+}
+
+impl ConsentLimit {
+    fn field(self) -> &'static str {
+        match self {
+            Self::Full => "confirm_full_limit",
+            Self::Unknown => "confirm_unknown_limit",
+        }
+    }
+
+    fn evidence(self) -> &'static str {
+        match self {
+            Self::Full => "read_at",
+            Self::Unknown => "offer_id",
+        }
+    }
+}
+
+const CONSENT_ORIGINAL: &str = "original@example.invalid";
+const CONSENT_OTHER: &str = "other@example.invalid";
+
+struct ConsentCase {
+    core: Core,
+    owner: Client,
+    account: Account,
+    op: &'static str,
+    args: Value,
+    first: Option<Launch>,
+    payer_reads: Arc<AtomicUsize>,
+    quota_reads: Arc<AtomicUsize>,
+    payer_reads_at_quota: Arc<AtomicUsize>,
+}
+
+impl ConsentCase {
+    async fn codex(road: ConsentRoad, limit: ConsentLimit) -> Self {
+        use crate::ipc::control::tests::account_plan::all_accounts::{person_choice, works_on_all};
+
+        let mut core = Core::start_fixture(
+            FakeContainment::Cgroup,
+            "recovery_tick_ms = 600000\n",
+            Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+        );
+        let service = core.service();
+        service.pty.test_park_periodic_gate_checks();
+        // Hold turn and terminal checks so neither can stop the fixture before agent.stop.
+        service.pty.test_queue_turn_gates();
+        let payer_reads = Arc::new(AtomicUsize::new(0));
+        let quota_reads = Arc::new(AtomicUsize::new(0));
+        let payer_reads_at_quota = Arc::new(AtomicUsize::new(0));
+        let payer = payer_reads.clone();
+        let quota = quota_reads.clone();
+        let payer_at_quota = payer_reads_at_quota.clone();
+        core.launches = fake_codex_with_requests(&core, move |_, method| match method {
+            "account/read" => {
+                payer.fetch_add(1, Ordering::SeqCst);
+            }
+            "account/rateLimits/read" => {
+                payer_at_quota.store(payer.load(Ordering::SeqCst), Ordering::SeqCst);
+                quota.fetch_add(1, Ordering::SeqCst);
+            }
+            _ => {}
+        });
+        let mut owner = consent_owner(&core).await;
+        let project = core.project("consent");
+        let account = Account::create_codex(&mut owner, "subscription").await;
+        account.catalogue(&["gpt-6.2-sol"]);
+        consent_codex_sign_in(&account, CONSENT_ORIGINAL, "plus");
+        let before = payer_reads.load(Ordering::SeqCst);
+        let quota_before = quota_reads.load(Ordering::SeqCst);
+        let checked = owner
+            .req("account.check_sign_in", json!({"account_id":account.id}))
+            .await;
+        assert_eq!(
+            ok(&checked)["account"]["sign_in"]["identity"],
+            CONSENT_ORIGINAL
+        );
+        assert_eq!(payer_reads.load(Ordering::SeqCst), before + 1);
+        assert_eq!(quota_reads.load(Ordering::SeqCst), quota_before);
+        let overage = if road == ConsentRoad::AllAccountsFirstStart {
+            "unknown"
+        } else {
+            "none"
+        };
+        consent_account_request_with_gate(
+            &mut owner,
+            &account,
+            "account.update",
+            json!({"account_id":account.id,"overage":overage}),
+        )
+        .await;
+        match road {
+            ConsentRoad::AllAccountsFirstStart => works_on_all(&core, &project),
+            ConsentRoad::NoPlan => {}
+            _ => plan(&core, &project, &[(&account, None)], &[], false),
+        }
+        let reset = in_an_hour();
+        let (op, args, first) = if matches!(
+            road,
+            ConsentRoad::FirstStart | ConsentRoad::AllAccountsFirstStart
+        ) {
+            let mut args = json!({
+                "project_id":project, "role":{"key":"worker","title":"Worker"},
+                "client":"codex", "model":"gpt-6.2-sol", "effort":"high",
+                "cwd":{"kind":"project"}, "control":{"set":"worker"},
+            });
+            if road == ConsentRoad::FirstStart {
+                args["account_id"] = json!(account.id);
+            }
+            ("agent.start", args, None)
+        } else {
+            account.reading(&core, 20, reset);
+            let started = start_codex(&mut owner, &project, &account, "worker").await;
+            let first = last_launch(&core);
+            let terminal = &started["terminal"];
+            write_codex_rollout(&account, &first);
+            prove_codex(&core, terminal, &first, false).await;
+            let native_limit = road != ConsentRoad::SavedChoice;
+            if native_limit {
+                for (event, error) in [
+                    ("task_started", Value::Null),
+                    (
+                        "task_complete",
+                        json!({"message":"Fixture limit","codex_error_info":"usage_limit_exceeded"}),
+                    ),
+                ] {
+                    append_launch_record(
+                        &account,
+                        &first,
+                        json!({"type":"event_msg","timestamp":timestamp(now()),
+                            "payload":{"type":event,"turn_id":"vendor-limit","error":error}}),
+                    );
+                }
+            }
+            wait("the Codex conversation can be resumed", || {
+                let state = adapter(&core, terminal)?;
+                (state["binding"]["session"]["resumable"] == true
+                    && (!native_limit
+                        || (state["binding"]["state"] == "at_limit"
+                            && state["turn"]["end"]["processes"] == "nothing")))
+                    .then_some(())
+            })
+            .await;
+            ok(&owner
+                .mutation("agent.stop", stop(&started), Uuid::now_v7())
+                .await);
+            let saved = wait("generation one has ended", || {
+                let state = adapter(&core, terminal)?;
+                (state["binding"]["state"] == "ended"
+                    && terminal_generation(&core, terminal, 1).is_none())
+                .then_some(state)
+            })
+            .await;
+            assert_ne!(saved["binding"]["gate_stop"]["gate"], "project_threshold");
+            if native_limit {
+                assert_eq!(saved["ended_in"], "at_limit", "{saved}");
+            }
+            let role = started["role"]["id"].as_str().unwrap();
+            if road == ConsentRoad::Plan {
+                core.db()
+                    .execute(
+                        "DELETE FROM role_accounts WHERE role_id = ?1 AND chosen_by = 'person'",
+                        [role],
+                    )
+                    .unwrap();
+                assert_eq!(person_choice(&core, &started), None);
+            } else if road == ConsentRoad::SavedChoice {
+                assert_eq!(person_choice(&core, &started), Some(account.id.clone()));
+            }
+            (
+                "agent.relaunch",
+                json!({"role_id":role,"session":"resume","expect_generation":1}),
+                Some(first),
+            )
+        };
+        match limit {
+            ConsentLimit::Full => {
+                let stopped_at = now();
+                wait("the reading follows the stopped generation", || {
+                    (now() > stopped_at).then_some(())
+                })
+                .await;
+                account.reading(&core, 100, reset);
+                fs::write(
+                    account.home.join(CODEX_LIMIT_ANSWER),
+                    json!({"rateLimits":{
+                        "limitId":"codex",
+                        "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":reset / 1000},
+                        "credits":{"hasCredits":false,"balance":"0","unlimited":false},
+                    }})
+                    .to_string(),
+                )
+                .unwrap();
+            }
+            ConsentLimit::Unknown => {
+                let stale = now() - 60 * MINUTE;
+                account.reading_at(&core, 20, reset, stale);
+                fs::write(account.home.join(TELLS_NO_LIMITS), []).unwrap();
+            }
+        }
+        Self {
+            core,
+            owner,
+            account,
+            op,
+            args,
+            first,
+            payer_reads,
+            quota_reads,
+            payer_reads_at_quota,
+        }
+    }
+
+    async fn plain_press(&mut self) -> Value {
+        self.owner
+            .mutation(self.op, self.args.clone(), Uuid::now_v7())
+            .await
+    }
+
+    async fn check_sign_in(&mut self, identity: &str) {
+        let (payer, quota) = self.requests();
+        let checked = self
+            .owner
+            .req(
+                "account.check_sign_in",
+                json!({"account_id":self.account.id}),
+            )
+            .await;
+        assert_eq!(ok(&checked)["account"]["sign_in"]["identity"], identity);
+        // This RPC reads the payer synchronously. Its limit follower uses the parked clock.
+        assert_eq!(self.requests(), (payer + 1, quota));
+    }
+
+    async fn read_quota(&mut self) {
+        let (payer, quota) = self.requests();
+        consent_account_request_with_gate(
+            &mut self.owner,
+            &self.account,
+            "account.read_limits",
+            json!({"account_id":self.account.id}),
+        )
+        .await;
+        assert_eq!(self.requests().0, payer);
+        // The route can reuse a reading the preceding plain press just stored.
+        assert!((quota..=quota + 1).contains(&self.requests().1));
+    }
+
+    async fn answer_top_up_off(&mut self) {
+        let before = self.requests();
+        let answer = consent_account_request_with_gate(
+            &mut self.owner,
+            &self.account,
+            "account.update",
+            json!({"account_id":self.account.id,"codex_top_up":"off"}),
+        )
+        .await;
+        assert_eq!(ok(&answer)["account"]["overage"], "none");
+        assert_eq!(self.requests(), before);
+    }
+
+    fn requests(&self) -> (usize, usize) {
+        (
+            self.payer_reads.load(Ordering::SeqCst),
+            self.quota_reads.load(Ordering::SeqCst),
+        )
+    }
+
+    fn offer(&self, response: &Value, limit: ConsentLimit) -> Value {
+        let details = &response["error"]["details"];
+        assert_eq!(response["ok"], false, "{response}");
+        assert_eq!(details["account_id"], self.account.id, "{response}");
+        let offer = &details[limit.field()];
+        assert!(offer[limit.evidence()].is_string(), "{response}");
+        self.assert_no_start();
+        offer.clone()
+    }
+
+    fn yes(&self, limit: ConsentLimit, offer: &Value) -> Value {
+        let mut args = self.args.clone();
+        args["expect_account_id"] = json!(self.account.id);
+        let mut answer = json!({});
+        answer[limit.evidence()] = offer[limit.evidence()].clone();
+        if offer["may_charge_extra"] == true {
+            answer["confirm_extra_charge"] = json!(true);
+        }
+        args[limit.field()] = answer;
+        args
+    }
+
+    fn assert_generation_count(&self, expected: i64) {
+        let generations: i64 = self
+            .core
+            .db()
+            .query_row("SELECT COUNT(*) FROM generations", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(generations, expected);
+    }
+
+    fn assert_no_start(&self) {
+        self.assert_generation_count(if self.first.is_some() { 1 } else { 0 });
+        assert_no_launch(&self.core);
+    }
+
+    fn assert_started(&self, response: &Value) {
+        let result = ok(response);
+        assert_account(result, &self.account);
+        let launch = last_launch(&self.core);
+        assert_eq!(
+            launch.env.get(OsStr::new("CODEX_HOME")),
+            Some(self.account.home.as_os_str()),
+        );
+        if let Some(first) = &self.first {
+            assert_eq!(result["terminal"]["generation"], 2);
+            assert_eq!(launch.session, first.session);
+            self.assert_generation_count(2);
+        } else {
+            assert_eq!(result["terminal"]["generation"], 1);
+            self.assert_generation_count(1);
+        }
+        assert_no_launch(&self.core);
+    }
+}
+
+async fn consent_owner(core: &Core) -> Client {
+    drop(core.owner().await);
+    let features = [FEATURES, &["confirm_full_limit", "confirm_unknown_limit"]].concat();
+    let (owner, welcome) = core.hello(core.owner_pid, None, &features).await;
+    assert_eq!(welcome["principal"]["kind"], "owner");
+    let features = welcome["features"].as_array().unwrap();
+    assert!(features.contains(&json!("confirm_full_limit")));
+    assert!(features.contains(&json!("confirm_unknown_limit")));
+    owner
+}
+
+async fn consent_account_request_with_gate(
+    owner: &mut Client,
+    account: &Account,
+    op: &str,
+    args: Value,
+) -> Value {
+    // Update and Read limits dispatch a detached account check. Finish its sweep before
+    // taking the count for a person's press or starting another generation.
+    let returned = crate::pty::tests_hook::park_at("account check returned", &account.id);
+    let answer = owner.req(op, args).await;
+    let swept = answer["ok"] == true && returned.parks_within(BOUND);
+    returned.open();
+    ok(&answer);
+    assert!(swept, "{op}'s account gate did not finish");
+    answer
+}
+
+fn consent_codex_sign_in(account: &Account, identity: &str, plan: &str) {
+    let answer = json!({
+        "requiresOpenaiAuth":true,
+        "account":{"type":"chatgpt","email":identity,"planType":plan},
+    });
+    fs::write(account.home.join(CODEX_ACCOUNT_ANSWER), answer.to_string()).unwrap();
+}
+
+#[derive(Clone, Copy)]
+enum ConsentChange {
+    Identity,
+    Plan,
+    Key,
+    Silent,
+}
+
+async fn refuse_codex_yes(
+    case: &mut ConsentCase,
+    limit: ConsentLimit,
+    change: ConsentChange,
+) -> Value {
+    let offered = case.plain_press().await;
+    let offer = case.offer(&offered, limit);
+    let yes = case.yes(limit, &offer);
+    match change {
+        ConsentChange::Identity => {
+            consent_codex_sign_in(&case.account, CONSENT_OTHER, "plus");
+        }
+        ConsentChange::Plan => consent_codex_sign_in(&case.account, CONSENT_ORIGINAL, "pro"),
+        ConsentChange::Key => fs::write(
+            case.account.home.join(CODEX_ACCOUNT_ANSWER),
+            r#"{"requiresOpenaiAuth":true,"account":{"type":"apiKey"}}"#,
+        )
+        .unwrap(),
+        ConsentChange::Silent => fs::write(case.account.home.join(TELLS_NO_PAYER), []).unwrap(),
+    }
+    let (payer, quota) = case.requests();
+    let refused = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
+    assert_eq!(
+        refused["ok"], false,
+        "the old yes must start nothing: {refused}"
+    );
+    case.assert_no_start();
+    let error = &refused["error"];
+    let details = &error["details"];
+    assert!(details.get("confirm_full_limit").is_none(), "{refused}");
+    assert!(details.get("confirm_unknown_limit").is_none(), "{refused}");
+    let (code, reason) = match (limit, change) {
+        (_, ConsentChange::Key) => ("account_unusable", "billing_unverified"),
+        (_, ConsentChange::Silent) => ("conflict", "sign_in_unanswered"),
+        (ConsentLimit::Full, _) => ("account_unusable", "reading_unknown"),
+        (ConsentLimit::Unknown, _) => ("conflict", "unknown_limit_offer_changed"),
+    };
+    assert_eq!(error["code"], code, "{refused}");
+    assert_eq!(details["reason"], reason, "{refused}");
+    assert_eq!(case.requests().1, quota, "quota reads on the old yes");
+    assert_eq!(case.requests().0 - payer, 1, "payer checks on the old yes");
+    let row = full_yes_account(&case.core, &case.account);
+    match change {
+        ConsentChange::Identity => {
+            assert_eq!(row.account.sign_in.identity.as_deref(), Some(CONSENT_OTHER));
+            assert!(
+                row.account.limits.is_none(),
+                "the old reading must be retired"
+            );
+        }
+        ConsentChange::Plan => {
+            assert_eq!(
+                row.account.sign_in.identity.as_deref(),
+                Some(CONSENT_ORIGINAL)
+            );
+            assert_eq!(row.account.sign_in.plan.as_deref(), Some("pro"));
+            assert!(
+                row.account.limits.is_none(),
+                "the old reading must be retired"
+            );
+        }
+        ConsentChange::Key => assert!(row.charges.codex_scope_broken()),
+        ConsentChange::Silent => {
+            assert_eq!(error["retryable"], true, "{refused}");
+            assert_eq!(
+                error["message"],
+                "The client on the account did not say who is signed in. Try again in a minute",
+                "{refused}",
+            );
+            assert_eq!(
+                row.account.sign_in.identity.as_deref(),
+                Some(CONSENT_ORIGINAL)
+            );
+            assert!(!row.charges.codex_scope_broken());
+        }
+    }
+    offer
+}
+
+async fn already_saved_codex_yes(road: ConsentRoad, limit: ConsentLimit) {
+    let mut case = ConsentCase::codex(road, limit).await;
+    let offered = case.plain_press().await;
+    let offer = case.offer(&offered, limit);
+    let yes = case.yes(limit, &offer);
+
+    consent_codex_sign_in(&case.account, CONSENT_OTHER, "plus");
+    case.check_sign_in(CONSENT_OTHER).await;
+    assert!(
+        full_yes_account(&case.core, &case.account)
+            .account
+            .limits
+            .is_none()
+    );
+
+    let (payer_before, quota_before) = case.requests();
+    let refused = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
+    let (payer_after, quota_after) = case.requests();
+    let payer_reads_before_quota = (quota_after > quota_before)
+        .then(|| case.payer_reads_at_quota.load(Ordering::SeqCst) - payer_before);
+    let details = &refused["error"]["details"];
+    let replacement = &details[limit.field()];
+    eprintln!(
+        "change_already_saved {}: {}",
+        limit.field(),
+        json!({
+            "old": {
+                "read_at": offer["read_at"], "offer_id": offer["offer_id"],
+                "may_charge_extra": offer["may_charge_extra"],
+            },
+            "new": {
+                "read_at": replacement["read_at"], "offer_id": replacement["offer_id"],
+                "may_charge_extra": replacement["may_charge_extra"],
+            },
+            "payer_reads": payer_after - payer_before,
+            "quota_reads": quota_after - quota_before,
+            "payer_reads_before_quota": payer_reads_before_quota,
+        })
+    );
+
+    let replacement = case.offer(&refused, limit);
+    assert_eq!(refused["error"]["code"], "account_unusable", "{refused}");
+    let reason = match limit {
+        ConsentLimit::Full => "vendor_limit_reached",
+        ConsentLimit::Unknown => "vendor_limit_unknown",
+    };
+    assert_eq!(details["reason"], reason, "{refused}");
+    assert_eq!(replacement["may_charge_extra"], true, "{refused}");
+    assert_ne!(
+        replacement[limit.evidence()],
+        offer[limit.evidence()],
+        "the old yes must receive a different question: {refused}"
+    );
+    assert_eq!(payer_after - payer_before, 1, "payer checks on the old yes");
+    let (quota_reads, payer_before_quota) = match limit {
+        ConsentLimit::Full => (1, Some(1)),
+        ConsentLimit::Unknown => (0, None),
+    };
+    assert_eq!(
+        quota_after - quota_before,
+        quota_reads,
+        "quota reads on the old yes"
+    );
+    assert_eq!(
+        payer_reads_before_quota, payer_before_quota,
+        "payer checks before quota on the old yes"
+    );
+    let row = full_yes_account(&case.core, &case.account);
+    assert_eq!(row.account.sign_in.identity.as_deref(), Some(CONSENT_OTHER));
+}
+
+async fn unchanged_codex_yes(road: ConsentRoad, limit: ConsentLimit) {
+    let mut case = ConsentCase::codex(road, limit).await;
+    let offered = case.plain_press().await;
+    let offer = case.offer(&offered, limit);
+    let yes = case.yes(limit, &offer);
+    let (payer, quota) = case.requests();
+    let started = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
+    case.assert_started(&started);
+    assert_eq!(
+        case.requests().0 - payer,
+        1,
+        "payer checks on an unchanged yes"
+    );
+    assert_eq!(case.requests().1, quota, "quota reads on an unchanged yes");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_all_accounts_codex_full_yes_refuses_an_unsaved_payer_without_quota() {
+    let limit = ConsentLimit::Full;
+    let mut case = ConsentCase::codex(ConsentRoad::AllAccountsFirstStart, limit).await;
+    let offered = case.plain_press().await;
+    let offer = case.offer(&offered, limit);
+    let yes = case.yes(limit, &offer);
+
+    // The cached window has become stale while the question is open.
+    case.account
+        .reading_at(&case.core, 20, in_an_hour(), now() - 60 * MINUTE);
+    consent_codex_sign_in(&case.account, CONSENT_OTHER, "plus");
+    let (payer, quota) = case.requests();
+    let refused = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
+
+    assert_eq!(case.requests().1 - quota, 0, "quota reads on the old yes");
+    assert_eq!(case.requests().0 - payer, 1, "payer checks on the old yes");
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["reason"], "reading_unknown",
+        "{refused}"
+    );
+    case.assert_no_start();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_all_accounts_codex_full_yes_checks_a_saved_payer_before_quota() {
+    let limit = ConsentLimit::Full;
+    let mut case = ConsentCase::codex(ConsentRoad::AllAccountsFirstStart, limit).await;
+    let offered = case.plain_press().await;
+    let offer = case.offer(&offered, limit);
+    let yes = case.yes(limit, &offer);
+
+    consent_codex_sign_in(&case.account, CONSENT_OTHER, "plus");
+    case.check_sign_in(CONSENT_OTHER).await;
+    let saved = full_yes_account(&case.core, &case.account);
+    assert!(saved.account.limits.is_none());
+    assert!(crate::accounts::moves::unchecked(&saved));
+
+    let (payer, quota) = case.requests();
+    let refused = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
+    let (payer_after, quota_after) = case.requests();
+    assert!(quota_after - quota <= 1, "quota reads on the old yes");
+    if quota_after > quota {
+        assert_eq!(
+            case.payer_reads_at_quota.load(Ordering::SeqCst) - payer,
+            1,
+            "payer checks before quota on the old yes"
+        );
+    }
+    assert_eq!(payer_after - payer, 1, "payer checks on the old yes");
+    assert_eq!(refused["ok"], false, "{refused}");
+    case.assert_no_start();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_all_accounts_codex_full_yes_starts_once_on_the_same_payer() {
+    let limit = ConsentLimit::Full;
+    let mut case = ConsentCase::codex(ConsentRoad::AllAccountsFirstStart, limit).await;
+    let offered = case.plain_press().await;
+    let offer = case.offer(&offered, limit);
+    let yes = case.yes(limit, &offer);
+    let (payer, _) = case.requests();
+    let started = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
+
+    case.assert_started(&started);
+    assert_eq!(case.requests().0 - payer, 1, "payer checks on the yes");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_first_codex_full_yes_refuses_a_changed_identity() {
+    let mut case = ConsentCase::codex(ConsentRoad::FirstStart, ConsentLimit::Full).await;
+    refuse_codex_yes(&mut case, ConsentLimit::Full, ConsentChange::Identity).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_first_codex_unknown_yes_refuses_a_changed_plan() {
+    let mut case = ConsentCase::codex(ConsentRoad::FirstStart, ConsentLimit::Unknown).await;
+    refuse_codex_yes(&mut case, ConsentLimit::Unknown, ConsentChange::Plan).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_saved_codex_full_yes_refuses_a_changed_plan() {
+    let mut case = ConsentCase::codex(ConsentRoad::SavedChoice, ConsentLimit::Full).await;
+    refuse_codex_yes(&mut case, ConsentLimit::Full, ConsentChange::Plan).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_saved_codex_unknown_yes_checks_the_same_payer_once() {
+    unchanged_codex_yes(ConsentRoad::SavedChoice, ConsentLimit::Unknown).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_unplanned_codex_full_yes_refuses_a_key() {
+    let mut case = ConsentCase::codex(ConsentRoad::NoPlan, ConsentLimit::Full).await;
+    refuse_codex_yes(&mut case, ConsentLimit::Full, ConsentChange::Key).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_unplanned_codex_unknown_yes_checks_the_same_payer_once() {
+    unchanged_codex_yes(ConsentRoad::NoPlan, ConsentLimit::Unknown).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_plan_codex_unknown_yes_refuses_a_silent_payer() {
+    let mut case = ConsentCase::codex(ConsentRoad::Plan, ConsentLimit::Unknown).await;
+    refuse_codex_yes(&mut case, ConsentLimit::Unknown, ConsentChange::Silent).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_plan_codex_full_yes_checks_the_same_payer_once() {
+    unchanged_codex_yes(ConsentRoad::Plan, ConsentLimit::Full).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_plan_codex_full_yes_refuses_a_change_already_saved() {
+    already_saved_codex_yes(ConsentRoad::Plan, ConsentLimit::Full).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_plan_codex_full_yes_starts_once_for_a_saved_payer_with_new_room() {
+    let limit = ConsentLimit::Full;
+    let mut case = ConsentCase::codex(ConsentRoad::Plan, limit).await;
+    let asked = case.plain_press().await;
+    let offer = case.offer(&asked, limit);
+    let yes = case.yes(limit, &offer);
+
+    consent_codex_sign_in(&case.account, CONSENT_OTHER, "plus");
+    case.check_sign_in(CONSENT_OTHER).await;
+    assert!(
+        full_yes_account(&case.core, &case.account)
+            .account
+            .limits
+            .is_none()
+    );
+    let offer_at = offer["read_at"].as_str().unwrap();
+    let offer_at = crate::wire::accounts::parse_limit_timestamp(offer_at).unwrap();
+    wait("the new payer's room is measured after the offer", || {
+        (now() > offer_at).then_some(())
+    })
+    .await;
+    fs::write(
+        case.account.home.join(CODEX_LIMIT_ANSWER),
+        json!({"rateLimits":{
+            "limitId":"codex",
+            "primary":{"usedPercent":20,"windowDurationMins":300,"resetsAt":in_an_hour() / 1000},
+            "credits":{"hasCredits":false,"balance":"0","unlimited":false},
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    case.read_quota().await;
+    case.answer_top_up_off().await;
+    let current = full_yes_account(&case.core, &case.account)
+        .account
+        .limits
+        .unwrap();
+    assert_ne!(json!(current.read_at), offer["read_at"]);
+    assert_eq!(json!(current.verdict), "room");
+
+    let (payer, quota) = case.requests();
+    let started = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
+    case.assert_started(&started);
+    assert_eq!(case.requests().0 - payer, 1, "payer checks with fresh room");
+    assert_eq!(case.requests().1, quota, "quota reads with fresh room");
+}
+
+async fn next_codex_offer_after_change(identity: &str) -> (ConsentCase, Value, Value) {
+    let limit = ConsentLimit::Full;
+    let mut case = ConsentCase::codex(ConsentRoad::Plan, limit).await;
+    let old = refuse_codex_yes(&mut case, limit, ConsentChange::Identity).await;
+    consent_codex_sign_in(&case.account, identity, "plus");
+
+    let quota = case.requests().1;
+    let retry = case.plain_press().await;
+    let offered_again = case.offer(&retry, limit);
+    assert_ne!(offered_again["read_at"], old["read_at"]);
+    assert_eq!(offered_again["may_charge_extra"], true, "{retry}");
+    assert_eq!(
+        case.requests().1 - quota,
+        1,
+        "quota reads on the plain press"
+    );
+    assert_eq!(offered_again["fresh"], true, "{retry}");
+    let before_check = full_yes_account(&case.core, &case.account);
+    assert_eq!(
+        before_check.account.sign_in.identity.as_deref(),
+        Some(CONSENT_OTHER)
+    );
+
+    (case, old, offered_again)
+}
+
+async fn resume_without_settings(identity: &str) {
+    let limit = ConsentLimit::Full;
+    let (mut case, old, mut offer) = next_codex_offer_after_change(identity).await;
+    if identity == CONSENT_ORIGINAL {
+        let (payer, quota) = case.requests();
+        let yes = case.yes(limit, &offer);
+        let refused = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
+        assert_eq!(refused["ok"], false, "the payer changed back: {refused}");
+        assert_eq!(
+            refused["error"]["details"]["reason"], "reading_unknown",
+            "{refused}"
+        );
+        assert_eq!(case.requests(), (payer + 1, quota));
+        case.assert_no_start();
+        let row = full_yes_account(&case.core, &case.account);
+        assert_eq!(row.account.sign_in.identity.as_deref(), Some(identity));
+        assert!(row.account.limits.is_none());
+        let retry = case.plain_press().await;
+        let current = case.offer(&retry, limit);
+        assert_eq!(case.requests().1, quota + 1);
+        assert_ne!(current["read_at"], old["read_at"]);
+        assert_ne!(current["read_at"], offer["read_at"]);
+        assert_eq!(current["may_charge_extra"], true, "{retry}");
+        offer = current;
+    }
+    let yes = case.yes(limit, &offer);
+    let (payer, quota) = case.requests();
+    let resumed = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
+    case.assert_started(&resumed);
+    assert_eq!(case.requests(), (payer + 1, quota));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_codex_new_person_can_confirm_the_charge_warning_without_settings() {
+    resume_without_settings(CONSENT_OTHER).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_codex_returning_person_can_confirm_after_a_second_refusal_without_settings() {
+    resume_without_settings(CONSENT_ORIGINAL).await;
+}
+
+async fn resume_after_codex_payer_change(identity: &str) {
+    let limit = ConsentLimit::Full;
+    let (mut case, old, offered_again) = next_codex_offer_after_change(identity).await;
+    // Settings, Accounts, Check sign-in. For the returning person this retires the
+    // reading the plain press obtained under the other saved sign-in.
+    case.check_sign_in(identity).await;
+    if identity == CONSENT_ORIGINAL {
+        assert!(
+            full_yes_account(&case.core, &case.account)
+                .account
+                .limits
+                .is_none()
+        );
+        let read_at = offered_again["read_at"].as_str().unwrap();
+        let read_at = crate::wire::accounts::parse_limit_timestamp(read_at).unwrap();
+        wait("the repaired reading will have a later timestamp", || {
+            (now() > read_at).then_some(())
+        })
+        .await;
+    }
+    case.read_quota().await;
+    let account = full_yes_account(&case.core, &case.account).account;
+    assert!(account.extra_charges.unwrap().ask_codex_top_up);
+    // The fixture reports zero credits and top-up is off for the checked payer.
+    case.answer_top_up_off().await;
+    case.assert_no_start();
+
+    let retry = case.plain_press().await;
+    let repaired = case.offer(&retry, limit);
+    assert_ne!(repaired["read_at"], old["read_at"]);
+    if identity == CONSENT_ORIGINAL {
+        assert_ne!(repaired["read_at"], offered_again["read_at"]);
+    }
+    assert!(repaired.get("may_charge_extra").is_none(), "{retry}");
+    let yes = case.yes(limit, &repaired);
+    let (payer, quota) = case.requests();
+    let resumed = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
+    case.assert_started(&resumed);
+    assert_eq!(case.requests(), (payer + 1, quota));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_codex_same_person_back_checks_sign_in_before_a_new_yes() {
+    resume_after_codex_payer_change(CONSENT_ORIGINAL).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_codex_new_person_stays_answers_top_up_before_a_new_yes() {
+    resume_after_codex_payer_change(CONSENT_OTHER).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_claude_full_yes_refuses_a_live_key() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
+    service.pty.test_queue_turn_gates();
+    let vendor = with_readings(&mut core);
+    vendor.updated.store(true, Ordering::SeqCst);
+    let mut owner = consent_owner(&core).await;
+    let project = core.project("consent");
+    let account = Account::register(
+        &core,
+        &mut owner,
+        "source",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let checked = owner
+        .req("account.check_sign_in", json!({"account_id":account.id}))
+        .await;
+    assert_eq!(ok(&checked)["account"]["sign_in"]["method"], "claude.ai");
+    assert!(ok(&checked)["account"]["sign_in"]["identity"].is_null());
+    let read = now();
+    account.reading_at(&core, 100, in_an_hour(), read);
+    let mut args = json!({
+        "project_id":project,"role":{"key":"worker","title":"Worker"},
+        "client":"claude_code","account_id":account.id,
+        "cwd":{"kind":"project"},"control":{"set":"worker"},
+    });
+    let asked = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    let offer = &asked["error"]["details"]["confirm_full_limit"];
+    assert_eq!(offer["read_at"], timestamp(read), "{asked}");
+    assert_no_launch(&core);
+    *vendor.method.lock().unwrap() = Some("api_key");
+    args["expect_account_id"] = json!(account.id);
+    args["confirm_full_limit"] = json!({"read_at":offer["read_at"]});
+    let statuses = vendor.status_after.lock().unwrap().len();
+    let quota = vendor.asked_of(&account);
+    let refused = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(
+        refused["ok"], false,
+        "the subscription yes must not start on a key: {refused}"
+    );
+    assert_eq!(refused["error"]["code"], "account_unusable", "{refused}");
+    let details = &refused["error"]["details"];
+    assert_eq!(details["reason"], "billing_unverified", "{refused}");
+    assert!(details.get("confirm_full_limit").is_none(), "{refused}");
+    assert!(details.get("confirm_unknown_limit").is_none(), "{refused}");
+    let generations: i64 = core
+        .db()
+        .query_row("SELECT COUNT(*) FROM generations", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(generations, 0);
+    assert_eq!(vendor.status_after.lock().unwrap().len() - statuses, 1);
+    assert_eq!(vendor.asked_of(&account), quota);
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_claude_full_yes_starts_once_with_an_unchanged_configured_token() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    core.service().pty.test_park_periodic_gate_checks();
+    let vendor = with_readings(&mut core);
+    vendor.updated.store(true, Ordering::SeqCst);
+    *vendor.method.lock().unwrap() = Some("oauth_token");
+    vendor.says(20, in_an_hour());
+    let mut owner = consent_owner(&core).await;
+    let project = core.project("consent");
+    let account = Account::register(
+        &core,
+        &mut owner,
+        "source",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let settings = json!({"env":{"CLAUDE_CODE_OAUTH_TOKEN":"fixture"}});
+    fs::write(account.home.join("settings.json"), settings.to_string()).unwrap();
+    ok(&owner
+        .req("account.check_sign_in", json!({"account_id":account.id}))
+        .await);
+    let service = core.service();
+    assert!(service.signed_in_by_token(&full_yes_account(&core, &account)));
+    let read = now();
+    account.reading_at(&core, 100, in_an_hour(), read);
+    let mut args = json!({
+        "project_id":project,"role":{"key":"worker","title":"Worker"},
+        "client":"claude_code","account_id":account.id,
+        "cwd":{"kind":"project"},"control":{"set":"worker"},
+    });
+    let offered = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    let offer = &offered["error"]["details"]["confirm_full_limit"];
+    assert_eq!(offer["read_at"], timestamp(read), "{offered}");
+    assert_no_launch(&core);
+
+    args["expect_account_id"] = json!(account.id);
+    args["confirm_full_limit"] = json!({
+        "read_at":offer["read_at"],"confirm_extra_charge":offer["may_charge_extra"] == true,
+    });
+    let statuses = vendor.status_after.lock().unwrap().len();
+    let quota = vendor.asked_of(&account);
+    let started = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(ok(&started)["terminal"]["generation"], 1);
+    assert_account(ok(&started), &account);
+    assert_home(&last_launch(&core), &account);
+    assert_no_launch(&core);
+    assert_eq!(vendor.status_after.lock().unwrap().len() - statuses, 1);
+    assert_eq!(vendor.asked_of(&account), quota);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_mailbox_full_yes_with_fresh_room_still_refuses_possible_or_unknown_charges() {
+    use crate::{
+        store::{Change, tasks::NewMail},
+        wire::tasks::{TaskActor, TaskMailKind, TaskMailbox},
+    };
+
+    // The third scenario learns of the switch from the usage reply itself. Windows does not
+    // have that usage probe, and still exercises both refusals when the state is already saved.
+    let saved = [Some("possible"), Some("unknown")];
+    let live = (ade_platform::host_os() != ade_platform::HostOs::Windows).then_some(None);
+    for overage in saved.into_iter().chain(live) {
+        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let service = core.service();
+        service.pty.test_park_periodic_gate_checks();
+        service.pty.test_queue_turn_gates();
+        drop(core.owner().await);
+        let features = [
+            FEATURES,
+            &["unread_wait", "read_waiting_mail", "confirm_full_limit"],
+        ]
+        .concat();
+        let (mut owner, _) = core.hello(core.owner_pid, None, &features).await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let (pm, launch) = core
+            .launch(&mut owner, &pair.project, &pair.first.id, "pm", "pm")
+            .await;
+        let terminal = &pm["terminal"];
+        let mut peer = verified_claude(&core, terminal, &launch, false).await;
+        hook(&mut peer, terminal, "UserPromptSubmit", json!({
+            "hook_event_name":"UserPromptSubmit","session_id":launch.session,"prompt":"Take ALPHA-1",
+        })).await;
+        hook(
+            &mut peer,
+            terminal,
+            "Stop",
+            json!({
+                "hook_event_name":"Stop","session_id":launch.session,"background_tasks":[],
+            }),
+        )
+        .await;
+        wait("the inbox role's turn ended", || {
+            (!adapter(&core, terminal)?["last_stop"].is_null()).then_some(())
+        })
+        .await;
+        idle(&core, &mut peer, terminal, &launch).await;
+
+        let role = pm["role"]["id"].as_str().unwrap();
+        let id = terminal["id"].as_str().unwrap();
+        store(&core)
+            .lock()
+            .unwrap()
+            .apply(&[Change::PutMail(&NewMail {
+                id: Uuid::now_v7().to_string(),
+                project_id: pair.project.clone(),
+                task_id: None,
+                from: TaskActor::Owner,
+                owner_source: None,
+                to: TaskMailbox::Role {
+                    role_id: role.into(),
+                },
+                kind: TaskMailKind::Note,
+                text: "Read the build result.".into(),
+                reply_to: None,
+                sent_at: now(),
+            })])
+            .unwrap();
+        service.pty.test_look_for_wait(&service, id, now() + 61_000);
+        let account = &pair.first;
+        let read = now();
+        let reset = in_an_hour();
+        account.reading_at(&core, 100, reset, read);
+        let mut args = json!({
+            "role_id":role,"expect_generation":1,"session":"resume",
+            "read_mail":launch.session,"expect_account_id":account.id,
+        });
+        let offered = owner
+            .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+            .await;
+        let offer = &offered["error"]["details"]["confirm_full_limit"];
+        assert_eq!(offer["read_at"], timestamp(read), "{offered}");
+        assert_ne!(offer["may_charge_extra"], true, "{offered}");
+        assert!(terminal_generation(&core, terminal, 1).is_some());
+        assert_no_launch(&core);
+
+        wait("a room reading newer than the offer", || {
+            (now() > read).then_some(())
+        })
+        .await;
+        account.reading(&core, 20, reset);
+        let vendor = with_readings(&mut core);
+        vendor.updated.store(true, Ordering::SeqCst);
+        if let Some(overage) = overage {
+            ok(&owner
+                .req(
+                    "account.update",
+                    json!({"account_id":account.id,"overage":overage}),
+                )
+                .await);
+            *vendor.unanswered.lock().unwrap() = Some(account.home.clone());
+        } else {
+            assert_eq!(
+                service.start_verdict(&full_yes_account(&core, account)),
+                crate::wire::accounts::LimitVerdict::Room
+            );
+            assert!(service.extra_charges_need_reading(&full_yes_account(&core, account)));
+            vendor
+                .extra_usage
+                .lock()
+                .unwrap()
+                .insert(account.home.clone(), true);
+            *vendor.charge_windows.lock().unwrap() = Some((20, reset));
+        }
+        args["confirm_full_limit"] =
+            json!({"read_at":offer["read_at"],"confirm_extra_charge":false});
+        let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+        let error = &refused["error"];
+        assert_eq!(error["code"], "metered_target", "{overage:?}: {refused}");
+        assert_eq!(error["admitted"], false, "{refused}");
+        assert_eq!(
+            error["details"]["missing"],
+            json!(["enforced_cap", "confirm_spend"])
+        );
+        assert!(terminal_generation(&core, terminal, 1).is_some());
+        assert_eq!(
+            adapter(&core, terminal).unwrap()["binding"]["session"]["id"],
+            launch.session
+        );
+        assert_no_launch(&core);
+        assert_eq!(vendor.status_after.lock().unwrap().len(), 1);
+        if overage.is_none() {
+            assert_eq!(
+                vendor.asked_of(account),
+                1,
+                "the mailbox must renew the charge reading"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_saved_codex_unknown_yes_refuses_a_change_already_saved() {
+    already_saved_codex_yes(ConsentRoad::SavedChoice, ConsentLimit::Unknown).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_phone_full_yes_fences_the_owners_old_generation() {
+    let limit = ConsentLimit::Full;
+    let mut case = ConsentCase::codex(ConsentRoad::Plan, limit).await;
+    case.owner.listen_on_lan().await;
+    let code = ok(&case.owner.req("lan.pairing_code", json!({})).await)["code"].clone();
+    let connect = |auth: Value| {
+        let service = case.core.service();
+        async move {
+            let (stream, server) = tokio::io::duplex(65_536);
+            let mut client = Client::new(stream);
+            tokio::spawn(ipc::connection(
+                service,
+                Local::new(server),
+                Authentication::Lan,
+                BOUND,
+            ));
+            client
+                .send(&json!({
+                    "t":"hello","protocol":{"versions":[1]},
+                    "client":{"name":"consent-phone-fixture","version":"1"},
+                    "features":["agents","control","accounts","confirm_full_limit"],
+                    "auth":auth,
+                }))
+                .await;
+            let welcome = client.read().await;
+            assert_eq!(welcome["t"], "welcome");
+            (client, welcome)
+        }
+    };
+    let (mut pairing, welcome) = connect(json!({"scheme":"phone-pairing"})).await;
+    assert_eq!(welcome["principal"]["kind"], "pairing");
+    let paired = pairing
+        .req("device.pair", json!({"name":"Fixture phone","code":code}))
+        .await;
+    let (mut phone, welcome) = connect(json!({
+        "scheme":"phone-session","proof":ok(&paired)["token"],
+    }))
+    .await;
+    assert_eq!(welcome["principal"]["kind"], "phone");
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("confirm_full_limit"))
+    );
+
+    assert!(
+        welcome["grants"].as_array().unwrap().iter().any(|grant| {
+            grant["ops"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("agent.relaunch"))
+        }),
+        "{welcome}"
+    );
+
+    let asked = case.plain_press().await;
+    let owner_offer = case.offer(&asked, limit);
+    let asked = phone
+        .mutation(case.op, case.args.clone(), Uuid::now_v7())
+        .await;
+    let phone_offer = case.offer(&asked, limit);
+    assert_eq!(owner_offer["read_at"], phone_offer["read_at"]);
+    let phone_yes = case.yes(limit, &phone_offer);
+    let started = phone.mutation(case.op, phone_yes, Uuid::now_v7()).await;
+    case.assert_started(&started);
+
+    let owner_yes = case.yes(limit, &owner_offer);
+    let before = case.requests();
+    let refused = case
+        .owner
+        .mutation(case.op, owner_yes, Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["code"], "generation_mismatch", "{refused}");
+    assert_eq!(refused["error"]["details"]["current"], 2, "{refused}");
+    assert_eq!(case.requests(), before);
+    case.assert_generation_count(2);
+    assert_no_launch(&case.core);
+}
+
 async fn checked_codex_full_yes(changes: &[FullLimitChange]) {
     let mut failures = Vec::new();
     for &change in changes {

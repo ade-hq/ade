@@ -72,6 +72,7 @@ pub(super) struct Retry {
     scoped: bool,
     staged_role: bool,
     without_trust: bool,
+    pub(super) confirmed_payer: Option<route::ConfirmedPayer>,
 }
 
 impl Retry {
@@ -321,11 +322,15 @@ impl HeldPayment {
     }
 }
 
-fn check_live_payment(service: &Service, store: &SharedStore, start: &HeldStart) -> Result<()> {
+fn check_live_payment(
+    service: &Service,
+    store: &SharedStore,
+    start: &HeldStart,
+) -> Result<Option<route::ConfirmedPayer>> {
     let Some(account) = start.account_id.as_deref() else {
-        return Ok(());
+        return Ok(None);
     };
-    let (row, cwd) = {
+    let (row, cwd, proof) = {
         let db = store.lock().expect("store poisoned");
         check_payment(service, &db, start)?;
         let row = db
@@ -338,16 +343,23 @@ fn check_live_payment(service: &Service, store: &SharedStore, start: &HeldStart)
         {
             // Only an established ChatGPT payer has a live subscription identity to compare.
             // All other routes still pass through the ordinary start and confirmation checks.
-            return Ok(());
+            return Ok(None);
         }
         let cwd = role_location(service, &db, &start.args.project_id, &start.cwd)?.cwd;
-        (row, cwd)
+        let proof = route::ConfirmedPayer::new(&db, row.clone());
+        (row, cwd, proof)
     };
+    if start.args.confirm_full_limit.is_some() || start.args.confirm_unknown_limit.is_some() {
+        let env = super::super::moves::billing_environment(service, AccountClient::Codex)?;
+        if !service.pressed_codex_billing_verified(&row, cwd.as_path(), &env) {
+            return Err(payment_changed(Some(account)));
+        }
+    }
     let answer = service.held_codex_payer_matches(&row, cwd.as_path());
     let db = store.lock().expect("store poisoned");
     check_payment(service, &db, start)?;
     match answer {
-        Ok(Some(true)) => Ok(()),
+        Ok(Some(true)) => Ok(Some(proof)),
         Ok(Some(false)) => Err(payment_changed(Some(account))),
         _ => Err(error(
             ErrorCode::NotReady,
@@ -792,9 +804,12 @@ impl Manager {
                 }
             }
         }
-        if let Err(cause) = check_live_payment(service, store, &start) {
-            return self.record_blocker(service, store, &start, StartFailure::Release(cause));
-        }
+        let confirmed_payer = match check_live_payment(service, store, &start) {
+            Ok(proof) => proof,
+            Err(cause) => {
+                return self.record_blocker(service, store, &start, StartFailure::Release(cause));
+            }
+        };
         let receipt = held_receipt(service, &start)?;
         let caller = held_caller(service, &store.lock().expect("store poisoned"), &start);
         let result = caller.and_then(|caller| {
@@ -814,6 +829,7 @@ impl Manager {
                     scoped: start.scoped,
                     staged_role: start.staged_role,
                     without_trust,
+                    confirmed_payer,
                 }),
             )
         });

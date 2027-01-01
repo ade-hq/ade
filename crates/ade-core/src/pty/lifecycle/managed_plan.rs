@@ -451,6 +451,7 @@ fn charge_check_value(account_id: &str) -> serde_json::Value {
 #[derive(Default)]
 pub(super) struct PressedCharges {
     wait: PressedWait,
+    confirmed_payer: std::cell::RefCell<Option<route::ConfirmedPayer>>,
     codex_stop: crate::accounts::restore_proof::CodexStopRead,
     seen: BTreeSet<String>,
     read: BTreeMap<String, Option<String>>,
