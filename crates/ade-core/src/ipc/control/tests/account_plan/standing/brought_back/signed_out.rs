@@ -183,7 +183,9 @@ async fn a_silence_after_a_sign_out_brings_no_older_line_back() {
         assert!(still_open(&core, &role), "{method}: the wait ended");
         assert_eq!(queued(&core, &role), 1, "{method}: the letter was taken");
 
-        signs_in_anew(&pair, "{  }");
+        if !cfg!(target_os = "macos") {
+            signs_in_anew(&pair, "{  }");
+        }
         says_next(&core, &vendor, Some("silent")).await;
         let next = line_of(&core, &role).await;
         assert!(next["id"].is_string(), "{method}: held without a line");

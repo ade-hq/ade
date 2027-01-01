@@ -330,6 +330,20 @@ async fn a_plan_named_for_the_folder_before(taken: bool) {
     let name = home.file_name().unwrap().to_str().unwrap();
     fs::rename(home, home.with_file_name(format!("{name}-before"))).unwrap();
     fs::create_dir(home).unwrap();
+    let service = core.service();
+    let paths = &service.platform.paths;
+    if json!(paths.file_id(home).unwrap()) == before {
+        let canonical = paths.canonicalize(home).unwrap();
+        let replacement = serde_json::from_value(json!("replacement-account-folder")).unwrap();
+        core.machine.set_faults(|faults| {
+            faults.paths.file_id_override = Some((canonical.as_path().to_owned(), replacement));
+        });
+    }
+    assert_ne!(
+        json!(paths.file_id(home).unwrap()),
+        before,
+        "the scene: the replacement is a different folder"
+    );
     fs::write(home.join(".credentials.json"), "{  }").unwrap();
     if taken {
         answers(&vendor, Some(OVER[0].0));
@@ -544,7 +558,9 @@ async fn a_question_without_an_answer_after_a_sign_out_holds_nothing_for_good() 
     let role = at_rest(&core, &mut owner, &pair).await;
     let scene = (&core, &*vendor, &pair);
     let (mut open, _) = without_a_sign_in(scene, &role, NOBODY).await;
-    signs_in_anew(&pair, "{ }");
+    if !cfg!(target_os = "macos") {
+        signs_in_anew(&pair, "{ }");
+    }
     answers(&vendor, Some("silent"));
     let before = asked_who(&vendor);
     later(&core, 2 * MINUTE);

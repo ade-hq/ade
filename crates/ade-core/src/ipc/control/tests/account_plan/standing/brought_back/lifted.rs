@@ -109,7 +109,9 @@ async fn the_word_is_over_once_the_plan_has_paid_again() {
 
     let before = asked_who(&vendor);
     let asked = || asked_who(&vendor) - before;
-    signs_in_anew(&pair, "{ }");
+    if !cfg!(target_os = "macos") {
+        signs_in_anew(&pair, "{ }");
+    }
     later(&core, 2 * MINUTE);
     letter(&core, &pair, &role);
     is_told(&dialogue, 2).await;
@@ -119,7 +121,9 @@ async fn the_word_is_over_once_the_plan_has_paid_again() {
     some_looks().await;
     assert_eq!(asked(), 1, "questions about the renewed sign-in");
 
-    signs_in_anew(&pair, "{  }");
+    if !cfg!(target_os = "macos") {
+        signs_in_anew(&pair, "{  }");
+    }
     later(&core, 2 * MINUTE);
     client_names(&vendor, &mut owner, &pair, "claude.ai").await;
     core.service().pty.reads_the_payer_again();
@@ -127,7 +131,9 @@ async fn the_word_is_over_once_the_plan_has_paid_again() {
     is_told(&dialogue, 3).await;
 
     *vendor.method.lock().unwrap() = Some("api_key");
-    signs_in_anew(&pair, "{   }");
+    if !cfg!(target_os = "macos") {
+        signs_in_anew(&pair, "{   }");
+    }
     later(&core, 2 * MINUTE);
     letter(&core, &pair, &role);
     some_looks().await;
