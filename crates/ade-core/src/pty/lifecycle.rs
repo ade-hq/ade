@@ -60,6 +60,7 @@ use crate::{
     agents::opencode::server::Lease,
     claude::LaunchPlan,
     clients::start,
+    homes::codex_process::{self, ProcessStamp, Recorded, Shape},
     ipc::{Receipt, error, internal, not_found, object, operation_view},
     notifications::Language,
     store::{
@@ -86,7 +87,8 @@ use crate::{
 };
 
 use super::{
-    Failure, Manager, Result, Running, Session, Writer, ensure_open, expect_generation, invalid,
+    Failure, LateCodexLaunch, Manager, Result, Running, Session, Writer, ensure_open,
+    expect_generation, invalid,
     output::{Mark, Sink},
     pty_size, store_failure, terminal, wire_failure,
 };
@@ -745,7 +747,12 @@ impl Manager {
             .filter(|plan| {
                 plan.generation.binding.client == crate::wire::accounts::AccountClient::Codex
             })
-            .map(|plan| plan.recorded["account_id"].as_str().map(str::to_owned));
+            .map(|plan| {
+                (
+                    plan.recorded["account_id"].as_str().map(str::to_owned),
+                    plan.generation.codex_scoped_hooks,
+                )
+            });
         let launched_program = spec.program.clone();
         let progress = handover.as_ref().map_or_else(
             || progress("spawning"),
@@ -1273,7 +1280,7 @@ impl Manager {
             server: Mutex::new(server),
             managed: Mutex::new(managed_runtime),
             codex_role: codex_account.is_some(),
-            codex_native: std::sync::OnceLock::new(),
+            codex_native: Default::default(),
             generation: row.generation,
             tag: spec.tag.clone(),
             tree: child.tree,
@@ -1466,14 +1473,27 @@ impl Manager {
                 }
             };
             *session.running.lock().expect("PTY generation poisoned") = Some(process.clone());
-            if let Some(account_id) = codex_account.clone() {
+            if let Some(account) = codex_account {
+                let pty_root = process.tree.identity();
+                let root = inner_pid.unwrap_or(pty_root.pid);
+                // Reuse the spawn record's stamp of the confirmed sandbox inner process.
+                // If it was missed, the poll still runs but a late hook cannot qualify R.
+                let identity = if root == pty_root.pid {
+                    Some(pty_root)
+                } else {
+                    generation
+                        .tree
+                        .as_ref()
+                        .and_then(|tree| tree.members.iter().find(|member| member.pid == root))
+                };
                 record_codex(
                     service,
                     &process,
                     &row.id,
-                    account_id,
-                    launched_program.clone(),
-                    inner_pid,
+                    launched_program,
+                    root,
+                    identity.and_then(|identity| identity.started.parse().ok()),
+                    account,
                 );
             }
             self.publish_updated(service, &store, row.clone())?;
@@ -3909,29 +3929,35 @@ fn record_codex(
     service: &Arc<Service>,
     process: &Arc<Running>,
     terminal_id: &str,
-    account_id: Option<String>,
-    program: std::path::PathBuf,
-    inner_pid: Option<u32>,
+    program: PathBuf,
+    root: u32,
+    root_start: Option<u64>,
+    (account_id, scoped_hooks): (Option<String>, bool),
 ) {
-    use crate::{homes::codex_process, wire::agents::AdapterNote};
     let processes = service.codex_processes();
     // Observing the host may outlast the generation. Keep the instance lock
     // and PTY handles out of the poll so the core can finish stopping.
     let service = Arc::downgrade(service);
     let terminal_id = terminal_id.to_owned();
-    let root = inner_pid.unwrap_or_else(|| process.tree.identity().pid);
     let process = Arc::downgrade(process);
     std::thread::spawn(move || {
-        let recorded = codex_process::record(
-            processes.as_ref(),
-            root,
-            &codex_process::shape(&program),
-            &std::thread::sleep,
-        );
+        let shape = codex_process::shape(&program);
+        let recorded = codex_process::record(processes.as_ref(), root, &shape, &std::thread::sleep);
         let Some(process) = process.upgrade() else {
             return;
         };
-        let recorded = *process.codex_native.get_or_init(|| recorded);
+        if recorded == Recorded::LaunchShape
+            && shape != Shape::Unresolved
+            && let Some(start) = root_start
+        {
+            let _ = process.codex_native.late_launch.set(LateCodexLaunch {
+                root: ProcessStamp { pid: root, start },
+                shape,
+                account_id: account_id.clone(),
+                scoped_hooks,
+            });
+        }
+        let recorded = *process.codex_native.poll.get_or_init(|| recorded);
         let Some(service) = service.upgrade() else {
             return;
         };
@@ -3941,18 +3967,13 @@ fn record_codex(
         let Some(store) = service.store_handle() else {
             return;
         };
-        let launch_hooks = store
-            .lock()
-            .expect("store poisoned")
-            .claude_generation(&terminal_id, process.generation)
-            .is_ok_and(|state| state.is_some_and(|state| state.codex_scoped_hooks));
         let mut notes = Vec::new();
-        if recorded == codex_process::Recorded::LaunchShape {
+        if recorded == Recorded::LaunchShape {
             notes.extend([AdapterNote::LaunchShape, AdapterNote::HooksPending]);
         }
         if account_id
             .as_deref()
-            .is_some_and(|account_id| service.codex_trust_pending(account_id, launch_hooks))
+            .is_some_and(|account_id| service.codex_trust_pending(account_id, scoped_hooks))
         {
             notes.push(AdapterNote::HooksPending);
         }
@@ -3960,6 +3981,9 @@ fn record_codex(
             return;
         }
         let mut store = store.lock().expect("store poisoned");
+        if process.codex_native.get() != Some(&recorded) {
+            return;
+        }
         if let Ok(Some(mut state)) = store.claude_generation(&terminal_id, process.generation) {
             let before = state.binding.notes.clone();
             for note in notes {

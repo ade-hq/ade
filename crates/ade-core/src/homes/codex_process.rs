@@ -184,6 +184,20 @@ pub fn observe(procs: &dyn Procs, root: u32, shape: &Shape) -> Option<ProcessSta
     }
 }
 
+/// A late hook can qualify only the original root and the host that sent it.
+pub(crate) fn matches_late_host(
+    procs: &dyn Procs,
+    root: ProcessStamp,
+    shape: &Shape,
+    host: ProcessStamp,
+) -> bool {
+    procs.runs(root)
+        && observe(procs, root.pid, shape) == Some(host)
+        && (host.pid == root.pid || procs.children(root.pid).as_slice() == [host.pid])
+        && procs.runs(host)
+        && procs.runs(root)
+}
+
 /// What the core recorded for a launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recorded {
