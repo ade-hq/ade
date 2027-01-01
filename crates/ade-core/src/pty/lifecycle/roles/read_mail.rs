@@ -76,23 +76,33 @@ pub(super) fn source(
     if !service.lan.fence.allows(&receipt.request.principal) {
         return Err(crate::ipc::Fault::CapabilityRevoked.into_error());
     }
-    Ok(source_for(
+    let account = args.expect_account_id.as_deref();
+    let Some(MailInput::Terminal(input)) = source_for(
         manager,
         service,
         store,
         role,
         row,
-        (
-            args.expect_generation,
-            args.read_mail.as_deref(),
-            args.expect_account_id.as_deref(),
-        ),
+        (args.expect_generation, args.read_mail.as_deref(), account),
         false,
     )?
-    .and_then(|input| match input {
-        MailInput::Terminal(input) => Some(input),
-        MailInput::Codex(..) => None,
-    }))
+    else {
+        return Ok(None);
+    };
+    let account = account.ok_or_else(internal)?;
+    if let Some(plan) = super::super::managed_plan::read(store, &role.project_id)?
+        && store
+            .outside_plan(&plan.plan, &role.id, account)
+            .map_err(store_failure)?
+    {
+        return Err(error(
+            ErrorCode::AccountUnusable,
+            "The selected account cannot start",
+            false,
+            json!({"account_id": account, "reason": "outside_plan"}),
+        ));
+    }
+    Ok(Some(input))
 }
 
 pub(super) fn source_for(
