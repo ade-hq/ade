@@ -358,7 +358,11 @@ async fn a_single_agent_can_wait_read_and_ack_run_mail_with_ordinary_mail_exclud
             if result["state"] != "timeout" || result["held"] != true {
                 break received;
             }
-            assert!(cfg!(target_os = "macos"), "{received}");
+            assert_eq!(
+                ade_platform::host_os(),
+                ade_platform::HostOs::Macos,
+                "{received}"
+            );
             assert_eq!(result["messages"], json!([]), "{received}");
             held = Some(received);
         }

@@ -4,7 +4,9 @@ use super::{
     *,
 };
 use crate::{
-    agents::continuation, notifications::Language, pty::tests_hook::Gate,
+    agents::{continuation, managed::queue_path},
+    notifications::Language,
+    pty::tests_hook::Gate,
     wire::agents::RecoveryCause,
 };
 
@@ -176,21 +178,20 @@ async fn a_moves_launch_line_waits_if_another_payer_is_known() {
     })
     .await;
     is_told(&dialogue, 2).await;
-    let answer = owner
-        .req(
-            "dialogue.turn",
-            json!({"terminal_id": role.terminal["id"], "expect_generation": 2,
-                "action": {"kind": "status"}}),
-        )
-        .await;
+    let path = queue_path(
+        core.service().platform.paths.as_ref(),
+        role.terminal["id"].as_str().unwrap(),
+        role.launch.session.parse().unwrap(),
+    );
+    let turns: Vec<Value> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     let line = continuation::line(RecoveryCause::Reset, Language::English);
-    assert!(
-        ok(&answer)["waiting"]
-            .as_array()
-            .unwrap()
+    assert_eq!(
+        turns
             .iter()
-            .any(|turn| turn["text"] == line),
-        "the other payer held no launch line: {answer}",
+            .filter(|turn| turn["text"] == line && turn["view"]["state"] == "queued")
+            .count(),
+        1,
+        "the other payer must hold the launch line exactly once",
     );
     assert_eq!(texts(&dialogue), [FIRST, NEXT]);
 }
@@ -209,8 +210,18 @@ async fn a_letter_to_a_moved_dialogue_still_asks_who_pays() {
     let Some(dialogue) = Dialogue::install(&core).await else {
         return;
     };
-    let role = moved(&core, &mut owner, &pair, &dialogue, || {}).await;
+    let mut role = moved(&core, &mut owner, &pair, &dialogue, || {}).await;
     is_told(&dialogue, 3).await;
+    role.reports(
+        "UserPromptSubmit",
+        json!({"prompt_id": "next", "prompt": NEXT}),
+    )
+    .await;
+    role.reports("Stop", json!({"prompt_id": "next"})).await;
+    wait("the moved dialogue stands", || {
+        (role.state(&core) == "waiting_input").then_some(())
+    })
+    .await;
     let before = asked_who(&vendor);
     *vendor.method.lock().unwrap() = Some("silent");
     later(&core, 2 * MINUTE);
@@ -268,6 +279,17 @@ async fn a_direct_launch_on_unknown_terms_still_asks_about_its_prompt() {
         core.service().pty.silent_since(&account.id).is_none(),
         "the core knew of a silence before the approved launch"
     );
+    later(&core, 2 * MINUTE);
+    let approvals = owner
+        .req("control.approval.list", json!({"project_id": project}))
+        .await;
+    let approved = ok(&approvals)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == approval)
+        .expect("the original approval card");
+    assert_eq!(approved["state"], "approved", "{approved}");
     agent.id += 1;
     agent
         .send(&json!({
@@ -277,9 +299,18 @@ async fn a_direct_launch_on_unknown_terms_still_asks_about_its_prompt() {
         .await;
     let started = agent.read().await;
     let terminal = &ok(&started)["terminal"];
+    let approvals = owner
+        .req("control.approval.list", json!({"project_id": project}))
+        .await;
+    let used = ok(&approvals)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == approval)
+        .expect("the original approval card");
+    assert_eq!(used["state"], "used", "{used}");
     let launch = dialogue.launch();
     let _peer = verified_claude(&core, terminal, &launch, false).await;
-    later(&core, 2 * MINUTE);
     wait("the payer question for the approved launch prompt", || {
         core.service().pty.silent_since(&account.id)
     })

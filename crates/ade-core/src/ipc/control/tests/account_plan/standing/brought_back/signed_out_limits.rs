@@ -558,7 +558,7 @@ async fn a_question_without_an_answer_after_a_sign_out_holds_nothing_for_good() 
     let role = at_rest(&core, &mut owner, &pair).await;
     let scene = (&core, &*vendor, &pair);
     let (mut open, _) = without_a_sign_in(scene, &role, NOBODY).await;
-    if !cfg!(target_os = "macos") {
+    if ade_platform::host_os() != ade_platform::HostOs::Macos {
         signs_in_anew(&pair, "{ }");
     }
     answers(&vendor, Some("silent"));
