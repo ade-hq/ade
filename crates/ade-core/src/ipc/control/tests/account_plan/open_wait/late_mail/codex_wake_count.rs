@@ -99,11 +99,12 @@ impl Codex {
     }
 
     async fn keys(&mut self, keys: &[&[u8]]) {
+        let generation = self.terminal()["generation"].clone();
         for bytes in keys {
             let written = terminal_call(
                 &mut self.window,
                 "terminal.input",
-                json!({"stream":self.stream,"expect_generation":1,"data":STANDARD.encode(bytes)}),
+                json!({"stream":self.stream,"expect_generation":generation,"data":STANDARD.encode(bytes)}),
             )
             .await;
             assert_eq!(written["written"], bytes.len());
@@ -112,6 +113,110 @@ impl Codex {
 
     async fn model_menu(&mut self) {
         self.keys(&[b"/model", ENTER, DOWN, ENTER]).await;
+    }
+
+    async fn resume_silently(&mut self, window_restore: bool) -> i64 {
+        self.message("seed-before-restart", MESSAGE).await;
+        assert!(queued_ids(&self.core, self.role()).is_empty());
+        let session = self.launch.session.clone();
+        if window_restore {
+            let reply = self
+                .owner
+                .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
+                .await;
+            assert_eq!(ok(&reply)["failures"], json!([]));
+            assert_eq!(
+                ok(&reply)["stopped"][0]["role_id"],
+                self.source["role"]["id"]
+            );
+            self.core.restart_with(|service| {
+                service.pty.test_park_periodic_gate_checks();
+                service.pty.test_queue_turn_gates();
+            });
+            self.owner = mailbox_window(&self.core).await;
+        } else {
+            ok(&self
+                .owner
+                .mutation("agent.stop", stop(&self.source), Uuid::now_v7())
+                .await);
+            source_end(&self.core, self.terminal());
+            let mut args = stop(&self.source);
+            args["session"] = json!("resume");
+            ok(&self
+                .owner
+                .mutation("agent.relaunch", args, Uuid::now_v7())
+                .await);
+        }
+        self.launch = self
+            .launches
+            .recv_timeout(BOUND)
+            .expect("the silent successor starts");
+        assert_eq!(self.launch.session, session);
+        assert!(
+            self.launch
+                .args
+                .windows(2)
+                .any(|pair| { pair[0] == "resume" && pair[1] == session })
+        );
+        assert_eq!(first_message(&self.launch), None);
+        let terminal = wait("the silent successor is installed", || {
+            terminal_generation(&self.core, self.terminal(), 2)
+        })
+        .await;
+        self.source["terminal"] = terminal;
+        let pending = adapter(&self.core, self.terminal()).unwrap();
+        assert_eq!(pending["binding"]["session"]["verification"], "pending");
+        assert_eq!(pending["binding"]["session"]["id"], session);
+        if window_restore {
+            assert_eq!(pending["brought_back"], true);
+        }
+        assert!(pending["turn"]["end"].is_null());
+        assert!(pending["last_prompt_submit"].is_null());
+        crate::wire::accounts::parse_limit_timestamp(
+            pending["binding"]["state_since"].as_str().unwrap(),
+        )
+        .unwrap()
+    }
+
+    async fn attach_to_silent_resume(&mut self) {
+        self.window = self.core.owner().await;
+        let terminal_id = self.terminal()["id"].clone();
+        let attached = terminal_call(
+            &mut self.window,
+            "terminal.attach",
+            json!({"terminal_id":terminal_id,"mode":"control"}),
+        )
+        .await;
+        self.stream = attached["stream"].clone();
+    }
+
+    fn look_at(&self, at: i64) {
+        let service = self.core.service();
+        service
+            .pty
+            .test_look_for_wait(&service, self.terminal()["id"].as_str().unwrap(), at);
+    }
+
+    async fn reads_after_silent_wake(&self, scene: &str, letters: &[String]) {
+        let (tab, resumed) = self.await_wake(scene, letters.len() as u64, 3).await;
+        source_end(&self.core, self.terminal());
+        let prompt = crate::agents::open_wait::read_mail(letters.len() as u64);
+        assert_eq!(first_message(&resumed).unwrap().matches(&prompt).count(), 1);
+        prove_codex(&self.core, &tab, &resumed, true).await;
+        let (mut recipient, _) = self.core.capability(&resumed).await;
+        for (index, id) in letters.iter().enumerate() {
+            let read = recipient.req("mail.inbox", json!({"limit":1})).await;
+            assert_eq!(ok(&read)["messages"][0]["id"], id.as_str(), "{read}");
+            wait("delivery preserves the remaining queue order", || {
+                (queued_ids(&self.core, self.role()) == letters[index + 1..]).then_some(())
+            })
+            .await;
+        }
+        ok(&recipient
+            .req("mail.ack", json!({"message_ids":letters}))
+            .await);
+        expect_no_launch(&self.launches);
+        assert_live_source(&self.core, &tab, &resumed.session);
     }
 
     async fn record(&self, turn: &str, event: &str) -> i64 {
@@ -252,6 +357,141 @@ impl Codex {
         let row = listed_mailbox_pm(&mut self.owner, &terminal).await;
         assert_eq!(row["unread_mail_count"], 1, "{scene}: {row}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_letters_wake_a_persons_silent_pending_codex_resume_once() {
+    let mut codex = Codex::start("pm").await;
+    let since = codex.resume_silently(false).await;
+    let letters = queue_ci_notices(&codex.core, &codex.project, codex.role(), 2);
+    codex.look_at(since + 59_000);
+    expect_no_launch(&codex.launches);
+    assert_live_source(&codex.core, codex.terminal(), &codex.launch.session);
+    assert_eq!(queued_ids(&codex.core, codex.role()), letters);
+
+    codex.look_at(since + 61_000);
+    codex
+        .reads_after_silent_wake("silent restart by the person", &letters)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_letters_wake_a_silently_restored_pending_codex_role() {
+    let mut codex = Codex::start("lead").await;
+    let since = codex.resume_silently(true).await;
+    let letters = queue_ci_notices(&codex.core, &codex.project, codex.role(), 2);
+    codex.look_at(since + 61_000);
+    codex
+        .reads_after_silent_wake("silent window restore", &letters)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn passive_terminal_reports_do_not_hold_a_silent_codex_wake() {
+    let mut codex = Codex::start("pm").await;
+    let since = codex.resume_silently(false).await;
+    codex.attach_to_silent_resume().await;
+    let generation = codex.terminal()["generation"].clone();
+    terminal_call(
+        &mut codex.window,
+        "terminal.resize",
+        json!({"stream":codex.stream,"expect_generation":generation,"cols":112,"rows":36}),
+    )
+    .await;
+    codex.keys(&[b"\x1b[I", b"\x1b[?4;5R", b"\x1b[O"]).await;
+
+    let letters = queue_ci_notices(&codex.core, &codex.project, codex.role(), 1);
+    codex.look_at(since + 61_000);
+    codex
+        .reads_after_silent_wake("attach, resize and terminal reports", &letters)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typing_or_recalling_text_holds_a_silent_codex_resume() {
+    for input in [b"x".as_slice(), UP] {
+        let mut codex = Codex::start("lead").await;
+        let since = codex.resume_silently(false).await;
+        codex.attach_to_silent_resume().await;
+        codex.keys(&[input]).await;
+        let letters = queue_ci_notices(&codex.core, &codex.project, codex.role(), 1);
+        codex.look_at(since + 61_000);
+        expect_no_launch(&codex.launches);
+        assert_live_source(&codex.core, codex.terminal(), &codex.launch.session);
+        assert_eq!(queued_ids(&codex.core, codex.role()), letters);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn owner_input_after_codex_wake_proof_keeps_the_source_running() {
+    let mut codex = Codex::start("pm").await;
+    let proof = ReleaseOnDrop::at(PROVED, codex.terminal());
+    let finished = ReleaseOnDrop::at(FINISHED, codex.terminal());
+    let letters = codex.deliver(1);
+    proof.reached(PROVED).await;
+    codex.keys(&[b"Unsent text"]).await;
+    drop(proof);
+    finished.reached(FINISHED).await;
+    expect_no_launch(&codex.launches);
+    assert_live_source(&codex.core, codex.terminal(), &codex.launch.session);
+    assert_eq!(queued_ids(&codex.core, codex.role()), letters);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unproved_payer_on_a_silent_codex_resume_is_asked_once_in_five_minutes() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let questions = Arc::new(AtomicUsize::new(0));
+    let counted = questions.clone();
+    let launches = fake_codex_with_requests(&core, move |ctx, method| {
+        if method == "account/read"
+            && ctx
+                .environment()
+                .get(OsStr::new("CODEX_HOME"))
+                .is_some_and(|home| Path::new(home).join(TELLS_NO_PAYER).exists())
+        {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let mut codex = Codex::start_with(core, launches, "pm", "default").await;
+    let first_look = codex.resume_silently(false).await + 61_000;
+    fs::write(codex.account.home.join(TELLS_NO_PAYER), []).unwrap();
+    let finished = ReleaseOnDrop::at(FINISHED, codex.terminal());
+    let letters = queue_ci_notices(&codex.core, &codex.project, codex.role(), 1);
+    codex.look_at(first_look);
+    finished.reached(FINISHED).await;
+    assert_eq!(questions.load(Ordering::SeqCst), 1);
+    drop(finished);
+
+    for elapsed in [1, 30_000, 299_999] {
+        codex.look_at(first_look + elapsed);
+    }
+    expect_no_launch(&codex.launches);
+    assert_eq!(questions.load(Ordering::SeqCst), 1);
+    assert_live_source(&codex.core, codex.terminal(), &codex.launch.session);
+    assert_eq!(queued_ids(&codex.core, codex.role()), letters);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bare_slash_word_during_approval_keeps_codex_mail_unread() {
+    let mut codex = Codex::start("lead").await;
+    codex.begin("launch-asks").await;
+    codex_native_event(
+        &codex.core,
+        codex.terminal(),
+        &codex.launch,
+        "PermissionRequest",
+        json!({"session_id":codex.launch.session}),
+    );
+    let state = adapter(&codex.core, codex.terminal()).unwrap();
+    assert_eq!(state["binding"]["state"], "waiting_approval");
+    codex.keys(&[b"/review", ENTER]).await;
+    codex
+        .finish("launch-asks", "Read the project instructions.")
+        .await;
+    codex.message("after-approval", MESSAGE).await;
+    codex
+        .keeps_mail_unread("a bare slash word entered during approval")
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
