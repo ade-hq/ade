@@ -18,6 +18,7 @@ import {
   createEffect,
   createRoot,
   createSignal,
+  runWithOwner,
   untrack,
   type Accessor,
 } from "solid-js";
@@ -951,22 +952,26 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
    * One listener for a project on each live connection: an account event that
    * may change the project's makers moves the revision of its steps, whether
    * its tasks are followed or not. It starts when the steps are first read or
-   * the tasks first followed and stays, so a project that is read and followed
-   * counts one event once.
+   * the tasks first followed and stays for the life of the window, so a project
+   * that is read and followed counts one event once.
    */
   function watchAccounts(feed: Feed) {
     if (feed.accounts) return;
     feed.accounts = true;
-    createRoot(() => {
-      createEffect(core.currentClient, (client) => {
-        if (!client) return;
-        const changesMakers = watchMakers(feed.projectId);
-        return client.onEvent((event) => {
-          if (changesMakers(event))
-            feed.toldRevision[1]((revision) => revision + 1);
+    // In a root of its own: the reader that asked first may go, and the
+    // others still hear.
+    runWithOwner(null, () =>
+      createRoot(() => {
+        createEffect(core.currentClient, (client) => {
+          if (!client) return;
+          const changesMakers = watchMakers(feed.projectId);
+          return client.onEvent((event) => {
+            if (changesMakers(event))
+              feed.toldRevision[1]((revision) => revision + 1);
+          });
         });
-      });
-    });
+      }),
+    );
   }
 
   /** Follows the project's `tasks` topic on each live connection. */
