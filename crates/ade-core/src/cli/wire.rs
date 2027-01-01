@@ -2,7 +2,7 @@ use std::{io, time::Duration};
 
 use ade_platform::{Platform, PlatformError};
 use serde_json::Value;
-use tokio::time::{Instant, sleep_until, timeout_at};
+use tokio::time::{Instant, error::Elapsed, sleep_until, timeout_at};
 use uuid::Uuid;
 
 use crate::{
@@ -253,8 +253,7 @@ impl<'a> Client<'a> {
         let ahead = if write { self.ahead.take() } else { self.ahead };
         let starts = matches!(op, "agent.start" | "agent.relaunch");
         let mut said = self.said;
-        let answered_by = Instant::now() + answer_bound;
-        let answer = self.exchange(&frame, request.id, answered_by, write);
+        let answer = self.answered(&frame, request.id, Instant::now() + answer_bound, write);
         let first = saying_after(answer, || {
             if starts && !said {
                 eprintln!("{GOES_ON}");
@@ -263,10 +262,12 @@ impl<'a> Client<'a> {
         })
         .await;
         self.said = said;
+        let late = first.is_err();
+        let first = first.ok().flatten();
         if op_id.is_none() && (write || ahead.is_none()) {
             return first.unwrap_or_else(|| {
                 let mut lost = Failure::unknown(None);
-                lost.late = Instant::now() >= answered_by;
+                lost.late = late;
                 Err(lost)
             });
         }
@@ -312,6 +313,21 @@ impl<'a> Client<'a> {
         deadline: Instant,
         write: bool,
     ) -> Option<Result<Value, Failure>> {
+        self.answered(frame, id, deadline, write)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// The same, and `Err` where the deadline came while the connection stood. `None` is an
+    /// exchange that ended by itself without an answer.
+    async fn answered(
+        &mut self,
+        frame: &str,
+        id: u32,
+        deadline: Instant,
+        write: bool,
+    ) -> Result<Option<Result<Value, Failure>>, Elapsed> {
         timeout_at(deadline, async {
             self.wire.send(frame).await.ok()?;
             loop {
@@ -336,8 +352,6 @@ impl<'a> Client<'a> {
             }
         })
         .await
-        .ok()
-        .flatten()
     }
 }
 
