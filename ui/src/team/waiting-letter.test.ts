@@ -136,3 +136,43 @@ test("a refusal at the limit says what one can do", () => {
     `${unusable.vendor_limit_reached} ${limitAdvice.reached(resets_at)}`,
   );
 });
+
+// ADE-1143: work that no person gave waits below the vendor's stop as well.
+const near = { reason: "start_bound_reached" };
+const threshold = { reason: "project_threshold_reached" };
+
+test("a letter at the start bound or the project's threshold says so in Russian", () => {
+  inLanguage("ru");
+  expect(waits({ ...near, resets_at })).toMatch(
+    /^Письмо ждёт: лимит аккаунта «Work» почти исчерпан, сброс .+\.$/,
+  );
+  expect(waits(near)).toBe(
+    "Письмо ждёт: лимит аккаунта «Work» почти исчерпан, время сброса неизвестно. adehq проверяет сам.",
+  );
+  expect(waits({ ...threshold, resets_at })).toMatch(
+    /^Письмо ждёт: достигнут порог проекта для аккаунта «Work», сброс .+\.$/,
+  );
+  expect(waits(threshold)).toBe(
+    "Письмо ждёт: достигнут порог проекта для аккаунта «Work», время сброса неизвестно. adehq проверяет сам.",
+  );
+});
+
+test("a letter at the start bound or the project's threshold says so in English", () => {
+  inLanguage("en");
+  expect(waits({ ...near, resets_at })).toMatch(
+    /^The letter is waiting: the account “Work” is near its limit, resets .+\.$/,
+  );
+  expect(waits(near)).toBe(
+    "The letter is waiting: the account “Work” is near its limit, and the reset time is unknown. adehq keeps checking.",
+  );
+  expect(waits({ ...threshold, resets_at })).toMatch(
+    /^The letter is waiting: the account “Work” has reached the project's threshold, resets .+\.$/,
+  );
+  expect(waits(threshold)).toBe(
+    "The letter is waiting: the account “Work” has reached the project's threshold, and the reset time is unknown. adehq keeps checking.",
+  );
+  // Neither promises a check of an account that adehq cannot ask.
+  expect(waits({ ...near, unaskable: true })).toBe(
+    strings.waiting.letter.unaskable("Work"),
+  );
+});

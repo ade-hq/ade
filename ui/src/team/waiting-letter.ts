@@ -16,13 +16,27 @@ export function waitingLetter(
   if (dispatch.state !== "queued" || dispatch.reason || !dispatch.error)
     return undefined;
   const { reason, account_id, resets_at, unaskable } = dispatch.error.details;
-  if (reason !== "vendor_limit_reached" && reason !== "vendor_limit_unknown")
+  // Work that no person gave waits below the vendor's stop as well: at the
+  // start bound of the account, and at the project's own threshold.
+  const near = reason === "start_bound_reached";
+  const below = near || reason === "project_threshold_reached";
+  if (
+    !below &&
+    reason !== "vendor_limit_reached" &&
+    reason !== "vendor_limit_unknown"
+  )
     return undefined;
   const words = strings.waiting.letter;
   const account = accountNamed(account_id);
-  if (typeof resets_at === "string" && Number.isFinite(Date.parse(resets_at)))
-    return words.until(account, resets_at);
+  if (typeof resets_at === "string" && Number.isFinite(Date.parse(resets_at))) {
+    if (!below) return words.until(account, resets_at);
+    return near
+      ? words.nearUntil(account, resets_at)
+      : words.thresholdUntil(account, resets_at);
+  }
   if (unaskable === true) return words.unaskable(account);
+  if (below)
+    return near ? words.nearUndated(account) : words.thresholdUndated(account);
   return reason === "vendor_limit_reached"
     ? words.undated(account)
     : words.unknown(account);

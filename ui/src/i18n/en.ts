@@ -3322,6 +3322,14 @@ export const en = {
         `The letter is waiting: the account “${account}” is at its limit until ${moment(reset)}.`,
       undated: (account: string) =>
         `The letter is waiting: the account “${account}” is at its limit, and the reset time is unknown. adehq keeps checking.`,
+      nearUntil: (account: string, reset: string) =>
+        `The letter is waiting: the account “${account}” is near its limit, resets ${at(reset)}.`,
+      nearUndated: (account: string) =>
+        `The letter is waiting: the account “${account}” is near its limit, and the reset time is unknown. adehq keeps checking.`,
+      thresholdUntil: (account: string, reset: string) =>
+        `The letter is waiting: the account “${account}” has reached the project's threshold, resets ${at(reset)}.`,
+      thresholdUndated: (account: string) =>
+        `The letter is waiting: the account “${account}” has reached the project's threshold, and the reset time is unknown. adehq keeps checking.`,
     },
     undatedLimit: {
       heldLetters: (count: number, manual: boolean) =>

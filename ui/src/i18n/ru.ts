@@ -3296,6 +3296,14 @@ export const ru: typeof en = {
         `Письмо ждёт: лимит аккаунта «${account}» кончился, сброс ${moment(reset)}.`,
       undated: (account) =>
         `Письмо ждёт: лимит аккаунта «${account}» кончился, время сброса неизвестно. adehq проверяет сам.`,
+      nearUntil: (account, reset) =>
+        `Письмо ждёт: лимит аккаунта «${account}» почти исчерпан, сброс ${at(reset)}.`,
+      nearUndated: (account) =>
+        `Письмо ждёт: лимит аккаунта «${account}» почти исчерпан, время сброса неизвестно. adehq проверяет сам.`,
+      thresholdUntil: (account, reset) =>
+        `Письмо ждёт: достигнут порог проекта для аккаунта «${account}», сброс ${at(reset)}.`,
+      thresholdUndated: (account) =>
+        `Письмо ждёт: достигнут порог проекта для аккаунта «${account}», время сброса неизвестно. adehq проверяет сам.`,
     },
     undatedLimit: {
       heldLetters: (count: number, manual: boolean) =>
