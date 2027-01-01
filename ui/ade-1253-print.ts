@@ -23,7 +23,7 @@ function observeOpening() {
           sibling.textContent?.trim().slice(0, 60),
         ]);
         for (const row of sibling.querySelectorAll(
-          ".role-tab-header, .role-tab-header > *, .account-plan-status, .account-plan-status > *, .role-views, .terminals-bar",
+          ".role-tab-header, .role-tab-header > *, .role-tab-who, .role-tab-metadata, .role-tab-facts, .role-tab-facts > *, .role-tab-notice, .account-plan-status, .account-plan-status > *, .role-views, .terminals-bar",
         )) {
           if (!row.getClientRects().length) continue;
           blocks.push([
