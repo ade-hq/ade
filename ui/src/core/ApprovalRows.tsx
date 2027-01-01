@@ -53,6 +53,7 @@ import {
   minutesSince,
   overageConsent,
   proposalWithdrawn,
+  taskStepUnavailable,
   proposedStep,
   reapNames,
 } from "./approvals";
@@ -488,8 +489,27 @@ function ApprovalFacts(props: {
       <Show when={proposedStep(props.approval)}>
         {(proposed) => (
           <>
+            <Show when={proposed().task}>
+              {(task) => (
+                <>
+                  <Fact label={facts.task}>
+                    <KeyText text={task().key} />
+                  </Fact>
+                  <Fact label={facts.branch}>
+                    <span class="path" translate="no">
+                      {proposed().branch}
+                    </span>
+                  </Fact>
+                </>
+              )}
+            </Show>
             <Fact label={facts.strictnessNow}>{proposed().now}</Fact>
             <Fact label={facts.strictnessNext}>{proposed().next}</Fact>
+            <Show when={proposed().task}>
+              {(task) => (
+                <Fact label={facts.strictnessChecks}>{task().checks}</Fact>
+              )}
+            </Show>
           </>
         )}
       </Show>
@@ -620,6 +640,8 @@ function ApprovalRow(props: {
     } else setOwn(next);
   };
   const [busy, setBusy] = createSignal(false);
+  // The project cannot hold the step proposed for a task (strictness.md 4).
+  const [unavailable, setUnavailable] = createSignal(false);
   // The core's error, or a line of this card's own.
   const [error, setError] = createSignal<{ cause: unknown } | string | null>(
     null,
@@ -680,6 +702,8 @@ function ApprovalRow(props: {
         const withdrawn = proposalWithdrawn(props.approval, cause);
         // The row leaves with the request, so its card cannot say this.
         if (withdrawn) return withdrawn;
+        // The reason stands on the card, and a yes would be refused again.
+        if (taskStepUnavailable(asked, cause)) setUnavailable(true);
         throw cause;
       }
       if (letter) {
@@ -799,6 +823,9 @@ function ApprovalRow(props: {
         <Show when={promotion()}>
           {(asked) => <p>{text.promotion.explanation(asked().task)}</p>}
         </Show>
+        <Show when={proposedStep(props.approval)?.task}>
+          <p>{text.strictness.task.title}</p>
+        </Show>
         <Show when={!promotion() && props.approval.subject.text}>
           {(said) => (
             <ApprovalText
@@ -819,7 +846,11 @@ function ApprovalRow(props: {
           )}
         </Show>
         <Show when={proposedStep(props.approval)?.loose}>
-          <p class="approval-loose">{text.strictness.loose}</p>
+          <p class="approval-loose">
+            {proposedStep(props.approval)?.task
+              ? strings.overview.strictness.loose
+              : text.strictness.loose}
+          </p>
         </Show>
         <p class="muted approval-expires">
           {text.expires(props.approval.expires_at)}
@@ -846,7 +877,7 @@ function ApprovalRow(props: {
             <button
               type="button"
               class="primary"
-              disabled={busy()}
+              disabled={busy() || unavailable()}
               ref={requireFreshEnter}
               onClick={() => void decide("approve")}
             >

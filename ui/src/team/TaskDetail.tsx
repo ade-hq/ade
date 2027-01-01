@@ -31,6 +31,7 @@ import {
   verdictTone,
 } from "./parts";
 import type { TeamSession } from "./session";
+import { TaskStrictnessPart } from "./TaskStrictness";
 import {
   createStopClock,
   silent,
@@ -559,6 +560,17 @@ function TaskParts(props: {
       </div>
 
       <div class="task-status">
+        <Show when={props.task.strictness}>
+          {(held) => (
+            <TaskStrictnessPart
+              phone={phone()}
+              session={props.session}
+              task={props.task}
+              held={held()}
+              active={props.active && !isClosed(props.task)}
+            />
+          )}
+        </Show>
         <TaskPart
           phone={phone()}
           class="task-review"

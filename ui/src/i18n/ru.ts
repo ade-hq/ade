@@ -4199,6 +4199,51 @@ export const ru: typeof en = {
       missingSprint: "Другой спринт",
     },
     task: {
+      strictness: {
+        title: "Строгость задачи",
+        none: "не выбрана",
+        source: {
+          task: "Выбрано для этой задачи",
+          parent: "От родительской задачи",
+          branch: "От ветки",
+          project: "От проекта",
+          mixed: "От родительской задачи и ветки",
+        },
+        inherit: {
+          parent: "Как у родительской задачи",
+          branch: "Как у ветки",
+          project: "Как у проекта",
+          mixed: "Как у родительской задачи и ветки",
+        },
+        inherited: (from: string, step: string) => `${from} (${step})`,
+        destination: (branch: string, checks: string) =>
+          `Для ветки ${branch} всё равно нужны проверки: ${checks}.`,
+        ci: "CI",
+        tests: {
+          none: "Без тестов.",
+          write: "Тесты к правке, запускать их не обязательно.",
+          own_change: "Тесты к своей правке.",
+          all: "Тесты к правке, перед слиянием проходит весь набор.",
+          first: "Сначала тест, потом код.",
+        },
+        review: {
+          none: "Код никто не проверяет.",
+          session: (rounds: string) => `Код читает другой агент, ${rounds}.`,
+          vendor: (rounds: string) =>
+            `Код проверяет модель другого поставщика, ${rounds}.`,
+          several: (rounds: string) =>
+            `Код по отдельности проверяют модели двух поставщиков, ${rounds}.`,
+        },
+        rounds: (count: number) =>
+          count === 1 ? "один круг проверки" : `до ${count} кругов проверки`,
+        waitsCi: "Слияние ждёт CI.",
+        noCi: "Слияние не ждёт CI.",
+        noStep: "Действуют настройки слияния проекта.",
+        apply: "Применить",
+        cancel: "Отмена",
+        said: (key: string, step: string) =>
+          `Строгость задачи ${key}: ${step}.`,
+      },
       branch: "Ветка",
       holder: "Сейчас у",
       folder: "Папка",
@@ -9023,6 +9068,7 @@ export const ru: typeof en = {
         replaces: "Заменяет",
         strictnessNow: "Сейчас",
         strictnessNext: "Станет",
+        strictnessChecks: "Останутся проверки",
         task: "Задача",
         reviewerMaker: "Проверит модель",
       },
@@ -9044,6 +9090,15 @@ export const ru: typeof en = {
         } satisfies Record<Common_StrictnessStep, string>,
         none: "не выбрана",
         asProject: (step: string) => `как у проекта (${step})`,
+        task: {
+          title: "Изменить строгость задачи?",
+          what: (key: string, step: string) =>
+            `Строгость задачи ${key}: ${step}`,
+          /** The task, or what it inherits, changed while the request waited. */
+          withdrawn: (key: string) =>
+            `Строгость задачи ${key} уже другая, запрос снят.`,
+          noChecks: "нет",
+        },
         words: "Ваши слова, как их передал агент",
         /** The step of the branch changed while the request waited. */
         withdrawn: (branch: string) =>

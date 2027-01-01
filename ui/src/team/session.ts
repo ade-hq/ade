@@ -32,6 +32,7 @@ import type {
 const text = strings.team;
 
 /** How long a restart or a replacement takes in the concept. */
+import type { Common_StrictnessStep } from "../ipc/wire.generated";
 export const restartMs = 1600;
 
 /** States in which an agent does not move its task forward. */
@@ -142,6 +143,11 @@ export interface TeamSession {
     supersededBy: string | null,
   ): Promise<void>;
   reopenTask(taskId: string, why: string, regression: boolean): Promise<void>;
+  /** Absent where the session's source sets no step of a task. */
+  setTaskStrictness?(
+    taskId: string,
+    step: Exclude<Common_StrictnessStep, "own"> | null,
+  ): Promise<void>;
   recallTask(
     taskId: string,
     why: string,
@@ -451,6 +457,11 @@ export function createTeamSession(
         draft.updatedMinutes = 0;
       });
     },
+
+    setTaskStrictness: link?.setStrictness
+      ? (taskId, step) =>
+          link.setStrictness?.(taskId, step) ?? Promise.resolve()
+      : undefined,
 
     async reopenTask(taskId, why, regression) {
       if (link) {

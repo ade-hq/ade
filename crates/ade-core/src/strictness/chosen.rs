@@ -28,7 +28,7 @@ use crate::{
         },
         tasks::{
             TaskActor, TaskCiChecks, TaskEventData, TaskEventKind, TaskPolicy, TaskPolicySetArgs,
-            TaskState, TaskStrictnessChoice,
+            TaskState, TaskStrictnessChoice, TaskStrictnessPicker,
         },
     },
 };
@@ -205,35 +205,35 @@ pub(crate) fn proposed_for_task(
 }
 
 /// What each choice of its own step would give an open task, for the picker: inheritance first.
-pub(crate) fn choices(
+pub(crate) fn picker(
     store: &Store,
     task: &TaskRecord,
-) -> Result<Vec<TaskStrictnessChoice>, StoreError> {
+) -> Result<Option<TaskStrictnessPicker>, StoreError> {
     use StrictnessStep::{Careful, Draft, Fast, Maximum, Usual};
     let project = &task.summary.project_id;
     let Some(steps) = Steps::load(store, project)? else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     if task.summary.state != TaskState::Open {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let two_makers = makers(store, project)?.len() > 1;
-    [
+    let mut destination = String::new();
+    let mut choices = Vec::with_capacity(6);
+    for step in [
         None,
         Some(Draft),
         Some(Fast),
         Some(Usual),
         Some(Careful),
         Some(Maximum),
-    ]
-    .into_iter()
-    .map(|step| {
+    ] {
         let judged = with_step(&steps, store, task, step)?;
         let asks_vendor = step
             .and_then(values)
             .is_some_and(|values| values.review == StrictnessReview::Vendor);
         let counts = judged.step.as_ref();
-        Ok(TaskStrictnessChoice {
+        choices.push(TaskStrictnessChoice {
             step,
             counts: counts.map(|step| step.step),
             source: counts.map(|step| step.source),
@@ -244,9 +244,13 @@ pub(crate) fn choices(
             checks: judged.policy.ci,
             destination_checks: judged.destination_checks,
             unavailable: (asks_vendor && !two_makers).then_some(StrictnessUnavailable::OneMaker),
-        })
-    })
-    .collect()
+        });
+        destination = judged.policy.target.branch;
+    }
+    Ok(Some(TaskStrictnessPicker {
+        destination,
+        choices,
+    }))
 }
 
 /// What comes of a PM's call.

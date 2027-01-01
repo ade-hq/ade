@@ -751,10 +751,18 @@ pub struct TaskDetail {
     pub earlier_closes: Vec<TaskClose>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued_dispatches: Vec<TaskQueuedDispatch>,
-    /// What each choice of the task's own step would give it, for its picker (strictness.md 4):
-    /// inheritance first, then the five named steps. Empty for a closed task.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub strictness_choices: Vec<TaskStrictnessChoice>,
+    /// The picker of the task's own step (strictness.md 4). Absent for a closed task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strictness_picker: Option<TaskStrictnessPicker>,
+}
+
+/// What the picker of a task's own step shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskStrictnessPicker {
+    /// The branch the task is merged into.
+    pub destination: String,
+    /// What each choice would give the task: inheritance first, then the five named steps.
+    pub choices: Vec<TaskStrictnessChoice>,
 }
 
 /// One choice in the picker of a task's own step.

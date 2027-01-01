@@ -64,7 +64,7 @@ pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, Task
         .unwrap_or_default();
     let merge = store.task_merge(&task).map_err(|_| internal())?;
     Ok(TaskDetail {
-        strictness_choices: strictness::choices(store, &task).map_err(|_| internal())?,
+        strictness_picker: strictness::picker(store, &task).map_err(|_| internal())?,
         max_review_rounds: task.max_review_rounds.unwrap_or(policy.max_review_rounds),
         assignments: store
             .task_assignments(&task.summary.id)

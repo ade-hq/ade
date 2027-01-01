@@ -1341,6 +1341,13 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           ...(review?.splitRound ? { split_round: true } : {}),
         });
       },
+      async setStrictness(key, step) {
+        await mutate(feed, "strictness.set", {
+          project_id: feed.projectId,
+          task_id: idOf(feed, key),
+          step,
+        });
+      },
     };
   }
 

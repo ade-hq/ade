@@ -49,6 +49,7 @@ import type {
 } from "./team-source";
 
 /** The core's id of each task on screen, by its key, and back. */
+import { taskStrictness } from "./task-strictness";
 export interface TaskKeys {
   key(id: string | null): string | null;
 }
@@ -144,6 +145,7 @@ export function summaryTask(
     ci: summary.ci,
     ciReason: summary.ci_reason ?? null,
     ciStanding: summary.ci_standing ?? null,
+    strictness: taskStrictness(summary),
     notDone: summary.not_done,
   };
 }
@@ -811,6 +813,7 @@ export function detailTask(
     ciReason: mergedWithout ? "no_checks" : base.ciReason,
     activity: parts.events,
     queuedDispatches: detail.queued_dispatches,
+    strictness: taskStrictness(detail, detail.strictness_picker),
     olderActivity: parts.olderActivity,
     handoffs: handoffsOf(detail, parts.events),
     messages: threadOf(parts.mail),

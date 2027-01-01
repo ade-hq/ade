@@ -11,7 +11,7 @@ mod told;
 
 pub(crate) use changed::{Heard, before, presets_upgraded};
 pub(crate) use chosen::{
-    Proposal, accepted, asks_for_checks, choices, get, propose, proposed, proposed_for_task, save,
+    Proposal, accepted, asks_for_checks, get, picker, propose, proposed, proposed_for_task, save,
     set, set_task, shown, task_step, usual,
 };
 pub(crate) use commits::{Commits, Offer, folder_target, strictest};

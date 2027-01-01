@@ -6499,7 +6499,7 @@
       "body": { "type": "string", "maxLength": 65536 }, "words": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/TaskWords" } },
       "max_review_rounds": { "type": "integer", "minimum": 1, "maximum": 10 }, "created_by": { "$ref": "#/$defs/TaskActor" },
       "queued_dispatches": { "type": "array", "items": { "$ref": "#/$defs/TaskQueuedDispatch" } },
-      "strictness_choices": { "description": "What each choice of the task's own step would give it, for its picker (strictness.md 4): inheritance first, then the five named steps. Absent for a closed task.", "type": "array", "maxItems": 6, "items": { "$ref": "#/$defs/TaskStrictnessChoice" } },
+      "strictness_picker": { "description": "The picker of the task's own step (strictness.md 4). Absent for a closed task.", "$ref": "#/$defs/TaskStrictnessPicker" },
       "assignments": { "description": "Oldest first, all of them.", "type": "array", "items": { "$ref": "#/$defs/TaskAssignment" } },
       "reviews": { "type": "array", "items": { "$ref": "#/$defs/TaskReviewReceipt" } },
       "verifications": { "type": "array", "items": { "$ref": "#/$defs/TaskFixVerification" } },
@@ -6509,6 +6509,9 @@
       "merge": { "oneOf": [{ "$ref": "#/$defs/TaskMergeReceipt" }, { "type": "null" }] },
       "close": { "oneOf": [{ "$ref": "#/$defs/TaskClose" }, { "type": "null" }] },
       "earlier_closes": { "description": "Closes that a reopening ended, newest first.", "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/TaskClose" } } } },
+    "TaskStrictnessPicker": { "description": "What the picker of a task's own step shows.", "type": "object", "required": ["destination", "choices"], "properties": {
+      "destination": { "description": "The branch the task is merged into.", "$ref": "#/$defs/BranchName" },
+      "choices": { "description": "What each choice would give the task: inheritance first, then the five named steps.", "type": "array", "maxItems": 6, "items": { "$ref": "#/$defs/TaskStrictnessChoice" } } } },
     "TaskStrictnessChoice": { "description": "One choice in the picker of a task's own step.", "type": "object", "required": ["step", "rounds", "checks"], "properties": {
       "step": { "description": "null: the task holds no step of its own and inherits.", "oneOf": [{ "$ref": "#/$defs/StrictnessStep" }, { "type": "null" }] },
       "counts": { "description": "The step that counts for the task with this choice. Absent: none does.", "$ref": "#/$defs/StrictnessStep" },

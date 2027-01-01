@@ -27,6 +27,7 @@ import {
 } from "./board";
 import { AgentsIcon } from "./icons";
 import { Badge, holderProblem, stepPosition, taskTone } from "./parts";
+import { ownStepChip } from "./task-strictness";
 import { createAnswerView, type AnswerView } from "../core/parts";
 import { createStopClock } from "./stop";
 import type { TeamSession } from "./session";
@@ -348,6 +349,13 @@ function TaskCard(props: {
                 <Badge tone={stop().tone} wraps>
                   {stop().words}
                 </Badge>
+              )}
+            </Show>
+            <Show when={ownStepChip(props.task.strictness)}>
+              {(chip) => (
+                <span class="board-step" title={chip().hint}>
+                  <Badge tone="muted">{chip().label}</Badge>
+                </span>
               )}
             </Show>
           </div>

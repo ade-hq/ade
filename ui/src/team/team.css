@@ -3714,3 +3714,24 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     display: none;
   }
 }
+
+/* The own step of a task: what counts, then the picker and what a choice gives. */
+
+.task-strictness-now,
+.task-strictness-destination,
+.task-strictness-preview p {
+  margin: 0;
+}
+
+.task-strictness-preview {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.task-strictness-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}

@@ -25,6 +25,7 @@ import type {
 } from "../ipc/wire.generated";
 
 /** The path every task takes, in order. */
+import type { NamedStep, TaskStrictness } from "./task-strictness";
 export const taskSteps = ["pm", "lead", "worker", "review", "merge"] as const;
 export type TaskStep = (typeof taskSteps)[number];
 
@@ -475,6 +476,8 @@ export interface Task {
   ciReason?: "no_checks" | null;
   /** A check that stands still, or a run that waits for a person (5.3). */
   ciStanding?: Common_TaskCiStanding | null;
+  /** The step that counts for the task and the picker of its own (strictness.md 3 and 4). */
+  strictness?: TaskStrictness;
   /** What its returns left out; without `items` an older client did not say. */
   notDone?: Common_TaskNotDone;
 }
@@ -773,6 +776,8 @@ export interface TeamLink {
     why: string,
     review?: { assignmentId: string; splitRound: boolean },
   ): Promise<void>;
+  /** The own step of an open task; null makes it inherit again (strictness.md 4). */
+  setStrictness?(taskId: string, step: NamedStep | null): Promise<void>;
 }
 
 export interface TeamSource {

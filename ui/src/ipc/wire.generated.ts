@@ -6540,7 +6540,7 @@ export type Common_TaskDetail = {
   max_review_rounds: number;
   created_by: Common_TaskActor;
   queued_dispatches?: Common_TaskQueuedDispatch[];
-  strictness_choices?: Common_TaskStrictnessChoice[];
+  strictness_picker?: Common_TaskStrictnessPicker;
   assignments: Common_TaskAssignment[];
   reviews: Common_TaskReviewReceipt[];
   verifications: Common_TaskFixVerification[];
@@ -8765,15 +8765,9 @@ export type Common_TaskActor =
       session: Common_Slug;
     };
 
-export type Common_TaskStrictnessChoice = {
-  step: Common_StrictnessStep | null;
-  counts?: Common_StrictnessStep;
-  source?: "task" | "parent" | "branch" | "project" | "mixed";
-  values?: Common_StrictnessValues;
-  rounds: number;
-  checks: Common_TaskCiChecks;
-  destination_checks?: Common_TaskCiChecks;
-  unavailable?: "one_maker";
+export type Common_TaskStrictnessPicker = {
+  destination: Common_BranchName;
+  choices: Common_TaskStrictnessChoice[];
 };
 
 export type Common_TaskAssignment = {
@@ -9613,6 +9607,17 @@ export type Common_TaskCiRequirement = {
     hosted?: true;
     labels?: string[];
   };
+};
+
+export type Common_TaskStrictnessChoice = {
+  step: Common_StrictnessStep | null;
+  counts?: Common_StrictnessStep;
+  source?: "task" | "parent" | "branch" | "project" | "mixed";
+  values?: Common_StrictnessValues;
+  rounds: number;
+  checks: Common_TaskCiChecks;
+  destination_checks?: Common_TaskCiChecks;
+  unavailable?: "one_maker";
 };
 
 export type Common_TaskReviewPart = {
