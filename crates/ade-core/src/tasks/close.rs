@@ -255,7 +255,7 @@ pub(crate) fn close_with_receipt(
     let mut accepted = if let Some(receipt) = &receipt {
         receipt.accepted.clone()
     } else {
-        accepted_whole(task, &journal, &evidence, &covers)
+        accepted_whole(task, &journal, &evidence, covers)
     };
     let policy = reviews::policy(store, task)?;
     let was_reviewed = assignments.iter().any(|a| a.purpose == TaskPurpose::Review);
