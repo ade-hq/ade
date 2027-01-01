@@ -2076,7 +2076,7 @@ pub(super) fn wait_for_account(
         ..MoveLetter::default()
     };
     store
-        .finish_gate_wait((&row.id, generation), |store| {
+        .finish_gate_wait(|store| {
             store.record_move_block_with_letter(&block, &role.id, at, &letter)
         })
         .map_err(store_failure)?;
@@ -2151,9 +2151,7 @@ fn look_again(
         return Ok(());
     }
     store
-        .finish_gate_wait((&row.id, row.generation), |store| {
-            store.update_move_block_with_letter(&block, &letter)
-        })
+        .finish_gate_wait(|store| store.update_move_block_with_letter(&block, &letter))
         .map_err(store_failure)?;
     crate::tasks::ended::account_follows(service, store, &row.id);
     service.pty.publish_updated(service, store, row)

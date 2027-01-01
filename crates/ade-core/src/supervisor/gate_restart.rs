@@ -152,9 +152,10 @@ fn recover_one(
                 let db = store.lock().expect("store poisoned");
                 let (eligible, recorded) = match db.gate_notice_source(terminal, generation)? {
                     Some((role, _)) => {
+                        // The closing core has chosen already: no second choice, block or letter.
                         let recorded = crate::tasks::ended::gate_no_account_recorded(
                             &db, &role.id, terminal, generation,
-                        )?;
+                        )? || db.gate_wait_recorded(terminal, generation)?;
                         (
                             !recorded && db.moves_from_limit_prompt(&role.project_id)?,
                             recorded,

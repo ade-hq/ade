@@ -192,17 +192,37 @@ impl Store {
         )
     }
 
-    /// A completed live gate wait and its block are committed before either is published.
+    /// The block of a live gate wait is committed before it is published. The continuation of
+    /// the stop stays pending: it is settled by the core that tells the person.
     pub(crate) fn finish_gate_wait(
         &self,
-        (terminal, generation): (&str, u64),
         write: impl FnOnce(&Self) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
         let transaction = self.connection.unchecked_transaction()?;
         write(self)?;
-        self.finish_gate_continuation(terminal, generation, false)?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Whether the choice after this gate stop ended in a wait that is already written: the
+    /// closing core can record it before it can tell the person.
+    pub(crate) fn gate_wait_recorded(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<bool, StoreError> {
+        let Some(ended) = self
+            .generation(terminal, generation)?
+            .and_then(|row| row.ended_at)
+        else {
+            return Ok(false);
+        };
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM account_move_blocks
+             WHERE terminal_id = ?1 AND cleared_at IS NULL AND created_at >= ?2)",
+            params![terminal, ended],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn gate_continuation_source(

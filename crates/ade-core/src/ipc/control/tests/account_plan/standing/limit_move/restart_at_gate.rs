@@ -460,7 +460,11 @@ async fn gate_stop_tells_once_when_shutdown_follows_a_recorded_wait() {
         .unwrap()
         .pending_gate_continuations()
         .unwrap();
-    assert!(pending.is_empty(), "the wait settles the stop: {pending:?}");
+    assert_eq!(
+        pending,
+        [(scene.id().to_owned(), 1)],
+        "the wait leaves the stop to the core that tells it"
+    );
     begin_shutdown(&scene.core);
     decision.open();
     check.await.unwrap();
@@ -476,9 +480,11 @@ async fn gate_stop_tells_once_when_shutdown_follows_a_recorded_wait() {
         "ADE-1227: one notice for one stop: {notices:?}"
     );
     assert_eq!(scene.generations(), [1]);
+    assert_eq!(blocks(&scene.core, &scene.role), waits);
     scene.reopen_and_listen().await;
     scene.core.service().test_tick_gate_restarts();
     assert!(scene.stop_notices().is_empty());
+    assert_eq!(blocks(&scene.core, &scene.role), waits);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
