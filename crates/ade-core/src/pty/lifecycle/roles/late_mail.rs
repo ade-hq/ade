@@ -5,7 +5,7 @@ use crate::{
     agents::waits::unread_letters,
     wire::{accounts::LimitVerdict, terminals::MailResumeRefusal},
 };
-use read_mail::MailInput;
+use read_mail::{MailInput, MailSource};
 
 const CODEX_WAKE_INTERVAL_MS: i64 = 5 * 60_000;
 
@@ -35,6 +35,7 @@ pub(super) struct Source {
     account: String,
     stops: u64,
     input: MailInput,
+    silent_resume: bool,
     newest: String,
     at: i64,
 }
@@ -85,6 +86,13 @@ impl Source {
         (session, role, row): (&Session, &AdapterRole, &TerminalRecord),
     ) -> Result<Arc<Running>> {
         self.policy(service, store, role)?;
+        let source = if self.silent_resume {
+            MailSource::SilentCodex(self.at)
+        } else if self.codex() {
+            MailSource::Codex
+        } else {
+            MailSource::Terminal
+        };
         let seen = read_mail::source_for(
             manager,
             service,
@@ -96,7 +104,7 @@ impl Source {
                 self.binding.id.as_deref(),
                 Some(&self.account),
             ),
-            self.codex(),
+            source,
         )?;
         let process = session
             .running()
@@ -191,8 +199,15 @@ impl Source {
             .claude_generation(&session.id, self.generation)
             .is_ok_and(|adapter| {
                 adapter.is_some_and(|adapter| {
-                    adapter.binding.state != AdapterState::WaitingInput
-                        || adapter.turn.end.as_ref().map(|end| end.at) != turn
+                    let still_waits = if self.silent_resume {
+                        matches!(
+                            adapter.binding.state,
+                            AdapterState::Starting | AdapterState::Unknown
+                        ) && adapter.binding.session.verification == AdapterVerification::Pending
+                    } else {
+                        adapter.binding.state == AdapterState::WaitingInput
+                    };
+                    !still_waits || adapter.turn.end.as_ref().map(|end| end.at) != turn
                 })
             })
     }
@@ -298,7 +313,12 @@ impl Source {
                 let store = shared.lock().expect("store poisoned");
                 let role = live_role(&store, &self.role)?;
                 let row = role_terminal(&store, &role)?;
-                check_waiting_resume(service, &store, Some((&launch, &self.binding)))?;
+                if self.silent_resume {
+                    check_resume_binding(service, &store, &role, &self.binding, &launch.plan)?;
+                    check_lease(&store, &role, &row, &self.binding, true)?;
+                } else {
+                    check_waiting_resume(service, &store, Some((&launch, &self.binding)))?;
+                }
                 Self::check_location(service, &store, &row, &launch)?;
                 Launching::read(
                     &store,
@@ -434,6 +454,17 @@ impl Manager {
         if !codex && !untouched(process, adapter) {
             return;
         }
+        let silent_resume =
+            codex && adapter.binding.session.verification == AdapterVerification::Pending;
+        let silent_binding = if silent_resume {
+            let Some(binding) = crate::pty::unread::pristine_codex_mail(process, adapter, at)
+            else {
+                return;
+            };
+            Some(binding)
+        } else {
+            None
+        };
         let role_id = &adapter.binding.role_id;
         let (Some(core), Some(runtime), Some(shared)) = (
             service.self_weak.get().and_then(std::sync::Weak::upgrade),
@@ -451,8 +482,14 @@ impl Manager {
         let Ok(row) = role_terminal(store, &role) else {
             return;
         };
-        let Ok(binding) = verified_binding(&role) else {
-            return;
+        let binding = match silent_binding {
+            Some(binding) => binding,
+            None => {
+                let Ok(binding) = verified_binding(&role) else {
+                    return;
+                };
+                binding
+            }
         };
         let Ok(Some(account)) = store.claude_account(&row.id, adapter.generation) else {
             return;
@@ -462,7 +499,10 @@ impl Manager {
         };
         let Some(letter) = queued.last() else { return };
         let input = if codex {
-            let Some(input) = process.codex_mail_input(adapter) else {
+            let Some(input) = process
+                .codex_mail_input(adapter)
+                .filter(|input| !silent_resume || input.person == 0)
+            else {
                 return;
             };
             MailInput::Codex(input, adapter.turn.end.as_ref().map(|end| end.at))
@@ -476,6 +516,7 @@ impl Manager {
             account: account.account_id,
             stops: session.stops(),
             input,
+            silent_resume,
             newest: letter.id.clone(),
             at,
         };
