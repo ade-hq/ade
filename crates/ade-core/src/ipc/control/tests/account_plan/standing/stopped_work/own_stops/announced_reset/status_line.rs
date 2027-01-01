@@ -17,6 +17,62 @@ async fn a_status_line_after_the_named_reset_sends_the_stopped_agent_on() {
     assert_resume(&last_launch(&core), &pair.first, &worker.launch);
 }
 
+/// Control for the scene these cases stand on: the recovery opens its episode in a pass of its
+/// own, after the stop. With that pass held from before the stop, everything the scene waits for
+/// still comes (the stop, the notice, two looks, the record of the ended work), and no episode is
+/// open where the cases read it next. Once the pass runs, the episode is there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_scene_is_through_its_waits_before_the_recovery_opens_the_episode() {
+    let settings = ade_platform::host_os() != ade_platform::HostOs::Windows;
+    let core = recovering();
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
+    of_an_organisation(&pair.first, settings);
+    let reset = far_reset();
+    under_lock(&core, || {
+        pair.first.reading(&core, 60, reset);
+        pair.second.reading(&core, 100, now() + 300 * MINUTE);
+    });
+    let share = [(&pair.first, Some(50)), (&pair.second, None)];
+    plan(&core, &pair.project, &share, &[], true);
+    // No pass of the recovery runs from here on, as on a machine that is late with one.
+    let service = core.service();
+    let mut turn = None;
+    wait_blocking("the recovery writer", || {
+        turn = service.recovery.try_writer();
+        turn.is_some()
+    });
+    check_gates(&core, &pair.project);
+    stopped(&core, &worker.terminal).await;
+    wait("the notice", || {
+        (!worker.work.told(&core).is_empty()).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    let record = worker.work.ended(&core);
+    assert_eq!(record["goes_on"], true, "{record}");
+    assert_eq!(record["until"], json!(timestamp(reset)), "{record}");
+
+    let role = worker.started["role"]["id"].as_str().unwrap();
+    let open = || {
+        let handle = service.store_handle().unwrap();
+        let store = handle.lock().unwrap();
+        store.open_episode(role).unwrap().is_some()
+    };
+    assert!(
+        !open(),
+        "an episode was open although no pass of the recovery ran since the stop"
+    );
+    drop(turn);
+    wait(
+        "the episode that the recovery opens once its pass runs",
+        || open().then_some(()),
+    )
+    .await;
+}
+
 fn tell_room(core: &Core, account: &Account, worker: &Worker, read_at: i64, reset: i64) {
     let service = core.service();
     let handle = service.store_handle().unwrap();
