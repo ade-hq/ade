@@ -138,8 +138,10 @@ jobs:
             name: Unit tests (core library)
           - suite: workspace
             name: Unit tests
-          - suite: core-control
-            name: Unit tests (core library control)
+          - suite: core-control-rest
+            name: Unit tests (core library control, rest)
+          - suite: core-control-open-wait
+            name: Unit tests (core library control, open wait)
           - suite: core-control-account-plan
             name: Unit tests (core library control, account plan)
           - suite: core-standing
@@ -215,10 +217,14 @@ jobs:
         if: matrix.suite == 'core-library'
         timeout-minutes: 18
         run: bun run test:rust:library
-      - name: Run the core library's Rust tests of control
-        if: matrix.suite == 'core-control'
+      - name: Run the core library's Rust tests of the rest of control
+        if: matrix.suite == 'core-control-rest'
         timeout-minutes: 20
-        run: bun run test:rust:library:control
+        run: node scripts/ci/rust-tests.mjs library-control-rest
+      - name: Run the core library's Rust tests of the open wait modules
+        if: matrix.suite == 'core-control-open-wait'
+        timeout-minutes: 20
+        run: node scripts/ci/rust-tests.mjs library-control-open-wait
       - name: Run the core library's Rust tests of the selected account plan modules
         if: matrix.suite == 'core-control-account-plan'
         timeout-minutes: 20

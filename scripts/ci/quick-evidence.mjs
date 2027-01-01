@@ -15,9 +15,13 @@ const requiredSteps = {
     "Run the other Rust workspace tests",
     "Prove the local-test guard",
   ],
-  "Unit tests (core library control)": [
+  "Unit tests (core library control, rest)": [
     "Build web assets",
-    "Run the core library's Rust tests of control",
+    "Run the core library's Rust tests of the rest of control",
+  ],
+  "Unit tests (core library control, open wait)": [
+    "Build web assets",
+    "Run the core library's Rust tests of the open wait modules",
   ],
   "Unit tests (core library control, account plan)": [
     "Build web assets",

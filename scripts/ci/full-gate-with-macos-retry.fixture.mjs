@@ -157,7 +157,8 @@ for (const [runId, macOSId] of [
     const unit = jobs.find((job) => job.name === "Unit tests");
     for (const name of [
       "Unit tests (core library)",
-      "Unit tests (core library control)",
+      "Unit tests (core library control, rest)",
+      "Unit tests (core library control, open wait)",
       "Unit tests (core library control, account plan)",
       "Unit tests (core library standing)",
       "Unit tests (core library standing, stopped work)",
