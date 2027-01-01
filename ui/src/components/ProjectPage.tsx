@@ -573,22 +573,26 @@ export function ProjectPage(props: {
           host.openRole(roleId);
           return;
         }
-        // Focus the replacement row only if this press started an agent.
+        const connected = core?.terminalClient();
         focusWhen(() => {
           if (
+            !article?.isConnected ||
+            !props.active ||
+            tabs.selected() !== "agents" ||
+            core?.terminalClient() !== connected ||
             terminals.currentLaunchAttempt() !== attempt ||
-            terminals.startRefusal(role.key)
+            attempt.startedTerminal === null
           )
-            return;
-          const tab = roster
-            .terminals()
-            .find((terminal) => terminal.agent?.role_id === roleId);
-          return tab
-            ? article?.querySelector<HTMLElement>(
-                `[data-opener="roster:${CSS.escape(tab.id)}"]`,
-              )
-            : null;
-        }, 10000);
+            return false;
+          const started = attempt.startedTerminal;
+          if (!started) return;
+          const tab = roster.terminals().find(({ id }) => id === started.id);
+          if (!tab || tab.generation < started.generation) return;
+          if (tab.generation > started.generation) return false;
+          return article.querySelector<HTMLElement>(
+            `[data-opener="roster:${CSS.escape(started.id)}"]`,
+          );
+        }, null);
       });
     },
     openRole(roleId) {
