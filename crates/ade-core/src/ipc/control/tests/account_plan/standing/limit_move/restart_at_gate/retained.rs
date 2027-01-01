@@ -850,10 +850,15 @@ impl QueuedTask {
 
     /// `recovers`: the worker goes on by itself after a reset, switched on before the stop.
     async fn stopped_without_room_and(recovers: bool) -> Self {
-        let (mut queued, stopping) = Self::prepared_for((true, 98, false), "", recovers, |scene| {
-            tests_hook::park_at("after gate reserves end", scene.id())
-        })
-        .await;
+        Self::stopped_without_room_with(recovers, |_| ()).await
+    }
+
+    /// `client` may put another double of the client in before the worker starts.
+    async fn stopped_without_room_with(recovers: bool, client: impl FnOnce(&mut Core)) -> Self {
+        let parked =
+            |scene: &Scene, _: &Value| tests_hook::park_at("after gate reserves end", scene.id());
+        let (mut queued, stopping) =
+            Self::prepared_by((true, 98, false), "", recovers, client, parked).await;
         assert!(
             stopping.parks_within(BOUND),
             "the gate never chose to stop the idle worker"
@@ -1596,6 +1601,230 @@ async fn a_task_goes_out_on_the_next_account_of_the_conversations_own_client() {
         codex.try_recv().is_err(),
         "the other client was started for a conversation of Claude Code"
     );
+}
+
+/// The fixture's Claude, which asks whose the conversation is when it takes one up in the home of
+/// the second account, as the real client does for a conversation that began under another
+/// login. It draws the two questions of the client and goes on after the second yes.
+#[derive(Default)]
+struct AsksWhose {
+    /// The first question stands on the screen.
+    shown: AtomicBool,
+    /// Everything that was typed into a client that asked.
+    typed: Mutex<Vec<u8>>,
+    /// How often both questions were answered to the end.
+    copied: AtomicUsize,
+}
+
+impl AsksWhose {
+    /// Who the fixture's client says is signed in, where a case names an organization.
+    const LOGIN: &str = "claude-fixture@example.invalid";
+
+    fn install(core: &mut Core) -> Arc<Self> {
+        let asks = Arc::new(Self::default());
+        let (send, launches) = mpsc::channel();
+        core.launches = launches;
+        let double = asks.clone();
+        let registrations = claude_answers::Registrations::default();
+        core.machine.register_program(
+            core.root.path().canonicalize().unwrap().join("bin/claude"),
+            Arc::new(move |ctx: ProcCtx, args| {
+                let home = ctx
+                    .environment()
+                    .get(OsStr::new("CLAUDE_CONFIG_DIR"))
+                    .map(PathBuf::from);
+                let words: Vec<_> = args.iter().map(String::as_str).collect();
+                match words.as_slice() {
+                    ["--version"] => {
+                        ctx.write_out(b"2.1.357 (Claude Code)\n").unwrap();
+                        return;
+                    }
+                    ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                        registrations.status(&ctx);
+                        let mut status = json!({"authMethod": "claude.ai",
+                            "subscriptionType": "pro", "configDirectory": home});
+                        add_claude_organization(&mut status, home.as_deref());
+                        ctx.write_out(status.to_string().as_bytes()).unwrap();
+                        return;
+                    }
+                    ["mcp", "serve"] => {
+                        claude_answers::answer(&ctx);
+                        return;
+                    }
+                    ["--safe-mode", ..] if registrations.open(&ctx) => {
+                        claude_answers::answer(&ctx);
+                        return;
+                    }
+                    ["--safe-mode", ..] => {
+                        ctx.write_out(b"unreadable\n").unwrap();
+                        return;
+                    }
+                    _ => {}
+                }
+                let session = args
+                    .windows(2)
+                    .find(|arg| matches!(arg[0].as_str(), "--session-id" | "--resume"))
+                    .unwrap()[1]
+                    .clone();
+                let resumed = args.iter().any(|arg| arg == "--resume");
+                send.send(Launch {
+                    pid: ctx.pid(),
+                    env: ctx.environment().clone(),
+                    session,
+                    args,
+                    input_bytes: Default::default(),
+                })
+                .unwrap();
+                let elsewhere = home
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .is_some_and(|folder| folder == "second");
+                let login = Self::LOGIN;
+                // 0: no question, 1: whose the conversation is, 2: whether to copy it.
+                let mut question = 0;
+                if resumed && elsewhere {
+                    let whose = format!(
+                        "\x1b[2J\x1b[HThis session belongs to another account\r\n\
+                         Started as before@example.invalid\r\nLogged in as {login}\r\n\
+                         Exit Claude Code\r\nChange login\r\n\
+                         \u{276f} Copy to {login} and continue\r\n\
+                         enter to confirm \u{b7} esc to exit\r\n"
+                    );
+                    ctx.write_out(whose.as_bytes()).unwrap();
+                    double.shown.store(true, Ordering::SeqCst);
+                    question = 1;
+                }
+                loop {
+                    match ctx.next_event(true, BOUND) {
+                        Ok(Event::Input(bytes)) => {
+                            if resumed && elsewhere {
+                                double.typed.lock().unwrap().extend_from_slice(&bytes);
+                            }
+                            for _ in bytes.iter().filter(|byte| **byte == b'\r') {
+                                if question == 1 {
+                                    let copy = format!(
+                                        "\x1b[2J\x1b[HCopy this session to {login}?\r\n\
+                                         Continuing this conversation in a new account shares \
+                                         its history,\r\nincluding the files that Claude read, \
+                                         with that account.\r\n\u{276f} Continue\r\nGo Back\r\n\
+                                         enter to confirm \u{b7} esc to cancel\r\n"
+                                    );
+                                    ctx.write_out(copy.as_bytes()).unwrap();
+                                    question = 2;
+                                } else if question == 2 {
+                                    ctx.write_out(b"\x1b[2J\x1b[HResumed the conversation\r\n")
+                                        .unwrap();
+                                    question = 0;
+                                    double.copied.fetch_add(1, Ordering::SeqCst);
+                                }
+                            }
+                        }
+                        Ok(Event::Tick | Event::Resize(_)) => {}
+                        Ok(Event::Eof | Event::Signal(_)) | Err(_) => break,
+                    }
+                }
+            }),
+        );
+        asks
+    }
+
+    fn typed(&self) -> String {
+        String::from_utf8_lossy(&self.typed.lock().unwrap()).into_owned()
+    }
+}
+
+/// ADE-1143: Claude Code asks whose the conversation is when the task takes the stopped worker to
+/// the other account. The project said yes to that copy, and the login there is the one the
+/// client names: adehq answers the client's two questions, once. The brief came with the start
+/// and is not typed again, and the task is handed out once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_clients_question_about_the_other_account_is_answered_once() {
+    let mut asks = None;
+    let installs = |core: &mut Core| asks = Some(AsksWhose::install(core));
+    let mut queued = QueuedTask::stopped_without_room_with(false, installs).await;
+    let asks = asks.expect("the scene's client");
+    let scene = &queued.scene;
+    let signed_in = scene.pair.second.home.join(CLAUDE_ORGANIZATION_FIXTURE);
+    std::fs::write(signed_in, Uuid::now_v7().to_string()).unwrap();
+    scene.pair.second.reading(&scene.core, 20, scene.reset);
+    let launch = queued.starts().await;
+    let scene = &queued.scene;
+    assert_resume(&launch, &scene.pair.second, &scene.role.launch);
+    assert!(
+        launch.args.last().unwrap().contains(BOUND_BRIEF),
+        "{:?}",
+        launch.args
+    );
+    let began = Instant::now();
+    while asks.copied.load(Ordering::SeqCst) == 0 {
+        assert!(
+            began.elapsed() < BOUND,
+            "the client's question about the other account was never answered: {:?}",
+            asks.typed()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Nothing more is typed once the client goes on.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(asks.copied.load(Ordering::SeqCst), 1);
+    let typed = asks.typed();
+    assert_eq!(
+        typed.matches('\r').count(),
+        2,
+        "the client's two questions take one key each: {typed:?}"
+    );
+    assert!(
+        !typed.contains(BOUND_BRIEF),
+        "the brief was typed again after the client's question: {typed:?}"
+    );
+    queued.admitted_once().await;
+    assert_eq!(queued.scene.generations(), [1, 2]);
+    assert_no_launch(&queued.scene.core);
+}
+
+/// ADE-1143: the other account is of the conversation's own organization, which allows the copy
+/// there, but the project has not said yes to it. The task starts the worker there, and the
+/// client's question about the other login stays for a person: adehq types nothing into it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_clients_question_waits_for_a_person_without_the_projects_yes() {
+    let mut asks = None;
+    let installs = |core: &mut Core| asks = Some(AsksWhose::install(core));
+    let mut queued = QueuedTask::stopped_without_room_with(false, installs).await;
+    let asks = asks.expect("the scene's client");
+    let scene = &queued.scene;
+    let organization = Uuid::now_v7();
+    claude_copy_organizations(
+        &scene.role.launch,
+        &scene.pair.second,
+        organization,
+        organization,
+    );
+    let forgotten =
+        "DELETE FROM project_claude_copy_accounts WHERE project_id = ?1 AND account_id = ?2";
+    let gone = (scene.core.db())
+        .execute(forgotten, params![scene.pair.project, scene.pair.second.id])
+        .unwrap();
+    assert_eq!(gone, 1);
+    scene.pair.second.reading(&scene.core, 20, scene.reset);
+    let launch = queued.starts().await;
+    let scene = &queued.scene;
+    assert_resume(&launch, &scene.pair.second, &scene.role.launch);
+    let began = Instant::now();
+    while !asks.shown.load(Ordering::SeqCst) {
+        assert!(
+            began.elapsed() < BOUND,
+            "the scene's client never asked whose the conversation is"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The core looks at the screen of a tab several times a second.
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    assert_eq!(
+        asks.typed(),
+        "",
+        "adehq answered the client's question without the project's yes"
+    );
+    assert_eq!(asks.copied.load(Ordering::SeqCst), 0);
 }
 
 /// ADE-1143: the plan names the other account for the stopped worker, and its room is gone before
