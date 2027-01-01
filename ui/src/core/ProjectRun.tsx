@@ -8,6 +8,7 @@ import {
   onCleanup,
   onSettled,
 } from "solid-js";
+import { probe, timed } from "../ade-1238";
 import { arrivalTicket } from "../actions/arrival";
 import type { RunIntent } from "../actions/context";
 import { runHosts } from "../actions/hosts";
@@ -823,10 +824,12 @@ export function ProjectRunSettings(props: { run: Controller }) {
             <Show when={missing()}>
               <option value={checkout()}>{text.missingCheckout}</option>
             </Show>
-            <For each={worktrees()}>
-              {(tree) => (
-                <option value={tree.id}>{tree.branch ?? tree.path}</option>
-              )}
+            <For each={probe.lazyOptions ? [] : worktrees()}>
+              {(tree) =>
+                timed("options", () => (
+                  <option value={tree.id}>{tree.branch ?? tree.path}</option>
+                ))
+              }
             </For>
           </select>
         </label>

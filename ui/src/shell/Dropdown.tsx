@@ -15,6 +15,7 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { probe, timed } from "../ade-1238";
 import { strings } from "../strings";
 import { ChevronDown } from "./icons";
 import { pointerMoved } from "./pointer-moved";
@@ -775,14 +776,17 @@ export function Dropdown<T extends string>(props: {
       tabindex="-1"
       onScroll={look}
     >
-      <For each={groups()} keyed={(group) => group.key}>
+      <For
+        each={probe.lazyOptions && !open() ? [] : groups()}
+        keyed={(group) => group.key}
+      >
         {(group) => {
           const items = (
             <For each={group().options} keyed={(entry) => entry.option.value}>
               {(entry) => {
                 const option = () => entry().option;
                 const index = () => entry().index;
-                return (
+                return timed("options", () => (
                   <div
                     id={optionId(index())}
                     data-value={option().value}
@@ -867,7 +871,7 @@ export function Dropdown<T extends string>(props: {
                     </span>
                     <span class="dropdown-check" aria-hidden="true" />
                   </div>
-                );
+                ));
               }}
             </For>
           );

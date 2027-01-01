@@ -1,13 +1,21 @@
 // ADE-1238, a measurement and no more: what the page costs after a restart of
-// the core, with 3 and with 1,084 worktrees in the open project. Each case
-// measures in the page itself, so the numbers come from the engine and not
-// from the test driver:
+// the core with 1,084 worktrees in the open project, in four builds of the
+// same page that `ui/src/ade-1238.ts` switches:
+// - V0: the page as it is;
+// - V1: the rows of the «Worktree» tab are not built while the tab is hidden;
+// - V2: the options of a dropdown are not built while it is closed;
+// - V3: both.
+// Each case measures in the page itself, so the numbers come from the engine
+// and not from the test driver:
 // - to live: from the moment the new core's snapshot is given to the page to
 //   the first frame that has no banner of a stopped or connecting core;
 // - the longest stretch without a frame, and the longest delay of a 50 ms
 //   timer, from that same moment until a second after the last event;
-// - in Chromium, the five longest animation frames with their script and
-//   layout parts.
+// - what the page spent building the rows and the options in that time;
+// - what the core sent, so that the four builds can be seen to get the same.
+// V0 and V3 also measure two things a person does every day: opening the
+// project from the list, and a press on the «Worktree» tab until its rows
+// stand.
 // The scene is the one that was seen: the tab of a role in «Терминалы», seven
 // terminals, two tasks, and 60 `terminal.updated` in the six seconds after the
 // snapshot. Every read is answered. The case writes metrics.json beside its
@@ -19,14 +27,24 @@ import type { Common_Terminal } from "../src/ipc/wire.generated";
 import {
   addControlCore,
   epoch,
+  singleId,
+  singleProject,
   teamId,
+  teamProject,
   terminals,
   workerTerminal,
 } from "./support/control-core";
 import { everythingWaits, nothingWaits } from "./support/waiting-core";
 
-/** How many worktrees the open project has, the few and the many. */
-const sizes = [3, 1084];
+/** The builds of the page; `daily` adds the two things of every day. */
+const variants = [
+  { name: "V0", lazyRows: false, lazyOptions: false, daily: true },
+  { name: "V1", lazyRows: true, lazyOptions: false, daily: false },
+  { name: "V2", lazyRows: false, lazyOptions: true, daily: false },
+  { name: "V3", lazyRows: true, lazyOptions: true, daily: true },
+];
+/** How many worktrees the open project has. */
+const worktrees = 1084;
 /** The core that comes after the first one. */
 const next = "01a254bc-f780-7000-8000-5eed000012b1";
 
@@ -35,11 +53,21 @@ type Scene = {
   next: string;
   project: string;
   worktrees: number;
+  lazyRows: boolean;
+  lazyOptions: boolean;
   /** The tabs whose `terminal.updated` the new core sends, in turn. */
   terminals: Common_Terminal[];
   events: number;
   everyMs: number;
   quietMs: number;
+};
+
+/** What the page built, and the time of its building alone. */
+type Built = {
+  rowsMs: number;
+  rows: number;
+  optionsMs: number;
+  options: number;
 };
 
 type LongFrame = {
@@ -65,8 +93,30 @@ type Numbers = {
   frames: number;
   /** What this file's own work on the core's frames took in that time. */
   harnessMs: number;
+  /** From the core's goodbye until all is quiet. */
+  built: Built;
+  /** What the new core sent and was asked, the same in every build or not. */
+  replay: {
+    snapshotBytes: number;
+    snapshotHash: string;
+    worktrees: number;
+    events: number;
+    frames: number;
+    bytes: number;
+    requests: number;
+  };
   /** Chromium only; empty elsewhere. */
   longFrames: LongFrame[];
+};
+
+/** From a press to what it asked for, and to a page that answers again. */
+type Pressed = {
+  /** To the first frame that has it. */
+  shownMs: number;
+  /** To the end of the last stretch in which the 50 ms timer was over 50 ms late. */
+  usableMs: number;
+  timerLateMs: number;
+  built: Built;
 };
 
 type Measure = {
@@ -74,6 +124,8 @@ type Measure = {
   stop: () => void;
   /** Another core takes the next connection; the numbers come when all is quiet. */
   start: () => Promise<Numbers>;
+  /** The next press, until `count` of `selector` stand, the first with `text`. */
+  after: (selector: string, count: number, text: string) => Promise<Pressed>;
 };
 
 /**
@@ -92,6 +144,28 @@ function measured(scene: Scene) {
     styleAndLayoutStart: number;
     scripts: { duration: number }[];
   };
+  // What `ui/src/ade-1238.ts` reads when the page loads.
+  const probe = {
+    lazyRows: scene.lazyRows,
+    lazyOptions: scene.lazyOptions,
+    rowsMs: 0,
+    rows: 0,
+    optionsMs: 0,
+    options: 0,
+  };
+  Object.assign(window, { ADE_1238: probe });
+  const built = (): Built => ({
+    rowsMs: probe.rowsMs,
+    rows: probe.rows,
+    optionsMs: probe.optionsMs,
+    options: probe.options,
+  });
+  const since = (then: Built): Built => ({
+    rowsMs: probe.rowsMs - then.rowsMs,
+    rows: probe.rows - then.rows,
+    optionsMs: probe.optionsMs - then.optionsMs,
+    options: probe.options - then.options,
+  });
   const bridge = (
     window as unknown as {
       __TAURI_INTERNALS__: {
@@ -121,9 +195,19 @@ function measured(scene: Scene) {
   let harnessMs = 0;
   let lastFrame = 0;
   let lastBeat = 0;
+  let builtAtStop = built();
   const frameGap = { ms: 0, at: 0 };
   const timerLate = { ms: 0, at: 0 };
   const longFrames: LongFrame[] = [];
+  const replay = {
+    snapshotBytes: 0,
+    snapshotHash: "",
+    worktrees: 0,
+    events: 0,
+    frames: 0,
+    bytes: 0,
+    requests: 0,
+  };
   const frame = () => {
     const now = performance.now();
     if (snapshotAt) {
@@ -149,6 +233,8 @@ function measured(scene: Scene) {
           eventsMs: lastEventAt - snapshotAt,
           frames,
           harnessMs,
+          built: since(builtAtStop),
+          replay: { ...replay, events: sent },
           longFrames: longFrames.sort((a, b) => b.ms - a.ms).slice(0, 5),
         });
       }
@@ -223,6 +309,13 @@ function measured(scene: Scene) {
         branch: `task/${n}`,
       });
   };
+  /** FNV-1a of a text, to compare what two builds of the page were given. */
+  const hash = (said: string) => {
+    let sum = 0x811c9dc5;
+    for (let at = 0; at < said.length; at++)
+      sum = Math.imul(sum ^ said.charCodeAt(at), 0x01000193);
+    return (sum >>> 0).toString(16).padStart(8, "0");
+  };
   /** A text frame of the core as the page gets it; true for a snapshot. */
   const fromCore = (body: Uint8Array): [Uint8Array, boolean] => {
     if (body[0] !== 0) return [body, false];
@@ -233,6 +326,14 @@ function measured(scene: Scene) {
       snapshot = Boolean(answer.result?.snapshot);
       grow(answer.result?.snapshot?.worktrees ?? answer.result?.worktrees);
       said = JSON.stringify(answer);
+      // The new core's snapshot, before the page has it and before the clock.
+      if (snapshot && name !== scene.first && !snapshotAt)
+        Object.assign(replay, {
+          snapshotBytes: said.length,
+          // Without the moments of the fixture, which differ from load to load.
+          snapshotHash: hash(said.replace(/"\d{4}-\d\d-\d\dT[^"]*"/g, '""')),
+          worktrees: answer.result?.snapshot?.worktrees?.length ?? 0,
+        });
     }
     const frame = encoder.encode(said.replaceAll(scene.first, name));
     const message = new Uint8Array(frame.length + 1);
@@ -241,6 +342,7 @@ function measured(scene: Scene) {
   };
   /** A frame of the page as the fake core knows its own name. */
   const toCore = (body: Uint8Array) => {
+    if (snapshotAt && !done) replay.requests++;
     if (name === scene.first || body[0] !== 0) return body;
     const frame = encoder.encode(
       decoder.decode(body.subarray(1)).replaceAll(name, scene.first),
@@ -264,7 +366,11 @@ function measured(scene: Scene) {
       if (snapshot && name !== scene.first && !snapshotAt) {
         snapshotAt = lastFrame = lastBeat = performance.now();
         publish();
-      } else if (snapshotAt && !done) harnessMs += performance.now() - began;
+      } else if (snapshotAt && !done) {
+        harnessMs += performance.now() - began;
+        replay.frames++;
+        replay.bytes += body.length;
+      }
       callback({ index, message: body });
     });
     goodbyes.set(id, () => {
@@ -295,6 +401,7 @@ function measured(scene: Scene) {
   const measure: Measure = {
     stop: () => {
       name = scene.next;
+      builtAtStop = built();
       started = new Promise((resolve) => {
         start = resolve;
       });
@@ -309,6 +416,49 @@ function measured(scene: Scene) {
       start();
       return numbers;
     },
+    after: (selector, count, text) =>
+      new Promise<Pressed>((resolve) => {
+        document.addEventListener(
+          "click",
+          () => {
+            const began = performance.now();
+            const before = built();
+            let shownAt = 0;
+            let lateAt = began;
+            let last = began;
+            let late = 0;
+            const timer = setInterval(() => {
+              const now = performance.now();
+              late = Math.max(late, now - last - 50);
+              if (now - last - 50 > 50) lateAt = now;
+              last = now;
+              const usableAt = Math.max(lateAt, shownAt);
+              if (!shownAt || now - usableAt < 500) return;
+              clearInterval(timer);
+              resolve({
+                shownMs: shownAt - began,
+                usableMs: usableAt - began,
+                timerLateMs: late,
+                built: since(before),
+              });
+            }, 50);
+            const look = () => {
+              const found = document.querySelectorAll<HTMLElement>(selector);
+              const first = found[0];
+              if (
+                first &&
+                found.length >= count &&
+                first.offsetParent !== null &&
+                first.textContent?.includes(text)
+              )
+                shownAt = performance.now();
+              else requestAnimationFrame(look);
+            };
+            requestAnimationFrame(look);
+          },
+          { capture: true, once: true },
+        );
+      }),
   };
   Object.assign(window, { ADE_MEASURE: measure });
 }
@@ -317,6 +467,33 @@ const measure = (page: Page) =>
   page.evaluate(() =>
     (window as unknown as { ADE_MEASURE: Measure }).ADE_MEASURE.start(),
   );
+
+/**
+ * Presses, and says how long what the press asked for took; null when it did
+ * not come in a minute and a half.
+ */
+async function pressed(
+  page: Page,
+  press: () => Promise<void>,
+  selector: string,
+  count: number,
+  text = "",
+): Promise<Pressed | null> {
+  type Waits = { ADE_MEASURE: Measure; ADE_PRESSED: Promise<Pressed> };
+  // The page listens before the press is made.
+  await page.evaluate(
+    ([selector, count, text]) => {
+      const page = window as unknown as Waits;
+      page.ADE_PRESSED = page.ADE_MEASURE.after(selector, count, text);
+    },
+    [selector, count, text] as const,
+  );
+  await press();
+  return Promise.race([
+    page.evaluate(() => (window as unknown as Waits).ADE_PRESSED),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), 90_000)),
+  ]);
+}
 
 /** The tab of the role and six plain terminals of the same project. */
 function seven(): Common_Terminal[] {
@@ -339,13 +516,13 @@ function seven(): Common_Terminal[] {
 // The window of the desktop, where it was seen.
 test.use({ viewport: { width: 1440, height: 900 } });
 
-for (const worktrees of sizes)
-  test(`a restart of the core with ${String(worktrees)} worktrees`, async ({
+for (const variant of variants)
+  test(`a restart of the core, ${variant.name}`, async ({
     page,
     browserName,
   }, info) => {
     // The bound of a window that never comes back; nothing else ends the case.
-    test.setTimeout(180_000);
+    test.setTimeout(300_000);
     const tabs = seven();
     const two = everythingWaits().waiting;
     await page.addInitScript(() =>
@@ -369,6 +546,8 @@ for (const worktrees of sizes)
       next,
       project: teamId,
       worktrees,
+      lazyRows: variant.lazyRows,
+      lazyOptions: variant.lazyOptions,
       terminals: tabs,
       events: 60,
       everyMs: 100,
@@ -397,11 +576,66 @@ for (const worktrees of sizes)
     await expect(page.locator(".system-state:visible")).toHaveText(
       "Ядро: работает",
     );
+
+    // The two things of every day, after the restart and with the new core.
+    // What goes wrong here is written down and loses no number from above.
+    type Daily = {
+      open: Pressed | null;
+      openedTab: string | null;
+      rows: Pressed | null;
+    };
+    let daily: Daily | { error: string } | null = null;
+    if (variant.daily)
+      try {
+        const card = (id: string) =>
+          page.locator(`.project-item[data-project-id="${id}"]`);
+        const head = page.locator(".project-head");
+        const tablist = page.getByRole("tablist", { name: "Разделы проекта" });
+        const overview = tablist.getByRole("tab", {
+          name: "Обзор",
+          exact: true,
+        });
+        // Another project first, so that this one is opened and not just shown.
+        await card(singleId).click();
+        await expect(head).toContainText(singleProject.name, {
+          timeout: 60_000,
+        });
+        const open = await pressed(
+          page,
+          () => card(teamId).click(),
+          ".project-head",
+          1,
+          teamProject.name,
+        );
+        const openedTab = await tablist
+          .locator('[role="tab"][aria-selected="true"]')
+          .textContent({ timeout: 60_000 });
+        // A tab other than «Worktree» is shown, so its rows are behind a press.
+        await overview.click();
+        await expect(overview).toHaveAttribute("aria-selected", "true", {
+          timeout: 60_000,
+        });
+        const rows = await pressed(
+          page,
+          () =>
+            tablist.getByRole("tab", { name: "Worktree", exact: true }).click(),
+          ".core-worktree-list .wt-item",
+          worktrees - 1,
+        );
+        daily = { open, openedTab, rows };
+      } catch (error) {
+        daily = {
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+
     const metrics = {
       engine: browserName,
+      variant: variant.name,
       worktrees,
       run: info.repeatEachIndex,
       ...numbers,
+      daily,
     };
     await writeFile(
       info.outputPath("metrics.json"),

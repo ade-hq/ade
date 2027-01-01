@@ -24,6 +24,7 @@ import { rosterTone } from "./CoreRoster";
 import { roleStateLabel } from "./RoleTabHeader";
 import { TabPanel } from "../overview/TabPanel";
 import { holdPlace } from "../shell/hold-place";
+import { probe, timed } from "../ade-1238";
 import { ChevronDown, PlusIcon } from "../shell/icons";
 import { createdStillListed } from "./created-worktree";
 import { keptBranch, type KeptBranch } from "./kept-branch";
@@ -610,18 +611,20 @@ function WorktreeList(
           >
             {/* The same row keeps its confirmation across the core's state updates. */}
             <For each={list()} keyed={(worktree) => worktree.id}>
-              {(worktree) => (
-                <WorktreeRow
-                  core={props.core}
-                  worktree={worktree()}
-                  people={props.people}
-                  links={props.links}
-                  unsaved={props.unsaved}
-                  cleanup={props.cleanup}
-                  onRemoving={props.onRemoving}
-                  onRemoved={props.onRemoved}
-                />
-              )}
+              {(worktree) =>
+                timed("rows", () => (
+                  <WorktreeRow
+                    core={props.core}
+                    worktree={worktree()}
+                    people={props.people}
+                    links={props.links}
+                    unsaved={props.unsaved}
+                    cleanup={props.cleanup}
+                    onRemoving={props.onRemoving}
+                    onRemoved={props.onRemoved}
+                  />
+                ))
+              }
             </For>
           </ul>
         </div>
@@ -913,26 +916,28 @@ export function CoreWorktreeTab(props: {
           </div>
         )}
       </Show>
-      <WorktreeList
-        core={props.core}
-        projectId={props.project.id}
-        refreshing={reconcile.running()}
-        people={people}
-        links={props.links}
-        unsaved={unsaved}
-        cleanup={cleanup}
-        onRemoving={() => setKept(null)}
-        onRemoved={(worktree, branch) => {
-          if (worktree.project_id === projectId())
-            setKept(
-              keptBranch(
-                branch,
-                worktree.branch,
-                props.project.default_branch !== null,
-              ),
-            );
-        }}
-      />
+      <Show when={!probe.lazyRows || props.open}>
+        <WorktreeList
+          core={props.core}
+          projectId={props.project.id}
+          refreshing={reconcile.running()}
+          people={people}
+          links={props.links}
+          unsaved={unsaved}
+          cleanup={cleanup}
+          onRemoving={() => setKept(null)}
+          onRemoved={(worktree, branch) => {
+            if (worktree.project_id === projectId())
+              setKept(
+                keptBranch(
+                  branch,
+                  worktree.branch,
+                  props.project.default_branch !== null,
+                ),
+              );
+          }}
+        />
+      </Show>
       <Show when={!props.project.sandbox}>
         <div class="wt-create-bar">
           <button
