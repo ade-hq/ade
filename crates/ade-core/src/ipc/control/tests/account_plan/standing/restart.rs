@@ -1318,6 +1318,12 @@ async fn a_settled_message_after_a_right_press_allows_the_codex_restart() {
             "payload":payload,"truncated":false,"payload_bytes":payload.to_string().len(),
         }}))
         .await;
+    wait("the rollout has put Codex back in waiting_input", || {
+        let state = adapter(&core, &role.terminal)?;
+        (state["binding"]["state"] == "waiting_input" && state["turn"]["end"]["at"] == turn_started)
+            .then_some(())
+    })
+    .await;
     let idle = codex_wait(&mut owner, &role.terminal, json!(["turn_ended"])).await;
     assert_eq!(idle["met"][0]["condition"], "turn_ended");
     assert_eq!(idle["tabs"][0]["agent_state"], "waiting_input");
