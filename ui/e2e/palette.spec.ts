@@ -4022,6 +4022,152 @@ for (const heldPreview of [false, true]) {
   );
 }
 
+test("a repeat of held palette Enter preserves the waiting Start button's focus", async ({
+  page,
+}) => {
+  const role = {
+    ...controlRoles.find(({ id }) => id === leadRole)!,
+    model: "claude-opus-5-5",
+  };
+  const account = {
+    ...accounts.find(({ id }) => id === mainAccount)!,
+    overage: "none" as const,
+  };
+  await page.clock.install();
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
+  await addLateAnswers(page, "account.plan.preview");
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [account],
+    roles: [role],
+    terminals: [],
+    launches: ["no_account"],
+    planPreviews: {
+      [role.id]: {
+        outcome: null,
+        active: null,
+        next: {
+          account_id: account.id,
+          client: role.client,
+          model: role.model,
+          transition: "start",
+        },
+        reason: null,
+        retry_at: null,
+        limits: [],
+        auto_move: false,
+        skipped: [],
+      },
+    },
+  });
+  await ready(page, `/?project=${teamId}`);
+  await expect(projectTab(page, "Обзор")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.keyboard.press("Control+K");
+  const palette = racePalette(page);
+  const search = palette.getByRole("combobox");
+  const label = ru.actions.labels.roleStart;
+  const choices = palette.getByRole("option", { name: label, exact: true });
+  await search.fill(label);
+  await choices.click();
+  await search.fill(role.title);
+  await expect(choices.filter({ hasText: role.title })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+
+  const starts = async () =>
+    (await controlRequests(page)).filter(({ op }) => op === "agent.start");
+  const row = page.locator(`.agent-row-waiting[data-role-key="${role.key}"]`);
+  const start = row.getByRole("button", {
+    name: ru.team.roster.live.start(role.title),
+    exact: true,
+  });
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  await page.keyboard.down("Enter");
+  await page.clock.runFor(64);
+  await expect(palette).toBeHidden();
+  await expect(start).toBeVisible();
+  await answerIsLate(page);
+  await expect(start).toHaveAttribute("aria-busy", "true");
+  await page.clock.runFor(64);
+  await releaseAnswers(page);
+  await expect(row).toContainText(
+    ru.core.launchAccount.newByPlan(account.label),
+  );
+  await expect(start).toBeEnabled();
+  await page.clock.runFor(16);
+  expect(await starts()).toEqual([]);
+
+  const timing = await start.evaluateHandle((button) => {
+    const state = {
+      frame: 0,
+      firstRepeatPrevented: false,
+      keydowns: [] as { frame: number; repeat: boolean; focus: boolean }[],
+    };
+    const count = () => {
+      state.frame++;
+      if (state.frame < 3) requestAnimationFrame(count);
+    };
+    requestAnimationFrame(count);
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "Enter") return;
+        if (state.keydowns.length === 0)
+          state.firstRepeatPrevented = event.defaultPrevented;
+        state.keydowns.push({
+          frame: state.frame,
+          repeat: event.repeat,
+          focus: document.activeElement === button,
+        });
+      },
+      true,
+    );
+    return state;
+  });
+  // The first repeat makes this a hold. The next frame opens the row and
+  // schedules the focus. Run the first of its two frames before repeating again.
+  await page.keyboard.down("Enter");
+  expect(
+    await timing.evaluate(({ firstRepeatPrevented }) => firstRepeatPrevented),
+  ).toBe(true);
+  await page.clock.runFor(16);
+  expect(await timing.evaluate(({ frame }) => frame)).toBe(1);
+  await page.clock.runFor(16);
+  await expect(start).toBeVisible();
+  await page.keyboard.down("Enter");
+  expect(await timing.evaluate(({ keydowns }) => keydowns)).toEqual([
+    { frame: 0, repeat: true, focus: false },
+    { frame: 2, repeat: true, focus: false },
+  ]);
+  await page.clock.runFor(16);
+  expect(await timing.evaluate(({ frame }) => frame)).toBe(3);
+  expect(await starts()).toEqual([]);
+  await expect(start).toBeFocused();
+  await timing.dispose();
+
+  await page.keyboard.up("Enter");
+  expect(await starts()).toEqual([]);
+  await page.keyboard.press("Enter");
+  await expect.poll(starts).toMatchObject([
+    {
+      op: "agent.start",
+      args: { role: { key: role.key }, expect_account_id: account.id },
+    },
+  ]);
+  await page.clock.runFor(64);
+  expect(await starts()).toHaveLength(1);
+});
+
 const threadTaskId = "01a254bc-f780-7004-8001-b22000000001";
 const threadAssignmentId = "01a254bc-f780-7006-8001-b22000000001";
 const threadHolder = { kind: "cli", session: "thread-worker" } as const;
