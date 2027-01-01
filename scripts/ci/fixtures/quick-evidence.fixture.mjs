@@ -60,6 +60,10 @@ const jobs = Object.entries({
     "Build web assets",
     "Run the core library's Rust loopback tests of tasks",
   ],
+  "Unit tests (core library open wait, loopback)": [
+    "Build web assets",
+    "Run the core library's Rust loopback tests of open wait",
+  ],
   "Unit tests (core library account plan, loopback)": [
     "Build web assets",
     "Run the core library's Rust loopback tests of the selected account plan modules",
@@ -131,6 +135,7 @@ test("reused quick checks and full checks have the same commands and step limits
         "Run the other Rust workspace tests",
         "Run the core library's Rust loopback tests",
         "Run the core library's Rust loopback tests of tasks",
+        "Run the core library's Rust loopback tests of open wait",
         "Run the core library's Rust loopback tests of the selected account plan modules",
         "Run the core library's Rust loopback tests of standing",
         "Run the other Rust loopback tests and the desktop tests",
@@ -176,7 +181,7 @@ test("require a successful push from the exact branch, commit and workflow", () 
 test("a docs-only result, missing job, skipped step or partial listing cannot replace checks", () => {
   assert.equal(evidence(run, jobs, jobs.length + 1), "");
   const units = jobs.filter(({ name }) => name.startsWith("Unit tests"));
-  assert.equal(units.length, 11);
+  assert.equal(units.length, 12);
   for (const unit of units) {
     assert.equal(
       evidence(
@@ -297,8 +302,21 @@ test("the parts of the Rust tests cover each target once", () => {
     "failed_answers",
     "mail_wake",
     "paid_sign_in",
-    "standing::limit_move",
     "standing::restart",
+  ].map((path) => `${accountPlan}${path}::`);
+  const openWait = [
+    "adopted_codex_recovery",
+    "answer_letters",
+    "choice",
+    "codex_task_hook_wait",
+    "introduction",
+    "kept_reserve",
+    "open_wait",
+    "room_wakes",
+    "shared_codex_home",
+    "standing::limit_move",
+    "viewed_tab",
+    "window_close",
   ].map((path) => `${accountPlan}${path}::`);
   assert.deepEqual(rustTestCommands({ packages }), {
     library: [[...library, "--", "--skip", "ipc::control"]],
@@ -377,10 +395,11 @@ test("the parts of the Rust tests cover each target once", () => {
         "ipc::control",
         "--skip",
         `${accountPlan}standing::`,
-        ...moved.flatMap((path) => ["--skip", path]),
+        ...[...moved, ...openWait].flatMap((path) => ["--skip", path]),
       ],
     ],
     "loopback-account-plan": [[...loopback, "--lib", "--", ...moved]],
+    "loopback-open-wait": [[...loopback, "--lib", "--", ...openWait]],
     "loopback-standing": [
       [
         ...loopback,
@@ -388,9 +407,9 @@ test("the parts of the Rust tests cover each target once", () => {
         "--",
         `${accountPlan}standing::`,
         "--skip",
-        `${accountPlan}standing::limit_move::`,
-        "--skip",
         `${accountPlan}standing::restart::`,
+        "--skip",
+        `${accountPlan}standing::limit_move::`,
       ],
     ],
     "loopback-rest": [
@@ -505,6 +524,7 @@ test("Linux integration targets run once per build and a missing target is refus
       [
         "loopback-library",
         "loopback-tasks",
+        "loopback-open-wait",
         "loopback-account-plan",
         "loopback-standing",
       ],
