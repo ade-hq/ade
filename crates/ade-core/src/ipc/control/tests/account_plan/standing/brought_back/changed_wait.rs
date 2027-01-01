@@ -6,7 +6,7 @@ use super::{
     long_silence::row_that,
     *,
 };
-use crate::wire::control::ControlApprovalLetter;
+use crate::{pty::tests_hook, wire::control::ControlApprovalLetter};
 
 /// An agent at rest on the plan, which hears its letters in its own wait.
 pub(super) async fn at_rest(core: &Core, owner: &mut Client, pair: &Pair) -> Role {
@@ -372,4 +372,99 @@ async fn the_limit_is_the_row_before_another_payer_until_it_ends() {
     let row = row_that(&core, &role, true).await;
     assert_eq!(row["id"], known["id"], "the row after the limit: {row}");
     assert_eq!(queued(&core, &role), 1, "the letter was handed over");
+}
+
+/// An agent that has begun no turn, with nothing written to it and nothing in its conversation, and
+/// without the wait that it should keep open: the one that adehq takes up again by itself for a letter
+/// (tasks.md 3.3).
+async fn untouched(core: &Core, owner: &mut Client, pair: &Pair) -> Role {
+    let (started, launch) = core
+        .launch(owner, &pair.project, &pair.first.id, "pm", "pm")
+        .await;
+    assert_eq!(first_message(&launch), None, "the scene: a first message");
+    // The scene puts an exchange into a conversation that has no file yet.
+    let home = PathBuf::from(launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap());
+    let conversation = format!("{}.jsonl", launch.session);
+    let file = home.join("projects/team-fixture").join(conversation);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, "").unwrap();
+    let terminal = started["terminal"].clone();
+    let mut peer = verified_claude(core, &terminal, &launch, false).await;
+    idle(core, &mut peer, &terminal, &launch).await;
+    let now = adapter(core, &terminal).unwrap();
+    assert!(now["last_prompt_submit"].is_null(), "the scene: {now}");
+    assert!(now["turn"]["end"].is_null(), "the scene: {now}");
+    Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    }
+}
+
+/// Lets whoever waits at the step go on, also where the case ends before it meant to.
+struct Parked(Arc<tests_hook::Gate>);
+
+impl Drop for Parked {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+/// Events: another payer is known for an agent that has begun no turn and stands without its wait, and
+/// then a letter comes. adehq looks whether to take the agent up again for it, and does not: the
+/// session that runs stays the one it was, no other begins, and the tab has the one line of the payer.
+/// It is the look at the payer before the session is stopped that keeps it so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_payer_keeps_an_untouched_agent_from_being_taken_up_for_a_letter() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let role = untouched(&core, &mut owner, &pair).await;
+    client_names(&vendor, &mut owner, &pair, "api_key").await;
+    later(&core, 2 * MINUTE);
+    // The look of this row is two minutes on, so from here the agent also stands without its wait.
+    let known = row_that(&core, &role, true).await;
+    assert_eq!(known["reason"], "payer_changed", "the scene: {known}");
+    assert_eq!(known["paid_elsewhere"]["kind"], "key", "the scene: {known}");
+
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let generation = role.terminal["generation"].as_u64().unwrap();
+    let looked = Parked(tests_hook::park_at(
+        "late mailbox attempt finished",
+        terminal,
+    ));
+    letter(&core, &pair, &role);
+    let row = row_that(&core, &role, true).await;
+    assert_eq!(row["id"], known["id"], "the row with a letter: {row}");
+    // Without this the case would pass where adehq never thought of taking the agent up.
+    let end = tokio::time::timeout(BOUND, looked.0.arrived()).await;
+    end.expect("adehq did not look whether to take the agent up for the letter");
+
+    assert_no_launch(&core);
+    let runs = terminal_generation(&core, &role.terminal, generation);
+    assert!(runs.is_some(), "the session does not run any more");
+    let session = adapter(&core, &role.terminal).unwrap()["binding"]["session"]["id"].clone();
+    assert_eq!(session, role.launch.session.as_str(), "the session");
+    let next = {
+        let store = store(&core);
+        let store = store.lock().unwrap();
+        store.generation(terminal, generation + 1).unwrap()
+    };
+    assert!(next.is_none(), "another session was prepared");
+    assert_eq!(role.launch.input_bytes.load(Ordering::Acquire), 0);
+    assert_eq!(queued(&core, &role), 1, "the letter");
+
+    // The window of this build knows every line that could stand there.
+    let lines = ["unread_wait", "payer_changed_wait", "letters_held"];
+    let features = [FEATURES, &lines, &["read_waiting_mail"]].concat();
+    let (mut window, _) = core.hello(core.owner_pid, None, &features).await;
+    let list = window.req("terminal.list", json!({})).await;
+    let tabs = ok(&list)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == role.terminal["id"]);
+    let tab = tab.unwrap();
+    assert_eq!(tab["state"], "running", "{tab}");
+    assert_eq!(tab["waits"]["id"], known["id"], "{tab}");
+    assert_eq!(tab["letters_held"]["id"], known["id"], "{tab}");
+    assert!(tab.get("mail_work_after").is_none(), "{tab}");
+    assert!(tab.get("mail_resume_refusal").is_none(), "{tab}");
+    assert_ne!(tab["read_waiting_mail"], true, "{tab}");
 }
