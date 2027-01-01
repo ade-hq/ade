@@ -1,0 +1,86 @@
+name: ADE-1228 WebKit night timings
+
+on:
+  push:
+    branches: [real/ade-1228-night]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  webkit:
+    if: github.repository == 'ade-hq/ade'
+    name: WebKit night shard ${{ matrix.shard }}/8
+    runs-on: ubuntu-24.04
+    timeout-minutes: 21
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      CANDIDATE: 4839fe1645dd682a8197621cf7d91cdf137bd291
+      ADE_BROWSER_NIGHT: "true"
+      ADE_BROWSER_TIMINGS: "1"
+      ADE_BROWSER_SHARD: ${{ matrix.shard }}
+      ADE_BROWSER_SHARD_TOTAL: "8"
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the release candidate
+        run: |
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          git diff --exit-code "$CANDIDATE" HEAD -- . ':(exclude).github/workflows/ade-1228-night.yml'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Build web assets
+        run: bun run build
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Record runner processor and worker count
+        run: |
+          mkdir -p artifacts
+          {
+            lscpu | grep -E '^Model name:'
+            echo "workers=$(nproc)"
+          } | tee artifacts/night-runner.txt
+      - name: Run browser e2e
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          trap 'echo "WebKit night shard $ADE_BROWSER_SHARD/$ADE_BROWSER_SHARD_TOTAL took $SECONDS s"' EXIT
+          bun run e2e:browser --project=webkit --workers="$(nproc)" \
+            --shard="$ADE_BROWSER_SHARD/$ADE_BROWSER_SHARD_TOTAL"
+      - name: Upload browser screenshots and timings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-browser-webkit-${{ matrix.shard }}-of-8-attempt-${{ github.run_attempt }}
+          path: |
+            artifacts/
+            !artifacts/browser-selection.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Upload browser test selection
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-shard-selection-webkit-${{ matrix.shard }}-of-8
+          path: artifacts/browser-selection.json
+          if-no-files-found: error
+          retention-days: 7
