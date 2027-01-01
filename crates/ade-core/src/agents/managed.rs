@@ -248,21 +248,28 @@ impl Queue {
     }
 
     pub(crate) fn initial(&mut self, text: &str, from: Option<TaskActor>) {
+        self.insert_initial(text, from);
+    }
+
+    pub(crate) fn insert_initial(&mut self, text: &str, from: Option<TaskActor>) -> Option<Uuid> {
         // The launch prompt joins the same FIFO as messages from the composer. adehq's own line
         // says what became of the session, so it goes before the messages that still wait.
-        if !text.trim().is_empty() {
-            let at = (from == Some(TaskActor::Core))
-                .then(|| self.0.iter().position(Turn::waits))
-                .flatten()
-                .unwrap_or(self.0.len());
-            self.0.insert(
-                at,
-                Turn {
-                    from,
-                    ..Turn::new(Uuid::now_v7(), text, false)
-                },
-            );
+        if text.trim().is_empty() {
+            return None;
         }
+        let id = Uuid::now_v7();
+        let at = (from == Some(TaskActor::Core))
+            .then(|| self.0.iter().position(Turn::waits))
+            .flatten()
+            .unwrap_or(self.0.len());
+        self.0.insert(
+            at,
+            Turn {
+                from,
+                ..Turn::new(id, text, false)
+            },
+        );
+        Some(id)
     }
 
     /// The turns the person did not write: the id, whether it is a mail notice, whose id is
@@ -499,6 +506,7 @@ struct TransportState {
     person_wrote: bool,
     /// What others queued waits until a person writes (accounts.md 5.3).
     others_kept: bool,
+    admitted_prompt: Option<AdmittedPrompt>,
 }
 
 /// Where the line that tells a recovered role to go on stands (recovery.md).
@@ -723,6 +731,11 @@ impl Approval {
         }
         Ok(json!({"questions": self.input["questions"], "answers": said}))
     }
+}
+
+struct AdmittedPrompt {
+    id: Uuid,
+    kept: bool,
 }
 
 pub(crate) struct Runtime {
@@ -1139,16 +1152,40 @@ impl Runtime {
     fn upcoming(&self) -> Option<usize> {
         let held = self.held_until().is_some();
         self.queue.0.iter().position(|turn| {
-            turn.view.state == State::Queued
-                && !(held && turn.waits())
-                && !(self.transport.others_kept && turn.of_others())
+            let others_kept = match &self.transport.admitted_prompt {
+                Some(prompt) if prompt.id == turn.view.id => prompt.kept,
+                _ => self.transport.others_kept && turn.of_others(),
+            };
+            turn.view.state == State::Queued && !(held && turn.waits()) && !others_kept
         })
     }
 
-    /// Whether a turn that is not the person's waits to go out.
+    /// Whether a turn needs the ordinary payer check before it can go out.
     pub(crate) fn others_wait(&self) -> bool {
-        let mut turns = self.queue.0.iter();
-        turns.any(|turn| turn.view.state == State::Queued && turn.of_others())
+        self.queue.0.iter().any(|turn| {
+            turn.view.state == State::Queued
+                && turn.of_others()
+                && self
+                    .transport
+                    .admitted_prompt
+                    .as_ref()
+                    .is_none_or(|prompt| prompt.id != turn.view.id)
+        })
+    }
+
+    /// This generation's launch already settled the payer for this exact prompt.
+    pub(crate) fn admit_initial(&mut self, id: Uuid) {
+        self.transport.admitted_prompt = Some(AdmittedPrompt { id, kept: true });
+    }
+
+    pub(crate) fn has_admitted_prompt(&self) -> bool {
+        self.transport.admitted_prompt.is_some()
+    }
+
+    pub(crate) fn keep_admitted_prompt(&mut self, keep: bool) {
+        if let Some(prompt) = &mut self.transport.admitted_prompt {
+            prompt.kept = keep;
+        }
     }
 
     pub(crate) fn keep_others(&mut self, keep: bool) {
@@ -1307,6 +1344,8 @@ impl Runtime {
         self.transport.person_wrote |= of_person;
         if self.send.try_send(message).is_err() {
             self.transport.fault = true;
+        } else {
+            self.transport.admitted_prompt = None;
         }
         Ok(())
     }

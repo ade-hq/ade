@@ -3662,6 +3662,7 @@ impl Run {
             }
         }
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Move;
+        launch.admitted_prompt = target.is_some() && line.is_some();
         launch.person_stop_release = self
             .relaunch
             .as_ref()
