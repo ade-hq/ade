@@ -64,6 +64,7 @@ pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, Task
         .unwrap_or_default();
     let merge = store.task_merge(&task).map_err(|_| internal())?;
     Ok(TaskDetail {
+        strictness_choices: strictness::choices(store, &task).map_err(|_| internal())?,
         max_review_rounds: task.max_review_rounds.unwrap_or(policy.max_review_rounds),
         assignments: store
             .task_assignments(&task.summary.id)
@@ -218,6 +219,7 @@ pub(crate) fn create_for(
                 not_done: None,
                 target: None,
                 strictness: None,
+                destination_checks: None,
                 created_at: timestamp(at),
                 updated_at: timestamp(at),
             },
@@ -557,7 +559,7 @@ fn replace<T: PartialEq>(field: &mut T, value: T, name: &str, fields: &mut Vec<S
     }
 }
 
-pub(super) fn linked_task(
+pub(crate) fn linked_task(
     store: &Store,
     caller: &Caller,
     op: &str,

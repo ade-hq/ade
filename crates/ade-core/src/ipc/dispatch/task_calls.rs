@@ -21,7 +21,7 @@ use crate::{
         control::{ControlApprovalReason, ControlApprovalSubject},
         events::SubscriptionData,
         requests::Request,
-        strictness::StrictnessSetResult,
+        strictness::{StrictnessSetArgs, StrictnessSetResult},
         tasks::*,
         terminals::Survivors,
     },
@@ -465,6 +465,10 @@ impl Service {
                     .map(object)
                     .map_err(|_| internal())
             }
+            Request::StrictnessSet(request) if request.args.task_id.is_some() => {
+                let receipt = receipt.ok_or_else(internal)?;
+                self.set_task_step(&mut store, caller, &request.args, receipt)
+            }
             Request::StrictnessSet(request) => {
                 let mut receipt = receipt.ok_or_else(internal)?;
                 let args = &request.args;
@@ -504,7 +508,8 @@ impl Service {
                 let changes = if unchanged { vec![] } else { vec![change] };
                 let result = self.complete_journal(&mut store, receipt, result, &changes)?;
                 if unchanged && let Some(branch) = &args.branch {
-                    self.approvals.proposal_held(self, &args.project_id, branch);
+                    let place = approvals::Place::Branch(branch);
+                    self.approvals.proposal_held(self, &args.project_id, place);
                 }
                 Ok(result)
             }
@@ -785,13 +790,68 @@ impl Service {
         self.complete_journal(store, receipt, object(result), changes)
     }
 
+    /// `strictness.set` for the own step of a task: the person sets it, and a PM asks the person.
+    fn set_task_step(
+        self: &Arc<Self>,
+        store: &mut Store,
+        caller: &Caller,
+        args: &StrictnessSetArgs,
+        mut receipt: receipts::Receipt,
+    ) -> Result<JsonObject, TaskFault> {
+        let task_id = args.task_id.as_deref().ok_or_else(internal)?;
+        let project = &args.project_id;
+        let (held, moved) = if matches!(caller, Caller::Owner) {
+            let moved = strictness::set_task(store, caller, args, task_id, now())?;
+            (moved.task.own_strictness.clone(), Some(moved))
+        } else {
+            match strictness::propose(store, caller, args, now())? {
+                Proposal::Held(held) => (held, None),
+                Proposal::Ask(subject) => {
+                    let terms = Terms {
+                        project: project.clone(),
+                        subject: *subject,
+                        reasons: vec![ControlApprovalReason::Strictness],
+                    };
+                    let asked = approvals::Request::for_receipt(&receipt.request, None);
+                    return Err(self.approvals.propose(self, store, &asked, terms));
+                }
+            }
+        };
+        receipt.request.scope.project_id = Some(project.clone());
+        receipt.request.scope.task = Some(task_id.to_owned());
+        receipt.request.target = Some(OperationTarget {
+            kind: "task".into(),
+            id: task_id.to_owned(),
+        });
+        let result = object(StrictnessSetResult { strictness: held });
+        let change = moved.as_ref().and_then(|moved| {
+            let entry = moved.entry.as_ref()?;
+            Some(Change::UpdateTask(&moved.task, entry))
+        });
+        let changes: Vec<_> = change.into_iter().collect();
+        let result = self.complete_journal(store, receipt, result, &changes)?;
+        if moved.is_none() {
+            let place = approvals::Place::Task(task_id);
+            self.approvals.proposal_held(self, project, place);
+        }
+        Ok(result)
+    }
+
     fn publish_steps(&self, changes: &[Change<'_>]) {
         for change in changes {
-            if let Change::SetStrictness { project, .. } = change {
-                let project_id = (*project).to_owned();
-                let updated = SubscriptionData::StrictnessUpdated { project_id };
-                self.hub.publish(updated, None);
-            }
+            let project = match change {
+                Change::SetStrictness { project, .. } => *project,
+                // The tasks below it may inherit another step now.
+                Change::UpdateTask(task, entry)
+                    if (entry.data.fields.iter().flatten()).any(|field| field == "strictness") =>
+                {
+                    task.summary.project_id.as_str()
+                }
+                _ => continue,
+            };
+            let project_id = project.to_owned();
+            let updated = SubscriptionData::StrictnessUpdated { project_id };
+            self.hub.publish(updated, None);
         }
     }
 

@@ -6,7 +6,10 @@ use super::{
     accounts::{AccountClient, LimitGateKind},
     common::{Timestamp, Topic, Uuid7},
     present_nullable,
-    strictness::StrictnessInForce,
+    strictness::{
+        StrictnessInForce, StrictnessSource, StrictnessStep, StrictnessUnavailable,
+        StrictnessValues,
+    },
 };
 
 pub const FEATURE: &str = "tasks";
@@ -614,6 +617,11 @@ pub struct TaskSummary {
     /// The step that counts for the task (strictness.md 3). Absent: none does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strictness: Option<StrictnessInForce>,
+    /// The checks of the branch the task is merged into that the merge still waits for, where the
+    /// step of the task or of a task above it asks for none (strictness.md 3). Absent: the branch
+    /// adds none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_checks: Option<TaskCiChecks>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -743,6 +751,38 @@ pub struct TaskDetail {
     pub earlier_closes: Vec<TaskClose>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued_dispatches: Vec<TaskQueuedDispatch>,
+    /// What each choice of the task's own step would give it, for its picker (strictness.md 4):
+    /// inheritance first, then the five named steps. Empty for a closed task.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strictness_choices: Vec<TaskStrictnessChoice>,
+}
+
+/// One choice in the picker of a task's own step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskStrictnessChoice {
+    /// `null`: the task holds no step of its own and inherits.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub step: Option<StrictnessStep>,
+    /// The step that counts for the task with this choice. Absent: none does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<StrictnessStep>,
+    /// Where that step comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<StrictnessSource>,
+    /// What it asks for from a task of this kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<StrictnessValues>,
+    /// The most reviews per opening of the task then.
+    pub rounds: u64,
+    /// The checks the merge waits for then.
+    pub checks: TaskCiChecks,
+    /// Those of `checks` that only the branch the task is merged into asks for. Absent: it adds
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_checks: Option<TaskCiChecks>,
+    /// Why the project cannot hold this step now. Absent: it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<StrictnessUnavailable>,
 }
 
 wire_enum!(TaskEventKind {

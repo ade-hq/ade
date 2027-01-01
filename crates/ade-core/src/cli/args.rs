@@ -75,10 +75,10 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   task comment KEY --body FILE | archive KEY
     Board fields for create/update: [--board-status STATUS] [--position N]
       [--assignees LIST|none] [--labels JSON_ARRAY] [--sprint UUID|none]
-  strictness get | set STEP --branch BRANCH --why WORDS
-    How strictly agents work, for the project and its branches. A PM proposes the step that the
-    person named for a branch, with their words, and the person confirms it. STEP is draft, fast,
-    usual, careful, maximum, or none to take the branch's step away.
+  strictness get | set STEP (--branch BRANCH | --task KEY) --why WORDS
+    How strictly agents work, for the project, its branches and its tasks. A PM proposes the step
+    that the person named for a branch or an open task, with their words, and the person confirms
+    it. STEP is draft, fast, usual, careful, maximum, or none to take that step away.
   sprint list [--before UUID] [--limit N] | show UUID
   sprint create --name NAME --start YYYY-MM-DD --end YYYY-MM-DD [--goal TEXT]
   sprint update UUID [--name NAME] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--goal TEXT|--clear-goal]

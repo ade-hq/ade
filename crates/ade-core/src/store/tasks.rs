@@ -926,6 +926,7 @@ fn summary(
         not_done: optional_json(row, "not_done")?,
         target: None,
         strictness: None,
+        destination_checks: None,
         created_at: timestamp(row.get("created_at")?),
         updated_at: timestamp(row.get("updated_at")?),
     })
