@@ -1481,6 +1481,375 @@ async fn late_ci_mail_keeps_the_source_after_a_live_key_is_remembered() {
     assert_eq!(launch.input_bytes.load(Ordering::Acquire), 0);
 }
 
+#[derive(Default)]
+struct MailMounts(Mutex<Vec<Vec<PathBuf>>>);
+
+impl ade_platform::Sandbox for MailMounts {
+    fn capability(&self) -> ade_platform::SandboxCapability {
+        ade_platform::SandboxCapability::Bubblewrap {
+            program: PathBuf::from("fixture-bwrap"),
+            version: "fixture".into(),
+        }
+    }
+
+    fn worktree_unavailable(
+        &self,
+        _: &dyn ade_platform::PtySystem,
+        _: bool,
+    ) -> Option<&'static str> {
+        None
+    }
+
+    fn is_socket(&self, _: &Path) -> bool {
+        true
+    }
+
+    fn wrap(
+        &self,
+        spec: &ade_platform::LaunchSpec,
+        profile: &ade_platform::SandboxProfile,
+    ) -> Result<ade_platform::LaunchSpec, ade_platform::PlatformError> {
+        let sources = profile.mounts.iter().filter_map(|mount| match mount {
+            ade_platform::SandboxMount::Bind {
+                source,
+                access: ade_platform::MountAccess::ReadWrite,
+                ..
+            } => Some(source.clone()),
+            _ => None,
+        });
+        self.0.lock().unwrap().push(sources.collect());
+        Ok(spec.clone())
+    }
+
+    fn confirm(
+        &self,
+        _: &ade_platform::LaunchSpec,
+        _: &dyn ade_platform::ProcessTree,
+    ) -> Result<Option<u32>, ade_platform::PlatformError> {
+        Ok(None)
+    }
+}
+
+// The fake Git process needs the working folder to query the real fixture checkout.
+const MAIL_GIT_CWD: &str = "ADE_FIXTURE_GIT_FOLDER";
+
+struct MailGit(Arc<dyn ade_platform::ProcessSupervisor>);
+
+impl ade_platform::ProcessSupervisor for MailGit {
+    fn spawn_piped(
+        &self,
+        spec: &ade_platform::LaunchSpec,
+        stdio: ade_platform::PipedStdio,
+    ) -> Result<ade_platform::PipedChild, ade_platform::PlatformError> {
+        let mut spec = spec.clone();
+        spec.env.set(MAIL_GIT_CWD, &spec.cwd);
+        self.0.spawn_piped(&spec, stdio)
+    }
+
+    fn recorded_cgroup_contains(&self, path: &str, pid: u32) -> Option<bool> {
+        self.0.recorded_cgroup_contains(path, pid)
+    }
+
+    fn find_survivors(
+        &self,
+        recorded: &[ade_platform::RecordedTree],
+    ) -> Result<Vec<ade_platform::Survivors>, ade_platform::PlatformError> {
+        self.0.find_survivors(recorded)
+    }
+
+    fn kill_survivor(
+        &self,
+        survivor: &ade_platform::ExactSurvivor,
+    ) -> Result<ade_platform::KillOutcome, ade_platform::PlatformError> {
+        self.0.kill_survivor(survivor)
+    }
+
+    fn current(&self) -> Result<ade_platform::ProcessIdentity, ade_platform::PlatformError> {
+        self.0.current()
+    }
+
+    fn boot_id(&self) -> ade_platform::BootId {
+        self.0.boot_id()
+    }
+
+    fn current_user(&self) -> ade_platform::UserId {
+        self.0.current_user()
+    }
+
+    fn processes_in(
+        &self,
+        dir: &ade_platform::CanonicalPath,
+    ) -> Option<Vec<ade_platform::ProcessIn>> {
+        self.0.processes_in(dir)
+    }
+}
+
+struct SandboxedMailbox {
+    core: Core,
+    owner: Client,
+    pair: Pair,
+    source: Value,
+    launch: Launch,
+    _peer: Client,
+    mounts: Arc<MailMounts>,
+    worktree: PathBuf,
+    remotes: PathBuf,
+}
+
+impl SandboxedMailbox {
+    async fn start() -> Self {
+        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        drop(core.owner().await);
+        let mounts = Arc::new(MailMounts::default());
+        let bin = core.root.path().canonicalize().unwrap().join("bin");
+        assert_eq!(
+            core.lifetime.stop(BOUND).unwrap(),
+            ade_platform::Stopped::Graceful
+        );
+        core.thread.take().unwrap().join().unwrap().unwrap();
+        let mut platform = core.machine.another_instance();
+        platform.sandbox = mounts.clone();
+        platform.processes = Arc::new(MailGit(platform.processes));
+        let ade_platform::EndpointAddress::UnixSocket(socket) = platform.ipc.address().unwrap()
+        else {
+            panic!("the Linux fixture listens on a Unix socket");
+        };
+        let (service, thread) = Core::serve_with(
+            platform,
+            &bin,
+            core.program_files.as_deref(),
+            core.without_program_files,
+            |service| {
+                service.pty.test_park_periodic_gate_checks();
+                service.pty.test_queue_turn_gates();
+            },
+        );
+        core.service = service;
+        core.thread = Some(thread);
+        let mut owner = mailbox_window(&core).await;
+        fs::write(socket, b"").unwrap();
+
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let (tree, worktree) = linked_checkout(&core, &pair.project);
+        let root = core.root.path().canonicalize().unwrap();
+        let common = root.join("team/.git");
+        let admin = common.join("worktrees/linked");
+        let branch = "mail-sandbox-fixture";
+        let switched = std::process::Command::new("/usr/bin/git")
+            .current_dir(&worktree)
+            .env_clear()
+            .args(["-c", "core.hooksPath=/dev/null", "switch", "-c", branch])
+            .output()
+            .unwrap();
+        assert!(switched.status.success());
+        assert!(admin.is_dir());
+        core.db().execute(
+            "UPDATE worktrees SET branch=?2, admin_dir=?3, seen_at=?4, updated_at=?4 WHERE id=?1",
+            params![tree, branch, admin.to_str().unwrap(), now()],
+        ).unwrap();
+        core.machine.register_program(
+            bin.join("git"),
+            Arc::new(|process, args| {
+                let env = process.environment();
+                let output = std::process::Command::new("/usr/bin/git")
+                    .current_dir(env.get(OsStr::new(MAIL_GIT_CWD)).unwrap())
+                    .env_clear()
+                    .envs(env.iter())
+                    .env("PATH", "/usr/bin:/bin")
+                    .args(args)
+                    .output()
+                    .unwrap();
+                let _ = process.write_out(&output.stdout);
+                process.exit(output.status.code().unwrap_or(1) as u32);
+            }),
+        );
+
+        let reply = owner.mutation("agent.start", json!({
+            "project_id":pair.project,"role":{"key":"pm","title":"PM"},"client":"claude_code",
+            "account_id":pair.first.id,"cwd":{"kind":"worktree","worktree_id":tree},
+            "control":{"set":"pm"},"managed":false,"sandbox":"worktree",
+        }), Uuid::now_v7()).await;
+        let source = ok(&reply).clone();
+        assert_eq!(source["terminal"]["generation"], 1);
+        assert_eq!(source["terminal"]["worktree_id"], tree);
+        assert_eq!(source["terminal"]["agent"]["sandbox"], "worktree");
+        let launch = last_launch(&core);
+        assert_eq!(first_message(&launch), None);
+        seed_empty_transcript(&launch);
+        let terminal = &source["terminal"];
+        let mut peer = verified_claude(&core, terminal, &launch, false).await;
+        idle(&core, &mut peer, terminal, &launch).await;
+        let observed = adapter(&core, terminal).unwrap();
+        assert_eq!(observed["binding"]["state"], "waiting_input");
+        assert!(observed["last_prompt_submit"].is_null());
+        assert!(observed["turn"]["end"].is_null());
+        establish_quiet(&core, terminal);
+
+        let fixture = Self {
+            core,
+            owner,
+            pair,
+            source,
+            launch,
+            _peer: peer,
+            mounts,
+            worktree,
+            remotes: common.join("logs/refs/remotes"),
+        };
+        fixture.assert_mounts(1);
+        fixture
+    }
+
+    fn assert_mounts(&self, count: usize) {
+        let mounts = self.mounts.0.lock().unwrap();
+        assert_eq!(mounts.len(), count, "{mounts:?}");
+        for sources in mounts.iter() {
+            assert!(sources.contains(&self.worktree) && sources.contains(&self.remotes));
+        }
+    }
+
+    fn assert_source_running(&self, original: &ade_platform::ProcessIdentity, queued: &[String]) {
+        use crate::store::GenerationState;
+
+        let terminal = &self.source["terminal"];
+        let id = terminal["id"].as_str().unwrap();
+        let service = self.core.service();
+        let shared = service.store_handle().unwrap();
+        {
+            let store = shared.lock().unwrap();
+            let source = store.generation(id, 1).unwrap().unwrap();
+            let replacement = store.generation(id, 2).unwrap();
+            assert_eq!(
+                source.state,
+                GenerationState::Running,
+                "the mount fault must leave generation 1 running; generation 2 end reason: {:?}",
+                replacement.as_ref().and_then(|row| row.end_reason)
+            );
+            assert_eq!(source.process.as_ref(), Some(original));
+            assert!(source.ended_at.is_none());
+            assert!(replacement.is_none());
+            assert_eq!(
+                store.generation_sandbox(id, 1).unwrap(),
+                crate::wire::agents::SandboxMode::Worktree
+            );
+        }
+        assert_live_source(&self.core, terminal, &self.launch.session);
+        assert_eq!(
+            queued_ids(&self.core, self.source["role"]["id"].as_str().unwrap()),
+            queued
+        );
+        assert_no_launch(&self.core);
+        self.assert_mounts(1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_keeps_the_sandboxed_pm_when_a_mount_source_is_redirected() {
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return;
+    }
+    let mut fixture = SandboxedMailbox::start().await;
+    let terminal = &fixture.source["terminal"];
+    let role = fixture.source["role"]["id"].as_str().unwrap();
+    let service = fixture.core.service();
+    let shared = service.store_handle().unwrap();
+    let original = shared
+        .lock()
+        .unwrap()
+        .generation(terminal["id"].as_str().unwrap(), 1)
+        .unwrap()
+        .unwrap()
+        .process
+        .unwrap();
+    let proof = ReleaseOnDrop::at(PROVED, terminal);
+    let finished = ReleaseOnDrop::at(FINISHED, terminal);
+    let queued = queue_ci_notices(&fixture.core, &fixture.pair.project, role, 1);
+    regular_look(&fixture.core, terminal, 2);
+    proof.reached(PROVED).await;
+    fixture.assert_source_running(&original, &queued);
+
+    let elsewhere = fixture.core.root.path().join("redirected-remotes");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::remove_dir(&fixture.remotes).unwrap();
+    ade_platform::fixture_fs::link_directory(&elsewhere, &fixture.remotes).unwrap();
+    // The background attempt has no IPC reply. The explicit restart checks the same paths.
+    let reply = fixture
+        .owner
+        .mutation(
+            "agent.relaunch",
+            json!({
+                "role_id":role,"expect_generation":1,"session":"new","sandbox":"worktree",
+                "account_id":fixture.pair.first.id,
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["code"], "spawn_failed", "{reply}");
+    assert_eq!(reply["error"]["admitted"], false, "{reply}");
+    assert_eq!(
+        reply["error"]["details"]["platform_code"], "sandbox_launch_failed",
+        "{reply}"
+    );
+    assert_eq!(
+        reply["error"]["message"], "A sandbox path was moved or redirected",
+        "{reply}"
+    );
+
+    drop(proof);
+    finished.reached(FINISHED).await;
+    fixture.assert_source_running(&original, &queued);
+    drop(finished);
+    regular_look(&fixture.core, terminal, 2);
+    expect_no_launch(&fixture.core.launches);
+    fixture.assert_source_running(&original, &queued);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_ci_mail_resumes_a_sandboxed_pm_with_intact_mount_sources() {
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return;
+    }
+    let mut fixture = SandboxedMailbox::start().await;
+    let terminal = &fixture.source["terminal"];
+    let role = fixture.source["role"]["id"].as_str().unwrap();
+    let proof = ReleaseOnDrop::at(PROVED, terminal);
+    let finished = ReleaseOnDrop::at(FINISHED, terminal);
+    let queued = queue_ci_notices(&fixture.core, &fixture.pair.project, role, 1);
+    regular_look(&fixture.core, terminal, 2);
+    proof.reached(PROVED).await;
+    fixture.assert_mounts(1);
+    drop(proof);
+    finished.reached(FINISHED).await;
+    drop(finished);
+    let (tab, resumed) = replacement(
+        &fixture.core,
+        &mut fixture.owner,
+        &fixture.source,
+        &fixture.launch,
+        &fixture.pair.first,
+        1,
+        "sandbox mounts intact",
+    )
+    .await;
+    let _recipient = take_late_letters(
+        &fixture.core,
+        &mut fixture.owner,
+        &fixture.source,
+        &tab,
+        &resumed,
+        &queued,
+    )
+    .await;
+    assert_live_source(&fixture.core, &tab, &resumed.session);
+    let seen = listed_mailbox_pm(&mut fixture.owner, &fixture.source).await;
+    assert_eq!(seen["generation"], 2);
+    assert_eq!(seen["agent"]["sandbox"], "worktree");
+    regular_look(&fixture.core, &tab, 2);
+    expect_no_launch(&fixture.core.launches);
+    fixture.assert_mounts(2);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn late_ci_mail_wakes_a_role_on_its_own_chosen_account_in_the_list() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
