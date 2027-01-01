@@ -13,11 +13,13 @@ import {
   addControlCore,
   ahead,
   ago,
+  changeTeam,
   controlRequests,
   heldRelaunches,
   mainAccount,
   nightAccount,
   planQuestions,
+  publishRole,
   publishTerminal,
   roles,
   singleProject,
@@ -3143,3 +3145,83 @@ for (const entry of ["roster", "palette"] as const) {
     });
   }
 }
+
+test(
+  "ADE-1234 palette Start focuses the new row after a held account preview",
+  async ({ page }) => {
+    const role = roles[0]!;
+    const terminal = {
+      ...pm,
+      id: id(106),
+      position: 1,
+      title: role.title,
+      title_user: role.title,
+      agent: { ...pm.agent, role_id: role.id, client: role.client },
+    } satisfies Common_Terminal;
+    const started = {
+      role: { ...role, terminal_id: terminal.id, state: "waiting_input" },
+      terminal,
+    } satisfies Result<"agent.start">;
+    await page.setViewportSize({ width: 1200, height: 960 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    await addLateAnswers(page);
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      accounts: [includedAccount, ...accounts.slice(1)],
+      roles: [role],
+      terminals: [pm],
+      // Record the request without the fixture creating a different role ID.
+      // This case supplies the success reply and publishes the saved role's tab.
+      launches: ["no_account"],
+      planPreviews: { [role.id]: planned },
+    });
+    await page.goto(`/?project=${teamId}&tab=agents`);
+
+    const waiting = page.locator(
+      `.agent-row-waiting[data-role-key="${role.key}"]`,
+    );
+    const start = waiting.getByRole("button", {
+      name: startText.start(role.title),
+      exact: true,
+    });
+    const shownAccount = ru.core.launchAccount.newByPlan(includedAccount.label);
+    await expect(waiting).toContainText(shownAccount);
+    await answerWith(page, "agent.start", started);
+    await holdAnswers(page, "account.plan.preview");
+    await updateAccount(page, { ...includedAccount, updated_at: ago(0) });
+    await answerIsLate(page);
+    await expect(waiting).toContainText(shownAccount);
+    await expect(start).toBeEnabled();
+
+    const requests = async () =>
+      (await controlRequests(page)).filter(({ op }) => op === "agent.start");
+    expect(await requests()).toEqual([]);
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
+    const label = ru.actions.labels.roleStart;
+    await palette.getByRole("combobox").fill(label);
+    const options = palette.getByRole("option", { name: label, exact: true });
+    await options.click();
+    await options.filter({ hasText: role.title }).click();
+
+    await expect
+      .poll(requests, { message: "one start went out during the account hold" })
+      .toMatchObject([
+        { args: { role: { key: role.key }, expect_account_id: mainAccount } },
+      ]);
+    await answerIsLate(page);
+    const newRow = opener(page, terminal);
+    await expect(newRow).toHaveCount(0);
+    await releaseAnswers(page);
+    await changeTeam(page, { terminal });
+    await publishRole(page, started.role);
+    await expect(newRow).toBeVisible();
+    await expect(newRow, "the new roster row takes focus").toBeFocused();
+    expect(await requests()).toHaveLength(1);
+  },
+);
