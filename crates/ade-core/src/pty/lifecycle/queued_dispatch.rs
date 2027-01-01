@@ -899,6 +899,7 @@ impl Manager {
                 codex_openai_thread: false,
             };
             if service.unpressed_route(&asked, cwd, billing).is_err() {
+                service.trace("dispatch_queue.elsewhere_payer_refused");
                 return Ok(None);
             }
             #[cfg(test)]
