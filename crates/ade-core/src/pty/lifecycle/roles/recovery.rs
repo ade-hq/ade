@@ -195,7 +195,9 @@ impl Attempt {
 
     /// Another account offers nothing before its model has capacity, and `self` is what the own
     /// one says: a wait for the earlier of the two. A hold keeps its reason whichever that is,
-    /// because its lift wakes the wait; a reading wakes its own.
+    /// because its lift wakes the wait; a reading wakes its own. Another account that only lacks
+    /// the person's word on the copy keeps its reason and is the account of the wait, whatever the
+    /// own one says, and the known end of the own one stands beside it.
     fn or_overloaded(self, other: Self) -> Self {
         let Self::Wait {
             until: free,
@@ -206,7 +208,27 @@ impl Attempt {
             return other;
         };
         if *other_reason == super::super::moves::CLAUDE_COPY_APPROVAL {
-            return other;
+            // The person may never allow the copy, and the own account comes back at its time
+            // all the same: the work names that time, and until then the day in which nothing is
+            // known does not run.
+            return match (self, other) {
+                (
+                    Self::Wait {
+                        until: until @ Some(_),
+                        evidence: true,
+                        ..
+                    },
+                    Self::Wait {
+                        reason, account, ..
+                    },
+                ) => Self::Wait {
+                    reason,
+                    until,
+                    evidence: true,
+                    account,
+                },
+                (_, other) => other,
+            };
         }
         match self {
             Self::Wait {
