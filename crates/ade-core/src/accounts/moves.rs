@@ -1474,7 +1474,7 @@ impl Service {
     pub(crate) fn pays_now(&self, row: &AccountRecord, cwd: &Path, env: &Environment) -> PaysNow {
         let whose = Whose::AgentsOwn;
         let shown = self.route_shown(row, cwd, &mut env.clone(), CodexBilling::New, whose);
-        if row.account.has_no_plan() || matches!(shown, Err(NoPlan::Named(_))) {
+        if row.account.has_no_plan() || matches!(shown, Err(NoPlan::Named(..))) {
             return PaysNow::Named;
         }
         if shown.is_err()

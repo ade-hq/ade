@@ -910,7 +910,7 @@ impl Manager {
                     &entry.view.task_id,
                     (None, moved_with),
                 )?
-                .idle()
+                .idle()?
             };
             // The later generation has stopped again before the queue looked, as after a start
             // by the agent's own recovery that met its limit once more. The work is not lost with

@@ -1455,16 +1455,16 @@ impl Manager {
             {
                 // The outer attempt asks after releasing the locks. A locked key keeps
                 // this recovery on its source even if a left account could take the role.
-                if heard.key.as_deref() != Some(exact.source.as_str()) {
-                    heard.open = Some(Question::Key(exact.source.clone()));
-                    return Ok(Err(Attempt::busy(&exact.source)));
+                if heard.key.as_deref() != Some(exact.attempted.as_str()) {
+                    heard.open = Some(Question::Key(exact.attempted.clone()));
+                    return Ok(Err(Attempt::busy(&exact.attempted)));
                 }
                 if service.key_start_issue(account) == Some(KEY_LOCKED) {
                     return Ok(Err(Attempt::Wait {
                         reason: KEY_LOCKED,
                         until: None,
                         evidence: false,
-                        account: Some(exact.source),
+                        account: Some(exact.attempted),
                     }));
                 }
                 if !exact.plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
@@ -3083,14 +3083,14 @@ impl Manager {
         {
             return give_up(RecoveryEndReason::BindingChanged);
         }
-        if crate::pty::key_sign_in::unattended_refused(store, &row.id, row.generation, &source)
+        if crate::pty::key_sign_in::unattended_refused(store, &row.id, row.generation, &attempted)
             .map_err(store_failure)?
         {
             return stop(Attempt::Wait {
                 reason: crate::pty::key_sign_in::REASON,
                 until: None,
                 evidence: false,
-                account: Some(source),
+                account: Some(attempted),
             });
         }
         let linked_key = account

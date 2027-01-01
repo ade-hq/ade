@@ -442,7 +442,8 @@ pub(super) fn bundled_key_models(service: &Service) -> Local<Vec<super::AccountM
         return Err(Why::Unsupported);
     }
     let catalogue = serde_json::from_slice(&bytes).map_err(|_| Why::InvalidCatalog)?;
-    codex_rows(&catalogue, AccountKind::ApiKey)
+    // Only the rows are kept: the caller records where they came from.
+    Ok(codex_catalogue(&catalogue, AccountKind::ApiKey, Source::VendorClient, None)?.rows)
 }
 
 /// Read the selected local source, then check the account and launch scope again
