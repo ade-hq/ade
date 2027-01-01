@@ -31,6 +31,8 @@ import type {
 } from "../src/ipc/wire.generated";
 import { calendarMonths } from "../src/usage/address";
 
+test.describe.configure({ mode: "parallel" });
+
 const sizes = [
   { width: 390, height: 844 },
   { width: 1440, height: 900 },

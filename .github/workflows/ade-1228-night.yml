@@ -22,7 +22,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
-      CANDIDATE: 4839fe1645dd682a8197621cf7d91cdf137bd291
+      CANDIDATE: 41ed145eea495ac5e32e2718968ecb308bafd031
       ADE_BROWSER_NIGHT: "true"
       ADE_BROWSER_TIMINGS: "1"
       ADE_BROWSER_SHARD: ${{ matrix.shard }}
@@ -38,7 +38,7 @@ jobs:
           persist-credentials: false
       - name: Verify the release candidate
         run: |
-          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          test "$(git rev-parse HEAD^2)" = "$CANDIDATE"
           git diff --exit-code "$CANDIDATE" HEAD -- . ':(exclude).github/workflows/ade-1228-night.yml'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -64,7 +64,7 @@ jobs:
         run: |
           set -o pipefail
           trap 'echo "WebKit night shard $ADE_BROWSER_SHARD/$ADE_BROWSER_SHARD_TOTAL took $SECONDS s"' EXIT
-          bun run e2e:browser --project=webkit --workers="$(nproc)" \
+          bun run e2e:browser --project=webkit --retries=0 --workers="$(nproc)" \
             --shard="$ADE_BROWSER_SHARD/$ADE_BROWSER_SHARD_TOTAL"
       - name: Upload browser screenshots and timings
         if: always()
