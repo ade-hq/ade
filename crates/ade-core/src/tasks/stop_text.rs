@@ -140,6 +140,9 @@ pub(crate) struct StopText<'a> {
     /// The round and the subject, when the stopped work is a review.
     pub(crate) review: Option<(u64, Option<&'a TaskSubject>)>,
     pub(crate) failed_start: Option<&'a str>,
+    /// The agent ended with an orderly stop of the core and nobody brings it back: what the reader
+    /// can do about it.
+    pub(crate) with_core: Option<&'a str>,
 }
 
 impl StopText<'_> {
@@ -216,6 +219,10 @@ impl StopText<'_> {
         match self.ended.reason {
             Reason::TurnEnded => "It ended its turn and did not hand in the task.".into(),
             Reason::Exited if goes_on => "Its process ended. adehq will start it again.".into(),
+            Reason::Exited if let Some(advice) = self.with_core => format!(
+                "adehq itself stopped and ended its process. The task is not handed in, and \
+                 nobody starts it again by itself. {advice}"
+            ),
             Reason::Exited => "Its process ended and the task is not handed in.".into(),
             Reason::NeedsAnswer => {
                 "It waits for an answer in its own tab. Only the person can give it there.".into()

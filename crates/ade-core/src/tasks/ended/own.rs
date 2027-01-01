@@ -303,7 +303,16 @@ pub(crate) fn own_stop(
                 if recovery.is_some_and(|episode| episode.generation != own.ended.n) {
                     write(service, store, &task, assignment, Some(stop.record(at)))?;
                 } else {
-                    tell(service, store, task, &assignments, assignment, &stop, at)?;
+                    let told = Told {
+                        ended: stop.record(at),
+                        since: stop.since,
+                        overloaded: stop.overloaded,
+                        cause: None,
+                        failed_start: None,
+                        move_refusal: None,
+                        with_core: own.with_core,
+                    };
+                    tell_record(service, store, task, &assignments, assignment, told, at)?;
                 }
             }
         }

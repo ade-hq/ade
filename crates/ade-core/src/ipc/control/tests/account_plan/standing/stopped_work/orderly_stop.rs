@@ -13,6 +13,11 @@ mod failed_press;
 mod silent_sign_in;
 
 const ENDED: &str = "Its process ended and the task is not handed in.";
+/// The agent ended with adehq's own stop and no return is set for it (ADE-1239).
+const WITH_CORE: &str = "adehq itself stopped and ended its process. The task is not handed in, \
+                         and nobody starts it again by itself.";
+/// Whoever gave out the work may not start this agent.
+const PERSON: &str = "A person has to start it.";
 /// The recovery looks twenty times a second and watches an agent for ten minutes.
 const WATCHES: &str = "recovery_confirm_ms = 5000\nrecovery_retry_ms = 10\nrecovery_tick_ms = 50\n";
 
@@ -147,7 +152,17 @@ fn ended_at(core: &Core, terminal: &Value) -> Option<i64> {
 fn ended(core: &Core, terminal: &Value, work: &Work, key: &str) -> (Value, String) {
     let at = ended_at(core, terminal).expect("the agent has ended");
     let record = json!({"reason": "exited", "evidence": "process_exit", "at": timestamp(at)});
-    (record, work.notice(key, ENDED, at, None, at))
+    let what = format!("{WITH_CORE} {PERSON}");
+    (record, work.notice(key, &what, at, None, at))
+}
+
+/// The same for an agent that a move of the core's own lost: its process had ended before the core
+/// did, so the notice has the words of any exit.
+#[track_caller]
+fn told_as_lost(core: &Core, terminal: &Value, work: &Work, key: &str) {
+    let at = ended_at(core, terminal).expect("the agent has ended");
+    let record = json!({"reason": "exited", "evidence": "process_exit", "at": timestamp(at)});
+    work.told_once(core, &record, &work.notice(key, ENDED, at, None, at));
 }
 
 #[track_caller]
@@ -199,6 +214,59 @@ async fn an_agent_that_ended_with_the_core_is_told_once_at_the_next_start() {
         two_looks(&team.core).await;
         told_as_ended(&team.core, &role.terminal, &work, "worker");
         assert_eq!(count(&team.core, "recovery_drains"), 0);
+        person_hears_nothing(&team.core);
+    }
+    assert_no_launch(&team.core);
+}
+
+/// Event: adehq is updated while a worker that the lead started works, and no return is set for the
+/// worker. The lead hears that adehq's own stop ended it, that nobody starts it again, and the
+/// command that does (ADE-1239).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_ended_with_the_core_and_is_not_brought_back_is_told_so_with_the_command() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (seat, lead_launch) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+        .await;
+    let mut lead = Lead::of(&core, &pair.project, &seat, &lead_launch).await;
+    let (mut hand, _) = core.capability(&lead_launch).await;
+    let start = json!({"project_id": pair.project,
+        "role": {"key": "worker", "title": "worker"}, "client": "claude_code",
+        "account_id": pair.first.id, "cwd": {"kind": "project"},
+        "control": {"set": "worker"}});
+    let answer = hand.mutation("agent.start", start, Uuid::now_v7()).await;
+    let started = ok(&answer).clone();
+    let launch = last_launch(&core);
+    let work = lead.gives(&started).await;
+    let terminal = started["terminal"].clone();
+    let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+    idle(&core, &mut peer, &terminal, &launch).await;
+    let mut team = Team {
+        lead,
+        seat,
+        owner,
+        pair,
+        core,
+    };
+    told_nothing(&team.core, &work);
+    let what = format!("{WITH_CORE} To start it: `ade role relaunch worker --resume`.");
+    for _ in 0..2 {
+        team.restarts().await;
+        two_looks(&team.core).await;
+        let at = ended_at(&team.core, &terminal).expect("the agent has ended");
+        let record = json!({"reason": "exited", "evidence": "process_exit", "at": timestamp(at)});
+        work.told_once(
+            &team.core,
+            &record,
+            &work.notice("worker", &what, at, None, at),
+        );
+        assert_eq!(count(&team.core, "recovery_episodes"), 0);
         person_hears_nothing(&team.core);
     }
     assert_no_launch(&team.core);
@@ -497,7 +565,7 @@ async fn way_back_ends_with_the_core(
         assert_eq!(count(&team.core, failed), 0);
     }
     for _ in 0..2 {
-        told_as_ended(&team.core, &terminal, &work, "worker");
+        told_as_lost(&team.core, &terminal, &work, "worker");
         person_hears_nothing(&team.core);
         team.restarts().await;
     }
