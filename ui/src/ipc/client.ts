@@ -381,6 +381,8 @@ export class CoreClient {
         "account_profile_status",
         "account_plan",
         "account_limit_policy",
+        // ADE-1143: this page knows the stop kind `start_bound`.
+        "start_bound",
         // accounts.md 3.4: this page can show and save «all connected subscriptions».
         "account_plan_all",
         "claude_copy_approval",

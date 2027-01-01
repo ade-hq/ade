@@ -8043,6 +8043,11 @@ export const en = {
         reset
           ? `Subscription limit reached, resets ${at(reset)}`
           : "Subscription limit reached",
+      /** ADE-1143: adehq holds work of its own below the vendor's stop. */
+      startBoundReached: (used: number, reset: string | null) =>
+        reset
+          ? `Limit almost used up: ${percentOf(used)}, resets ${at(reset)}`
+          : `Limit almost used up: ${percentOf(used)}`,
       /** ADE-1024: nothing starts the agent, and the limit is over: read, or only by its time. */
       limitHasReset: "The limit has reset. Start the agent yourself.",
       resetTimePassed:

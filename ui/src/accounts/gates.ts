@@ -134,6 +134,14 @@ export function roleGateLine(
           : reason;
       return `${reason}. ${stop.resets_at ? text.startAfterReset : text.startWhenLimitFree}`;
     }
+    if (stop.gate === "start_bound") {
+      const reason = text.startBoundReached(
+        stop.percent ?? stop.limit_percent,
+        stop.resets_at,
+      );
+      if (goesOn !== false) return reason;
+      return `${reason}. ${stop.resets_at ? text.startAfterReset : text.startWhenLimitFree}`;
+    }
     return gateLine(
       stop.gate === "ceiling" ? "ceiling" : "share",
       stop.limit_percent,

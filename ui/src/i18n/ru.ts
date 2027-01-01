@@ -8063,6 +8063,11 @@ export const ru: typeof en = {
         reset
           ? `Лимит подписки исчерпан, сброс ${at(reset)}`
           : "Лимит подписки исчерпан",
+      /** ADE-1143: adehq holds work of its own below the vendor's stop. */
+      startBoundReached: (used: number, reset: string | null) =>
+        reset
+          ? `Лимит почти исчерпан: ${percentOf(used)}, сброс ${at(reset)}`
+          : `Лимит почти исчерпан: ${percentOf(used)}`,
       /** ADE-1024: nothing starts the agent, and the limit is over: read, or only by its time. */
       limitHasReset: "Лимит сброшен. Запустите агента сами.",
       resetTimePassed: "Время сброса лимита прошло. Запустите агента сами.",
