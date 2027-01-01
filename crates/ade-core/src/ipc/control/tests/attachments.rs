@@ -18,7 +18,11 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfixture content";
 type Writes = mpsc::Receiver<Vec<u8>>;
 
 fn git(core: &Core, park: Option<GitPause>) {
-    let root = core.root.path().canonicalize().unwrap().join("team");
+    git_for_project(core, "team", park);
+}
+
+fn git_for_project(core: &Core, folder: &str, park: Option<GitPause>) {
+    let root = core.root.path().canonicalize().unwrap().join(folder);
     core.machine.register_program(
         core.root.path().join("bin/git"),
         Arc::new(move |ctx, args| {
@@ -418,6 +422,116 @@ async fn an_idle_codex_draft_gets_the_image_in_one_paste() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_working_codex_draft_gets_the_image_in_one_paste() {
     native_image(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_draft_gets_a_raw_photo_path_or_a_fenced_literal_path() {
+    let core = Core::start_with_claude_managed_settings(account_plan::SAFE_CLAUDE_MANAGED_SETTINGS);
+    drop(core.owner().await);
+    let folder = "Claude's project";
+    git_for_project(&core, folder, None);
+    let project = core.project(folder);
+    let mut owner = window(&core).await;
+    let account = core.account(&mut owner).await;
+    let (written, writes) = mpsc::channel();
+    core.machine.register_program(
+        core.root.path().canonicalize().unwrap().join("bin/claude"),
+        Arc::new(move |ctx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"2.1.357 (Claude Code)\n").unwrap();
+                return;
+            }
+            if args == ["auth", "status"] {
+                let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                let status =
+                    json!({"authMethod":"claude.ai","configDirectory":home.map(PathBuf::from)});
+                ctx.write_out(status.to_string().as_bytes()).unwrap();
+                return;
+            }
+            if claude_answers::asked(&args) {
+                claude_answers::answer(&ctx);
+                return;
+            }
+            loop {
+                match ctx.next_event(true, BOUND) {
+                    Ok(Event::Input(bytes)) => {
+                        if written.send(bytes).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(Event::Tick | Event::Resize(_)) => {}
+                    _ => return,
+                }
+            }
+        }),
+    );
+
+    let started = owner
+        .mutation(
+            "agent.start",
+            json!({"project_id":project,"role":{"key":"worker","title":"Worker"},
+                "client":"claude_code","account_id":account,"cwd":{"kind":"project"},
+                "control":{"set":"worker"}}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let launch = ok(&started).clone();
+    let terminal = launch["terminal"].clone();
+    let session = terminal["agent"]["session"]["id"].as_str().unwrap();
+    let startup = report(&launch, session, &core.root.path().join("session.jsonl"));
+    let report: ReportArgs = serde_json::from_value(startup["args"].clone()).unwrap();
+    let service = core.service();
+    assert!(matches!(
+        service.pty.adapter_report(&service, &report, None),
+        ReportOutcome::Accepted
+    ));
+    let attached = call(
+        &mut owner,
+        "terminal.attach",
+        json!({"terminal_id":terminal["id"],"mode":"control"}),
+    )
+    .await;
+    let tab = Tab {
+        stream: ok(&attached)["stream"].clone(),
+        pid: u32::try_from(terminal["process"]["pid"].as_u64().unwrap()).unwrap(),
+        session: session.to_owned(),
+        home: core.root.path().join("account"),
+        root: core.root.path().join(folder),
+        terminal,
+        launch,
+        project,
+        writes,
+    };
+
+    tab.draft(&mut owner, b"already typed").await;
+    for path_only in [false, true] {
+        // Each upload receipt is single-use. Both modes receive the same photo bytes.
+        let upload = stage(&mut owner, &tab, "photo.png", PNG).await;
+        let sealed = finish(&mut owner, &upload).await;
+        let receipt = ok(&sealed);
+        assert_eq!(receipt["media_type"], "image/png");
+        let path = receipt["path"].as_str().unwrap();
+        assert!(path.contains(folder), "{path}");
+        assert_eq!(fs::read(path).unwrap(), PNG);
+        tab.no_input();
+
+        let inserted = call(&mut owner, OP, tab.insert(&upload, path_only, path_only)).await;
+        if path_only {
+            tab.expect_paste(&inserted, receipt, true);
+        } else {
+            let expected = format!("\x1b[200~{path}\x1b[201~ ");
+            assert_eq!(ok(&inserted)["written"], expected.len());
+            assert_eq!(tab.writes.recv_timeout(BOUND).unwrap(), expected.as_bytes());
+            tab.no_input();
+        }
+        let listed = owner
+            .req("terminal.list", json!({"project_id":tab.project}))
+            .await;
+        let current = &ok(&listed)["terminals"][0];
+        assert_eq!(current["id"], tab.terminal["id"]);
+        assert_eq!(current["unsent_line"], true);
+        tab.no_input();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
