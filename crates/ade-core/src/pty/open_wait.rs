@@ -19,8 +19,8 @@ use crate::{
     wire::{
         accounts::MoveState,
         agents::{
-            AdapterNote, AdapterReportSource, AdapterRole, AdapterState, AdapterVerification,
-            PromptContextArgs, ReportArgs,
+            AccountClient, AdapterNote, AdapterReportSource, AdapterRole, AdapterState,
+            AdapterVerification, PromptContextArgs, ReportArgs,
         },
     },
 };
