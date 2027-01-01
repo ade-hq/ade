@@ -15,13 +15,13 @@ for (const [language, width, payerCopy, limitCopy] of [
     "ru",
     390,
     "В настройках указан ключ API",
-    "Когда сбросится лимит Claude Code",
+    "лимит аккаунта кончился, когда сбросится, неизвестно",
   ],
   [
     "en",
     1024,
     "The settings name an API key",
-    "It is unknown when the Claude Code limit resets",
+    "the account has reached its limit and the reset time is unknown",
   ],
 ] as const) {
   test(`capture the payer and undated limit in one tab, ${language} ${width}`, async ({
