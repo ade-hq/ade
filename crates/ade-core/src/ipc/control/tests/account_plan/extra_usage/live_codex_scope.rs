@@ -364,7 +364,7 @@ async fn an_unnamed_codex_starts_after_one_top_up_answer() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_start_reads_quota_once_after_the_person_answers_top_up_after_sign_out() {
-    let core = core();
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let vendor = fake_vendor(&core, FIRST);
     let mut owner = core.owner().await;
     let project = core.project("team");
