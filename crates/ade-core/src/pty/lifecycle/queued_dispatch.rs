@@ -653,7 +653,9 @@ impl Manager {
             // The agent's own account has no room for automatic work. Where the project moves,
             // the plan is asked for another one, and the stopped agent starts there.
             Err(held) => {
-                let stopped = !stopping && entry.idle_input.is_none();
+                // The agent has ended: a try comes here only for an ended agent or for an idle
+                // one that it stops. The work may have been given while the agent stood idle.
+                let stopped = !stopping;
                 let elsewhere = stopped
                     .then(|| {
                         let agent = (&role, &source, &binding, &project);
