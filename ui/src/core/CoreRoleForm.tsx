@@ -64,6 +64,7 @@ import {
   accountName,
   accountOptions,
   describeAccountLimit,
+  details as refusalDetails,
   limitDetails,
   previewAccountHint,
   accountsOf,
@@ -85,13 +86,16 @@ import {
   usesAccountLaunchOrder,
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
-import { createLegacyResolution } from "./legacy-launch";
+import {
+  createLegacyResolution,
+  DEFAULT_ACCOUNT_WAIT_MS,
+} from "./legacy-launch";
 import {
   createChargeProgress,
   createEarlyChargeCheck,
   pressChargeAccount,
 } from "./launch-charge-check";
-import type { ErrorTexts } from "./errors";
+import { reasonText, type ErrorTexts } from "./errors";
 import {
   availableTeam,
   keyAfterRefusal,
@@ -104,7 +108,12 @@ import {
 import { askedModel, lacksModel } from "./waiting-launch";
 import { canCheckFullPlan } from "./FullLimitConfirmation";
 import { StartError } from "./StartError";
-import { createAnswerView, PressNote, Progress } from "./parts";
+import {
+  ChooseLaunchAccount,
+  createAnswerView,
+  PressNote,
+  Progress,
+} from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import {
   accountChoice,
@@ -153,6 +162,8 @@ export function CoreRoleForm(props: {
   controls: ProjectTerminalActions;
   defaults?: RoleLaunchDefaults;
   single?: boolean;
+  /** The sandbox project starts nobody on an account, so no launch order is read for it. */
+  sandbox?: true;
   /** The surrounding roster shows the project's operation state. */
   hideOperation?: boolean;
   /** Kept by the page around the form; without it the choices go with the form. */
@@ -168,6 +179,7 @@ export function CoreRoleForm(props: {
   const clientId = createUniqueId();
   const clientStaysId = createUniqueId();
   const accountId = createUniqueId();
+  const chooseAccountId = createUniqueId();
   const planPickId = createUniqueId();
   const chargedId = createUniqueId();
   const unchosenId = createUniqueId();
@@ -350,7 +362,12 @@ export function CoreRoleForm(props: {
     );
   const nameOf = (id: string) => accountName(props.controls.accounts(), id);
   const firstAccount = () => {
-    if (!planned()) return text.launchOrder;
+    if (!planned()) {
+      const order = shownLaunchOrder();
+      return order
+        ? strings.terminal.single.launchOrderAccount(order.account.label)
+        : text.launchOrder;
+    }
     const now = changed();
     return now
       ? strings.core.launchAccount.byPlan(nameOf(now))
@@ -417,22 +434,50 @@ export function CoreRoleForm(props: {
         chargesToCheck()?.client ||
         client(),
   );
+  /** Without a plan and without a picked account the core's launch order names the account. */
+  const legacyRequest = () =>
+    !props.sandbox &&
+    props.controls.accounts() &&
+    !local() &&
+    !resume() &&
+    !selectedAccount() &&
+    planMode() === "none"
+      ? { client: startClient(), project_id: props.controls.projectId() }
+      : undefined;
   const launchOrder = createLegacyResolution({
     actions: props.controls.accounts,
-    request: () =>
-      !local() &&
-      !resume() &&
-      !selectedAccount() &&
-      planMode() === "none" &&
-      startClient() === "antigravity"
-        ? { client: "antigravity", project_id: props.controls.projectId() }
-        : undefined,
+    waitMs: DEFAULT_ACCOUNT_WAIT_MS,
+    request: legacyRequest,
     session: () => "new",
     refusal: props.controls.operationError,
     retry: () => undefined,
     version: () =>
       props.controls.accounts()?.projectRevision(props.controls.projectId()),
   });
+  // The press sends this account as its expectation; the core refuses another one.
+  const shownLaunchOrder = press.hold(() => launchOrder.shown()?.resolution);
+  const orderKey = () => {
+    const request = legacyRequest();
+    return request && `${request.client} ${request.project_id}`;
+  };
+  /** The launch order a press asked about, since it named no account. */
+  const [orderAsked, setOrderAsked] = createSignal<string>();
+  createEffect(shownLaunchOrder, (order) => {
+    if (order) setOrderAsked(undefined);
+  });
+  const askedOrder = () =>
+    orderAsked() !== undefined &&
+    orderAsked() === orderKey() &&
+    !shownLaunchOrder();
+  const checkingLaunchAccount = () => askedOrder() && launchOrder.waiting();
+  /** The check named nobody: the person names the account in the field. */
+  const chooseLaunchAccount = () => askedOrder() && !launchOrder.waiting();
+  const launchOrderAdvice = () => {
+    const refusal = chooseLaunchAccount() ? launchOrder.refused() : undefined;
+    return refusal instanceof CoreError
+      ? reasonText(refusal.code, refusal.payload.details)
+      : undefined;
+  };
   const [accountListOpen, setAccountListOpen] = createSignal(false);
   const quotaAccountId = () =>
     selectedAccount() || launch.preview()?.next?.account_id;
@@ -633,16 +678,28 @@ export function CoreRoleForm(props: {
         submitLabel={
           chargeProgress.active()
             ? strings.core.launchAccount.checkingCharges
-            : submitLabel()
+            : checkingLaunchAccount()
+              ? strings.accounts.plan.checking
+              : submitLabel()
         }
         submitDisabled={
           sandboxBlocked() ||
           gone() ||
           naming() ||
+          launchOrder.loading() ||
+          checkingLaunchAccount() ||
+          chooseLaunchAccount() ||
           (local() ? !destination() : modelAsked()?.missing) ||
           (introduces() && roleControl() && !roles())
         }
-        submitDescribedBy={modelAsked()?.empty ? modelWhyId : undefined}
+        submitDescribedBy={
+          [
+            modelAsked()?.empty ? modelWhyId : undefined,
+            chooseLaunchAccount() ? chooseAccountId : undefined,
+          ]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
         onCancel={props.onClose}
         identity={{ area: draft.area, name: draft.name }}
         onSubmit={({ area, name }) => {
@@ -653,7 +710,18 @@ export function CoreRoleForm(props: {
           // A pause that came during the press is drawn after it.
           if (!local() && isPaused(launch.preview()) && !shownPaused()) return;
           const id = selectedAccount(shownAccounts());
-          const expected = shownPlanAccount();
+          const order = legacyRequest();
+          const expected =
+            shownPlanAccount() ??
+            (order ? shownLaunchOrder()?.binding.account_id : undefined);
+          // ADE-1096: the launch order named no account, so this press only asks the core for it.
+          if (order && !expected) {
+            if (!chooseLaunchAccount()) {
+              setOrderAsked(orderKey());
+              launchOrder.readAgain();
+            }
+            return;
+          }
           // The plan may give an account by now, with a client nobody saw: this press only asks.
           if (
             !local() &&
@@ -740,6 +808,14 @@ export function CoreRoleForm(props: {
                     props.controls.startRefusal(key),
                   ),
                 );
+              // The core started nobody on another account: the form reads the order anew.
+              if (
+                order &&
+                refusalDetails(
+                  props.controls.startRefusal(props.single ? "agent" : key),
+                ).reason === "account_changed"
+              )
+                launchOrder.readAgain();
             },
             false,
             instead
@@ -870,6 +946,7 @@ export function CoreRoleForm(props: {
                         : undefined,
                       charged() && unchosen() ? unchosenId : undefined,
                       charged() ? chargedId : undefined,
+                      chooseLaunchAccount() ? chooseAccountId : undefined,
                     ]
                       .filter(Boolean)
                       .join(" ") || undefined
@@ -1100,6 +1177,12 @@ export function CoreRoleForm(props: {
         <Show when={googleCloudWarning()}>
           {(line) => <p class="role-launch-cost">{line()}</p>}
         </Show>
+        <ChooseLaunchAccount
+          id={chooseAccountId}
+          fieldId={accountId}
+          show={chooseLaunchAccount()}
+          advice={launchOrderAdvice()}
+        />
       </RoleForm>
       <Show when={modelAsked()?.empty}>
         <p id={modelWhyId} class="muted">

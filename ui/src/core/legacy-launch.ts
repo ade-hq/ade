@@ -27,6 +27,9 @@ type Retry = {
 
 const text = strings.core.launchAccount;
 
+/** How long a form waits for the account of its launch order before it lets go. */
+export const DEFAULT_ACCOUNT_WAIT_MS = 5_000;
+
 export function hasBinding(
   resolution: AccountResolution | undefined,
 ): resolution is AccountResolution {
@@ -193,6 +196,8 @@ export function createLegacyResolution(input: {
   refusal: () => unknown;
   retry: (error: unknown) => Retry | undefined;
   version?: () => unknown;
+  /** `loading` ends after this long without an answer. A later answer still counts. */
+  waitMs?: number;
   /** The form already resolved the order to populate its available programs. */
   order?: () => { resolution?: AccountResolution } | undefined;
 }) {
@@ -233,6 +238,11 @@ export function createLegacyResolution(input: {
   const [revision, setRevision] = createSignal(0);
   const [waiting, setWaiting] = createSignal(false);
   const [settled, setSettled] = createSignal<readonly unknown[]>();
+  const [waited, setWaited] = createSignal<readonly unknown[]>();
+  const [refused, setRefused] = createSignal<{
+    stamp: readonly unknown[];
+    error: unknown;
+  }>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const finishReading = () => {
     clearTimeout(timer);
@@ -266,8 +276,13 @@ export function createLegacyResolution(input: {
     if (!actions || !key || !args || retry || hasOrder) return finishReading();
     const refusal = input.refusal();
     let active = true;
+    const wait =
+      input.waitMs === undefined
+        ? undefined
+        : setTimeout(() => setWaited(stamp), input.waitMs);
     void actions.resolve(args).then(
       (resolution) => {
+        clearTimeout(wait);
         if (!active || request() !== stamp) return;
         setAnswer(
           hasBinding(resolution) &&
@@ -287,15 +302,18 @@ export function createLegacyResolution(input: {
         setSettled(stamp);
         finishReading();
       },
-      () => {
+      (error: unknown) => {
+        clearTimeout(wait);
         if (!active || request() !== stamp) return;
         setAnswer(undefined);
+        setRefused({ stamp, error });
         setSettled(stamp);
         finishReading();
       },
     );
     return () => {
       active = false;
+      clearTimeout(wait);
     };
   });
   const shown = (): ShownResolution | undefined => {
@@ -324,15 +342,23 @@ export function createLegacyResolution(input: {
         }
       : undefined;
   };
+  const pending = () => {
+    const stamp = request();
+    const [actions, key, , retry, hasOrder] = stamp;
+    return Boolean(
+      actions && key && !retry && !hasOrder && settled() !== stamp,
+    );
+  };
   return {
     shown,
     waiting,
-    pending: () => {
-      const stamp = request();
-      const [actions, key, , retry, hasOrder] = stamp;
-      return Boolean(
-        actions && key && !retry && !hasOrder && settled() !== stamp,
-      );
+    pending,
+    /** Asked and not answered, for at most `waitMs`. */
+    loading: () => pending() && waited() !== request(),
+    /** The core's own refusal of the current question. */
+    refused: () => {
+      const held = refused();
+      return held?.stamp === request() ? held.error : undefined;
     },
     readAgain() {
       clearTimeout(timer);

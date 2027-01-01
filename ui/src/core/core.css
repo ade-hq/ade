@@ -2464,13 +2464,25 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   gap: var(--space-1) var(--space-2);
 }
 
-.managed-notice-actions > .link-button {
+.managed-notice-actions > .link-button,
+.choose-launch-account > .link-button {
   padding-inline: var(--space-2);
   border-color: transparent;
   background: transparent;
   color: var(--accent-text);
   text-decoration: underline;
   text-underline-offset: 0.2em;
+}
+
+/* ADE-1096: «Выберите аккаунт.» under Start scrolls to the account field, whose
+   label stays clear of the project's sticky bar, and shows where the focus went. */
+.single-agent-field:has(> .start-account) {
+  scroll-margin-block-start: var(--space-3);
+}
+
+.start-account [data-choose-account-focus]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .role-tab-start-actions:has(> .dialogue-mode-buttons) {
