@@ -92,6 +92,8 @@ export function createLaunchPreview(input: {
   args: () => Asked | undefined;
   /** The values that can change the answer without changing the request. */
   version: () => readonly unknown[];
+  /** An older answer can stand only for the same launch context. */
+  scope?: () => unknown;
   /** A start form or menu is open. Previews used only as descriptions make no extra reads. */
   checkCharges?: () => boolean;
 }) {
@@ -108,6 +110,7 @@ export function createLaunchPreview(input: {
         actions,
         key(),
         connection,
+        input.scope?.(),
         refresh(),
         ...input.version(),
       ] as const;
@@ -147,7 +150,14 @@ export function createLaunchPreview(input: {
   });
   const own = () => {
     const held = answer();
-    return held && held.key === key() ? held : undefined;
+    const [actions, key, connection, scope] = request();
+    return held &&
+      held.key === key &&
+      held.stamp[0] === actions &&
+      held.stamp[2] === connection &&
+      held.stamp[3] === scope
+      ? held
+      : undefined;
   };
   if (input.checkCharges) {
     const open = input.checkCharges;

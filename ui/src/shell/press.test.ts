@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { requireFreshEnter } from "./press";
+import { requireFreshEnter, trackBlurredPress } from "./press";
 
 class Element extends EventTarget {
   constructor(readonly isContentEditable = false) {
@@ -31,4 +31,45 @@ test("a non-editable control drops only repeated Enter", () => {
 test("a textarea and an editable field keep repeated Enter", () => {
   expect(allowed(new TextArea(), "Enter", true)).toBe(true);
   expect(allowed(new Element(true), "Enter", true)).toBe(true);
+});
+
+test("keyup clears an unused Enter and preserves a Space click across blur", ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const view = new EventTarget();
+  vi.stubGlobal("window", view);
+  const blurredPress = trackBlurredPress();
+  const field = new TextArea();
+  const button = new Element();
+  const keyboard = (
+    type: "keydown" | "keyup",
+    key: string,
+    target: Element,
+  ) => {
+    const event = Object.assign(new Event(type), { key, repeat: false });
+    Object.defineProperty(event, "target", { value: target });
+    view.dispatchEvent(event);
+  };
+  const click = () =>
+    view.dispatchEvent(Object.assign(new Event("click"), { detail: 0 }));
+
+  keyboard("keydown", "Enter", field);
+  keyboard("keyup", "Enter", field);
+  vi.runAllTimers();
+  view.dispatchEvent(new Event("blur"));
+  click();
+  expect(blurredPress()).toBe(false);
+
+  keyboard("keydown", "Enter", field);
+  keyboard("keyup", "Enter", field);
+  keyboard("keydown", " ", button);
+  view.dispatchEvent(new Event("blur"));
+  vi.runAllTimers();
+  keyboard("keyup", " ", button);
+  click();
+  expect(blurredPress()).toBe(true);
 });
