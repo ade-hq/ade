@@ -35,6 +35,7 @@ import type {
   Common_ControlApprovalLetter,
 } from "../ipc/wire.generated";
 import { ListPreview } from "../overview/parts";
+import { createStrictness } from "../overview/StrictnessCard";
 import { ChevronDown, ShieldIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
 import { requireFreshEnter } from "../shell/press";
@@ -53,6 +54,7 @@ import {
   minutesSince,
   overageConsent,
   proposalWithdrawn,
+  taskStepClosed,
   taskStepUnavailable,
   proposedStep,
   reapNames,
@@ -640,12 +642,37 @@ function ApprovalRow(props: {
     } else setOwn(next);
   };
   const [busy, setBusy] = createSignal(false);
-  // The project cannot hold the step proposed for a task (strictness.md 4).
-  const [unavailable, setUnavailable] = createSignal(false);
+  // A step proposed for a task may ask for a second maker (strictness.md 4).
+  // The page's own reading of the steps says whether the project has one, and
+  // it is read again as the project's accounts change. Until it answers, yes
+  // is open and the core decides at the press.
+  const ofTask = () =>
+    props.approval.project_id !== null &&
+    props.approval.subject.terms.strictness?.task !== undefined;
+  const steps = createStrictness(() => props.approval.project_id ?? "", ofTask);
+  // The core refused a yes for this reason before any reading said so.
+  const [refused, setRefused] = createSignal(false);
+  const closed = () =>
+    taskStepClosed(props.approval, steps.shown()) ??
+    (refused() && !steps.shown() ? `${strings.core.oneMaker.refused}.` : null);
+  const closedId = createUniqueId();
   // The core's error, or a line of this card's own.
   const [error, setError] = createSignal<{ cause: unknown } | string | null>(
     null,
   );
+  // The core's refusal of a yes says what the line of the closed yes says.
+  const refusedNow = () => {
+    const shown = error();
+    return (
+      shown !== null &&
+      typeof shown === "object" &&
+      taskStepUnavailable(props.approval, shown.cause)
+    );
+  };
+  // The second maker is back, so the refusal is no longer true.
+  createEffect(closed, (why) => {
+    if (why === null && untrack(refusedNow)) setError(null);
+  });
   const source = useContext(ProjectsSourceContext);
   const roleTitle = (key: string) => {
     const role = source.core
@@ -702,8 +729,12 @@ function ApprovalRow(props: {
         const withdrawn = proposalWithdrawn(props.approval, cause);
         // The row leaves with the request, so its card cannot say this.
         if (withdrawn) return withdrawn;
-        // The reason stands on the card, and a yes would be refused again.
-        if (taskStepUnavailable(asked, cause)) setUnavailable(true);
+        // The reason stands on the card, and a yes would be refused again
+        // until the project's accounts change.
+        if (taskStepUnavailable(asked, cause)) {
+          setRefused(true);
+          void steps.read();
+        }
         throw cause;
       }
       if (letter) {
@@ -870,6 +901,13 @@ function ApprovalRow(props: {
             </p>
           )}
         </Show>
+        <Show when={!refusedNow() && closed()}>
+          {(why) => (
+            <p id={closedId} class="approval-changed">
+              {why()}
+            </p>
+          )}
+        </Show>
         <div class="approval-actions">
           {/* control.md 5.2: the core compares the terms again as the start
               arrives and refuses it, so there is nothing to approve. */}
@@ -877,7 +915,8 @@ function ApprovalRow(props: {
             <button
               type="button"
               class="primary"
-              disabled={busy() || unavailable()}
+              disabled={busy() || closed() !== null}
+              aria-describedby={closed() ? closedId : undefined}
               ref={requireFreshEnter}
               onClick={() => void decide("approve")}
             >

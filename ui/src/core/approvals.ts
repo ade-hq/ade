@@ -3,7 +3,11 @@
 import { lastSegment } from "../format";
 import type { ControlAccount } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
-import type { Common_ControlApproval } from "../ipc/wire.generated";
+import type {
+  Common_ControlApproval,
+  Common_strictness_get_result,
+} from "../ipc/wire.generated";
+import { needsMaker } from "../overview/strictness";
 import { strings } from "../strings";
 import { checksNamed, sourceLine } from "../team/task-strictness";
 import { lacksMaker, type ErrorTexts } from "./errors";
@@ -207,6 +211,24 @@ export function proposalWithdrawn(
     ? proposed.task
       ? text.strictness.task.withdrawn(proposed.task.key)
       : text.strictness.withdrawn(proposed.branch)
+    : null;
+}
+
+/**
+ * Why a yes to this card is closed before the press (strictness.md 4): the
+ * named step proposed for a task asks for a review by another maker, and the
+ * project's steps as last read have models of one. The words are the
+ * picker's. null: open. A step taken away, a step of a branch and a reading
+ * that has not come stay open, and the core decides at the press.
+ */
+export function taskStepClosed(
+  approval: Common_ControlApproval,
+  read: Pick<Common_strictness_get_result, "makers"> | undefined,
+): string | null {
+  const proposed = approval.subject.terms.strictness;
+  if (!proposed?.task || !read) return null;
+  return proposed.step === "careful" || proposed.step === "maximum"
+    ? needsMaker({ makers: read.makers, alone: false })
     : null;
 }
 

@@ -9095,8 +9095,7 @@ export const ru: typeof en = {
           what: (key: string, step: string) =>
             `Строгость задачи ${key}: ${step}`,
           /** The task, or what it inherits, changed while the request waited. */
-          withdrawn: (key: string) =>
-            `Строгость задачи ${key} уже другая, запрос снят.`,
+          withdrawn: (key: string) => `Задача ${key} изменилась, запрос снят.`,
           noChecks: "нет",
         },
         words: "Ваши слова, как их передал агент",

@@ -9084,7 +9084,7 @@ export const en = {
             `Strictness of task ${key}: ${step}`,
           /** The task, or what it inherits, changed while the request waited. */
           withdrawn: (key: string) =>
-            `The strictness of task ${key} is different now, so the request was withdrawn.`,
+            `Task ${key} has changed, so the request was withdrawn.`,
           noChecks: "none",
         },
         words: "Your words, as the agent gave them",
