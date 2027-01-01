@@ -257,6 +257,24 @@ struct Past {
     limited: bool,
 }
 
+impl Past {
+    fn cut_turn_after(&self, sent_at: i64) -> bool {
+        if self.limited {
+            return false;
+        }
+        let state = &self.state;
+        if state.binding.client == AccountClient::Codex {
+            return codex_binding::cut_turn_after(state, sent_at);
+        }
+        let (prompt, stop) = state.own_turn();
+        prompt.is_some_and(|prompt| {
+            prompt > sent_at
+                && stop.is_none_or(|stop| stop < prompt)
+                && state.turn.end.as_ref().is_none_or(|end| end.at < prompt)
+        })
+    }
+}
+
 /// What the store knows of the launches before this one.
 pub(crate) struct Before {
     generations: Vec<Past>,
@@ -312,8 +330,8 @@ impl Before {
         false
     }
 
-    /// A terminal's launch: no line after a turn that is known to have ended, else at most one in
-    /// an episode, and another only when the earlier one certainly did not arrive.
+    /// A terminal's launch: a delivered line can be followed by another when the generation
+    /// that carried it began a turn and that turn was cut away from a limit.
     fn terminal(&self, cause: RecoveryCause, session: &str) -> Choice {
         if self.terminal_turn_ended() {
             return Choice::NothingOpen;
@@ -322,7 +340,15 @@ impl Before {
             return Choice::Sent;
         };
         if delivered {
-            return Choice::AlreadySent;
+            return if self
+                .generations
+                .iter()
+                .any(|past| past.state.generation == generation && past.cut_turn_after(at))
+            {
+                Choice::Sent
+            } else {
+                Choice::AlreadySent
+            };
         }
         self.launched_with(generation, at, cause, session)
     }
@@ -643,6 +669,20 @@ mod tests {
             assert!(arrived(client, &path, Reboot, AT), "{client:?}");
             assert_eq!(choose(carried, |_| {}), Choice::AlreadySent, "{client:?}");
         }
+    }
+
+    #[test]
+    fn a_turn_cut_at_its_limit_does_not_get_another_continuation() {
+        let home = tempfile::tempdir().unwrap();
+        let mut carrying = past(AccountClient::ClaudeCode, home.path(), 2);
+        carrying.state.last_prompt_submit = Some(AT + 5);
+        let mut before = Before {
+            generations: vec![carrying, past(AccountClient::ClaudeCode, home.path(), 1)],
+            carried: Some((2, AT, true)),
+        };
+        assert_eq!(before.terminal(Reboot, SESSION), Choice::Sent);
+        before.generations[0].limited = true;
+        assert_eq!(before.terminal(Reboot, SESSION), Choice::AlreadySent);
     }
 
     #[test]

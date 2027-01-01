@@ -200,8 +200,8 @@ fn arrived(store: &Arc<Mutex<Store>>, one: &mut GoingOn, adapter: &Generation) -
         .lock()
         .expect("store poisoned")
         .carried_line(&one.episode.role_id, &one.episode.id)?;
-    Ok(carried.is_some_and(|(_, since, _)| {
-        continuation::arrived(*client, path, one.episode.cause, since)
+    Ok(carried.is_some_and(|(generation, since, _)| {
+        generation == one.target && continuation::arrived(*client, path, one.episode.cause, since)
     }))
 }
 

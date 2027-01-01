@@ -537,7 +537,7 @@ async fn late_ci_mail_wakes_a_confirmed_claude_pm_while_recovery_is_still_watchi
     record_claude_background_note(&restored);
     establish_quiet(&core, &terminal);
     let queued = queue_ci_notices(&core, &pair.project, role, 1);
-    {
+    let episode_id = {
         let shared = core.service().store_handle().unwrap();
         let store = shared.lock().unwrap();
         let episode = store
@@ -549,8 +549,24 @@ async fn late_ci_mail_wakes_a_confirmed_claude_pm_while_recovery_is_still_watchi
         assert_eq!(episode.target_generation, Some(2));
         assert!(episode.confirmed_at.is_some());
         assert!(episode.closed_at.is_none());
-    }
+        episode.id
+    };
+    let stopped = ReleaseOnDrop::at(STOPPED, &terminal);
     regular_look(&core, &terminal, 2);
+    stopped.reached(STOPPED).await;
+    // Let the recovery writer see the ended source before the mail successor is admitted.
+    let service = core.service();
+    let passes = service.recovery.passes_begun();
+    wait(
+        "a recovery pass between the stop and the mail successor",
+        || {
+            crate::supervisor::duty::tick(&service);
+            (service.recovery.passes_begun() > passes && service.recovery.try_writer().is_some())
+                .then_some(())
+        },
+    )
+    .await;
+    drop(stopped);
     let source = json!({"role":first["role"],"terminal":terminal});
     let (tab, resumed) = replacement(
         &core,
@@ -567,6 +583,33 @@ async fn late_ci_mail_wakes_a_confirmed_claude_pm_while_recovery_is_still_watchi
     expect_no_launch(&core.launches);
     assert_live_source(&core, &tab, &resumed.session);
     assert_eq!(resumed.input_bytes.load(Ordering::Acquire), 0);
+    let db = core.db();
+    let superseded: u32 = db
+        .query_row(
+            "SELECT count(*) FROM recovery_history
+             WHERE episode_id = ?1 AND kind = 'cancelled' AND reason = 'superseded'",
+            [&episode_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(superseded, 1);
+    let attempts: u32 = db
+        .query_row(
+            "SELECT attempts FROM recovery_episodes WHERE id = ?1 AND closed_at IS NOT NULL",
+            [&episode_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(attempts, 1, "recovery must not launch a second time");
+    let notices: u32 = db
+        .query_row(
+            "SELECT count(*) FROM recovery_history
+             WHERE episode_id = ?1 AND kind IN ('failed', 'owner_notice', 'pm_notice')",
+            [&episode_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(notices, 0, "superseding recovery must not report a failure");
 }
 
 async fn assert_manual_mail(owner: &mut Client, source: &Value, count: usize) {

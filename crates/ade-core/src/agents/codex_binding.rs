@@ -372,6 +372,30 @@ pub(crate) fn last_turn_done(state: &Generation) -> Option<bool> {
     }))
 }
 
+/// A turn begun by this generation after the launch line, using only its part of the rollout.
+/// A shutdown's interrupted turn is still unfinished work.
+pub(crate) fn cut_turn_after(state: &Generation, sent_at: i64) -> bool {
+    if state.binding.state != AdapterState::Ended {
+        return false;
+    }
+    let cut =
+        || {
+            let bound = bound_at(state)?;
+            let ended = parse_limit_timestamp(&state.binding.state_since)?;
+            let rollout = rollout_state_through(&bound_path(state)?, ended)?;
+            let began = rollout.began?;
+            Some(
+                began > bound.max(sent_at)
+                    && (rollout.shown == AdapterState::Running
+                        || matches!(rollout.end, Some((TurnOutcome::Interrupted, _))))
+                    && state.turn.end.as_ref().is_none_or(|end| {
+                        end.at < began || end.outcome == TurnOutcome::Interrupted
+                    }),
+            )
+        };
+    cut() == Some(true)
+}
+
 pub(crate) fn running_now(state: &Generation) -> bool {
     bound_rollout(state).is_some_and(|rollout| rollout.shown == AdapterState::Running)
 }

@@ -2631,6 +2631,15 @@ fn watch(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) ->
         return Ok(());
     };
     if generation.ended_at.is_some() {
+        // The mail successor closes this watch in its admission transaction. If admission
+        // refuses and releases the replacement, the next look handles the ordinary end.
+        if service.pty.replaced(&episode.terminal_id, target).is_some()
+            && guard
+                .claude_generation(&episode.terminal_id, target)?
+                .is_some_and(|adapter| adapter.mail_resume_refusal.is_some())
+        {
+            return Ok(());
+        }
         if !episode.is_window_restore()
             && ends_again(&guard, &episode, &generation, &HashMap::new(), false)?
         {

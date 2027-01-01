@@ -3,6 +3,7 @@
 use super::*;
 use crate::{
     agents::waits::unread_letters,
+    store::EpisodeState,
     wire::{accounts::LimitVerdict, terminals::MailResumeRefusal},
 };
 use read_mail::{MailInput, MailSource};
@@ -45,7 +46,13 @@ impl Source {
         self.binding.client == AccountClient::Codex
     }
 
-    fn policy(&self, service: &Service, store: &Store, role: &AdapterRole) -> Result<()> {
+    fn policy(
+        &self,
+        service: &Service,
+        store: &Store,
+        role: &AdapterRole,
+        terminal: &str,
+    ) -> Result<()> {
         refuse_paused(service, store, &role.project_id)?;
         super::super::handovers::refuse(store, &role.id)?;
         if store
@@ -66,12 +73,23 @@ impl Source {
             .person_stop(&role.id)
             .map_err(store_failure)?
             .is_some()
-            || store
-                .open_episode(&role.id)
-                .map_err(store_failure)?
-                .is_some()
             || store.has_unread_dispatch(&role.id).map_err(store_failure)?
             || store.has_queued_dispatch(&role.id).map_err(store_failure)?
+        {
+            return Err(crate::pty::rest::refused(false));
+        }
+        if let Some(episode) = store.open_episode(&role.id).map_err(store_failure)?
+            && (episode.state != EpisodeState::Watching
+                || episode.terminal_id != terminal
+                || episode.target_generation != Some(self.generation)
+                || episode.confirmed_at.is_none()
+                || service
+                    .recovery
+                    .holds_mail(store, &role.id, self.generation)
+                || store
+                    .continuation(&role.id, self.generation)
+                    .map_err(store_failure)?
+                    .is_none_or(|(_, reason)| reason == "sent"))
         {
             return Err(crate::pty::rest::refused(false));
         }
@@ -85,7 +103,7 @@ impl Source {
         store: &Store,
         (session, role, row): (&Session, &AdapterRole, &TerminalRecord),
     ) -> Result<Arc<Running>> {
-        self.policy(service, store, role)?;
+        self.policy(service, store, role, &row.id)?;
         let source = if self.silent_resume {
             MailSource::SilentCodex(self.at)
         } else if self.codex() {
@@ -161,7 +179,7 @@ impl Source {
             return Err(crate::pty::rest::refused(false));
         }
         session.refuse_moving()?;
-        self.policy(service, store, &role)?;
+        self.policy(service, store, &role, &row.id)?;
         if store
             .return_stop(&row.id, row.generation)
             .map_err(store_failure)?
