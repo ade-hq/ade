@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 3
+          fetch-depth: 5
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -47,8 +47,8 @@ jobs:
           set -euo pipefail
           base=9a372334a7b40dfa85184ea2295ec192b79d7210
           proof=2a8249c0a405b89edf7aba4c94f36a0733147235
-          test "$(git rev-parse HEAD~3)" = "$base"
-          test "$(git rev-parse HEAD^)" = "$proof"
+          test "$(git rev-parse HEAD~4)" = "$base"
+          test "$(git rev-parse HEAD~2)" = "$proof"
           test "$(git diff --name-only "$proof" HEAD)" = .github/workflows/ade-1143-b2d-copy-proof.yml
           node scripts/check-public.mjs
           bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
