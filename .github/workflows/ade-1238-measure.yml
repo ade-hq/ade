@@ -1,0 +1,81 @@
+name: ADE-1238 reconnect measurement
+
+# ADE-1238: a measurement and no gate. It runs `ui/e2e/research-reconnect.spec.ts` in both
+# engines, three times each, and keeps the numbers; it judges none of them. Only the measurement
+# branch has this file and that case. Neither is for main.
+on:
+  push:
+    branches: ["real/ade-1238"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-1238-measure-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    name: Reconnect measurement
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # The pinned Playwright container, as in the gate's browser jobs.
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Build web assets
+        run: bun run build
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      # One worker, so no case shares the page's processor with another.
+      - name: Measure
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          mkdir -p out
+          status=0
+          bun run e2e:browser research-reconnect --workers=1 --repeat-each=3 2>&1 |
+            tee out/measure.log || status=1
+          grep -o 'ADE-1238 metrics .*' out/measure.log > out/metrics.txt || true
+          exit "$status"
+      # Two engines, two sizes, three runs: a missing line is a case that left no numbers.
+      - name: Check the numbers
+        shell: bash
+        run: |
+          count=$(wc -l < out/metrics.txt)
+          if [[ $count -ne 12 ]]; then
+            echo "::error::Expected 12 measurements, found $count"
+            exit 1
+          fi
+          cat out/metrics.txt
+      - name: Keep the numbers
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1238-measure-attempt-${{ github.run_attempt }}
+          path: |
+            out/
+            artifacts/browser/**/metrics.json
+          if-no-files-found: ignore
+          retention-days: 7
