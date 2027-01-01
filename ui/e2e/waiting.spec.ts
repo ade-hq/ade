@@ -3,13 +3,17 @@
 // answered through them, so an answer given in another window takes the row
 // away here too, and a source that does not answer says so in its place.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { Common_Terminal } from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
 import { offCentre } from "./support/labels";
 import {
   addControlCore,
+  agentRole,
   agentTerminal,
+  ahead,
   controlRequests,
   publishTerminal,
+  roles,
   singleId,
   teamId,
   waitingCore,
@@ -1189,3 +1193,277 @@ test("a project opened by its address stays after a reload and leads to the proj
   await expect(page.locator(".rail")).toBeVisible();
   expect(await historyLength(page)).toBe(length);
 });
+
+// ADE-1193: on a narrow window a control of the global «Обзор» that says
+// «Открыть терминал» shows the terminal. A desktop notification, the palette
+// and the global roster keep the view the agent's tab has.
+
+const viewButton = (page: Page, name: "Терминал" | "Диалог") =>
+  page
+    .locator(".project-panel-terminals .role-views")
+    .getByRole("button", { name, exact: true });
+
+/** The tab shows this view of its agent, and not the other one. */
+async function shows(page: Page, view: "Терминал" | "Диалог") {
+  const terminal = page.locator(".role-view-terminal");
+  const dialogue = page.locator(".role-view-dialogue");
+  const [shown, hidden] =
+    view === "Терминал" ? [terminal, dialogue] : [dialogue, terminal];
+  await expect(shown).toBeVisible();
+  await expect(hidden).toBeHidden();
+  await expect(viewButton(page, view)).toHaveAttribute("aria-pressed", "true");
+}
+
+/** To the terminal and back, so «Диалог» is a choice and not only a default. */
+async function chooseDialogue(page: Page) {
+  await viewButton(page, "Терминал").click();
+  await shows(page, "Терминал");
+  await viewButton(page, "Диалог").click();
+  await shows(page, "Диалог");
+}
+
+const tabUrl = (projectId: string, terminalId: string) =>
+  `/?project=${projectId}&tab=terminals&terminal=${terminalId}`;
+
+async function openOverview(page: Page) {
+  await page.locator(".topbar-menu").click();
+  await page
+    .locator("dialog.drawer[open]")
+    .getByRole("link", { name: labels.ru.overview, exact: true })
+    .click();
+  await expect(page.locator(".waiting-page")).toBeVisible();
+  await expect(page.locator(".project-page")).toBeHidden();
+}
+
+/** The agent wrote in the dialogue, and its process is gone. */
+const stoppedManaged = (tab: Common_Terminal): Common_Terminal => ({
+  ...tab,
+  state: "lost",
+  agent: {
+    ...tab.agent!,
+    state: "ended",
+    notes: ["managed_dialogue"],
+    session: {
+      ...tab.agent!.session,
+      resumable: true,
+      verification: "verified",
+    },
+  },
+});
+
+/** The single project's agent is stopped, and its move found no account. */
+function stoppedSingleWaits() {
+  const setup = besideOtherTabs();
+  const block = setup.waiting.terminals.find(
+    ({ id }) => id === workerTerminal,
+  )!.account_move_blocked!;
+  setup.waiting.terminals = setup.waiting.terminals.map((tab) =>
+    tab.id === agentTerminal
+      ? {
+          ...stoppedManaged(tab),
+          account_move_blocked: {
+            ...block,
+            block_id: "01a254bc-f780-7008-8008-000000001193",
+            terminal_id: agentTerminal,
+            role_id: agentRole,
+          },
+        }
+      : tab,
+  );
+  setup.waiting.permissions = {};
+  return {
+    ...setup,
+    roles: roles.map((role) =>
+      role.id === agentRole ? { ...role, state: "ended" as const } : role,
+    ),
+  };
+}
+
+for (const { name, setup, projectId, terminalId } of [
+  {
+    name: "a team role",
+    setup: besideOtherTabs,
+    projectId: teamId,
+    terminalId: workerTerminal,
+  },
+  {
+    name: "a stopped single agent",
+    setup: stoppedSingleWaits,
+    projectId: singleId,
+    terminalId: agentTerminal,
+  },
+])
+  test(
+    `ADE-1193 «Открыть терминал» of the global overview shows the terminal of ${name} after «Диалог», 390`,
+    { tag: "@chromium" },
+    async ({ page }) => {
+      await open(page, setup(), {
+        width: 390,
+        url: tabUrl(projectId, terminalId),
+      });
+      await chooseDialogue(page);
+      await openOverview(page);
+      const opener = kind(page, "moves")
+        .locator(`[data-waiting="${terminalId}"]`)
+        .getByRole("button");
+      await expect(opener).toContainText("Открыть терминал");
+
+      await opener.click();
+
+      await expect(shownTab(page)).toHaveAttribute("data-terminal", terminalId);
+      await shows(page, "Терминал");
+    },
+  );
+
+/**
+ * The worker's tab with «Диалог» chosen, and then another tab of its project,
+ * so what opens the worker's tab next is seen to have run.
+ */
+async function leaveChosenDialogue(page: Page) {
+  await chooseDialogue(page);
+  await page
+    .locator(
+      `.terminal-tab[data-terminal]:not([data-terminal="${workerTerminal}"])`,
+    )
+    .click();
+  await expect(shownTab(page)).not.toHaveAttribute(
+    "data-terminal",
+    workerTerminal,
+  );
+}
+
+test(
+  "ADE-1193 control: a desktop notification keeps the chosen «Диалог», 390",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addControlCore(page, {
+      available: true,
+      sessions: [],
+      consents: [],
+      ...besideOtherTabs(),
+    });
+    // The window's notice channel, as in notice-press.spec.ts.
+    await page.addInitScript(() => {
+      localStorage.setItem("ade.ui.language.v1", "ru");
+      const bridge = (
+        window as unknown as {
+          __TAURI_INTERNALS__: {
+            transformCallback(callback: (message: unknown) => void): number;
+            invoke(command: string, args: unknown): Promise<unknown>;
+          };
+        }
+      ).__TAURI_INTERNALS__;
+      const callbacks = new Map<number, (message: unknown) => void>();
+      const { transformCallback, invoke } = bridge;
+      bridge.transformCallback = (callback) => {
+        const id = transformCallback(callback);
+        callbacks.set(id, callback);
+        return id;
+      };
+      bridge.invoke = (command, args) => {
+        if (command === "editor_options") return Promise.resolve([]);
+        if (command !== "window_watch_opens") return invoke(command, args);
+        const { channel } = args as { channel: { id: number } };
+        Object.assign(window, {
+          ADE_PRESS: (message: string) =>
+            callbacks.get(channel.id)?.({ index: 0, message }),
+        });
+        return Promise.resolve(null);
+      };
+    });
+    await page.goto(tabUrl(teamId, workerTerminal));
+    await expect(page.locator("[data-ui-ready]")).toBeVisible();
+    await page.waitForFunction(() => "ADE_PRESS" in window);
+    await leaveChosenDialogue(page);
+
+    await page.evaluate(
+      (address) =>
+        (window as unknown as { ADE_PRESS(address: string): void }).ADE_PRESS(
+          address,
+        ),
+      `?project=${teamId}&terminal=${workerTerminal}`,
+    );
+
+    await expect(shownTab(page)).toHaveAttribute(
+      "data-terminal",
+      workerTerminal,
+    );
+    await shows(page, "Диалог");
+  },
+);
+
+test(
+  "ADE-1193 control: a palette command keeps the chosen «Диалог», 390",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await open(page, besideOtherTabs(), {
+      width: 390,
+      url: tabUrl(teamId, workerTerminal),
+    });
+    await leaveChosenDialogue(page);
+
+    // «Восстановление» opens the role's tab and its settings, no view of it.
+    await page.keyboard.press("Control+K");
+    const palette = page.locator("dialog.command-palette[open]");
+    await palette.getByRole("combobox").fill("Восстановление");
+    const command = palette.getByRole("option", {
+      name: "Восстановление",
+      exact: true,
+    });
+    await command.click();
+    await command.filter({ hasText: "Разработчик 2" }).first().click();
+
+    await expect(page.locator(".role-recovery-form")).toBeVisible();
+    await expect(shownTab(page)).toHaveAttribute(
+      "data-terminal",
+      workerTerminal,
+    );
+    await shows(page, "Диалог");
+  },
+);
+
+// «Агенты» of the rail takes the project's page away, and the choice with it,
+// so this one is about an agent whose view is the dialogue by itself.
+test(
+  "ADE-1193 control: the global roster leaves a stopped agent in its «Диалог», 390",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { waiting, roles: ended } = stoppedSingleWaits();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      roles: ended.filter(({ id }) => id === agentRole),
+      terminals: waiting.terminals
+        .filter(({ id }) => id === agentTerminal)
+        .map(({ account_move_blocked: _block, ...tab }) => tab),
+      launches: [{ chooseFullAccountAt: ahead(60) }],
+    });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    await page.goto("/?section=agents");
+    await page
+      .locator(".global-roster-relaunch")
+      .getByRole("button", { name: "Продолжить", exact: true })
+      .click();
+
+    // The refusal's button opens the project's tab and its account list.
+    await page
+      .locator(".global-roster-refusal")
+      .getByRole("button", { name: "Выбрать аккаунт и запустить", exact: true })
+      .click();
+
+    await expect(
+      page.getByRole("form", { name: "Заменить агента" }),
+    ).toBeVisible();
+    await expect(shownTab(page)).toHaveAttribute(
+      "data-terminal",
+      agentTerminal,
+    );
+    await shows(page, "Диалог");
+  },
+);
