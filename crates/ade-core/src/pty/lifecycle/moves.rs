@@ -4337,7 +4337,7 @@ pub(super) fn answer_waiting_ownership(
             .ownership_dialog
             .lock()
             .expect("ownership dialog poisoned");
-        if ownership.recovery {
+        if ownership.unattended {
             let binding = store
                 .claude_account(&session.id, process.generation)
                 .ok()??;

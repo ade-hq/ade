@@ -143,6 +143,10 @@ pub(super) struct RoleLaunch {
     pub(super) move_preferences: Option<(Option<String>, Option<String>)>,
     /// An unattended recovery attempt, admitted with the spawn (recovery.md, step 4).
     pub(super) recovery: Option<recovery::Admission>,
+    /// The queue resumes a conversation on another account of the plan, where adehq copied it
+    /// with nobody's press. Nobody is asked for such a start: terms that hold a reason to ask
+    /// refuse it. The client may ask whose the conversation is there.
+    pub(super) plan_copy: bool,
     pub(super) account_pick: Option<Arc<super::managed_plan::Pick>>,
     /// This role takes the source plain tab after its process tree exits.
     adopting: bool,
@@ -736,6 +740,9 @@ impl RoleLaunch {
         approval: &LaunchApproval,
     ) -> Result<(Checked, SandboxMode)> {
         let terms = approval.terms(service, store, &self.role, &self.row)?;
+        if self.plan_copy {
+            LaunchApproval::refuse_asking(&terms)?;
+        }
         let checked = service
             .approvals
             .check(service, store, &approval.request, terms.clone())?;
@@ -5182,6 +5189,7 @@ impl Manager {
             mut handover,
             move_preferences,
             recovery,
+            plan_copy,
             account_pick,
             adopting,
             past,
@@ -5375,6 +5383,9 @@ impl Manager {
                     None
                 } else {
                     let terms = approval.terms(service, &store, &role, &row)?;
+                    if plan_copy {
+                        LaunchApproval::refuse_asking(&terms)?;
+                    }
                     let checked = service.approvals.check(
                         service,
                         &store,
@@ -5847,6 +5858,7 @@ impl Manager {
                     choice,
                 }),
                 recovery,
+                plan_copy,
                 account_pick,
                 held_payment,
                 unless_paused,
@@ -6920,6 +6932,7 @@ fn plan_launch(
         handover: None,
         move_preferences: None,
         recovery: None,
+        plan_copy: false,
         account_pick: None,
         adopting: false,
         past: None,

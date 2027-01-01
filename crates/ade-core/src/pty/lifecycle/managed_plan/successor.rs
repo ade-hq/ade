@@ -121,6 +121,21 @@ fn by_table(role: &AdapterRole, kind: Kind, client: Option<AccountClient>) -> Re
     }
 }
 
+/// The same request among the accounts of one client. A role without a pair of its own asks the
+/// kind's table within that client.
+pub(in crate::pty::lifecycle) fn within_client(
+    mut request: Request,
+    role: &AdapterRole,
+    kind: Kind,
+    client: AccountClient,
+) -> Request {
+    match &mut request.intent {
+        Intent::Successor(successor) => successor.client = Some(client),
+        intent => *intent = by_table(role, kind, Some(client)).intent,
+    }
+    request
+}
+
 /// The client that a person chose for the role, whatever client it runs on now (pick.md, "The
 /// client a person chose").
 pub(in crate::pty::lifecycle) fn chosen_client(

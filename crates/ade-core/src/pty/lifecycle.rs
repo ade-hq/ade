@@ -157,6 +157,8 @@ struct Spawn {
     sign_in_account: Option<String>,
     handover: Option<handovers::SpawnCommit>,
     recovery: Option<roles::recovery::Admission>,
+    /// The launch resumes a conversation that adehq copied to another account by the plan.
+    plan_copy: bool,
     account_pick: Option<Arc<managed_plan::Pick>>,
     held_payment: Option<roles::codex_task_start::HeldPayment>,
     /// The project whose pause refuses this launch: the person did not ask for it.
@@ -685,6 +687,7 @@ impl Manager {
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
                 handover: None,
                 recovery: None,
+                plan_copy: false,
                 account_pick: None,
                 held_payment: None,
                 unless_paused: None,
@@ -719,6 +722,7 @@ impl Manager {
             sign_in_account,
             mut handover,
             recovery,
+            plan_copy,
             account_pick,
             held_payment,
             unless_paused,
@@ -742,7 +746,7 @@ impl Manager {
                         .map(str::to_owned)
                 })
             }),
-            recovery.is_some(),
+            recovery.is_some() || plan_copy,
         );
         let claude_resume = claude_resume.is_some();
         // homes.md 3.3: a Codex role's launch records its native process N.

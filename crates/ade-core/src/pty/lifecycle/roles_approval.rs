@@ -252,6 +252,20 @@ impl LaunchApproval {
         Ok(terms)
     }
 
+    /// A start that nobody may be asked for goes nowhere when its terms hold a reason to ask.
+    /// The check publishes the card itself, so this comes before it.
+    pub(super) fn refuse_asking(terms: &Terms) -> Result<()> {
+        if terms.reasons.is_empty() {
+            return Ok(());
+        }
+        Err(error(
+            ErrorCode::AccountUnusable,
+            "A start on this account would need a person's approval",
+            false,
+            json!({"account_id": terms.subject.terms.account_id, "reason": "approval_needed"}),
+        ))
+    }
+
     pub(super) fn require_planned_account(
         terms: &Terms,
         planned: Option<&AccountBinding>,
