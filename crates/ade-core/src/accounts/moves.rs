@@ -127,6 +127,16 @@ pub(crate) enum PaysNow {
     Untold(Option<SignedOut>),
 }
 
+/// What became of a sign-in that Claude Code named after one that was over.
+enum Renewal {
+    /// It is stored, and what is known of the account is of this sign-in from here on.
+    Saved,
+    /// A sign-in on the plan was stored for the same folder while the question was open.
+    AlreadySo,
+    /// The account is not the one that was asked about any more.
+    Superseded,
+}
+
 /// Which end of a sign-in this is, if it is one.
 pub(crate) fn signed_out(state: SignInState) -> Option<SignedOut> {
     match state {
@@ -1512,8 +1522,10 @@ impl Service {
     /// the client has just said that it is over and adehq did not know, they go now, whoever else pays
     /// there meanwhile. Where it names the plan after that, they are read anew before its word counts:
     /// once, since the new sign-in is stored first. A reading that fails leaves them unknown and holds
-    /// nothing. `asked`: the account as it was before the question. Nothing where the client has said
-    /// that a sign-in is over in whose place adehq has stored another one since.
+    /// nothing. `asked`: the account as it was before the question, and the answer is about that one
+    /// alone. Nothing where the client has said that a sign-in is over in whose place adehq has stored
+    /// another one since, and nothing where it names the plan for a folder or a sign-in that is not the
+    /// account's any more: such an answer is late, and the client is asked again.
     pub(crate) fn renews_what_is_known(
         &self,
         asked: &AccountRecord,
@@ -1527,26 +1539,31 @@ impl Service {
             }
             return of_this_one.unwrap_or(true).then_some(said);
         }
-        let stored = || {
-            let handle = self.store_handle()?;
-            get(&handle.lock().expect("store poisoned"), id).ok()
-        };
-        let Some(row) = stored() else {
+        if said != PaysNow::Plan {
             return Some(said);
-        };
-        if said == PaysNow::Plan
-            && signed_out(row.account.sign_in.state).is_some()
-            // A token of the settings is no sign-in of the folder.
-            && self.accounts.proofs.names_the_plan(&row)
-            && self.store_live_claude_sign_in(&row, by_answer(now())).is_ok()
-        {
-            let _ = self.read_limits_beside_session(id);
-            // It can be over again by now.
-            if let Some(why) = stored().and_then(|row| signed_out(row.account.sign_in.state)) {
-                return Some(PaysNow::Untold(Some(why)));
-            }
         }
-        Some(said)
+        let over_now = || {
+            let handle = self.store_handle()?;
+            let stored = get(&handle.lock().expect("store poisoned"), id).ok()?;
+            signed_out(stored.account.sign_in.state)
+        };
+        if signed_out(asked.account.sign_in.state).is_none() {
+            // A sign-in that ended while the question was open is for the next question to renew.
+            return over_now().is_none().then_some(said);
+        }
+        // A token of the settings is no sign-in of the folder.
+        if !self.accounts.proofs.names_the_plan(asked) {
+            return Some(said);
+        }
+        match self.store_live_claude_sign_in(asked, by_answer(now())) {
+            Renewal::Saved => {
+                let _ = self.read_limits_beside_session(id);
+                // It can be over again by now.
+                Some(over_now().map_or(said, |why| PaysNow::Untold(Some(why))))
+            }
+            Renewal::AlreadySo => Some(said),
+            Renewal::Superseded => None,
+        }
     }
 
     /// Who is signed in now, before a start that an agent asked for (accounts.md 4.4). Nothing is refused
@@ -1647,23 +1664,44 @@ impl Service {
         Ok(())
     }
 
-    /// Store the sign-in that Claude Code names now in place of one that adehq knew to be over. Another
-    /// observation stored since the question stands.
-    fn store_live_claude_sign_in(&self, row: &AccountRecord, live: AccountSignIn) -> Result<()> {
+    /// Store the sign-in that Claude Code names now in place of the one that adehq knew to be over when
+    /// it asked. `asked`: the account as it was then. It is stored only for the same folder, which still
+    /// stands at its path, and over the same sign-in. Whatever cannot be stored so is superseded.
+    fn store_live_claude_sign_in(&self, asked: &AccountRecord, live: AccountSignIn) -> Renewal {
         #[cfg(test)]
-        crate::pty::tests_hook::passes("claude sign-in renewal", &row.account.id);
-        let handle = self.store_handle().ok_or_else(internal)?;
+        crate::pty::tests_hook::passes("claude sign-in renewal", &asked.account.id);
+        let Some(handle) = self.store_handle() else {
+            return Renewal::Superseded;
+        };
         let mut store = handle.lock().expect("store poisoned");
-        let mut current = get(&store, &row.account.id)?;
-        if current.file_id == row.file_id
-            && current.account.sign_in == row.account.sign_in
-            && store
-                .save_account_sign_in(&mut current, live, now())
-                .map_err(super::store_error)?
+        let Ok(mut current) = get(&store, &asked.account.id) else {
+            return Renewal::Superseded;
+        };
+        if current.file_id != asked.file_id
+            || current.profile_retired
+            || self.require_account_home(&current).is_err()
         {
-            self.publish_account_after_limit_answer(&store, current);
+            return Renewal::Superseded;
         }
-        Ok(())
+        if current.account.sign_in != asked.account.sign_in {
+            // Another observation won while this question was open. One that ended meanwhile is for the
+            // next question, and a key is no plan.
+            let sign_in = &current.account.sign_in;
+            let on_the_plan =
+                sign_in.state == SignInState::SignedIn && current.account.payer() == Payer::Plan;
+            return if on_the_plan {
+                Renewal::AlreadySo
+            } else {
+                Renewal::Superseded
+            };
+        }
+        match store.save_account_sign_in(&mut current, live, now()) {
+            Ok(true) => {
+                self.publish_account_after_limit_answer(&store, current);
+                Renewal::Saved
+            }
+            Ok(false) | Err(_) => Renewal::Superseded,
+        }
     }
 
     /// The refusal of a target whose client did not say who is signed in, and whether its limits are
