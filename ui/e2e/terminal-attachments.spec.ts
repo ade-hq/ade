@@ -801,6 +801,67 @@ test("Claude Code terminal inserts a photo into the draft @webkit", async ({
   }
 });
 
+const handTab = {
+  ...terminals[0]!,
+  id: "01a254bc-f780-7002-8002-5eed00000021",
+  title: "Claude Code",
+  title_user: "Claude Code",
+  position: 1,
+  shell: { program: "/bin/bash", args: [] },
+  accounts: [],
+  agent: undefined,
+  hand_session: { client: "claude_code" as const },
+};
+const leadTab = {
+  ...terminals[0]!,
+  id: "01a254bc-f780-7002-8002-5eed00000022",
+  title: "Lead",
+  title_user: "Lead",
+  position: 2,
+  agent: {
+    ...terminals[0]!.agent!,
+    role_id: leadRole,
+    client: "claude_code" as const,
+    state: "waiting_input" as const,
+  },
+};
+const shellTabs = [3, 4].map((position) => ({
+  ...terminals[0]!,
+  id: `01a254bc-f780-7002-8002-5eed0000002${position}`,
+  position,
+  shell: { program: "/bin/bash", args: [] },
+  accounts: [],
+  agent: undefined,
+}));
+const tabOf = (page: Page, id: string) =>
+  page.locator(`.project-terminals [role="tab"][data-terminal="${id}"]`);
+
+/** The header's buttons that reach past the card; the tabs scroll in their strip. */
+const outsideHeader = (page: Page) =>
+  page.locator(".project-terminals .terminal-head").evaluate((card) => {
+    const edge = card.getBoundingClientRect();
+    const past = (box: DOMRect) =>
+      box.left < edge.left - 0.5 ||
+      box.right > edge.right + 0.5 ||
+      box.top < edge.top - 0.5 ||
+      box.bottom > edge.bottom + 0.5;
+    const place = (box: DOMRect) =>
+      `${Math.round(box.left)}-${Math.round(box.right)} of ${Math.round(edge.left)}-${Math.round(edge.right)}`;
+    const outside: string[] = [];
+    for (const button of card.querySelectorAll("button")) {
+      if (button.closest(".terminal-tabs") || !button.checkVisibility())
+        continue;
+      const box = button.getBoundingClientRect();
+      if (box.width > 0 && box.height > 0 && past(box))
+        outside.push(
+          `${button.getAttribute("aria-label") ?? button.textContent.trim()}: ${place(box)}`,
+        );
+    }
+    const strip = card.querySelector(".terminal-tabs")?.getBoundingClientRect();
+    if (strip && past(strip)) outside.push(`tab strip: ${place(strip)}`);
+    return outside;
+  });
+
 test("an idle Claude Code tab keeps its terminal height when Attach is offered", async ({
   context,
 }, info) => {
@@ -808,30 +869,57 @@ test("an idle Claude Code tab keeps its terminal height when Attach is offered",
     plain: {},
     offered: {},
   };
+  const outside: Record<string, string[]> = {};
   for (const language of ["en", "ru"] as const) {
     for (const [width, height] of [
       [800, 600],
       [1440, 900],
     ] as const) {
-      for (const state of ["plain", "offered"] as const) {
+      for (const state of ["plain", "offered", "five tabs"] as const) {
+        if (state === "five tabs" && width !== 800) continue;
         const page = await context.newPage();
         await page.setViewportSize({ width, height });
-        await open(page, language, "claude_code", state === "offered");
+        await open(
+          page,
+          language,
+          "claude_code",
+          state !== "plain",
+          state === "five tabs" ? [handTab, leadTab, ...shellTabs] : [],
+        );
+        if (state === "five tabs") {
+          await tabOf(page, terminals[0]!.id).click();
+          await expect(tabOf(page, terminals[0]!.id)).toHaveAttribute(
+            "aria-selected",
+            "true",
+          );
+          await expect(
+            page.locator(".project-terminals .terminal-screen"),
+          ).toHaveAttribute("data-attachment", "attached");
+        }
         const attach = page.getByRole("button", {
           name: copy[language].attach,
           exact: true,
         });
-        if (state === "offered") await expect(attach).toBeEnabled();
-        else await expect(attach).toHaveCount(0);
+        if (state === "plain") await expect(attach).toHaveCount(0);
+        else await expect(attach).toBeEnabled();
         await page.evaluate(() => document.fonts.ready);
-        const box = await page
-          .locator(".project-terminals .terminal-screen")
-          .boundingBox();
-        if (!box) throw new Error("Missing terminal box");
-        heights[state][`${language} ${width}x${height}`] = box.height;
-        if (state === "offered")
+        const key = `${language} ${width}x${height}`;
+        if (state === "five tabs") {
+          await expect(page.locator(".terminal-attach-file")).toHaveCount(1);
+        } else {
+          const box = await page
+            .locator(".project-terminals .terminal-screen")
+            .boundingBox();
+          if (!box) throw new Error("Missing terminal box");
+          heights[state][key] = box.height;
+        }
+        const past = await outsideHeader(page);
+        if (past.length) outside[`${key} ${state}`] = past;
+        if (state !== "plain")
           await shot(page, {
-            path: info.outputPath(`${language}-idle-${width}.png`),
+            path: info.outputPath(
+              `${language}-idle-${width}${state === "five tabs" ? "-five" : ""}.png`,
+            ),
             animations: "disabled",
           });
         await page.close();
@@ -839,6 +927,10 @@ test("an idle Claude Code tab keeps its terminal height when Attach is offered",
     }
   }
   console.log(`ADE-1206 terminal heights: ${JSON.stringify(heights)}`);
+  console.log(
+    `ADE-1206 header buttons past the card: ${JSON.stringify(outside)}`,
+  );
+  expect.soft(outside).toEqual({});
   expect(heights.offered).toEqual(heights.plain);
 });
 
@@ -846,32 +938,9 @@ test("the inserted line leaves on Close and on the agent's next turn, and the te
   page,
 }) => {
   const base = terminals[0]!;
-  const byHand = {
-    ...base,
-    id: "01a254bc-f780-7002-8002-5eed00000021",
-    title: "Claude Code",
-    title_user: "Claude Code",
-    position: 1,
-    shell: { program: "/bin/bash", args: [] },
-    accounts: [],
-    agent: undefined,
-    hand_session: { client: "claude_code" as const },
-  };
-  const lead = {
-    ...base,
-    id: "01a254bc-f780-7002-8002-5eed00000022",
-    title: "Lead",
-    title_user: "Lead",
-    position: 2,
-    agent: {
-      ...base.agent!,
-      role_id: leadRole,
-      client: "claude_code" as const,
-      state: "waiting_input" as const,
-    },
-  };
-  const tab = (id: string) =>
-    page.locator(`.project-terminals [role="tab"][data-terminal="${id}"]`);
+  const byHand = handTab;
+  const lead = leadTab;
+  const tab = (id: string) => tabOf(page, id);
   await page.setViewportSize({ width: 800, height: 600 });
   await open(page, "en", "claude_code", true, [byHand, lead]);
   await tab(base.id).click();

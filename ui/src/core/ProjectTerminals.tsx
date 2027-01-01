@@ -2630,8 +2630,8 @@ export function ProjectTerminals(props: {
         {terminalTools()}
       </Show>
       {/* ADE-1206: in the window «Прикрепить» stands here, so an idle tab
-          keeps its rows. */}
-      <Show when={!showRoleEntry}>
+          keeps its rows. A short window has it on the tabs' line. */}
+      <Show when={!showRoleEntry && !compact()}>
         <div class="terminal-attach-slot" ref={setAttachHost} />
       </Show>
       <button
@@ -3155,6 +3155,9 @@ export function ProjectTerminals(props: {
         >
           <div class="terminal-tabs-row">
             {tabList()}
+            <Show when={compact()}>
+              <div class="terminal-attach-slot" ref={setAttachHost} />
+            </Show>
             <Show when={props.controls.accounts()} keyed>
               {(accounts) => (
                 <Show when={terminal()}>

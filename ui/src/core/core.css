@@ -859,13 +859,13 @@
   display: none;
 }
 
-/* ADE-1206: the attach press is one of the launchers' row, drawn as the
-   attached controls are. */
+/* ADE-1206: the attach press is one of the launchers' row, or of the tabs'
+   line in a short window, drawn as the attached controls are. */
 .terminal-attach-slot {
   display: contents;
 }
 
-.terminals-bar .terminal-attach-file {
+.terminal-head .terminal-attach-file {
   color: var(--text);
 
   .icon {
