@@ -74,6 +74,21 @@ export function recoveryStatus(
   );
 }
 
+/** A switch is on while «Никто» stands, so nobody brings the role back. */
+export function nobodyReturns(
+  policy:
+    | Pick<
+        Common_RoleRecovery,
+        "on_reboot" | "on_reset" | "on_crash" | "authority"
+      >
+    | undefined,
+): boolean {
+  return (
+    policy?.authority === "none" &&
+    (policy.on_reboot || policy.on_reset || policy.on_crash)
+  );
+}
+
 export function RecoveryForm(props: {
   roleId: string;
   projectId: string;
@@ -87,6 +102,7 @@ export function RecoveryForm(props: {
   const authorityId = createUniqueId();
   const dutyId = createUniqueId();
   const statusId = createUniqueId();
+  const nobodyId = createUniqueId();
   const current = () => actions()?.recovery(props.roleId);
   const saved = current();
   const [onReboot, setOnReboot] = createSignal(saved?.on_reboot ?? false);
@@ -98,6 +114,20 @@ export function RecoveryForm(props: {
   );
   const [duty, setDuty] = createSignal(saved?.duty_role_id ?? "");
   const [drained, setDrained] = createSignal(false);
+  // The first switch turned on while «Никто» stands chooses adehq, in the same
+  // form. A later choice of «Никто» stays, and the form says what it means.
+  const turn = (set: (on: boolean) => void) => (on: boolean) => {
+    if (on && authority() === "none" && !onReboot() && !onReset() && !onCrash())
+      setAuthority("ade");
+    set(on);
+  };
+  const unanswered = () =>
+    nobodyReturns({
+      on_reboot: onReboot(),
+      on_reset: onReset(),
+      on_crash: onCrash(),
+      authority: authority(),
+    });
   // Taking the session from an outside launcher needs the owner's word that
   // it and its crash watch are off, the launches they already started have
   // finished and their processes have exited (recovery.md, one recovery
@@ -181,18 +211,18 @@ export function RecoveryForm(props: {
         <SettingsSwitch
           label={text().onReboot}
           checked={onReboot()}
-          onChange={setOnReboot}
+          onChange={turn(setOnReboot)}
         />
         <SettingsSwitch
           label={text().onReset}
           checked={onReset()}
-          onChange={setOnReset}
+          onChange={turn(setOnReset)}
         />
         <SettingsSwitch
           label={text().onCrash}
           hint={text().crashHint}
           checked={onCrash()}
-          onChange={setOnCrash}
+          onChange={turn(setOnCrash)}
         />
       </div>
       <div class="single-agent-field">
@@ -208,7 +238,13 @@ export function RecoveryForm(props: {
             hint: text().authorityHints[value],
           }))}
           onChange={setAuthority}
+          describedBy={unanswered() ? nobodyId : undefined}
         />
+        <Show when={unanswered()}>
+          <p id={nobodyId} class="role-recovery-nobody">
+            {text().nobodyReturns}
+          </p>
+        </Show>
       </div>
       <Show when={authority() === "duty"}>
         <div class="single-agent-field">

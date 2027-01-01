@@ -479,6 +479,12 @@ label.role-reread-toggle {
   font-size: var(--text-sm);
 }
 
+/* A switch is on and nobody brings the role back (ADE-1103). */
+.role-recovery-form .role-recovery-nobody {
+  color: var(--warn);
+  font-size: var(--text-sm);
+}
+
 .role-recovery-switches {
   display: grid;
   gap: var(--space-2);
