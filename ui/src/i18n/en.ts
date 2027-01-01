@@ -3395,6 +3395,8 @@ export const en = {
       proceedNote:
         "You can start without waiting, but adehq may not see this session: then it can't resume it after a restart or stop it by itself.",
       paymentChanged: "The account’s payment terms changed.",
+      policyUnread:
+        "The start is waiting: the model selection rules cannot be read. Fix them and it will go on by itself.",
       reorder: "This start didn't happen. Start Codex again.",
       reorderPayment:
         "This start didn't happen. Check the terms and start Codex again.",
