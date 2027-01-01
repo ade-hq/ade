@@ -279,6 +279,17 @@ async fn a_direct_launch_on_unknown_terms_still_asks_about_its_prompt() {
         core.service().pty.silent_since(&account.id).is_none(),
         "the core knew of a silence before the approved launch"
     );
+    later(&core, 2 * MINUTE);
+    let approvals = owner
+        .req("control.approval.list", json!({"project_id": project}))
+        .await;
+    let approved = ok(&approvals)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == approval)
+        .expect("the original approval card");
+    assert_eq!(approved["state"], "approved", "{approved}");
     agent.id += 1;
     agent
         .send(&json!({
@@ -288,9 +299,18 @@ async fn a_direct_launch_on_unknown_terms_still_asks_about_its_prompt() {
         .await;
     let started = agent.read().await;
     let terminal = &ok(&started)["terminal"];
+    let approvals = owner
+        .req("control.approval.list", json!({"project_id": project}))
+        .await;
+    let used = ok(&approvals)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == approval)
+        .expect("the original approval card");
+    assert_eq!(used["state"], "used", "{used}");
     let launch = dialogue.launch();
     let _peer = verified_claude(&core, terminal, &launch, false).await;
-    later(&core, 2 * MINUTE);
     let started_waiting = Instant::now();
     let mut traced_wait = false;
     wait("the payer question for the approved launch prompt", || {
