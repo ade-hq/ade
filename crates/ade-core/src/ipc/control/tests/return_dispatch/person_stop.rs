@@ -622,6 +622,174 @@ async fn a_persons_handover_releases_held_work_once_after_the_successor_verifies
     assert_eq!(notice["assignment_id"], entry["assignment_id"]);
 }
 
+/// How many letters to the role carry the brief.
+async fn briefs_sent_on(owner: &mut Client, project: &str, role: &Value) -> usize {
+    let holder = json!({"kind":"role", "role_id":role["role"]["id"]});
+    let mail = owner
+        .req("mail.list", json!({"project_id":project, "holder":holder}))
+        .await;
+    let letters = ok(&mail)["messages"].as_array().unwrap();
+    let carries = |letter: &&Value| {
+        letter["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(BRIEF))
+    };
+    letters.iter().filter(carries).count()
+}
+
+/// ADE-1247: a review by the maker of the work waits for a reviewer that a person stopped, and
+/// the person's handover lifts the stop with a successor that did not take the review. The review
+/// needs the person's yes and a letter asks nobody, so it is no letter to the busy successor: it
+/// stays queued, and no longer as held by the person. Once the successor stands idle the queue's
+/// own start asks, and after the yes that start brings the brief, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_review_by_the_same_maker_is_no_letter_after_a_lifted_stop_before_the_yes() {
+    const WHY: &str = "No other maker has an account here";
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut planner = Planner::with_account(
+        &core,
+        &mut owner,
+        pair.project.clone(),
+        pair.first.id.clone(),
+    )
+    .await;
+    let work = planner.returned_worker(&core, &mut owner, "worker").await;
+    let (reviewer, first) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "reader",
+            "reviewer",
+        )
+        .await;
+    let _session = claude_peer(&core, &first, &reviewer).await;
+    let careful = json!({"step":"careful","by":{"kind":"owner"},"at":"2026-01-02T03:04:05.000Z"});
+    (core.db())
+        .execute("UPDATE projects SET strictness = ?1", [careful.to_string()])
+        .unwrap();
+    stop_now(&mut owner, &reviewer).await;
+
+    let id = Uuid::now_v7();
+    let mut review = dispatch(&work.task, &reviewer, "review", BRIEF);
+    review["same_maker"] = json!({"why":WHY});
+    let lead = &mut planner.lead_client;
+    let response = lead.mutation("task.dispatch", review, id).await;
+    let queued = &ok(&response)["queued_dispatch"];
+    assert_eq!(queued["op_id"], id.to_string(), "{response}");
+    assert_eq!(queued["reason"], HELD, "{response}");
+    no_launch(&core);
+
+    // The person hands the reviewer over to the other account. The successor takes the pack and
+    // not the review, and its verified start lifts the stop.
+    let preview = mutate(
+        &mut owner,
+        "agent.relaunch",
+        replacement(&reviewer, &pair.second.id),
+    )
+    .await;
+    let handover = &preview["handover"];
+    assert_eq!(handover["phase"], "confirming", "{preview}");
+    let confirm = json!({"role_id":reviewer["role"]["id"], "handover_id":handover["id"],
+        "action":"start", "pack_sha256":handover["pack_sha256"]});
+    let mut person = core.owner().await;
+    let confirming =
+        tokio::spawn(async move { mutate(&mut person, "agent.handover_confirm", confirm).await });
+    let successor = core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the handover successor");
+    assert_home(&successor, &pair.second);
+    assert!(
+        !successor.args.iter().any(|arg| arg.contains(BRIEF)),
+        "the successor took the review before the yes: {:?}",
+        successor.args
+    );
+    let confirmed = confirming.await.unwrap();
+    assert_eq!(confirmed["handover"]["phase"], "done", "{confirmed}");
+    let mut again = reviewer.clone();
+    again["terminal"]["generation"] = json!(2);
+    let mut peer = verified_claude(&core, &again["terminal"], &successor, false).await;
+    let reads = json!({"prompt":"Read the handover"});
+    let session = &successor.session;
+    hook(&mut peer, &again, session, "UserPromptSubmit", reads).await;
+
+    // Several looks of the queue, which comes by twice a second.
+    let began = std::time::Instant::now();
+    while began.elapsed() < Duration::from_millis(2000) {
+        let task = detail(&mut owner, &work.task).await;
+        let entry = queue_entry(&task, id);
+        assert_eq!(
+            entry["state"], "queued",
+            "the review went out as a letter after the lifted stop, before the yes: {entry}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let task = detail(&mut owner, &work.task).await;
+    let entry = queue_entry(&task, id);
+    assert!(
+        entry["reason"].is_null(),
+        "the review is shown as held by a stop that is gone: {entry}"
+    );
+    assert!(entry.get("assignment_id").is_none(), "{entry}");
+    assert_eq!(task["same_maker"], json!([]), "{task}");
+    assert_eq!(
+        briefs_sent_on(&mut owner, &pair.project, &reviewer).await,
+        0,
+        "a letter before the yes"
+    );
+    no_launch(&core);
+
+    // The successor ends its turn and stands idle. The queue's start of it asks the person.
+    end_turn(&mut peer, &again, &successor).await;
+    let lead = planner.lead["role"]["id"].clone();
+    let card = pending_dispatch(&mut owner, &pair.project, &work.task, &lead).await;
+    no_launch(&core);
+    assert_eq!(
+        briefs_sent_on(&mut owner, &pair.project, &reviewer).await,
+        0,
+        "a letter before the yes"
+    );
+    let cards = owner
+        .req("control.approval.list", json!({"project_id":pair.project}))
+        .await;
+    let cards = ok(&cards)["approvals"].as_array().unwrap();
+    let asked = cards.iter().find(|one| one["id"] == card).unwrap();
+    let reasons = asked["reasons"].as_array().unwrap();
+    assert!(reasons.contains(&json!("strictness")), "{asked}");
+    assert_eq!(asked["subject"]["same_maker"]["why"], WHY, "{asked}");
+    let decided = decide_dispatch(&mut owner, &card, "approve").await;
+    assert_eq!(decided["state"], "approved", "{decided}");
+    let resumed = core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the review never started the reviewer after the yes");
+    assert_resume(&successor, &resumed, BRIEF);
+    assert_home(&resumed, &pair.second);
+    let task = settled(&mut owner, &work.task, id, "admitted").await;
+    let reviews = task["assignments"].as_array().unwrap().iter();
+    assert_eq!(
+        reviews.filter(|one| one["purpose"] == "review").count(),
+        1,
+        "{task}"
+    );
+    assert_eq!(task["same_maker"][0]["why"], WHY, "{task}");
+    let (mut reader, _) = core.capability(&resumed).await;
+    let inbox = reader.req("mail.inbox", json!({"task_id":work.task})).await;
+    let letters = ok(&inbox)["messages"].as_array().unwrap();
+    assert!(
+        letters.iter().all(|letter| !letter["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(BRIEF))),
+        "the brief came as a letter too: {inbox}"
+    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    no_launch(&core);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persons_start_releases_held_work_once_after_verified_rollback() {
     let core = Core::start_fixture(
