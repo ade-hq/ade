@@ -1,12 +1,19 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type { Args } from "../src/ipc/wire";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
-import { epoch, roles, teamProject, terminals } from "./support/control-core";
+import {
+  epoch,
+  leadRole,
+  roles,
+  teamProject,
+  terminals,
+} from "./support/control-core";
 
 type Put = Args<"attachment.put">;
 type Outcome = "accept" | "disconnect" | "draft-changed" | "text-only";
 type UploadProbe = {
   publishUpdates(holdAccounts: boolean): void;
+  startTurn(): void;
   accountReads(): { requested: number; held: number };
   releaseAccounts(): void;
   release(outcome: Outcome): void;
@@ -19,6 +26,9 @@ type Setup = FixtureBuild & {
   terminal: (typeof terminals)[number];
   roles: typeof roles;
   epoch: string;
+  screenLabel?: string;
+  attachments?: boolean;
+  others?: (typeof terminals)[number][];
 };
 
 function bridge(setup: Setup) {
@@ -30,7 +40,10 @@ function bridge(setup: Setup) {
   const enc = new TextEncoder();
   const dec = new TextDecoder();
   const terminal = setup.terminal;
-  const screen = enc.encode("\x1b[?2004hCodex fixture\r\n");
+  const tabs = [terminal, ...(setup.others ?? [])];
+  const screen = enc.encode(
+    `\x1b[?2004h${setup.screenLabel ?? "Codex fixture"}\r\n`,
+  );
   let holdAccounts = false;
   let accountRequests = 0;
   const pendingAccounts: number[] = [];
@@ -165,6 +178,15 @@ function bridge(setup: Setup) {
           terminal: { ...terminal, title_program: "Codex fixture" },
         });
       },
+      startTurn() {
+        if (!terminal.agent) throw new Error("Missing fixture agent");
+        publish("terminal.updated", {
+          terminal: {
+            ...terminal,
+            agent: { ...terminal.agent, state: "running" },
+          },
+        });
+      },
       accountReads: () => ({
         requested: accountRequests,
         held: pendingAccounts.length,
@@ -211,7 +233,11 @@ function bridge(setup: Setup) {
             protocol: 1,
             core,
             limits,
-            features: ["agents", "accounts", "attachments"],
+            features: [
+              "agents",
+              "accounts",
+              ...(setup.attachments === false ? [] : ["attachments"]),
+            ],
             principal: { kind: "owner", via: "peer" },
             grants: [{ ops: ["*"], scope: { kind: "all" } }],
           });
@@ -226,14 +252,14 @@ function bridge(setup: Setup) {
               snapshot: {
                 core: status,
                 projects: [setup.project],
-                terminals: [terminal],
+                terminals: tabs,
                 operations: [],
                 worktrees: [],
                 accounts: [],
               },
             });
           case "terminal.list":
-            return reply(id, { terminals: [terminal] });
+            return reply(id, { terminals: tabs });
           case "role.list":
             return reply(id, { roles: setup.roles });
           case "worktree.list":
@@ -306,7 +332,8 @@ function bridge(setup: Setup) {
 
 const copy = {
   en: {
-    attach: "Attach",
+    attach: "Attach file",
+    close: "Close",
     progress: "Attachment upload",
     retry: "Try again",
     disconnected: "Connection lost",
@@ -317,7 +344,8 @@ const copy = {
     cancel: "Remove attachment",
   },
   ru: {
-    attach: "Прикрепить",
+    attach: "Прикрепить файл",
+    close: "Закрыть",
     progress: "Загрузка файла",
     retry: "Повторить",
     disconnected: "Связь прервалась",
@@ -337,8 +365,16 @@ const file = {
   ),
 };
 
-async function open(page: Page, language: "en" | "ru") {
+async function open(
+  page: Page,
+  language: "en" | "ru",
+  mode: "codex" | "claude_code" | "shell" | "managed" = "codex",
+  attachments = true,
+  others: (typeof terminals)[number][] = [],
+) {
   const base = terminals[0]!;
+  const client = mode === "codex" ? "codex" : "claude_code";
+  const shell = mode === "shell";
   await page.addInitScript(
     (locale) => localStorage.setItem("ade.ui.language.v1", locale),
     language,
@@ -346,21 +382,48 @@ async function open(page: Page, language: "en" | "ru") {
   await addCoreBridge(page, bridge, {
     project: teamProject,
     epoch,
+    attachments,
+    others,
     terminal: {
       ...base,
       state: "running",
-      agent: {
-        ...base.agent!,
-        client: "codex",
-        state: "waiting_input",
-        session: { ...base.agent!.session, client: "codex" },
-      },
+      ...(shell
+        ? { shell: { program: "/bin/bash", args: [] }, accounts: [] }
+        : {}),
+      ...(mode === "claude_code"
+        ? { title: "Claude Code", title_user: "Claude Code" }
+        : {}),
+      agent: shell
+        ? undefined
+        : {
+            ...base.agent!,
+            client,
+            state: "waiting_input",
+            session: { ...base.agent!.session, client },
+            notes:
+              mode === "managed" ? ["managed_dialogue"] : base.agent!.notes,
+          },
     },
-    roles: roles.map((role) =>
-      role.terminal_id === base.id ? { ...role, client: "codex" } : role,
-    ),
+    roles: shell
+      ? roles.filter((role) => role.terminal_id !== base.id)
+      : roles.map((role) => {
+          const other = others.find((tab) => tab.agent?.role_id === role.id);
+          if (other) return { ...role, client, terminal_id: other.id };
+          return role.terminal_id === base.id ? { ...role, client } : role;
+        }),
+    screenLabel: shell
+      ? "$ "
+      : mode === "claude_code"
+        ? "Claude Code"
+        : undefined,
   });
   await page.goto(`/?project=${teamProject.id}&tab=terminals`);
+  if (mode === "managed") {
+    await expect(
+      page.locator(".role-view-dialogue .managed-composer"),
+    ).toBeVisible();
+    return;
+  }
   await expect(
     page.locator(".project-terminals .terminal-screen"),
   ).toHaveAttribute("data-attachment", "attached");
@@ -428,7 +491,10 @@ async function frames(
   for (const width of sizes) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     await page.evaluate(() => document.fonts.ready);
-    const row = page.locator(".owner-attachments");
+    const row =
+      state === "button"
+        ? page.getByRole("button", { name: copy[language].attach, exact: true })
+        : page.locator(".owner-attachments");
     await expect(row).toBeVisible();
     expect(
       await row.evaluate(
@@ -676,4 +742,264 @@ test("an oversized photo shows its size notice with account.list held", async ({
   } finally {
     await releaseAccounts(page);
   }
+});
+
+test("Claude Code terminal inserts a photo into the draft @webkit", async ({
+  context,
+}, info) => {
+  for (const [language, width, height] of [
+    ["ru", 390, 844],
+    ["en", 1440, 900],
+  ] as const) {
+    const page = await context.newPage();
+    await page.setViewportSize({ width, height });
+    await open(page, language, "claude_code");
+    const attachments = page.locator(".owner-attachments");
+    const words = copy[language];
+    const attach = page.getByRole("button", {
+      name: words.attach,
+      exact: true,
+    });
+    await expect(attach).toBeEnabled();
+    const picker = page.waitForEvent("filechooser");
+    await attach.click();
+    await (await picker).setFiles(file);
+    await count(page, "part", 1);
+    await releaseCore(page, "accept");
+    await expect(attachments.getByRole("status")).toHaveText(words.inserted);
+    await frames(page, info, language, "inserted", [width]);
+    const requests = await history(page);
+    expect(requests.map(({ action }) => action)).toEqual([
+      "begin",
+      "part",
+      "finish",
+      "insert",
+    ]);
+    expect(requests.at(-1)).not.toHaveProperty("path_only");
+    expect(requests.at(-1)).not.toHaveProperty("explicit");
+    expect(
+      await page.evaluate(
+        () => (window as unknown as WindowProbe).attachmentProbe.keys,
+      ),
+    ).toEqual([]);
+    await page.close();
+  }
+
+  for (const mode of ["shell", "managed"] as const) {
+    await test.step(`Attach is absent in ${mode}`, async () => {
+      const page = await context.newPage();
+      await open(page, "en", mode);
+      await expect(
+        page.locator(".terminals-bar, .owner-attachments").getByRole("button", {
+          name: copy.en.attach,
+          exact: true,
+          includeHidden: true,
+        }),
+      ).toHaveCount(0);
+      await page.close();
+    });
+  }
+});
+
+const handTab = {
+  ...terminals[0]!,
+  id: "01a254bc-f780-7002-8002-5eed00000021",
+  title: "Claude Code",
+  title_user: "Claude Code",
+  position: 1,
+  shell: { program: "/bin/bash", args: [] },
+  accounts: [],
+  agent: undefined,
+  hand_session: { client: "claude_code" as const },
+};
+const leadTab = {
+  ...terminals[0]!,
+  id: "01a254bc-f780-7002-8002-5eed00000022",
+  title: "Lead",
+  title_user: "Lead",
+  position: 2,
+  agent: {
+    ...terminals[0]!.agent!,
+    role_id: leadRole,
+    client: "claude_code" as const,
+    state: "waiting_input" as const,
+  },
+};
+const shellTabs = [3, 4].map((position) => ({
+  ...terminals[0]!,
+  id: `01a254bc-f780-7002-8002-5eed0000002${position}`,
+  position,
+  shell: { program: "/bin/bash", args: [] },
+  accounts: [],
+  agent: undefined,
+}));
+const tabOf = (page: Page, id: string) =>
+  page.locator(`.project-terminals [role="tab"][data-terminal="${id}"]`);
+
+/** The header's buttons that reach past the card; the tabs scroll in their strip. */
+const outsideHeader = (page: Page) =>
+  page.locator(".project-terminals .terminal-head").evaluate((card) => {
+    const edge = card.getBoundingClientRect();
+    const past = (box: DOMRect) =>
+      box.left < edge.left - 0.5 ||
+      box.right > edge.right + 0.5 ||
+      box.top < edge.top - 0.5 ||
+      box.bottom > edge.bottom + 0.5;
+    const place = (box: DOMRect) =>
+      `${Math.round(box.left)}-${Math.round(box.right)} of ${Math.round(edge.left)}-${Math.round(edge.right)}`;
+    const outside: string[] = [];
+    for (const button of card.querySelectorAll("button")) {
+      if (button.closest(".terminal-tabs") || !button.checkVisibility())
+        continue;
+      const box = button.getBoundingClientRect();
+      if (box.width > 0 && box.height > 0 && past(box))
+        outside.push(
+          `${button.getAttribute("aria-label") ?? button.textContent.trim()}: ${place(box)}`,
+        );
+    }
+    const strip = card.querySelector(".terminal-tabs")?.getBoundingClientRect();
+    if (strip && past(strip)) outside.push(`tab strip: ${place(strip)}`);
+    return outside;
+  });
+
+test("an idle Claude Code tab keeps its terminal height when Attach is offered", async ({
+  context,
+}, info) => {
+  const heights: Record<"plain" | "offered", Record<string, number>> = {
+    plain: {},
+    offered: {},
+  };
+  const outside: Record<string, string[]> = {};
+  for (const language of ["en", "ru"] as const) {
+    for (const [width, height] of [
+      [800, 600],
+      [1440, 900],
+    ] as const) {
+      for (const state of ["plain", "offered", "five tabs"] as const) {
+        if (state === "five tabs" && width !== 800) continue;
+        const page = await context.newPage();
+        await page.setViewportSize({ width, height });
+        await open(
+          page,
+          language,
+          "claude_code",
+          state !== "plain",
+          state === "five tabs" ? [handTab, leadTab, ...shellTabs] : [],
+        );
+        if (state === "five tabs") {
+          await tabOf(page, terminals[0]!.id).click();
+          await expect(tabOf(page, terminals[0]!.id)).toHaveAttribute(
+            "aria-selected",
+            "true",
+          );
+          await expect(
+            page.locator(".project-terminals .terminal-screen"),
+          ).toHaveAttribute("data-attachment", "attached");
+        }
+        const attach = page.getByRole("button", {
+          name: copy[language].attach,
+          exact: true,
+        });
+        if (state === "plain") await expect(attach).toHaveCount(0);
+        else await expect(attach).toBeEnabled();
+        await page.evaluate(() => document.fonts.ready);
+        const key = `${language} ${width}x${height}`;
+        if (state === "five tabs") {
+          await expect(page.locator(".terminal-attach-file")).toHaveCount(1);
+        } else {
+          const box = await page
+            .locator(".project-terminals .terminal-screen")
+            .boundingBox();
+          if (!box) throw new Error("Missing terminal box");
+          heights[state][key] = box.height;
+        }
+        const past = await outsideHeader(page);
+        if (past.length) outside[`${key} ${state}`] = past;
+        if (state !== "plain")
+          await shot(page, {
+            path: info.outputPath(
+              `${language}-idle-${width}${state === "five tabs" ? "-five" : ""}.png`,
+            ),
+            animations: "disabled",
+          });
+        await page.close();
+      }
+    }
+  }
+  console.log(`ADE-1206 terminal heights: ${JSON.stringify(heights)}`);
+  console.log(
+    `ADE-1206 header buttons past the card: ${JSON.stringify(outside)}`,
+  );
+  expect.soft(outside).toEqual({});
+  expect(heights.offered).toEqual(heights.plain);
+});
+
+test("the inserted line leaves on Close and on the agent's next turn, and the terminal regains its height", async ({
+  page,
+}) => {
+  const base = terminals[0]!;
+  const byHand = handTab;
+  const lead = leadTab;
+  const tab = (id: string) => tabOf(page, id);
+  await page.setViewportSize({ width: 800, height: 600 });
+  await open(page, "en", "claude_code", true, [byHand, lead]);
+  await tab(base.id).click();
+  await expect(tab(base.id)).toHaveAttribute("aria-selected", "true");
+  await page.evaluate(() => document.fonts.ready);
+  const screen = page.locator(".project-terminals .terminal-screen");
+  const height = async () => (await screen.boundingBox())?.height;
+  const attachments = page.locator(".owner-attachments");
+  const inserted = attachments.getByText(copy.en.inserted, { exact: true });
+  const attach = page.getByRole("button", {
+    name: copy.en.attach,
+    exact: true,
+  });
+  const idle = await height();
+  expect(idle).toBeGreaterThan(0);
+  for (const [parts, leave] of [
+    [
+      1,
+      () =>
+        attachments
+          .getByRole("button", { name: copy.en.close, exact: true })
+          .click(),
+    ],
+    [
+      2,
+      () =>
+        page.evaluate(() =>
+          (window as unknown as WindowProbe).attachmentProbe.startTurn(),
+        ),
+    ],
+  ] as const) {
+    await expect(attach).toBeEnabled();
+    const picker = page.waitForEvent("filechooser");
+    await attach.click();
+    await (await picker).setFiles(file);
+    await count(page, "part", parts);
+    await releaseCore(page, "accept");
+    await expect(inserted).toBeVisible();
+    expect(await height()).toBeLessThan(idle!);
+    await leave();
+    await expect(attachments).toHaveCount(0);
+    await expect.poll(height).toBe(idle);
+  }
+  // An agent's tab, a hand-started Claude Code, another agent's tab: each
+  // has one paperclip, and it opens the picker.
+  for (const id of [base.id, byHand.id, lead.id]) {
+    await tab(id).click();
+    await expect(tab(id)).toHaveAttribute("aria-selected", "true");
+    await expect(screen).toHaveAttribute("data-attachment", "attached");
+    await expect(attach).toBeEnabled();
+    await expect(page.locator(".terminal-attach-file")).toHaveCount(1);
+    const picker = page.waitForEvent("filechooser");
+    await attach.click();
+    await picker;
+    await expect(page.locator(".terminal-attach-file")).toHaveCount(1);
+  }
+  expect(
+    await page.evaluate(
+      () => (window as unknown as WindowProbe).attachmentProbe.keys,
+    ),
+  ).toEqual([]);
 });

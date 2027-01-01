@@ -1981,6 +1981,7 @@ export function ProjectTerminals(props: {
   const short = createMedia(SHORT_TERMINALS);
   const compact = () => !props.sandbox && short();
   const [toolbarHost, setToolbarHost] = createSignal<HTMLDivElement>();
+  const [attachHost, setAttachHost] = createSignal<HTMLDivElement>();
   const revealInStrip = () => {
     const tab = tablist?.querySelector('[aria-selected="true"]');
     if (!tablist || !tab) return;
@@ -2628,6 +2629,11 @@ export function ProjectTerminals(props: {
       <Show when={compact() && !showRoleEntry && !toolsInActions}>
         {terminalTools()}
       </Show>
+      {/* ADE-1206: in the window «Прикрепить» stands here, so an idle tab
+          keeps its rows. A short window has it on the tabs' line. */}
+      <Show when={!showRoleEntry && !compact()}>
+        <div class="terminal-attach-slot" ref={setAttachHost} />
+      </Show>
       <button
         type="button"
         class="quiet terminal-new"
@@ -3149,6 +3155,9 @@ export function ProjectTerminals(props: {
         >
           <div class="terminal-tabs-row">
             {tabList()}
+            <Show when={compact()}>
+              <div class="terminal-attach-slot" ref={setAttachHost} />
+            </Show>
             <Show when={props.controls.accounts()} keyed>
               {(accounts) => (
                 <Show when={terminal()}>
@@ -3241,6 +3250,7 @@ export function ProjectTerminals(props: {
                 !props.sandbox,
               )}
               insert={attachmentInput()}
+              buttonHost={attachHost()}
             />
             <Show when={waiting && codexSetup().length > 0 && terminal()}>
               {(tab) => (

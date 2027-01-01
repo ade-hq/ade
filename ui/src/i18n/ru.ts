@@ -2156,6 +2156,7 @@ export const ru: typeof en = {
   terminal: {
     ownerAttachments: {
       attach: "Прикрепить",
+      attachFile: "Прикрепить файл",
       photos: "Фото",
       camera: "Камера",
       files: "Файлы",

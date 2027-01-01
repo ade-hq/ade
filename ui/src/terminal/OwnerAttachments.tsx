@@ -6,9 +6,11 @@ import {
   createSignal,
   onCleanup,
 } from "solid-js";
+import { Portal } from "@solidjs/web";
 import { CoreError, type CoreClient } from "../ipc/client";
 import { base64, type Result } from "../ipc/wire";
 import type { Common_Terminal } from "../ipc/wire.generated";
+import { PaperclipIcon } from "../shell/icons";
 import { strings } from "../strings";
 import { runningAgent } from "./agents";
 import { photoFile, preparePhoto } from "./attachment-photo";
@@ -156,6 +158,8 @@ export function OwnerAttachments(props: {
   client?: CoreClient;
   active: boolean;
   insert?: AttachmentInsert;
+  /** The window's header row takes the button; a phone keeps it in the strip. */
+  buttonHost?: HTMLElement;
 }) {
   const panel = attachmentState<{
     selection?: Selection;
@@ -173,11 +177,14 @@ export function OwnerAttachments(props: {
 
   const target = (): Target | undefined => {
     const tab = props.terminal;
-    return props.active &&
-      tab?.state === "running" &&
-      runningAgent(tab) === "codex"
-      ? { project: props.project, terminal: tab.id, generation: tab.generation }
-      : undefined;
+    if (!props.active || tab?.state !== "running") return;
+    const client = runningAgent(tab);
+    if (client !== "codex" && client !== "claude_code") return;
+    return {
+      project: props.project,
+      terminal: tab.id,
+      generation: tab.generation,
+    };
   };
 
   const notice = () => {
@@ -212,6 +219,7 @@ export function OwnerAttachments(props: {
   const busy = (state: ReturnType<typeof panel.current>) =>
     state.transferring || state.inserting;
   const phone = () => permitted()?.welcome.principal.kind === "phone";
+  const offered = () => Boolean(target() && permitted());
   const canChoose = (
     state: ReturnType<typeof panel.current>,
     readRow: (item: Row) => RowState,
@@ -282,7 +290,17 @@ export function OwnerAttachments(props: {
       client: props.client,
       allowed: permitted(),
     }),
-    ({ shown, tab, client, allowed }) => {
+    ({ shown, tab, client, allowed }, previous) => {
+      // The agent took its next turn: the draft the line spoke of has gone.
+      const told = panel.current().feedback;
+      if (
+        told?.notice === "inserted" &&
+        tab?.id === told.target.terminal &&
+        previous?.tab?.id === tab.id &&
+        previous.tab.agent?.state !== "running" &&
+        tab.agent?.state === "running"
+      )
+        panel.update({ feedback: undefined });
       if (!shown) setMenu(false);
       if (
         choosing &&
@@ -643,24 +661,37 @@ export function OwnerAttachments(props: {
         ref={(element) => (camera = element)}
         onChange={(event) => void selected(event.currentTarget)}
       />
-      <Show when={(target() && permitted()) || rows().length > 0}>
+      <Show when={offered() && !phone() ? props.buttonHost : undefined} keyed>
+        {(mount) => (
+          <Portal mount={mount}>
+            <button
+              type="button"
+              class="quiet icon-button terminal-attach-file"
+              disabled={!canChoose(panel.view(), (item) => item.view())}
+              aria-label={text().attachFile}
+              title={text().attachFile}
+              onClick={() => choose(files)}
+            >
+              <PaperclipIcon />
+            </button>
+          </Portal>
+        )}
+      </Show>
+      {/* In the window the strip stands only while it has something to show. */}
+      <Show when={(offered() && (phone() || notice())) || rows().length > 0}>
         <div class="owner-attachments">
-          <Show when={target() && permitted()}>
+          <Show when={offered() && phone()}>
             <div class="owner-attachment-actions">
               <button
                 type="button"
                 class="quiet"
                 disabled={!canChoose(panel.view(), (item) => item.view())}
-                aria-expanded={
-                  phone() ? (menu() ? "true" : "false") : undefined
-                }
-                onClick={() =>
-                  phone() ? setMenu((open) => !open) : choose(files)
-                }
+                aria-expanded={menu() ? "true" : "false"}
+                onClick={() => setMenu((open) => !open)}
               >
                 {text().attach}
               </button>
-              <Show when={menu() && phone()}>
+              <Show when={menu()}>
                 <button
                   type="button"
                   class="quiet"
@@ -686,7 +717,25 @@ export function OwnerAttachments(props: {
             </div>
           </Show>
           <Show when={notice()}>
-            {(message) => <p role="status">{text()[message()]}</p>}
+            {(message) => (
+              <Show
+                when={!phone()}
+                fallback={<p role="status">{text()[message()]}</p>}
+              >
+                <div class="owner-attachment-notice">
+                  <p role="status">{text()[message()]}</p>
+                  <button
+                    class="quiet icon-button"
+                    type="button"
+                    aria-label={strings.terminal.output.close}
+                    title={strings.terminal.output.close}
+                    onClick={() => panel.update({ feedback: undefined })}
+                  >
+                    ×
+                  </button>
+                </div>
+              </Show>
+            )}
           </Show>
           <Show when={shownSelection()}>
             {(current) => (

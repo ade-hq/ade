@@ -15,6 +15,21 @@
   min-inline-size: 0;
 }
 
+/* In the window a panel line has its own close, so it need not hold the rows. */
+.owner-attachment-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+@media (pointer: fine) {
+  .owner-attachment-notice > .icon-button {
+    min-inline-size: 1.5rem;
+    min-block-size: 1.5rem;
+  }
+}
+
 .owner-attachment-row {
   display: flex;
   align-items: center;
