@@ -3240,6 +3240,16 @@ for (const outcome of ["cancel", "refuse"] as const) {
       : "ADE-1234 clearing a palette Start refusal leaves focus in the new-role draft",
     async ({ page }) => {
       const role = roles[0]!;
+      const pmRole = {
+        ...role,
+        id: pm.agent.role_id,
+        key: "pm",
+        title: pm.title,
+        terminal_id: pm.id,
+        client: pm.agent.client,
+        state: pm.agent.state,
+        control: { ...role.control!, set: "pm" as const },
+      };
       const terminal = {
         ...pm,
         id: id(107),
@@ -3259,7 +3269,7 @@ for (const outcome of ["cancel", "refuse"] as const) {
         sessions: [],
         consents: [],
         accounts: [includedAccount, ...accounts.slice(1)],
-        roles: [role],
+        roles: [pmRole, role],
         terminals: [pm],
         launches: [cancelled ? "started" : "no_account"],
         ...(cancelled && {
