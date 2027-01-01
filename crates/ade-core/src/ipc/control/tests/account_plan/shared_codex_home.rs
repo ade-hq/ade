@@ -3224,6 +3224,19 @@ mod linked_payer {
             Account::register(&core, &mut owner, "adopted", AccountClient::Codex, false).await;
         account.catalogue(&[MODEL]);
         account.reading(&core, 20, now() + FIVE_HOURS);
+        let service = core.service();
+        let default = service.platform.paths.home().join(".codex");
+        fs::create_dir(&default).unwrap();
+        fs::write(
+            account.home.join("config.toml"),
+            format!("sqlite_home = '~/.codex'\n{CATALOGUE}\n"),
+        )
+        .unwrap();
+        for name in ["sessions", "archived_sessions", "thread-writer-locks"] {
+            let target = default.join(name);
+            fs::create_dir(&target).unwrap();
+            link_directory(&target, &account.home.join(name));
+        }
         let started = start_codex(&mut owner, &project, &account, "worker").await;
         let terminal = &started["terminal"];
         let id = terminal["id"].as_str().unwrap();
@@ -3240,7 +3253,15 @@ mod linked_payer {
                 .then_some(())
         })
         .await;
-        let rollout = linked_history(&core, &account, &launch.session, History::OpenAi);
+        let rollout = default.join(format!(
+            "sessions/2026/12/18/rollout-2026-12-18T00-00-00-{}.jsonl",
+            launch.session
+        ));
+        assert!(
+            rollout.is_file(),
+            "the fixture must start with its own rollout"
+        );
+        put_thread(&default.join("state_5.sqlite"), &launch.session, "openai");
         let resolve = json!({
             "project_id":project,"role_id":started["role"]["id"],
             "client":"codex","account_id":account.id,
