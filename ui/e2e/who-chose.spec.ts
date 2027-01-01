@@ -24,6 +24,11 @@ import {
   workerRole,
   workerTerminal,
 } from "./support/control-core";
+import {
+  addLateAnswers,
+  answerIsLate,
+  releaseAnswers,
+} from "./support/late-answer";
 import { today } from "./support/next-try";
 import { nothingWaits } from "./support/waiting-core";
 
@@ -246,6 +251,41 @@ for (const language of ["ru", "en"] as const)
       // The plan would take the same account, and the line above has said that.
       await expect(page.locator(".account-plan-status p")).toHaveCount(0);
     });
+
+    if (width === 390)
+      test(`ADE-1253 a late account list leaves Start in place and the whole account line in view, ${at}`, async ({
+        page,
+      }, info) => {
+        await page.setViewportSize({ width, height });
+        await addLateAnswers(page, "account.list");
+        await open(page, language, preview(null));
+        await answerIsLate(page);
+        const card = page.locator(".stopped-role");
+        const start = card.locator(".role-tab-action > button");
+        const line = card.locator("[data-launch-account]");
+        const account = page.locator(".role-tab-header .role-tab-account dd");
+        await expect(start).toBeVisible();
+        // The opening scroll runs once, in the first frame after entry.
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+          await new Promise<void>((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done())),
+          );
+        });
+        await expect(account).not.toHaveText("Claude, ночной");
+        const before = await start.boundingBox();
+        expect(before).not.toBeNull();
+        await frame(page, info, "before-list");
+
+        await releaseAnswers(page);
+        await expect(account).toHaveText("Claude, ночной");
+        await expect(line).toHaveText(text.next);
+        await frame(page, info, "after-list");
+        expect
+          .soft(await start.boundingBox(), "Start after account.list")
+          .toEqual(before);
+        await expect(line).toBeInViewport({ ratio: 1 });
+      });
   }
 
 /** A stopped agent whose person chose the night account, while the plan would take the main one. */
