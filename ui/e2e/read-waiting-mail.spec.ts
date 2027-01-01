@@ -99,6 +99,127 @@ async function setup(
 
 const action = "Have it read them";
 
+test("ADE-1199 the mailbox press explains the removed project account in both languages", async ({
+  context,
+}, info) => {
+  test.setTimeout(45_000);
+  const widths = [390, 1024, 1200, 1440];
+  for (const [language, button, refusal] of [
+    [
+      "en",
+      action,
+      "This agent's account was removed from the project. Restart the agent on another account of the project. Its letters will wait.",
+    ],
+    [
+      "ru",
+      "Дать прочитать",
+      "Аккаунт этого агента убран из проекта. Перезапустите агента на другом аккаунте проекта. Письма его дождутся.",
+    ],
+  ] as const) {
+    await test.step(language, async () => {
+      const page = await context.newPage();
+      await page.addInitScript(
+        ({ language, account }) => {
+          localStorage.setItem("ade.ui.language.v1", language);
+          type Packet = { index: number; message: Uint8Array };
+          type Bridge = {
+            transformCallback(callback: (packet: Packet) => void): number;
+          };
+          const target = window as unknown as {
+            __TAURI_INTERNALS__?: Bridge;
+          };
+          const decoder = new TextDecoder();
+          const encoder = new TextEncoder();
+          // Use the control fixture's refusal and supply this case's wire error.
+          const install = (bridge: Bridge) => {
+            const register = bridge.transformCallback.bind(bridge);
+            bridge.transformCallback = (callback) =>
+              register((packet) => {
+                if (packet.message?.[0] !== 0) return callback(packet);
+                const frame = JSON.parse(
+                  decoder.decode(packet.message.subarray(1)),
+                ) as { t: string; error?: { code: string } };
+                if (frame.t !== "res" || frame.error?.code !== "no_account")
+                  return callback(packet);
+                const body = encoder.encode(
+                  JSON.stringify({
+                    ...frame,
+                    error: {
+                      ...frame.error,
+                      code: "account_unusable",
+                      details: {
+                        account_id: account,
+                        reason: "outside_plan",
+                      },
+                    },
+                  }),
+                );
+                const message = new Uint8Array(body.length + 1);
+                message.set(body, 1);
+                callback({ ...packet, message });
+              });
+          };
+          if (target.__TAURI_INTERNALS__) install(target.__TAURI_INTERNALS__);
+          else
+            Object.defineProperty(target, "__TAURI_INTERNALS__", {
+              configurable: true,
+              set(bridge: Bridge) {
+                install(bridge);
+                Object.defineProperty(target, "__TAURI_INTERNALS__", {
+                  configurable: true,
+                  writable: true,
+                  value: bridge,
+                });
+              },
+            });
+        },
+        { language, account: mainAccount },
+      );
+      const { waiting } = nothingWaits();
+      await addControlCore(page, {
+        available: true,
+        sessions: [],
+        approvals: [],
+        consents: [],
+        waiting: { ...waiting, terminals: [candidate] },
+        launches: ["no_account"],
+        roles: mailboxRoles,
+      });
+      await page.setViewportSize({ width: 1200, height: 900 });
+      await page.goto("/?section=overview");
+      const row = page.locator(`[data-waiting="${workerTerminal}"]`);
+      const read = row.getByRole("button", { name: button, exact: true });
+      const status = row.getByRole("status");
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect(read).toBeVisible();
+        await shot(page, {
+          path: info.outputPath(
+            `removed-account-${language}-${width}-ready.png`,
+          ),
+        });
+      }
+      await read.click();
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect(status).toHaveText(refusal);
+        await shot(page, {
+          path: info.outputPath(
+            `removed-account-${language}-${width}-refused.png`,
+          ),
+        });
+      }
+      await expect(page).toHaveURL(/section=overview/);
+      expect(
+        (await controlRequests(page)).filter(
+          ({ op }) => op === "agent.relaunch",
+        ),
+      ).toHaveLength(1);
+      await page.close();
+    });
+  }
+});
+
 test(
   "ADE-1188 the Overview mailbox press stays in place and presents a refusal",
   {

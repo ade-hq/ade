@@ -3303,6 +3303,8 @@ export const en = {
         "This cannot be done from here. Open adehq on the computer or on a paired phone.",
       account:
         "This account cannot start the agent. Check the account and its limits.",
+      outsidePlan:
+        "This agent's account was removed from the project. Restart the agent on another account of the project. Its letters will wait.",
       stopped:
         "The old process could not be confirmed stopped. Check the agent tab before trying again.",
       refused:

@@ -1533,3 +1533,344 @@ async fn late_ci_mail_wakes_a_role_on_its_own_chosen_account_in_the_list() {
         Some(pair.first.id.clone())
     );
 }
+
+async fn claude_with_an_earlier_mailbox_turn(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+) -> (Value, Client, Launch) {
+    let (source, mut peer, launch) = silent_claude_pm(core, owner, pair, false).await;
+    let terminal = &source["terminal"];
+    turn(&mut peer, terminal, &launch, None).await;
+    ended(core, terminal, 1).await;
+    idle(core, &mut peer, terminal, &launch).await;
+    let observed = adapter(core, terminal).unwrap();
+    assert!(observed["last_prompt_submit"].is_number());
+    assert!(!observed["turn"]["end"].is_null());
+    assert_home(&launch, &pair.first);
+    (source, peer, launch)
+}
+
+fn assert_removed_mailbox_account(core: &Core, project: &str, role: &str, account: &Account) {
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    let store = shared.lock().unwrap();
+    let saved = store.project_account_plan(project).unwrap();
+    assert_eq!(
+        saved.mode,
+        crate::store::account_plan::AccountPlanMode::Managed
+    );
+    assert!(saved.plan.accounts.is_none());
+    assert!(store.outside_plan(&saved.plan, role, &account.id).unwrap());
+    let registered = store.account(&account.id).unwrap().unwrap();
+    assert_eq!(
+        registered.account.kind,
+        crate::wire::accounts::AccountKind::Subscription
+    );
+    assert!(crate::accounts::moves::metered_refusal(&registered).is_none());
+    assert_eq!(
+        service.start_verdict(&registered),
+        crate::wire::accounts::LimitVerdict::Room
+    );
+}
+
+async fn prepare_membership_mailbox_press(
+    core: &Core,
+    owner: &mut Client,
+    source: &Value,
+    project: &str,
+    account: &Account,
+    session: &str,
+) -> (Value, Vec<String>) {
+    let terminal = &source["terminal"];
+    let role = source["role"]["id"].as_str().unwrap();
+    establish_quiet(core, terminal);
+    let queued = queue_ci_notices(core, project, role, 1);
+    regular_look(core, terminal, 2);
+    assert_live_source(core, terminal, session);
+    assert_eq!(queued_ids(core, role), queued);
+    let tab = listed_mailbox_pm(owner, source).await;
+    assert_eq!(tab["state"], "running", "{tab}");
+    assert_eq!(tab["generation"], terminal["generation"], "{tab}");
+    assert_eq!(tab["read_waiting_mail"], true, "{tab}");
+    assert_eq!(tab["unread_mail_count"], 1, "{tab}");
+    assert_eq!(tab["waits"]["reason"], "unread", "{tab}");
+    assert_eq!(tab["accounts"][0]["account_id"], account.id, "{tab}");
+    let args = json!({
+        "role_id": role,
+        "expect_generation": tab["generation"],
+        "session": "resume",
+        "read_mail": session,
+        "expect_account_id": account.id,
+    });
+    (args, queued)
+}
+
+#[track_caller]
+fn assert_mailbox_account_refusal(reply: &Value, account: &Account) {
+    assert_eq!(
+        reply["ok"], false,
+        "the mailbox press must refuse a source removed from the project: {reply}"
+    );
+    assert_eq!(reply["error"]["code"], "account_unusable", "{reply}");
+    assert_eq!(
+        reply["error"]["details"]["reason"], "outside_plan",
+        "{reply}"
+    );
+    assert_eq!(
+        reply["error"]["details"]["account_id"], account.id,
+        "{reply}"
+    );
+}
+
+async fn assert_mailbox_source_preserved(
+    core: &Core,
+    owner: &mut Client,
+    source: &Value,
+    account: &Account,
+    session: &str,
+    queued: &[String],
+) {
+    let terminal = &source["terminal"];
+    assert_live_source(core, terminal, session);
+    assert_eq!(
+        queued_ids(core, source["role"]["id"].as_str().unwrap()),
+        queued
+    );
+    let tab = listed_mailbox_pm(owner, source).await;
+    assert_eq!(tab["id"], terminal["id"], "{tab}");
+    assert_eq!(tab["generation"], terminal["generation"], "{tab}");
+    assert_eq!(tab["state"], "running", "{tab}");
+    assert_eq!(tab["accounts"][0]["account_id"], account.id, "{tab}");
+    assert_eq!(tab["unread_mail_count"], queued.len(), "{tab}");
+    let shared = core.service().store_handle().unwrap();
+    let store = shared.lock().unwrap();
+    let generation = store
+        .generation(
+            terminal["id"].as_str().unwrap(),
+            terminal["generation"].as_u64().unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(generation.state, crate::store::GenerationState::Running);
+    assert!(generation.ended_at.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mailbox_press_refuses_an_antigravity_source_removed_from_the_plan() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
+    service.pty.test_queue_turn_gates();
+    let (account, _, _) = failed_answers::agy(&core, &mut owner).await;
+    fs::write(
+        account.home.join("settings.json"),
+        r#"{"useG1Credits":false}"#,
+    )
+    .unwrap();
+    let other =
+        Account::register(&core, &mut owner, "other", AccountClient::ClaudeCode, false).await;
+    let project = core.project("team");
+    plan(
+        &core,
+        &project,
+        &[(&account, None), (&other, None)],
+        &[],
+        true,
+    );
+    let (send, launches) = mpsc::channel();
+    core.machine.register_program(
+        core.root.path().join("bin/agy"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"1.5.32\n").unwrap();
+            } else if args == ["usage", "--json"] {
+                ctx.write_out(&failed_answers::agy_usage()).unwrap();
+            } else if args == ["--output-format", "json", "models"] {
+                ctx.exit(1);
+            } else {
+                let input = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                send.send((args, Arc::clone(&input))).unwrap();
+                loop {
+                    match ctx.next_event(true, BOUND) {
+                        Ok(Event::Input(bytes)) => {
+                            input.fetch_add(bytes.len(), Ordering::AcqRel);
+                        }
+                        Ok(Event::Resize(_) | Event::Tick) => {}
+                        Ok(Event::Eof | Event::Signal(_)) | Err(_) => break,
+                    }
+                }
+            }
+        }),
+    );
+    let source = vendor_mailbox_pm(&mut owner, &project, &account).await;
+    let (args, input) = launches.recv_timeout(BOUND).unwrap();
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg.starts_with("--prompt-interactive"))
+    );
+    let terminal = &source["terminal"];
+    let session = unseen_payer::has_a_session(&core, &account, terminal).await;
+    mailbox_adapter_report(
+        &core,
+        &source,
+        "antigravity_hook",
+        "statusline",
+        json!({"conversation_id":session,"agent_state":"idle"}),
+    );
+    wait(
+        "the Antigravity source is idle before its first turn",
+        || {
+            let observed = adapter(&core, terminal)?;
+            (observed["binding"]["state"] == "waiting_input"
+                && observed["binding"]["session"]["id"] == session)
+                .then_some(())
+        },
+    )
+    .await;
+    {
+        let shared = service.store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        let observed = store
+            .claude_generation(
+                terminal["id"].as_str().unwrap(),
+                terminal["generation"].as_u64().unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(observed.last_prompt_submit.is_none());
+        assert!(observed.turn.reported_end().is_none());
+    }
+    // Save membership before the independent project gate starts enforcing the edit.
+    plan(&core, &project, &[(&other, None)], &[], true);
+    let role = source["role"]["id"].as_str().unwrap();
+    assert_removed_mailbox_account(&core, &project, role, &account);
+    let (press, queued) =
+        prepare_membership_mailbox_press(&core, &mut owner, &source, &project, &account, &session)
+            .await;
+    let before = input.load(Ordering::Acquire);
+    assert_eq!(before, 0);
+    let reply = owner
+        .mutation("agent.relaunch", press, Uuid::now_v7())
+        .await;
+    assert_mailbox_account_refusal(&reply, &account);
+    expect_no_launch(&launches);
+    assert_mailbox_source_preserved(&core, &mut owner, &source, &account, &session, &queued).await;
+    assert_eq!(input.load(Ordering::Acquire), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mailbox_press_refuses_a_claude_source_removed_from_the_plan() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, _peer, launch) =
+        claude_with_an_earlier_mailbox_turn(&core, &mut owner, &pair).await;
+    remove_mail_source_from_plan(&core, &pair, &source);
+    let role = source["role"]["id"].as_str().unwrap();
+    assert_removed_mailbox_account(&core, &pair.project, role, &pair.first);
+    let (press, queued) = prepare_membership_mailbox_press(
+        &core,
+        &mut owner,
+        &source,
+        &pair.project,
+        &pair.first,
+        &launch.session,
+    )
+    .await;
+    let before = launch.input_bytes.load(Ordering::Acquire);
+    assert_eq!(before, 0);
+    let reply = owner
+        .mutation("agent.relaunch", press, Uuid::now_v7())
+        .await;
+    assert_mailbox_account_refusal(&reply, &pair.first);
+    expect_no_launch(&core.launches);
+    assert_mailbox_source_preserved(
+        &core,
+        &mut owner,
+        &source,
+        &pair.first,
+        &launch.session,
+        &queued,
+    )
+    .await;
+    assert_eq!(launch.input_bytes.load(Ordering::Acquire), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mailbox_press_resumes_on_the_roles_chosen_account_in_the_plan() {
+    for use_all_accounts in [false, true] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = mailbox_window(&core).await;
+        let pair = Pair::claude(&core, &mut owner, true).await;
+        if use_all_accounts {
+            all_accounts::works_on_all(&core, &pair.project);
+        }
+        let (source, _peer, launch) =
+            claude_with_an_earlier_mailbox_turn(&core, &mut owner, &pair).await;
+        let role = source["role"]["id"].as_str().unwrap();
+        assert_eq!(
+            all_accounts::person_choice(&core, &source),
+            Some(pair.first.id.clone())
+        );
+        {
+            let shared = core.service().store_handle().unwrap();
+            let store = shared.lock().unwrap();
+            let saved = store.project_account_plan(&pair.project).unwrap();
+            assert_eq!(
+                saved.mode,
+                crate::store::account_plan::AccountPlanMode::Managed
+            );
+            if use_all_accounts {
+                assert_eq!(
+                    saved.plan.accounts,
+                    Some(crate::store::account_plan::AccountPlanAccounts::All)
+                );
+            } else {
+                assert!(saved.plan.accounts.is_none());
+                let listed: Vec<_> = saved
+                    .plan
+                    .allowed
+                    .iter()
+                    .map(|entry| &entry.account.account_id)
+                    .collect();
+                assert_eq!(listed, [&pair.second.id, &pair.first.id]);
+            }
+            assert!(
+                !store
+                    .outside_plan(&saved.plan, role, &pair.first.id)
+                    .unwrap()
+            );
+        }
+        let (press, queued) = prepare_membership_mailbox_press(
+            &core,
+            &mut owner,
+            &source,
+            &pair.project,
+            &pair.first,
+            &launch.session,
+        )
+        .await;
+        let reply = owner
+            .mutation("agent.relaunch", press, Uuid::now_v7())
+            .await;
+        assert_mail_replacement(&reply, &source);
+        let tab = &ok(&reply)["terminal"];
+        assert_eq!(tab["accounts"][0]["account_id"], pair.first.id, "{tab}");
+        let resumed = last_launch(&core);
+        assert_resume(&resumed, &pair.first, &launch);
+        assert_replacement_prompt(first_message(&resumed).unwrap());
+        assert_eq!(queued_ids(&core, role), queued);
+        let _replacement_peer =
+            take_late_letters(&core, &mut owner, &source, tab, &resumed, &queued).await;
+        assert_live_source(&core, tab, &launch.session);
+        assert_eq!(launch.input_bytes.load(Ordering::Acquire), 0);
+        assert_eq!(resumed.input_bytes.load(Ordering::Acquire), 0);
+        assert!(matches!(
+            core.launches.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+}

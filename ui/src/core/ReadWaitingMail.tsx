@@ -51,6 +51,7 @@ function changedSincePress(cause: unknown) {
 function refusalWords(cause: unknown): string {
   if (!(cause instanceof CoreError)) return words.refused;
   const reason = cause.payload.details?.reason;
+  if (reason === "outside_plan") return words.outsidePlan;
   if (reason === "draft_possible") return words.draft;
   if (reason === "queued_input") return words.queued;
   if (reason === "source_not_settled") return words.stopped;
