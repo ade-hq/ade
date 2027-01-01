@@ -76,7 +76,7 @@ While the client of that account says that nobody is signed in to it (signed out
 
 This also settles a core that dies between the row and the launch.
 
-Recorded delivery belongs to the generation named in its `sent` row. A later recovery launch in the same episode carries a new continuation when that generation reported the start of its own turn after the `sent` row, the turn was still unfinished when the generation ended, and no limit or start gate stopped it.
+Delivery belongs to the generation named in its `sent` row. The `delivered` row or the session's own record can prove it. A later recovery launch in the same episode carries a new continuation when that generation reported the start of its own turn after the `sent` row, the turn was still unfinished when the generation ended, and no limit or start gate stopped it.
 
 ### Managed dialogue: after the proof
 

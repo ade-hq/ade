@@ -339,18 +339,21 @@ impl Before {
         let Some((generation, at, delivered)) = self.carried else {
             return Choice::Sent;
         };
-        if delivered {
-            return if self
+        let choice = if delivered {
+            Choice::AlreadySent
+        } else {
+            self.launched_with(generation, at, cause, session)
+        };
+        if choice == Choice::AlreadySent
+            && self
                 .generations
                 .iter()
                 .any(|past| past.state.generation == generation && past.cut_turn_after(at))
-            {
-                Choice::Sent
-            } else {
-                Choice::AlreadySent
-            };
+        {
+            Choice::Sent
+        } else {
+            choice
         }
-        self.launched_with(generation, at, cause, session)
     }
 
     /// A terminal's launch of a role that keeps a wait open. When the wait was open at its last
