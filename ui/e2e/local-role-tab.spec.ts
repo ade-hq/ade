@@ -4,6 +4,7 @@ import {
   addControlCore,
   ago,
   controlRequests,
+  mainAccount,
   roles,
   serverApproval,
   singleId,
@@ -357,6 +358,7 @@ test("@chromium a local role's session is not offered to an account before the c
 test("@chromium a local role's tab in Terminals says nothing of the project's account plan", async ({
   page,
 }) => {
+  const activeAccount = accounts.find((item) => item.id === mainAccount)!;
   const account = {
     tab: terminals.find((item) => item.project_id === singleId)!,
     role: roles.find((item) => item.project_id === singleId)!,
@@ -379,7 +381,12 @@ test("@chromium a local role's tab in Terminals says nothing of the project's ac
       { ...own.role, id: ownId, key: "own", terminal_id: ownTab.id },
     ],
     terminals: [account.tab, ownTab],
-    planPreviews: { [account.role.id]: planned },
+    planPreviews: {
+      [account.role.id]: {
+        ...planned,
+        active: { account_id: activeAccount.id, client: activeAccount.client },
+      },
+    },
   });
   await page.goto(
     `/?project=${singleId}&tab=terminals&terminal=${account.tab.id}`,
@@ -387,6 +394,7 @@ test("@chromium a local role's tab in Terminals says nothing of the project's ac
   const plan = page.locator(".account-plan-status:visible");
   // The plan is read by now: the account's tab shows it.
   await expect(plan).toHaveCount(1);
+  await expect(plan).toContainText(activeAccount.label);
   await page.getByRole("tab", { name: /Свой сервер/ }).click();
   await expect(page.locator(".role-tab-local:visible")).toBeVisible();
   await expect(plan).toHaveCount(0);
