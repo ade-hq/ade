@@ -2746,6 +2746,7 @@ async fn threshold_continue_codex_full_yes_resumes_unchanged_sign_in_once() {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConsentRoad {
     FirstStart,
+    AllAccountsFirstStart,
     Plan,
     SavedChoice,
     NoPlan,
@@ -2790,7 +2791,7 @@ struct ConsentCase {
 
 impl ConsentCase {
     async fn codex(road: ConsentRoad, limit: ConsentLimit) -> Self {
-        use crate::ipc::control::tests::account_plan::all_accounts::person_choice;
+        use crate::ipc::control::tests::account_plan::all_accounts::{person_choice, works_on_all};
 
         let mut core = Core::start_fixture(
             FakeContainment::Cgroup,
@@ -2833,27 +2834,37 @@ impl ConsentCase {
         );
         assert_eq!(payer_reads.load(Ordering::SeqCst), before + 1);
         assert_eq!(quota_reads.load(Ordering::SeqCst), quota_before);
+        let overage = if road == ConsentRoad::AllAccountsFirstStart {
+            "unknown"
+        } else {
+            "none"
+        };
         consent_account_request_with_gate(
             &mut owner,
             &account,
             "account.update",
-            json!({"account_id":account.id,"overage":"none"}),
+            json!({"account_id":account.id,"overage":overage}),
         )
         .await;
-        if road != ConsentRoad::NoPlan {
-            plan(&core, &project, &[(&account, None)], &[], false);
+        match road {
+            ConsentRoad::AllAccountsFirstStart => works_on_all(&core, &project),
+            ConsentRoad::NoPlan => {}
+            _ => plan(&core, &project, &[(&account, None)], &[], false),
         }
         let reset = in_an_hour();
-        let (op, args, first) = if road == ConsentRoad::FirstStart {
-            (
-                "agent.start",
-                json!({
-                    "project_id":project, "role":{"key":"worker","title":"Worker"},
-                    "client":"codex", "account_id":account.id, "model":"gpt-6.2-sol",
-                    "effort":"high", "cwd":{"kind":"project"}, "control":{"set":"worker"},
-                }),
-                None,
-            )
+        let (op, args, first) = if matches!(
+            road,
+            ConsentRoad::FirstStart | ConsentRoad::AllAccountsFirstStart
+        ) {
+            let mut args = json!({
+                "project_id":project, "role":{"key":"worker","title":"Worker"},
+                "client":"codex", "model":"gpt-6.2-sol", "effort":"high",
+                "cwd":{"kind":"project"}, "control":{"set":"worker"},
+            });
+            if road == ConsentRoad::FirstStart {
+                args["account_id"] = json!(account.id);
+            }
+            ("agent.start", args, None)
         } else {
             account.reading(&core, 20, reset);
             let started = start_codex(&mut owner, &project, &account, "worker").await;
@@ -3275,6 +3286,75 @@ async fn unchanged_codex_yes(road: ConsentRoad, limit: ConsentLimit) {
         "payer checks on an unchanged yes"
     );
     assert_eq!(case.requests().1, quota, "quota reads on an unchanged yes");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_all_accounts_codex_full_yes_refuses_an_unsaved_payer_without_quota() {
+    let limit = ConsentLimit::Full;
+    let mut case = ConsentCase::codex(ConsentRoad::AllAccountsFirstStart, limit).await;
+    let offered = case.plain_press().await;
+    let offer = case.offer(&offered, limit);
+    let yes = case.yes(limit, &offer);
+
+    // The cached window has become stale while the question is open.
+    case.account
+        .reading_at(&case.core, 20, in_an_hour(), now() - 60 * MINUTE);
+    consent_codex_sign_in(&case.account, CONSENT_OTHER, "plus");
+    let (payer, quota) = case.requests();
+    let refused = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
+
+    assert_eq!(case.requests().1 - quota, 0, "quota reads on the old yes");
+    assert_eq!(case.requests().0 - payer, 1, "payer checks on the old yes");
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["reason"], "reading_unknown",
+        "{refused}"
+    );
+    case.assert_no_start();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_all_accounts_codex_full_yes_checks_a_saved_payer_before_quota() {
+    let limit = ConsentLimit::Full;
+    let mut case = ConsentCase::codex(ConsentRoad::AllAccountsFirstStart, limit).await;
+    let offered = case.plain_press().await;
+    let offer = case.offer(&offered, limit);
+    let yes = case.yes(limit, &offer);
+
+    consent_codex_sign_in(&case.account, CONSENT_OTHER, "plus");
+    case.check_sign_in(CONSENT_OTHER).await;
+    let saved = full_yes_account(&case.core, &case.account);
+    assert!(saved.account.limits.is_none());
+    assert!(crate::accounts::moves::unchecked(&saved));
+
+    let (payer, quota) = case.requests();
+    let refused = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
+    let (payer_after, quota_after) = case.requests();
+    assert!(quota_after - quota <= 1, "quota reads on the old yes");
+    if quota_after > quota {
+        assert_eq!(
+            case.payer_reads_at_quota.load(Ordering::SeqCst) - payer,
+            1,
+            "payer checks before quota on the old yes"
+        );
+    }
+    assert_eq!(payer_after - payer, 1, "payer checks on the old yes");
+    assert_eq!(refused["ok"], false, "{refused}");
+    case.assert_no_start();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consent_all_accounts_codex_full_yes_starts_once_on_the_same_payer() {
+    let limit = ConsentLimit::Full;
+    let mut case = ConsentCase::codex(ConsentRoad::AllAccountsFirstStart, limit).await;
+    let offered = case.plain_press().await;
+    let offer = case.offer(&offered, limit);
+    let yes = case.yes(limit, &offer);
+    let (payer, _) = case.requests();
+    let started = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
+
+    case.assert_started(&started);
+    assert_eq!(case.requests().0 - payer, 1, "payer checks on the yes");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1071,6 +1071,79 @@ async fn an_unknown_limit_yes_still_serves_the_same_start_after_hook_approval() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_unknown_limit_yes_refuses_a_changed_codex_model_provider() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex_with_current_hook(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    let payer = "original@example.invalid";
+    fs::write(
+        account.home.join(CODEX_ACCOUNT_ANSWER),
+        json!({
+            "requiresOpenaiAuth":true,
+            "account":{"type":"chatgpt","email":payer,"planType":"plus"},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let checked = owner
+        .req("account.check_sign_in", json!({"account_id":account.id}))
+        .await;
+    assert_eq!(ok(&checked)["account"]["sign_in"]["identity"], payer);
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let at = now() - 60 * 60 * 1000;
+    account.reading_at(&core, 20, at + FIVE_HOURS, at);
+    fs::write(account.home.join(TELLS_NO_LIMITS), []).unwrap();
+    let (task, mut args) = start_request(&mut owner, &project, &account).await;
+    let offer = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    let confirmation = &offer["error"]["details"]["confirm_unknown_limit"];
+    assert!(confirmation["offer_id"].is_string(), "{offer}");
+    args["expect_account_id"] = json!(account.id);
+    args["confirm_unknown_limit"] = json!({
+        "offer_id":confirmation["offer_id"], "confirm_extra_charge":confirmation["may_charge_extra"],
+    });
+
+    let before = task_assignments(&mut owner, &task).await;
+    let op = Uuid::now_v7();
+    assert_hold(&owner.mutation("agent.start", args, op).await);
+    assert_no_child_task(launches.try_iter());
+
+    let config = account.home.join("config.toml");
+    let current = fs::read_to_string(&config).unwrap();
+    fs::write(
+        config,
+        format!("model_provider = 'local-ollama'\n{current}"),
+    )
+    .unwrap();
+    save_hook_approval(&account, CURRENT_HASH, true);
+
+    let store = core.service().store_handle().unwrap();
+    let blocker = wait(
+        "the held Codex order refuses its changed model provider",
+        || {
+            assert!(
+                !launches.try_iter().any(|launch| task_launch(&launch)),
+                "the old yes must not launch the held task with a different model provider"
+            );
+            let db = store.lock().unwrap();
+            let start = db.codex_task_start(&op.to_string()).unwrap()?;
+            let blocker = start.blocker?;
+            (blocker.details["reason"] == "codex_hook_payment_changed").then_some(blocker)
+        },
+    )
+    .await;
+    assert!(!blocker.retryable);
+    assert!(!blocker.admitted);
+    assert_eq!(blocker.details["account_id"], account.id);
+    assert_eq!(held_starts(&mut owner).await[0]["state"], "reorder");
+    assert_eq!(task_assignments(&mut owner, &task).await, before);
+    assert_no_child_task(launches.try_iter());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unread_vendor_limit_outside_a_plan_allows_the_held_start_after_trust() {
     let core = Core::start(FakeContainment::Cgroup);
     let launches = fake_codex_with_current_hook(&core);
