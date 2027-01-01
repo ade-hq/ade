@@ -1,7 +1,13 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type { Args } from "../src/ipc/wire";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
-import { epoch, roles, teamProject, terminals } from "./support/control-core";
+import {
+  epoch,
+  leadRole,
+  roles,
+  teamProject,
+  terminals,
+} from "./support/control-core";
 
 type Put = Args<"attachment.put">;
 type Outcome = "accept" | "disconnect" | "draft-changed" | "text-only";
@@ -22,6 +28,7 @@ type Setup = FixtureBuild & {
   epoch: string;
   screenLabel?: string;
   attachments?: boolean;
+  others?: (typeof terminals)[number][];
 };
 
 function bridge(setup: Setup) {
@@ -33,6 +40,7 @@ function bridge(setup: Setup) {
   const enc = new TextEncoder();
   const dec = new TextDecoder();
   const terminal = setup.terminal;
+  const tabs = [terminal, ...(setup.others ?? [])];
   const screen = enc.encode(
     `\x1b[?2004h${setup.screenLabel ?? "Codex fixture"}\r\n`,
   );
@@ -244,14 +252,14 @@ function bridge(setup: Setup) {
               snapshot: {
                 core: status,
                 projects: [setup.project],
-                terminals: [terminal],
+                terminals: tabs,
                 operations: [],
                 worktrees: [],
                 accounts: [],
               },
             });
           case "terminal.list":
-            return reply(id, { terminals: [terminal] });
+            return reply(id, { terminals: tabs });
           case "role.list":
             return reply(id, { roles: setup.roles });
           case "worktree.list":
@@ -362,6 +370,7 @@ async function open(
   language: "en" | "ru",
   mode: "codex" | "claude_code" | "shell" | "managed" = "codex",
   attachments = true,
+  others: (typeof terminals)[number][] = [],
 ) {
   const base = terminals[0]!;
   const client = mode === "codex" ? "codex" : "claude_code";
@@ -374,6 +383,7 @@ async function open(
     project: teamProject,
     epoch,
     attachments,
+    others,
     terminal: {
       ...base,
       state: "running",
@@ -396,9 +406,11 @@ async function open(
     },
     roles: shell
       ? roles.filter((role) => role.terminal_id !== base.id)
-      : roles.map((role) =>
-          role.terminal_id === base.id ? { ...role, client } : role,
-        ),
+      : roles.map((role) => {
+          const other = others.find((tab) => tab.agent?.role_id === role.id);
+          if (other) return { ...role, client, terminal_id: other.id };
+          return role.terminal_id === base.id ? { ...role, client } : role;
+        }),
     screenLabel: shell
       ? "$ "
       : mode === "claude_code"
@@ -833,8 +845,37 @@ test("an idle Claude Code tab keeps its terminal height when Attach is offered",
 test("the inserted line leaves on Close and on the agent's next turn, and the terminal regains its height", async ({
   page,
 }) => {
+  const base = terminals[0]!;
+  const byHand = {
+    ...base,
+    id: "01a254bc-f780-7002-8002-5eed00000021",
+    title: "Claude Code",
+    title_user: "Claude Code",
+    position: 1,
+    shell: { program: "/bin/bash", args: [] },
+    accounts: [],
+    agent: undefined,
+    hand_session: { client: "claude_code" as const },
+  };
+  const lead = {
+    ...base,
+    id: "01a254bc-f780-7002-8002-5eed00000022",
+    title: "Lead",
+    title_user: "Lead",
+    position: 2,
+    agent: {
+      ...base.agent!,
+      role_id: leadRole,
+      client: "claude_code" as const,
+      state: "waiting_input" as const,
+    },
+  };
+  const tab = (id: string) =>
+    page.locator(`.project-terminals [role="tab"][data-terminal="${id}"]`);
   await page.setViewportSize({ width: 800, height: 600 });
-  await open(page, "en", "claude_code");
+  await open(page, "en", "claude_code", true, [byHand, lead]);
+  await tab(base.id).click();
+  await expect(tab(base.id)).toHaveAttribute("aria-selected", "true");
   await page.evaluate(() => document.fonts.ready);
   const screen = page.locator(".project-terminals .terminal-screen");
   const height = async () => (await screen.boundingBox())?.height;
@@ -873,6 +914,19 @@ test("the inserted line leaves on Close and on the agent's next turn, and the te
     await leave();
     await expect(attachments).toHaveCount(0);
     await expect.poll(height).toBe(idle);
+  }
+  // An agent's tab, a hand-started Claude Code, another agent's tab: each
+  // has one paperclip, and it opens the picker.
+  for (const id of [base.id, byHand.id, lead.id]) {
+    await tab(id).click();
+    await expect(tab(id)).toHaveAttribute("aria-selected", "true");
+    await expect(screen).toHaveAttribute("data-attachment", "attached");
+    await expect(attach).toBeEnabled();
+    await expect(page.locator(".terminal-attach-file")).toHaveCount(1);
+    const picker = page.waitForEvent("filechooser");
+    await attach.click();
+    await picker;
+    await expect(page.locator(".terminal-attach-file")).toHaveCount(1);
   }
   expect(
     await page.evaluate(
