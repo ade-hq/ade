@@ -127,27 +127,6 @@ pub(crate) enum PaysNow {
     Untold(Option<SignedOut>),
 }
 
-/// Why the client does not name the plan of the account.
-enum NotNamed {
-    SignedOut(SignInState),
-    Route(RouteFailure),
-}
-
-impl From<RouteFailure> for NotNamed {
-    fn from(cause: RouteFailure) -> Self {
-        Self::Route(cause)
-    }
-}
-
-impl From<NotNamed> for RouteFailure {
-    fn from(why: NotNamed) -> Self {
-        match why {
-            NotNamed::SignedOut(_) => Self::GiveUp(RecoveryEndReason::SignIn),
-            NotNamed::Route(cause) => cause,
-        }
-    }
-}
-
 /// Which end of a sign-in this is, if it is one.
 pub(crate) fn signed_out(state: SignInState) -> Option<SignedOut> {
     match state {
@@ -1505,15 +1484,31 @@ impl Service {
         let start = Start::Unpressed {
             renew_charges: false,
         };
-        let over = match self.plan_signed_in(row, cwd, env, start, whose) {
-            Ok(()) => return PaysNow::Plan,
+        // `payer_from_sign_in` is the one comparison of the client's sign-in with the account. It gives
+        // one refusal for every end of a sign-in, so which end it was is read here. The charge rule
+        // refuses nothing: the agent was started under the charges of this account.
+        let ended = self
+            .live_sign_in(row, cwd, start, false, None)
+            .and_then(|live| {
+                let Some((live, method)) = live else {
+                    return Ok(None);
+                };
+                let rule = ChargeRule::DeferToContinueGate;
+                match self.payer_from_sign_in(row, cwd, env, whose, rule, (&live, method)) {
+                    Ok(_) => Ok(None),
+                    Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)) => Ok(Some(live.state)),
+                    Err(cause) => Err(cause),
+                }
+            });
+        let over = match ended {
+            Ok(None) => return PaysNow::Plan,
             // A client that says nothing leaves open what it named before.
-            Err(NotNamed::Route(RouteFailure::Wait(_))) => return PaysNow::Untold(None),
+            Err(RouteFailure::Wait(_)) => return PaysNow::Untold(None),
             // After it has refused a sign-in, the client says no more than that nobody is signed in.
-            Err(NotNamed::SignedOut(state)) => signed_out(row.account.sign_in.state)
+            Ok(Some(state)) => signed_out(row.account.sign_in.state)
                 .filter(|stored| *stored == SignedOut::Expired)
                 .or_else(|| signed_out(state)),
-            Err(NotNamed::Route(RouteFailure::GiveUp(_))) => None,
+            Err(RouteFailure::GiveUp(_)) => None,
         };
         if self.payers(row, cwd, env).is_empty() {
             PaysNow::Untold(over)
