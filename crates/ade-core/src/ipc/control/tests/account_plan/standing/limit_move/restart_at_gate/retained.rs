@@ -809,6 +809,11 @@ impl QueuedTask {
     /// worker is stopped at the start bound with nowhere to go, and the task keeps its place with
     /// the limit and its time.
     async fn stopped_without_room() -> Self {
+        Self::stopped_without_room_and(false).await
+    }
+
+    /// `recovers`: the worker goes on by itself after a reset, switched on before the stop.
+    async fn stopped_without_room_and(recovers: bool) -> Self {
         let (mut queued, stopping) = Self::prepared_with((true, 98, false), "", |scene| {
             tests_hook::park_at("after gate reserves end", scene.id())
         })
@@ -817,6 +822,18 @@ impl QueuedTask {
             stopping.parks_within(BOUND),
             "the gate never chose to stop the idle worker"
         );
+        if recovers {
+            let scene = &mut queued.scene;
+            let saved = store(&scene.core)
+                .lock()
+                .unwrap()
+                .recovery_policy(scene.role_id())
+                .unwrap();
+            let policy = json!({"role_id": scene.role.id, "on_reboot": false, "on_crash": false,
+                "on_reset": true, "authority": "ade",
+                "expect_revision": saved.map_or(0, |policy| policy.revision)});
+            ok(&scene.owner.req("role.recovery.set", policy).await);
+        }
         let scene = &queued.scene;
         scene.pair.second.reading(&scene.core, 100, scene.reset);
         stopping.open();
@@ -1077,6 +1094,70 @@ async fn a_task_waits_on_when_the_lost_room_returns_on_the_other_account() {
     tokio::time::sleep(Duration::from_millis(4500)).await;
     queued.waits_stopped().await;
     queued.goes_out_on_its_own_account().await;
+}
+
+/// ADE-1143: the same stop for a worker that goes on by itself after a reset. Two things may then
+/// bring it back, the queue and the recovery, and where room returns on the other account only the
+/// recovery does. The brief reaches the worker once: with its start, or after a start that gave it
+/// a line. A letter to a worker that was brought back without a word would lie unread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_that_recovers_by_itself_gets_the_brief_once_where_room_returns_elsewhere() {
+    let mut queued = QueuedTask::stopped_without_room_and(true).await;
+    let scene = &queued.scene;
+    // Written later than every look before it, so the recovery's wait sees it.
+    std::thread::sleep(Duration::from_millis(2));
+    under_lock(&scene.core, || {
+        scene.pair.second.reading(&scene.core, 20, scene.reset);
+    });
+    let launch = scene
+        .core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("nothing started the stopped worker where room returned");
+    assert_resume(&launch, &scene.pair.second, &scene.role.launch);
+    let back = json!({"id": scene.role.terminal["id"], "generation": 2});
+    let state = wait("the adapter of the worker that is back", || {
+        adapter(&scene.core, &back)
+    })
+    .await;
+    assert_eq!(
+        state["prompt_passed"], true,
+        "the worker was brought back without a word: {:?}",
+        launch.args
+    );
+    let carries = |launch: &Launch| launch.args.iter().any(|arg| arg.contains(BOUND_BRIEF));
+    let mut briefs = usize::from(carries(&launch));
+    // The client takes the session up again and begins the turn of the line it was started with.
+    let mut peer = verified_claude(&scene.core, &back, &launch, true).await;
+    let prompt = json!({
+        "hook_event_name": "UserPromptSubmit", "session_id": launch.session,
+        "prompt": launch.args.last().unwrap(),
+    });
+    hook(&mut peer, &back, "UserPromptSubmit", prompt).await;
+
+    // Given once: `admitted_once` fails on a refusal, on a second handing out and on a start
+    // while this turn runs.
+    queued.admitted_once().await;
+    let (mut worker, _) = queued.scene.core.capability(&launch).await;
+    let inbox = worker
+        .req("mail.inbox", json!({"task_id": queued.task}))
+        .await;
+    let letters = ok(&inbox)["messages"].as_array().unwrap();
+    briefs += letters
+        .iter()
+        .filter(|letter| {
+            letter["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(BOUND_BRIEF))
+        })
+        .count();
+    assert_eq!(
+        briefs, 1,
+        "the brief must reach the worker once: {:?} {inbox}",
+        launch.args
+    );
+    assert_eq!(queued.scene.generations(), [1, 2]);
+    drop(peer);
 }
 
 /// ADE-1143: the move that the queue made for the task gives up, since the moved worker never
