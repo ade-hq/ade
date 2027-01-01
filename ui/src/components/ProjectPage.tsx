@@ -43,7 +43,6 @@ import {
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import { createSingleStartSelection } from "../core/start-selection";
-import { startWaitingRole } from "../core/waiting-launch";
 import {
   AgentIdle,
   AgentLimits,
@@ -551,30 +550,49 @@ export function ProjectPage(props: {
           host.openRole(roleId);
           return;
         }
-        // The row becomes the agent's row once its tab comes.
-        const cancelFocus = focusWhen(() => {
-          const tab = roster
-            .terminals()
-            .find((terminal) => terminal.agent?.role_id === roleId);
-          return tab
-            ? article?.querySelector<HTMLElement>(
-                `[data-opener="roster:${CSS.escape(tab.id)}"]`,
-              )
-            : null;
-        }, 10000);
         const start = article?.querySelector<HTMLButtonElement>(
-          `[data-role-key="${CSS.escape(role.key)}"] button[data-waiting-start="legacy-account"]`,
+          `[data-role-key="${CSS.escape(role.key)}"] button[data-waiting-start]`,
         );
         if (
-          start &&
-          !start.disabled &&
-          start.getAttribute("aria-disabled") !== "true" &&
-          isRendered(start)
+          !start ||
+          start.disabled ||
+          start.getAttribute("aria-disabled") === "true" ||
+          !isRendered(start)
         ) {
-          start.click();
+          host.openRole(roleId);
           return;
         }
-        startWaitingRole(terminals, role, cancelFocus);
+        const before = terminals.currentLaunchAttempt();
+        start.click();
+        const attempt = terminals.currentLaunchAttempt();
+        if (
+          attempt === before ||
+          attempt?.op !== "agent.start" ||
+          attempt.args.role.key !== role.key
+        ) {
+          host.openRole(roleId);
+          return;
+        }
+        const connected = core?.terminalClient();
+        focusWhen(() => {
+          if (
+            !article?.isConnected ||
+            !props.active ||
+            tabs.selected() !== "agents" ||
+            core?.terminalClient() !== connected ||
+            terminals.currentLaunchAttempt() !== attempt ||
+            attempt.startedTerminal === null
+          )
+            return false;
+          const started = attempt.startedTerminal;
+          if (!started) return;
+          const tab = roster.terminals().find(({ id }) => id === started.id);
+          if (!tab || tab.generation < started.generation) return;
+          if (tab.generation > started.generation) return false;
+          return article.querySelector<HTMLElement>(
+            `[data-opener="roster:${CSS.escape(started.id)}"]`,
+          );
+        }, null);
       });
     },
     openRole(roleId) {

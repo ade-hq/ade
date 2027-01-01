@@ -679,7 +679,7 @@ function WaitingRow(props: {
               type="button"
               class="ov-button"
               ref={requireFreshEnter}
-              data-waiting-start={launch.resolved() ? "legacy-account" : ""}
+              data-waiting-start=""
               disabled={props.controls.busy()}
               // The way to the role focuses this button once, maybe before the
               // name is in, and a disabled one takes no focus.
