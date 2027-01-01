@@ -9,6 +9,8 @@ use crate::wire::{common::Principal, tasks::TaskHolder};
 mod no_checks_tests;
 mod opening;
 mod review_parts;
+#[path = "tests/task_step.rs"]
+mod task_step;
 
 const ORIGIN: &str = "https://github.com/ade-hq/ade.git";
 
