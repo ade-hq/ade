@@ -4,7 +4,7 @@
 use std::{
     collections::BTreeSet,
     fs,
-    path::{Path, PathBuf},
+    path::{MAIN_SEPARATOR_STR, Path, PathBuf},
     sync::Arc,
 };
 
@@ -21,7 +21,7 @@ use ade_core::homes::{
     snapshot,
     source::RefusedWhy,
 };
-use ade_platform::{Paths, fake::test_paths, fixture_fs};
+use ade_platform::{HostOs, Paths, fake::test_paths, fixture_fs, host_os};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -172,18 +172,44 @@ fn run(
     )
 }
 
-/// The targets as the root-relative text of their canonical identity.
-fn shown(projection: &Projection, root: &Path) -> BTreeSet<String> {
-    let root = root.to_string_lossy().into_owned();
+/// The canonical form of `path` the engine names its targets by: on Windows without the `\\?\`
+/// prefix that `std::fs::canonicalize` gives the test's folders.
+fn canonical_text(machine: &Machine, path: &Path) -> String {
+    machine
+        .fs
+        .canonicalize(path)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The targets as the root-relative text of their canonical identity, in the platform's own
+/// separators; compare them with `native_set`.
+fn shown(machine: &Machine, projection: &Projection, root: &Path) -> BTreeSet<String> {
+    let root = canonical_text(machine, root);
     projection
         .targets
         .iter()
-        .map(|target| target.id.to_string().replace(&root, ""))
+        .map(|target| {
+            let id = target.id.to_string();
+            id.strip_prefix(&root)
+                .unwrap_or_else(|| panic!("{id} is not under {root}"))
+                .to_owned()
+        })
         .collect()
 }
 
-fn set(items: &[&str]) -> BTreeSet<String> {
-    items.iter().map(|item| (*item).to_owned()).collect()
+/// A path written with `/`, in the platform's own separator. A key path after ` [` stays as
+/// written. A label that mixes separators never equals the result on Windows.
+fn native(label: &str) -> String {
+    match label.split_once(" [") {
+        Some((path, key)) => format!("{} [{key}", path.replace('/', MAIN_SEPARATOR_STR)),
+        None => label.replace('/', MAIN_SEPARATOR_STR),
+    }
+}
+
+fn native_set(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|item| native(item)).collect()
 }
 
 #[test]
@@ -203,8 +229,8 @@ fn a_claude_created_home_gets_exactly_the_rows_of_2_1() {
     .unwrap();
 
     assert_eq!(
-        shown(&projection, &home.root),
-        set(&[
+        shown(&machine, &projection, &home.root),
+        native_set(&[
             "/CLAUDE.md",
             "/rules/second.md",
             "/skills/demo",
@@ -223,17 +249,24 @@ fn a_claude_created_home_gets_exactly_the_rows_of_2_1() {
         .iter()
         .find(|target| target.kind == TargetKind::Dir)
         .unwrap();
+    // The files are written with the default mode; Windows files have no permission bits, so
+    // the platform reads 0 there (`ade_platform::permission_bits`).
+    let mode = if host_os() == HostOs::Windows {
+        0
+    } else {
+        0o644
+    };
     assert_eq!(
         skill.hash,
         hashing::dir_hash(&[
             hashing::FileDigest {
                 path: "SKILL.md".into(),
-                mode: 0o644,
+                mode,
                 sha256: hashing::sha256_hex(b"---\nname: demo\n---\nbody\n"),
             },
             hashing::FileDigest {
                 path: "helper.sh".into(),
-                mode: 0o644,
+                mode,
                 sha256: hashing::sha256_hex(b"echo x\n"),
             },
         ])
@@ -284,8 +317,8 @@ fn opencode2_projects_skills_and_rules_into_the_accounts_config() {
     )
     .unwrap();
     assert_eq!(
-        shown(&projection, &home.root),
-        set(&[
+        shown(&machine, &projection, &home.root),
+        native_set(&[
             "/config/opencode/AGENTS.md",
             "/config/opencode/memories/style.md",
             "/config/opencode/skills/demo",
@@ -336,8 +369,8 @@ fn a_whole_mcp_servers_key_in_the_plan_becomes_one_target_per_server() {
     let projection = run(&machine, Client::Codex, &scratch, &plan, &home, &consent()).unwrap();
 
     assert_eq!(
-        shown(&projection, &home.root),
-        set(&[
+        shown(&machine, &projection, &home.root),
+        native_set(&[
             "/AGENTS.md",
             "/skills/demo",
             "/config.toml [mcp_servers.alpha]",
@@ -383,8 +416,8 @@ fn whole_file_outputs_yield_exactly_the_keys_of_their_rows() {
     )
     .unwrap();
     assert_eq!(
-        shown(&projection, &home.root),
-        set(&[
+        shown(&machine, &projection, &home.root),
+        native_set(&[
             "/QWEN.md",
             "/settings.json [mcpServers.alpha]",
             "/settings.json [hooks]"
@@ -454,21 +487,21 @@ fn whole_file_outputs_yield_exactly_the_keys_of_their_rows() {
         },
     )
     .unwrap();
-    let home = machine.home().to_string_lossy().into_owned();
+    let home = canonical_text(&machine, &machine.home());
     let scopes: BTreeSet<String> = projection
         .targets
         .iter()
         .map(|target| {
-            format!(
-                "{} {}",
-                target.id.to_string().replace(&home, ""),
-                target.scope.name()
-            )
+            let id = target.id.to_string();
+            let below = id
+                .strip_prefix(&home)
+                .unwrap_or_else(|| panic!("{id} is not under {home}"));
+            format!("{below} {}", target.scope.name())
         })
         .collect();
     assert_eq!(
         scopes,
-        set(&[
+        native_set(&[
             "/.gemini/GEMINI.md user_shared",
             "/.gemini/config/rules/second.md user_shared",
             "/.gemini/antigravity-cli/skills/demo adopted_home",
@@ -826,7 +859,11 @@ fn a_target_the_active_manifest_lists_but_the_output_lacks_becomes_a_deletion() 
     )
     .unwrap();
     assert_eq!(second.deletions.len(), 1);
-    assert!(second.deletions[0].path.ends_with("rules/retired.md"));
+    assert!(
+        second.deletions[0]
+            .path
+            .ends_with(&native("rules/retired.md"))
+    );
 }
 
 /// Writes a projection into a fake created home the way S11-b will, to give the drift check live
@@ -968,7 +1005,7 @@ fn drift_check_agrees_with_the_manifest_and_reports_what_changed() {
         report
             .findings
             .iter()
-            .find(|finding| finding.target.to_string().contains(suffix))
+            .find(|finding| finding.target.to_string().contains(&native(suffix)))
             .unwrap_or_else(|| panic!("no finding for {suffix}"))
     };
     assert_eq!(by_path("rules/second.md").drift, DriftKind::Changed);
@@ -990,7 +1027,7 @@ fn drift_check_agrees_with_the_manifest_and_reports_what_changed() {
     let finding = report
         .findings
         .iter()
-        .find(|finding| finding.target.path.ends_with("rules/second.md"))
+        .find(|finding| finding.target.path.ends_with(&native("rules/second.md")))
         .unwrap();
     assert_eq!(finding.drift, DriftKind::Removed);
     assert_eq!(finding.links.len(), 1);
@@ -1015,7 +1052,7 @@ fn an_env_file_and_a_link_in_a_skill_directory_pause_it_by_name_and_are_never_op
     assert_eq!(report.state, State::Paused);
     assert_eq!(report.findings.len(), 1);
     let finding = &report.findings[0];
-    assert!(finding.target.path.ends_with("skills/demo"));
+    assert!(finding.target.path.ends_with(&native("skills/demo")));
     assert_eq!(finding.drift, DriftKind::Blocked);
     assert_eq!(
         finding
@@ -1312,7 +1349,7 @@ fn find<'a>(
         .unwrap()
         .targets
         .iter()
-        .find(|target| target.id.to_string().ends_with(suffix))
+        .find(|target| target.id.to_string().ends_with(&native(suffix)))
         .unwrap_or_else(|| panic!("no target {suffix} in {home:?}"))
 }
 
@@ -1596,7 +1633,7 @@ fn what_ade_already_owns_is_reported_as_ours() {
             target
                 .id
                 .to_string()
-                .ends_with("/.claude.json [mcpServers]")
+                .ends_with(&native("/.claude.json [mcpServers]"))
         })
         .expect("the server map");
     assert_ne!(map.owner, Owner::Ade);
@@ -1813,7 +1850,7 @@ fn the_snapshot_copies_what_rulesync_defines_through_the_guard_and_lists_what_it
     };
     assert_eq!(
         copied,
-        set(&[
+        native_set(&[
             "mcp.jsonc",
             "rules/overview.md",
             "skills/demo/SKILL.md",
@@ -1889,19 +1926,22 @@ fn the_snapshot_copies_what_rulesync_defines_through_the_guard_and_lists_what_it
 
     // The file-access trace: no credential file, no link, no folder Rulesync does not define and
     // not his hooks file was opened.
+    // The snapshot reads through the canonical form of the tree (1.6).
+    let root = canonical_text(&machine, &tree);
     let opened: BTreeSet<String> = traced
         .opened()
         .iter()
         .map(|path| {
-            path.strip_prefix(&tree)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
+            let text = path.to_string_lossy();
+            text.strip_prefix(&root)
+                .and_then(|below| below.strip_prefix(MAIN_SEPARATOR_STR))
+                .unwrap_or_else(|| panic!("{text} is not under {root}"))
+                .to_owned()
         })
         .collect();
     assert_eq!(
         opened,
-        set(&[
+        native_set(&[
             "mcp.jsonc",
             "rules/loop.md",
             "rules/overview.md",
@@ -2012,7 +2052,7 @@ fn an_unselected_linked_target_is_reported_and_never_stops_the_projection() {
         .filter(|candidate| candidate.link)
         .collect();
     assert_eq!(linked.len(), 1);
-    assert!(linked[0].id.path.ends_with("/shared-skills/demo"));
+    assert!(linked[0].id.path.ends_with(&native("/shared-skills/demo")));
     assert!(preview.left_to_writer.len() > 1);
 
     // The owner hands over the other targets: they go ahead, the linked one stays reported.
@@ -2415,7 +2455,12 @@ fn a_project_output_inside_a_registered_home_stays_in_the_report() {
             .unwrap()
             .targets
             .iter()
-            .find(|target| target.id.to_string().ends_with("/.mcp.json [mcpServers]"))
+            .find(|target| {
+                target
+                    .id
+                    .to_string()
+                    .ends_with(&native("/.mcp.json [mcpServers]"))
+            })
             .map(|target| target.owner)
     };
     // A file with `global: true` and no input root is global: its output roots do not apply.
@@ -2458,7 +2503,7 @@ fn an_unselected_dangling_link_is_reported_and_the_other_targets_go_ahead() {
         .filter(|candidate| candidate.link)
         .collect();
     assert_eq!(dangling.len(), 1);
-    assert!(dangling[0].id.path.ends_with("/skills/demo"));
+    assert!(dangling[0].id.path.ends_with(&native("/skills/demo")));
 
     // The independent targets the owner hands over still project; the linked one stays reported.
     let handovers = preview
