@@ -1,0 +1,204 @@
+name: ADE-1255 stop order proof
+
+on:
+  push:
+    branches: [real/ade-1255-stop-order-red]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  PROOF_BASE: 89d1ad2bcc898a983331d81ea4b49248e715ce7f
+
+jobs:
+  types:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    defaults: &defaults
+      run:
+        shell: bash
+    strategy: &arms
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025]
+        features: [sandbox, "test-loopback,sandbox"]
+    steps:
+      - &lf
+        name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &verify
+        name: Check the proof base and public content
+        run: |
+          test "$(git rev-parse HEAD^)" = "$PROOF_BASE"
+          test "$(git diff --name-only "$PROOF_BASE" HEAD)" = .github/workflows/ade-1255-stop-order.yml
+          node scripts/check-public.mjs
+      - &linux
+        name: Install pinned Bun, the build libraries and a user bus
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build user-bus
+      - &windows
+        name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &assets
+        name: Install locked dependencies and build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - &temp
+        name: Put the files of the Windows tests on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - &force
+        name: Arrange the named case order
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            platform=windows
+            case=ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::gate_restart_tells_once_after_the_choice_is_interrupted
+          else
+            platform=linux
+            case=ipc::control::tests::account_plan::failed_answers::launch_roads::a_limit_move_leaves_out_antigravity_with_credits_on
+          fi
+          printf 'CASE=%s\n' "$case" >> "$GITHUB_ENV"
+          node --input-type=module - "$platform" red <<'ADE1255'
+          // ADE-1255 disposable proof only. Run from a fresh checkout of the selected tree.
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { strict as assert } from 'node:assert';
+
+          const [platform, arm] = process.argv.slice(2);
+          assert(['linux', 'windows'].includes(platform));
+          assert(['red', 'green'].includes(arm));
+          const linux = platform === 'linux';
+          const path = linux ? 'crates/ade-core/src/ipc/control/tests/account_plan/failed_answers/launch_roads.rs' : 'crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate.rs';
+          const name = linux ? 'a_limit_move_leaves_out_antigravity_with_credits_on' : 'gate_restart_tells_once_after_the_choice_is_interrupted';
+          const source = readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
+          const start = source.indexOf('async fn ' + name + '() {');
+          const end = source.indexOf('\n}', start);
+          assert(start >= 0 && end > start);
+          let test = source.slice(start, end);
+          function replace(from, to) {
+              assert.equal(test.split(from).length, 2, from);
+              test = test.replace(from, to);
+          }
+          const guard = `    struct Release(std::sync::Arc<crate::pty::tests_hook::Gate>);
+              impl Drop for Release {
+                  fn drop(&mut self) {
+                      self.0.open();
+                  }
+              }
+          `;
+          if (linux) {
+              const startMove = '    team.reaches_limit(&core);';
+              replace(startMove, guard + `    let held = Release(crate::pty::tests_hook::park_at(
+                  "before gate settles the stop",
+                  terminal["id"].as_str().unwrap(),
+              ));
+          ` + startMove);
+              const features = '    let features = [FEATURES, &["limit_goes_on"]].concat();';
+              replace(features, `    assert!(held.0.parks_within(BOUND));
+              assert!(core.service().pty.gate_moves(terminal["id"].as_str().unwrap()));
+              eprintln!("ADE-1255 no_account recorded, move still held");
+          ` + features);
+              const read = '.req("terminal.list", json!({"project_id":team.project}))\n        .await;';
+              const firstRead = /\.req\("terminal\.list",\s*json!\(\{"project_id":\s*team\.project\}\)\)\s*\.await;/;
+              const request = test.match(firstRead)?.[0] ?? read;
+              replace(request, request + `
+              if core.service().pty.gate_moves(terminal["id"].as_str().unwrap()) {
+                  eprintln!("ADE-1255 first terminal.list returned while held");
+                  held.0.open();
+              }`);
+          } else {
+              const reopen = '    scene.reopen_and_listen().await;\n    scene.stays(&[1]).await;';
+              // Only the first restart has an interrupted choice.
+              assert.equal(test.split(reopen).length, 3);
+              test = test.replace(reopen, guard + `    scene.listen_in_english();
+              let id = scene.id().to_owned();
+              let (send, receive) = mpsc::sync_channel(1);
+              scene.core.restart_with(move |service| {
+                  park_gate_checks(service);
+                  service.notifications.test_capture(service);
+                  send.send(service.pty.park_gate_restart_of(&id)).unwrap();
+              });
+              let held = Release(receive.recv_timeout(BOUND).unwrap());
+              scene.owner = scene.core.owner().await;
+              assert!(held.0.parks_within(BOUND));
+              assert!(store(&scene.core).lock().unwrap().gate_continuation_claimed(scene.id(), 1).unwrap());
+              assert!(scene.core.service().gate_restart_held(scene.id(), 1));
+              eprintln!("ADE-1255 core claimed generation 1, held before choice");
+              scene.stays(&[1]).await;`);
+              const tick = '    scene.core.service().test_tick_gate_restarts();';
+              const release = `    eprintln!("ADE-1255 release core before manual tick");
+              drop(held);
+          `;
+              if (arm === 'red') {
+                  replace(tick, tick + `
+              eprintln!("ADE-1255 manual tick returned while core held");
+              drop(held);`);
+              } else {
+                  const wait = '    wait("the core settles the interrupted gate stop", || {';
+                  replace(wait, release + wait);
+                  replace(tick, `    eprintln!("ADE-1255 core settled before manual tick");
+          ` + tick);
+              }
+          }
+          writeFileSync(path, source.slice(0, start) + test + source.slice(end));
+          ADE1255
+          git diff --check
+      - name: Compile the forced cases with Clippy
+        run: cargo clippy --locked -p ade-core --features "${{ matrix.features }}" --tests -- --cap-lints warn
+
+  reproduce:
+    needs: types
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults: *defaults
+    strategy: *arms
+    steps:
+      - *lf
+      - *checkout
+      - *node
+      - *verify
+      - *linux
+      - *windows
+      - *assets
+      - *temp
+      - *force
+      - name: Reproduce the original failure under the forced order
+        run: |
+          set +e
+          cargo test --locked -p ade-core --features "${{ matrix.features }}" --lib "$CASE" -- --exact --nocapture 2>&1 | tee proof.log
+          result=${PIPESTATUS[0]}
+          set -e
+          test "$result" = 101
+          grep -Fx "test $CASE ... FAILED" proof.log
+          grep -F 'test result: FAILED. 0 passed; 1 failed; 0 ignored;' proof.log
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            grep -F 'ADE-1255 core claimed generation 1, held before choice' proof.log
+            grep -F 'ADE-1255 manual tick returned while core held' proof.log
+            grep -F 'restart_at_gate.rs:' proof.log
+            grep -E '^ *left: .*after the reset at' proof.log
+            grep -E '^ *right: .*when there is room' proof.log
+          else
+            grep -F 'ADE-1255 no_account recorded, move still held' proof.log
+            grep -F 'ADE-1255 first terminal.list returned while held' proof.log
+            grep -F 'launch_roads.rs:' proof.log
+            grep -E '^ *left: Null' proof.log
+            grep -E '^ *right: (Bool\()?false' proof.log
+          fi
