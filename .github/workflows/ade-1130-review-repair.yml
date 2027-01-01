@@ -1,0 +1,83 @@
+name: ADE-1130 review repair proof
+
+on:
+  push:
+    branches: [real/ade-1130-review-repair]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  proof:
+    name: Review repair proof (${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [unassigned-picker, stale-picker, shown-task, operation-retry]
+    env:
+      ARM: ${{ matrix.arm }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify and select the proof revision
+        run: |
+          set -euo pipefail
+          proof=fa2ecf09274c91fb8e0a3629ca2abe9f1deb6f5f
+          picker=cf0cd3bdbc5f7e188386a1b42ad39032b45bb5f8
+          test "$(git rev-parse HEAD~2)" = "$proof"
+          test "$(git rev-parse HEAD^)" = "$picker"
+          test "$(git diff --name-only "$picker" HEAD)" = .github/workflows/ade-1130-review-repair.yml
+          target=$proof
+          if [[ "$ARM" == stale-picker ]]; then target=$picker; fi
+          git switch --detach "$target"
+          test "$(git rev-parse HEAD)" = "$target"
+          node scripts/check-public.mjs
+      - name: Install pinned tools and Linux libraries
+        run: |
+          if [[ "$ARM" == operation-retry ]]; then
+            bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+          else
+            bash scripts/ci/hosted-setup.sh bun
+          fi
+      - run: bun install --frozen-lockfile
+      - name: Run the task visibility unit case
+        if: matrix.arm == 'shown-task'
+        run: >-
+          bun run test:ui ui/src/team/core-team-source.test.ts
+          -t 'a shown task that counts by another'
+      - name: Build web assets
+        if: matrix.arm != 'shown-task'
+        run: bun run build
+      - name: Run the task picker browser case
+        if: matrix.arm == 'unassigned-picker' || matrix.arm == 'stale-picker'
+        run: |
+          set -euo pipefail
+          bash scripts/browser-e2e.sh --pull-image
+          bun run e2e:browser --project=chromium --workers=1 ui/e2e/strictness.spec.ts \
+            -g 'the step of a task that nobody holds yet is chosen on its page and stands in the list'
+      - name: Run the same-operation receipt guard
+        if: matrix.arm == 'operation-retry'
+        run: |
+          set -euo pipefail
+          bash scripts/ci/tests-in-memory.sh
+          cargo test --locked -p ade-core --lib --features sandbox \
+            the_same_command_after_the_yes_reads_the_step_and_asks_nobody -- --nocapture |
+            tee "$RUNNER_TEMP/receipt-guard.log"
+          rg -q 'test .*the_same_command_after_the_yes_reads_the_step_and_asks_nobody \.\.\. ok' \
+            "$RUNNER_TEMP/receipt-guard.log"
