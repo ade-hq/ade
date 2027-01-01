@@ -884,6 +884,135 @@ async fn a_queued_dispatch_starts_nobody_in_a_paused_project() {
     );
 }
 
+/// ADE-1246: a return waits for the person's yes, and the person starts the stopped worker
+/// meanwhile. The queue then finds a later generation of the worker, busy in a turn. The return is
+/// not refused, and it is not sent on as a letter, which would ask nobody: it stays queued with its
+/// card open. After the yes and the end of that turn it starts the worker with the brief, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_return_that_waits_for_the_yes_is_not_sent_past_it_to_a_worker_the_person_started() {
+    const BRIEF: &str = "Run the second attempt with the full count";
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let mut work = planner.returned_worker(&core, &mut owner, "worker").await;
+    let id = Uuid::now_v7();
+    work.queue(&mut planner.lead_client, id, BRIEF).await;
+    work.end_turn().await;
+    let lead = planner.lead["role"]["id"].clone();
+    let card = pending_dispatch(&mut owner, &planner.project, &work.task, &lead).await;
+    assert!(
+        core.launches.try_recv().is_err(),
+        "the worker started before the yes"
+    );
+
+    // The person starts the stopped worker, and it is in a turn when the queue looks.
+    mutate(
+        &mut owner,
+        "agent.relaunch",
+        json!({
+            "role_id":work.worker["role"]["id"],
+            "expect_generation":work.worker["terminal"]["generation"],
+            "session":"resume",
+            "account_id":planner.account, "expect_account_id":planner.account,
+            "wait_ms":1,
+        }),
+    )
+    .await;
+    let started = core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the person's start of the stopped worker");
+    assert!(
+        !started.args.iter().any(|arg| arg.contains(BRIEF)),
+        "the person's start took the return before the yes: {:?}",
+        started.args
+    );
+    let mut again = work.worker.clone();
+    again["terminal"]["generation"] = json!(2);
+    let mut peer = claude_peer(&core, &started, &again).await;
+    let typed = json!({"prompt":"Check the dates first"});
+    hook(
+        &mut peer,
+        &again,
+        &started.session,
+        "UserPromptSubmit",
+        typed,
+    )
+    .await;
+
+    // Several looks of the queue, which comes by twice a second.
+    let began = std::time::Instant::now();
+    while began.elapsed() < Duration::from_millis(2000) {
+        let task = detail(&mut owner, &work.task).await;
+        let entry = queue_entry(&task, id);
+        assert_eq!(
+            entry["state"], "queued",
+            "the return left the queue before the yes: {entry}"
+        );
+        assert!(entry.get("assignment_id").is_none(), "{entry}");
+        assert_eq!(work_assignments(&task).len(), 1, "{task}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let cards = owner
+        .req(
+            "control.approval.list",
+            json!({"project_id":planner.project}),
+        )
+        .await;
+    let open = ok(&cards)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["id"] == card)
+        .expect("the card of the return");
+    assert_eq!(open["state"], "pending", "{cards}");
+    let mail = owner
+        .req(
+            "mail.list",
+            json!({
+                "project_id":planner.project,
+                "holder":{"kind":"role","role_id":work.worker["role"]["id"]},
+            }),
+        )
+        .await;
+    let sent_on = ok(&mail)["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|letter| {
+            letter["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(BRIEF))
+        })
+        .count();
+    assert_eq!(
+        sent_on, 0,
+        "the return went on as a letter before the yes: {mail}"
+    );
+    assert!(
+        core.launches.try_recv().is_err(),
+        "the return started the worker before the yes"
+    );
+
+    assert_eq!(
+        decide_dispatch(&mut owner, &card, "approve").await["state"],
+        "approved"
+    );
+    end_turn(&mut peer, &again, &started).await;
+    let resumed = core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the return never started the worker after the yes and the end of its turn");
+    assert_resume(&started, &resumed, BRIEF);
+    let task = settled(&mut owner, &work.task, id, "admitted").await;
+    assert_eq!(work_assignments(&task).len(), 2, "{task}");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        core.launches.try_recv().is_err(),
+        "the return started the worker twice"
+    );
+}
+
 /// ADE-1143: a task sent back to a worker whose account stands at the start bound, below the
 /// project's own threshold.
 mod at_the_bound {
