@@ -84,6 +84,15 @@ const folders = {
   paths: [1, 2, 3].map((n) => `/projects/.worktrees/payments/task-${n}`),
 };
 
+/** A read the page asked: which request of which core, and how it was answered. */
+type Asked = { id: number; core: string; ok?: boolean };
+
+/**
+ * A kept answer given to its connection after that connection's end: to which
+ * request, and what the connection threw at it, if anything.
+ */
+type Given = { id: number; refused: string | null };
+
 type Restart = {
   /** The core says that it stops, and no other answers yet. */
   stop: () => void;
@@ -94,10 +103,12 @@ type Restart = {
   /** How many answers are kept back. */
   kept: () => number;
   /**
-   * The kept answers come, each on the connection that was asked. For after
-   * that connection's end.
+   * The kept answers come, each on the connection that was asked, and what
+   * became of each is said. For after that connection's end.
    */
-  late: () => void;
+  late: () => Given[];
+  /** Every `read` the page asked, in order, with its answer once it has one. */
+  reads: () => Asked[];
 };
 
 /**
@@ -110,8 +121,8 @@ type Restart = {
  * With `folders`, every list of worktrees the core sends has these folders of
  * the project beside its main one: the fake core knows main folders only.
  *
- * With `read`, the answers to that operation can be kept back on a connection
- * and given to it after its end.
+ * With `read`, every request of that operation is noted with its answer, and
+ * its answers can be kept back on a connection and given to it after its end.
  */
 function restartable(names: {
   first: string;
@@ -144,17 +155,30 @@ function restartable(names: {
   let keeping = false;
   /** The requests of this connection whose answers are kept back. */
   const awaited = new Set<number>();
-  const kept: (() => void)[] = [];
-  /** Whether this text frame answers one of those requests. */
-  const answersKept = (body: Uint8Array) => {
-    if (!awaited.size || body[0] !== 0) return false;
+  const kept: (() => Given)[] = [];
+  const reads: Asked[] = [];
+  /**
+   * The request of `read` that this text frame answers, if it answers one:
+   * the answer is noted, and whether it is one to keep back is said.
+   */
+  const answered = (body: Uint8Array) => {
+    if (!names.read || body[0] !== 0) return undefined;
     const frame = JSON.parse(decoder.decode(body.subarray(1))) as {
       t?: string;
       id?: number;
+      ok?: boolean;
     };
-    return (
-      frame.t === "res" && frame.id !== undefined && awaited.delete(frame.id)
-    );
+    const { id } = frame;
+    if (frame.t !== "res" || id === undefined) return undefined;
+    // The latest such request of this core: each core counts from one.
+    const read = reads
+      .filter(
+        (each) => each.id === id && each.core === name && each.ok === undefined,
+      )
+      .pop();
+    if (!read) return undefined;
+    read.ok = frame.ok === true;
+    return { id, keep: awaited.delete(id) };
   };
   /** A text frame that names the core `to` where it named `from`. */
   const renamed = (body: Uint8Array, from: string, to: string) => {
@@ -206,13 +230,18 @@ function restartable(names: {
         return;
       }
       const body = renamed(listed(message), names.first, name);
-      if (answersKept(message)) {
+      const answer = answered(message);
+      if (answer?.keep) {
         gap++;
         kept.push(() => {
           try {
             callback({ index: next++, message: body });
-          } catch {
-            // A connection that has ended may refuse what comes after.
+            return { id: answer.id, refused: null };
+          } catch (error) {
+            return {
+              id: answer.id,
+              refused: error instanceof Error ? error.message : String(error),
+            };
           }
         });
         return;
@@ -238,13 +267,15 @@ function restartable(names: {
       await started;
       goodbye = goodbyes.get((args as { channel: { id: number } }).channel.id);
     }
-    if (keeping && command === "core_send" && args instanceof Uint8Array) {
+    if (names.read && command === "core_send" && args instanceof Uint8Array) {
       const asked = JSON.parse(decoder.decode(args.subarray(1))) as {
         op?: string;
         id?: number;
       };
-      if (asked.op === names.read && asked.id !== undefined)
-        awaited.add(asked.id);
+      if (asked.op === names.read && asked.id !== undefined) {
+        reads.push({ id: asked.id, core: name });
+        if (keeping) awaited.add(asked.id);
+      }
     }
     return invoke(
       command,
@@ -271,19 +302,20 @@ function restartable(names: {
       keeping = true;
     },
     kept: () => kept.length,
-    late: () => {
-      for (const give of kept.splice(0)) give();
-    },
+    late: () => kept.splice(0).map((give) => give()),
+    reads: () => reads,
   };
   Object.assign(window, { ADE_RESTART: restart });
 }
 
-const core = (page: Page, step: keyof Restart) =>
+const core = <Step extends keyof Restart>(page: Page, step: Step) =>
   page.evaluate(
     (name) =>
-      (window as unknown as { ADE_RESTART: Restart }).ADE_RESTART[name](),
-    step,
-  );
+      (window as unknown as { ADE_RESTART: Restart }).ADE_RESTART[
+        name as keyof Restart
+      ](),
+    step as keyof Restart,
+  ) as Promise<ReturnType<Restart[Step]>>;
 
 /** The page has drawn whatever it was given. */
 const drawn = (page: Page) =>
@@ -503,18 +535,9 @@ test(
     await page.addInitScript(() =>
       localStorage.setItem("ade.ui.language.v1", "ru"),
     );
-    await addLateAnswers(page);
-    // From the page's load the core knows a share of the role's account.
-    await page.addInitScript(
-      ({ op, result }) => {
-        (
-          window as unknown as {
-            ADE_LATE_ANSWERS: { results: Record<string, object> };
-          }
-        ).ADE_LATE_ANSWERS.results[op] = result;
-      },
-      { op: read, result: share(40) },
-    );
+    // The read is held from the page's load by the script that makes the store
+    // of late answers, so its first answer is the one this case gives it.
+    await addLateAnswers(page, read);
     await addControlCore(page, {
       available: true,
       approvals: [],
@@ -554,19 +577,16 @@ test(
     ).toBeVisible();
     await expect(banner).toHaveCount(0);
     await expect(state).toHaveText(text.live);
+    await answerIsLate(page);
+    await answerWith(page, read, share(40));
+    await releaseAnswers(page);
     await expect(line).toHaveText(text.share(40));
 
     // A read of the old connection whose answer does not come before its end.
     await answerWith(page, read, share(55));
     await core(page, "keep");
     await readAgain();
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          (window as unknown as { ADE_RESTART: Restart }).ADE_RESTART.kept(),
-        ),
-      )
-      .toBeGreaterThan(0);
+    await expect.poll(() => core(page, "kept")).toBeGreaterThan(0);
 
     // The core restarts, and the new one leaves the read without an answer.
     await core(page, "stop");
@@ -587,8 +607,14 @@ test(
       .soft(line, "no share is shown while the new core's read waits")
       .toHaveCount(0);
 
-    // The old connection's answer comes now, long after its end.
-    await core(page, "late");
+    // The old connection's answers come now, long after its end: every one
+    // that was kept, and the ended connection lets each go without a word
+    // (`carriers.ts`: a closed bridge returns before it reads a frame).
+    const keptBack = await core(page, "kept");
+    const given = await core(page, "late");
+    expect(given.length).toBeGreaterThan(0);
+    expect(given).toHaveLength(keptBack);
+    expect(given.map(({ refused }) => refused)).toEqual(given.map(() => null));
     await drawn(page);
     await expect
       .soft(line, "a late answer of the old connection shows no share")
@@ -603,15 +629,22 @@ test(
       .soft(line, "the new core's answer is shown")
       .toHaveText(text.share(60));
 
-    // The core refuses the next read.
+    // The core refuses the next read: every request of it that the page now
+    // sends is answered, and answered by an error.
     await page.evaluate((op) => {
       (
         window as unknown as { ADE_LATE_ANSWERS: { refused?: string[] } }
       ).ADE_LATE_ANSWERS.refused = [op];
     }, read);
-    const answeredLast = await answered();
+    const readBefore = (await core(page, "reads")).length;
     await readAgain();
-    await expect.poll(answered).toBeGreaterThan(answeredLast);
+    await expect(async () => {
+      const refused = (await core(page, "reads")).slice(readBefore);
+      expect(refused.length).toBeGreaterThan(0);
+      expect(refused.map(({ id, ok }) => ({ id, ok }))).toEqual(
+        refused.map(({ id }) => ({ id, ok: false })),
+      );
+    }).toPass({ timeout: 15_000 });
     await drawn(page);
     await expect.soft(line, "a failed read leaves no share").toHaveCount(0);
     await expect(banner).toHaveCount(0);
