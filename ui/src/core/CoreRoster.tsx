@@ -105,6 +105,12 @@ export function rosterTone(
   terminal: Common_Terminal,
   recovery?: Common_RoleRecovery,
 ): Tone {
+  if (terminal.key_sign_in_refusal)
+    return waitsForDecision(terminal)
+      ? "warn"
+      : terminal.state === "lost"
+        ? "danger"
+        : "muted";
   const back = comesBack(terminal, recovery);
   if (back && back.kind !== "off")
     return back.kind === "failed" ? "danger" : "warn";

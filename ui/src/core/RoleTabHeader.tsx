@@ -114,7 +114,7 @@ import {
 import { followInApp } from "../shell/section-list";
 import { LettersHeldLine } from "./LettersHeldLine";
 import { WARNING_STANDS_MS } from "./letters-held";
-import { waitsForDecision } from "./waits-for-decision";
+import { hasOpenDecision, waitsForDecision } from "./waits-for-decision";
 import { strings } from "../strings";
 import { quotaRemaining } from "../i18n/quota";
 import {
@@ -222,6 +222,7 @@ import { onlyPm } from "./sent-role";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { expectArrival, focusQuietly } from "../actions/arrival";
 import { roleHosts, type RoleHost } from "../actions/hosts";
+import { dropRepeatedEnter } from "../actions/keys";
 import type { ActionState } from "../actions/types";
 import { dialogueModeLabel, dialogueModes } from "../dialogue/mode-switch";
 import { isRendered } from "../format";
@@ -246,6 +247,11 @@ const keepInDialog = (event: KeyboardEvent) => {
 /** The role and generation an action is meant for (adapters.md 8). */
 type RoleTarget = { role_id: string; expect_generation: number };
 
+const waitsForKey = (terminal: Common_Terminal) =>
+  terminal.state === "running" &&
+  !hasOpenDecision(terminal) &&
+  !!terminal.key_route_refusal;
+
 /**
  * What every place that names a role's state shows (adapters.md 6.1): what
  * adehq does about a stopped agent (recovery.md), a lost tab, a limit that has
@@ -260,6 +266,13 @@ export function roleStateLabel(
   recovery?: Common_RoleRecovery,
   now?: number,
 ): string {
+  if (terminal.key_sign_in_refusal) {
+    if (terminal.state === "lost") return text.lost;
+    if (terminal.state === "exited") return text.state.ended;
+    if (hasOpenDecision(terminal)) return text.state.waiting_approval;
+    if (waitsForDecision(terminal)) return text.waitsForDecision;
+  }
+  if (waitsForKey(terminal)) return text.keyRouteWaiting;
   const agent = terminal.agent;
   const back = comesBack(terminal, recovery);
   const label = back && comesBackLabel(back);
@@ -624,6 +637,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
   const blocked = () =>
     props.notice &&
     props.terminal.state === "running" &&
+    !waitsForKey(props.terminal) &&
     props.terminal.agent?.state === "unknown"
       ? props.notice
       : undefined;
@@ -652,7 +666,9 @@ function createRoleTab(props: RoleTabHeaderProps) {
   );
   const launch = () => unverifiedLaunch(control(), props.terminal);
   const launchWarning = () =>
-    explainsLaunch(props.terminal) ? null : launch();
+    waitsForKey(props.terminal) || explainsLaunch(props.terminal)
+      ? null
+      : launch();
   const summary = () =>
     launchWarning() ? strings.control.role.unverified : badge();
   const [setForm, setSetForm] = createSignal(false);
@@ -4560,7 +4576,14 @@ function createRoleTab(props: RoleTabHeaderProps) {
     <span
       class="role-tab-state"
       data-state={
-        waitsForDecision(props.terminal) ? "waiting_decision" : agent().state
+        waitsForKey(props.terminal)
+          ? "waiting_key"
+          : hasOpenDecision(props.terminal) &&
+              props.terminal.key_sign_in_refusal
+            ? "waiting_approval"
+            : waitsForDecision(props.terminal)
+              ? "waiting_decision"
+              : agent().state
       }
       data-comes-back={back()?.kind}
       data-recovery-reset={namesReset() ? "" : undefined}
@@ -5126,6 +5149,22 @@ function createRoleTab(props: RoleTabHeaderProps) {
         >
           {mailStatusText()}
         </p>
+      </Show>
+      <Show
+        when={
+          !props.terminal.key_sign_in_refusal &&
+          props.terminal.key_route_refusal
+        }
+      >
+        {(reason) => (
+          <p class="role-tab-gate" role="status" data-key-route-refusal="">
+            {strings.core.keyRouteRefusal(
+              reason().path,
+              reason().vendor,
+              reason().host,
+            )}
+          </p>
+        )}
       </Show>
       <Show when={firstWarning()}>
         {(line) => (

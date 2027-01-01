@@ -52,6 +52,7 @@ reasons! {
     failed {
         Attempts => "attempts",
         Deadline => "deadline",
+        KeyLocked => "key_locked",
         NoEvidence => "no_evidence",
         ProjectPaused => "project_paused",
         InvalidPickPolicy => "invalid_pick_policy",

@@ -314,6 +314,27 @@ impl Notifications {
         self.deliver(service, language, rendered, message.link);
     }
 
+    pub(crate) fn key_route_refused(
+        &self,
+        service: &Arc<Service>,
+        refusal: &crate::wire::terminals::KeyRouteRefusal,
+        (project, tab): (Option<&str>, &str),
+        (terminal, project_id): (&str, Option<&str>),
+    ) {
+        let language = Language::chosen(service);
+        let (_, label) = Asks::TurnEnded.words(language);
+        self.deliver_labelled(
+            service,
+            (
+                format!("{} · {tab}", project.unwrap_or("adehq")),
+                key_route_text(language, refusal),
+            ),
+            project_id.and_then(|id| service.remote.terminal_link(terminal, id)),
+            label,
+            project_id.map(|id| crate::remote::terminal_address(terminal, id)),
+        );
+    }
+
     /// The notice of an agent's tab, in `language` like its text.
     fn deliver(
         &self,
@@ -682,5 +703,26 @@ async fn pair(service: &Service, attempt: u64) -> std::result::Result<(), telegr
             return Ok(());
         }
         tokio::time::sleep(PAIR_POLL).await;
+    }
+}
+
+pub(crate) fn key_route_text(
+    language: Language,
+    refusal: &crate::wire::terminals::KeyRouteRefusal,
+) -> String {
+    let crate::wire::terminals::KeyRouteRefusal { path, vendor, host } = refusal;
+    match (language, host) {
+        (Language::Russian, Some(host)) => format!(
+            "В {path} указан другой адрес сервиса: {host}. Ключ не передан. Уберите этот адрес или выберите другой аккаунт."
+        ),
+        (Language::English, Some(host)) => format!(
+            "{path} sets another service address: {host}. The key was withheld. Remove that address or choose another account."
+        ),
+        (Language::Russian, None) => format!(
+            "Из-за настроек в {path} ключ может уйти не в {vendor}. Ключ не передан. Проверьте настройки или выберите другой аккаунт."
+        ),
+        (Language::English, None) => format!(
+            "Because of the settings in {path}, the key could go somewhere other than {vendor}. The key was withheld. Check the settings or choose another account."
+        ),
     }
 }

@@ -24,8 +24,8 @@ pub(crate) use roles::codex_task_start::{
     list as list_codex_task_starts, watch as watch_codex_task_starts,
 };
 pub(crate) use roles::recovery::{
-    ANTIGRAVITY_PROOF, Attempt as RecoveryAttempt, EXTRA_CHARGES_UNANSWERED, NO_RESUME_ACCOUNT,
-    SESSION_OPEN, SIGN_IN_CHECK,
+    ANTIGRAVITY_PROOF, Attempt as RecoveryAttempt, EXTRA_CHARGES_UNANSWERED, KEY_LOCKED,
+    NO_RESUME_ACCOUNT, SESSION_OPEN, SIGN_IN_CHECK,
 };
 pub(crate) use roles::window_close;
 
@@ -155,6 +155,7 @@ struct Spawn {
     assignment_id: Option<String>,
     unread_dispatch_after_reset: Option<crate::wire::agents::UnreadDispatchAfterReset>,
     sign_in_account: Option<String>,
+    owned_key: Option<super::account_key::Route>,
     handover: Option<handovers::SpawnCommit>,
     recovery: Option<roles::recovery::Admission>,
     account_pick: Option<Arc<managed_plan::Pick>>,
@@ -681,6 +682,7 @@ impl Manager {
                 assignment_id: None,
                 unread_dispatch_after_reset: None,
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
+                owned_key: None,
                 handover: None,
                 recovery: None,
                 account_pick: None,
@@ -714,6 +716,7 @@ impl Manager {
             assignment_id,
             unread_dispatch_after_reset,
             sign_in_account,
+            owned_key,
             mut handover,
             recovery,
             account_pick,
@@ -1328,6 +1331,7 @@ impl Manager {
             told: Mutex::default(),
             owed_reports: Mutex::default(),
             sign_in_account,
+            owned_key,
         });
         row.state = State::Running;
         row.updated_at = spawned_at;
@@ -3041,7 +3045,7 @@ impl Told {
 /// gates of when the generation's usage grew, and whether the agent stands at a limit at which a
 /// person had stopped it: the plan leaves it there.
 fn update_adapter(
-    service: &Service,
+    service: &Arc<Service>,
     store: &Mutex<Store>,
     session: &Session,
     process: &Running,
@@ -3083,13 +3087,13 @@ fn update_adapter(
     // Codex says on the terminal that its question is open, so this needs no folder.
     crate::agents::codex_binding::follow_hook_review(&mut adapter, hook_review, now());
     // The approval and the rollout are read in the account's folder.
-    let turn_started = if adapter.profile.current() {
+    let (turn_started, key_turn) = if adapter.profile.current() {
         clear_codex_trust(service, &mut adapter);
-        let turn_started = crate::agents::codex_binding::follow_rollout(&mut adapter, now());
+        let turns = crate::agents::codex_binding::follow_rollout(&mut adapter, now());
         adapter.find_refusal(now());
-        turn_started
+        turns
     } else {
-        None
+        (None, None)
     };
     if let Some(at) = process.writer.last_write() {
         adapter.input(at);
@@ -3144,6 +3148,11 @@ fn update_adapter(
     adapter.binding.usage = store
         .generation_usage(&session.id, Some(process.generation))
         .map_err(store_failure)?;
+    let key_check = match key_turn.filter(|_| adapter.profile.current()) {
+        Some(turn) => super::key_sign_in::codex::observe(&store, &session.id, &mut adapter, turn)
+            .map_err(store_failure)?,
+        None => None,
+    };
     {
         let mut managed = process.managed.lock().expect("managed transport poisoned");
         let runtime = managed.as_mut();
@@ -3164,6 +3173,12 @@ fn update_adapter(
     }
     *told = Told::default();
     drop(told);
+    if adapter.key_sign_in_refusal != before.key_sign_in_refusal {
+        super::key_sign_in::changed(service, &store, process, &adapter);
+    }
+    if let Some(check) = key_check {
+        service.pty.codex_key_checks.schedule(service, check);
+    }
     let reread = (adapter.compaction_reread, adapter.compaction_observed_at);
     let reread_changed = reread != (before.compaction_reread, before.compaction_observed_at);
     if reread_changed {

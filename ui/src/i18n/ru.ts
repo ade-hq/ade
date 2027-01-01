@@ -1264,6 +1264,14 @@ export const ru: typeof en = {
       unknown: "Выберите другой аккаунт или попробуйте позже.",
     },
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
+    unusableKeyRoute: (path, vendor, host) =>
+      host
+        ? `В ${path} указан другой адрес сервиса: ${host}. Ключ ушёл бы туда, а не в ${vendor}, поэтому агент не запущен. Уберите этот адрес или выберите другой аккаунт.`
+        : `Из-за настроек в ${path} ключ может уйти не в ${vendor}, поэтому агент не запущен. Уберите их или выберите другой аккаунт.`,
+    keyRouteRefusal: (path: string, vendor: string, host?: string) =>
+      host
+        ? `В ${path} указан другой адрес сервиса: ${host}. Ключ не передан. Уберите этот адрес или выберите другой аккаунт.`
+        : `Из-за настроек в ${path} ключ может уйти не в ${vendor}. Ключ не передан. Проверьте настройки или выберите другой аккаунт.`,
     unusable: {
       antigravity_version:
         "Для автозапуска обновите Antigravity до версии 1.5.32 или новее.",
@@ -1281,6 +1289,13 @@ export const ru: typeof en = {
         "Программа для этого аккаунта не установлена на компьютере",
       signed_out: "В аккаунте не выполнен вход",
       expired: "Вход в аккаунт истёк",
+      key_missing: "На этом устройстве нет ключа.",
+      key_sign_in: "Не удалось войти по ключу API.",
+      key_locked: "Ключ не прочитан: хранилище ключей закрыто.",
+      key_removing: "Дождитесь удаления ключа.",
+      key_rejected: "Поставщик отклонил этот ключ.",
+      key_spending_off: "Задайте предел расходов перед запуском на этом ключе.",
+      key_route: "Настройки клиента мешают запуску с ключом у его поставщика.",
       // ADE-183: a start the ceiling or the project's share holds (accounts.md 4.4).
       ceiling_reached:
         "Аккаунт дошёл до потолка, заданного для подписки: новые сессии на нём не запускаются до сброса лимита",
@@ -1557,6 +1572,7 @@ export const ru: typeof en = {
       role_tab: "Управляйте этой вкладкой через действия роли",
       no_account: "Для этой программы агента нет зарегистрированного аккаунта",
       account_unusable: "Аккаунт сейчас недоступен",
+      key_unusable: "Не удалось использовать ключ. Повторите попытку.",
       move_in_progress: "Эта роль уже переносится на другой аккаунт",
       no_move_target: "Этот аккаунт сейчас не подходит для переноса",
       metered_target: "Работа на этом аккаунте может стоить денег",
@@ -2540,6 +2556,10 @@ export const ru: typeof en = {
         ended: "Остановлен",
         unknown: "Состояние неизвестно",
       },
+      keyRouteWaiting: "Ждёт",
+      keySignInRefused: (program: string) =>
+        `${program} не смог войти по ключу API.`,
+      keySignInRepair: "Проверьте или замените ключ в настройках аккаунта.",
       /** At rest, until the person decides who may pay. */
       waitsForDecision: "Ждёт",
     },
@@ -2672,6 +2692,7 @@ export const ru: typeof en = {
         limit_refused: "Лимит отказал снова, напишите агенту",
         try_failed: "попытка после сброса лимита не удалась, запустите агента",
         payer_changed: "Работа может идти не по подписке",
+        key_sign_in: "Ключ API отклонён",
       },
       limits: "Лимиты агента",
       limitsLoading: "Определяем аккаунт…",
@@ -3449,6 +3470,9 @@ export const ru: typeof en = {
       `${role}: попытка не удалась, запустите агента`,
     payerChanged: (role: string) =>
       `${role}: работа может идти не по подписке, решите, продолжать ли`,
+    keySignIn: (account?: string) =>
+      account ? `Ключ API аккаунта «${account}» отклонён` : "Ключ API отклонён",
+    openKeyAccount: "Открыть настройки аккаунта",
     idleUnread: (role: string, count: number, fromTeam: boolean) =>
       `${role} не прочитал ${counted(count, {
         one: "письмо",
@@ -5645,6 +5669,7 @@ export const ru: typeof en = {
         limit_refused: "лимит отказал снова, нужно сообщение",
         try_failed: "попытка не удалась, запустите агента",
         payer_changed: "работа может идти не по подписке",
+        key_sign_in: "ключ API отклонён",
         unread: "есть непрочитанные письма",
       },
     },
@@ -7241,6 +7266,133 @@ export const ru: typeof en = {
       invalidPercent: "Укажите целое число от 1 до 100.",
       conflict: "Настройка изменилась. Обновите значения перед сохранением.",
       refused: "Достигнут порог расхода подписки для проекта.",
+    },
+    keys: {
+      add: "Добавить ключ API",
+      stepOne: "Шаг 1 из 2",
+      stepTwo: "Шаг 2 из 2",
+      key: "Ключ",
+      consoleHint: (vendor) => `Ключ создают в консоли ${vendor}.`,
+      openKeys: "Открыть страницу ключей",
+      billing: "Работа на ключе оплачивается отдельно от подписки.",
+      storage:
+        "adehq хранит ключ в системном хранилище ключей. В журналах и копиях данных adehq его нет.",
+      check: "Проверить",
+      checkAgain: "Проверить ещё раз",
+      checkStatus: "Проверить состояние",
+      pendingAdd: "Ключ ещё сохраняется.",
+      pendingReplacement:
+        "Прежний ключ удалить не удалось, он ещё хранится на этом компьютере. adehq попробует снова.",
+      pendingAddCleanup:
+        "Недобавленный ключ удалить не удалось, он ещё хранится на этом компьютере. adehq попробует снова.",
+      revokeKey: (vendor: string) => `Отозвать ключ у ${vendor}`,
+      revokePreviousKey: (vendor: string) =>
+        `Отозвать прежний ключ у ${vendor}`,
+      retryCleanup: "Повторить",
+      recovering: "Прежде чем повторить, проверьте, сохранился ли ключ.",
+      saved: "Ключ сохранён",
+      chip: {
+        stored: "Ключ проверен",
+        missing: "Нет ключа",
+        locked: "Хранилище ключей закрыто",
+        rejected: "Ключ отклонён",
+      },
+      state: {
+        stored: "Ключ проверен",
+        missing: "Здесь нет ключа. Вставьте его снова.",
+        locked: "Хранилище ключей закрыто.",
+        rejected: "Поставщик отклонил ключ.",
+      },
+      checkedAt: (time: string) => `Ключ проверен, ${moment(time)}`,
+      pasteAgain: "Вставить ключ снова",
+      replace: "Заменить ключ",
+      replaceHint: (vendor) => `Замените ключ новым из консоли ${vendor}.`,
+      remove: "Удалить ключ",
+      removeAccount: "Удалить аккаунт",
+      removeAccountNote: (vendor) =>
+        `Удалить аккаунт и его ключ из adehq? История останется, а вернуть ключ adehq не сможет. У поставщика ключ продолжит работать, пока вы не удалите его в консоли ${vendor}.`,
+      removing: "Удаляем ключ…",
+      removeNote: (vendor: string) =>
+        `Это удалит ключ из adehq. Ключ будет работать, пока вы не удалите его в консоли ${vendor}.`,
+      checking: "Проверяем ключ…",
+      unlockPrompt: "Разблокируйте хранилище ключей в окне системы.",
+      readOnlyCheck:
+        "Проверка только читает список моделей и не запускает агента.",
+      cancel: "Отмена",
+      ok: "Понятно",
+      closed: "Готово",
+      working: "Ключ работает",
+      payer: "Кто платит",
+      namedPayer: (vendor, ref) =>
+        `Организация ${vendor} …${ref}, со своего счёта API`,
+      apiPayer: (vendor) => `Счёт API ${vendor}`,
+      subscription: "Подписка",
+      unused: "Не используется",
+      balance: "Баланс",
+      balanceUnavailable: (vendor) =>
+        `${vendor} не сообщает его по этому ключу.`,
+      seeBalance: "Посмотреть в консоли",
+      models: "Модели",
+      showModels: "Показать модели",
+      modelsUnavailable:
+        "Не удалось получить список моделей у установленной программы.",
+      listedModels: (count, vendor) => {
+        const last = count % 10;
+        const teens = count % 100 >= 11 && count % 100 <= 14;
+        const word =
+          teens || last === 0 || last > 4
+            ? "моделей"
+            : last === 1
+              ? "модель"
+              : "модели";
+        return `${count} ${word} из списка ${vendor}`;
+      },
+      spendingOff:
+        "Запускать агентов с этим ключом пока нельзя: сначала в adehq появится предел расходов. Добавить и проверить ключ можно уже сейчас.",
+      previousKeyInUse:
+        "Агенты, которые уже работают, перейдут на новый ключ в течение минуты. До этого платит прежний.",
+      retry: "Повторить",
+      rejected: (vendor) =>
+        `${vendor} не принял этот ключ. Проверьте, что он скопирован целиком и не удалён в консоли.`,
+      checkRejected: (vendor) =>
+        `${vendor} отклонил ключ. Проверьте, действует ли он в консоли.`,
+      noPermission:
+        "У ключа нет права читать список моделей. Разрешите его в консоли или возьмите другой ключ.",
+      silent: (vendor) =>
+        `${vendor} не ответил за 10 секунд. Ключ не сохранён, он остался в поле.`,
+      checkSilent: (vendor) =>
+        `${vendor} не ответил. Повторите проверку ключа.`,
+      notRead: "Ключ не прочитан: хранилище ключей закрыто.",
+      notSaved: "Ключ не сохранён: хранилище ключей закрыто.",
+      notDeleted: "Ключ не удалён: хранилище ключей закрыто.",
+      inUse:
+        "Ключ используется. Остановите агента или закройте терминал и повторите.",
+      inUseRole: (role: string, project: string, others: number) =>
+        others
+          ? `На этом ключе работает ${role}, ${project} и ещё ${numbers.format(others)}. Остановите агентов или закройте терминалы и повторите.`
+          : `На этом ключе работает ${role}, ${project}. Остановите и повторите.`,
+      inUseTerminal: (tab: string, others: number) =>
+        others
+          ? `Ключ открыт в терминале ${tab} и ещё в ${counted(others, {
+              one: "сессии",
+              few: "сессиях",
+              many: "сессиях",
+              other: "сессиях",
+            })}. Остановите агентов или закройте терминалы и повторите.`
+          : `Ключ открыт в терминале ${tab}. Закройте терминал и повторите.`,
+      unavailable: {
+        check: "Ключ не прочитан: хранилище ключей недоступно.",
+        save: "Ключ не сохранён: хранилище ключей недоступно.",
+        remove: "Ключ не удалён: хранилище ключей недоступно.",
+      },
+      checkStore: (linux) =>
+        `Проверьте, работает ли оно в системе${linux ? " (например, KWallet или GNOME Keyring)" : ""}.`,
+      useDesktop:
+        "Откройте adehq на компьютере, чтобы выполнить это действие с ключом.",
+      insecure:
+        "Добавьте ключ в adehq на компьютере. По домашней сети он ушёл бы без шифрования.",
+      interrupted:
+        "Связь прервалась. Проверьте список аккаунтов или повторите попытку.",
     },
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
@@ -9327,6 +9479,7 @@ export const ru: typeof en = {
         sign_in_check: "проверки входа в аккаунт",
         extra_charges_unanswered: "ответа о доплате",
         antigravity_subscription_unverified: "проверки подписки Antigravity",
+        key_locked: "разблокировки хранилища ключей",
         sign_in: "входа в аккаунт",
         account_held: "конца паузы аккаунта",
         model_overloaded: "пока модель у поставщика освободится",
@@ -9421,6 +9574,10 @@ export const ru: typeof en = {
           "ни один подходящий аккаунт не смог продолжить разговор",
         account_policy: "аккаунт здесь не разрешён",
         account_removed: "аккаунт удалён",
+        key_spending_off: "для ключа нужен предел расходов",
+        key_missing: "на этом устройстве нет ключа",
+        key_locked: "хранилище ключей закрыто",
+        key_rejected: "поставщик отклонил ключ",
         metered: "работа на этом аккаунте может стоить денег",
         extra_charges_unchecked: "не удалось проверить, возможна ли доплата",
         sign_in: "аккаунту нужен вход",

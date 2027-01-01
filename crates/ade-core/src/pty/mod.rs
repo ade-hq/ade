@@ -5,6 +5,7 @@ pub(crate) use attachments::{
     Checkout as AttachmentCheckout, Draft as AttachmentDraft, Paste as AttachmentPaste,
     Target as AttachmentTarget,
 };
+mod account_key;
 mod brought_back;
 mod claude_ownership;
 pub(crate) use brought_back::{ASKING_MS, LetterWay};
@@ -14,6 +15,7 @@ mod hand_session;
 #[cfg(test)]
 pub(crate) use hand_session::profile_tests::{SyntheticPaths, synthetic_account};
 mod input;
+pub(crate) mod key_sign_in;
 mod launch_state;
 pub(crate) mod lifecycle;
 mod line;
@@ -24,8 +26,8 @@ pub(crate) use lifecycle::client_prompts;
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
 pub(crate) use lifecycle::terminal_environment;
 pub(crate) use lifecycle::{
-    ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, NO_RESUME_ACCOUNT, RecoveryAttempt, SESSION_OPEN,
-    SIGN_IN_CHECK,
+    ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, KEY_LOCKED, NO_RESUME_ACCOUNT, RecoveryAttempt,
+    SESSION_OPEN, SIGN_IN_CHECK,
 };
 mod managed;
 mod open_wait;
@@ -195,6 +197,7 @@ pub(crate) struct Manager {
     codex_hook_proof: crate::homes::codex_hooks::task_start::Cache,
     kept_off: Mutex<lifecycle::KeptOff>,
     questions: brought_back::Questions,
+    codex_key_checks: key_sign_in::codex::Pending,
 }
 
 struct Session {
@@ -208,6 +211,8 @@ struct Session {
     before_adapter_store: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     running: Mutex<Option<Arc<Running>>>,
     threshold_permission: Mutex<Option<(u64, crate::accounts::gate::threshold::Permission)>>,
+    /// The refusal belongs to the tab's generation, including its ordinary exit.
+    key_route_refusals: Mutex<account_key::Refusals>,
     /// The account move that owns the tab (accounts.md 5.4).
     moving: Mutex<Option<String>>,
     /// A close asked the move to end at its next step.
@@ -247,6 +252,7 @@ struct Running {
     codex_role: bool,
     codex_native: CodexNative,
     sign_in_account: Option<String>,
+    owned_key: Option<account_key::Route>,
     generation: u64,
     tag: String,
     control: Box<dyn PtyControl>,
@@ -615,6 +621,106 @@ impl Session {
 }
 
 impl Manager {
+    pub(crate) fn terminals_on_owned_key(
+        &self,
+        account: &crate::store::AccountRecord,
+    ) -> Vec<crate::wire::account_keys::KeyTerminal> {
+        self.all()
+            .into_iter()
+            .filter_map(|session| {
+                let running = session.running()?;
+                running.owned_key.as_ref()?.is_for(account).then(|| {
+                    crate::wire::account_keys::KeyTerminal {
+                        terminal_id: session.id.clone(),
+                        generation: running.generation,
+                    }
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn account_key_for_peer(
+        &self,
+        service: &Arc<Service>,
+        terminal_id: &str,
+        generation: u64,
+        pid: u32,
+        started: u64,
+    ) -> Option<ade_platform::SecretValue> {
+        let session = self.get(terminal_id)?;
+        let _lifecycle = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let running = session
+            .running()
+            .filter(|running| running.generation == generation)?;
+        let route = running.owned_key.as_ref()?;
+        let same_process =
+            || ade_platform::process_facts(pid).is_some_and(|facts| facts.start == started);
+        if !same_process() {
+            return None;
+        }
+        let inside = running.tree.contains(pid).unwrap_or_else(|| {
+            running.tree.members().is_ok_and(|members| {
+                members.processes.iter().any(|item| {
+                    item.pid == pid && item.started.parse::<u64>().ok() == Some(started)
+                })
+            })
+        });
+        if !inside {
+            return None;
+        }
+        let store = service.store_handle()?;
+        let row = {
+            let store = store.lock().expect("store poisoned");
+            let terminal = store.terminal(terminal_id).ok().flatten()?;
+            if terminal.state != State::Running || terminal.generation != generation {
+                return None;
+            }
+            let binding = store
+                .claude_account(terminal_id, generation)
+                .ok()
+                .flatten()?;
+            store.account(&binding.account_id).ok().flatten()?
+        };
+        if !route.is_for(&row) || !same_process() {
+            return None;
+        }
+        let key = match route.hand_out(service, || service.key_for_launch(&row).ok()) {
+            Ok(key) => key?,
+            Err(refusal) => {
+                if let Some(refusal) = account_key::named_refusal(&refusal) {
+                    session.publish_key_route_refusal(service, &store, generation, Some(refusal));
+                }
+                return None;
+            }
+        };
+        {
+            let mut store = store.lock().expect("store poisoned");
+            let current = store.account(&row.account.id).ok().flatten()?;
+            let slot = current.account.key.as_ref()?.slot;
+            if slot != row.account.key.as_ref()?.slot
+                || service.require_start_key(&current).is_err()
+                || !same_process()
+            {
+                return None;
+            }
+            if let Some(mut adapter) = store
+                .claude_generation(terminal_id, generation)
+                .ok()
+                .flatten()
+                && adapter.uses_owned_key
+                && adapter.owned_key_slot != slot
+            {
+                adapter.owned_key_slot = slot;
+                if adapter.binding.client == AccountClient::Codex {
+                    adapter.owned_key_handed_at = Some(crate::supervisor::now());
+                }
+                store.save_claude(terminal_id, &adapter).ok()?;
+            }
+        }
+        session.publish_key_route_refusal(service, &store, generation, None);
+        Some(key)
+    }
+
     pub(crate) fn adapter_report(
         &self,
         service: &Arc<Service>,
@@ -1333,6 +1439,10 @@ impl Manager {
             (accepted && verified && state.binding.client == AccountClient::ClaudeCode)
                 .then(|| state.observe_vendor_turn(report, &before, at))
                 .flatten();
+        if accepted && verified {
+            let new_prompt = state.last_prompt_submit != before.last_prompt_submit;
+            key_sign_in::observe(store, process, &mut state, report, at, new_prompt)?;
+        }
         let effects = state.take_timed_effects();
         // A long prompt cuts its report down to the name, and the line went out all the same. It is
         // said once the store has the report, or a refused one would say it twice. What was typed
@@ -1433,6 +1543,11 @@ impl Manager {
         tests_hook::passes("between the writes of a report", &report.terminal_id);
         if state != before {
             store.save_claude(&report.terminal_id, &state)?;
+            if before.key_sign_in_refusal.as_ref().map(|reason| reason.at)
+                != state.key_sign_in_refusal.as_ref().map(|reason| reason.at)
+            {
+                key_sign_in::changed(service, store, process, &state);
+            }
             if copied {
                 let mut ownership = process
                     .ownership_dialog
@@ -1544,6 +1659,7 @@ impl Manager {
             codex_hook_proof: Default::default(),
             kept_off: Mutex::default(),
             questions: Default::default(),
+            codex_key_checks: Default::default(),
         }
     }
 
@@ -1731,6 +1847,7 @@ impl Manager {
             before_adapter_store: Mutex::default(),
             running: Mutex::new(None),
             threshold_permission: Mutex::new(None),
+            key_route_refusals: Mutex::default(),
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),
             pending_stops: Default::default(),
@@ -1829,6 +1946,9 @@ impl Manager {
         }
         if let Some(session) = self.get(&terminal.id) {
             terminal.dialogue_downloading = session.downloads.load(Ordering::Acquire) > 0;
+            if matches!(terminal.state, State::Running | State::Exited) {
+                terminal.key_route_refusal = session.key_route_refusal(terminal.generation);
+            }
             if let Some(running) = session
                 .running()
                 .filter(|running| running.generation == terminal.generation)
@@ -1910,8 +2030,12 @@ impl Manager {
             if let Some(account) = account {
                 terminal.limit_move = store.limit_move(&terminal.id, &account.account_id, now())?;
             }
-            (terminal.letters_held, terminal.payer_unanswered) =
-                self.letters_held(service, store, &terminal, unread.0 > 0)?;
+            terminal.key_sign_in_refusal =
+                key_sign_in::shown(store, &terminal.id, &adapter, terminal.state)?;
+            if terminal.key_sign_in_refusal.is_none() {
+                (terminal.letters_held, terminal.payer_unanswered) =
+                    self.letters_held(service, store, &terminal, unread.0 > 0)?;
+            }
             let at = now();
             let reading = crate::agents::waits::read_with_mail(
                 store,

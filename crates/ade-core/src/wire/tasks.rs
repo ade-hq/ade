@@ -931,6 +931,7 @@ wire_enum!(TaskMailDeliveryNudgeResult {
 // file, variable or account.
 wire_enum!(TaskMailKept {
     Key,
+    KeySignIn,
     Unknown,
     Asking
 });
@@ -1156,6 +1157,12 @@ wire_enum!(TaskSameMakerPoolItemReason {
     VendorLimitReached,
     VendorLimitUnknown,
     AccountHeld,
+    KeyMissing,
+    KeyLocked,
+    KeyRejected,
+    KeySpendingOff,
+    KeyRemoving,
+    KeyRoute,
     LimitReached,
     NeedsApproval
 });

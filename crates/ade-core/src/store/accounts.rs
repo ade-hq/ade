@@ -18,6 +18,7 @@ use crate::{
     supervisor::timestamp,
     usage::forecast,
     wire::{
+        account_keys::AccountKey,
         accounts::{
             Account, AccountBinding, AccountClient, AccountHome, AccountLimitReading,
             AccountOverage, AccountProjectSettings, AccountSignIn, HomeState, LimitSource,
@@ -190,6 +191,21 @@ impl Store {
             [id],
             |row| account(row, self.account_reading_fresh_ms),
         )
+    }
+
+    /// Claim the owner notice once for this committed key-store entry.
+    pub(crate) fn claim_key_sign_in_notice(
+        &self,
+        account: &str,
+        slot: uuid::Uuid,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.execute(
+            "UPDATE accounts SET key_binding = json_set(key_binding, '$.refusal_notified', json('true'))
+             WHERE id = ?1 AND removed_at IS NULL
+               AND json_extract(key_binding, '$.slot') = ?2
+               AND json_extract(key_binding, '$.refusal_notified') IS NOT 1",
+            params![account, slot.to_string()],
+        )? == 1)
     }
 
     pub(crate) fn claude_usage_probe_blocked(
@@ -1005,21 +1021,30 @@ impl Store {
     pub(crate) fn account_live_agents(&self, id: &str) -> Result<Vec<OwnSkillsAgent>, StoreError> {
         self.account_live_terminals(id)?
             .iter()
-            .map(|terminal| {
-                Ok(self.connection.query_row(
-                    "SELECT COALESCE(r.legacy_title, r.title, t.title_user) AS name, p.name AS project
-                     FROM terminals t LEFT JOIN roles r ON r.id = t.role_id
-                     LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?1",
-                    [terminal],
-                    |row| {
-                        Ok(OwnSkillsAgent {
-                            name: row.get("name")?,
-                            project: row.get("project")?,
-                        })
-                    },
-                )?)
-            })
+            .map(|terminal| self.account_terminal_name(terminal).map(|(_, name)| name))
             .collect()
+    }
+
+    pub(crate) fn account_terminal_name(
+        &self,
+        terminal: &str,
+    ) -> Result<(bool, OwnSkillsAgent), StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT COALESCE(r.legacy_title, r.title, t.title_user) AS name, p.name AS project,
+                    t.role_id IS NOT NULL AS is_role
+             FROM terminals t LEFT JOIN roles r ON r.id = t.role_id
+             LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?1",
+            [terminal],
+            |row| {
+                Ok((
+                    row.get("is_role")?,
+                    OwnSkillsAgent {
+                        name: row.get("name")?,
+                        project: row.get("project")?,
+                    },
+                ))
+            },
+        )?)
     }
 
     pub(crate) fn history_session_account(
@@ -1329,6 +1354,14 @@ fn account(row: &Row<'_>, fresh_ms: i64) -> Result<AccountRecord, StoreError> {
         Some(why) => Some((why, row.get("read_at")?)),
         None => None,
     };
+    let binding: Option<StoredAccountKey> = optional_json(row, "key_binding")?;
+    let (key, payer_ref) = binding.map_or((None, None), |mut binding| {
+        binding.key.slot = binding.slot;
+        binding.key.replaced_at = binding.replaced_at;
+        binding.key.check_requested_at = binding.check_requested_at;
+        binding.key.check_accepted_at = binding.check_accepted_at;
+        (Some(binding.key), binding.payer_ref)
+    });
     let person = from_text(row, "overage")?;
     let mut record = AccountRecord {
         account: Account {
@@ -1336,6 +1369,8 @@ fn account(row: &Row<'_>, fresh_ms: i64) -> Result<AccountRecord, StoreError> {
             client,
             label: row.get("label")?,
             kind: from_text(row, "kind")?,
+            key,
+            payer_ref,
             limit_ceiling_percent: row.get("limit_ceiling_percent")?,
             overage: person,
             extra_charges: None,
@@ -1394,6 +1429,21 @@ fn limit_evidence_time(reading: &AccountLimitReading, asked: Option<Millis>) -> 
     sample.zip(asked).map(|(sample, asked)| sample.min(asked))
 }
 
+#[derive(Serialize, Deserialize)]
+struct StoredAccountKey {
+    key: AccountKey,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payer_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slot: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaced_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    check_requested_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    check_accepted_at: Option<i64>,
+}
+
 pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), StoreError> {
     put_account(connection, row)?;
     Ok(())
@@ -1415,13 +1465,31 @@ fn has_account_reading(connection: &Connection, id: &str) -> Result<bool, StoreE
 
 fn put_account(connection: &Connection, row: &AccountRecord) -> Result<usize, StoreError> {
     let account = &row.account;
+    let binding = account
+        .key
+        .as_ref()
+        .map(|key| {
+            to_json(&StoredAccountKey {
+                key: AccountKey {
+                    cleanup_pending: false,
+                    cleanup_op_id: None,
+                    ..key.clone()
+                },
+                payer_ref: account.payer_ref.clone(),
+                slot: key.slot,
+                replaced_at: key.replaced_at,
+                check_requested_at: key.check_requested_at,
+                check_accepted_at: key.check_accepted_at,
+            })
+        })
+        .transpose()?;
     let written = connection.execute(
         "INSERT INTO accounts
          (id, client, label, kind, overage, home_path, home_canonical, home_file_id,
           home_location, home_origin, is_default, projection, sole_writer_confirmed_at,
           sign_in, created_at, updated_at, removed_at, limit_ceiling_percent, adapter_version, profile_retired,
-          codex_top_up, extra_charge_contradicted, extra_charge_evidence)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+          codex_top_up, extra_charge_contradicted, extra_charge_evidence, key_binding)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
          ON CONFLICT(id) DO UPDATE SET
           label = excluded.label, kind = excluded.kind, overage = excluded.overage,
           limit_ceiling_percent = excluded.limit_ceiling_percent,
@@ -1438,7 +1506,12 @@ fn put_account(connection: &Connection, row: &AccountRecord) -> Result<usize, St
               AND json_type(accounts.extra_charge_evidence, '$.undated_limit_wait') = 'object'
             THEN json_set(excluded.extra_charge_evidence, '$.undated_limit_wait',
                           json_extract(accounts.extra_charge_evidence, '$.undated_limit_wait'))
-            ELSE json_remove(excluded.extra_charge_evidence, '$.undated_limit_wait') END
+            ELSE json_remove(excluded.extra_charge_evidence, '$.undated_limit_wait') END,
+          key_binding = CASE
+            WHEN json_extract(accounts.key_binding, '$.refusal_notified') = 1
+             AND json_extract(accounts.key_binding, '$.slot') = json_extract(excluded.key_binding, '$.slot')
+            THEN json_set(excluded.key_binding, '$.refusal_notified', json('true'))
+            ELSE excluded.key_binding END
          WHERE accounts.profile_retired = 0 OR excluded.profile_retired = 1",
         params![
             account.id, enum_text(account.client)?, account.label, enum_text(account.kind)?,
@@ -1451,6 +1524,7 @@ fn put_account(connection: &Connection, row: &AccountRecord) -> Result<usize, St
             row.charges.codex_top_up.map(enum_text).transpose()?,
             row.charges.contradicted,
             to_json(&row.charges.evidence)?,
+            binding,
         ],
     )?;
     if row.removed_at.is_some() || row.profile_retired {

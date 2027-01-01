@@ -251,6 +251,8 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `payer_changed_wait` adds the value `payer_changed` to the same list, for the same two kinds of connection and in the same way.
 
+`key_sign_in_wait` adds `key_sign_in` for an owner window or paired phone that offers both `agents` and `accounts`. It shows a running role waiting for repair to its linked API key. An older connection receives the tab without that wait reason.
+
 `letters_held` requires `agents`. It adds the operation `agent.go_on` (4.5.18). Only the local owner and a paired phone can negotiate it. The page offers the button only with it.
 
 `wait_end` requires `tasks`. It adds the argument `ends_in_ms` of `event.wait` (tasks.md 4.2). Every caller of that operation can negotiate it. Event: `ade` was replaced with an update, and the core of the version before still runs.

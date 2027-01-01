@@ -86,6 +86,7 @@ pub(super) struct RoleLaunch {
     pub(super) plan: LaunchPlan,
     trust_project: Option<CanonicalPath>,
     pub(super) account: Option<AccountBinding>,
+    owned_key: Option<crate::pty::account_key::Route>,
     pub(super) task: Option<String>,
     pub(super) task_cause: crate::wire::tasks::TaskEventDataCause,
     pub(super) task_start: Option<TaskStart>,
@@ -757,6 +758,7 @@ impl RoleLaunch {
                 .account(&binding.account_id)
                 .map_err(store_failure)?
                 .ok_or_else(|| not_found("account", &binding.account_id))?;
+            service.require_start_key(&account)?;
             service.require_account_home(&account)?;
             gate::refuse_held(store, &binding.account_id)?;
             if is_person(principal)
@@ -5146,6 +5148,7 @@ impl Manager {
             mut plan,
             trust_project,
             account,
+            owned_key,
             task,
             task_cause,
             task_start,
@@ -5213,6 +5216,11 @@ impl Manager {
         let mut threshold_permission = None;
         // A relaunch, a move and a handover have kept their choice where they were admitted.
         let admits = !admitted && handover.is_none();
+        if let Some(account) = &account {
+            service
+                .refresh_account_key(store, &account.account_id)
+                .map_err(store_failure)?;
+        }
         // The copy of a long conversation takes its time, and nobody waits for the store meanwhile.
         // What went wrong with it is told in its turn, after the checks.
         let staged = (past.as_ref())
@@ -5268,6 +5276,21 @@ impl Manager {
                 else {
                     return Err(not_found("account", &account.account_id));
                 };
+                if !by_person
+                    && crate::pty::key_sign_in::unattended_refused(
+                        &store,
+                        &row.id,
+                        row.generation.saturating_sub(1),
+                        &record.account.id,
+                    )
+                    .map_err(store_failure)?
+                {
+                    return Err(crate::pty::key_sign_in::refusal(
+                        &record.account.id,
+                        role.client,
+                    ));
+                }
+                service.require_start_key(&record)?;
                 service.require_account_home(&record)?;
                 if let Some(proof) = &confirmed_payer {
                     proof.recheck_account(service, &store, &record, account_check.gates)?;
@@ -5830,6 +5853,7 @@ impl Manager {
                 spec,
                 role: Some(plan),
                 threshold_permission,
+                owned_key,
                 sandbox: mode,
                 trust_project,
                 sign_in_account: None,
@@ -6730,6 +6754,37 @@ fn plan_launch(
             prompt,
         )?;
     }
+    let mut owned_key = None;
+    if matches!(
+        role.client,
+        AccountClient::ClaudeCode | AccountClient::Codex
+    ) && account.kind == AccountKind::ApiKey
+    {
+        let store = service.store_handle().ok_or_else(internal)?;
+        let store = store.lock().expect("store poisoned");
+        let record = store
+            .account(&account.account_id)
+            .map_err(store_failure)?
+            .ok_or_else(|| not_found("account", &account.account_id))?;
+        drop(store);
+        if record.account.key.is_some() {
+            if role.client == AccountClient::ClaudeCode {
+                plan.install_account_key_helper(&forwarder)
+            } else {
+                plan.install_codex_account_key_helper(&forwarder)
+            }
+            .map_err(|cause| not_launched(role.client, &cause))?;
+            plan.generation.uses_owned_key = true;
+            owned_key = Some(crate::pty::account_key::Route::checked(
+                service,
+                role.client,
+                &account.account_id,
+                &home,
+                cwd,
+                &plan.spec.env,
+            )?);
+        }
+    }
     if let Some(data) = codex_hook_data {
         plan.install_scoped_codex_hooks(&data, account.client_version.as_deref());
     }
@@ -6885,6 +6940,7 @@ fn plan_launch(
         trust_project: (scenario.is_none() && location.checkout_root)
             .then(|| project.canonical_path.clone()),
         account,
+        owned_key,
         task: location.task,
         task_cause: crate::wire::tasks::TaskEventDataCause::Restart,
         task_start: None,

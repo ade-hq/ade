@@ -7,6 +7,7 @@ import {
   type Args,
   type ClientFrame,
   type DataFrame,
+  type KeySubmission,
   type Mutation,
   type Operation,
   type RequestOperation,
@@ -155,6 +156,7 @@ const ACTS: ReadonlySet<Operation> = new Set<RequestOperation>([
   "account.import.cancel",
   "account.import.confirm",
   "account.limit_policy.set",
+  "account.key_cleanup",
   "account.own_skills.set",
   "account.plan.set",
   "account.profile.cancel",
@@ -421,6 +423,7 @@ export class CoreClient {
         "try_failed_wait",
         // waiting.md 2: another payer came during the agent's work.
         "payer_changed_wait",
+        "key_sign_in_wait",
         "limit_goes_on",
         "refused_starts",
         // core-ipc.md 4.10: a returning agent whose account gave no answer.
@@ -517,6 +520,15 @@ export class CoreClient {
   ): Promise<Result<K>> {
     const args: unknown = JSON.parse(saved);
     return this.dispatch(op, args, opId, undefined, { signal });
+  }
+
+  /** Submit a key without keeping a serialized copy for automatic replay. */
+  submitAccountKey<K extends KeySubmission>(
+    op: K,
+    args: Args<K>,
+    opId: string,
+  ): Promise<Result<K>> {
+    return this.dispatch(op, args, opId);
   }
 
   ack(args: Wire["ack"]): Promise<void> {

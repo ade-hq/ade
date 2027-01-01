@@ -193,6 +193,12 @@ pub(crate) fn read_with_mail(
     {
         return Ok(wait.map(Reading::from));
     }
+    if tab.state == State::Running
+        && let Some(wait) =
+            adapter.and_then(|adapter| crate::pty::key_sign_in::wait(store, adapter))
+    {
+        return Ok(Some(wait.into()));
+    }
     if let Some((account, limit)) = store.undated_limit(tab.id, tab.generation)? {
         // Keep the ordinary rule for when a limit calls for a person, including Claude's
         // idle confirmation and the time a project gives its own move.

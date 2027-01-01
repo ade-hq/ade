@@ -1263,6 +1263,14 @@ export const en = {
           : "Choose another account or wait for the reset.",
       unknown: "Choose another account or try again later.",
     },
+    unusableKeyRoute: (path: string, vendor: string, host?: string) =>
+      host
+        ? `${path} sets another service address: ${host}. The key would go there and not to ${vendor}, so the agent was not started. Remove that address or choose another account.`
+        : `Because of the settings in ${path} the key could go somewhere other than ${vendor}, so the agent was not started. Remove them or choose another account.`,
+    keyRouteRefusal: (path: string, vendor: string, host?: string) =>
+      host
+        ? `${path} sets another service address: ${host}. The key was withheld. Remove that address or choose another account.`
+        : `Because of the settings in ${path}, the key could go somewhere other than ${vendor}. The key was withheld. Check the settings or choose another account.`,
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
     unusable: {
       antigravity_version:
@@ -1281,6 +1289,14 @@ export const en = {
         "The program for this account is not installed on this computer",
       signed_out: "The account is signed out",
       expired: "The account's sign-in has expired",
+      key_missing: "The key is missing on this device.",
+      key_sign_in: "Could not sign in with the API key.",
+      key_locked: "The key was not read: the key store is locked.",
+      key_removing: "Wait for key removal to finish.",
+      key_rejected: "The vendor rejected this key.",
+      key_spending_off: "Set a spending limit before starting on this key.",
+      key_route:
+        "The client settings prevent this key from starting on its vendor.",
       // ADE-183: a start the ceiling or the project's share holds (accounts.md 4.4).
       ceiling_reached:
         "The account reached the ceiling set for its subscription: no new sessions start on it until the limit resets",
@@ -1551,6 +1567,7 @@ export const en = {
       role_tab: "Use the role's actions to manage this tab",
       no_account: "There is no registered account for this agent program",
       account_unusable: "This account is currently unavailable",
+      key_unusable: "The key could not be used. Try again.",
       move_in_progress: "This role is already moving to another account",
       no_move_target: "This account cannot take the session now",
       metered_target: "Work on this account can cost money",
@@ -2543,6 +2560,10 @@ export const en = {
         ended: roleState.ended,
         unknown: "State unknown",
       },
+      keyRouteWaiting: "Waiting",
+      keySignInRefused: (program: string) =>
+        `${program} could not sign in with the API key.`,
+      keySignInRepair: "Check or replace the key in the account settings.",
       /** At rest, until the person decides who may pay. */
       waitsForDecision: "Waiting",
     },
@@ -2672,6 +2693,7 @@ export const en = {
         limit_refused: "The limit refused again, write to the agent",
         try_failed: "the try after the limit reset failed, start the agent",
         payer_changed: "Work may not be on the subscription",
+        key_sign_in: "API key rejected",
       },
       limits: "Agent limits",
       limitsLoading: "Finding the account…",
@@ -3476,6 +3498,9 @@ export const en = {
     tryFailed: (role: string) => `${role}: the try failed, start the agent`,
     payerChanged: (role: string) =>
       `${role}: work may not be on the subscription, decide whether to go on`,
+    keySignIn: (account?: string) =>
+      account ? `API key rejected for “${account}”` : "API key rejected",
+    openKeyAccount: "Open account settings",
     idleUnread: (role: string, count: number, fromTeam: boolean) =>
       `${role} has not read ${numbers.format(count)} ${count === 1 ? "message" : "messages"}${fromTeam ? " from the team" : ""}`,
     /**
@@ -5623,6 +5648,7 @@ export const en = {
         limit_refused: "the limit refused again, needs a message",
         try_failed: "the try failed, start the agent",
         payer_changed: "work may not be on the subscription",
+        key_sign_in: "API key rejected",
         unread: "has unread messages",
       },
     },
@@ -7205,6 +7231,124 @@ export const en = {
       invalidPercent: "Enter a whole number from 1 to 100.",
       conflict: "The setting changed. Reload the values before saving.",
       refused: "The project’s subscription usage threshold has been reached.",
+    },
+    keys: {
+      add: "Add API key",
+      stepOne: "Step 1 of 2",
+      stepTwo: "Step 2 of 2",
+      key: "Key",
+      consoleHint: (vendor: string) =>
+        `You create the key in the ${vendor} console.`,
+      openKeys: "Open the keys page",
+      billing: "Work on a key is billed separately from your subscription.",
+      storage:
+        "adehq keeps the key in the system key store. It is never in adehq’s logs or backups.",
+      check: "Check",
+      checkAgain: "Check again",
+      checkStatus: "Check status",
+      pendingAdd: "The key is still being saved.",
+      pendingReplacement:
+        "The previous key could not be deleted and is still stored on this computer. adehq will try again.",
+      pendingAddCleanup:
+        "A key that was not added could not be deleted and is still stored on this computer. adehq will try again.",
+      revokeKey: (vendor: string) => `Revoke the key at ${vendor}`,
+      revokePreviousKey: (vendor: string) =>
+        `Revoke the previous key at ${vendor}`,
+      retryCleanup: "Try again",
+      recovering: "Check whether the key was saved before trying again.",
+      saved: "Key saved",
+      chip: {
+        stored: "Key checked",
+        missing: "Key missing",
+        locked: "Key store locked",
+        rejected: "Key rejected",
+      },
+      state: {
+        stored: "Key checked",
+        missing: "No key here. Paste it again.",
+        locked: "The key store is locked.",
+        rejected: "The vendor rejected the key.",
+      },
+      checkedAt: (time: string) => `Key checked, ${moment(time)}`,
+      pasteAgain: "Paste the key again",
+      replace: "Replace key",
+      replaceHint: (vendor: string) =>
+        `Replace the key with one from the ${vendor} console.`,
+      remove: "Delete key",
+      removeAccount: "Remove account",
+      removeAccountNote: (vendor: string) =>
+        `Remove the account and its key from adehq? The history stays, but adehq cannot bring the key back. With the vendor the key goes on working until you delete it in the ${vendor} console.`,
+      removing: "Deleting the key…",
+      removeNote: (vendor: string) =>
+        `This deletes the key from adehq. The key still works until you delete it in the ${vendor} console.`,
+      checking: "Checking the key…",
+      unlockPrompt: "Unlock the key store in the system’s window.",
+      readOnlyCheck:
+        "The check only reads the list of models and starts no agent.",
+      cancel: "Cancel",
+      ok: "OK",
+      closed: "Done",
+      working: "The key works",
+      payer: "Who pays",
+      namedPayer: (vendor: string, ref: string) =>
+        `${vendor} organization …${ref}, from its API account`,
+      apiPayer: (vendor: string) => `${vendor} API account`,
+      subscription: "Subscription",
+      unused: "Not used",
+      balance: "Balance",
+      balanceUnavailable: (vendor: string) =>
+        `${vendor} does not tell it for this key.`,
+      seeBalance: "See it in the console",
+      models: "Models",
+      showModels: "Show models",
+      modelsUnavailable: "The installed program could not return its models.",
+      listedModels: (count: number, vendor: string) =>
+        `${count} ${count === 1 ? "model" : "models"}, listed by ${vendor}`,
+      spendingOff:
+        "Agents cannot start on this key yet: adehq needs a spending limit first. You can add and check the key now.",
+      previousKeyInUse:
+        "Agents already running switch to the new key within a minute. Until then the previous key pays.",
+      retry: "Retry",
+      rejected: (vendor: string) =>
+        `${vendor} did not accept this key. Check that you copied all of it and that it was not deleted in the console.`,
+      checkRejected: (vendor: string) =>
+        `${vendor} rejected the key. Check whether it is still active in the console.`,
+      noPermission:
+        "This key does not have permission to list models. Allow it in the console or use another key.",
+      silent: (vendor: string) =>
+        `${vendor} did not answer within 10 seconds. The key is not saved and is still in the field.`,
+      checkSilent: (vendor: string) =>
+        `${vendor} did not respond. Check the key again.`,
+      notRead: "The key was not read: the key store is locked.",
+      notSaved: "The key was not saved: the key store is locked.",
+      notDeleted: "The key was not deleted: the key store is locked.",
+      inUse:
+        "This key is in use. Stop the agent or close the terminal and try again.",
+      inUseRole: (role: string, project: string, others: number) =>
+        others
+          ? `${role}, ${project} is working on this key, along with ${numbers.format(others)} more. Stop the agents or close the terminals and try again.`
+          : `${role}, ${project} is working on this key. Stop it and try again.`,
+      inUseTerminal: (tab: string, others: number) =>
+        others
+          ? `The key is open in the ${tab} tab and in ${counted(others, {
+              one: "more session",
+              few: "more sessions",
+              many: "more sessions",
+              other: "more sessions",
+            })}. Stop the agents or close the terminals and try again.`
+          : `The key is open in the ${tab} tab. Close the terminal and try again.`,
+      unavailable: {
+        check: "The key was not read: the key store is unavailable.",
+        save: "The key was not saved: the key store is unavailable.",
+        remove: "The key was not deleted: the key store is unavailable.",
+      },
+      checkStore: (linux: boolean) =>
+        `Check that it is running on your system${linux ? " (for example, KWallet or GNOME Keyring)" : ""}.`,
+      useDesktop: "Open adehq on your computer to perform this key action.",
+      insecure:
+        "Add the key in adehq on your computer. Over the home network it would travel unencrypted.",
+      interrupted:
+        "The connection was interrupted. Check the account list or try again.",
     },
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
@@ -9316,6 +9460,7 @@ export const en = {
         extra_charges_unanswered: "for an answer about extra charges",
         antigravity_subscription_unverified:
           "for the Antigravity subscription check",
+        key_locked: "for the key store to be unlocked",
         sign_in: "for a sign-in to the account",
         account_held: "for the account's hold to end",
         model_overloaded: "for the provider's model to have capacity",
@@ -9406,6 +9551,10 @@ export const en = {
         no_account: "the role has no account",
         account_policy: "the account is not allowed here",
         account_removed: "the account was removed",
+        key_spending_off: "the key needs a spending limit",
+        key_missing: "the key is missing on this device",
+        key_locked: "the key store is locked",
+        key_rejected: "the vendor rejected the key",
         metered: "work on this account can cost money",
         extra_charges_unchecked:
           "could not check whether there are extra charges",

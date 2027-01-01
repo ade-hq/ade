@@ -1474,6 +1474,22 @@ impl Press {
         mut excluded: BTreeSet<String>,
         pressed: &mut super::PressedCharges,
     ) -> Result<Route> {
+        if let Some(source) = &self.source {
+            let id = &source.account_id;
+            if !preview {
+                service.refresh_account_key(db, id).map_err(store_failure)?;
+            }
+            let account = db
+                .lock()
+                .expect("store poisoned")
+                .account(id)
+                .map_err(store_failure)?;
+            if account.as_ref().is_some_and(|row| {
+                service.key_start_issue(row) == Some(roles::recovery::KEY_LOCKED)
+            }) {
+                return Err(unusable(id, roles::recovery::KEY_LOCKED));
+            }
+        }
         if !preview {
             let bound = self
                 .source

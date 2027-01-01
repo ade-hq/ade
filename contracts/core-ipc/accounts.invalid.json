@@ -2493,6 +2493,219 @@
         }
       },
       "why": "the plan gives the model of a new agent"
+    },
+    {
+      "name": "a key add must supply a key",
+      "ref": "accounts.schema.json#/$defs/key_add_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.key_add",
+        "op_id": "019c0000-0000-7000-8000-000000000002",
+        "args": {
+          "client": "claude_code"
+        }
+      }
+    },
+    {
+      "name": "an added key cannot report a subscription payer",
+      "ref": "accounts.schema.json#/$defs/key_add_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account": {
+            "id": "019c0000-0000-7000-8000-000000000001",
+            "client": "claude_code",
+            "label": "Fixture linked account",
+            "kind": "api_key",
+            "overage": "unknown",
+            "home": {
+              "path": "/fixture/ade/accounts/claude_code/019c0000-0000-7000-8000-000000000001",
+              "canonical_path": "/fixture/ade/accounts/claude_code/019c0000-0000-7000-8000-000000000001",
+              "location": "ade",
+              "origin": "created",
+              "state": "ok"
+            },
+            "is_default": false,
+            "sign_in": {
+              "state": "unknown",
+              "source": "none",
+              "method": null,
+              "identity": null,
+              "plan": null,
+              "expires_at": null,
+              "checked_at": null
+            },
+            "limits": null,
+            "projection": "ade",
+            "created_at": "2026-01-01T00:00:00.000Z",
+            "updated_at": "2026-01-01T00:00:00.000Z",
+            "key": {
+              "state": "stored",
+              "added_at": "2026-01-01T00:00:00.000Z",
+              "checked_at": "2026-01-01T00:00:00.000Z"
+            },
+            "payer_ref": "b1c9"
+          },
+          "payer": "subscription",
+          "models": [
+            {
+              "id": "fixture-model",
+              "display_name": "Fixture model",
+              "output_micros_per_mtok": null,
+              "efforts": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a replacement key must be text",
+      "ref": "accounts.schema.json#/$defs/key_replace_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.key_replace",
+        "op_id": "019c0000-0000-7000-8000-000000000002",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "key": 27
+        }
+      }
+    },
+    {
+      "name": "a replacement result cannot include the submitted value",
+      "ref": "accounts.schema.json#/$defs/key_replace_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account": {
+            "id": "019c0000-0000-7000-8000-000000000001",
+            "client": "codex",
+            "label": "Fixture linked account",
+            "kind": "api_key",
+            "overage": "unknown",
+            "home": {
+              "path": "/fixture/ade/accounts/codex/019c0000-0000-7000-8000-000000000001",
+              "canonical_path": "/fixture/ade/accounts/codex/019c0000-0000-7000-8000-000000000001",
+              "location": "ade",
+              "origin": "created",
+              "state": "ok"
+            },
+            "is_default": false,
+            "sign_in": {
+              "state": "unknown",
+              "source": "none",
+              "method": null,
+              "identity": null,
+              "plan": null,
+              "expires_at": null,
+              "checked_at": null
+            },
+            "limits": null,
+            "projection": "ade",
+            "created_at": "2026-01-01T00:00:00.000Z",
+            "updated_at": "2026-01-01T00:00:00.000Z",
+            "key": {
+              "state": "stored",
+              "added_at": "2026-01-01T00:00:00.000Z",
+              "checked_at": "2026-01-01T00:00:00.000Z"
+            },
+            "payer_ref": "a2d8"
+          },
+          "payer": "key",
+          "models": [],
+          "models_error": "unsupported",
+          "submitted_key": "fixture-only-echo"
+        }
+      }
+    },
+    {
+      "name": "a key check cannot take an operation id",
+      "ref": "accounts.schema.json#/$defs/key_check_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.key_check",
+        "op_id": "019c0000-0000-7000-8000-000000000002",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "a key check cannot include the selected entry reference",
+      "ref": "accounts.schema.json#/$defs/key_check_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "key": {
+            "state": "stored",
+            "added_at": "2026-01-01T00:00:00.000Z",
+            "checked_at": "2026-01-01T00:00:00.000Z",
+            "slot": "019c0000-0000-7000-8000-000000000002"
+          },
+          "payer": "key",
+          "models": []
+        }
+      }
+    },
+    {
+      "name": "key cleanup needs the original operation id",
+      "ref": "accounts.schema.json#/$defs/key_cleanup_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.key_cleanup",
+        "args": {}
+      }
+    },
+    {
+      "name": "key cleanup cannot return account data",
+      "ref": "accounts.schema.json#/$defs/key_cleanup_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "a key removal needs an operation id",
+      "ref": "accounts.schema.json#/$defs/key_remove_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.key_remove",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "a key removal must describe the remaining account",
+      "ref": "accounts.schema.json#/$defs/key_remove_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
     }
   ]
 }

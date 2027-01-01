@@ -7,15 +7,21 @@ import type { Common_Terminal } from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
 import { offCentre } from "./support/labels";
 import {
+  accounts,
   addControlCore,
   agentRole,
   agentTerminal,
   ahead,
   controlRequests,
+  keyAccount,
+  leadRole,
+  mainAccount,
   publishTerminal,
   roles,
   singleId,
   teamId,
+  teamProject,
+  updateAccount,
   waitingCore,
   workerRole,
   workerTerminal,
@@ -116,6 +122,308 @@ async function settled(page: Page) {
     page.locator('.section-count[data-state="loading"]'),
   ).toHaveCount(0);
 }
+
+test("two agents with a refused key share one account row in the Overview", async ({
+  page,
+}, info) => {
+  const setup = nothingWaits();
+  const subscription = accounts.find(({ id }) => id === mainAccount)!;
+  const linked = {
+    ...subscription,
+    kind: "api_key",
+    key: {
+      state: "stored",
+      added_at: subscription.created_at,
+      checked_at: subscription.created_at,
+    },
+  } as const;
+  const worker = setup.waiting.terminals.find(
+    ({ id }) => id === workerTerminal,
+  )!;
+  const first = {
+    ...worker,
+    agent: { ...worker.agent!, state: "waiting_input" },
+  } satisfies Common_Terminal;
+  const second = {
+    ...first,
+    id: "01a254bc-f780-7041-8041-000000000101",
+    title: "Ревьюер",
+    agent: { ...first.agent, role_id: "01a254bc-f780-7041-8041-000000000102" },
+  } satisfies Common_Terminal;
+  const pm = {
+    ...first,
+    id: "01a254bc-f780-7041-8041-000000000103",
+    title: "PM",
+    title_user: "PM",
+    agent: { ...first.agent, role_id: leadRole },
+  } satisfies Common_Terminal;
+  setup.waiting.terminals = [pm, first, second];
+  const linkedSetup = {
+    ...setup,
+    accounts: accounts.map((account) =>
+      account.id === mainAccount ? linked : account,
+    ),
+  };
+  await open(page, linkedSetup, { width: 1440, url: "/" });
+  await settled(page);
+  const waits = kind(page, "permissions").locator("[data-waiting]");
+  const card = page.locator(`.rail [data-project-id="${teamId}"]`);
+  const cardState = card.locator(".project-item-state");
+  const summary = page.locator('.project-now-line[data-line="stands"]');
+  await expect(cardState).toContainText("свободен");
+  const refused = (terminal: Common_Terminal): Common_Terminal => ({
+    ...terminal,
+    key_sign_in_refusal: { account_id: mainAccount },
+    waits: {
+      id: `key_sign_in:${terminal.id}`,
+      reason: "key_sign_in",
+      since: terminal.agent!.state_since,
+    },
+  });
+  await publishTerminal(page, refused(first));
+  await expect(cardState).toContainText("ключ API отклонён");
+  await expect(card.locator(".project-dot")).toHaveAttribute(
+    "data-tone",
+    "warn",
+  );
+  await publishTerminal(page, refused(second));
+  await page
+    .locator(".workspace > .sections")
+    .getByRole("link", { name: labels.ru.overview, exact: true })
+    .click();
+  await expect(waits).toHaveCount(1);
+  await expect(waits.first()).toContainText("Ключ API аккаунта");
+  await expect(summary).toContainText("ключ API отклонён");
+
+  for (const width of [...widths].reverse()) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await shot(page, {
+      path: info.outputPath(`key-sign-in-overview.ru.${width}.png`),
+    });
+  }
+  await publishTerminal(page, {
+    ...refused(first),
+    state: "exited",
+    process: null,
+    waits: undefined,
+    agent: { ...first.agent, state: "ended" },
+  });
+  await expect(waits).toHaveCount(1);
+  await publishTerminal(page, second);
+  await expect(waits).toHaveCount(0);
+
+  await publishTerminal(page, refused(second));
+  await expect(waits).toHaveCount(1);
+  await updateAccount(page, subscription);
+  await expect(waits).toHaveCount(0);
+  await updateAccount(page, linked);
+  await expect(waits).toHaveCount(1);
+  await waits.first().click();
+  await expect(page).toHaveURL(
+    new RegExp(`[?&]settings=accounts.*#account-${mainAccount}$`),
+  );
+});
+
+test("the tab lets the person answer a question while the linked key is refused", async ({
+  page,
+}) => {
+  const setup = everythingWaits();
+  const terminal = setup.waiting.terminals.find(
+    ({ id }) => id === agentTerminal,
+  )!;
+  const agent = terminal.agent!;
+  const input = JSON.stringify({
+    questions: [
+      { question: "Какой срок указать?", options: [{ label: "30 дней" }] },
+    ],
+  });
+  setup.waiting.permissions[agentTerminal] = {
+    request_id: "key-wait-question",
+    tool: "AskUserQuestion",
+    input,
+    input_bytes: new TextEncoder().encode(input).length,
+    can_allow: false,
+    allow_after: "answers",
+  };
+  terminal.agent = { ...agent, state: "waiting_approval" };
+  terminal.key_sign_in_refusal = { account_id: mainAccount };
+
+  const linkedSetup = {
+    ...setup,
+    accounts: accounts.map((account) =>
+      account.id === mainAccount
+        ? {
+            ...account,
+            kind: "api_key",
+            key: {
+              state: "stored",
+              added_at: account.created_at,
+              checked_at: account.updated_at,
+            },
+          }
+        : account,
+    ),
+  } satisfies ReturnType<typeof nothingWaits> &
+    Pick<Parameters<typeof addControlCore>[1], "accounts">;
+  await open(page, linkedSetup);
+  const asked = row(page, agentTerminal);
+  await asked.getByRole("button").first().click();
+  await asked
+    .getByRole("button", { name: "Открыть диалог", exact: true })
+    .click();
+  const header = page.locator(".role-tab-header:visible");
+  const badge = header.locator(".role-tab-state:visible").first();
+  const refusal = header.locator("[data-key-sign-in-refusal]");
+  const composer = page.locator(".managed-composer .managed-approval");
+
+  await expect(badge).toHaveText("Ждёт подтверждения");
+  await expect(badge).toHaveAttribute("data-state", "waiting_approval");
+  await expect(refusal).toContainText("не смог войти по ключу API");
+  await composer.getByRole("radio", { name: "30 дней" }).check();
+  await composer.getByRole("button", { name: "Ответить", exact: true }).click();
+  await expect(composer).toHaveCount(0);
+  expect(
+    (await controlRequests(page)).filter(({ op }) => op === "dialogue.turn"),
+  ).toMatchObject([
+    {
+      args: {
+        terminal_id: agentTerminal,
+        action: {
+          kind: "allow",
+          request_id: "key-wait-question",
+          answers: [{ choices: [0] }],
+        },
+      },
+    },
+  ]);
+  await expect(refusal).toContainText("не смог войти по ключу API");
+  await expect(badge).toHaveAttribute("data-state", "waiting_decision");
+});
+
+test("the Overview names a question ahead of an older rejected-key wait", async ({
+  page,
+}) => {
+  const setup = nothingWaits();
+  const subscription = accounts.find(({ id }) => id === mainAccount)!;
+  const linked = {
+    ...subscription,
+    kind: "api_key",
+    key: {
+      state: "stored",
+      added_at: subscription.created_at,
+      checked_at: subscription.updated_at,
+    },
+  } as const;
+  const worker = setup.waiting.terminals.find(
+    ({ id }) => id === workerTerminal,
+  )!;
+  const since = worker.agent!.state_since;
+  worker.key_sign_in_refusal = { account_id: mainAccount };
+  worker.waits = {
+    id: `key_sign_in:${worker.id}`,
+    reason: "key_sign_in",
+    since,
+  };
+  const pm = {
+    ...worker,
+    id: "01a254bc-f780-7041-8041-000000000103",
+    title: "ПМ",
+    key_sign_in_refusal: undefined,
+    agent: { ...worker.agent!, role_id: leadRole, state: "waiting_input" },
+    waits: undefined,
+  } satisfies Common_Terminal;
+  setup.waiting.terminals.push(pm);
+  const linkedSetup = {
+    ...setup,
+    accounts: accounts.map((account) =>
+      account.id === mainAccount ? linked : account,
+    ),
+  };
+  await open(page, linkedSetup, { url: "/" });
+  const card = page.locator(
+    `.rail [data-project-id="${teamId}"] .project-item-state`,
+  );
+  await expect(card).toContainText("ключ API отклонён");
+  await publishTerminal(page, {
+    ...pm,
+    agent: { ...pm.agent, state: "waiting_approval" },
+    waits: {
+      id: "permission:1:question",
+      reason: "question",
+      since: new Date().toISOString(),
+    },
+  });
+  await expect.soft(card).toContainText("ждёт ответа");
+  await page
+    .locator(".workspace > .sections")
+    .getByRole("link", { name: labels.ru.overview, exact: true })
+    .click();
+  const summary = page.locator(
+    `.project-now[data-project="${teamProject.key}"] .project-now-line[data-line="stands"]`,
+  );
+  await expect.soft(summary).toContainText("ждёт ответа");
+});
+
+test("a replaced Codex key leaves the idle worker's unread row in the Overview", async ({
+  page,
+}) => {
+  const setup = nothingWaits();
+  const source = setup.waiting.terminals.find(
+    ({ id }) => id === workerTerminal,
+  )!;
+  const linked = accounts.find(({ id }) => id === keyAccount)!;
+  const checked = {
+    ...linked,
+    key: {
+      state: "stored",
+      added_at: linked.created_at,
+      checked_at: linked.created_at,
+    },
+  } as const;
+  const idle = {
+    ...source,
+    unread_mail: true,
+    unread_mail_count: 1,
+    agent: { ...source.agent!, client: "codex", state: "waiting_input" },
+  } satisfies Common_Terminal;
+  const since = idle.agent.state_since;
+  setup.waiting.terminals = [
+    {
+      ...idle,
+      key_sign_in_refusal: { account_id: keyAccount },
+      waits: { id: "key_sign_in:1", reason: "key_sign_in", since },
+    },
+  ];
+  const linkedSetup = {
+    ...setup,
+    unreadWait: "unread_wait_routing" as const,
+    accounts: accounts.map((account) =>
+      account.id === keyAccount ? checked : account,
+    ),
+  };
+  await open(page, linkedSetup);
+  const refusal = kind(page, "permissions").locator(
+    `[data-waiting="${keyAccount}"]`,
+  );
+  const unread = kind(page, "permissions").locator(
+    `[data-waiting="${workerTerminal}"]`,
+  );
+  await expect(refusal).toBeVisible();
+  await expect(unread).toHaveCount(0);
+
+  await publishTerminal(page, {
+    ...idle,
+    waits: { id: "unread:1", reason: "unread", since },
+  });
+  await expect(refusal).toHaveCount(0);
+  await expect(unread).toHaveCount(1);
+  await expect(
+    unread.getByText(
+      "Разработчик 2: не прочитано писем: 1. Напишите агенту, чтобы он продолжил",
+      { exact: true },
+    ),
+  ).toBeVisible();
+});
 
 /**
  * What a narrow row must not do: split a word of a project's name or of a

@@ -29,8 +29,8 @@ use crate::{
     notifications::{Language, recovery_words, successor_charge_words, unreadable_conversation},
     pick::CAPACITY_BLOCK_MS,
     pty::{
-        ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, NO_RESUME_ACCOUNT, RecoveryAttempt as Attempt,
-        SESSION_OPEN, SIGN_IN_CHECK,
+        ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, KEY_LOCKED, NO_RESUME_ACCOUNT,
+        RecoveryAttempt as Attempt, SESSION_OPEN, SIGN_IN_CHECK,
     },
     store::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
@@ -424,6 +424,9 @@ fn newer_evidence(service: &Service, store: &Store, episode: &Episode) -> bool {
         }
     {
         return true;
+    }
+    if reason == Some(KEY_LOCKED) {
+        return matches!(store.account(account), Ok(Some(record)) if record.changed_at() > checked);
     }
     let held = reason == Some("account_held");
     if held {
@@ -1127,6 +1130,13 @@ fn deadline_reached(episode: &Episode, at: i64) -> bool {
     at >= episode.deadline_at && episode.wait_reason.as_deref() != Some(EXTRA_CHARGES_UNANSWERED)
 }
 
+fn deadline_reason(episode: &Episode) -> RecoveryEndReason {
+    match episode.wait_reason.as_deref() {
+        Some(KEY_LOCKED) => RecoveryEndReason::KeyLocked,
+        _ => RecoveryEndReason::Deadline,
+    }
+}
+
 /// An integrated duty's episode waits for its request. The core enforces its deadline
 /// while the ordinary recovery clock is running.
 fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
@@ -1137,7 +1147,7 @@ fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) 
         .map(|policy| policy.authority);
     if authority == Some(RecoveryAuthority::Duty) {
         if deadline_reached(&episode, now()) {
-            return fail(service, store, &episode.id, &RecoveryEndReason::Deadline);
+            return fail(service, store, &episode.id, &deadline_reason(&episode));
         }
         return Ok(());
     }
@@ -1163,7 +1173,7 @@ fn advance(
     }
     let began = now();
     let exhausted = if deadline_reached(&episode, began) {
-        Some(RecoveryEndReason::Deadline)
+        Some(deadline_reason(&episode))
     } else if episode.attempts >= MAX_ATTEMPTS {
         Some(RecoveryEndReason::Attempts)
     } else {
@@ -1467,7 +1477,10 @@ fn schedule_wait(
         PROBE_DELAYS_MS[step].max(service.accounts.limits.min_interval_ms)
     };
     // The end of a hold has no time of its own, and the tab has other words after it.
-    let was_held = episode.wait_reason.as_deref() == Some("account_held");
+    let was_held = matches!(
+        episode.wait_reason.as_deref(),
+        Some("account_held" | KEY_LOCKED | crate::pty::key_sign_in::REASON)
+    );
     let was_timed_limit =
         episode.wait_reason.as_deref() == Some("limit") && episode.wait_due_at.is_some();
     let account_changed = account.is_some() && episode.account_id != account;
@@ -1481,7 +1494,10 @@ fn schedule_wait(
     let behind = until.filter(|until| reason == "reading" && *until <= began);
     // One that has come since the attempt began is due now.
     let until = until.filter(|until| *until > began);
-    let due = if reason == EXTRA_CHARGES_UNANSWERED {
+    let due = if matches!(reason, KEY_LOCKED | crate::pty::key_sign_in::REASON) {
+        episode.wait_started_at = None;
+        at.saturating_add(next_step(&mut episode))
+    } else if reason == EXTRA_CHARGES_UNANSWERED {
         let same_charge_wait =
             episode.wait_reason.as_deref() == Some(reason) && episode.account_id == account;
         if !same_charge_wait {
@@ -1602,6 +1618,7 @@ fn schedule_wait(
     leave_the_start_for_later(service, store, &episode)?;
     let publish_wait = timed
         || (was_held || was_timed_limit) && changed
+        || changed && matches!(reason, KEY_LOCKED | crate::pty::key_sign_in::REASON)
         || account_changed && matches!(reason, "limit" | "reading");
     if publish_wait && let Ok(Some(row)) = store.terminal(&episode.terminal_id) {
         let _ = service.pty.publish_recovery_wait(service, store, row);

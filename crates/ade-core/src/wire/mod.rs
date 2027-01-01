@@ -14,6 +14,7 @@ macro_rules! wire_enum {
     };
 }
 
+pub mod account_keys;
 pub mod accounts;
 pub mod agents;
 pub mod attachments;

@@ -372,6 +372,16 @@ pub(crate) fn words(
             "аккаунт здесь не разрешён",
         ),
         "account_removed" => ("the account was removed", "аккаунт удалён"),
+        "key_spending_off" => (
+            "the key needs a spending limit",
+            "для ключа нужен предел расходов",
+        ),
+        "key_missing" => (
+            "the key is missing on this device",
+            "на этом устройстве нет ключа",
+        ),
+        "key_locked" => ("the key store is locked", "хранилище ключей закрыто"),
+        "key_rejected" => ("the vendor rejected the key", "поставщик отклонил ключ"),
         "metered" => (
             "work on this account can cost money",
             "работа на этом аккаунте может стоить денег",

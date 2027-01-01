@@ -277,7 +277,11 @@
   white-space: nowrap;
 }
 
-.account-chip:is([data-state="signed_in"], [data-state="configured"]),
+.account-chip:is(
+  [data-state="signed_in"],
+  [data-state="configured"],
+  [data-state="stored"]
+),
 .candidate-who:not([data-state]) {
   --chip: var(--ok);
 }
@@ -285,6 +289,8 @@
 .account-chip:is(
   [data-state="signed_out"],
   [data-state="expired"],
+  [data-state="locked"],
+  [data-state="rejected"],
   [data-state="missing"],
   [data-state="not_a_directory"],
   [data-state="changed"]
@@ -332,6 +338,18 @@
   gap: 0 var(--space-2);
   min-inline-size: 0;
   margin: 0;
+}
+
+.account-key-spending-note,
+.account-key-controls > .account-key-spending-note + .account-facts,
+.account-key-controls > .accounts-note,
+.account-key-controls > .accounts-form {
+  margin-block-start: var(--space-2);
+}
+
+.account-key-spending-note,
+.account-key-status {
+  font-size: var(--text-sm);
 }
 
 @media (min-width: 40rem) {
@@ -550,6 +568,12 @@
 
 .accounts-form h5 {
   font-size: var(--text-md);
+}
+
+.accounts-form > label:has(> input[type="password"]) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 /* An account name is up to 80 characters with no space required: the edit

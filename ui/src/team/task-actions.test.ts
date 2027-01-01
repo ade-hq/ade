@@ -160,6 +160,30 @@ test("dispatch shows the general refusal for an unfamiliar idle reason", () => {
   );
 });
 
+test("a refused queued dispatch tells the person the key needs a spending limit", () => {
+  const previous = language();
+  const refusal: Wire["error"] = {
+    ...denied,
+    code: "account_unusable",
+    details: { reason: "key_spending_off" },
+  };
+  try {
+    setLanguage("en");
+    flush();
+    expect(dispatchError(refusal)).toBe(
+      "Set a spending limit before starting on this key.",
+    );
+    setLanguage("ru");
+    flush();
+    expect(dispatchError(refusal)).toBe(
+      "Задайте предел расходов перед запуском на этом ключе.",
+    );
+  } finally {
+    setLanguage(previous);
+    flush();
+  }
+});
+
 async function setup(
   dispatch: "immediate" | "queued" | "denied" | "lost" = "immediate",
   welcome = fixtureWelcome,

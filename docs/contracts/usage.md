@@ -338,7 +338,7 @@ Coverage says how many launches in the result's scope have recorded usage, per c
 
 ### 3.7 Spend caps
 
-accounts 3.4 stores `AccountSpendCap` for S4 to enforce, and S10-h waits for that enforcement (accounts 8). These cards do not enforce caps. What the ledger gives an enforcement card: the equivalent of one project on one account over the cap's period, as rolling 24, 168 or 720 bucket hours for `day`, `week` and `month`, by 3.4's rules. A cap in another currency than USD has no conversion. An equivalent that is `partial`, `none` or `lower_bound` cannot show that a project is under a cap, and unknown is not free (accounts 4.4). The enforcement rule is open item O-1.
+Spending limits are specified in accounts 4.6 and are not available with key linking alone. Their enforcement uses an upper price and money set aside for the next answers of each line of work. The equivalent of 3.4 stays a lower bound for display and never proves room. The periods are rolling 24, 168 or 720 bucket hours for `day`, `week` and `month`. Spending caps use US dollars.
 
 ### 3.8 Updates
 
@@ -1285,7 +1285,7 @@ Sizes are my estimate of the change, tests included. Every card adds tests, fixt
 
 | # | Open item | Recommendation |
 | --- | --- | --- |
-| O-1 | Spend caps (3.7): how a cap is enforced when the equivalent is `partial`, `none` or a lower bound, and whether S10-h waits for it. | Automatic moves take only non-metered targets (accounts A1), so they involve no cap; the lead may let S10-h's automatic moves go ahead without cap enforcement and keep moves onto metered accounts off until a card defines the rule. |
+| O-1 | Specified in accounts 4.6. | Spending caps will use the upper price and reservations for active lines. Automatic moves never land on paid accounts. |
 | O-2 | How rate updates reach installed copies between releases. | With releases for now; the separate update channel for built-in content in `docs/product.md` can carry the file later. |
 | O-3 | Side-by-side month comparison in «Расход». | ADE-212 adds selection of one calendar month at a time (3.1). |
 | O-4 | The owner's own rates for a negotiated API price. | Not in these cards; an owner file beside `config.toml` with the same entry shape is a small addition if asked. |

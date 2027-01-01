@@ -1,11 +1,15 @@
 import { Show, createSignal } from "solid-js";
-import { accountSettingsId } from "../accounts/AccountPlanStatus";
+import {
+  accountKeySettingsHref,
+  accountSettingsId,
+} from "../accounts/settings-link";
 import type { CoreClient } from "../ipc/client";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { requireFreshEnter } from "../shell/press";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { beginsPress, heldLine } from "./letters-held";
+import { useCore } from "./parts";
 import { RoleAction } from "./RoleTabHeader";
 import { waitsForDecision } from "./waits-for-decision";
 
@@ -18,7 +22,14 @@ export function LettersHeldLine(props: {
   busy: string | undefined;
   stop: { label: string; reason: string | undefined; run: () => void };
 }) {
-  const held = () => props.terminal.letters_held;
+  const refusal = () => props.terminal.key_sign_in_refusal;
+  const core = useCore();
+  const repairAccount = () =>
+    core
+      ?.accounts()
+      ?.list()
+      .find(({ id, key }) => id === refusal()?.account_id && key)?.id;
+  const held = () => (refusal() ? undefined : props.terminal.letters_held);
   /** Its account in «Настройки», where only a new sign-in brings the letters. */
   const signInHref = () => {
     const { accounts, agent } = props.terminal;
@@ -66,7 +77,7 @@ export function LettersHeldLine(props: {
     }
   }
 
-  return (
+  const payer = (
     <Show when={held()}>
       {(now) => (
         <div
@@ -115,6 +126,34 @@ export function LettersHeldLine(props: {
           />
         </div>
       )}
+    </Show>
+  );
+  return (
+    <Show when={refusal()} fallback={payer}>
+      <div class="role-tab-limit" data-key-sign-in-refusal="">
+        <p role="status">
+          {strings.terminal.role.keySignInRefused(
+            strings.accounts.clients[
+              props.terminal.agent?.client ?? "claude_code"
+            ],
+          )}
+          <Show when={repairAccount()}>
+            {(id) => (
+              <>
+                {" "}
+                <a
+                  href={accountKeySettingsHref(id())}
+                  onClick={(event) =>
+                    followInApp(event, accountKeySettingsHref(id()))
+                  }
+                >
+                  {strings.terminal.role.keySignInRepair}
+                </a>
+              </>
+            )}
+          </Show>
+        </p>
+      </div>
     </Show>
   );
 }

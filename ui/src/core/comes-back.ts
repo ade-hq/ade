@@ -207,6 +207,7 @@ export function comesBackLabel(back: ComesBack): string | undefined {
   const words = strings.control.recovery;
   switch (back.kind) {
     case "waiting":
+      if (back.reason === "key_locked") return waitsFor(back.reason);
       if (back.reason === "extra_charges_unanswered")
         return words.states.waiting;
       if (back.at && back.resetAccount)

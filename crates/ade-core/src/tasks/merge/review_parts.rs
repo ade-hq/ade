@@ -1649,14 +1649,15 @@ fn an_approval_from_before_step_51_still_merges_the_task() {
         let repo = reopen(repo, |db| {
             // The store as step 50 left it: an assignment has no column for its part.
             db.execute_batch(
-                "ALTER TABLE task_assignments DROP COLUMN review_slot;
+                "ALTER TABLE accounts DROP COLUMN key_binding;
+                 ALTER TABLE task_assignments DROP COLUMN review_slot;
                  PRAGMA user_version = 50;",
             )
             .unwrap();
         })
         .await;
         let read = |sql: &str| -> i64 { repo.db.query_row(sql, [], |row| row.get(0)).unwrap() };
-        assert_eq!(read("PRAGMA user_version"), 51);
+        assert_eq!(read("PRAGMA user_version"), 52);
         assert_eq!(
             read("SELECT count(*) FROM task_assignments WHERE review_slot IS NOT NULL"),
             0

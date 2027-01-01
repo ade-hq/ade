@@ -383,6 +383,7 @@ impl Service {
         ),
         accept: impl FnOnce(&AccountSignIn) -> bool,
     ) -> Result<Option<AccountResult>> {
+        self.require_start_key(&snapshot)?;
         let rebinds =
             snapshot.canonical != registered.canonical || snapshot.file_id != registered.file_id;
         self.require_account_home(&snapshot)?;
@@ -921,6 +922,7 @@ impl Service {
 
     pub(crate) fn sign_in_account(&self, store: &Store, id: &str) -> Result<AccountRecord> {
         let row = get(store, id)?;
+        self.require_start_key(&row)?;
         self.require_account_home(&row)?;
         super::require_launch_available(row.account.client, "account.sign_in")?;
         if !signs_in_by_tab(&row.account) {
@@ -1116,6 +1118,8 @@ mod tests {
         let canonical = platform.paths.canonicalize(&home).unwrap();
         AccountRecord {
             account: Account {
+                key: None,
+                payer_ref: None,
                 id: "01a254bc-f780-7003-8003-5eed00000003".into(),
                 client: AccountClient::QwenCode,
                 label: "Qwen".into(),

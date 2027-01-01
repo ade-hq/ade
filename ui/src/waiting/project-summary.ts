@@ -5,6 +5,7 @@
 // account named is the one the project's own limits card puts first.
 import {
   awaitsFirstMessage,
+  firstOwnerWait,
   runsByHand,
   waitWord,
   type Project,
@@ -142,7 +143,7 @@ export function projectNow(
       : heldTask(tasks, agent.terminal.agent?.role_id);
   const busy = working.find(inHand) ?? working[0];
   const task = busy && inHand(busy);
-  const [stands] = standing;
+  const stands = firstOwnerWait(standing, (agent) => agent.why);
   const rests = free[0] ?? resting[0];
   return {
     project,

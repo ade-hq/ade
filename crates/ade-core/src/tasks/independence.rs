@@ -421,6 +421,12 @@ fn account_refusal(
         Some("vendor_limit_reached") => VendorLimitReached,
         Some("vendor_limit_unknown") => VendorLimitUnknown,
         Some("account_held") => AccountHeld,
+        Some("key_missing") => KeyMissing,
+        Some("key_locked") => KeyLocked,
+        Some("key_rejected") => KeyRejected,
+        Some("key_spending_off") => KeySpendingOff,
+        Some("key_removing") => KeyRemoving,
+        Some("key_route") => KeyRoute,
         _ => return Err(refusal),
     };
     Ok((

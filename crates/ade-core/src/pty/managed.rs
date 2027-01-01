@@ -298,9 +298,9 @@ impl Manager {
         service.read_rows(&mut None, |store| {
             for (id, mail, from) in queue.sent_by_others() {
                 let id = id.to_string();
-                let from = if mail {
+                let from = if let Some(mail) = mail {
                     store
-                        .mail(&id)
+                        .mail(&mail.to_string())
                         .map_err(super::store_failure)?
                         .map(|message| message.from)
                 } else {
@@ -620,7 +620,21 @@ pub(super) fn tick(
                 .claude_generation(&session.id, process.generation)
                 .ok()??;
             let mail = noticed.as_ref().and_then(|noticed| {
-                letter_for(service, &store, session, process, &adapter, noticed)
+                let mut noticed = noticed.clone();
+                if let Some(turn) = adapter.key_sign_in_mail_turn
+                    && !super::key_sign_in::held(&store, &adapter)
+                    && let Some(letter) = process
+                        .managed
+                        .lock()
+                        .expect("managed transport poisoned")
+                        .as_ref()
+                        .and_then(|runtime| runtime.retry_letter(turn))
+                {
+                    // Only the still-queued or returned letter of this failed turn can retry.
+                    let letter = letter.to_string();
+                    noticed.retain(|announced| *announced != letter);
+                }
+                letter_for(service, &store, session, process, &adapter, &noticed)
             });
             // Only something that would begin a turn is a reason to look who pays for it.
             let keeps = (mail.is_some() || others)
@@ -828,6 +842,7 @@ mod tests {
             codex_role: false,
             codex_native: Default::default(),
             sign_in_account: None,
+            owned_key: None,
             generation: 1,
             tag: spec.tag.clone(),
             control: child.control,

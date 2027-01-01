@@ -90,6 +90,9 @@ struct Turn {
     /// A committed copy wins even if both files still say queued after a crash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     moved_from: Option<Uuid>,
+    /// A reannouncement has its own turn ID and keeps the original letter ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mail_id: Option<Uuid>,
 }
 
 impl Turn {
@@ -106,7 +109,14 @@ impl Turn {
             withdrawn: false,
             claim: None,
             moved_from: None,
+            mail_id: None,
         }
+    }
+
+    fn letter(&self) -> Option<Uuid> {
+        self.view
+            .mail
+            .then_some(self.mail_id.unwrap_or(self.view.id))
     }
 
     fn finish(&mut self, state: State) {
@@ -265,13 +275,14 @@ impl Queue {
         }
     }
 
-    /// The turns the person did not write: the id, whether it is a mail notice, whose id is
-    /// the message's, and who sent the brief.
-    pub(crate) fn sent_by_others(&self) -> impl Iterator<Item = (Uuid, bool, Option<&TaskActor>)> {
+    /// The turns the person did not write, with their letter or sender when one is recorded.
+    pub(crate) fn sent_by_others(
+        &self,
+    ) -> impl Iterator<Item = (Uuid, Option<Uuid>, Option<&TaskActor>)> {
         self.0
             .iter()
             .filter(|turn| turn.view.mail || turn.from.is_some())
-            .map(|turn| (turn.view.id, turn.view.mail, turn.from.as_ref()))
+            .map(|turn| (turn.view.id, turn.letter(), turn.from.as_ref()))
     }
 
     /// Whether the last turn that began is known to have ended well.
@@ -737,6 +748,8 @@ pub(crate) struct Runtime {
     receive: Receiver<Value>,
     /// When the last part of an answer or a tool's result came. 0 before the first.
     heard: Arc<AtomicI64>,
+    /// The prompt ID the client's hook gave to the current managed mail turn.
+    key_mail_prompt: Option<(String, Uuid)>,
 }
 
 impl Runtime {
@@ -854,6 +867,7 @@ impl Runtime {
                 send,
                 receive,
                 heard,
+                key_mail_prompt: None,
             },
         ))
     }
@@ -1094,9 +1108,37 @@ impl Runtime {
         self.queue
             .0
             .iter()
-            .filter(|turn| turn.view.mail)
-            .map(|turn| turn.view.id.to_string())
+            .filter_map(|turn| turn.letter().map(|letter| letter.to_string()))
             .collect()
+    }
+
+    pub(crate) fn note_key_mail_prompt(&mut self, prompt: Option<&str>, text: Option<&str>) {
+        self.key_mail_prompt = prompt
+            .filter(|_| text == Some(MAIL_PROMPT))
+            .and_then(|prompt| {
+                let turn = self.queue.0.iter().rev().find(|turn| turn.began())?;
+                (turn.view.mail && (turn.active() || turn.view.state == State::Failed))
+                    .then(|| (prompt.to_owned(), turn.view.id))
+            });
+    }
+
+    pub(crate) fn refused_key_mail(&self, prompt: &str) -> Option<(Uuid, Uuid)> {
+        let (bound, id) = self.key_mail_prompt.as_ref()?;
+        if bound != prompt {
+            return None;
+        }
+        let turn = self.queue.0.iter().rev().find(|turn| turn.began())?;
+        let letter = turn.letter()?;
+        (turn.view.id == *id && (turn.active() || turn.view.state == State::Failed))
+            .then_some((*id, letter))
+    }
+
+    pub(crate) fn retry_letter(&self, refused: Uuid) -> Option<Uuid> {
+        let mut turns = self.queue.0.iter();
+        let turn =
+            turns.find(|turn| turn.view.id == refused && turn.view.state == State::Failed)?;
+        let letter = turn.letter()?;
+        (!turns.any(|later| later.letter() == Some(letter))).then_some(letter)
     }
 
     pub(crate) fn idle(&self) -> bool {
@@ -1275,7 +1317,12 @@ impl Runtime {
         let at = if self.idle()
             && let Some(id) = mail
         {
-            next.0.push(Turn::new(id, MAIL_PROMPT, true));
+            let mut turn = Turn::new(id, MAIL_PROMPT, true);
+            if next.0.iter().any(|earlier| earlier.letter() == Some(id)) {
+                turn.view.id = Uuid::now_v7();
+                turn.mail_id = Some(id);
+            }
+            next.0.push(turn);
             Some(next.0.len() - 1)
         } else {
             self.upcoming()

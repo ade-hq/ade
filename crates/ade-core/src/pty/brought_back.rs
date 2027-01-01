@@ -287,6 +287,9 @@ pub(super) fn may_begin(
     adapter: &Generation,
     stands: bool,
 ) -> bool {
+    if super::key_sign_in::held(store, adapter) {
+        return false;
+    }
     let (keeps, known) = {
         let read = look(service, store, terminal, process, adapter);
         if read.failed || read.keeps && read.rests {
@@ -605,6 +608,9 @@ pub(super) fn asks_first(
     process: &Running,
     adapter: &Generation,
 ) -> LetterWay {
+    if super::key_sign_in::held(store, adapter) {
+        return LetterWay::Kept(TaskMailKept::KeySignIn);
+    }
     if adapter.binding.client != AccountClient::ClaudeCode
         || may_begin(service, store, terminal, process, adapter, false)
     {
@@ -627,6 +633,9 @@ pub(super) fn kept(
     adapter: &Generation,
 ) -> Option<TaskMailKept> {
     use PaidElsewhereKind::{Key, KeyCommand};
+    if super::key_sign_in::held(store, adapter) {
+        return Some(TaskMailKept::KeySignIn);
+    }
     match keeps_letters(service, store, terminal, process, adapter) {
         Some(payer) if matches!(payer.kind, Key | KeyCommand) => Some(TaskMailKept::Key),
         Some(_) => Some(TaskMailKept::Unknown),
@@ -758,7 +767,7 @@ fn lately(at: i64) -> bool {
     (0..PROOF_MS).contains(&(now() - at))
 }
 
-fn publish_letters(service: &Service, store: &Store, role: &str) {
+pub(super) fn publish_letters(service: &Service, store: &Store, role: &str) {
     let Ok(letters) = store.role_queued_mail(role) else {
         service.trace("changed_payer.letters_failed");
         return;
@@ -898,6 +907,16 @@ impl Manager {
             .claude_generation(&tab.id, process.generation)
             .map_err(store_failure)?
             .ok_or_else(internal)?;
+        if let Some(refusal) = adapter
+            .key_sign_in_refusal
+            .as_ref()
+            .filter(|_| super::key_sign_in::held(&store, &adapter))
+        {
+            return Err(super::key_sign_in::refusal(
+                &refusal.account_id,
+                adapter.binding.client,
+            ));
+        }
         let row = seat(&store, &tab.id, &adapter)
             .map_err(store_failure)?
             .map(|(row, _)| row);
@@ -1037,6 +1056,7 @@ impl Manager {
             return true;
         };
         match store.claude_generation(terminal, generation) {
+            Ok(Some(adapter)) if super::key_sign_in::held(store, &adapter) => false,
             Ok(Some(adapter)) if ends => {
                 let may = may_begin(service, store, terminal, &process, &adapter, true);
                 process.holds_event(!may);
