@@ -554,6 +554,7 @@ impl Manager {
         };
         if read {
             let _ = service.read_account_limits(account);
+            self.check_stopping().ok()?;
         }
         if gated {
             self.enforce_gates(service, GateScope::Account(account.to_owned()));
@@ -669,7 +670,11 @@ impl Manager {
                     generation,
                     binding,
                 };
-                let account = match self.read_turn_limits(service, &store, &origin) {
+                let account = self.read_turn_limits(service, &store, &origin);
+                if self.check_stopping().is_err() {
+                    return;
+                }
+                let account = match account {
                     Ok(account) => account,
                     Err(_) => {
                         service.trace("account.gate_check_failed");
@@ -1793,6 +1798,10 @@ fn run_clock(clock: &GateClock, service: &Weak<Service>) {
         }
         for account in accounts {
             let next = service.pty.check_account(&service, &account);
+            if service.pty.check_stopping().is_err() {
+                stop();
+                return;
+            }
             let mut state = clock.state.lock().expect("gate clock poisoned");
             match next {
                 // An earlier due time set during the check stays.

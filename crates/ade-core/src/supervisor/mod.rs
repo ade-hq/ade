@@ -55,6 +55,8 @@ pub(crate) use recovery::{check_trees, survivor_evidence};
 pub(crate) use views::{project as project_view, snapshot, terminal as terminal_view};
 
 const REQUEST_DRAIN: Duration = Duration::from_secs(1);
+const STORE_CLOSE_RECHECK_BOUND: Duration = Duration::from_secs(1);
+const STORE_CLOSE_RECHECK_INTERVAL: Duration = Duration::from_millis(5);
 /// How long shutdown waits for a stopped installer to finish its cleanup.
 const INSTALL_STOP_BOUND: Duration = Duration::from_secs(5);
 /// From the stop signal to the end of the last client in an account's folder (accounts.md 1.5).
@@ -1512,7 +1514,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     service.meetings.stop();
     // A running installer is stopped, and its staged script removed, before the process ends.
     service.accounts.installs.begin_stop();
-    let stopped = tokio::time::timeout(SHUTDOWN_BUDGET, async {
+    let shutdown_deadline = tokio::time::Instant::now() + SHUTDOWN_BUDGET;
+    let stopped = tokio::time::timeout_at(shutdown_deadline, async {
         let stopping = service.clone();
         let notified = tokio::task::spawn_blocking(move || {
             let phase = stopping.guard.set_phase(InstancePhase::Stopping);
@@ -1583,13 +1586,16 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             let store = closing.store.write().expect("store slot poisoned").take();
             let closed = match store {
                 None => true,
-                Some(store) => Arc::try_unwrap(store).is_ok_and(|store| {
-                    store
-                        .into_inner()
-                        .expect("store poisoned")
-                        .close_for_shutdown()
-                        .is_ok()
-                }),
+                Some(store) => {
+                    take_store_for_shutdown(&closing, store, shutdown_deadline.into_std())
+                        .is_some_and(|store| {
+                            store
+                                .into_inner()
+                                .expect("store poisoned")
+                                .close_for_shutdown()
+                                .is_ok()
+                        })
+                }
             };
             if closed {
                 closing.trace("store.closed");
@@ -1633,6 +1639,38 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             Err(StartError::stop_timeout())
         }
     }
+}
+
+/// A quota read can drain before its caller releases an outer store handle.
+fn take_store_for_shutdown(
+    service: &Service,
+    store: Arc<Mutex<Store>>,
+    shutdown_deadline: Instant,
+) -> Option<Mutex<Store>> {
+    let mut held = match Arc::try_unwrap(store) {
+        Ok(store) => return Some(store),
+        Err(store) => store,
+    };
+    service.trace("store.close_wait_begin");
+    let started = Instant::now();
+    let deadline = (started + STORE_CLOSE_RECHECK_BOUND).min(shutdown_deadline);
+    let store = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break None;
+        }
+        std::thread::sleep(left.min(STORE_CLOSE_RECHECK_INTERVAL));
+        match Arc::try_unwrap(held) {
+            Ok(store) => break Some(store),
+            Err(store) => held = store,
+        }
+    };
+    service.platform.trace.emit(
+        &format!("ade-core waited_ms={}", started.elapsed().as_millis()),
+        None,
+        Stage::Core("store.close_wait_end"),
+    );
+    store
 }
 
 #[cfg(feature = "test-loopback")]
