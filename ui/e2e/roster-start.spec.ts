@@ -3232,3 +3232,141 @@ for (const holdPreview of [true, false]) {
     expect(await requests()).toHaveLength(1);
   });
 }
+
+for (const outcome of ["cancel", "refuse"] as const) {
+  test(
+    outcome === "cancel"
+      ? "ADE-1234 cancelling palette Start leaves focus alone when another window starts the role"
+      : "ADE-1234 clearing a palette Start refusal leaves focus in the new-role draft",
+    async ({ page }) => {
+      const role = roles[0]!;
+      const pmRole = {
+        ...role,
+        id: pm.agent.role_id,
+        key: "pm",
+        title: pm.title,
+        terminal_id: pm.id,
+        client: pm.agent.client,
+        state: pm.agent.state,
+        control: { ...role.control!, set: "pm" as const },
+      };
+      const terminal = {
+        ...pm,
+        id: id(107),
+        position: 1,
+        title: role.title,
+        title_user: role.title,
+        agent: { ...pm.agent, role_id: role.id, client: role.client },
+      } satisfies Common_Terminal;
+      const cancelled = outcome === "cancel";
+      await page.setViewportSize({ width: 1200, height: 960 });
+      await page.addInitScript(() =>
+        localStorage.setItem("ade.ui.language.v1", "ru"),
+      );
+      await addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+        accounts: [includedAccount, ...accounts.slice(1)],
+        roles: [pmRole, role],
+        terminals: [pm],
+        launches: [cancelled ? "started" : "no_account"],
+        ...(cancelled && {
+          fullLimit: { account: mainAccount, readAt: ago(1) },
+        }),
+        planPreviews: { [role.id]: planned },
+      });
+      await page.goto(`/?project=${teamId}&tab=agents`);
+
+      const waiting = page.locator(
+        `.agent-row-waiting[data-role-key="${role.key}"]`,
+      );
+      const start = waiting.getByRole("button", {
+        name: startText.start(role.title),
+        exact: true,
+      });
+      await expect(waiting).toContainText(
+        ru.core.launchAccount.newByPlan(includedAccount.label),
+      );
+      await expect(start).toBeEnabled();
+      const pmRow = opener(page, pm);
+      await pmRow.focus();
+      await page.keyboard.press("Control+K");
+      const palette = page.getByRole("dialog", {
+        name: ru.shell.palette.title,
+      });
+      const label = ru.actions.labels.roleStart;
+      await palette.getByRole("combobox").fill(label);
+      const options = palette.getByRole("option", { name: label, exact: true });
+      await options.click();
+      await options.filter({ hasText: role.title }).click();
+
+      const requests = async () =>
+        (await controlRequests(page)).filter(({ op }) => op === "agent.start");
+      await expect
+        .poll(requests)
+        .toMatchObject([
+          { args: { role: { key: role.key }, expect_account_id: mainAccount } },
+        ]);
+      let focus = pmRow;
+      if (cancelled) {
+        const question = page.locator(".full-limit-dialog[open]");
+        const cancel = question.getByRole("button", {
+          name: ru.core.launchAccount.fullLimit.cancel,
+          exact: true,
+        });
+        await expect(cancel).toBeFocused();
+        await cancel.click();
+        await expect(question).toHaveCount(0);
+        await expect(start).toBeEnabled();
+        await focus.focus();
+      } else {
+        const refusal = page
+          .locator(".roster-item")
+          .filter({ has: waiting })
+          .getByRole("alert");
+        await expect(refusal).toBeVisible();
+        const add = page.getByRole("button", {
+          name: ru.team.roster.add,
+          exact: true,
+        });
+        await expect(add).toBeEnabled();
+        // Activation via a click alone clears the error without another
+        // pointer-down or key-down ending the palette arrival for this test.
+        await add.evaluate((button: HTMLButtonElement) => button.click());
+        await expect(refusal).toHaveCount(0);
+        const form = page.getByRole("form", { name: ru.team.roleForm.title });
+        focus = form.getByRole("textbox", { name: ru.team.roleForm.name });
+        await focus.focus();
+        await page.keyboard.insertText("Проверка");
+        await expect(focus).toHaveValue("Проверка");
+      }
+      await expect(focus).toBeFocused();
+      const newRow = opener(page, terminal);
+      await expect(newRow).toHaveCount(0);
+
+      // A separate window starts the same saved role after this press ended.
+      await changeTeam(page, { terminal });
+      await publishRole(page, {
+        ...role,
+        terminal_id: terminal.id,
+        state: "waiting_input",
+      });
+      await expect(newRow).toBeVisible();
+      await page.evaluate(
+        () =>
+          new Promise<void>((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done())),
+          ),
+      );
+      expect(await requests(), "the palette press sends no retry").toHaveLength(
+        1,
+      );
+      await expect(
+        focus,
+        "the unrelated new row does not take focus",
+      ).toBeFocused();
+    },
+  );
+}

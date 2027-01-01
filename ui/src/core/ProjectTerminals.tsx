@@ -342,6 +342,12 @@ type ManagedLaunch =
       mode?: ModeRelaunch;
     };
 
+type StartedTerminal = Pick<Common_Terminal, "id" | "generation">;
+type LaunchAttempt = AttemptedLaunch & {
+  /** Set when this start settles. Null means it returned no terminal. */
+  startedTerminal?: StartedTerminal | null;
+};
+
 /** A replacement or its answer on its way to the core, or the last refusal. */
 type HandoverWork = {
   running: boolean;
@@ -514,8 +520,8 @@ export function createProjectTerminals(
     createSignal<AttemptedLaunch>();
   // Palette Start reads the attempt during the row's click, before Solid may
   // publish the signal while an account refresh is pending.
-  let currentLaunchAttempt: AttemptedLaunch | undefined;
-  const setAttemptedLaunch = (attempt: AttemptedLaunch | undefined) => {
+  let currentLaunchAttempt: LaunchAttempt | undefined;
+  const setAttemptedLaunch = (attempt: LaunchAttempt | undefined) => {
     currentLaunchAttempt = attempt;
     publishAttemptedLaunch(attempt);
   };
@@ -1111,8 +1117,11 @@ export function createProjectTerminals(
     if (!connected || busy()) return;
     const focus = rememberFullLimitOpener();
     setAttemptedAgent(undefined);
-    if (op === "agent.start" && "role" in args)
-      setAttemptedLaunch({ op, args, onSuccess });
+    const startAttempt: LaunchAttempt | undefined =
+      op === "agent.start" && "role" in args
+        ? { op, args, onSuccess }
+        : undefined;
+    if (startAttempt) setAttemptedLaunch(startAttempt);
     else if (op === "agent.relaunch" && "session" in args && !mode)
       setAttemptedLaunch({ op, args, replaces, roster });
     else setAttemptedLaunch(undefined);
@@ -1144,6 +1153,7 @@ export function createProjectTerminals(
     const from = startPlace();
     const viewAtPress = roleViewRevision;
     let idleRefused = false;
+    let startedTerminal: StartedTerminal | undefined;
     // The role whose agent stood at the press. A replacement asks for another agent than the one
     // that runs, so its refusal is always said.
     const stood =
@@ -1199,6 +1209,7 @@ export function createProjectTerminals(
           if (!result || abandonedModeLaunch()) return;
           if ("terminal" in result && !mode) {
             const { id, generation } = result.terminal;
+            if (startAttempt) startedTerminal = { id, generation };
             if (op === "agent.start" || op === "agent.relaunch") {
               if (roleViewRevision === viewAtPress)
                 showStarted({ id, generation, from });
@@ -1209,6 +1220,8 @@ export function createProjectTerminals(
         onSuccess || replaces ? undefined : "shown",
       )
       .then((ok) => {
+        if (startAttempt)
+          startAttempt.startedTerminal = ok ? (startedTerminal ?? null) : null;
         if (!abandonedModeLaunch()) {
           focus.restore();
           if (!ok) onFailure?.();
