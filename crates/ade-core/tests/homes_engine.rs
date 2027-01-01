@@ -1174,7 +1174,7 @@ fn the_adopted_manifest_records_live_hashes_of_the_handed_over_targets() {
 
     // A target that is not there cannot be recorded.
     let missing = vec![HandedTarget {
-        id: TargetId::file(adopted_home.join("none.md").to_string_lossy()),
+        id: TargetId::file(adopted_home.join("rules").join("none.md").to_string_lossy()),
         kind: TargetKind::File,
         scope: Scope::AdoptedHome,
     }];
