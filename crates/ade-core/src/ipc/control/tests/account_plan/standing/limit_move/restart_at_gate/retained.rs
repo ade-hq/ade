@@ -1067,6 +1067,70 @@ async fn a_queued_task_at_the_bound_moves_where_the_project_moves() {
     drop(peer);
 }
 
+/// ADE-1245: the queue has followed the move and read generation 2. A person's own start
+/// intervenes before the queue's second look. Only the new generation may take the work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_follows_the_agent_that_started_anew_after_a_silent_move() {
+    let mut queued = QueuedTask::given(true, 98).await;
+    let moved = queued.moved_silently().await;
+    let scene = &mut queued.scene;
+    let service = scene.core.service();
+    let task = queued.task.as_str().unwrap();
+    let gate = ReleaseOnDrop(service.pty.park_between_dispatch_looks(task));
+    let _peer = arrives(&scene.core, &scene.role, &moved).await;
+    assert!(
+        gate.0.parks_within(BOUND),
+        "the queue never read the moved worker"
+    );
+    let entry = store(&scene.core)
+        .lock()
+        .unwrap()
+        .queued_dispatch(queued.op.as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(entry.target_generation, 2);
+    assert_eq!(entry.idle_input, Some(0));
+
+    let prompt = "Check the columns first";
+    let args = json!({"role_id":scene.role.id,"expect_generation":2,"grace_ms":0,
+        "account_id":scene.pair.second.id,"expect_account_id":scene.pair.second.id,
+        "session":"resume","prompt":prompt});
+    let response = scene
+        .owner
+        .mutation("agent.relaunch", args, Uuid::now_v7())
+        .await;
+    let terminal = &ok(&response)["terminal"];
+    assert_eq!(terminal["generation"], 3);
+    let started = last_launch(&scene.core);
+    assert_resume(&started, &scene.pair.second, &moved);
+    assert!(started.args.iter().any(|arg| arg.contains(prompt)));
+    assert!(!started.args.iter().any(|arg| arg.contains(BOUND_BRIEF)));
+    let mut peer = verified_claude(&scene.core, terminal, &started, true).await;
+    let turn = json!({"hook_event_name":"UserPromptSubmit","session_id":started.session,
+        "prompt":prompt});
+    hook(&mut peer, terminal, "UserPromptSubmit", turn).await;
+    wait("the new turn", || {
+        (adapter(&scene.core, terminal)?["binding"]["state"] == "running").then_some(())
+    })
+    .await;
+    drop(gate);
+
+    queued.admitted_once().await;
+    assert_eq!(queued.scene.generations(), [1, 2, 3]);
+    assert_eq!(queued.briefs_sent_on().await, 1);
+    let entry = queued.entry().await;
+    let assignment = entry["assignment_id"].as_str().unwrap();
+    let generations = "SELECT generation FROM assignment_generations WHERE assignment_id = ?1";
+    let db = queued.scene.core.db();
+    let mut rows = db.prepare(generations).unwrap();
+    let given = rows
+        .query_map([assignment], |row| row.get::<_, i64>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(given, [3]);
+}
+
 /// ADE-1143: while the moved worker's start is unconfirmed the task stays in the queue, and no
 /// letter stands in for it. The person is shown that start. The late answer brings the brief once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -534,8 +534,17 @@ async fn way_back_ends_with_the_core(
     if approve_copy_to_first {
         approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.first]);
     }
-    let work = team.lead.gives(&started).await;
     let terminal = json!({"id": started["terminal"]["id"], "generation": 2});
+    let mut listening = wait_for_dispatch(&team.core, &started, &away).await;
+    let work = team.lead.gives(&started).await;
+    read_dispatch(
+        &team.core,
+        &started,
+        &mut listening,
+        &work.task,
+        "Count the rows",
+    )
+    .await;
     let reset = reset_comes(&team.core, reset);
     reset_window(&team.core, &team.pair.first, reset).await;
     observe_clear(&team.core, &team.pair).await;
@@ -629,45 +638,125 @@ async fn an_agent_that_ended_with_the_core_without_its_intent_tells_the_lead_not
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dispatch_assigns_work_before_the_moved_agent_reports_idle() {
-    dispatch_after_move(false, /* approve_copy_to_second */ true).await;
+async fn dispatch_starts_the_moved_agent_before_it_reports_idle() {
+    dispatch_after_move(DispatchAfterMove::Owner).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dispatch_starts_the_moved_agent_after_it_reports_idle() {
-    dispatch_after_move(true, /* approve_copy_to_second */ true).await;
+    dispatch_after_move(DispatchAfterMove::Rested).await;
 }
 
-async fn dispatch_after_move(rested: bool, approve_copy_to_second: bool) {
-    let mut team = Team::of("").await;
-    if approve_copy_to_second {
-        approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
-    }
-    let (worker, launch, mut peer) =
-        move_at_gate(&team.core, &mut team.owner, &team.pair, far_reset()).await;
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_leads_dispatch_starts_the_moved_agent_before_it_reports_idle() {
+    dispatch_after_move(DispatchAfterMove::Lead).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_wait_takes_the_dispatch_to_the_silently_moved_agent() {
+    dispatch_after_move(DispatchAfterMove::OpenWait).await;
+}
+
+enum DispatchAfterMove {
+    Owner,
+    Rested,
+    Lead,
+    OpenWait,
+}
+
+async fn wait_for_dispatch(core: &Core, worker: &Value, launch: &Launch) -> Client {
+    let (mut listening, _) = core.capability(launch).await;
+    let args = json!({"for": [{"kind": "mail"}], "wait_ms": 60_000});
+    listening
+        .send(&json!({"t": "req", "id": 1, "op": "event.wait", "args": args}))
+        .await;
+    let role = worker["role"]["id"].as_str().unwrap();
+    let terminal = worker["terminal"]["id"].as_str().unwrap();
+    let service = core.service();
+    wait("the moved worker's mail wait", || {
+        service
+            .mail
+            .waits
+            .takes_mail_now(role, terminal, 2)
+            .then_some(())
+    })
+    .await;
+    listening
+}
+
+async fn read_dispatch(
+    core: &Core,
+    worker: &Value,
+    listening: &mut Client,
+    task: &str,
+    title: &str,
+) {
+    let answer = listening.read().await;
+    let letters = ok(&answer)["messages"].as_array().unwrap();
+    assert_eq!(letters.len(), 1, "{answer}");
+    assert_eq!(letters[0]["task_id"], task, "{answer}");
+    assert_eq!(letters[0]["notice"]["event"], "dispatched", "{answer}");
+    assert!(
+        letters[0]["text"].as_str().unwrap().contains(title),
+        "{answer}"
+    );
+    let terminal = worker["terminal"]["id"].as_str().unwrap();
+    let service = core.service();
+    wait("the end of the mail wait", || {
+        service
+            .mail
+            .waits
+            .calls(terminal, 2)
+            .is_empty()
+            .then_some(())
+    })
+    .await;
+}
+
+async fn dispatch_after_move(scene: DispatchAfterMove) {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (_, lead) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+        .await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
+    let (worker, launch, mut peer) = move_at_gate(&core, &mut owner, &pair, far_reset()).await;
     let terminal = json!({"id": worker["terminal"]["id"], "generation": 2});
-    let state = adapter(&team.core, &terminal).expect("the moved adapter");
+    let state = adapter(&core, &terminal).expect("the moved adapter");
     assert!(state["binding"]["idle_confirmed_at"].is_null(), "{state}");
     assert_eq!(state["prompt_passed"], false, "{:?}", launch.args);
-    if rested {
-        idle(&team.core, &mut peer, &terminal, &launch).await;
+    if matches!(scene, DispatchAfterMove::Rested) {
+        idle(&core, &mut peer, &terminal, &launch).await;
     }
-
+    let mut listening = if matches!(scene, DispatchAfterMove::OpenWait) {
+        Some(wait_for_dispatch(&core, &worker, &launch).await)
+    } else {
+        None
+    };
+    let mut dispatcher = if matches!(scene, DispatchAfterMove::Lead) {
+        core.capability(&lead).await.0
+    } else {
+        owner
+    };
     let title = "Count the rows after the account move";
-    let task = team
-        .owner
+    let task = dispatcher
         .mutation(
             "task.create",
-            json!({"project_id": team.pair.project, "kind": "research", "title": title}),
+            json!({"project_id": pair.project, "kind": "research", "title": title}),
             Uuid::now_v7(),
         )
         .await;
-    let response = team
-        .owner
+    let task_id = ok(&task)["task"]["id"].as_str().unwrap();
+    let response = dispatcher
         .mutation(
             "task.dispatch",
             json!({
-                "task_id": ok(&task)["task"]["id"],
+                "task_id": task_id,
                 "to": {"kind": "role", "role_id": worker["role"]["id"]},
                 "purpose": "work",
             }),
@@ -675,20 +764,41 @@ async fn dispatch_after_move(rested: bool, approve_copy_to_second: bool) {
         )
         .await;
     let receipt = ok(&response);
-    if rested {
-        assert!(receipt["queued_dispatch"].is_object(), "{receipt}");
-        let started = last_launch(&team.core);
-        assert_eq!(started.session, launch.session);
-        assert!(
-            started.args.iter().any(|arg| arg.contains(title)),
-            "{:?}",
-            started.args
-        );
-    } else {
-        assert!(
-            receipt["assignment_id"].is_string(),
-            "dispatch before the moved client reports idle must assign immediately: {receipt}"
-        );
-        assert_no_launch(&team.core);
+    if let Some(wait) = &mut listening {
+        assert!(receipt["assignment_id"].is_string(), "{receipt}");
+        assert!(receipt["queued_dispatch"].is_null(), "{receipt}");
+        assert!(receipt["unread_dispatch"].is_null(), "{receipt}");
+        read_dispatch(&core, &worker, wait, task_id, title).await;
+        assert_no_launch(&core);
+        assert!(terminal_generation(&core, &terminal, 2).is_some());
+        return;
     }
+    assert!(receipt["queued_dispatch"].is_object(), "{receipt}");
+    let started = last_launch(&core);
+    assert_eq!(started.session, launch.session);
+    assert!(
+        started.args.iter().any(|arg| arg.contains(title)),
+        "{:?}",
+        started.args
+    );
+    wait("the brief's generation", || {
+        terminal_generation(&core, &terminal, 3)
+    })
+    .await;
+    let assignments =
+        "SELECT count(*) FROM task_assignments WHERE task_id = ?1 AND purpose = 'work'";
+    let given: i64 = core
+        .db()
+        .query_row(assignments, [task_id], |row| row.get(0))
+        .unwrap();
+    assert_eq!(given, 1);
+    let role = worker["role"]["id"].as_str().unwrap();
+    let notices = "SELECT count(*) FROM messages WHERE task_id = ?1 AND to_role_id = ?2
+                   AND json_extract(notice, '$.event') = 'dispatched'";
+    let letters: i64 = core
+        .db()
+        .query_row(notices, [task_id, role], |row| row.get(0))
+        .unwrap();
+    assert_eq!(letters, 0, "a dispatch letter accompanied the brief");
+    assert_no_launch(&core);
 }
