@@ -1,0 +1,62 @@
+name: ADE-1206 Fedora picture paste
+
+on:
+  push:
+    branches: [real/ade-1206-picture-paste-fedora]
+
+permissions:
+  contents: read
+
+jobs:
+  picture-paste:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: registry.fedoraproject.org/fedora:44@sha256:05aea981d0bf315c4dc8f8c9cfc6b7e382db6141d2b132c4e6269aabf2c1e299
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm the product tree
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD^)" = fa37162017ee748604216d8683915c38230c24d4
+          git diff --exit-code HEAD^ HEAD -- . ':!.github/workflows/ade-1206-picture-paste-fedora.yml' ':!scripts/ci/picture-paste-fedora.mjs'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install the RPM build tools and the X11 key driver
+        shell: bash
+        run: |
+          bash scripts/ci/hosted-setup.sh fedora bun
+          dnf install -y -q xorg-x11-server-Xvfb xorg-x11-xauth xdotool setxkbmap \
+            glibc-langpack-ru dejavu-sans-fonts dejavu-sans-mono-fonts util-linux
+          rpm -q webkit2gtk4.1
+          pkg-config --modversion webkit2gtk-4.1
+      - name: Check the harness and compile the desktop and core cases
+        shell: bash
+        run: |
+          bun install --frozen-lockfile
+          node --check scripts/ci/picture-paste-fedora.mjs
+          bun run build
+          cargo clippy --locked --tests -p ade-desktop -p ade-core \
+            --features ade-desktop/e2e,ade-core/test-loopback,ade-core/sandbox -- -D warnings
+          bash scripts/desktop-e2e.sh scenarios prepare
+      - name: Real Ctrl+V in the Claude Code tab
+        shell: bash
+        run: |
+          install -d -m 0700 -o nobody -g nobody .tmp artifacts/desktop-e2e
+          setpriv --reuid=nobody --regid=nobody --clear-groups \
+            env -i HOME="$PWD/.tmp" TMPDIR="$PWD/.tmp" CI=true \
+            PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" \
+            node scripts/ci/picture-paste-fedora.mjs
+      - name: Preserve the desktop scenario log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1206-fedora-picture-paste
+          path: artifacts/desktop-e2e/keys.log
+          if-no-files-found: warn
