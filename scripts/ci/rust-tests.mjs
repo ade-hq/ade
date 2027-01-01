@@ -2,7 +2,7 @@
 // Runs `test:rust` and `test:rust:loopback` in parts, so that CI can run them side by side: the
 // unit tests of the ade-core library and everything else.
 //   node scripts/ci/rust-tests.mjs library|library-control|library-control-account-plan|library-standing|library-standing-stopped-work|rest
-//   node scripts/ci/rust-tests.mjs loopback-library|loopback-tasks|loopback-account-plan|loopback-standing|loopback-rest
+//   node scripts/ci/rust-tests.mjs loopback-library|loopback-tasks|loopback-open-wait|loopback-account-plan|loopback-standing|loopback-rest
 // The Windows comparison collects a separate log and exit code for each workspace command.
 //   node scripts/ci/rust-tests.mjs windows-core-library|windows-core-accounts|windows-workspace-targets|windows-workspace-libraries|windows-workspace-docs
 //   node scripts/ci/rust-tests.mjs windows-loopback-other|windows-loopback-docs
@@ -35,7 +35,7 @@ const windowsLibrary = {
   chosen: "windows-core-accounts",
   paths: [...standingPaths, `${accountPlan}paid_sign_in::`],
 };
-// `paths` selects the tests in `chosen`, its second share if present, and `standing`.
+// `paths` selects the tests in `chosen`, its second and third shares if present, and `standing`.
 // `standingSplit` takes a subtree out of `standing`, which runs its complement.
 // The rest run in `others`.
 // `beside` names integration tests of ade-core that run after the part `others` and not in the rest,
@@ -63,11 +63,24 @@ const libraryParts = [
     paths: ["tasks::", "ipc::control"],
     second: {
       name: "loopback-account-plan",
+      paths: [...controlAccountPlanPaths, `${accountPlan}standing::restart::`],
+    },
+    third: {
+      name: "loopback-open-wait",
       paths: [
-        ...controlAccountPlanPaths,
-        `${accountPlan}standing::limit_move::`,
-        `${accountPlan}standing::restart::`,
-      ],
+        "adopted_codex_recovery",
+        "answer_letters",
+        "choice",
+        "codex_task_hook_wait",
+        "introduction",
+        "kept_reserve",
+        "open_wait",
+        "room_wakes",
+        "shared_codex_home",
+        "standing::limit_move",
+        "viewed_tab",
+        "window_close",
+      ].map((module) => `${accountPlan}${module}::`),
     },
     standing: "loopback-standing",
     standingPaths,
@@ -90,17 +103,19 @@ export const windowsLoopbackFilters = {
 };
 const isBeside = ({ beside }, { name, kind }) =>
   kind.includes("test") && beside.includes(name);
-const standingInSecond = ({ second, standingPaths }) =>
-  (second?.paths ?? []).filter((path) =>
-    standingPaths.some((standingPath) => path.startsWith(standingPath)),
+const shares = ({ second, third }) => [second, third].filter(Boolean);
+const sharePaths = (parts) => shares(parts).flatMap(({ paths }) => paths);
+const standingInShares = (parts) =>
+  sharePaths(parts).filter((path) =>
+    parts.standingPaths.some((standingPath) => path.startsWith(standingPath)),
   );
 const standingFilter = (parts) => [
   ...parts.standingPaths,
-  ...skipped(standingInSecond(parts)),
+  ...skipped(standingInShares(parts)),
   ...(parts.standingSplit ? skipped([parts.standingSplit.path]) : []),
 ];
 const splitLibrary = (parts, args, core) => {
-  const { others, chosen, second, standing, standingSplit, paths } = parts;
+  const { others, chosen, standing, standingSplit, paths } = parts;
   const library = [...args, "--lib", "--"];
   const own = named(core.targets.filter((target) => isBeside(parts, target)));
   return {
@@ -112,10 +127,15 @@ const splitLibrary = (parts, args, core) => {
       [
         ...library,
         ...paths,
-        ...skipped([...parts.standingPaths, ...(second?.paths ?? [])]),
+        ...skipped([...parts.standingPaths, ...sharePaths(parts)]),
       ],
     ],
-    ...(second ? { [second.name]: [[...library, ...second.paths]] } : {}),
+    ...Object.fromEntries(
+      shares(parts).map((share) => [
+        share.name,
+        [[...library, ...share.paths]],
+      ]),
+    ),
     [standing]: [[...library, ...standingFilter(parts)]],
     ...(standingSplit
       ? { [standingSplit.name]: [[...library, standingSplit.path]] }
@@ -127,10 +147,18 @@ const libraryPartNames = ({
   others,
   chosen,
   second,
+  third,
   standing,
   standingSplit,
 }) =>
-  [others, chosen, second?.name, standing, standingSplit?.name].filter(Boolean);
+  [
+    others,
+    chosen,
+    second?.name,
+    third?.name,
+    standing,
+    standingSplit?.name,
+  ].filter(Boolean);
 const isLibrary = ({ kind }) => !kind.some((name) => otherKinds.has(name));
 const needsLoopback = (target) =>
   target["required-features"]?.includes("test-loopback");

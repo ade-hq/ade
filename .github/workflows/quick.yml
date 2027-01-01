@@ -150,6 +150,8 @@ jobs:
             name: Unit tests (core library, loopback)
           - suite: loopback-tasks
             name: Unit tests (core library tasks, loopback)
+          - suite: loopback-open-wait
+            name: Unit tests (core library open wait, loopback)
           - suite: loopback-account-plan
             name: Unit tests (core library account plan, loopback)
           - suite: loopback-standing
@@ -207,7 +209,7 @@ jobs:
       - name: Keep the files of the Rust tests in memory
         shell: bash
         run: bash scripts/ci/tests-in-memory.sh
-      # `test:rust` runs in six parts and `test:rust:loopback` in five, every test in one of them. The
+      # `test:rust` runs in six parts and `test:rust:loopback` in six, every test in one of them. The
       # loopback library's first part also runs claude_adapter (scripts/ci/rust-tests.mjs).
       - name: Run the core library's Rust tests
         if: matrix.suite == 'core-library'
@@ -241,6 +243,10 @@ jobs:
         if: matrix.suite == 'loopback-tasks'
         timeout-minutes: 20
         run: bun run test:rust:loopback:tasks
+      - name: Run the core library's Rust loopback tests of open wait
+        if: matrix.suite == 'loopback-open-wait'
+        timeout-minutes: 20
+        run: node scripts/ci/rust-tests.mjs loopback-open-wait
       - name: Run the core library's Rust loopback tests of the selected account plan modules
         if: matrix.suite == 'loopback-account-plan'
         timeout-minutes: 20

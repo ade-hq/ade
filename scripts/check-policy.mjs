@@ -1418,6 +1418,7 @@ const unitSuites = {
   ],
   "loopback-library": ["bun run test:rust:loopback:library"],
   "loopback-tasks": ["bun run test:rust:loopback:tasks"],
+  "loopback-open-wait": ["node scripts/ci/rust-tests.mjs loopback-open-wait"],
   "loopback-account-plan": [
     "node scripts/ci/rust-tests.mjs loopback-account-plan",
   ],
@@ -1463,6 +1464,7 @@ function requireUnitSuites(jobs, aggregate) {
     "core-standing": 20,
     "core-standing-stopped-work": 20,
     "loopback-tasks": 20,
+    "loopback-open-wait": 20,
     "loopback-account-plan": 20,
     "loopback-standing": 20,
   }))
@@ -1513,6 +1515,7 @@ function checkUnitSuites(file, jobs, aggregate) {
     "core-standing-stopped-work",
     "loopback-library",
     "loopback-tasks",
+    "loopback-open-wait",
     "loopback-account-plan",
     "loopback-standing",
   ]) {
