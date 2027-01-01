@@ -103,18 +103,30 @@ fn window_with_stopped_limit(hub: &Hub, tab: Terminal) -> ConnectionId {
     connection
 }
 
+/// The contract's example of a tab that adehq stopped at the start bound of its account.
+const START_BOUND_STOP: &str =
+    "terminal.updated: adehq stopped the agent at the start bound of its account";
+
 /// ADE-1143: an event of a stop at the start bound reaches every page with a kind it knows. Only a
 /// page that asked for the kind is sent it. The others get the threshold with the same figures, or
-/// no stop kind where they do not know the threshold either.
+/// no stop kind where they do not know the threshold either. The event is the contract's own
+/// example, and the page that asked for both kinds gets it as it is committed.
 #[test]
 fn an_event_of_a_start_bound_stop_reaches_each_page_with_a_kind_it_knows() {
-    let stop = json!({
-        "gate": "start_bound", "limit_percent": 98, "percent": 98,
-        "window": "five_hour", "resets_at": "2026-12-08T10:00:00.000Z",
-    });
-    let mut tab = serde_json::to_value(stopped_limit_tab()).unwrap();
-    tab["agent"]["gate_stop"] = stop.clone();
-    let tab: Terminal = serde_json::from_value(tab).unwrap();
+    let examples: Value = serde_json::from_str(include_str!(
+        "../../../../contracts/core-ipc/events.valid.json"
+    ))
+    .unwrap();
+    let example = examples["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == START_BOUND_STOP)
+        .expect("the contract's example of a stop at the start bound")["message"]
+        .clone();
+    let stop = example["data"]["terminal"]["agent"]["gate_stop"].clone();
+    assert_eq!(stop["gate"], "start_bound", "{example}");
+    let tab: Terminal = serde_json::from_value(example["data"]["terminal"].clone()).unwrap();
     let hub = Hub::new(EPOCH.into(), default_limits());
     let asked = [(true, true), (true, false), (false, true), (false, false)];
     let pages = asked.map(|(limit_policy, start_bound)| {
@@ -132,11 +144,17 @@ fn an_event_of_a_start_bound_stop_reaches_each_page_with_a_kind_it_knows() {
             snapshot: None,
         };
         hub.subscribe(page, 1, terminals, None).unwrap();
-        assert!(next(&hub, page)["result"].is_object());
-        page
+        let sub = next(&hub, page)["result"]["sub"].clone();
+        assert!(sub.is_number(), "{sub}");
+        (page, sub)
     });
     hub.publish(SubscriptionData::TerminalUpdated { terminal: tab }, None);
-    let sent = pages.map(|page| next(&hub, page)["data"]["terminal"]["agent"]["gate_stop"].clone());
+    let frames = pages.clone().map(|(page, _)| next(&hub, page));
+    let mut committed = example.clone();
+    committed["sub"] = pages[0].1.clone();
+    committed["ev"] = json!(hub.head());
+    assert_eq!(frames[0], committed, "the page that asked for both kinds");
+    let sent = frames.map(|frame| frame["data"]["terminal"]["agent"]["gate_stop"].clone());
     let mut threshold = stop.clone();
     threshold["gate"] = json!("project_threshold");
     assert_eq!(sent, [stop.clone(), threshold, stop, Value::Null]);
@@ -464,6 +482,12 @@ fn committed_subscription_examples_use_the_journal_encoder() {
         // Only a connection that negotiated `agents` is sent this event; the next
         // test covers it.
         if wire["name"] == "terminal.dialogue_updated" {
+            continue;
+        }
+        // Nor is this connection sent the agent of a tab, which this one example carries:
+        // `an_event_of_a_start_bound_stop_reaches_each_page_with_a_kind_it_knows` sends it to
+        // four pages and finds it as committed on the one that asked for both kinds.
+        if case["name"] == START_BOUND_STOP {
             continue;
         }
         let event: SubscriptionData = serde_json::from_value(wire.clone()).unwrap();
