@@ -21,7 +21,7 @@ pub(crate) enum GateContinuationStop {
 pub(crate) fn recoverable(kind: LimitGateKind) -> bool {
     matches!(
         kind,
-        LimitGateKind::ProjectThreshold | LimitGateKind::VendorLimit
+        LimitGateKind::ProjectThreshold | LimitGateKind::VendorLimit | LimitGateKind::StartBound
     )
 }
 
@@ -129,7 +129,8 @@ impl Store {
                         }
                         // Before the operation receipt expires, NULL proves there was no
                         // operation. An older vendor receipt could have lost that reference.
-                        LimitGateKind::VendorLimit => {
+                        // A move from the start bound keeps no evidence either.
+                        LimitGateKind::VendorLimit | LimitGateKind::StartBound => {
                             moved.evidence.is_none()
                                 && moved.finished_at.is_some_and(|finished| {
                                     finished

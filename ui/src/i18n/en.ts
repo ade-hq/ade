@@ -3323,6 +3323,14 @@ export const en = {
         `The letter is waiting: the account “${account}” is at its limit until ${moment(reset)}.`,
       undated: (account: string) =>
         `The letter is waiting: the account “${account}” is at its limit, and the reset time is unknown. adehq keeps checking.`,
+      nearUntil: (account: string, reset: string) =>
+        `The letter is waiting: the account “${account}” is near its limit, resets ${at(reset)}.`,
+      nearUndated: (account: string) =>
+        `The letter is waiting: the account “${account}” is near its limit, and the reset time is unknown. adehq keeps checking.`,
+      thresholdUntil: (account: string, reset: string) =>
+        `The letter is waiting: the account “${account}” has reached the project's threshold, resets ${at(reset)}.`,
+      thresholdUndated: (account: string) =>
+        `The letter is waiting: the account “${account}” has reached the project's threshold, and the reset time is unknown. adehq keeps checking.`,
     },
     undatedLimit: {
       heldLetters: (count: number, manual: boolean) =>
@@ -7153,7 +7161,6 @@ export const en = {
       checkFailed: "It could not be checked just now.",
       checkAgain: "Check again",
       enabled: "Extra charges are on: usage after the limit costs money",
-      credits: (balance: string) => `Credit balance: ${balance}`,
       automaticTopUp: (name: string) =>
         `Is automatic top-up on for “${name}”? It has no credits now, but with top-up on OpenAI can buy them by itself.`,
       topUpWhere: "Settings, Usage",
@@ -8089,6 +8096,11 @@ export const en = {
         reset
           ? `Subscription limit reached, resets ${at(reset)}`
           : "Subscription limit reached",
+      /** ADE-1143: adehq holds work of its own below the vendor's stop. */
+      startBoundReached: (used: number, reset: string | null) =>
+        reset
+          ? `Limit almost used up: ${percentOf(used)}, resets ${at(reset)}`
+          : `Limit almost used up: ${percentOf(used)}`,
       /** ADE-1024: nothing starts the agent, and the limit is over: read, or only by its time. */
       limitHasReset: "The limit has reset. Start the agent yourself.",
       resetTimePassed:

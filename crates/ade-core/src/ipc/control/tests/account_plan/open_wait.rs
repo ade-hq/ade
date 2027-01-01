@@ -1869,6 +1869,49 @@ async fn a_person_can_resume_an_idle_deaf_pm_once_to_read_its_letters() {
     assert_no_launch(&core);
 }
 
+/// ADE-1143: the start bound holds work that nobody pressed for. A person's Start for waiting
+/// mail goes below the vendor's stop as before, with no question and no card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_starts_an_agent_for_waiting_mail_at_98_percent_without_a_question() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = mailbox_window(&core).await;
+    let (pm, _peer, args, _, account, _) = manual_mail_fixture(&core, &mut owner, false).await;
+    account.reading(&core, 98, now() + 3_600_000);
+    // Nothing proves that the vendor charges no extra here, so the default bound is 98.
+    let proved_off = core
+        .service()
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap()
+        .vendor_off(now())
+        .is_some();
+    assert!(!proved_off, "the scene must not prove extra usage off");
+
+    let reply = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        reply["ok"], true,
+        "the person's Start goes at 98 %: {reply}"
+    );
+    let result = ok(&reply);
+    assert_eq!(result["terminal"]["id"], pm["terminal"]["id"]);
+    assert_eq!(result["terminal"]["generation"], 2);
+    assert_eq!(result["terminal"]["waits"]["reason"], "unread");
+    let launched = last_launch(&core);
+    assert_home(&launched, &account);
+    assert_eq!(launched.session, args["read_mail"].as_str().unwrap());
+    let prompt = first_message(&launched).expect("the replacement carries the mailbox prompt");
+    assert_eq!(prompt.matches("ade mail inbox").count(), 1);
+    let cards = owner.req("control.approval.list", json!({})).await;
+    assert_eq!(ok(&cards)["approvals"], json!([]), "{cards}");
+    assert_no_launch(&core);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_mailbox_press_with_a_taken_letter_does_not_replace_the_tab() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

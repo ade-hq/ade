@@ -150,6 +150,55 @@ describe("the role header's gate line", () => {
     },
   );
 
+  test.each([
+    [
+      "ru",
+      "Лимит почти исчерпан: 98\u00a0%, сброс в 14:00",
+      "adehq сам не продолжит: запустите агента после сброса.",
+      "adehq сам не продолжит: запустите агента, когда лимит освободится.",
+    ],
+    [
+      "en",
+      "Limit almost used up: 98%, resets at 14:00",
+      "adehq will not go on by itself: start the agent after the reset.",
+      "adehq will not go on by itself: start the agent when the limit is free.",
+    ],
+  ] as const)(
+    "%s says of a stop at the start bound how much is used and when it resets",
+    (locale, wanted, afterReset, whenFree) => {
+      const previous = language();
+      setLanguage(locale);
+      flush();
+      try {
+        const today = new Date();
+        today.setHours(14, 0, 0, 0);
+        const before = today.getTime() - 60_000;
+        const stop: Common_AccountGateStop = {
+          gate: "start_bound",
+          limit_percent: 98,
+          percent: 98,
+          window: "five_hour",
+          resets_at: today.toISOString(),
+        };
+        // adehq moves the agent or starts it again by itself: nothing to do for the person.
+        expect(roleGateLine(stop, [], before, true)).toBe(wanted);
+        expect(roleGateLine(stop, [], before)).toBe(wanted);
+        // The account's own name does not replace the figure.
+        expect(roleGateLine(stop, [], before, true, "Основной")).toBe(wanted);
+        expect(roleGateLine(stop, [], before, false)).toBe(
+          `${wanted}. ${afterReset}`,
+        );
+        const undated = { ...stop, percent: null, resets_at: null };
+        expect(roleGateLine(undated, [], before, false)).toBe(
+          `${text.startBoundReached(98, null)}. ${whenFree}`,
+        );
+      } finally {
+        setLanguage(previous);
+        flush();
+      }
+    },
+  );
+
   test("shows the stop the core recorded over an unknown ceiling", () => {
     expect(roleGateLine(shareStop, [unknownCeiling], now)).toBe(
       text.shareReached(50, reset),

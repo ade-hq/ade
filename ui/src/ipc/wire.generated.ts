@@ -7662,7 +7662,8 @@ export type Common_AccountGateStop = {
     | "five_hour_share"
     | "overflow_maximum"
     | "vendor_limit"
-    | "project_threshold";
+    | "project_threshold"
+    | "start_bound";
   limit_percent: number;
   percent: number | null;
   window: string | null;
@@ -8964,7 +8965,8 @@ export type Common_TaskWorkerEnded = {
     | "project_share"
     | "five_hour_share"
     | "overflow_maximum"
-    | "project_threshold";
+    | "project_threshold"
+    | "start_bound";
   goes_on?: boolean;
   wait_over?: boolean;
   try_failed?: boolean;

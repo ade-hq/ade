@@ -270,6 +270,9 @@ struct Running {
     payer: brought_back::Payer,
     /// A limit or a project's share stops this generation once its turn ends (accounts.md 4.4).
     gate_pending: AtomicBool,
+    /// The queue has found another account for automatic work that waits at the start bound for
+    /// this agent. The next check of its gates takes the flag and may stop the agent at rest.
+    start_bound_move: AtomicBool,
     returns: Mutex<lifecycle::Returns>,
     /// Stays set while the writer has taken the end out of the retry slot.
     end_started: AtomicBool,
@@ -2114,13 +2117,23 @@ impl Manager {
                     && let (Some(stop), Some(project), Some(account)) =
                         (&binding.gate_stop, &terminal.project_id, account)
                 {
-                    terminal.limit_room = lifecycle::managed_plan::room_since_stop(
-                        store,
-                        project,
-                        ((&terminal.id, terminal.generation), ended),
-                        stop,
-                        &account.account_id,
-                    )?;
+                    terminal.limit_room =
+                        if stop.gate == crate::wire::accounts::LimitGateKind::StartBound {
+                            lifecycle::managed_plan::room_at_start_bound(
+                                service,
+                                store,
+                                ended,
+                                &account.account_id,
+                            )?
+                        } else {
+                            lifecycle::managed_plan::room_since_stop(
+                                store,
+                                project,
+                                ((&terminal.id, terminal.generation), ended),
+                                stop,
+                                &account.account_id,
+                            )?
+                        };
                 }
             }
             let model_change = adapter

@@ -395,6 +395,7 @@ struct Features {
     account_plan: bool,
     account_plan_all: bool,
     account_limit_policy: bool,
+    start_bound: bool,
     claude_copy_approval: bool,
     create_project: bool,
     usage: bool,
@@ -439,6 +440,7 @@ impl Features {
             account_plan: has(crate::wire::accounts::PLAN_FEATURE),
             account_plan_all: has(crate::wire::accounts::PLAN_ALL_FEATURE),
             account_limit_policy: has(crate::accounts::limit_policy::FEATURE),
+            start_bound: has(crate::wire::accounts::START_BOUND_FEATURE),
             claude_copy_approval: has(crate::wire::accounts::CLAUDE_COPY_APPROVAL_FEATURE),
             create_project: has(crate::wire::projects::CREATE_FEATURE),
             usage: has(crate::wire::usage::FEATURE),
@@ -488,6 +490,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         account_plan: _,
         account_plan_all: _,
         account_limit_policy,
+        start_bound: _,
         claude_copy_approval: _,
         create_project,
         usage,
@@ -661,6 +664,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let account_plan = requested.account_plan && accounts && owner;
     let account_plan_all = requested.account_plan_all && account_plan;
     let account_limit_policy = requested.account_limit_policy && accounts && owner;
+    let start_bound = requested.start_bound && accounts && owner;
     let claude_copy_approval = requested.claude_copy_approval && account_plan;
     // The owner and paired phones need `agents` and `accounts` to create projects (projects.md 2).
     let create_project =
@@ -756,6 +760,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(account_plan.then(|| crate::wire::accounts::PLAN_FEATURE.to_owned()))
             .chain(account_plan_all.then(|| crate::wire::accounts::PLAN_ALL_FEATURE.to_owned()))
             .chain(account_limit_policy.then(|| crate::accounts::limit_policy::FEATURE.to_owned()))
+            .chain(start_bound.then(|| crate::wire::accounts::START_BOUND_FEATURE.to_owned()))
             .chain(
                 claude_copy_approval
                     .then(|| crate::wire::accounts::CLAUDE_COPY_APPROVAL_FEATURE.to_owned()),
@@ -832,6 +837,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 account_plan,
                 account_plan_all,
                 account_limit_policy,
+                start_bound,
                 claude_copy_approval,
                 create_project,
                 usage,
@@ -1102,6 +1108,9 @@ pub(crate) async fn connection(
     }
     if features.account_limit_policy {
         service.hub.enable_account_limit_policy(id);
+    }
+    if features.start_bound {
+        service.hub.enable_start_bound(id);
     }
     if features.window_close {
         service.hub.enable_window_close(id);

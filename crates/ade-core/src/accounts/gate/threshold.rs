@@ -16,7 +16,7 @@ use crate::{
     },
 };
 
-fn numeric_window(window: &AccountLimitWindow, at: i64) -> Option<f64> {
+pub(super) fn numeric_window(window: &AccountLimitWindow, at: i64) -> Option<f64> {
     if let Some(reset) = window.resets_at.as_deref()
         && parse_limit_timestamp(reset).is_none_or(|end| end <= at)
     {
@@ -25,7 +25,7 @@ fn numeric_window(window: &AccountLimitWindow, at: i64) -> Option<f64> {
     window.used_percent.as_ref()?.as_f64()
 }
 
-fn fresh(reading: &AccountLimitReading, at: i64, fresh_ms: i64) -> bool {
+pub(super) fn fresh(reading: &AccountLimitReading, at: i64, fresh_ms: i64) -> bool {
     reading
         .age_ms(at)
         .is_some_and(|age| (0..=fresh_ms).contains(&age))

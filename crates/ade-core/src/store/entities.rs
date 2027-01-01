@@ -281,7 +281,7 @@ impl Store {
              WHERE t.closed_at IS NULL AND t.state IN ('exited', 'lost')
                AND (?1 IS NULL OR t.project_id = ?1)
                AND json_extract(g.launch, '$.adapter.binding.gate_stop.gate')
-                   IN ('vendor_limit', 'project_threshold')
+                   IN ('vendor_limit', 'project_threshold', 'start_bound')
              ORDER BY t.id",
             [project],
             terminal,

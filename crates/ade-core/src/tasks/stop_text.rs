@@ -281,6 +281,9 @@ impl StopText<'_> {
                     Some(LimitGateKind::OverflowMaximum) => {
                         "its overflow account is over the maximum set in the project's plan"
                     }
+                    Some(LimitGateKind::StartBound) => {
+                        "its account is almost at its subscription limit"
+                    }
                     _ => "its account reached the ceiling that the person set",
                 };
                 let next = if goes_on {

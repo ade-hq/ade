@@ -82,14 +82,6 @@ export function manualChargeQuestion(account: Common_Account) {
   );
 }
 
-export function creditBalance(account: Common_Account) {
-  if (account.client !== "codex") return null;
-  const balance = account.limits?.codex_credits?.balance;
-  return typeof balance === "number" && Number.isFinite(balance)
-    ? strings.accounts.extraCharges.credits(strings.number(balance))
-    : null;
-}
-
 /**
  * Signed in with a token: adehq cannot tell whose subscription it is, whatever the person has said
  * of extra charges.

@@ -330,6 +330,9 @@ impl Stopped<'_> {
             Self::Gate(Gate::ProjectThreshold, used, label) => {
                 format!("{label} reached the project's threshold, {used}%")
             }
+            Self::Gate(Gate::StartBound, used, label) => {
+                format!("{label} is almost at its limit, {used}%")
+            }
             Self::Gate(Gate::VendorLimit, _, label) => format!("{label} reached its vendor limit"),
             Self::Removed(Some(label)) => format!("{label} left the project account plan"),
             Self::Removed(None) => "this role's account was removed from adehq".into(),
@@ -369,6 +372,9 @@ impl Stopped<'_> {
             }
             Self::Gate(Gate::ProjectThreshold, used, label) => {
                 format!("аккаунт {label} дошёл до порога проекта, {used}\u{a0}%")
+            }
+            Self::Gate(Gate::StartBound, used, label) => {
+                format!("лимит аккаунта {label} почти исчерпан, {used}\u{a0}%")
             }
             Self::Gate(Gate::VendorLimit, _, label) => {
                 format!("лимит аккаунта {label} исчерпан")

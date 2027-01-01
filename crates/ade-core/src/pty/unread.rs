@@ -133,6 +133,19 @@ pub(crate) struct DispatchIdle {
     pub(crate) last_write: Option<i64>,
 }
 
+/// Who asks whether an agent stands idle for a dispatch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MovedWith {
+    /// A fresh dispatch, and a queued entry that no move of adehq's own concerns.
+    #[default]
+    Nobody,
+    /// The queued entry of automatic work that follows its agent through adehq's own move. For it
+    /// an agent that was moved without a message is a bare resume, as one that a person took up
+    /// again is. Everything else of that proof is asked all the same: the same verified session,
+    /// no message at the launch, no input, no turn, a writer at rest and no move under way.
+    QueuedEntry,
+}
+
 pub(crate) enum DispatchReadiness {
     Mail,
     Unread(TaskUnreadDispatch),
@@ -341,7 +354,8 @@ impl Manager {
         role: &AdapterRole,
         task: &str,
     ) -> Result<DispatchReadiness> {
-        self.dispatch_idle_with_refusal(service, store, principal, (row, role), task, None)
+        let fresh = (None, MovedWith::Nobody);
+        self.dispatch_idle_with_refusal(service, store, principal, (row, role), task, fresh)
     }
 
     /// Recheck the source of a queued dispatch whose billing read has already refused it.
@@ -352,7 +366,7 @@ impl Manager {
         principal: &Principal,
         (row, role): (&TerminalRecord, &AdapterRole),
         task: &str,
-        metered: Option<&str>,
+        (metered, moved_with): (Option<&str>, MovedWith),
     ) -> Result<DispatchReadiness> {
         let Some(session) = self.get(&row.id) else {
             return Ok(DispatchReadiness::Mail);
@@ -424,18 +438,20 @@ impl Manager {
             let rest = match self.role_rest(&row.id, &adapter) {
                 rest::Rest::Ready { last_write, .. } => Some(last_write),
                 // A bare explicit resume may report nothing more before its first turn.
-                // A generation moved by the core needs its own report of idle.
+                // A generation moved by the core needs its own report of idle, but not for the
+                // queued entry that the move was made for.
                 _ if verified_resume_source(&adapter).is_some()
                     && before_first_turn(&process, &adapter)
                     && session.moving().is_none()
-                    && !store
-                        .latest_account_move(&row.id)
-                        .map_err(store_failure)?
-                        .is_some_and(|moved| {
-                            moved.op_id.is_none()
-                                && moved.state == MoveState::Done
-                                && moved.generation + 1 == row.generation
-                        }) =>
+                    && (moved_with == MovedWith::QueuedEntry
+                        || !store
+                            .latest_account_move(&row.id)
+                            .map_err(store_failure)?
+                            .is_some_and(|moved| {
+                                moved.op_id.is_none()
+                                    && moved.state == MoveState::Done
+                                    && moved.generation + 1 == row.generation
+                            })) =>
                 {
                     Some(None)
                 }

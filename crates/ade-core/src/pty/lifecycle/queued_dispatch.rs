@@ -7,12 +7,15 @@ use super::{
     store_failure,
 };
 use crate::{
-    accounts::gate::{Gates, VENDOR_UNKNOWN, allows_paid_work, asked_refusal, can_ask_limits},
+    accounts::gate::{
+        Gates, VENDOR_UNKNOWN, allows_paid_work, asked_refusal, can_ask_limits,
+        start_bound::{self, StartBound},
+    },
     control::approvals::Request as ApprovalRequest,
     ipc::{Caller, receipts},
-    pty::{Session, brought_back::waits_for_a_person},
+    pty::{Session, brought_back::waits_for_a_person, unread::MovedWith},
     store::{
-        AccountRecord, Change, GenerationState, TerminalRecord,
+        AccountRecord, Change, GenerationState, MoveRecord, TerminalRecord,
         tasks::{NewMail, dispatch_queue::QueuedDispatch},
     },
     strictness,
@@ -22,7 +25,7 @@ use crate::{
         record, returns, reviews,
     },
     wire::{
-        accounts::MoveOutcome,
+        accounts::{MoveOutcome, MoveState},
         agents::{AdapterRole, AdapterSession},
         common::{ErrorCode, Principal},
         tasks::{
@@ -89,6 +92,15 @@ impl Manager {
         task: &str,
     ) -> Arc<crate::pty::tests_hook::Gate> {
         self.park_restart_of(&format!("{task}/dispatch-before"))
+    }
+
+    /// Holds the start of this task from the queue between its two looks at the agent.
+    #[cfg(test)]
+    pub(crate) fn park_between_dispatch_looks(
+        &self,
+        task: &str,
+    ) -> Arc<crate::pty::tests_hook::Gate> {
+        self.park_restart_of(&format!("{task}/dispatch-source"))
     }
 
     #[cfg(test)]
@@ -188,7 +200,7 @@ impl Manager {
             if held && has_stop {
                 self.pass_gate(&format!("{id}/held-dispatch"));
             }
-            if !has_stop && (entry.view.error.is_some() || held) {
+            if !has_stop {
                 match self.follow(service, &shared, &entry) {
                     Ok(Follow::Same) => {}
                     Ok(Follow::Deferred) => continue,
@@ -245,7 +257,7 @@ impl Manager {
                     self.pass_choice();
                     continue;
                 }
-                if held_by_limit(&error) {
+                if held_by_limit(&entry, &error) {
                     let at_limit = asked.map_or(1, |asked| asked.at_limit + 1);
                     let step = at_limit.min(ROOM_AGAIN_AFTER.len()) - 1;
                     let tried_at = Instant::now();
@@ -258,9 +270,17 @@ impl Manager {
                             again_at: tried_at + retry(ROOM_AGAIN_AFTER[step]),
                         },
                     );
+                    let at_start_bound = entry.idle_input.is_some() && held_at_start_bound(&error);
                     let mut store = shared.lock().expect("store poisoned");
                     if wait_for_room(service, &mut store, &entry, error).is_err() {
                         service.trace("dispatch_queue.settlement_failed");
+                    }
+                    drop(store);
+                    // A project that moves moves first: the idle agent goes to another account of
+                    // the plan, and the entry follows it there.
+                    if at_start_bound {
+                        let agent = (entry.view.target_role_id.as_str(), entry.target_generation);
+                        self.move_off_start_bound(service, &shared, agent);
                     }
                     continue;
                 }
@@ -358,10 +378,11 @@ impl Manager {
             }
             let row = roles::role_terminal(store, &role)?;
             if row.generation != entry.target_generation {
-                // A held dispatch follows the successor once the hold is released.
-                if row.generation > entry.target_generation
-                    && entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson)
-                {
+                // The agent has begun anew since the entry was bound to it: by a person's start
+                // after a hold, by its own recovery, or while this start waited for its turn.
+                // Nothing starts on what was read of the old generation, and the next pass has
+                // `follow` say where the work goes.
+                if row.generation > entry.target_generation {
                     return Ok(None);
                 }
                 return Err(chain::conflict("changed"));
@@ -406,7 +427,7 @@ impl Manager {
                     &entry.principal,
                     (&row, &role),
                     &entry.view.task_id,
-                    metered,
+                    (metered, moved_with(store, entry, &row)?),
                 )?
                 .idle()
                 .filter(|idle| Some(idle.position) == entry.idle_input)
@@ -417,7 +438,9 @@ impl Manager {
             };
             roles::check_lease(store, &role, &row, &binding, stopping)?;
             super::window_close::check_resume_limit(service, store, &row)?;
-            if entry.idle_input.is_some()
+            // Work that kept its place through a move that lost its agent would take the session
+            // up on an account that the plan chose then. The plan is asked as for an idle agent.
+            if (entry.idle_input.is_some() || kept_after_lost_move(store, entry, &row)?)
                 && !stopping
                 && !self.idle_dispatch_account_allowed(
                     service,
@@ -457,6 +480,8 @@ impl Manager {
         if managed {
             crate::claude::managed_package::prepare(service)?;
         }
+        #[cfg(test)]
+        self.pass_gate(&format!("{}/dispatch-source", entry.view.task_id));
         let proof = proof?;
         let own_turn = self.role_turn(&project_id, &key);
         let _own_turn = own_turn.lock().expect("role turn poisoned");
@@ -557,6 +582,7 @@ impl Manager {
                 resume: Some(&binding),
                 gated: true,
                 gates_judged: false,
+                start_bound: automatic_work(entry),
                 limit_check,
                 gates,
                 codex_rights: None,
@@ -596,6 +622,24 @@ impl Manager {
         }
         super::moves::refuse_moving(&session)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        if entry.idle_input.is_none() {
+            // The plan can have changed while the payer and the approval were asked. The last
+            // look is made where nothing else can start the agent.
+            let store = shared.lock().expect("store poisoned");
+            let current = roles::role_terminal(&store, &launch.role)?;
+            if kept_after_lost_move(&store, entry, &current)?
+                && !self.idle_dispatch_account_allowed(
+                    service,
+                    &store,
+                    &entry.principal,
+                    (&current, &launch.role),
+                    &binding,
+                    None,
+                )?
+            {
+                return Err(chain::conflict("changed"));
+            }
+        }
         if entry.idle_input.is_some() {
             {
                 let store = shared.lock().expect("store poisoned");
@@ -732,8 +776,10 @@ impl Manager {
         Ok(Some((start, brief)))
     }
 
-    /// The agent of a letter that waits for room has begun anew without it. The letter goes on to
-    /// that generation as a new one would: into its queue where it stands idle, else as mail.
+    /// The agent of queued work has begun anew without it. The work goes on to that generation as
+    /// new work would: into its queue where it stands idle, else as mail. Where that generation
+    /// has stopped again, the work stays bound to it for the queue's own start. Work that waits
+    /// for a person's yes is never sent as mail, which asks nobody.
     fn follow(
         &self,
         service: &Arc<Service>,
@@ -762,54 +808,72 @@ impl Manager {
             if row.generation == entry.target_generation {
                 return Ok(Follow::Same);
             }
+            if row.generation < entry.target_generation {
+                return Err(changed());
+            }
             let held_by_person =
                 entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson);
+            // The move that took the agent off the account of this hold has failed. A person's own
+            // put the agent back there. adehq's own, made for automatic work at the start bound or
+            // the project's threshold, left the agent stopped: the work keeps its place and its
+            // hold with that agent, and no letter goes to a tab that nobody runs.
             let rolled_back = if let Some(held) = entry
                 .view
                 .error
                 .as_ref()
-                .filter(|error| !held_by_person && held_by_limit(error))
+                .filter(|error| !held_by_person && held_by_limit(entry, error))
             {
-                store
+                let account = held.details.get("account_id").and_then(Value::as_str);
+                let moved = store
                     .latest_account_move(&row.id)
                     .map_err(store_failure)?
-                    .is_some_and(|moved| {
-                        moved.op_id.is_some()
-                            && moved.outcome == Some(MoveOutcome::RolledBack)
-                            && moved.generation == entry.target_generation
+                    .filter(|moved| {
+                        moved.generation == entry.target_generation
+                            && account == Some(moved.from_account_id.as_str())
+                    });
+                match moved {
+                    Some(moved) if moved.op_id.is_some() => {
+                        moved.outcome == Some(MoveOutcome::RolledBack)
                             && row.generation.saturating_sub(moved.generation) <= 2
-                            && held.details.get("account_id").and_then(Value::as_str)
-                                == Some(moved.from_account_id.as_str())
-                    })
-                    && store
-                        .claude_account(&row.id, row.generation)
-                        .map_err(store_failure)?
-                        .is_some_and(|binding| {
-                            held.details.get("account_id").and_then(Value::as_str)
-                                == Some(binding.account_id.as_str())
-                        })
+                            && store
+                                .claude_account(&row.id, row.generation)
+                                .map_err(store_failure)?
+                                .is_some_and(|binding| account == Some(binding.account_id.as_str()))
+                    }
+                    Some(moved) => {
+                        !held_by_vendor_limit(held) && lost_its_agent(&moved, row.generation)
+                    }
+                    None => false,
+                }
             } else {
                 false
             };
-            if !rolled_back && !matches!(row.state, State::Starting | State::Running) {
+            let running = matches!(row.state, State::Starting | State::Running);
+            // A letter that a person's stop held was for the start that the person made.
+            if !rolled_back && !running && held_by_person {
                 return Err(changed());
             }
             let (caller, task) = authority(&store, entry, &role.project_id)?;
             // The held role has already started. Deliver to that generation.
+            let moved_with = moved_with(&store, entry, &row)?;
             let idle = if held_by_person {
                 None
             } else {
-                self.dispatch_idle(
+                self.dispatch_idle_with_refusal(
                     service,
                     &store,
                     &entry.principal,
-                    &row,
-                    &role,
+                    (&row, &role),
                     &entry.view.task_id,
+                    (None, moved_with),
                 )?
                 .idle()
             };
-            let ended = rolled_back
+            // The later generation has stopped again before the queue looked, as after a start
+            // by the agent's own recovery that met its limit once more. The work is not lost with
+            // it: it keeps its place and its hold, bound to the stopped agent, and its next due
+            // try starts that agent.
+            let ended = (rolled_back || !running)
                 && store
                     .generation(&row.id, row.generation)
                     .map_err(store_failure)?
@@ -817,7 +881,7 @@ impl Manager {
                         generation.state == GenerationState::Ended
                             && generation.survivors == Survivors::None
                     });
-            if rolled_back && idle.is_none() && !ended {
+            if (rolled_back || !running) && idle.is_none() && !ended {
                 return Ok(Follow::Deferred);
             }
             if idle.is_some() || ended {
@@ -836,11 +900,21 @@ impl Manager {
                 store
                     .apply(&[Change::MutateTask(&task, &mutation)])
                     .map_err(store_failure)?;
-                return Ok(if rolled_back {
+                return Ok(if rolled_back || ended {
                     Follow::Rebound
                 } else {
                     Follow::Settled
                 });
+            }
+            // A letter asks nobody. Work that waits for a person's yes, or that has not yet asked
+            // for the yes its reviewer needs, is not sent past it: the pass goes on, where a no
+            // or the end of that wait settles as before, and the work starts the agent once this
+            // generation stands idle or has ended.
+            let unheld = entry.view.error.is_none() && !held_by_person;
+            if entry.view.reason == Some(TaskDispatchQueueReason::ApprovalPending)
+                || unheld && entry.args.same_maker.is_some()
+            {
+                return Ok(Follow::Same);
             }
             let checkout = returns::Checkout::load(&store, &task, None)?;
             (role, row, caller, task, checkout)
@@ -920,13 +994,13 @@ impl Manager {
     ) -> Result<()> {
         let changed = || chain::conflict("changed");
         let idle = self
-            .dispatch_idle(
+            .dispatch_idle_with_refusal(
                 service,
                 store,
                 &entry.principal,
-                row,
-                role,
+                (row, role),
                 &entry.view.task_id,
+                (None, moved_with(store, entry, row)?),
             )?
             .idle()
             .filter(|idle| {
@@ -1063,13 +1137,148 @@ fn with_mail(store: &Store, role: &str, prompt: &str) -> Result<String> {
 }
 
 /// The vendor's limit refused it, and neither a gate of the person nor a payer.
-pub(super) fn held_by_limit(error: &tasks::TaskFault) -> bool {
+pub(super) fn held_by_vendor_limit(error: &tasks::TaskFault) -> bool {
     error.code == ErrorCode::AccountUnusable
         && error
             .details
             .get("reason")
             .and_then(Value::as_str)
             .is_some_and(|reason| reason == VENDOR_UNKNOWN || reason == "vendor_limit_reached")
+}
+
+/// What keeps an entry in the queue until the account has room: the vendor's limit, and for work
+/// that no person gave the start bound and the project's threshold as well.
+fn held_by_limit(entry: &QueuedDispatch, error: &tasks::TaskFault) -> bool {
+    held_by_vendor_limit(error)
+        || automatic_work(entry) == StartBound::AutomaticWork
+            && error.code == ErrorCode::AccountUnusable
+            && error
+                .details
+                .get("reason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| {
+                    reason == start_bound::REACHED || reason == "project_threshold_reached"
+                })
+}
+
+/// A move of adehq's own that lost its agent: the agent it started on the other account never
+/// answered, or the core ended while the move ran. Either leaves the agent stopped on the
+/// generation after the one that the move took, `stopped`.
+fn lost_its_agent(moved: &MoveRecord, stopped: u64) -> bool {
+    moved.op_id.is_none()
+        && moved.state == MoveState::Failed
+        && moved.generation + 1 == stopped
+        && (moved.outcome == Some(MoveOutcome::OldLost)
+            || moved.outcome.is_none()
+                && moved
+                    .failure
+                    .as_ref()
+                    .is_some_and(|failure| failure.code == "interrupted"))
+}
+
+/// Whether this entry kept its place through such a move and is bound to the stopped generation
+/// that the move left. The move's record says so, as `follow` reads it: the entry is older than
+/// the move. Work given later to the stopped agent is an ordinary task for it.
+fn kept_after_lost_move(
+    store: &Store,
+    entry: &QueuedDispatch,
+    row: &TerminalRecord,
+) -> Result<bool> {
+    if entry.idle_input.is_some() || entry.target_generation != row.generation {
+        return Ok(false);
+    }
+    let moved = store
+        .latest_account_move(&row.id)
+        .map_err(store_failure)?
+        .filter(|moved| lost_its_agent(moved, row.generation));
+    Ok(moved.is_some_and(|moved| {
+        crate::wire::accounts::parse_limit_timestamp(&entry.view.created_at)
+            .is_some_and(|given| given <= moved.created_at)
+    }))
+}
+
+/// Whether this is a queued entry of automatic work that follows its agent through a move of
+/// adehq's own onto the generation that runs now.
+///
+/// Before it has followed, the entry still names the generation that the move left and carries the
+/// hold of the start bound or the project's threshold on the account that the move took the agent
+/// off. Once it has followed, it names the running generation with the place of that agent's
+/// input, and the hold is no longer asked for, since an approval that the entry waits for clears
+/// it.
+///
+/// Two things write that pair. `follow` rebinds the entry to the moved agent. A fresh dispatch to
+/// an idle agent (`task.dispatch`) stores it as well, but only after the ordinary proof of rest
+/// with the agent's own report. So for either the bare resume of a silently moved agent starts
+/// nothing that is not free: it still wants the same verified session, no message at the launch,
+/// no input, no turn, a writer at rest and no move under way, and the fence asks again before the
+/// stop.
+fn moved_with(store: &Store, entry: &QueuedDispatch, row: &TerminalRecord) -> Result<MovedWith> {
+    let moved = store.latest_account_move(&row.id).map_err(store_failure)?;
+    Ok(follows_move(entry, row.generation, moved.as_ref()))
+}
+
+/// The judgment of `moved_with` from the tab's latest move and the generation that runs.
+fn follows_move(entry: &QueuedDispatch, running: u64, moved: Option<&MoveRecord>) -> MovedWith {
+    if entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson)
+        || automatic_work(entry) != StartBound::AutomaticWork
+    {
+        return MovedWith::Nobody;
+    }
+    let Some(moved) = moved.filter(|moved| {
+        moved.op_id.is_none()
+            && moved.state == MoveState::Done
+            && moved.outcome == Some(MoveOutcome::Moved)
+            && moved.generation + 1 == running
+    }) else {
+        return MovedWith::Nobody;
+    };
+    let followed = entry.target_generation == running && entry.idle_input.is_some();
+    let held = entry.target_generation == moved.generation
+        && entry.view.error.as_ref().is_some_and(|error| {
+            held_by_limit(entry, error)
+                && !held_by_vendor_limit(error)
+                && error.details.get("account_id").and_then(Value::as_str)
+                    == Some(moved.from_account_id.as_str())
+        });
+    if followed || held {
+        MovedWith::QueuedEntry
+    } else {
+        MovedWith::Nobody
+    }
+}
+
+fn held_at_start_bound(error: &tasks::TaskFault) -> bool {
+    error.code == ErrorCode::AccountUnusable
+        && error.details.get("reason").and_then(Value::as_str) == Some(start_bound::REACHED)
+}
+
+/// Whether automatic work waits in the queue at the start bound for this generation of the role,
+/// which stood idle when the work was given.
+pub(super) fn waits_at_start_bound(store: &Store, role: &str, generation: u64) -> Result<bool> {
+    for id in store.queued_dispatch_ids().map_err(store_failure)? {
+        let Some(entry) = store.queued_dispatch(&id).map_err(store_failure)? else {
+            continue;
+        };
+        if entry.view.target_role_id == role
+            && entry.target_generation == generation
+            && entry.idle_input.is_some()
+            && entry.view.reason != Some(TaskDispatchQueueReason::StoppedByPerson)
+            && automatic_work(&entry) == StartBound::AutomaticWork
+            && entry.view.error.as_ref().is_some_and(held_at_start_bound)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the entry keeps the start bound: a person's own dispatch goes on to the vendor's stop.
+fn automatic_work(entry: &QueuedDispatch) -> StartBound {
+    if super::managed_plan::is_person(&entry.principal) {
+        StartBound::Open
+    } else {
+        StartBound::AutomaticWork
+    }
 }
 
 /// A letter for an idle agent passes as a start by whoever gave it. One for an agent that has
@@ -1113,10 +1322,11 @@ fn limit_has_ended(service: &Service, shared: &SharedStore, entry: &QueuedDispat
         return false;
     };
     let project = Some(role.project_id.as_str());
+    let at = now();
     matches!(
-        asked_refusal(service, &store, &account, project, now(), gates),
+        asked_refusal(service, &store, &account, project, at, gates),
         Ok(None)
-    )
+    ) && start_bound::refusal(service, &account, at, automatic_work(entry)).is_none()
 }
 
 /// The letter stays in the queue, which says for what: the refusal of the start, with the account
@@ -1319,4 +1529,143 @@ fn payer_letter(
         reply_to: None,
         sent_at: now(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{
+        accounts::MoveTrigger,
+        agents::AccountClient,
+        common::{AuthScheme, Error, PrincipalKind},
+    };
+
+    const FIRST: &str = "account-first";
+
+    fn principal(kind: PrincipalKind, via: AuthScheme) -> Principal {
+        Principal {
+            kind,
+            via,
+            role_id: None,
+            project_id: None,
+            generation: None,
+            device_id: None,
+            set: None,
+            session: None,
+        }
+    }
+
+    /// An agent's task for the worker's generation `target`, as the queue stores it.
+    fn entry(target: u64, idle_input: Option<u64>, hold: Option<(&str, &str)>) -> QueuedDispatch {
+        let to = json!({"kind": "role", "role_id": "worker"});
+        let view = json!({
+            "op_id": "op", "task_id": "task", "dispatcher": {"kind": "core"},
+            "target_role_id": "worker", "purpose": "work", "attempt": 1,
+            "created_at": "2027-01-01T00:00:00.000Z", "state": "queued",
+        });
+        let mut view: crate::wire::tasks::TaskQueuedDispatch =
+            serde_json::from_value(view).unwrap();
+        view.error = hold.map(|(reason, account)| Error {
+            code: ErrorCode::AccountUnusable,
+            message: "The account cannot start this work now".into(),
+            retryable: false,
+            admitted: false,
+            details: crate::ipc::object(json!({"reason": reason, "account_id": account})),
+        });
+        QueuedDispatch {
+            view,
+            principal: principal(PrincipalKind::Role, AuthScheme::RoleCapability),
+            target_generation: target,
+            args: serde_json::from_value(json!({"task_id": "task", "to": to, "purpose": "work"}))
+                .unwrap(),
+            approval_revision: "revision".into(),
+            idle_input,
+        }
+    }
+
+    /// adehq's own finished move of the worker off generation 1 and the first account.
+    fn moved() -> MoveRecord {
+        MoveRecord {
+            move_id: "move".into(),
+            op_id: None,
+            terminal_id: "tab".into(),
+            role_key: "worker".into(),
+            has_role: true,
+            generation: 1,
+            client: AccountClient::ClaudeCode,
+            from_account_id: FIRST.into(),
+            to_account_id: "account-second".into(),
+            trigger: MoveTrigger::LimitPrompt,
+            evidence: None,
+            vendor_session_id: "session".into(),
+            state: MoveState::Done,
+            outcome: Some(MoveOutcome::Moved),
+            lost: Vec::new(),
+            carried: None,
+            failure: None,
+            created_at: 1,
+            updated_at: 2,
+            finished_at: Some(2),
+        }
+    }
+
+    /// ADE-1143: the entry that followed its moved agent stays that entry while an approval has
+    /// cleared its hold. Before it follows, the hold on the account that the move left says it.
+    #[test]
+    fn a_followed_entry_keeps_its_move_when_an_approval_clears_its_hold() {
+        let moved = moved();
+        let with = |entry: &QueuedDispatch, running| follows_move(entry, running, Some(&moved));
+        let bound = Some((start_bound::REACHED, FIRST));
+
+        // Still on the generation that the move left, with its hold.
+        assert_eq!(with(&entry(1, Some(0), bound), 2), MovedWith::QueuedEntry);
+        let threshold = Some(("project_threshold_reached", FIRST));
+        assert_eq!(
+            with(&entry(1, Some(0), threshold), 2),
+            MovedWith::QueuedEntry
+        );
+        // Followed, and the approval it waits for has cleared the hold.
+        assert_eq!(with(&entry(2, Some(0), None), 2), MovedWith::QueuedEntry);
+
+        // Not yet followed and without the hold, or held on another account.
+        assert_eq!(with(&entry(1, Some(0), None), 2), MovedWith::Nobody);
+        let elsewhere = Some((start_bound::REACHED, "account-other"));
+        assert_eq!(with(&entry(1, Some(0), elsewhere), 2), MovedWith::Nobody);
+        // The vendor's own stop is no hold of the bound.
+        let vendor = Some(("vendor_limit_reached", FIRST));
+        assert_eq!(with(&entry(1, Some(0), vendor), 2), MovedWith::Nobody);
+        // A return stands in the queue without the place of an idle agent's input.
+        assert_eq!(with(&entry(2, None, None), 2), MovedWith::Nobody);
+        // The agent has started anew since the move.
+        assert_eq!(with(&entry(2, Some(0), None), 3), MovedWith::Nobody);
+        assert_eq!(
+            follows_move(&entry(2, Some(0), None), 2, None),
+            MovedWith::Nobody
+        );
+
+        // A person's own dispatch and a person's own move are not the queue's.
+        let mut persons = entry(2, Some(0), None);
+        persons.principal = principal(PrincipalKind::Owner, AuthScheme::Peer);
+        assert_eq!(with(&persons, 2), MovedWith::Nobody);
+        let mut stopped = entry(2, Some(0), None);
+        stopped.view.reason = Some(TaskDispatchQueueReason::StoppedByPerson);
+        assert_eq!(with(&stopped, 2), MovedWith::Nobody);
+        let by_person = MoveRecord {
+            op_id: Some(Uuid::now_v7()),
+            ..moved.clone()
+        };
+        let followed = entry(2, Some(0), None);
+        assert_eq!(
+            follows_move(&followed, 2, Some(&by_person)),
+            MovedWith::Nobody
+        );
+        let rolled_back = MoveRecord {
+            outcome: Some(MoveOutcome::RolledBack),
+            ..moved.clone()
+        };
+        assert_eq!(
+            follows_move(&followed, 2, Some(&rolled_back)),
+            MovedWith::Nobody
+        );
+    }
 }

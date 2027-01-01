@@ -3297,6 +3297,14 @@ export const ru: typeof en = {
         `Письмо ждёт: лимит аккаунта «${account}» кончился, сброс ${moment(reset)}.`,
       undated: (account) =>
         `Письмо ждёт: лимит аккаунта «${account}» кончился, время сброса неизвестно. adehq проверяет сам.`,
+      nearUntil: (account, reset) =>
+        `Письмо ждёт: лимит аккаунта «${account}» почти исчерпан, сброс ${at(reset)}.`,
+      nearUndated: (account) =>
+        `Письмо ждёт: лимит аккаунта «${account}» почти исчерпан, время сброса неизвестно. adehq проверяет сам.`,
+      thresholdUntil: (account, reset) =>
+        `Письмо ждёт: достигнут порог проекта для аккаунта «${account}», сброс ${at(reset)}.`,
+      thresholdUndated: (account) =>
+        `Письмо ждёт: достигнут порог проекта для аккаунта «${account}», время сброса неизвестно. adehq проверяет сам.`,
     },
     undatedLimit: {
       heldLetters: (count: number, manual: boolean) =>
@@ -7189,7 +7197,6 @@ export const ru: typeof en = {
       checkFailed: "Сейчас проверить не удалось.",
       checkAgain: "Проверить ещё раз",
       enabled: "Доплата включена: после лимита тратятся деньги",
-      credits: (balance: string) => `Кредитов на балансе: ${balance}`,
       automaticTopUp: (name: string) =>
         `Включено ли автопополнение у «${name}»? Кредитов сейчас ноль, но с автопополнением OpenAI может купить их сам.`,
       topUpWhere: "Settings, Usage",
@@ -8108,6 +8115,11 @@ export const ru: typeof en = {
         reset
           ? `Лимит подписки исчерпан, сброс ${at(reset)}`
           : "Лимит подписки исчерпан",
+      /** ADE-1143: adehq holds work of its own below the vendor's stop. */
+      startBoundReached: (used: number, reset: string | null) =>
+        reset
+          ? `Лимит почти исчерпан: ${percentOf(used)}, сброс ${at(reset)}`
+          : `Лимит почти исчерпан: ${percentOf(used)}`,
       /** ADE-1024: nothing starts the agent, and the limit is over: read, or only by its time. */
       limitHasReset: "Лимит сброшен. Запустите агента сами.",
       resetTimePassed: "Время сброса лимита прошло. Запустите агента сами.",

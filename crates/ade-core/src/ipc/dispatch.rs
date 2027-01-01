@@ -1065,8 +1065,12 @@ impl Service {
                 if !call.features.late_waits.refused_starts {
                     refused_starts::strip_result(&mut result);
                 }
-                if !call.features.account_limit_policy {
-                    crate::wire::accounts::strip_limit_policy(&mut result);
+                let kinds = (
+                    call.features.account_limit_policy,
+                    call.features.start_bound,
+                );
+                if kinds != (true, true) {
+                    crate::wire::accounts::for_page(&mut result, kinds.0, kinds.1);
                 }
                 if !call.features.worktree_cleanup {
                     crate::wire::worktrees::strip_pins(&mut result);

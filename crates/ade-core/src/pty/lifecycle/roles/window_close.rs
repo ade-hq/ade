@@ -531,7 +531,7 @@ impl Manager {
         let session = self.session(&row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         let mut waits = |cause: Failure| {
-            if !super::super::queued_dispatch::held_by_limit(&cause) {
+            if !super::super::queued_dispatch::held_by_vendor_limit(&cause) {
                 return Err(cause);
             }
             let own = waiting_limit(service, &store.lock().expect("store poisoned"), entry)?;
@@ -576,6 +576,7 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
+                start_bound: crate::accounts::gate::start_bound::StartBound::Open,
                 limit_check,
                 gates: Gates::StrictRestore,
                 codex_rights: None,

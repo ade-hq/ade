@@ -52,6 +52,14 @@ async fn stopped_with_nowhere_to_go_in(core: Core, settings: bool) -> (Core, Pai
         (!worker.work.told(&core).is_empty()).then_some(())
     })
     .await;
+    // The recovery opens its episode in a pass of its own, after the stop, and the cases read it.
+    wait("the episode that the recovery opens for the stop", || {
+        let handle = core.service().store_handle().unwrap();
+        let store = handle.lock().unwrap();
+        let role = worker.started["role"]["id"].as_str().unwrap();
+        store.open_episode(role).unwrap().map(|_| ())
+    })
+    .await;
     two_looks(&core).await;
     let record = worker.work.ended(&core);
     assert_eq!(record["goes_on"], true, "{record}");
