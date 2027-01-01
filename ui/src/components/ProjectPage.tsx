@@ -43,7 +43,6 @@ import {
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import { createSingleStartSelection } from "../core/start-selection";
-import { startWaitingRole } from "../core/waiting-launch";
 import {
   AgentIdle,
   AgentLimits,
@@ -551,8 +550,31 @@ export function ProjectPage(props: {
           host.openRole(roleId);
           return;
         }
-        // The row becomes the agent's row once its tab comes.
-        const cancelFocus = focusWhen(() => {
+        const start = article?.querySelector<HTMLButtonElement>(
+          `[data-role-key="${CSS.escape(role.key)}"] button[data-waiting-start]`,
+        );
+        if (
+          !start ||
+          start.disabled ||
+          start.getAttribute("aria-disabled") === "true" ||
+          !isRendered(start)
+        ) {
+          host.openRole(roleId);
+          return;
+        }
+        start.click();
+        if (!terminals.action.running()) {
+          host.openRole(roleId);
+          return;
+        }
+        // Focus the replacement row only if this press started an agent.
+        const attempt = terminals.attemptedLaunch();
+        focusWhen(() => {
+          if (
+            terminals.attemptedLaunch() !== attempt ||
+            terminals.startRefusal(role.key)
+          )
+            return;
           const tab = roster
             .terminals()
             .find((terminal) => terminal.agent?.role_id === roleId);
@@ -562,19 +584,6 @@ export function ProjectPage(props: {
               )
             : null;
         }, 10000);
-        const start = article?.querySelector<HTMLButtonElement>(
-          `[data-role-key="${CSS.escape(role.key)}"] button[data-waiting-start="legacy-account"]`,
-        );
-        if (
-          start &&
-          !start.disabled &&
-          start.getAttribute("aria-disabled") !== "true" &&
-          isRendered(start)
-        ) {
-          start.click();
-          return;
-        }
-        startWaitingRole(terminals, role, cancelFocus);
       });
     },
     openRole(roleId) {

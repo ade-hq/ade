@@ -180,12 +180,12 @@ export function createStarts(
   shown: () => boolean,
 ) {
   const wanted = () => (typeof clients === "function" ? clients() : clients);
-  const [focus, setFocus] = createSignal(0);
-  const focused = () => setFocus((count) => count + 1);
-  window.addEventListener("focus", focused);
-  onCleanup(() => window.removeEventListener("focus", focused));
+  const [revision, setRevision] = createSignal(0);
+  const refresh = () => setRevision((count) => count + 1);
+  window.addEventListener("focus", refresh);
+  onCleanup(() => window.removeEventListener("focus", refresh));
 
-  type Read = { stamp: readonly unknown[]; focus: number };
+  type Read = { stamp: readonly unknown[]; revision: number };
   type Answer = Pick<Read, "stamp"> & StartEntry;
   let asking = new Map<Common_AccountClient, Read>();
   const [answers, setAnswers] = createSignal<
@@ -200,7 +200,7 @@ export function createStarts(
       return {
         owner,
         project,
-        windowFocus: focus(),
+        revision: revision(),
         clients: owner
           ? wanted().map((client) => ({
               client,
@@ -209,7 +209,7 @@ export function createStarts(
           : [],
       };
     },
-    ({ owner, project, clients, windowFocus }) => {
+    ({ owner, project, clients, revision }) => {
       if (!owner) {
         asking.clear();
         setAnswers(new Map());
@@ -219,13 +219,13 @@ export function createStarts(
       for (const { client, stamp } of clients) {
         const previous = asking.get(client);
         if (
-          previous?.focus === windowFocus &&
+          previous?.revision === revision &&
           sameStamp(previous.stamp, stamp)
         ) {
           next.set(client, previous);
           continue;
         }
-        const read = { stamp, focus: windowFocus };
+        const read = { stamp, revision };
         next.set(client, read);
         void untrack(() => resolve(owner, client, project)).then((start) => {
           if (asking.get(client) !== read || start === notAsked) return;
@@ -273,6 +273,7 @@ export function createStarts(
 
   return {
     starts,
+    refresh,
     /** The client's program is missing, so its start button cannot work. */
     notInstalled: (client: Common_AccountClient) =>
       starts()?.find((entry) => entry.client === client)?.start.kind ===

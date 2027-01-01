@@ -601,6 +601,7 @@ export function SavedRoleStart(props: {
                 ref={actionRef}
                 type="button"
                 class="ov-button"
+                data-waiting-start=""
                 disabled={controls.busy()}
                 aria-label={strings.team.roster.live.start(
                   shownRoleTitle(props.role),
@@ -675,6 +676,7 @@ export function SavedRoleStart(props: {
                 ref={actionRef}
                 type="button"
                 class="ov-button"
+                data-waiting-start=""
                 disabled={
                   (!!shown().until && !launch.canCheckPlanLimit()) ||
                   controls.busy()
@@ -776,6 +778,7 @@ export function SavedRoleStart(props: {
               ref={actionRef}
               type="button"
               class="ov-button"
+              data-waiting-start=""
               disabled={
                 controls.busy() ||
                 (!accountChoice() && launch.naming()) ||
