@@ -1592,6 +1592,17 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
       overflow-wrap: anywhere;
     }
   }
+
+  /* The role set has a line of its own below the stopped agent's facts.
+     Include its padding and border while the first role list is pending. */
+  @media (width < 70rem) {
+    .role-tab-metadata[data-control-pending]::after {
+      content: "";
+      flex-basis: 100%;
+      font-size: var(--text-xs);
+      min-block-size: calc(1lh + 0.125rem + 2px);
+    }
+  }
 }
 
 .role-tab-facts > .role-tab-document-language {
