@@ -1051,15 +1051,20 @@ impl Generation {
     }
 
     pub fn end(&mut self, at: i64) {
-        self.finish(at, true);
+        self.finish(at, true, false);
+    }
+
+    /// A silent mail stop closed the writer before the person sent input.
+    pub(crate) fn end_silent_codex_mail(&mut self, at: i64) {
+        self.finish(at, true, true);
     }
 
     /// The end of a launch whose process never started: its message reached nobody.
     pub(crate) fn end_unstarted(&mut self, at: i64) {
-        self.finish(at, false);
+        self.finish(at, false, false);
     }
 
-    fn finish(&mut self, at: i64, started: bool) {
+    fn finish(&mut self, at: i64, started: bool, silent_codex_mail: bool) {
         if self.binding.state == AdapterState::Ended {
             return;
         }
@@ -1078,7 +1083,12 @@ impl Generation {
             ))
             && self.confirmation.is_none()
         {
-            let input_seen = self.last_input.is_some();
+            let untouched = silent_codex_mail
+                && codex_resume
+                && !self.prompt_passed()
+                && !self.began_turn()
+                && self.turn.end.is_none();
+            let input_seen = self.last_input.is_some() && !untouched;
             self.confirmation = Some(Confirmation::Ended {
                 generation: self.generation,
                 input_seen,

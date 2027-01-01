@@ -309,7 +309,7 @@ impl Source {
         let _replacing = {
             let _order = operations.lock().expect("role operations poisoned");
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-            let process = {
+            let (process, mail_stop) = {
                 let store = shared.lock().expect("store poisoned");
                 let role = live_role(&store, &self.role)?;
                 let row = role_terminal(&store, &role)?;
@@ -338,16 +338,25 @@ impl Source {
                             *asked = false;
                         }
                     })?;
-                let stopped = match self.input {
-                    MailInput::Terminal((position, write)) => {
-                        process.writer.stop_for_mail(position, write)
+                let mail_stop = match self.input {
+                    MailInput::Terminal((position, write)) => process
+                        .writer
+                        .stop_for_mail(position, write)
+                        .then_some(MailStop::Ordinary),
+                    MailInput::Codex(input, _) if self.silent_resume => {
+                        // The writer compares the entire mark under its lock before it closes.
+                        (input.person == 0 && process.writer.stop_for_codex_mail(input))
+                            .then_some(MailStop::SilentCodex)
                     }
-                    MailInput::Codex(input, _) => process.writer.stop_for_codex_mail(input),
+                    MailInput::Codex(input, _) => process
+                        .writer
+                        .stop_for_codex_mail(input)
+                        .then_some(MailStop::Ordinary),
                 };
-                if !stopped {
+                let Some(mail_stop) = mail_stop else {
                     *asked = false;
                     return Err(crate::pty::rest::refused(false));
-                }
+                };
                 if self.codex() {
                     let mut attempt = session
                         .late_mail
@@ -357,7 +366,7 @@ impl Source {
                     attempt.codex_at = Some(self.at.max(now()));
                     *asked = false;
                 }
-                process
+                (process, mail_stop)
             };
             // Keep the tab eligible for window restore while its successor is pending.
             let replacing = session.replace_running(shared);
@@ -367,7 +376,7 @@ impl Source {
                 session,
                 process,
                 (EndReason::Closed, None, manager.grace),
-                EndWriter::Mail,
+                EndWriter::Mail(mail_stop),
             )?;
             self.check_stopped(&shared.lock().expect("store poisoned"), session)?;
             replacing
