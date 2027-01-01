@@ -1,0 +1,287 @@
+//! A moved dialogue's launch line and subsequent messages have separate payer checks.
+use super::{
+    changed_payer::{asked_who, later},
+    *,
+};
+use crate::{
+    agents::continuation, notifications::Language, pty::tests_hook::Gate,
+    wire::agents::RecoveryCause,
+};
+
+const FIRST: &str = "Fix the build";
+const NEXT: &str = "Then the tests";
+const BRIEF: &str = "Read the project";
+
+struct Unpark(Arc<Gate>);
+
+impl Drop for Unpark {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+fn texts(dialogue: &Dialogue) -> Vec<String> {
+    dialogue
+        .told
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|frame| frame["message"]["content"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+async fn submits(owner: &mut Client, role: &Role, text: &str) {
+    let answer = owner
+        .req(
+            "dialogue.turn",
+            json!({
+                "terminal_id": role.terminal["id"],
+                "expect_generation": role.terminal["generation"],
+                "action": {"kind": "submit", "id": Uuid::now_v7(), "text": text},
+            }),
+        )
+        .await;
+    ok(&answer);
+}
+
+async fn moved(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    dialogue: &Dialogue,
+    at_target: impl FnOnce(),
+) -> Role {
+    let response = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id": pair.project, "client": "claude_code", "managed": true,
+                "role": {"key": "dev", "title": "dev"}, "cwd": {"kind": "project"},
+                "control": {"set": "worker"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let started = ok(&response);
+    let launch = dialogue.launch();
+    assert_home(&launch, &pair.first);
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(core, &terminal, &launch, false).await;
+    let mut role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    let id = role.terminal["id"].as_str().unwrap().to_owned();
+    let check = Unpark(core.service().pty.park_check_of(&id));
+    let (refuse, refusals) = mpsc::channel();
+    *dialogue.refusals.lock().unwrap() = Some(refusals);
+    submits(owner, &role, FIRST).await;
+    is_told(dialogue, 1).await;
+    submits(owner, &role, NEXT).await;
+
+    let prompt = json!({"prompt_id": "turn", "prompt": FIRST});
+    role.reports("UserPromptSubmit", prompt).await;
+    wait("the original turn", || {
+        (role.state(core) == "running").then_some(())
+    })
+    .await;
+    let resets_at = now() / 1_000 + 60 * 60;
+    refuse
+        .send(json!({
+            "status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets_at,
+            "isUsingOverage": false,
+            "unifiedWindows": {"five_hour": {"status": "rejected", "resetsAt": resets_at}},
+        }))
+        .unwrap();
+    let stop = json!({"prompt_id": "turn", "error": "rate_limit"});
+    role.reports("StopFailure", stop).await;
+    wait("the source's stop at the limit", || {
+        (adapter(core, &role.terminal)?["limit_stop"]["prompt"] == "turn").then_some(())
+    })
+    .await;
+    *dialogue.refusals.lock().unwrap() = None;
+
+    let launch = dialogue.launch();
+    assert_resume(&launch, &pair.second, &role.launch);
+    assert!(
+        check.0.parks_within(BOUND),
+        "the destination reached no verification"
+    );
+    at_target();
+    let terminal = json!({"id": id, "generation": 2});
+    let peer = verified_claude(core, &terminal, &launch, true).await;
+    drop(check);
+    wait("the move completed", || {
+        (move_states(core, &role.terminal) == ["done"]).then_some(())
+    })
+    .await;
+    Role {
+        terminal,
+        launch,
+        peer,
+        ..role
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_moves_launch_line_goes_before_the_persons_message_while_the_client_is_silent() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None)],
+        &[],
+        true,
+    );
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let _role = moved(&core, &mut owner, &pair, &dialogue, || {
+        *vendor.method.lock().unwrap() = Some("silent");
+        later(&core, 2 * MINUTE);
+    })
+    .await;
+    is_told(&dialogue, 2).await;
+    let line = continuation::line(RecoveryCause::Reset, Language::English);
+    assert_eq!(
+        texts(&dialogue).get(1),
+        Some(&line),
+        "the launch line goes first"
+    );
+    is_told(&dialogue, 3).await;
+    assert_eq!(texts(&dialogue), [FIRST, line.as_str(), NEXT]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_moves_launch_line_waits_if_another_payer_is_known() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None)],
+        &[],
+        true,
+    );
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = moved(&core, &mut owner, &pair, &dialogue, || {
+        Names::Key.written(&core, &pair.second);
+        later(&core, 2 * MINUTE);
+    })
+    .await;
+    is_told(&dialogue, 2).await;
+    let answer = owner
+        .req(
+            "dialogue.turn",
+            json!({"terminal_id": role.terminal["id"], "expect_generation": 2,
+                "action": {"kind": "status"}}),
+        )
+        .await;
+    let line = continuation::line(RecoveryCause::Reset, Language::English);
+    assert!(
+        ok(&answer)["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|turn| turn["text"] == line),
+        "the other payer held no launch line: {answer}",
+    );
+    assert_eq!(texts(&dialogue), [FIRST, NEXT]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_to_a_moved_dialogue_still_asks_who_pays() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None)],
+        &[],
+        true,
+    );
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = moved(&core, &mut owner, &pair, &dialogue, || {}).await;
+    is_told(&dialogue, 3).await;
+    let before = asked_who(&vendor);
+    *vendor.method.lock().unwrap() = Some("silent");
+    later(&core, 2 * MINUTE);
+    letter(&core, &pair, &role);
+    wait("the payer question for the ordinary letter", || {
+        (asked_who(&vendor) > before).then_some(())
+    })
+    .await;
+    assert_eq!(
+        texts(&dialogue).len(),
+        3,
+        "the letter went before the answer"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_launch_on_unknown_terms_still_asks_about_its_prompt() {
+    let mut core = looks_often("");
+    let vendor = with_readings(&mut core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account =
+        Account::register(&core, &mut owner, "first", AccountClient::ClaudeCode, false).await;
+    account.reading(&core, 20, now() + 60 * MINUTE);
+    let (_, lead) = core
+        .launch(&mut owner, &project, &account.id, "lead", "lead")
+        .await;
+    let (mut agent, _) = core.capability(&lead).await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    *vendor.method.lock().unwrap() = Some("silent");
+    let args = json!({
+        "project_id": project, "client": "claude_code", "managed": true,
+        "role": {"key": "worker", "title": "worker"}, "cwd": {"kind": "project"},
+        "account_id": account.id, "control": {"set": "worker"}, "prompt": BRIEF,
+    });
+    let op_id = Uuid::now_v7();
+    let asked = agent.mutation("agent.start", args.clone(), op_id).await;
+    assert_eq!(
+        asked["error"]["details"]["reasons"],
+        json!(["payer_unknown"]),
+        "{asked}"
+    );
+    let approval = asked["error"]["details"]["approval_id"].clone();
+    ok(&owner
+        .req(
+            "control.approval.decide",
+            json!({
+                "approval_id": approval, "decision": "approve",
+            }),
+        )
+        .await);
+    agent.id += 1;
+    agent
+        .send(&json!({
+            "t": "req", "id": agent.id, "op": "agent.start", "op_id": op_id,
+            "approval": {"approval_id": approval}, "args": args,
+        }))
+        .await;
+    let started = agent.read().await;
+    let terminal = &ok(&started)["terminal"];
+    let launch = dialogue.launch();
+    let _peer = verified_claude(&core, terminal, &launch, false).await;
+    let before = asked_who(&vendor);
+    later(&core, 2 * MINUTE);
+    wait("the payer question for the approved launch prompt", || {
+        (asked_who(&vendor) > before).then_some(())
+    })
+    .await;
+    assert!(
+        texts(&dialogue).is_empty(),
+        "the prompt went before the answer"
+    );
+}
