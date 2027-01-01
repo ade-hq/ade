@@ -482,7 +482,10 @@ export function CoreRoleForm(props: {
       refusal.payload.code === "no_account" &&
       !Array.isArray(refusal.payload.details.candidates)
     )
-      return refusal.payload.details;
+      // Accounts without a default are there to choose: the refusal is said as an alert.
+      return refusal.payload.details.reason === "no_default"
+        ? undefined
+        : refusal.payload.details;
     // No answer and nothing in the field to choose either.
     return accounts().length ? undefined : { client: startClient() };
   };
@@ -726,10 +729,14 @@ export function CoreRoleForm(props: {
           if (!local() && isPaused(launch.preview()) && !shownPaused()) return;
           const id = selectedAccount(shownAccounts());
           const order = legacyRequest();
+          // An answer that came during the press is known at its release, so the press is not
+          // lost: it starts on the account the core names now, and the core refuses another.
           const expected =
             shownPlanAccount() ??
-            (order ? shownLaunchOrder()?.binding.account_id : undefined);
-          // ADE-1096: the launch order named no account, so this press only asks the core for it.
+            (order
+              ? launchOrder.shown()?.resolution.binding.account_id
+              : undefined);
+          // ADE-1096: the launch order still names no account, so this press only asks the core.
           if (order && !expected) {
             if (!chooseLaunchAccount()) {
               setOrderAsked(orderKey());
