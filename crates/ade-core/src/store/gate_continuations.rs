@@ -64,7 +64,12 @@ impl Store {
     }
 
     /// A v47 receipt is evidence only if admission followed this generation's completed gate stop.
-    pub(crate) fn import_interrupted_gate_moves(&self, at: Millis) -> Result<(), StoreError> {
+    /// Returns the stops that it brought in. Each had no continuation of its own, so the core that
+    /// stopped the agent told the person then.
+    pub(crate) fn import_interrupted_gate_moves(
+        &self,
+        at: Millis,
+    ) -> Result<Vec<GateKey>, StoreError> {
         let transaction = self.connection.unchecked_transaction()?;
         let candidates: Vec<GateKey> = read_many(
             &self.connection,
@@ -78,6 +83,7 @@ impl Store {
             [],
             |row| Ok((row.get(0)?, unsigned(row.get(1)?)?)),
         )?;
+        let mut imported = Vec::new();
         for (terminal, generation) in candidates {
             let Some((role, GateContinuationStop::Limit(stop))) =
                 self.gate_continuation_source(&terminal, generation)?
@@ -142,6 +148,7 @@ impl Store {
             });
             if proved {
                 record(&self.connection, &terminal, generation)?;
+                imported.push((terminal, generation));
             }
         }
         // The previous core already used these decisions, even if it closed during the choice.
@@ -150,7 +157,7 @@ impl Store {
             [],
         )?;
         transaction.commit()?;
-        Ok(())
+        Ok(imported)
     }
 
     pub(crate) fn claim_gate_continuation(
