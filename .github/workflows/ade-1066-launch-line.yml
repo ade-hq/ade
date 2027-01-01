@@ -45,7 +45,7 @@ jobs:
       - name: Verify the test-only proof and prepare fixtures
         run: |
           set -euo pipefail
-          proof=a69e81e658adf5a2eb3216effd52fdea2ab9965b
+          proof=75ab6ab7d9fdd2b20094c397330beae8c75faf9c
           test "$(git rev-parse HEAD^)" = "$proof"
           test "$(git diff --name-only "$proof" HEAD)" = .github/workflows/ade-1066-launch-line.yml
           node scripts/check-public.mjs
