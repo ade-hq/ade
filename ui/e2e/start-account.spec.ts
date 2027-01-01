@@ -9811,7 +9811,7 @@ test(
 );
 
 test(
-  "ADE-913 the waiting-role palette keeps its direct request while the plan is checking",
+  "ADE-913 the waiting-role palette opens the checking row and a fresh press starts on the shown account",
   { tag: "@nightly-webkit" },
   async ({ page }) => {
     const lead = {
@@ -9826,23 +9826,49 @@ test(
       { previews: byPlan, naming: "hold", control: true, roles: [lead] },
       "agents",
     );
-    const row = page.locator('.agent-row-waiting[data-role-key="lead"]');
+    const { row, start } = waitingRow(page, "en", lead);
+    const checking = row.getByText(en.accounts.plan.checking, { exact: true });
     await expect(row).toContainText(en.accounts.plan.checking);
-    await expect(
-      row.getByRole("button", { name: en.team.roster.live.start(lead.title) }),
-    ).toBeDisabled();
+    await expect(start).toBeDisabled();
+    await page
+      .getByRole("tab", { name: en.projectTabs.tabs.overview, exact: true })
+      .click();
+    await expect(row).toBeHidden();
 
     await page.keyboard.press("Control+K");
     const palette = page.getByRole("dialog", { name: en.shell.palette.title });
+    const search = palette.getByRole("combobox");
     const label = en.actions.labels.roleStart;
-    await palette.getByRole("combobox").fill(label);
-    const start = palette.getByRole("option", { name: label, exact: true });
-    await start.click();
-    await start.filter({ hasText: lead.title }).click();
-    await expect.poll(view.changed).toEqual(["agent.start"]);
-    const args = (await view.changes())[0]?.args;
-    expect(args).toMatchObject({ role: { key: lead.key } });
-    expect(args).not.toHaveProperty("expect_account_id");
+    const options = palette.getByRole("option", { name: label, exact: true });
+    await search.fill(label);
+    await options.click();
+    await search.fill(lead.title);
+    await expect(options.filter({ hasText: lead.title })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await page.keyboard.down("Enter");
+    await expect(palette).toBeHidden();
+    await expect(row).toBeInViewport();
+    await expect(checking).toBeInViewport();
+    await expect(start).toBeDisabled();
+    expect(await view.changes()).toEqual([]);
+
+    await view.nameAccounts();
+    await expect(row).toContainText(view.words.newByPlan(planned.label));
+    await expect(start).toBeEnabled();
+    await expect(start).toBeFocused();
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    expect(await view.changes()).toEqual([]);
+
+    await page.keyboard.press("Enter");
+    await expect.poll(view.changes).toMatchObject([
+      {
+        op: "agent.start",
+        args: { role: { key: lead.key }, expect_account_id: planned.id },
+      },
+    ]);
   },
 );
 
@@ -13779,3 +13805,98 @@ test("@webkit ADE-1170 a threshold refusal opens project limit settings at 390",
   await expect(block.getByLabel(policy.percent)).toHaveValue("80");
   expect(await view.relaunches()).toHaveLength(1);
 });
+
+for (const choice of ["launch order", "picked account"] as const) {
+  test(`A single-agent start without a plan keeps the ${choice} shown in its form`, async ({
+    page,
+  }) => {
+    const defaultAccount = { ...legacyIncluded, is_default: true };
+    const nextAccount = {
+      ...planned,
+      is_default: false,
+      overage: "none" as const,
+    };
+    const byDefault = choice === "launch order";
+    const text = ru.terminal.single;
+    await addLateAnswers(page);
+    const view = await open(
+      page,
+      "ru",
+      1024,
+      {
+        project: { ...teamProject, agent_mode: "single" },
+        previews: byPlan,
+        unplanned: true,
+        resolves: true,
+        control: true,
+        roles: [],
+        terminal: terminals[1]!,
+        accounts: [defaultAccount, nextAccount],
+        ...(byDefault
+          ? { refusals: [accountChanged(defaultAccount, nextAccount)] }
+          : {}),
+      },
+      "agents",
+    );
+    await page.goto(`/?project=${teamProject.id}`);
+    await page.getByRole("button", { name: text.open, exact: true }).click();
+    const form = page.locator(".single-agent-start");
+    await form
+      .getByRole("combobox", { name: text.client, exact: true })
+      .click();
+    await page.getByRole("option", { name: "Codex", exact: true }).click();
+    const account = form.getByRole("combobox", {
+      name: text.account,
+      exact: true,
+    });
+    const start = form.locator('button[type="submit"]');
+    const shownDefault = text.launchOrderAccount(defaultAccount.label);
+    await expect(account).toHaveText(shownDefault);
+
+    if (byDefault) {
+      // The default has changed in the fixture before Start. Keep the lookup of
+      // the new default in flight, so the form still shows the old one.
+      await holdAnswers(page, "account.resolve");
+      await answerWith(
+        page,
+        "account.resolve",
+        resolvedLaunch({ ...nextAccount, is_default: true }, "client_default"),
+      );
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await answerIsLate(page);
+      await expect(account).toHaveText(shownDefault);
+    } else {
+      await account.click();
+      await page
+        .getByRole("option", { name: nextAccount.label, exact: true })
+        .click();
+      await expect(account).toHaveText(nextAccount.label);
+    }
+
+    expect(await view.changed()).toEqual([]);
+    await start.click();
+    await expect.poll(view.changed).toEqual(["agent.start"]);
+    const [sent] = await view.changes();
+    expect(sent?.args).toMatchObject({
+      project_id: teamProject.id,
+      role: { key: "agent" },
+      client: "codex",
+      ...(byDefault
+        ? { expect_account_id: defaultAccount.id }
+        : { account_id: nextAccount.id }),
+    });
+    expect(sent?.args).not.toHaveProperty(
+      byDefault ? "account_id" : "expect_account_id",
+    );
+    if (byDefault) {
+      await expect(page.getByRole("alert")).toContainText(
+        view.words.changed(defaultAccount.label, nextAccount.label),
+      );
+      await releaseAnswers(page);
+      await expect(account).toHaveText(
+        text.launchOrderAccount(nextAccount.label),
+      );
+      expect(await view.changed()).toEqual(["agent.start"]);
+    }
+  });
+}

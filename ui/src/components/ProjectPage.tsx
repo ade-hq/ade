@@ -43,7 +43,6 @@ import {
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import { createSingleStartSelection } from "../core/start-selection";
-import { startWaitingRole } from "../core/waiting-launch";
 import {
   AgentIdle,
   AgentLimits,
@@ -536,46 +535,108 @@ export function ProjectPage(props: {
       button?.click();
     },
     // The wizard's waiting primary roles show their saved launch in the project.
-    startRole(roleId) {
+    startRole(roleId, deadline, enter) {
       if (single() || !terminals || !roster) {
+        enter?.stop();
         host.openRole(roleId);
         return;
       }
+      const ticket = arrivalTicket();
+      const mark = ticket?.mark() ?? 0;
+      const release = ticket?.hold();
+      const connected = core?.terminalClient();
       tabs.select("agents");
-      // Whether the role still waits is the roster's answer, not the
-      // palette's: it may have started meanwhile.
-      whenRoleKnown(roleId, () => {
-        roster.seek(roleId);
-        const role = roster.waiting().find((each) => each.id === roleId);
-        if (!role || role.key === "pm" || terminals.busy()) {
+      const active = () =>
+        article?.isConnected &&
+        props.active &&
+        tabs.selected() === "agents" &&
+        rolesOpen() &&
+        core?.terminalClient() === connected;
+      const pressStart = (start: HTMLButtonElement, roleKey: string) => {
+        const before = terminals.currentLaunchAttempt();
+        start.click();
+        const attempt = terminals.currentLaunchAttempt();
+        if (
+          attempt === before ||
+          attempt?.op !== "agent.start" ||
+          attempt.args.role.key !== roleKey
+        ) {
           host.openRole(roleId);
           return;
         }
-        // The row becomes the agent's row once its tab comes.
-        const cancelFocus = focusWhen(() => {
-          const tab = roster
-            .terminals()
-            .find((terminal) => terminal.agent?.role_id === roleId);
-          return tab
-            ? article?.querySelector<HTMLElement>(
-                `[data-opener="roster:${CSS.escape(tab.id)}"]`,
-              )
-            : null;
-        }, 10000);
-        const start = article?.querySelector<HTMLButtonElement>(
-          `[data-role-key="${CSS.escape(role.key)}"] button[data-waiting-start="legacy-account"]`,
-        );
-        if (
-          start &&
-          !start.disabled &&
-          start.getAttribute("aria-disabled") !== "true" &&
-          isRendered(start)
-        ) {
-          start.click();
-          return;
+        focusWhen(() => {
+          if (
+            !active() ||
+            terminals.currentLaunchAttempt() !== attempt ||
+            attempt.startedTerminal === null
+          )
+            return false;
+          const started = attempt.startedTerminal;
+          if (!started) return;
+          const tab = roster.terminals().find(({ id }) => id === started.id);
+          if (!tab || tab.generation < started.generation) return;
+          if (tab.generation > started.generation) return false;
+          return article?.querySelector<HTMLElement>(
+            `[data-opener="roster:${CSS.escape(started.id)}"]`,
+          );
+        }, null);
+      };
+      const finish = (
+        step?: () => void,
+        { keepChoosingEnter = false } = {},
+      ) => {
+        if (!keepChoosingEnter) enter?.stop();
+        if (step) {
+          if (ticket) ticket.act(step);
+          else step();
         }
-        startWaitingRole(terminals, role, cancelFocus);
-      });
+        release?.();
+      };
+      const open = () => host.openRole(roleId);
+      const wait = () => requestAnimationFrame(look);
+      let sought = false;
+      let sawBusy = false;
+      const look = () => {
+        if (!active() || ticket?.stale(mark)) return finish();
+        if (performance.now() >= deadline || terminals.busy())
+          return finish(open);
+
+        const role = roster.waiting().find((each) => each.id === roleId);
+        if (!role) {
+          if (roster.read().state === "pending") return wait();
+          return finish(open);
+        }
+        if (role.key === "pm") return finish(open);
+        if (!sought) {
+          roster.seek(roleId);
+          sought = true;
+        }
+        const row = article?.querySelector(
+          `.agent-row-waiting[data-role-key="${CSS.escape(role.key)}"]`,
+        );
+        if (!row || !isRendered(row)) return wait();
+        const start = row.querySelector<HTMLButtonElement>(
+          "button[data-waiting-start]",
+        );
+        if (start?.getAttribute("aria-busy") === "true") {
+          sawBusy = true;
+          return wait();
+        }
+        if (
+          !start ||
+          start.disabled ||
+          start.getAttribute("aria-disabled") === "true" ||
+          !isRendered(start)
+        )
+          return finish(open);
+        const choosingEnter = sawBusy ? enter?.state() : undefined;
+        if (choosingEnter === "down") return wait();
+        // The choosing Enter can repeat while openRole waits to focus Start.
+        if (choosingEnter === "held")
+          return finish(open, { keepChoosingEnter: true });
+        finish(() => pressStart(start, role.key));
+      };
+      requestAnimationFrame(look);
     },
     openRole(roleId) {
       if (single()) {

@@ -125,6 +125,7 @@ import {
   createClientPick,
   createNamedModel,
   createUnnamedPress,
+  details,
   planClient,
   chargedHint,
   chargeCheckHint,
@@ -1617,7 +1618,17 @@ export function StartForm(props: {
           const effort = String(values.get("effort") ?? "");
           const folder = String(values.get("folder") ?? "");
           const selected = startClient();
-          const expected = shownPlanned();
+          const order = resolved();
+          const launchOrderAccountId =
+            !local() &&
+            !resume &&
+            !account &&
+            planMode() === "none" &&
+            selected === client() &&
+            order?.kind === "account"
+              ? order.accountId
+              : undefined;
+          const expected = shownPlanned() ?? launchOrderAccountId;
           // The plan may give an account by now, with a client nobody saw: this press only asks.
           if (
             !local() &&
@@ -1674,7 +1685,15 @@ export function StartForm(props: {
               ...(effort ? { effort } : {}),
             },
             stay ? props.onStarted : undefined,
-            resume ? past.refresh : undefined,
+            resume
+              ? past.refresh
+              : launchOrderAccountId
+                ? () => {
+                    const refusal = props.controls.startRefusal("agent");
+                    if (details(refusal).reason === "account_changed")
+                      starts.refresh();
+                  }
+                : undefined,
           );
           if (!stay) props.onStarted?.();
         }}

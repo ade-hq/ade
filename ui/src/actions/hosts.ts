@@ -9,6 +9,7 @@ import {
   arriving,
   focusQuietly,
   revealQuietly,
+  type RoleStartEnter,
 } from "./arrival";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import type { AgentProgram } from "../terminal/agents";
@@ -51,7 +52,7 @@ export interface ProjectHost {
    * Starts a role that never started with its row's start action, unless an
    * operation is running, and shows its row.
    */
-  startRole(roleId: string): void;
+  startRole(roleId: string, deadline: number, enter?: RoleStartEnter): void;
   /**
    * Presses the «Открыть в IDE» it shows (ADE-268): the header's, or the
    * «Код» tab's on that tab.
@@ -192,6 +193,8 @@ export const runHosts = createHosts<RunHost>();
 /**
  * Focuses what `find` returns once it is on screen, frame by frame for up to
  * `ms`, after the frame in which the app puts focus on a page's title.
+ * Returning false ends the wait. Use a null deadline when the caller owns
+ * the wait's lifetime.
  * Returns a call that drops the focus while it is still to come. Begun for
  * a palette action, it holds the action's ticket; it neither scrolls when
  * it ends on the way to another tab, however late, nor focuses once the
@@ -199,10 +202,10 @@ export const runHosts = createHosts<RunHost>();
  * B38).
  */
 export function focusWhen(
-  find: () => HTMLElement | null | undefined,
-  ms = 3000,
+  find: () => HTMLElement | null | undefined | false,
+  ms: number | null = 3000,
 ): () => void {
-  const until = performance.now() + ms;
+  const until = ms === null ? Infinity : performance.now() + ms;
   const quiet = arriving();
   const ticket = arrivalTicket();
   const mark = ticket?.mark() ?? 0;
@@ -214,6 +217,10 @@ export function focusWhen(
       return;
     }
     const element = find();
+    if (element === false) {
+      release?.();
+      return;
+    }
     if (element && isRendered(element)) {
       const still = quiet || arriving();
       revealQuietly(element, { block: "nearest" }, still);
