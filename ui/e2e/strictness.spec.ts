@@ -1060,135 +1060,162 @@ for (const width of [390, 800, 1440])
 // before anybody has it, makes it quick on their phone. The step is the
 // task's own, so it is chosen on the page and stands in the list without a
 // holder. Then the same task is set from the window beside the phone, and the
-// phone must show that word, not the one it applied itself.
-test(
-  "the step of a task that nobody holds yet is chosen on its page and stands in the list",
-  { tag: "@chromium" },
-  async ({ page }, info) => {
-    const width = 390;
-    await page.setViewportSize({ width, height: 844 });
-    const [held] = tasksWithSteps();
-    const own = (step: Named) => ({
-      strictness: {
-        step,
-        source: "task" as const,
-        values: stepValues[step],
-        by,
-        at: ago(1),
-      },
-      ...(step === "draft" || step === "fast"
-        ? { destination_checks: everyCheck }
-        : {}),
-    });
-    const task: Common_TaskDetail = {
-      ...held,
-      // As the core makes a task where nobody can take it yet.
-      step: "lead",
-      status: "waiting",
-      holder: null,
-      head: null,
-      ci: "none",
-      strictness: {
-        step: "usual",
-        source: "project",
-        values: stepValues.usual,
-        by: { kind: "core" },
-        at: ago(3 * 24 * 60),
-      },
-    };
-    delete task.destination_checks;
-    const setup = nothingWaits();
-    setup.waiting.tasks = [task];
-    await addSteps(page, usual, ["main"], {}, task);
-    await addControlCore(page, {
-      ...setup,
-      available: true,
-      roles,
-      sessions: [],
-      consents: [],
-      ci: { state: "connect_github" },
-    });
-    await page.goto(`/?project=${teamId}&tab=tasks`);
-    const row = page.getByRole("button", {
-      name: `${task.key} ${task.title}`,
-      exact: true,
-    });
-    await expect(row).toBeVisible();
-    await putTasks(page, [task]);
-    const chip = page.locator(".board-step");
-    await expect(chip).toHaveCount(0);
+// phone must show that word, not the one it applied itself. A step picked
+// and not yet applied stays theirs when the core's word of the applied one
+// comes.
+for (const width of [390, 1440])
+  test(
+    `the step of a task that nobody holds yet is chosen on its page and stands in the list at ${String(width)}px`,
+    {
+      tag: "@chromium",
+      annotation: [
+        {
+          type: "why-widths",
+          description:
+            "the part of the step is a line that opens in place on a phone and a block on a desktop, and the chip stands in the list with no state beside it at both",
+        },
+      ],
+    },
+    async ({ page }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const [held] = tasksWithSteps();
+      const own = (step: Named) => ({
+        strictness: {
+          step,
+          source: "task" as const,
+          values: stepValues[step],
+          by,
+          at: ago(1),
+        },
+        ...(step === "draft" || step === "fast"
+          ? { destination_checks: everyCheck }
+          : {}),
+      });
+      const task: Common_TaskDetail = {
+        ...held,
+        // As the core makes a task where nobody can take it yet.
+        step: "lead",
+        status: "waiting",
+        holder: null,
+        head: null,
+        ci: "none",
+        strictness: {
+          step: "usual",
+          source: "project",
+          values: stepValues.usual,
+          by: { kind: "core" },
+          at: ago(3 * 24 * 60),
+        },
+      };
+      delete task.destination_checks;
+      const setup = nothingWaits();
+      setup.waiting.tasks = [task];
+      await addSteps(page, usual, ["main"], {}, task);
+      await addControlCore(page, {
+        ...setup,
+        available: true,
+        roles,
+        sessions: [],
+        consents: [],
+        ci: { state: "connect_github" },
+      });
+      await page.goto(`/?project=${teamId}&tab=tasks`);
+      const row = page.getByRole("button", {
+        name: `${task.key} ${task.title}`,
+        exact: true,
+      });
+      await expect(row).toBeVisible();
+      await putTasks(page, [task]);
+      const chip = page.locator(".board-step");
+      await expect(chip).toHaveCount(0);
 
-    await row.click();
-    const name = "Строгость задачи";
-    const part = page.getByRole("region", { name, exact: true });
-    const toggle = part.locator(".task-part-toggle");
-    const opened = async () => {
-      if (
-        (await toggle.count()) > 0 &&
-        (await toggle.getAttribute("aria-expanded")) === "false"
-      )
-        await toggle.click();
-    };
-    await opened();
-    const now = part.locator(".task-strictness-now");
-    await expect(now).toHaveText("Обычно · От проекта");
-    const steps = part.getByRole("combobox", { name, exact: true });
-    const value = steps.locator(".dropdown-value");
-    await expect(value).toHaveText("Как у проекта (Обычно)");
-    const list = page.getByRole("listbox", { name, exact: true });
-    const preview = part.locator(".task-strictness-preview");
-    const choose = async (step: string) => {
+      await row.click();
+      const name = "Строгость задачи";
+      const part = page.getByRole("region", { name, exact: true });
+      const toggle = part.locator(".task-part-toggle");
+      const opened = async () => {
+        if (
+          (await toggle.count()) > 0 &&
+          (await toggle.getAttribute("aria-expanded")) === "false"
+        )
+          await toggle.click();
+      };
+      await opened();
+      const now = part.locator(".task-strictness-now");
+      await expect(now).toHaveText("Обычно · От проекта");
+      const steps = part.getByRole("combobox", { name, exact: true });
+      const value = steps.locator(".dropdown-value");
+      await expect(value).toHaveText("Как у проекта (Обычно)");
+      const list = page.getByRole("listbox", { name, exact: true });
+      const preview = part.locator(".task-strictness-preview");
+      const choose = async (step: string) => {
+        await steps.click();
+        await list
+          .getByRole("option", { name: new RegExp(`^${step}`) })
+          .click();
+        await preview.getByRole("button", { name: "Применить" }).click();
+        await expect(preview).toHaveCount(0);
+      };
+      await page.evaluate(() => document.fonts.ready);
+      await noSideScroll(page, width);
+      await shot(page, {
+        path: info.outputPath(`task-step-unheld-page-${String(width)}.png`),
+        animations: "disabled",
+      });
       await steps.click();
-      await list.getByRole("option", { name: new RegExp(`^${step}`) }).click();
-      await preview.getByRole("button", { name: "Применить" }).click();
+      await expect(list.getByRole("option")).toHaveCount(6);
+      await page.keyboard.press("Escape");
+      await expect(list).toBeHidden();
+
+      await choose("Быстро");
+      await expect(now).toHaveText(`Быстро · ${taskSource}`);
+      await expect(value).toHaveText("Быстро");
+      expect(await taskStepsSet(page)).toEqual([
+        { task_id: task.id, step: "fast" },
+      ]);
+
+      // The window beside the phone sets Draft for the same task.
+      await putReviewTask(page, { ...task, ...own("draft") });
+      await expect(now).toHaveText(`Черновик · ${taskSource}`);
+      await expect(value).toHaveText("Черновик");
       await expect(preview).toHaveCount(0);
-    };
-    await steps.click();
-    await expect(list.getByRole("option")).toHaveCount(6);
-    await page.evaluate(() => document.fonts.ready);
-    await noSideScroll(page, width);
-    await shot(page, {
-      path: info.outputPath("task-step-unheld-picker-390.png"),
-      animations: "disabled",
-    });
-    await page.keyboard.press("Escape");
-    await expect(list).toBeHidden();
+      // Fast can be chosen again: it is no longer what the task has.
+      await choose("Быстро");
+      await expect(now).toHaveText(`Быстро · ${taskSource}`);
+      await expect(value).toHaveText("Быстро");
+      expect(await taskStepsSet(page)).toEqual([
+        { task_id: task.id, step: "fast" },
+        { task_id: task.id, step: "fast" },
+      ]);
 
-    await choose("Быстро");
-    await expect(now).toHaveText(`Быстро · ${taskSource}`);
-    await expect(value).toHaveText("Быстро");
-    expect(await taskStepsSet(page)).toEqual([
-      { task_id: task.id, step: "fast" },
-    ]);
+      // At once the person picks Draft and has not applied it. The core's word
+      // of the Fast they applied comes again, and Draft is still their choice.
+      await steps.click();
+      await list.getByRole("option", { name: /^Черновик/ }).click();
+      await expect(preview).toContainText(warning);
+      await putReviewTask(page, { ...task, ...own("fast") });
+      await expect(now).toHaveText(`Быстро · ${taskSource}`);
+      await expect(value).toHaveText("Черновик");
+      await expect(preview).toContainText("Код никто не проверяет.");
+      await preview.getByRole("button", { name: "Отмена" }).click();
+      await expect(preview).toHaveCount(0);
+      await expect(value).toHaveText("Быстро");
+      expect(await taskStepsSet(page)).toHaveLength(2);
 
-    // The window beside the phone sets Draft for the same task.
-    await putReviewTask(page, { ...task, ...own("draft") });
-    await expect(now).toHaveText(`Черновик · ${taskSource}`);
-    await expect(value).toHaveText("Черновик");
-    await expect(preview).toHaveCount(0);
-    // Fast can be chosen again: it is no longer what the task has.
-    await choose("Быстро");
-    await expect(now).toHaveText(`Быстро · ${taskSource}`);
-    await expect(value).toHaveText("Быстро");
-    expect(await taskStepsSet(page)).toEqual([
-      { task_id: task.id, step: "fast" },
-      { task_id: task.id, step: "fast" },
-    ]);
-
-    // The list marks the task, though it has no state to name beside it yet.
-    await page.locator(".team-back").click();
-    await expect(row).toBeVisible();
-    await expect(chip).toHaveCount(1);
-    await expect(chip).toBeVisible();
-    await expect(chip).toHaveText("Быстро");
-    await expect(chip).toHaveAttribute("title", taskSource);
-    await noSideScroll(page, width);
-    await shot(page, {
-      path: info.outputPath("task-step-unheld-list-390.png"),
-      animations: "disabled",
-    });
-  },
-);
+      // The list marks the task, though it has no state to name beside it yet.
+      await page.locator(".team-back").click();
+      await expect(row).toBeVisible();
+      await expect(chip).toHaveCount(1);
+      await expect(chip).toBeVisible();
+      await expect(chip).toHaveText("Быстро");
+      await expect(chip).toHaveAttribute("title", taskSource);
+      await noSideScroll(page, width);
+      await shot(page, {
+        path: info.outputPath(`task-step-unheld-list-${String(width)}.png`),
+        animations: "disabled",
+      });
+    },
+  );
 
 /** The PM proposes this step for a task that is merged into `main`. */
 const taskProposal = (

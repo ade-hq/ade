@@ -951,7 +951,20 @@ describe("the core-backed team source", () => {
         head: "c3",
         strictness: fromParent,
       });
-      core.tasks = [parent, child, behind];
+      // Set to Fast itself, and merged into a branch that waits for its checks.
+      const fixed = summary("t4", "ALPHA-4", {
+        head: "d4",
+        strictness: {
+          step: "fast",
+          source: "task",
+          values: values.fast,
+          by,
+          at,
+        },
+        destination_checks: { mode: "all" },
+      });
+      core.tasks = [parent, child, behind, fixed];
+      core.details.set("t4", detail(fixed, { body }));
       core.details.set("t1", detail(parent));
       core.details.set("t2", detail(child, { body }));
       core.details.set("t3", detail(behind, { body }));
@@ -994,7 +1007,12 @@ describe("the core-backed team source", () => {
     // The other child was read, and its tab went behind.
     link.open("ALPHA-3");
     show("ALPHA-3")();
+    // A task with a step of its own stands in a view beside.
+    link.open("ALPHA-4");
+    const beside = show("ALPHA-4");
     await settle();
+    const own = { read: core.reads("t4"), checked: checks(core, "t4") };
+    expect(own).toEqual({ read: 1, checked: 1 });
     // The child is on the screen, in two views, and its first read is still
     // out: the task came, its merge check has not.
     core.holding.add("merge.check");
@@ -1024,6 +1042,13 @@ describe("the core-backed team source", () => {
     expect(bodies().at(-1)).toBe("after the change");
     // The page has the child at the step its parent has now.
     expect(counts("ALPHA-2")).toEqual({ step: "fast", source: "parent" });
+    // A step of the branch may have changed as well. The task with its own
+    // Fast takes the checks of that branch and no `task.updated` comes for
+    // it: one read, as for the child.
+    expect(core.reads("t4")).toBe(own.read + 1);
+    expect(checks(core, "t4")).toBe(own.checked + 1);
+    expect(counts("ALPHA-4")).toEqual({ step: "fast", source: "task" });
+    beside();
     // The one behind was not asked, and still has the step it was read with.
     expect(core.reads("t3")).toBe(read.t3);
     expect(checks(core, "t3")).toBe(checked.t3);
