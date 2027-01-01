@@ -869,6 +869,12 @@ export function CoreWorktreeTab(props: {
     },
   });
   const unsaved = createUnsaved(props.core, projectId, listed);
+  // ADE-1238: the rows are built when the tab is first shown, and stay after
+  // it with what a person left open in them. Before that nobody sees them, and
+  // a thousand of them kept the page busy on every picture of the core.
+  const shownOf = createMemo<string | null>((was) =>
+    props.open || was === props.project.id ? props.project.id : null,
+  );
   // ADE-685: until the next removal, or until the tab is left.
   const [kept, setKept] = createSignal<KeptBranch | null>(null);
   createEffect(
@@ -913,26 +919,28 @@ export function CoreWorktreeTab(props: {
           </div>
         )}
       </Show>
-      <WorktreeList
-        core={props.core}
-        projectId={props.project.id}
-        refreshing={reconcile.running()}
-        people={people}
-        links={props.links}
-        unsaved={unsaved}
-        cleanup={cleanup}
-        onRemoving={() => setKept(null)}
-        onRemoved={(worktree, branch) => {
-          if (worktree.project_id === projectId())
-            setKept(
-              keptBranch(
-                branch,
-                worktree.branch,
-                props.project.default_branch !== null,
-              ),
-            );
-        }}
-      />
+      <Show when={shownOf() === props.project.id}>
+        <WorktreeList
+          core={props.core}
+          projectId={props.project.id}
+          refreshing={reconcile.running()}
+          people={people}
+          links={props.links}
+          unsaved={unsaved}
+          cleanup={cleanup}
+          onRemoving={() => setKept(null)}
+          onRemoved={(worktree, branch) => {
+            if (worktree.project_id === projectId())
+              setKept(
+                keptBranch(
+                  branch,
+                  worktree.branch,
+                  props.project.default_branch !== null,
+                ),
+              );
+          }}
+        />
+      </Show>
       <Show when={!props.project.sandbox}>
         <div class="wt-create-bar">
           <button

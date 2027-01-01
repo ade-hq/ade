@@ -935,23 +935,45 @@ function createRoleTab(props: RoleTabHeaderProps) {
   const tabDefaults = () => !props.sandbox && !tabModel() && !agent().effort;
   const [accountsAsked, setAccountsAsked] = createSignal(0);
   const readAccounts = createPageRead<readonly Common_Account[]>();
-  const accountsRead = createMemo(() => {
-    accountsAsked();
-    const core = props.controls.client();
-    const client = agent().client;
-    return readAccounts(
-      client,
-      props.rosterStart ||
-        props.sandbox ||
-        (core && !core.welcome.features.includes("accounts"))
-        ? () => Promise.resolve([])
-        : core &&
-            (() =>
-              core
-                .request("account.list", { client })
-                .then((result) => result.accounts)),
-    );
-  });
+  // ADE-1238: asked from an effect, so that the page does not wait for the
+  // answer. The last list stands until the next one, and only for its own
+  // client.
+  const [accountsRead, setAccountsRead] = createSignal<
+    PageRead<readonly Common_Account[]>
+  >({ of: "" });
+  createEffect(
+    () => {
+      accountsAsked();
+      const core = props.controls.client();
+      return {
+        core,
+        client: agent().client,
+        none:
+          props.rosterStart ||
+          props.sandbox ||
+          (core && !core.welcome.features.includes("accounts")),
+      };
+    },
+    ({ core, client, none }) => {
+      if (untrack(accountsRead).of !== client) setAccountsRead({ of: client });
+      let active = true;
+      void readAccounts(
+        client,
+        none
+          ? () => Promise.resolve([])
+          : core &&
+              (() =>
+                core
+                  .request("account.list", { client })
+                  .then((result) => result.accounts)),
+      ).then((read) => {
+        if (active) setAccountsRead(read);
+      });
+      return () => {
+        active = false;
+      };
+    },
+  );
   const accounts = () => accountsRead().value ?? [];
   const currentAccount = () => props.terminal.accounts?.[0]?.account_id;
   const moveTargets = () => targetsOf(accounts(), currentAccount());
@@ -1233,13 +1255,34 @@ function createRoleTab(props: RoleTabHeaderProps) {
       .accounts()
       ?.list()
       .find((account) => account.id === currentAccount());
-  const restoreLimitFreshMs = createMemo(async () => {
-    if (restoreLimit()?.resets_at !== null) return null;
-    const client = props.controls.client();
-    if (!client?.welcome.features.includes("usage")) return null;
-    const limits = await client.request("usage.limits", {}).catch(() => null);
-    return limits?.fresh_ms ?? null;
-  });
+  // ADE-1238: asked from an effect, so that the page does not wait for the
+  // answer. The core's freshness time stands until the next answer.
+  const [restoreLimitFreshMs, setRestoreLimitFreshMs] = createSignal<
+    number | null
+  >(null);
+  createEffect(
+    () => {
+      if (restoreLimit()?.resets_at !== null) return null;
+      const client = props.controls.client();
+      return client?.welcome.features.includes("usage") ? client : null;
+    },
+    (client) => {
+      if (!client) {
+        setRestoreLimitFreshMs(null);
+        return;
+      }
+      let active = true;
+      void client
+        .request("usage.limits", {})
+        .catch(() => null)
+        .then((limits) => {
+          if (active) setRestoreLimitFreshMs(limits?.fresh_ms ?? null);
+        });
+      return () => {
+        active = false;
+      };
+    },
+  );
   const restoreResumeAt = () => {
     const limit = restoreLimit();
     if (limit?.resets_at) return Date.parse(limit.resets_at);
@@ -1272,20 +1315,53 @@ function createRoleTab(props: RoleTabHeaderProps) {
   };
   // The project's share of the role's account, read again when the account's
   // reading or the project's settings change, and at a shown reset time
-  // (accounts.md 4.4).
-  const projectShare = createMemo(async () => {
-    const actions = props.controls.accounts();
-    const project = props.terminal.project_id;
-    const id = currentAccount();
-    if (props.rosterStart || props.sandbox || !actions || !project || !id)
-      return null;
-    liveAccount();
-    clock();
-    actions.projectRevision(project);
-    const result = await actions.getProject(project).catch(() => null);
-    const gate = result?.shares?.find((share) => share.account_id === id);
-    return gate ? { limit: result?.settings.limit_share_percent, gate } : null;
-  });
+  // (accounts.md 4.4). ADE-1238: the page does not wait for this answer. Read
+  // inside a memo, it held everything written in the same moment as what the
+  // read follows, and on a return of the core that is the connection's own
+  // state: the banner of a stopped core stood, and a press was not taken, for
+  // as long as the core left the read unanswered.
+  const [projectShare, setProjectShare] = createSignal<Pick<
+    RoleGate,
+    "limit" | "gate"
+  > | null>(null);
+  /** The project and account of the share that stands. */
+  let shareOf: string | null = null;
+  createEffect(
+    () => {
+      const actions = props.controls.accounts();
+      const project = props.terminal.project_id;
+      const id = currentAccount();
+      if (props.rosterStart || props.sandbox || !actions || !project || !id)
+        return null;
+      liveAccount();
+      clock();
+      actions.projectRevision(project);
+      return { actions, project, id };
+    },
+    (asked) => {
+      // The last answer stands until the next one, but only for its own
+      // account: another account's share is not this one's.
+      const of = asked && `${asked.project}:${asked.id}`;
+      if (of !== shareOf) setProjectShare(null);
+      shareOf = of;
+      if (!asked) return;
+      const { actions, project, id } = asked;
+      let active = true;
+      void actions
+        .getProject(project)
+        .catch(() => null)
+        .then((result) => {
+          if (!active) return;
+          const gate = result?.shares?.find((share) => share.account_id === id);
+          setProjectShare(
+            gate ? { limit: result?.settings.limit_share_percent, gate } : null,
+          );
+        });
+      return () => {
+        active = false;
+      };
+    },
+  );
   // ADE-531: whether the core would move this session by itself (accounts.md
   // 5.3), asked only while a line that may stand unsent holds that move.
   const [movesItself, setMovesItself] = createSignal(false);
