@@ -1186,11 +1186,17 @@ fn a_changed_report_keeps_every_declared_section_in_the_next_plan() {
 }
 
 /// What a closed task says of who accepted it: in its stored close, and in the review line of
-/// its page and of its row.
+/// its page and of its row. The last verdict stays what it was.
 #[track_caller]
-fn assert_accepted(repo: &Repo, id: &str, by: Option<&str>, scene: &str) {
+fn assert_accepted(repo: &Repo, id: &str, by: Option<&str>, verdict: &str, scene: &str) {
     let closed = page(repo, id);
-    assert_eq!(closed["close"]["verdict"], "approve", "{scene}");
+    assert_eq!(closed["close"]["verdict"], verdict, "{scene}");
+    let missing = closed["close"]["missing"].as_array().unwrap();
+    assert_eq!(
+        missing.contains(&json!("accepted")),
+        by.is_none(),
+        "{scene}: {missing:?}"
+    );
     let stored = &closed["close"]["accepted"];
     match by {
         Some(receipt) => {
@@ -1227,32 +1233,44 @@ fn a_close_without_a_merge_takes_a_report_as_accepted_only_when_every_part_appro
                 }
                 close(&repo, &id, outcome).unwrap();
                 let by = every_part.then_some(last.as_str());
-                assert_accepted(&repo, &id, by, &format!("{outcome}, {every_part}"));
+                let scene = format!("{outcome}, {every_part}");
+                assert_accepted(&repo, &id, by, "approve", &scene);
             }
         }
     });
 }
 
-/// The same for a commit, and for a split that the person called off with no whole review
-/// before it.
+/// The same for a commit. A split that the person called off gives the whole approval from
+/// before it back, when there is one for the same head. A close reads no Git files, so parts
+/// that stand on a later head only through the lead's verification of a fix accept nothing here,
+/// though a merge would take them.
 #[test]
 fn a_close_without_a_merge_takes_a_commit_as_accepted_only_when_every_part_approved() {
     run(async {
-        for scene in ["one part", "every part", "called off"] {
+        for scene in [
+            "one part",
+            "every part",
+            "called off",
+            "called off after a whole approval",
+            "verified on a newer head",
+        ] {
             let repo = Repo::new().await;
             repo.commit("a.txt", "a", "Implement part A");
             let head = repo.commit("b.txt", "b", "Implement part B");
             let (id, _) = repo.task(None);
             repo.no_ci();
+            let whole = (scene == "called off after a whole approval")
+                .then(|| repo.review(&id, &head, "approve", "Read a.txt and b.txt"));
             let plan = json!([part("a", "Part A", "a.txt"), part("b", "Part B", "b.txt")]);
             let given = dispatch(&repo, &id, "a", Some(plan)).unwrap();
             let mut last = submit(&repo, &id, &head, "a.txt", false);
+            let mut verdict = "approve";
             match scene {
                 "every part" => {
                     dispatch(&repo, &id, "b", None).unwrap();
                     last = submit(&repo, &id, &head, "b.txt", false);
                 }
-                "called off" => {
+                "called off" | "called off after a whole approval" => {
                     repo.call(
                         &Caller::Owner,
                         "task.recall",
@@ -1263,11 +1281,46 @@ fn a_close_without_a_merge_takes_a_commit_as_accepted_only_when_every_part_appro
                     )
                     .unwrap();
                 }
+                "verified on a newer head" => {
+                    dispatch(&repo, &id, "b", None).unwrap();
+                    let changes = submit(&repo, &id, &head, "b.txt", true);
+                    let fixed = repo.commit("b.txt", "b fixed", "Fix part B");
+                    repo.call(&repo.pm, "task.update", json!({"task_id":id,"head":fixed}))
+                        .unwrap();
+                    repo.call(
+                        &repo.pm,
+                        "review.resolve",
+                        json!({"task_id":id,"finding":"F2.1","action":"fixed","ref":fixed}),
+                    )
+                    .unwrap();
+                    repo.call(
+                        &repo.pm,
+                        "review.verify_fix",
+                        json!({
+                            "task_id":id, "review_id":changes,
+                            "of":{"kind":"commit","head":fixed},
+                            "cause":"findings", "report":"Verified the fix of part B"
+                        }),
+                    )
+                    .unwrap();
+                    // The merge check reads the files, and lets it through.
+                    let check = repo.check(&[&id]);
+                    let state = review_item(&check)["state"].clone();
+                    assert!(
+                        !matches!(state.as_str(), Some("fail" | "pending")),
+                        "{check}"
+                    );
+                    verdict = "changes";
+                }
                 _ => {}
             }
             close(&repo, &id, "abandoned").unwrap();
-            let by = (scene == "every part").then_some(last.as_str());
-            assert_accepted(&repo, &id, by, scene);
+            let by = match scene {
+                "every part" => Some(last.as_str()),
+                "called off after a whole approval" => whole.as_deref(),
+                _ => None,
+            };
+            assert_accepted(&repo, &id, by, verdict, scene);
         }
     });
 }
