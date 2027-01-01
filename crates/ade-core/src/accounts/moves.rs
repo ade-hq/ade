@@ -753,7 +753,7 @@ impl Service {
                 }
                 Err(refusal)
             };
-            match self.live_claude_sign_in(&row, request.cwd, start)? {
+            match self.live_claude_sign_in(&row, request.cwd, start, None)? {
                 Live::SignIn(live)
                     if live.state == SignInState::SignedIn
                         && live.method.as_deref() == Some("claude.ai") => {}
@@ -1005,14 +1005,15 @@ impl Service {
         self.payer_checked(row, cwd, billing, Whose::AgentsOwn)
     }
 
-    /// The payer of a threshold-stopped Claude session, before the separate charge question.
+    /// The live Claude subscription method, before reading limits for a person's press.
+    /// The boolean is false for a subscription token verified in settings.
     pub(crate) fn check_pressed_own_claude_payer(
         &self,
         row: &AccountRecord,
         cwd: &Path,
         env: &Environment,
         until: Instant,
-    ) -> std::result::Result<(), RouteFailure> {
+    ) -> std::result::Result<(AccountSignIn, bool), RouteFailure> {
         let unverified = || RouteFailure::GiveUp(RecoveryEndReason::BillingRoute);
         let whose = Whose::AgentsOwn;
         if row.account.has_no_plan() {
@@ -1032,25 +1033,35 @@ impl Service {
             ChargeRule::DeferToContinueGate,
             (&live, CLAUDE_PLAN_METHOD),
         )
-        .map(drop)
+        .map(|plan| (live, plan))
     }
 
-    /// Prove the Codex payer on the stopped session's account before the gate checks charges.
-    pub(crate) fn check_pressed_own_codex_payer(
+    /// Check the static route without pre-judging the charge question on this press.
+    pub(crate) fn pressed_codex_billing_verified(
         &self,
         row: &AccountRecord,
         cwd: &Path,
         env: &Environment,
-        until: Instant,
-    ) -> std::result::Result<(), RouteFailure> {
-        // Check the static route without pre-judging the charge question on this press.
+    ) -> bool {
         let mut route = row.clone();
         route.account.overage = AccountOverage::None;
         let billing = BillingCheck {
             env,
             codex_openai_thread: true,
         };
-        if !self.move_billing_verified(&route, cwd, billing) {
+        self.move_billing_verified(&route, cwd, billing)
+    }
+
+    /// Prove the Codex payer before the gate checks charges. The result says whether the payer
+    /// was already the saved one when the question began, even if the answer just replaced it.
+    pub(crate) fn check_pressed_own_codex_payer(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+        until: Instant,
+    ) -> std::result::Result<bool, RouteFailure> {
+        if !self.pressed_codex_billing_verified(row, cwd, env) {
             return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
         }
         let live = self
@@ -1060,6 +1071,7 @@ impl Service {
         if live.state == SignInState::Unknown {
             return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
         }
+        let same = same_codex_payer(&row.account.sign_in, &live);
         self.payer_from_sign_in(
             row,
             cwd,
@@ -1068,7 +1080,7 @@ impl Service {
             ChargeRule::DeferToContinueGate,
             (&live, "chatgpt"),
         )
-        .map(drop)
+        .map(|_| same)
     }
 
     pub(crate) fn check_own_codex_payer(
@@ -1159,6 +1171,7 @@ impl Service {
         env: &Environment,
         codex: CodexBilling<'_>,
         route: OwnRecoveryRoute,
+        claude_sign_in: Option<&AccountSignIn>,
     ) -> std::result::Result<bool, RouteFailure> {
         let start = match route {
             OwnRecoveryRoute::Again => Start::Again,
@@ -1167,7 +1180,14 @@ impl Service {
             },
             OwnRecoveryRoute::ByTime => Start::ByTime,
         };
-        self.route_answer(row, cwd, env, start, Whose::AgentsOwn, codex)
+        self.route_answer(
+            row,
+            cwd,
+            env,
+            (start, claude_sign_in),
+            Whose::AgentsOwn,
+            codex,
+        )
     }
 
     fn route(
@@ -1230,7 +1250,7 @@ impl Service {
         whose: Whose,
         codex: CodexBilling<'_>,
     ) -> std::result::Result<(), RouteFailure> {
-        self.route_answer(row, cwd, env, start, whose, codex)
+        self.route_answer(row, cwd, env, (start, None), whose, codex)
             .map(drop)
     }
 
@@ -1240,7 +1260,7 @@ impl Service {
         row: &AccountRecord,
         cwd: &Path,
         env: &Environment,
-        start: Start,
+        (start, claude_sign_in): (Start, Option<&AccountSignIn>),
         whose: Whose,
         codex: CodexBilling<'_>,
     ) -> std::result::Result<bool, RouteFailure> {
@@ -1250,7 +1270,7 @@ impl Service {
                 .map(|()| false);
         }
         self.route_stands(row, cwd, env, whose, codex)?;
-        match self.live_sign_in(row, cwd, start, false)? {
+        match self.live_sign_in(row, cwd, start, false, claude_sign_in)? {
             Some((live, method)) => self.payer_from_sign_in(
                 row,
                 cwd,
@@ -1332,7 +1352,7 @@ impl Service {
         let start = Start::Unpressed {
             renew_charges: false,
         };
-        let live = match self.live_sign_in(row, cwd, start, true) {
+        let live = match self.live_sign_in(row, cwd, start, true, None) {
             Ok(Some((live, _))) => live,
             // The launch says itself that there is no program, and a client that gives no numbers has
             // named a plan.
@@ -1483,27 +1503,32 @@ impl Service {
         cwd: &Path,
         start: Start,
         store_named: bool,
+        claude_sign_in: Option<&AccountSignIn>,
     ) -> std::result::Result<Option<(AccountSignIn, &'static str)>, RouteFailure> {
         Ok(match row.account.client {
-            AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
-                Ok(Live::SignIn(live)) => Some((live, CLAUDE_PLAN_METHOD)),
-                Ok(Live::Nobody) => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
-                // The client has answered, so nobody waits for it.
-                Ok(Live::NoNumbers) => {
-                    let why = RecoveryEndReason::Forwarded(NO_NUMBERS.into());
-                    return Err(RouteFailure::GiveUp(why));
+            AccountClient::ClaudeCode => {
+                match self.live_claude_sign_in(row, cwd, start, claude_sign_in) {
+                    Ok(Live::SignIn(live)) => Some((live, CLAUDE_PLAN_METHOD)),
+                    Ok(Live::Nobody) => {
+                        return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn));
+                    }
+                    // The client has answered, so nobody waits for it.
+                    Ok(Live::NoNumbers) => {
+                        let why = RecoveryEndReason::Forwarded(NO_NUMBERS.into());
+                        return Err(RouteFailure::GiveUp(why));
+                    }
+                    Ok(Live::NoAnswer | Live::Silent) | Err(_) => {
+                        // A program that is not there gives no answer either, and no later check
+                        // brings one: a launch would be refused for good, and so is this.
+                        return Err(if self.claude_missing() {
+                            RouteFailure::GiveUp(RecoveryEndReason::ClientNotInstalled)
+                        } else {
+                            // No answer from the client: ask again at the next check.
+                            RouteFailure::Wait("sign_in_check")
+                        });
+                    }
                 }
-                Ok(Live::NoAnswer | Live::Silent) | Err(_) => {
-                    // A program that is not there gives no answer either, and no later check
-                    // brings one: a launch would be refused for good, and so is this.
-                    return Err(if self.claude_missing() {
-                        RouteFailure::GiveUp(RecoveryEndReason::ClientNotInstalled)
-                    } else {
-                        // No answer from the client: ask again at the next check.
-                        RouteFailure::Wait("sign_in_check")
-                    });
-                }
-            },
+            }
             AccountClient::Codex => Some((
                 self.live_codex_sign_in(row, cwd, store_named, None)
                     .map_err(|_| RouteFailure::Wait("sign_in_check"))?

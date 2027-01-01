@@ -39,6 +39,7 @@ struct Offer {
     terms: [u8; 32],
     may_charge: bool,
     threshold_continue: bool,
+    claude_token: bool,
     stop: Option<gate::UnansweredStop>,
     expires: Instant,
     operation: Option<Uuid>,
@@ -57,6 +58,8 @@ pub(crate) struct Press {
     account: Uuid,
     terms: Option<[u8; 32]>,
     pub(crate) threshold_continue: bool,
+    /// The offer used a Claude subscription token, as observed or saved when it was issued.
+    pub(crate) claude_token: bool,
     /// The stop at a limit after which no answer had come when the question was put.
     pub(crate) stop: Option<gate::UnansweredStop>,
 }
@@ -190,6 +193,8 @@ impl Offers {
                     terms,
                     may_charge,
                     threshold_continue,
+                    claude_token: row.account.client == AccountClient::ClaudeCode
+                        && service.signed_in_by_token(&row),
                     stop,
                     expires: at + OFFER_LIFETIME,
                     operation: None,
@@ -267,6 +272,7 @@ impl Offers {
                 account,
                 terms: Some(offer.terms),
                 threshold_continue: offer.threshold_continue,
+                claude_token: offer.claude_token,
                 stop: offer.stop,
             });
         }
@@ -274,6 +280,7 @@ impl Offers {
             account,
             terms: None,
             threshold_continue: false,
+            claude_token: false,
             stop: None,
         })
     }

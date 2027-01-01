@@ -260,6 +260,7 @@ impl Source {
             None,
             None,
             None,
+            None,
         )?;
         if let Some((binding, sandbox, letters)) = codex_source {
             // Codex reads mail through its launch prompt. Its role does not own an event wait.
