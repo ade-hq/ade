@@ -12,16 +12,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{LaunchSpec, Paths, PipedStdio, Platform, PlatformError, Signal, is_link};
+use ade_platform::{
+    ExitStatus, LaunchSpec, Paths, PipedStdio, Platform, PlatformError, Signal, Stage, is_link,
+};
 use chrono::{DateTime, Datelike};
 use serde::Deserialize;
 use serde_json::{Number, Value, json};
 
-use super::{detection, home_binding, launch::apply_environment, probe::STOP_GRACE};
+use super::{
+    Result, detection, extra_usage::STOP_LOOK, home_binding, launch::apply_environment,
+    probe::STOP_GRACE,
+};
 pub(crate) mod reset;
 use crate::{
+    pty::Manager,
     store::AccountRecord,
-    supervisor::{now, timestamp},
+    supervisor::{Service, now, timestamp},
     wire::accounts::{
         AccountClient, AccountLimitWindow, AccountSignIn, CodexCredits, CodexResetGrants,
         SignInSource, SignInState,
@@ -165,7 +171,7 @@ fn read_sign_in(
     platform: &Platform,
     row: &AccountRecord,
     cwd: &Path,
-    wait: ProbeWait,
+    wait: ProbeWait<'_>,
     at: i64,
 ) -> Option<AccountSignIn> {
     let answer = probe_waiting(platform, row, cwd, wait, ACCOUNT_READ, None)?;
@@ -215,30 +221,39 @@ pub fn read_limits(
     row: &AccountRecord,
     timeout: Duration,
 ) -> Option<Vec<AccountLimitWindow>> {
-    read_report(platform, row, timeout, None)
-        .0
-        .map(|report| report.windows)
-}
-
-/// Whether the question was sent and brought no result. A result can arrive but fail to parse.
-pub(super) fn read_report(
-    platform: &Platform,
-    row: &AccountRecord,
-    timeout: Duration,
-    sent: Option<&AtomicBool>,
-) -> (Option<Reading>, bool) {
-    let local = AtomicBool::new(false);
-    let sent = sent.unwrap_or(&local);
-    let answer = probe(
+    probe(
         platform,
         row,
         row.canonical.as_path(),
         timeout,
         LIMITS_READ,
+        None,
+    )
+    .and_then(parse_limits)
+    .map(|report| report.windows)
+}
+
+/// Whether the question was sent and brought no result. A result can arrive but fail to parse.
+pub(super) fn read_report(
+    service: &Service,
+    row: &AccountRecord,
+    sent: Option<&AtomicBool>,
+) -> Result<(Option<Reading>, bool)> {
+    service.pty.check_stopping()?;
+    let local = AtomicBool::new(false);
+    let sent = sent.unwrap_or(&local);
+    let answer = probe_waiting(
+        &service.platform,
+        row,
+        row.canonical.as_path(),
+        ProbeWait::Quota(service.accounts.vendor_timeout, &service.pty),
+        LIMITS_READ,
         Some(SendMark::Flushed(sent)),
     );
+    // A cut question is neither a quota answer nor a failed question recorded for this account.
+    service.pty.check_stopping()?;
     let unanswered = answer.is_none() && sent.load(Ordering::Relaxed);
-    (answer.and_then(parse_limits), unanswered)
+    Ok((answer.and_then(parse_limits), unanswered))
 }
 
 fn parse_limits(value: Value) -> Option<Reading> {
@@ -355,9 +370,10 @@ enum SendMark<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum ProbeWait {
+enum ProbeWait<'a> {
     Vendor(Duration),
     Press(Instant),
+    Quota(Duration, &'a Manager),
 }
 
 fn probe(
@@ -382,7 +398,7 @@ fn probe_waiting(
     platform: &Platform,
     row: &AccountRecord,
     cwd: &Path,
-    wait: ProbeWait,
+    wait: ProbeWait<'_>,
     request: &str,
     sent: Option<SendMark<'_>>,
 ) -> Option<Value> {
@@ -406,13 +422,25 @@ fn probe_waiting(
         tag: format!("account.codex_probe:{}", uuid::Uuid::now_v7()),
         sandbox: None,
     };
-    let until = match wait {
-        ProbeWait::Vendor(timeout) => Instant::now() + timeout,
-        ProbeWait::Press(until) => until,
+    let (until, stopping) = match wait {
+        ProbeWait::Vendor(timeout) => (Instant::now() + timeout, None),
+        ProbeWait::Press(until) => (until, None),
+        ProbeWait::Quota(timeout, pty) => (Instant::now() + timeout, Some(pty)),
     };
     home_binding::check(platform.paths.as_ref(), row).ok()?;
     let bound_cleanup = matches!(wait, ProbeWait::Press(_));
-    let result = ask(platform, &spec, request, until, sent, bound_cleanup);
+    let result = ask(
+        platform,
+        &spec,
+        request,
+        until,
+        sent,
+        bound_cleanup,
+        stopping,
+    );
+    if quota_stopped(stopping) {
+        return None;
+    }
     home_binding::check(platform.paths.as_ref(), row).ok()?;
     result
 }
@@ -435,6 +463,7 @@ pub(crate) fn read_settings(
         Instant::now() + timeout,
         None,
         false,
+        None,
     )?
     .as_object_mut()?
     .remove("config")
@@ -457,6 +486,7 @@ pub(crate) fn list_hooks_in_probe_home(
         Instant::now() + timeout,
         None,
         false,
+        None,
     )?;
     crate::homes::codex_trust::listed_records(&result)
 }
@@ -469,9 +499,10 @@ fn ask(
     until: Instant,
     sent: Option<SendMark<'_>>,
     bound_cleanup: bool,
+    stopping: Option<&Manager>,
 ) -> Option<Value> {
     let spec = crate::clients::start::expand(platform, spec).ok()?;
-    if bound_cleanup && Instant::now() >= until {
+    if quota_stopped(stopping) || bound_cleanup && Instant::now() >= until {
         return None;
     }
     let mut child = platform
@@ -489,14 +520,30 @@ fn ask(
         .stdin
         .take()
         .zip(child.stdout.take())
-        .and_then(|(input, output)| exchange_recording(input, output, request, until, sent));
-    let grace = if bound_cleanup {
+        .and_then(|(input, output)| {
+            exchange_recording(input, output, request, until, sent, stopping)
+        });
+    let cancelled = quota_stopped(stopping);
+    let grace = if cancelled {
+        Duration::ZERO
+    } else if bound_cleanup {
         STOP_GRACE.min(until.saturating_duration_since(Instant::now()))
     } else {
         STOP_GRACE
     };
-    let _ = child.tree.stop(Signal::Terminate, grace);
+    let stopped = child.tree.stop(Signal::Terminate, grace);
+    if cancelled && !stopped.is_ok_and(|report| report.root != ExitStatus::Unknown) {
+        platform.trace.emit(
+            &spec.tag,
+            None,
+            Stage::Core("account.codex_quota_stop_unconfirmed"),
+        );
+    }
     result
+}
+
+fn quota_stopped(stopping: Option<&Manager>) -> bool {
+    stopping.is_some_and(|pty| pty.check_stopping().is_err())
 }
 
 #[cfg(test)]
@@ -506,7 +553,7 @@ fn exchange(
     request: &str,
     until: Instant,
 ) -> Option<Value> {
-    exchange_recording(input, output, request, until, None)
+    exchange_recording(input, output, request, until, None, None)
 }
 
 fn exchange_recording(
@@ -515,6 +562,7 @@ fn exchange_recording(
     request: &str,
     until: Instant,
     sent: Option<SendMark<'_>>,
+    stopping: Option<&Manager>,
 ) -> Option<Value> {
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
@@ -532,18 +580,31 @@ fn exchange_recording(
             }
         })
         .ok()?;
-    let receive = || {
-        let result = rx
-            .recv_timeout(until.checked_duration_since(Instant::now())?)
-            .ok()?;
-        (Instant::now() < until).then_some(result)
+    let receive = || loop {
+        if quota_stopped(stopping) {
+            return None;
+        }
+        let left = until.checked_duration_since(Instant::now())?;
+        let wait = if stopping.is_some() {
+            left.min(STOP_LOOK)
+        } else {
+            left
+        };
+        match rx.recv_timeout(wait) {
+            Ok(result) => return (Instant::now() < until).then_some(result),
+            Err(mpsc::RecvTimeoutError::Timeout) if wait < left => {}
+            Err(_) => return None,
+        }
     };
-    if Instant::now() >= until {
+    if quota_stopped(stopping) || Instant::now() >= until {
         return None;
     }
     input.write_all(INITIALIZE.as_bytes()).ok()?;
     input.flush().ok()?;
     receive()?;
+    if quota_stopped(stopping) {
+        return None;
+    }
     input.write_all(INITIALIZED.as_bytes()).ok()?;
     if let Some(SendMark::Begun(sent)) = sent {
         sent.store(true, Ordering::Relaxed);

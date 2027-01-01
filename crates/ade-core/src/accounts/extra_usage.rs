@@ -19,7 +19,7 @@ use crate::{
 
 pub(crate) const DEFAULT_FRESH_MS: i64 = 300_000;
 pub(crate) const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
-const STOP_LOOK: Duration = Duration::from_millis(100);
+pub(super) const STOP_LOOK: Duration = Duration::from_millis(100);
 
 pub(crate) fn chatgpt_sign_in(sign_in: &AccountSignIn) -> bool {
     sign_in.state == SignInState::SignedIn && sign_in.method.as_deref() == Some("chatgpt")
@@ -540,6 +540,7 @@ impl Service {
             } else {
                 None
             };
+            drop(service);
             let _ = done.send(answer);
         });
         // Nobody waits for the answer any more once the core stops.
@@ -547,7 +548,10 @@ impl Service {
             let left = until.saturating_duration_since(Instant::now());
             match replied.recv_timeout(left.min(STOP_LOOK)) {
                 Err(mpsc::RecvTimeoutError::Timeout) if left > STOP_LOOK => {}
-                answer => return answer.ok().flatten(),
+                answer => {
+                    self.pty.check_stopping().ok()?;
+                    return answer.ok().flatten();
+                }
             }
         }
         None

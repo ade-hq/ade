@@ -10,11 +10,12 @@ use std::{
 
 use chrono::DateTime;
 use serde_json::{Number, Value};
+use tokio::sync::{RwLock, RwLockReadGuard};
 
 use super::{Result, claude_usage, codex, get, sign_in::After, store_error};
 use crate::{
     agents::opencode::quota,
-    ipc::internal,
+    ipc::{Fault, internal},
     pick::{Purpose, Room},
     store::{AccountRecord, Store, StoreError},
     supervisor::{Service, duty, now, timestamp},
@@ -58,6 +59,7 @@ pub(crate) struct Policy {
     pub(crate) fresh_ms: i64,
     pub(crate) min_interval_ms: i64,
     probes: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    codex_reads: RwLock<()>,
     message_reads: Mutex<HashSet<(String, i64)>>,
     /// When each account was last asked beside its live session, as it counts for a start. The
     /// store keeps no time of a question that failed there.
@@ -77,6 +79,7 @@ impl Default for Policy {
             fresh_ms: super::extra_usage::DEFAULT_FRESH_MS,
             min_interval_ms: 60_000,
             probes: Mutex::default(),
+            codex_reads: RwLock::default(),
             message_reads: Mutex::default(),
             beside: Mutex::default(),
             agy_asked: Mutex::default(),
@@ -87,6 +90,11 @@ impl Default for Policy {
 }
 
 impl Policy {
+    /// Called after the core has signalled these reads to stop, before taking the store slot.
+    pub(crate) async fn drain_codex_reads(&self) {
+        drop(self.codex_reads.write().await);
+    }
+
     pub(super) fn probe_lock(&self, id: &str) -> Arc<Mutex<()>> {
         let mut probes = self.probes.lock().expect("account probes poisoned");
         probes.retain(|_, lock| lock.strong_count() != 0);
@@ -476,6 +484,17 @@ impl Service {
         self.read_limits_with(id, beside, &mut LimitRead::default(), None)
     }
 
+    pub(super) fn begin_codex_quota_read(&self) -> Result<RwLockReadGuard<'_, ()>> {
+        let read = self
+            .accounts
+            .limits
+            .codex_reads
+            .try_read()
+            .map_err(|_| Fault::ShuttingDown.into_error())?;
+        self.pty.check_stopping()?;
+        Ok(read)
+    }
+
     #[cfg_attr(test, track_caller)]
     fn read_limits_with(
         &self,
@@ -484,10 +503,15 @@ impl Service {
         read: &mut LimitRead,
         proof: Option<&mut Option<super::agy_usage::Proof>>,
     ) -> Result<ReadLimitsResult> {
+        // Take the read guard first so the store handle is dropped before it on every exit path.
+        let codex_read = self.begin_codex_quota_read()?;
         let handle = self.store_handle().ok_or_else(internal)?;
         {
             let store = handle.lock().expect("store poisoned");
             let row = get(&store, id)?;
+            if row.account.client != AccountClient::Codex {
+                drop(codex_read);
+            }
             if row.account.client == AccountClient::ClaudeCode {
                 let live = store.has_live_claude_account(id).map_err(store_error)?;
                 // A move reads its source at the limit. It gets the session's own reading, and
@@ -508,6 +532,9 @@ impl Service {
         let (row, source, quota_scope) = {
             let store = handle.lock().expect("store poisoned");
             let row = get(&store, id)?;
+            if row.account.client == AccountClient::Codex {
+                self.pty.check_stopping()?;
+            }
             let at = now();
             let Some(source) = row.account.client.definition().capabilities.limit_probe else {
                 return Ok(self.limit_result(id, row.account.limits, at));
@@ -600,13 +627,9 @@ impl Service {
         }
         self.require_account_home(&row)?;
         let asked_at = now();
-        let answer = codex::read_report(
-            &self.platform,
-            &row,
-            self.accounts.vendor_timeout,
-            read.charge_question.as_deref(),
-        );
+        let answer = codex::read_report(self, &row, read.charge_question.as_deref())?;
         let mut store = handle.lock().expect("store poisoned");
+        self.pty.check_stopping()?;
         let current = get(&store, id)?;
         self.require_account_home(&row)?;
         self.require_account_home(&current)?;

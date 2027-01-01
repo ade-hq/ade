@@ -70,6 +70,9 @@ impl Service {
     pub(crate) fn sample_visible_limits(&self, id: &str) -> Sample {
         let at = now();
         let defer = Sample::Deferred(at + MINUTE);
+        let Ok(codex_read) = self.begin_codex_quota_read() else {
+            return defer;
+        };
         let Some(handle) = self.store_handle() else {
             return defer;
         };
@@ -82,6 +85,9 @@ impl Service {
             let Ok(Some(row)) = store.account(id) else {
                 return defer;
             };
+            if row.account.client != AccountClient::Codex {
+                drop(codex_read);
+            }
             let scope = Scope::of(&row);
             self.usage.visible.observe_account(&row, &scope, at);
             if row.account.kind != AccountKind::Subscription
@@ -120,17 +126,16 @@ impl Service {
         let result = match row.account.client {
             AccountClient::ClaudeCode => self.sample_visible_claude(&row, &scope),
             AccountClient::Codex => {
-                let windows =
-                    codex::read_limits(&self.platform, &row, self.accounts.vendor_timeout).filter(
-                        |windows| {
-                            !windows.is_empty()
-                                && windows.len() <= 32
-                                && windows.iter().all(|window| {
-                                    window.name.chars().count() <= 64
-                                        && window.window_minutes != Some(0)
-                                })
-                        },
-                    );
+                let Ok((report, _)) = codex::read_report(self, &row, None) else {
+                    return defer;
+                };
+                let windows = report.map(|report| report.windows).filter(|windows| {
+                    !windows.is_empty()
+                        && windows.len() <= 32
+                        && windows.iter().all(|window| {
+                            window.name.chars().count() <= 64 && window.window_minutes != Some(0)
+                        })
+                });
                 match windows {
                     Some(windows) => Sample::Answered(
                         scope.clone(),

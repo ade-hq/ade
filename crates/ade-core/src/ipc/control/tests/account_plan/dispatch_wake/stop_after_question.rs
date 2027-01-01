@@ -579,6 +579,142 @@ async fn a_second_press_while_codex_is_asked_starts_nothing_and_asks_no_second_t
     assert_eq!(scene.program.questions() - asked, 1);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_core_closes_its_store_during_a_silent_pressed_codex_question() {
+    let mut scene = Scene::new(Failure::Silent).await;
+    let reading = super::late_press::stored(&scene.core, &scene.account);
+    assert_eq!(reading["reading"]["windows"][0]["used_percent"], 20);
+    assert_one_letter(&scene.core, &scene.worker);
+
+    scene.program.fail(&scene.account);
+    let asked = scene.program.questions();
+    let (op, args) = scene.args(Road::Resume);
+    let mut owner = scene.team.owner;
+    // Start the press without waiting for its reply. The fixture counts the request at Codex.
+    owner.id += 1;
+    owner
+        .send(&json!({"t":"req","id":owner.id,"op":op,"args":args,"op_id":Uuid::now_v7()}))
+        .await;
+    wait("the pressed quota question reached Codex", || {
+        (scene.program.questions() > asked).then_some(())
+    })
+    .await;
+    drop(owner);
+
+    let stopping = Instant::now();
+    let stopped = scene.core.lifetime.stop(BOUND).unwrap();
+    let elapsed = stopping.elapsed();
+    // Join only after a graceful stop. The forced stop has already used the fixture's budget.
+    let core_thread = scene.core.thread.take().unwrap();
+    let closed = scene
+        .core
+        .trace
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event.stage == Stage::Core("store.closed"));
+    println!(
+        "ADE-1231: {stopped:?} after {elapsed:?}. {}",
+        scene.core.stop_steps()
+    );
+    assert!(
+        closed,
+        "the store did not close during the silent pressed Codex question"
+    );
+    assert_eq!(stopped, Stopped::Graceful, "core stop took {elapsed:?}");
+    core_thread.join().unwrap().unwrap();
+
+    start_again(&mut scene.core);
+    drop(scene.core.owner().await);
+    assert_eq!(
+        super::late_press::stored(&scene.core, &scene.account),
+        reading,
+        "reopening lost or replaced the last saved quota reading"
+    );
+    assert_one_letter(&scene.core, &scene.worker);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_core_closes_its_store_during_a_silent_codex_gate_clock_question() {
+    let (mut core, program, launches, mut team) = Scene::ready(Failure::Silent).await;
+    let (account, _, _) = team.codex(&core, &launches).await;
+    // Give the clock a plan gate and a reading old enough to ask about at its next check.
+    plan(&core, &team.project, &[(&account, None)], &[], false);
+    let asked = program.questions();
+    program.fail(&account);
+    account.reading_at(&core, 20, now() + HOUR, now() - HOUR);
+    let reading = super::late_press::stored(&core, &account);
+    core.service().pty.gates_due(&account.id, now());
+    wait("the gate clock quota question reached Codex", || {
+        (program.questions() > asked).then_some(())
+    })
+    .await;
+
+    // This hook runs after check_account's quota read and before enforcement, while
+    // check_account still owns its outer store handle.
+    let gate = crate::pty::tests_hook::park_at("before account gate reads", &account.id);
+    drop(team);
+    let lifetime = core.lifetime.clone();
+    let trace = core.trace.clone();
+    let since = trace.0.lock().unwrap().len();
+    let stop = tokio::task::spawn_blocking(move || {
+        let stopping = Instant::now();
+        let stopped = lifetime.stop(BOUND);
+        (stopped, stopping.elapsed())
+    });
+    let close = tokio::spawn(async move {
+        wait(
+            "the store close attempt during the gate clock check",
+            || {
+                trace.0.lock().unwrap()[since..]
+                    .iter()
+                    .find_map(|event| match event.stage {
+                        Stage::Core("store.closed") => Some(true),
+                        Stage::Core("store.close_unconfirmed") => Some(false),
+                        _ => None,
+                    })
+            },
+        )
+        .await
+    })
+    .await;
+    let gate_ran = if matches!(close, Ok(false)) {
+        gate.parks_within(BOUND)
+    } else {
+        gate.parks_within(Duration::ZERO)
+    };
+    gate.open();
+    let (stopped, elapsed) = stop.await.unwrap();
+    let core_thread = core.thread.take().unwrap();
+    println!(
+        "ADE-1231 gate clock: {stopped:?} after {elapsed:?}, enforcement reached: {gate_ran}. {}",
+        core.stop_steps()
+    );
+    assert!(
+        close.unwrap(),
+        "the store did not close during the silent Codex gate clock question"
+    );
+    assert_eq!(
+        stopped.unwrap(),
+        Stopped::Graceful,
+        "core stop took {elapsed:?}"
+    );
+    core_thread.join().unwrap().unwrap();
+    assert!(
+        !gate_ran,
+        "the gate clock entered enforcement after the cut read"
+    );
+
+    start_again(&mut core);
+    drop(core.owner().await);
+    assert_eq!(
+        super::late_press::stored(&core, &account),
+        reading,
+        "reopening lost or replaced the last saved quota reading"
+    );
+}
+
 /// The person stops the agent while Codex is asked, and presses once more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_press_after_a_stop_is_not_told_that_the_stopped_one_is_under_way() {
@@ -601,6 +737,73 @@ async fn a_press_after_a_stop_is_not_told_that_the_stopped_one_is_under_way() {
     scene.unknown(&second);
     let first = first.await.unwrap();
     assert_eq!(first["error"]["code"], "interrupted", "{first}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_core_rechecks_store_close_while_a_handle_is_held() {
+    const WAIT_BEGIN: &str = "store.close_wait_begin";
+    const WAIT_END: &str = "store.close_wait_end";
+
+    for (release_at_wait, expected) in [(true, "store.closed"), (false, "store.close_unconfirmed")]
+    {
+        let mut core = Core::start(FakeContainment::Cgroup);
+        drop(core.owner().await);
+        let held = core.service().store_handle().unwrap();
+        let lifetime = core.lifetime.clone();
+        let stopping = tokio::task::spawn_blocking(move || {
+            let started = Instant::now();
+            (lifetime.stop(BOUND), started.elapsed())
+        });
+
+        wait("the close reaches the store handle's release point", || {
+            core.trace
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|event| {
+                    event.stage == Stage::Core("store.close_unconfirmed")
+                        || (release_at_wait && event.stage == Stage::Core(WAIT_BEGIN))
+                })
+                .then_some(())
+        })
+        .await;
+        drop(held);
+
+        let (stopped, elapsed) = stopping.await.unwrap();
+        let core_thread = core.thread.take().unwrap();
+        let steps = core.stop_steps();
+        println!(
+            "ADE-1231 store recheck, release at wait {release_at_wait}: {stopped:?} after {elapsed:?}. {steps}"
+        );
+        let trace = core.trace.0.lock().unwrap();
+        let close = trace.iter().find(|event| {
+            matches!(
+                event.stage,
+                Stage::Core("store.closed" | "store.close_unconfirmed")
+            )
+        });
+        assert_eq!(
+            close.map(|event| &event.stage),
+            Some(&Stage::Core(expected)),
+            "store close with release at wait {release_at_wait}: {steps}"
+        );
+        assert_eq!(stopped.unwrap(), Stopped::Graceful, "{steps}");
+        let waited = |stage| {
+            trace
+                .iter()
+                .find(|event| event.stage == Stage::Core(stage))
+                .unwrap()
+                .at
+        };
+        let (began, ended) = (waited(WAIT_BEGIN), waited(WAIT_END));
+        assert!(began <= ended && ended <= close.unwrap().at, "{steps}");
+        if !release_at_wait {
+            assert!(ended - began >= Duration::from_secs(1), "{steps}");
+        }
+        drop(trace);
+        core_thread.join().unwrap().unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
