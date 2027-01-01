@@ -260,6 +260,9 @@ struct Failure {
     error: Error,
     hint: &'static str,
     awaited_approval: bool,
+    /// The answer to a read did not come in the time the command waits for it, while the
+    /// connection stood. Not printed.
+    late: bool,
 }
 
 impl Failure {
@@ -280,6 +283,7 @@ impl Failure {
             },
             hint,
             awaited_approval: false,
+            late: false,
         }
     }
 
@@ -370,6 +374,7 @@ impl Failure {
             error,
             hint,
             awaited_approval: false,
+            late: false,
         }
     }
 

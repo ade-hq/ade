@@ -253,7 +253,8 @@ impl<'a> Client<'a> {
         let ahead = if write { self.ahead.take() } else { self.ahead };
         let starts = matches!(op, "agent.start" | "agent.relaunch");
         let mut said = self.said;
-        let answer = self.exchange(&frame, request.id, Instant::now() + answer_bound, write);
+        let answered_by = Instant::now() + answer_bound;
+        let answer = self.exchange(&frame, request.id, answered_by, write);
         let first = saying_after(answer, || {
             if starts && !said {
                 eprintln!("{GOES_ON}");
@@ -263,7 +264,11 @@ impl<'a> Client<'a> {
         .await;
         self.said = said;
         if op_id.is_none() && (write || ahead.is_none()) {
-            return first.unwrap_or_else(|| Err(Failure::unknown(None)));
+            return first.unwrap_or_else(|| {
+                let mut lost = Failure::unknown(None);
+                lost.late = Instant::now() >= answered_by;
+                Err(lost)
+            });
         }
         let mut last = match first {
             Some(result) if settled(&result) => return result,
