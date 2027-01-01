@@ -56,19 +56,19 @@ jobs:
         run: |
           mkdir -p out
           status=0
-          bun run e2e:browser research-reconnect --project=webkit --project=chromium --workers=1 --repeat-each=3 2>&1 |
+          bun run e2e:browser research-reconnect --project=webkit --workers=1 --repeat-each=3 2>&1 |
             tee out/measure.log || status=1
           grep -o 'ADE-1238 metrics .*' out/measure.log > out/metrics.txt || true
           grep -o 'ADE-1238 rules .*' out/measure.log > out/rules.txt || true
           exit "$status"
-      # Six cells in two engines, two groups and sixteen halves in WebKit, three runs each: a
-      # missing line is a case that left no numbers.
+      # Three sizes and the control in WebKit, three runs each: a missing line is a case that
+      # left no numbers.
       - name: Check the numbers
         shell: bash
         run: |
           count=$(wc -l < out/metrics.txt)
-          if [[ $count -ne 90 ]]; then
-            echo "::error::Expected 90 measurements, found $count"
+          if [[ $count -ne 12 ]]; then
+            echo "::error::Expected 12 measurements, found $count"
             exit 1
           fi
           cat out/rules.txt

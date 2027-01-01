@@ -42,6 +42,11 @@ type Take =
   | "nothing"
   | "all"
   /**
+   * None is taken out: the two rules of the global roster are put back in the
+   * form they had before their repair, as the control of the same run.
+   */
+  | "old"
+  /**
    * Only those that listen to `disabled` or `aria-disabled`, which every row's
    * controls change at the loss of the core; the palette's own row apart.
    */
@@ -59,31 +64,29 @@ type Variant = {
   engines: "both" | "webkit";
 };
 
-// All of them are the repair, with «Worktree» shown and no event after the
-// snapshot. In WebKit at full size, first: only the few rules that listen to
-// `disabled`, then only the wide ones. In both engines: three sizes of the
-// list, as it is and without the `:has()` rules. In WebKit at full size: the
-// rules by halves, eight splits, each both ways.
+// All of them are the repair of the rows with «Worktree» shown and no event
+// after the snapshot, in the build whose global roster asks a role action's
+// own `data-disabled` and no longer every button's `:disabled`: three sizes of
+// the list, and at full size the control, with the two rules put back as they
+// were.
 const variants: Variant[] = [
+  ...[1084, 300, 100].map((rows): Variant => ({
+    name: `C, ${rows} rows`,
+    rows,
+    take: "nothing",
+    engines: "webkit",
+  })),
   {
-    name: "R-has, disabled only",
+    name: "C with the two old rules back, 1084 rows",
     rows: 1084,
-    take: "disabled",
+    take: "old",
     engines: "webkit",
   },
-  { name: "R-has, wide only", rows: 1084, take: "wide", engines: "webkit" },
-  ...[100, 300, 1084].flatMap((rows): Variant[] => [
-    { name: `R, ${rows} rows`, rows, take: "nothing", engines: "both" },
-    { name: `R-has, ${rows} rows`, rows, take: "all", engines: "both" },
-  ]),
-  ...Array.from({ length: 8 }, (_, bit) =>
-    ([0, 1] as const).map((value): Variant => ({
-      name: `R-has, bit ${bit} is ${value}`,
-      rows: 1084,
-      take: { bit, value },
-      engines: "webkit",
-    })),
-  ).flat(),
+];
+/** The two rules of `global-roster.css` as they were before their repair. */
+const oldRules = [
+  '.global-roster-relaunch:not([data-checking-charges], :has(.role-launch-cost, > button, button:is(:disabled, [aria-disabled="true"]) ~ .role-action-reason))',
+  '.global-roster-relaunch:not([data-checking-charges]):has(.role-launch-cost, > button, button:is(:disabled, [aria-disabled="true"]) ~ .role-action-reason) > .role-tab-action > button',
 ];
 /** The core that comes after the first one. */
 const next = "01a254bc-f780-7000-8000-5eed000012b1";
@@ -872,164 +875,200 @@ for (const variant of variants)
 
     // The `:has()` rules of the page in the order of its stylesheets, and
     // those this build takes out.
-    const rules = await page.evaluate((take) => {
-      type Holder = CSSStyleSheet | CSSGroupingRule;
-      const found: { rule: CSSStyleRule; owner: Holder; selector: string }[] =
-        [];
-      const look = (owner: Holder, parent: string | null) => {
-        for (const rule of owner.cssRules) {
-          let inside = parent;
-          if (rule instanceof CSSStyleRule) {
-            const text = rule.selectorText;
-            // A nested rule is read with its parent's selector in it.
-            inside =
-              parent === null
-                ? text
-                : text.includes("&")
-                  ? text.replaceAll("&", `:is(${parent})`)
-                  : `:is(${parent}) ${text}`;
-            if (text.includes(":has("))
-              found.push({ rule, owner, selector: inside });
+    const rules = await page.evaluate(
+      ({ take, oldRules }) => {
+        type Holder = CSSStyleSheet | CSSGroupingRule;
+        const found: { rule: CSSStyleRule; owner: Holder; selector: string }[] =
+          [];
+        const look = (owner: Holder, parent: string | null) => {
+          for (const rule of owner.cssRules) {
+            let inside = parent;
+            if (rule instanceof CSSStyleRule) {
+              const text = rule.selectorText;
+              // A nested rule is read with its parent's selector in it.
+              inside =
+                parent === null
+                  ? text
+                  : text.includes("&")
+                    ? text.replaceAll("&", `:is(${parent})`)
+                    : `:is(${parent}) ${text}`;
+              if (text.includes(":has("))
+                found.push({ rule, owner, selector: inside });
+            }
+            if ("cssRules" in rule) look(rule as CSSGroupingRule, inside);
           }
-          if ("cssRules" in rule) look(rule as CSSGroupingRule, inside);
-        }
-      };
-      for (const sheet of document.styleSheets) look(sheet, null);
+        };
+        for (const sheet of document.styleSheets) look(sheet, null);
 
-      /** Where the bracket opened at `open` closes. */
-      const close = (text: string, open: number) => {
-        let depth = 0;
-        for (let at = open; at < text.length; at++) {
-          const char = text[at];
-          if (char === '"' || char === "'") at = text.indexOf(char, at + 1);
-          else if (char === "(" || char === "[") depth++;
-          else if ((char === ")" || char === "]") && --depth === 0) return at;
-          if (at < 0) break;
-        }
-        return text.length - 1;
-      };
-      /** A list of selectors in its members. */
-      const split = (text: string) => {
-        const parts: string[] = [];
-        let start = 0;
-        for (let at = 0; at < text.length; at++) {
-          const char = text[at];
-          if (char === "(" || char === "[") at = close(text, at);
-          else if (char === ",") {
-            parts.push(text.slice(start, at));
-            start = at + 1;
+        /** Where the bracket opened at `open` closes. */
+        const close = (text: string, open: number) => {
+          let depth = 0;
+          for (let at = open; at < text.length; at++) {
+            const char = text[at];
+            if (char === '"' || char === "'") at = text.indexOf(char, at + 1);
+            else if (char === "(" || char === "[") depth++;
+            else if ((char === ")" || char === "]") && --depth === 0) return at;
+            if (at < 0) break;
           }
-        }
-        parts.push(text.slice(start));
-        return parts;
-      };
-      const deepIn = (args: string) =>
-        split(args).some((one) => !/^[>+~]/.test(one.trim()));
-      /**
-       * The elements of a selector that carry `:has()`: the selector cut
-       * after each of them with the `:has()` left out, what the `:has()`
-       * asks, and whether it asks about any descendant and not only about
-       * children and siblings.
-       */
-      const anchors = (selector: string) => {
-        const out: { anchor: string; deep: boolean; asks: string }[] = [];
-        for (const part of split(selector)) {
+          return text.length - 1;
+        };
+        /** A list of selectors in its members. */
+        const split = (text: string) => {
+          const parts: string[] = [];
           let start = 0;
-          let kept = "";
-          let has = false;
-          let deep = false;
-          let asks = "";
-          const end = (at: number) => {
-            if (has)
-              out.push({
-                anchor: part.slice(0, start) + (kept.trim() || "*"),
-                deep,
-                asks,
-              });
-            start = at;
-            kept = "";
-            asks = "";
-            has = deep = false;
-          };
-          for (let at = 0; at < part.length; at++) {
-            const char = part.charAt(at);
-            if (/[\s>+~]/.test(char)) {
-              end(at + 1);
-              continue;
+          for (let at = 0; at < text.length; at++) {
+            const char = text[at];
+            if (char === "(" || char === "[") at = close(text, at);
+            else if (char === ",") {
+              parts.push(text.slice(start, at));
+              start = at + 1;
             }
-            if (char !== "(" && char !== "[") {
-              kept += char;
-              continue;
-            }
-            const to = close(part, at);
-            const inside = part.slice(at, to + 1);
-            if (char === "(" && kept.endsWith(":has")) {
-              has = true;
-              kept = kept.slice(0, -":has".length);
-              asks += inside;
-              deep ||= deepIn(inside.slice(1, -1));
-            } else if (inside.includes(":has(")) {
-              // `:not(:has())` and its like: the element is the one with it.
-              has = true;
-              kept = kept.replace(/:[\w-]+$/, "");
-              const args = inside.slice(inside.indexOf(":has(") + 4);
-              asks += args.slice(0, close(args, 0) + 1);
-              deep ||= deepIn(args.slice(1, close(args, 0)));
-            } else kept += inside;
-            at = to;
           }
-          end(part.length);
-        }
-        return out;
-      };
+          parts.push(text.slice(start));
+          return parts;
+        };
+        const deepIn = (args: string) =>
+          split(args).some((one) => !/^[>+~]/.test(one.trim()));
+        /**
+         * The elements of a selector that carry `:has()`: the selector cut
+         * after each of them with the `:has()` left out, what the `:has()`
+         * asks, and whether it asks about any descendant and not only about
+         * children and siblings.
+         */
+        const anchors = (selector: string) => {
+          const out: { anchor: string; deep: boolean; asks: string }[] = [];
+          for (const part of split(selector)) {
+            let start = 0;
+            let kept = "";
+            let has = false;
+            let deep = false;
+            let asks = "";
+            const end = (at: number) => {
+              if (has)
+                out.push({
+                  anchor: part.slice(0, start) + (kept.trim() || "*"),
+                  deep,
+                  asks,
+                });
+              start = at;
+              kept = "";
+              asks = "";
+              has = deep = false;
+            };
+            for (let at = 0; at < part.length; at++) {
+              const char = part.charAt(at);
+              if (/[\s>+~]/.test(char)) {
+                end(at + 1);
+                continue;
+              }
+              if (char !== "(" && char !== "[") {
+                kept += char;
+                continue;
+              }
+              const to = close(part, at);
+              const inside = part.slice(at, to + 1);
+              if (char === "(" && kept.endsWith(":has")) {
+                has = true;
+                kept = kept.slice(0, -":has".length);
+                asks += inside;
+                deep ||= deepIn(inside.slice(1, -1));
+              } else if (inside.includes(":has(")) {
+                // `:not(:has())` and its like: the element is the one with it.
+                has = true;
+                kept = kept.replace(/:[\w-]+$/, "");
+                const args = inside.slice(inside.indexOf(":has(") + 4);
+                asks += args.slice(0, close(args, 0) + 1);
+                deep ||= deepIn(args.slice(1, close(args, 0)));
+              } else kept += inside;
+              at = to;
+            }
+            end(part.length);
+          }
+          return out;
+        };
 
-      // The list of rows and everything it stands in, up to the document.
-      const around: Element[] = [];
-      for (
-        let element = document.querySelector(".core-worktree-list");
-        element;
-        element = element.parentElement
-      )
-        around.push(element);
-      const matches = (element: Element, selector: string) => {
-        try {
-          return element.matches(selector);
-        } catch {
-          return false;
+        // The list of rows and everything it stands in, up to the document.
+        const around: Element[] = [];
+        for (
+          let element = document.querySelector(".core-worktree-list");
+          element;
+          element = element.parentElement
+        )
+          around.push(element);
+        const matches = (element: Element, selector: string) => {
+          try {
+            return element.matches(selector);
+          } catch {
+            return false;
+          }
+        };
+        const goes = (selector: string, number: number) => {
+          if (take === "nothing" || take === "old") return false;
+          if (take === "all") return true;
+          // What listens to `disabled` inside a `:has()`.
+          if (take === "disabled")
+            return (
+              !selector.includes(".palette-row") &&
+              anchors(selector).some(({ asks }) =>
+                /disabled|:enabled/.test(asks),
+              )
+            );
+          // What looks at any descendant of something the list stands in.
+          if (take === "wide")
+            return anchors(selector).some(
+              ({ anchor, deep }) =>
+                deep && around.some((element) => matches(element, anchor)),
+            );
+          return ((number >> take.bit) & 1) === take.value;
+        };
+        const selectors = found.map(({ rule }) => rule.selectorText);
+        const taken: string[] = [];
+        found.forEach(({ rule, owner, selector }, number) => {
+          if (!goes(selector, number)) return;
+          taken.push(rule.selectorText);
+          owner.deleteRule([...owner.cssRules].indexOf(rule));
+        });
+        // What the build's own stylesheet has of the two forms.
+        const marked = selectors.filter((selector) =>
+          selector.includes("button[data-disabled]"),
+        ).length;
+        const unmarked = selectors.filter((selector) =>
+          /:disabled[^~]*~\s*\.role-action-reason/.test(selector),
+        ).length;
+        const added = take === "old" ? oldRules : [];
+        if (added.length) {
+          const style = document.createElement("style");
+          style.textContent = added
+            .map((selector) => `${selector} { --ade-1238: 1; }`)
+            .join("\n");
+          document.head.append(style);
         }
-      };
-      const goes = (selector: string, number: number) => {
-        if (take === "nothing") return false;
-        if (take === "all") return true;
-        // What listens to `disabled` inside a `:has()`.
-        if (take === "disabled")
-          return (
-            !selector.includes(".palette-row") &&
-            anchors(selector).some(({ asks }) => /disabled|:enabled/.test(asks))
-          );
-        // What looks at any descendant of something the list stands in.
-        if (take === "wide")
-          return anchors(selector).some(
-            ({ anchor, deep }) =>
-              deep && around.some((element) => matches(element, anchor)),
-          );
-        return ((number >> take.bit) & 1) === take.value;
-      };
-      const selectors = found.map(({ rule }) => rule.selectorText);
-      const taken: string[] = [];
-      found.forEach(({ rule, owner, selector }, number) => {
-        if (!goes(selector, number)) return;
-        taken.push(rule.selectorText);
-        owner.deleteRule([...owner.cssRules].indexOf(rule));
-      });
-      return { selectors, taken };
-    }, variant.take);
+        const sheets = [...document.styleSheets];
+        return {
+          selectors,
+          taken,
+          marked,
+          unmarked,
+          // As the engine read them back, so a rule it did not take shows.
+          added: added.length
+            ? [...(sheets[sheets.length - 1]?.cssRules ?? [])].map((rule) =>
+                rule instanceof CSSStyleRule ? rule.selectorText : rule.cssText,
+              )
+            : [],
+        };
+      },
+      { take: variant.take, oldRules },
+    );
     const taken = rules.taken.length;
     // Once per kind: which rules the page had, and which a group took out.
     if (info.repeatEachIndex === 0 && variant.rows === 1084) {
       if (variant.take === "all")
         console.log(
           `ADE-1238 rules ${browserName} all ${JSON.stringify(rules.selectors)}`,
+        );
+      else if (variant.take === "old")
+        console.log(
+          `ADE-1238 rules ${browserName} old ${JSON.stringify(rules.added)}`,
         );
       else if (typeof variant.take === "string" && variant.take !== "nothing")
         console.log(
@@ -1054,6 +1093,9 @@ for (const variant of variants)
       variant: variant.name,
       take: variant.take,
       taken,
+      added: rules.added.length,
+      marked: rules.marked,
+      unmarked: rules.unmarked,
       hasRules: rules.selectors.length,
       worktrees: variant.rows,
       run: info.repeatEachIndex,
