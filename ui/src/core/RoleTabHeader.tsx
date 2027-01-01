@@ -5722,6 +5722,9 @@ export function RoleAction(props: {
           Boolean(props.busyDescription) || (!props.keepFocus && disabled())
         }
         aria-disabled={props.keepFocus && disabled() ? "true" : undefined}
+        // ADE-1238: disabled either way, for the styles that would otherwise
+        // ask `:disabled` of every button on the page (global-roster.css).
+        data-disabled={props.busyDescription || disabled() ? "" : undefined}
         aria-describedby={description()}
         aria-expanded={
           props.expanded === undefined

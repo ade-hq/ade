@@ -394,12 +394,17 @@
     justify-self: stretch;
   }
 
+  /* ADE-1238: the button says by an attribute that it is disabled. While this
+     rule and the one below asked `:disabled` here, beside `~`, every change
+     of `disabled` on any button of the page took WebKit a time that grew
+     with the number of rows around that button: a thousand rows of
+     «Worktree» cost seconds at each return of the core. */
   .global-roster-relaunch:not(
     [data-checking-charges],
     :has(
       .role-launch-cost,
       > button,
-      button:is(:disabled, [aria-disabled="true"]) ~ .role-action-reason
+      button[data-disabled] ~ .role-action-reason
     )
   ) {
     position: absolute;
@@ -423,7 +428,7 @@
   .global-roster-relaunch:not([data-checking-charges]):has(
       .role-launch-cost,
       > button,
-      button:is(:disabled, [aria-disabled="true"]) ~ .role-action-reason
+      button[data-disabled] ~ .role-action-reason
     )
     > .role-tab-action
     > button {
