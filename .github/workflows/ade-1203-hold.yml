@@ -1,0 +1,165 @@
+name: ADE-1203 macOS hold diagnostic
+
+on:
+  push:
+    branches:
+      - real/ade-1203-hold
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  macos-hold:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: macos-15
+    timeout-minutes: 65
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build the web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run types
+          bun run build
+
+      - name: Check the macOS loopback build with Clippy
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+
+      - name: Build the macOS loopback library tests once
+        run: |
+          mkdir -p "$RUNNER_TEMP/ade-1203-hold"
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/ade-1203-hold-build.jsonl"
+
+      - name: Run standing once and repeat stopped work for up to 40 minutes
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync, spawn } from "node:child_process";
+          import { createWriteStream, readFileSync, writeFileSync } from "node:fs";
+          import { availableParallelism } from "node:os";
+          import { join } from "node:path";
+          import { performance } from "node:perf_hooks";
+          import { macOSTests } from "./scripts/ci/rust-tests.mjs";
+
+          const output = join(process.env.RUNNER_TEMP, "ade-1203-hold");
+          const buildMessages = readFileSync(join(process.env.RUNNER_TEMP, "ade-1203-hold-build.jsonl"), "utf8");
+          const binaries = buildMessages.trimEnd().split("\n")
+            .map((line) => JSON.parse(line))
+            .filter(({ executable, profile, target }) => executable && profile?.test && target.name === "ade_core");
+          if (binaries.length !== 1) throw new Error("Expected exactly one ade-core test binary");
+          const [{ executable }] = binaries;
+          const metadata = JSON.parse(execFileSync("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"], { encoding: "utf8" }));
+          const standing = macOSTests(metadata).loopback.filter;
+          const stoppedWork = ["ipc::control::tests::account_plan::standing::stopped_work::"];
+          const test = stoppedWork[0] + "no_account::a_recovery_that_waits_for_a_hold_names_its_end_and_no_old_one";
+          const threads = process.env.RUST_TEST_THREADS ?? "libtest default (" + availableParallelism() + " available CPUs)";
+          const lists = [standing, stoppedWork].map((filter) => execFileSync(
+            executable, [...filter, "--list", "--format", "terse"], { encoding: "utf8" }
+          ));
+          for (const list of lists) {
+            if (list.split("\n").filter((line) => line === test + ": test").length !== 1) {
+              throw new Error("The target case must be in each test group exactly once");
+            }
+          }
+          console.log(JSON.stringify({ source: process.env.GITHUB_SHA, threads, standing: lists[0].split("\n").filter((line) => line.endsWith(": test")).length, stoppedWork: lists[1].split("\n").filter((line) => line.endsWith(": test")).length }));
+          writeFileSync(join(output, "standing.list"), lists[0]);
+          writeFileSync(join(output, "stopped-work.list"), lists[1]);
+          const deadline = performance.now() + 40 * 60_000;
+          const rounds = [];
+
+          async function run(number, filter) {
+            const start = performance.now();
+            const log = join(output, "round-" + number + ".log");
+            const sink = createWriteStream(log);
+            const child = spawn(executable, filter, { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+            child.stdout.pipe(sink, { end: false });
+            child.stderr.pipe(sink, { end: false });
+            let expired = false;
+            const alarm = setTimeout(() => {
+              expired = true;
+              try { process.kill(-child.pid, "SIGKILL"); }
+              catch (error) { if (error.code !== "ESRCH") throw error; }
+            }, Math.max(0, deadline - performance.now()));
+            const code = await new Promise((resolve, reject) => {
+              child.once("error", reject);
+              child.once("close", resolve);
+            }).finally(() => clearTimeout(alarm));
+            await new Promise((resolve, reject) => {
+              sink.once("error", reject);
+              sink.end(resolve);
+            });
+            const lines = readFileSync(log, "utf8").split("\n");
+            const target = lines.find((line) => line.startsWith("test " + test + " ... "));
+            const result = lines.find((line) => line.startsWith("test result:"));
+            const receipt = {
+              number, group: number === 1 ? "standing" : "stopped_work",
+              durationMs: Math.round(performance.now() - start), code, expired, target, result,
+            };
+            rounds.push(receipt);
+            console.log(JSON.stringify(receipt));
+            writeFileSync(join(output, "rounds.json"), JSON.stringify({ threads, rounds }, null, 2));
+            if (code !== 0) process.stdout.write(lines.join("\n"));
+            return receipt;
+          }
+
+          for (let number = 1; performance.now() < deadline; number += 1) {
+            const round = await run(number, number === 1 ? standing : stoppedWork);
+            if (round.target === "test " + test + " ... FAILED") {
+              process.exitCode = 1;
+              break;
+            }
+            if (round.expired) break;
+            if (!round.result || round.target !== "test " + test + " ... ok") {
+              console.error("The named case or group result is missing");
+              process.exitCode = 1;
+              break;
+            }
+          }
+          const passed = rounds.filter(({ target }) => target === "test " + test + " ... ok").length;
+          const failed = rounds.filter(({ target }) => target === "test " + test + " ... FAILED").length;
+          console.log(JSON.stringify({ completed: rounds.filter(({ expired }) => !expired).length, passed, failed }));
+          if (passed + failed === 0) process.exitCode = 1;
+          NODE
+
+      - name: Upload diagnostic receipts and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1203-macos-hold
+          path: ${{ runner.temp }}/ade-1203-hold
+          if-no-files-found: ignore
+          retention-days: 3
