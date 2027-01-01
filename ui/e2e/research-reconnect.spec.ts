@@ -37,12 +37,13 @@ import { everythingWaits, nothingWaits } from "./support/waiting-core";
 
 /** The builds of the page, and what is shown when the core restarts. */
 const variants = [
-  // The page as it is, and with the repair. In each, the restart is met with
-  // «Терминалы» shown, and with «Worktree» shown.
-  { name: "V0", repair: false, shown: "terminals" },
-  { name: "V0", repair: false, shown: "worktree" },
-  { name: "R", repair: true, shown: "terminals" },
-  { name: "R", repair: true, shown: "worktree" },
+  // What the snapshot alone costs with the rows standing: no event follows it.
+  { name: "V0", repair: false, stable: false, shown: "worktree", events: 0 },
+  { name: "R", repair: true, stable: false, shown: "worktree", events: 0 },
+  // R2: the repair, and who is in a folder keeps its object while the people
+  // are the same. With «Worktree» shown, and with it opened once and hidden.
+  { name: "R2", repair: true, stable: true, shown: "worktree", events: 60 },
+  { name: "R2", repair: true, stable: true, shown: "hidden", events: 60 },
 ] as const;
 /** How many worktrees the open project has. */
 const worktrees = 1084;
@@ -55,6 +56,7 @@ type Scene = {
   project: string;
   worktrees: number;
   repair: boolean;
+  stableNow: boolean;
   /** The tabs whose `terminal.updated` the new core sends, in turn. */
   terminals: Common_Terminal[];
   events: number;
@@ -166,7 +168,11 @@ function measured(scene: Scene) {
     unsavedMs: 0,
     unsaved: 0,
   };
-  const probe = { repair: scene.repair, ...counted };
+  const probe = {
+    repair: scene.repair,
+    stableNow: scene.stableNow,
+    ...counted,
+  };
   Object.assign(window, { ADE_1238: probe });
   const kinds = Object.keys(counted) as (keyof Built)[];
   const built = (): Built => {
@@ -234,7 +240,7 @@ function measured(scene: Scene) {
       if (
         liveAt &&
         sent === scene.events &&
-        now - lastEventAt > scene.quietMs
+        now - Math.max(lastEventAt, liveAt) > scene.quietMs
       ) {
         done = true;
         finish({
@@ -243,7 +249,7 @@ function measured(scene: Scene) {
           frameGapAt: frameGap.at,
           timerLateMs: timerLate.ms,
           timerLateAt: timerLate.at,
-          eventsMs: lastEventAt - snapshotAt,
+          eventsMs: lastEventAt ? lastEventAt - snapshotAt : 0,
           frames,
           harnessMs,
           built: since(builtAtStop),
@@ -530,7 +536,7 @@ function seven(): Common_Terminal[] {
 test.use({ viewport: { width: 1440, height: 900 } });
 
 for (const variant of variants)
-  test(`a restart of the core, ${variant.name}, ${variant.shown} shown`, async ({
+  test(`a restart of the core, ${variant.name}, ${variant.shown}, ${variant.events} events`, async ({
     page,
     browserName,
   }, info) => {
@@ -560,8 +566,9 @@ for (const variant of variants)
       project: teamId,
       worktrees,
       repair: variant.repair,
+      stableNow: variant.stable,
       terminals: tabs,
-      events: 60,
+      events: variant.events,
       everyMs: 100,
       quietMs: 1_000,
     } satisfies Scene);
@@ -622,13 +629,21 @@ for (const variant of variants)
     ).toBeVisible();
     await expect(live).toHaveText("Ядро: работает");
 
-    // A press on «Worktree» until its rows stand: before the restart where the
-    // restart is to find the tab shown, after it otherwise.
-    let rows: Pressed | null | { error: string } = null;
-    if (variant.shown === "worktree") {
-      rows = await folders();
-      // What the first showing started has ended before the core stops.
-      await page.waitForTimeout(2_000);
+    // A press on «Worktree» until its rows stand, before the restart. The
+    // restart finds the tab shown, or hidden again behind «Терминалы».
+    const rows: Pressed | null = await folders();
+    // What the first showing started has ended before the core stops.
+    await page.waitForTimeout(2_000);
+    if (variant.shown === "hidden") {
+      const terminalsTab = tablist.getByRole("tab", {
+        name: "Терминалы",
+        exact: true,
+      });
+      await terminalsTab.click();
+      await expect(terminalsTab).toHaveAttribute("aria-selected", "true");
+      await expect(
+        page.locator(".project-terminals .role-tab-header"),
+      ).toBeVisible();
     }
 
     const stopped = page.locator('[data-core="failed"]');
@@ -642,17 +657,11 @@ for (const variant of variants)
     const numbers = await measure(page);
     await expect(live).toHaveText("Ядро: работает");
 
-    if (variant.shown === "terminals")
-      try {
-        rows = await folders();
-      } catch (error) {
-        rows = failed(error);
-      }
-
     const metrics = {
       engine: browserName,
       variant: variant.name,
       shown: variant.shown,
+      events: variant.events,
       worktrees,
       run: info.repeatEachIndex,
       ...numbers,

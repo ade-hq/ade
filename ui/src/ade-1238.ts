@@ -8,6 +8,8 @@ type Probe = {
   lazyOptions?: boolean;
   /** The repair of ADE-1238: kept objects and lists, rows at first showing. */
   repair?: boolean;
+  /** Who is in a folder keeps its object while the people are the same. */
+  stableNow?: boolean;
   rowsMs: number;
   rows: number;
   optionsMs: number;

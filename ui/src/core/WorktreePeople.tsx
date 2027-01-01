@@ -22,7 +22,7 @@ import { terminalName } from "../terminal/agents";
 import { useControlActions } from "./ApprovalRows";
 import { rosterTone } from "./CoreRoster";
 import { roleStateLabel } from "./RoleTabHeader";
-import { timed } from "../ade-1238";
+import { probe, timed } from "../ade-1238";
 import {
   byFolder,
   folderLast,
@@ -105,6 +105,26 @@ export function createFolderPeople(
     const tabs = new Set(terminals().map((item) => item.id));
     return byFolder(ended().terminals.filter((item) => !tabs.has(item.id)));
   });
+  // ADE-1238, the measurement branch only: what was said of a folder last.
+  const nows = new Map<string, ReturnType<typeof folderNow>>();
+  const sameItems = (a: readonly unknown[], b: readonly unknown[]) =>
+    a.length === b.length && a.every((item, index) => item === b[index]);
+  const keptNow = (id: string, next: ReturnType<typeof folderNow>) => {
+    if (!probe.stableNow) return next;
+    const was = nows.get(id);
+    if (
+      nows.has(id) &&
+      (was === next ||
+        (was &&
+          next &&
+          was.unconfirmed === next.unconfirmed &&
+          sameItems(was.terminals, next.terminals) &&
+          sameItems(was.elsewhere, next.elsewhere)))
+    )
+      return was ?? null;
+    nows.set(id, next);
+    return next;
+  };
   const taskMap = createMemo(() => {
     const read = tasks();
     return read === null || read === "failed"
@@ -120,14 +140,17 @@ export function createFolderPeople(
     },
     now: (id: string) =>
       timed("people", () =>
-        folderNow(
-          core.terminalClient() !== undefined,
-          present().get(id) ?? [],
-          holders().get(id) ?? [],
-          (terminalId) => {
-            const found = core.terminal(terminalId);
-            return found?.project_id === projectId() ? undefined : found;
-          },
+        keptNow(
+          id,
+          folderNow(
+            core.terminalClient() !== undefined,
+            present().get(id) ?? [],
+            holders().get(id) ?? [],
+            (terminalId) => {
+              const found = core.terminal(terminalId);
+              return found?.project_id === projectId() ? undefined : found;
+            },
+          ),
         ),
       ),
     last: (id: string) =>
