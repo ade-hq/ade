@@ -330,28 +330,47 @@ async fn a_wait_asks_once_who_pays_before_it_runs_out() {
     }
 }
 
-/// Events: another payer is known, and then the agent meets a limit with a known reset. Nothing works
-/// there and nothing is paid, so its row is the limit while it stands, and the tab keeps the line of the
-/// payer. The limit ends, and the same change of the payer is the row again.
+/// Half an hour has passed since this agent met its limit, which has no date.
+pub(super) fn limit_is_handed_off(core: &Core, role: &Role) {
+    let service = core.service();
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let generation = role.terminal["generation"].as_u64().unwrap();
+    let limit = {
+        let store = store(core);
+        let store = store.lock().unwrap();
+        store.undated_limit(terminal, generation).unwrap()
+    };
+    let (_, limit) = limit.expect("the scene: a limit without a date");
+    (service.pty).test_look_at_undated_limits(&service, limit.since + 30 * MINUTE);
+}
+
+const PAYER_TOLD: &str = "notifications.owner_payer_changed";
+
+/// Events: the settings name a key, and then a worker meets a limit without a date, which has a row of
+/// its own after half an hour. Nothing works at the limit and nothing is paid, so from then on the limit
+/// is the row, while the tab keeps the line of the payer. The limit ends, and the same change of the
+/// payer is the row again. The person has one notice of each. An account whose client itself names a key
+/// has no plan, and so no such limit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_limit_is_the_row_before_another_payer_until_it_ends() {
-    let (core, vendor, mut owner, pair) = fixture().await;
+    let (core, _vendor, mut owner, pair) = fixture().await;
     let mut role = at_rest(&core, &mut owner, &pair).await;
     let _open = waits(&core, &role, 60_000).await;
-    client_names(&vendor, &mut owner, &pair, "api_key").await;
+    let file = Names::Key.written(&core, &pair.first);
     later(&core, 2 * MINUTE);
     letter(&core, &pair, &role);
     let known = row_that(&core, &role, true).await;
     assert_eq!(known["reason"], "payer_changed", "the scene: {known}");
-    assert_eq!(known["paid_elsewhere"]["kind"], "key", "the scene: {known}");
+    Names::Key.is_named(&known["paid_elsewhere"], &file);
+    wait("the notice of the payer", || {
+        (traced(&core, PAYER_TOLD) > 0).then_some(())
+    })
+    .await;
 
-    // The account is used up until a reset that the client names, and the agent stands idle at it:
-    // from then on only a person goes on there.
-    let reset = now() + 300 * MINUTE;
-    vendor.says(100, reset);
-    five_hour(&core, &pair.first, (100, reset), now());
     meets_its_limit(&core, &mut role).await;
-    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+    // Which row stands in the half hour before the limit has its own is not asserted here: that gap
+    // belongs to ADE-1241.
+    limit_is_handed_off(&core, &role);
     let row = row_that(&core, &role, true).await;
     assert_eq!(row["reason"], "limit", "the limit is not the row: {row}");
     let line = held(&core, &role).await;
@@ -361,6 +380,11 @@ async fn the_limit_is_the_row_before_another_payer_until_it_ends() {
     let row = row_that(&core, &role, true).await;
     assert_eq!(row["id"], known["id"], "the row after the limit: {row}");
     assert_eq!(queued(&core, &role), 1, "the letter was handed over");
+    some_looks().await;
+    some_looks().await;
+    assert_eq!(traced(&core, PAYER_TOLD), 1, "notices of one change");
+    let limit = traced(&core, "notifications.recovery_waiting_for_reset");
+    assert_eq!(limit, 1, "notices of one limit");
 }
 
 /// An agent that has begun no turn, with nothing written to it and nothing in its conversation, and
