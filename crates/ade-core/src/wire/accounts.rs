@@ -390,7 +390,8 @@ wire_enum!(LimitGateKind {
     FiveHourShare,
     OverflowMaximum,
     VendorLimit,
-    ProjectThreshold
+    ProjectThreshold,
+    StartBound
 });
 
 /// The gate that stopped a role's generation at the end of its turn, as the

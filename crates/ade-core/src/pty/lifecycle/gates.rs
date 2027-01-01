@@ -371,14 +371,16 @@ enum TurnCost {
 /// and so does the vendor's own limit, where no turn can run.
 fn allows_a_turn(checks: &[gate::Check]) -> bool {
     use gate::GateKind::{
-        Ceiling, FiveHourShare, OverflowMaximum, ProjectShare, ProjectThreshold, VendorLimit,
+        Ceiling, FiveHourShare, OverflowMaximum, ProjectShare, ProjectThreshold, StartBound,
+        VendorLimit,
     };
     checks
         .iter()
         .filter(|check| check.gate.state == LimitGateState::At)
         .all(|check| match check.kind {
             Ceiling | ProjectShare | FiveHourShare | OverflowMaximum => true,
-            ProjectThreshold | VendorLimit => false,
+            // Past the start bound the vendor may charge for a turn, as past the threshold.
+            ProjectThreshold | StartBound | VendorLimit => false,
         })
 }
 
@@ -1276,7 +1278,11 @@ impl Manager {
                 if let Some(agent) = &process.agent {
                     let label = label.as_deref();
                     let why = check.map_or(Stopped::Removed(label), |check| {
-                        let percent = if check.kind == LimitGateKind::ProjectThreshold {
+                        // The account's own percent, where the bound is not a share of it.
+                        let percent = if matches!(
+                            check.kind,
+                            LimitGateKind::ProjectThreshold | LimitGateKind::StartBound
+                        ) {
                             check.gate.percent.unwrap_or(check.limit)
                         } else {
                             check.limit
