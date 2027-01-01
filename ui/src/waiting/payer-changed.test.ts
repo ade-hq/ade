@@ -14,7 +14,10 @@ import { waitReason, waitSentence, waitTitle } from "./agent-wait";
 const path = "/home/me/.claude/settings.json";
 const tab = {
   title: "Dev",
-  agent: { client: "claude_code" },
+  agent: {
+    client: "claude_code",
+    notes: [] as NonNullable<Common_Terminal["agent"]>["notes"],
+  },
 } as Common_Terminal;
 
 const ru = {
