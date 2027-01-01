@@ -1273,6 +1273,59 @@ describe("the core-backed team source", () => {
         upperChecked: before.upperChecked + 1,
       });
     });
+
+    // Event: the page shows a finished task whose parent, the task it was
+    // stacked on, is still open, and the parent goes to Fast on the phone.
+    test("a shown closed task above it is read once, at task.updated, and asks no merge check (ADE-1130)", async () => {
+      const core = new FakeCore();
+      /** The tables with the closed task, which counts by the lower one's step. */
+      const fillClosed = (body: string, step: "usual" | "fast") => {
+        const lower = fill(core, body, step);
+        const closed = summary("t3", "ALPHA-3", {
+          state: "closed",
+          parent_id: "t1",
+          stacked_on: "t1",
+          head: "c3",
+          strictness: { ...own(step), source: "parent" },
+        });
+        core.tasks.push(closed);
+        core.details.set("t3", detail(closed, { body }));
+        return lower;
+      };
+      const checked = () =>
+        core
+          .sent("merge.check")
+          .filter((request) =>
+            (request.args as { task_ids: string[] }).task_ids.includes("t3"),
+          ).length;
+      fillClosed("before the change", "usual");
+      const { link, changes } = await follow(core);
+      link.open("ALPHA-3");
+      stops.push(
+        (link as typeof link & { show?: (key: string) => () => void }).show?.(
+          "ALPHA-3",
+        ) ?? (() => undefined),
+      );
+      await settle();
+      const read = core.reads("t3");
+      expect(read).toBe(1);
+      expect(last(changes, "ALPHA-3")?.strictness?.counts).toEqual({
+        step: "usual",
+        source: "parent",
+      });
+
+      updated(core, fillClosed("after the change", "fast"), ["strictness"]);
+      stepsChanged(core);
+      flush();
+      await settle();
+      expect(core.reads("t3")).toBe(read + 1);
+      expect(last(changes, "ALPHA-3")?.strictness?.counts).toEqual({
+        step: "fast",
+        source: "parent",
+      });
+      expect(body(changes, "ALPHA-3")).toBe("after the change");
+      expect(checked()).toBe(0);
+    });
   });
 
   test("a question about a task created while away keeps its task (B4, round 2)", async () => {
