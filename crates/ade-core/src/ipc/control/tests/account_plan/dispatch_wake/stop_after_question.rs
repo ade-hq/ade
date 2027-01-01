@@ -579,6 +579,62 @@ async fn a_second_press_while_codex_is_asked_starts_nothing_and_asks_no_second_t
     assert_eq!(scene.program.questions() - asked, 1);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_core_closes_its_store_during_a_silent_pressed_codex_question() {
+    let mut scene = Scene::new(Failure::Silent).await;
+    let reading = super::late_press::stored(&scene.core, &scene.account);
+    assert_eq!(reading["reading"]["windows"][0]["used_percent"], 20);
+    assert_one_letter(&scene.core, &scene.worker);
+
+    scene.program.fail(&scene.account);
+    let asked = scene.program.questions();
+    let (op, args) = scene.args(Road::Resume);
+    let mut owner = scene.team.owner;
+    // Start the press without waiting for its reply. The fixture counts the request at Codex.
+    owner.id += 1;
+    owner
+        .send(&json!({"t":"req","id":owner.id,"op":op,"args":args,"op_id":Uuid::now_v7()}))
+        .await;
+    wait("the pressed quota question reached Codex", || {
+        (scene.program.questions() > asked).then_some(())
+    })
+    .await;
+    drop(owner);
+
+    let stopping = Instant::now();
+    let stopped = scene.core.lifetime.stop(BOUND).unwrap();
+    let elapsed = stopping.elapsed();
+    // Join only after a graceful stop. The forced stop has already used the fixture's budget.
+    let core_thread = scene.core.thread.take().unwrap();
+    let closed = scene
+        .core
+        .trace
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event.stage == Stage::Core("store.closed"));
+    println!(
+        "ADE-1231: {stopped:?} after {elapsed:?}. {}",
+        scene.core.stop_steps()
+    );
+    assert!(
+        closed,
+        "the store did not close during the silent pressed Codex question"
+    );
+    assert_eq!(stopped, Stopped::Graceful, "core stop took {elapsed:?}");
+    core_thread.join().unwrap().unwrap();
+
+    start_again(&mut scene.core);
+    drop(scene.core.owner().await);
+    assert_eq!(
+        super::late_press::stored(&scene.core, &scene.account),
+        reading,
+        "reopening lost or replaced the last saved quota reading"
+    );
+    assert_one_letter(&scene.core, &scene.worker);
+}
+
 /// The person stops the agent while Codex is asked, and presses once more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_press_after_a_stop_is_not_told_that_the_stopped_one_is_under_way() {
