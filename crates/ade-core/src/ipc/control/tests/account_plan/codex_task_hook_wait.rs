@@ -1899,3 +1899,57 @@ async fn a_reordered_codex_start_does_not_silence_the_next_order_on_the_same_hom
     assert_eq!(notices.len(), 1);
     assert_no_child_task(launches.try_iter());
 }
+
+// Road 6 of the linked key (ADE-924): a key linked to the account while its Codex start waits
+// changes who pays, so the order ends at its next pass under the changed payer and never reaches
+// the key. Spending switched off during the wait belongs to ADE-1111.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_codex_start_whose_account_became_a_linked_key_stops_with_the_changed_payer() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex_with_current_hook(&core);
+    capture_hook_notices(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    let (task, args) = start_request(&mut owner, &project, &account).await;
+    let before = task_assignments(&mut owner, &task).await;
+    let op = Uuid::now_v7();
+    assert_hold(&owner.mutation("agent.start", args, op).await);
+    wait("the held start's notice", || {
+        let notices = core.service().notifications.test_desktop_notices();
+        (!notices.is_empty()).then_some(())
+    })
+    .await;
+
+    key_without_limit::mark_key_without_limit(&core, &account);
+    save_hook_approval(&account, CURRENT_HASH, true);
+
+    let blocker = wait_blocker(&core, op, "codex_hook_payment_changed").await;
+    assert_eq!(blocker["retryable"], false, "{blocker}");
+    assert_eq!(blocker["details"]["account_id"], account.id, "{blocker}");
+    let starts = held_starts(&mut owner).await;
+    assert_eq!(starts.as_array().unwrap().len(), 1, "{starts}");
+    assert_eq!(starts[0]["start_id"], op.to_string(), "{starts}");
+    assert_eq!(starts[0]["state"], "reorder", "{starts}");
+    assert_eq!(starts[0]["blocker"], blocker, "{starts}");
+
+    // The order is over: a look that is due at once does not try it again.
+    let service = core.service();
+    let passes = service.pty.test_codex_task_attempt(op).map(|(passes, _)| passes);
+    assert!(passes.is_some(), "the held order was looked at");
+    service.pty.test_retry_codex_task_start(op);
+    assert_eq!(held_starts(&mut owner).await, starts);
+    assert_eq!(
+        service.pty.test_codex_task_attempt(op).map(|(passes, _)| passes),
+        passes,
+        "a refused order must not be tried again"
+    );
+    assert_eq!(
+        service.notifications.test_desktop_notices().len(),
+        1,
+        "the person is told of the held start once"
+    );
+    assert_eq!(task_assignments(&mut owner, &task).await, before);
+    assert_no_child_task(launches.try_iter());
+    linked_key_roads::assert_no_key_handed_out(&core);
+}
