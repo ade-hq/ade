@@ -201,7 +201,16 @@ async fn only_the_owner_can_enable_or_raise_spending_with_current_consent() {
     assert_eq!(current["revision"], 2);
     assert_eq!(current["limit"]["amount_minor"], 1500);
     turn_spending_on(&mut owner, &account, 3000, 2).await;
+
+    // Saved spending opens no start yet.
+    let start = start_line(&mut owner, &pair.project, &account, "on-the-key").await;
+    assert_eq!(start["error"]["code"], "account_unusable", "{start}");
+    assert_eq!(
+        start["error"]["details"]["reason"], "key_spending_off",
+        "{start}"
+    );
     assert_no_launch(&core);
+    linked_key_roads::assert_no_key_handed_out(&core);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
