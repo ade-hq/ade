@@ -1171,6 +1171,70 @@ async fn a_worker_that_recovers_by_itself_gets_the_brief_once_where_room_returns
     drop(peer);
 }
 
+/// ADE-1246: the queue has looked at the waiting task and is about to start its worker, and the
+/// worker's recovery starts it first. The queue then finds a later generation of the same worker.
+/// That is no refusal of the task: the next look takes the worker as it stands, and the brief
+/// reaches it once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_is_not_refused_when_recovery_starts_its_worker_before_the_queues_own_start() {
+    let mut queued = QueuedTask::stopped_without_room_and(true).await;
+    let task = queued.task.as_str().unwrap().to_owned();
+    let scene = &queued.scene;
+    let service = scene.core.service();
+    // The queue comes back to the held task by its own clock, 9 seconds apart at most here, and
+    // stays at the door of its start.
+    let start = service.pty.park_before_dispatch_pass(&task);
+    assert!(
+        start.parks_within(Duration::from_secs(15)),
+        "the queue never came back to the held task"
+    );
+    // Room returns on the other account, where only the recovery takes the worker.
+    std::thread::sleep(Duration::from_millis(2));
+    under_lock(&scene.core, || {
+        scene.pair.second.reading(&scene.core, 20, scene.reset);
+    });
+    let launch = scene
+        .core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the recovery never started the stopped worker");
+    assert_resume(&launch, &scene.pair.second, &scene.role.launch);
+    assert!(
+        !launch.args.iter().any(|arg| arg.contains(BOUND_BRIEF)),
+        "the queue started the worker although its pass is held: {:?}",
+        launch.args
+    );
+    let back = json!({"id": scene.role.terminal["id"], "generation": 2});
+    wait("the generation of the recovery", || {
+        terminal_generation(&scene.core, &scene.role.terminal, 2)
+    })
+    .await;
+    // The client takes the session up again and begins the turn of the line it was started with.
+    let mut peer = verified_claude(&scene.core, &back, &launch, true).await;
+    let prompt = json!({
+        "hook_event_name": "UserPromptSubmit", "session_id": launch.session,
+        "prompt": launch.args.last().unwrap(),
+    });
+    hook(&mut peer, &back, "UserPromptSubmit", prompt).await;
+
+    // The queue's own start now finds the later generation.
+    start.open();
+    queued.admitted_once().await;
+    let (mut worker, _) = queued.scene.core.capability(&launch).await;
+    let inbox = worker
+        .req("mail.inbox", json!({"task_id": queued.task}))
+        .await;
+    let letters = ok(&inbox)["messages"].as_array().unwrap();
+    let briefs = letters.iter().filter(|letter| {
+        letter["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(BOUND_BRIEF))
+    });
+    assert_eq!(briefs.count(), 1, "{inbox}");
+    assert_eq!(queued.scene.generations(), [1, 2]);
+    drop(peer);
+}
+
 /// ADE-1143: the move that the queue made for the task gives up, since the moved worker never
 /// answers on the other account. The worker stays stopped. The task is not refused and no letter
 /// stands in for it: it keeps its place with the limit and its time, bound to the stopped worker,
