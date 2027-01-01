@@ -56,7 +56,7 @@ pub(crate) use lifecycle::{list_codex_task_starts, watch_codex_task_starts};
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -69,6 +69,7 @@ use serde_json::json;
 use crate::{
     agents::ReportOutcome,
     events::ConnectionId,
+    homes::codex_process::{self, Admission, ProcessStamp, Recorded, Shape},
     ipc::{Fault, error, internal, not_found},
     lan::{Fence, Pass},
     store::{Change, GenerationRecord, Store, StoreError, TerminalRecord, UnitKind},
@@ -240,9 +241,9 @@ struct Running {
     /// The private server of an OpenCode tab. It ends with the generation, whatever ends that.
     server: Mutex<Option<crate::agents::opencode::server::Lease>>,
     managed: Mutex<Option<crate::agents::managed::Runtime>>,
-    /// A Codex role's tab: its N, recorded by the launch-time poll of homes.md 3.3.
+    /// A Codex role's tab: its N, recorded at launch or confirmed by a late hook (homes.md 3.3).
     codex_role: bool,
-    codex_native: std::sync::OnceLock<crate::homes::codex_process::Recorded>,
+    codex_native: CodexNative,
     sign_in_account: Option<String>,
     generation: u64,
     tag: String,
@@ -288,9 +289,74 @@ struct OwedReports {
 
 struct ObservedReport {
     report: ReportArgs,
-    peer: Option<crate::homes::codex_process::ProcessStamp>,
+    peer: Option<ProcessStamp>,
     at: i64,
     copy: Option<OwnershipCopy>,
+    late_codex: Option<LateCodexObservation>,
+}
+
+#[derive(Default)]
+struct CodexNative {
+    poll: OnceLock<Recorded>,
+    late_launch: OnceLock<LateCodexLaunch>,
+    late: OnceLock<Recorded>,
+}
+
+struct LateCodexLaunch {
+    root: ProcessStamp,
+    shape: Shape,
+    account_id: Option<String>,
+    scoped_hooks: bool,
+}
+
+#[derive(Clone, Copy)]
+struct LateCodexObservation {
+    host: ProcessStamp,
+    hooks_pending: bool,
+}
+
+impl CodexNative {
+    fn get(&self) -> Option<&Recorded> {
+        self.late.get().or_else(|| self.poll.get())
+    }
+
+    #[cfg(test)]
+    fn set(&self, recorded: Recorded) -> std::result::Result<(), Recorded> {
+        self.poll.set(recorded)
+    }
+
+    /// Collect process facts at receipt, before taking the lifecycle or store lock.
+    fn observe_late(
+        &self,
+        service: &Service,
+        peer: Option<ProcessStamp>,
+        reported: Option<ProcessStamp>,
+    ) -> Option<LateCodexObservation> {
+        let host = peer?;
+        if reported != Some(host) || self.get() != Some(&Recorded::LaunchShape) {
+            return None;
+        }
+        let launch = self.late_launch.get()?;
+        let processes = service.codex_processes();
+        if !codex_process::matches_late_host(processes.as_ref(), launch.root, &launch.shape, host) {
+            return None;
+        }
+        let hooks_pending = launch
+            .account_id
+            .as_deref()
+            .is_some_and(|account| service.codex_trust_pending(account, launch.scoped_hooks));
+        Some(LateCodexObservation {
+            host,
+            hooks_pending,
+        })
+    }
+}
+
+fn reported_codex_host(report: &ReportArgs) -> Option<ProcessStamp> {
+    report.host.map(|host| ProcessStamp {
+        pid: host.pid,
+        start: host.start,
+    })
 }
 
 impl Default for OwedReports {
@@ -548,7 +614,7 @@ impl Manager {
         &self,
         service: &Arc<Service>,
         report: &ReportArgs,
-        peer: Option<crate::homes::codex_process::ProcessStamp>,
+        peer: Option<ProcessStamp>,
     ) -> ReportOutcome {
         if report.source == crate::wire::agents::AdapterReportSource::OpenCode2Server {
             return ReportOutcome::HookNotInstalled;
@@ -564,7 +630,7 @@ impl Manager {
         }
         // A report that comes before the launch-time poll of 3.3 has ended waits for it, outside
         // the tab's locks; the poll is bounded at 5 s.
-        if report.source == crate::wire::agents::AdapterReportSource::CodexHook
+        let late_codex = if report.source == AdapterReportSource::CodexHook
             && let Some(process) = session.as_ref().and_then(|session| session.running())
             && process.codex_role
         {
@@ -572,7 +638,18 @@ impl Manager {
             while process.codex_native.get().is_none() && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
-        }
+            if process.generation == report.generation
+                && !process.end_started.load(Ordering::Acquire)
+            {
+                process
+                    .codex_native
+                    .observe_late(service, peer, reported_codex_host(report))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let (copy, _copy_check) = session
             .as_ref()
             .and_then(|session| self.claude_copy_evidence(service, &store, session, report))
@@ -582,6 +659,7 @@ impl Manager {
             peer,
             at,
             copy,
+            late_codex,
         };
         let _lifecycle = session
             .as_ref()
@@ -682,6 +760,7 @@ impl Manager {
             peer,
             at,
             copy,
+            late_codex,
         } = observed;
         let at = *at;
         let fresh = running.is_none_or(|process| {
@@ -721,21 +800,22 @@ impl Manager {
             // homes.md 3.3: a `codex_hook` report counts only from the exact native Codex
             // process of the tab; a nested `codex` in its tool shell, or a wrapper shape, is
             // dropped and changes nothing.
-            if report.source == AdapterReportSource::CodexHook
-                && running.is_none_or(|process| {
-                    crate::homes::codex_process::admit_report(
-                        process.codex_native.get().copied(),
-                        *peer,
-                        report
-                            .host
-                            .map(|host| crate::homes::codex_process::ProcessStamp {
-                                pid: host.pid,
-                                start: host.start,
-                            }),
-                    ) != crate::homes::codex_process::Admission::Admitted
-                })
-            {
-                return Ok(ReportOutcome::Accepted);
+            let mut promote = None;
+            if report.source == AdapterReportSource::CodexHook {
+                let recorded = running.and_then(|process| process.codex_native.get().copied());
+                // A refused store write can replay the same observation. Promotion is valid
+                // only while this generation is still running and the poll's miss still stands.
+                if recorded == Some(Recorded::LaunchShape)
+                    && running.is_some_and(|process| !process.end_started.load(Ordering::Acquire))
+                {
+                    promote = *late_codex;
+                }
+                let native = promote.map(|seen| Recorded::Native(seen.host)).or(recorded);
+                if codex_process::admit_report(native, *peer, reported_codex_host(report))
+                    != Admission::Admitted
+                {
+                    return Ok(ReportOutcome::Accepted);
+                }
             }
             let mut codex =
                 if role_client.is_some() && report.source.client() == AccountClient::Codex {
@@ -752,7 +832,18 @@ impl Manager {
                     return Ok(ReportOutcome::Accepted);
                 }
                 let before = state.binding.session.clone();
-                if crate::agents::codex_binding::observe(state, report, at) {
+                let observed = crate::agents::codex_binding::observe(state, report, at);
+                if let Some(seen) = promote {
+                    // The session observer can clear HooksPending while binding. Decide the
+                    // note from account trust after it has handled the report.
+                    state.binding.notes.retain(|note| {
+                        !matches!(note, AdapterNote::LaunchShape | AdapterNote::HooksPending)
+                    });
+                    if seen.hooks_pending {
+                        state.binding.notes.push(AdapterNote::HooksPending);
+                    }
+                }
+                if observed || promote.is_some() {
                     if !state.profile.current() {
                         return Ok(ReportOutcome::Accepted);
                     }
@@ -762,6 +853,14 @@ impl Manager {
                         process.invalidate_codex_return_stop();
                     }
                     process.adapter_dirty.store(true, Ordering::Release);
+                }
+                if let Some(seen) = promote {
+                    // The poll serializes timeout notes with this same store lock.
+                    process
+                        .codex_native
+                        .late
+                        .set(Recorded::Native(seen.host))
+                        .expect("the lifecycle lock serializes late Codex qualification");
                 }
             }
             let claude = if role_client.is_some()
