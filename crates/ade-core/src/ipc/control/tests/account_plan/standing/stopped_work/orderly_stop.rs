@@ -1245,6 +1245,7 @@ async fn removal_waits_for_idle_after_a_persons_bare_resume() {
     ));
     assert!(terminal_generation(&scene.core, &scene.terminal, 2).is_some());
     assert_no_launch(&scene.core);
+    drop(service);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
