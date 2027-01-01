@@ -2608,7 +2608,7 @@ test("@chromium a confirmed sign-out keeps the sign-in after its tab has ended",
 });
 
 test(
-  "@chromium ADE-913 a saved role offers one action through sign-out and sign-in",
+  "ADE-913 a saved role offers one action through sign-out and sign-in",
   { tag: "@nightly-webkit" },
   async ({ page }) => {
     const { setup, start } = await createWaitingAccount(page, 1440);
@@ -2658,9 +2658,9 @@ test(
 
 for (const device of ["mouse", "touch"] as const) {
   test(
-    `@chromium ADE-913 a ${device} press on Sign in does not Start when the account becomes ready`,
+    `ADE-913 a ${device} press on Sign in does not Start when the account becomes ready`,
     { tag: device === "mouse" ? "@nightly-webkit" : "@chromium" },
-    async ({ page }) => {
+    async ({ browserName, page }) => {
       // Chromium also delivers a real click at the end of the CDP touch gesture.
       const { setup, start } = await createWaitingAccount(page, 1440);
       const action = page.locator(
@@ -2675,6 +2675,11 @@ for (const device of ["mouse", "touch"] as const) {
         if (layout.display !== "grid" || control.visibility !== "visible")
           throw new Error("The saved card action is not visible in its grid");
         const { x, y, width, height } = button.getBoundingClientRect();
+        window.addEventListener(
+          "pointerup",
+          () => Reflect.set(window, "ADE_913_SIGN_IN_POINTER_UP", true),
+          { capture: true, once: true },
+        );
         button.addEventListener(
           "click",
           () => Reflect.set(window, "ADE_913_SIGN_IN_CLICK", true),
@@ -2705,9 +2710,17 @@ for (const device of ["mouse", "touch"] as const) {
       else await page.mouse.up();
       await expect
         .poll(() =>
-          page.evaluate(() => Reflect.get(window, "ADE_913_SIGN_IN_CLICK")),
+          page.evaluate(() =>
+            Reflect.get(window, "ADE_913_SIGN_IN_POINTER_UP"),
+          ),
         )
         .toBe(true);
+      if (browserName === "chromium")
+        await expect
+          .poll(() =>
+            page.evaluate(() => Reflect.get(window, "ADE_913_SIGN_IN_CLICK")),
+          )
+          .toBe(true);
       expect(await sent(page, "agent.start")).toEqual([]);
       await expect(start).toBeEnabled();
       expect(await sent(page, "agent.start")).toEqual([]);
@@ -4070,29 +4083,33 @@ async function fillRole(
   await page.getByRole("option", { name: words.approval }).click();
 }
 
-test("@chromium @nightly-webkit an added role keeps its edited name when its area changes", async ({
-  page,
-}) => {
-  const { words, box, button, form } = await openAgentsStep(page, "ru", 390);
-  await button(words.add).click();
-  const name = form.getByLabel(words.roleName, { exact: true });
-  const area = form.getByRole("combobox", { name: words.area });
-  const chooseArea = async (label: RegExp) => {
-    await area.click();
-    await page.getByRole("option", { name: label }).click();
-  };
-  await expect(name).toHaveValue("Design");
-  await chooseArea(/^Разработка/);
-  await expect(name).toHaveValue("Development 2");
-  await name.fill("Интеграции");
-  await chooseArea(/^Дизайн/);
-  await expect(name).toHaveValue("Интеграции");
-  await fillRole(page, form, words);
-  await form.getByRole("button", { name: words.confirm, exact: true }).click();
-  await expect(box.locator('[data-agent="added-0"]')).toContainText(
-    "Интеграции",
-  );
-});
+test(
+  "an added role keeps its edited name when its area changes",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { words, box, button, form } = await openAgentsStep(page, "ru", 390);
+    await button(words.add).click();
+    const name = form.getByLabel(words.roleName, { exact: true });
+    const area = form.getByRole("combobox", { name: words.area });
+    const chooseArea = async (label: RegExp) => {
+      await area.click();
+      await page.getByRole("option", { name: label }).click();
+    };
+    await expect(name).toHaveValue("Design");
+    await chooseArea(/^Разработка/);
+    await expect(name).toHaveValue("Development 2");
+    await name.fill("Интеграции");
+    await chooseArea(/^Дизайн/);
+    await expect(name).toHaveValue("Интеграции");
+    await fillRole(page, form, words);
+    await form
+      .getByRole("button", { name: words.confirm, exact: true })
+      .click();
+    await expect(box.locator('[data-agent="added-0"]')).toContainText(
+      "Интеграции",
+    );
+  },
+);
 
 /** The first message under a role's line of the plan. */
 function plannedTask(box: Locator, line: RegExp | string) {

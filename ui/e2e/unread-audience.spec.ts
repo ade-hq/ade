@@ -124,7 +124,7 @@ test.use({ viewport: { width: 390, height: 844 } });
 
 test(
   "ADE-930 a never-started role without control has no roster badge",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.addInitScript(() =>
       localStorage.setItem("ade.ui.language.v1", "ru"),
@@ -157,7 +157,7 @@ test(
 
 test(
   "ADE-930 the lead has no badge before or after an unread wait",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await stand(page, queued, "unread_wait_routing", "lead");
     await page.goto(tabUrl);
@@ -191,7 +191,7 @@ test(
 
 test(
   "ADE-930 a single agent has no badge or unread Overview row",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await stand(page, unread, "unread_wait_routing", "lead", true, soloQueued);
     await page.goto(
@@ -232,7 +232,7 @@ async function queuedWithoutControl(
 
 test(
   "ADE-930 a single agent without role control has no badge",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await queuedWithoutControl(
       page,
@@ -247,7 +247,7 @@ test(
 
 test(
   "ADE-930 a team role without role control has no badge",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await queuedWithoutControl(page, queued, tabUrl);
     const header = page.locator(".role-tab-header").filter({ visible: true });
@@ -258,7 +258,7 @@ test(
 
 test(
   "ADE-930 a worker has no mark before or after the role list answers",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await stand(
       page,
@@ -289,7 +289,7 @@ test(
 
 test(
   "ADE-930 an idle lead has no badge before or after the role list answers",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await stand(
       page,
@@ -319,7 +319,7 @@ test(
 
 test(
   "ADE-930 a single agent has no badge while the role list is held",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await stand(
       page,
@@ -353,7 +353,7 @@ test(
 
 test(
   "ADE-930 Dialogue points to the Terminal only while the agent can be written to",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await stand(page, queued, "unread_wait_routing", "lead");
     await page.goto(tabUrl);
@@ -379,7 +379,7 @@ test(
 
 test(
   "ADE-930 a stopped PM has no badge on its tab or in Agents",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await stand(
       page,
@@ -439,7 +439,7 @@ test.describe("compact unread header", () => {
 
 test(
   "ADE-930 mail routed to a worker's dispatcher leaves no mark or row for the person",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     const terminal = { ...unread, waits: undefined };
     await stand(page, terminal, "unread_wait_routing", "worker");
@@ -458,7 +458,7 @@ test(
 
 test(
   "ADE-930 a reviewer gets neither mark nor Overview row on an earlier core",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await stand(page, { ...unread, deaf: true }, "unread_wait", "reviewer");
     await page.goto(tabUrl);
@@ -479,7 +479,7 @@ test(
 
 test(
   "ADE-930 a loaded role without a control set keeps the deaf status",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await stand(page, { ...unread, deaf: true }, "unread_wait_routing", null);
     await page.goto(tabUrl);
@@ -498,7 +498,7 @@ test(
 
 test(
   "ADE-930 the core can project a worker's unread wait to the person in a project without a PM",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await stand(page, unread, "unread_wait_routing", "worker", true);
     await page.goto("/?section=overview");

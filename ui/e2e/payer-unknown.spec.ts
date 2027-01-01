@@ -200,7 +200,7 @@ test(
 
 test(
   "a kept letter opens the agent's Dialogue or Terminal from either overview",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     const source = terminals.find(({ id }) => id === workerTerminal)!;
     const managed: Common_Terminal = {

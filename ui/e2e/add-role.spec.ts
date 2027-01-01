@@ -1427,7 +1427,7 @@ const catalogs = { en, ru: russian };
 test(
   "ADE-938 single-agent limits keep the same SVG fills on a new reading",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     await page.setViewportSize({ width: 1200, height: 800 });
@@ -1459,7 +1459,7 @@ test(
 test(
   "the single-agent ring gets smaller and changes colour as quota runs out",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });

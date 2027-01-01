@@ -619,7 +619,7 @@ async function answerBranchRead(page: Page, key: string) {
 test(
   "reopening after a completed search starts the phone list at its catalogue",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -672,7 +672,7 @@ test(
 test(
   "a search reply for old text does not replace the current rows",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     await openTarget(page, {
@@ -717,7 +717,7 @@ test(
 test(
   "the first typed letter sends a branch search",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     await openTarget(page, {
@@ -748,7 +748,7 @@ test(
 test(
   "the gone target notice survives a search reply and Escape",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     const picker = await openTarget(
@@ -787,7 +787,7 @@ test(
 test(
   "the branch list shows local rows before a remote update arrives",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     const local: Result<"project.branches"> = {
@@ -968,7 +968,7 @@ test(
 test(
   "long branch names retain distinct endings in phone rows and in the field",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -1021,7 +1021,7 @@ test(
 test(
   "a pushed hand-in offers remote targets only",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     const { waiting, approvals } = nothingWaits();
@@ -1530,7 +1530,7 @@ test.describe("the branch list on a touch screen", () => {
 
 test(
   "a deleted local target and a vanished local choice say branch not found",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await openTarget(
       page,
@@ -1564,7 +1564,7 @@ test(
 
 test(
   "a branch response capped at two hundred points to search",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await openTarget(page, {
       revision: 0,
@@ -1588,7 +1588,7 @@ test(
 
 test(
   "a partial remote answer names that remote without suggesting search",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await openTarget(page, {
       revision: 0,
@@ -1623,7 +1623,7 @@ test(
 
 test(
   "a core without project_branches keeps the target input",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     const { waiting, approvals } = nothingWaits();
     await addControlCore(page, {

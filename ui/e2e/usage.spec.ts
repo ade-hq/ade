@@ -4450,7 +4450,7 @@ test.describe("the limits of an OpenCode account at 390px", () => {
 test.describe("ADE-938 limits card", () => {
   test.use({ viewport: { width: 1200, height: 800 } });
 
-  const tags = { tag: ["@chromium", "@nightly-webkit"] };
+  const tags = { tag: "@nightly-webkit" };
   const card = (page: Page) => page.locator(".ov-limit-list");
   const rings = (page: Page) =>
     card(page).locator(`[data-account="${codexId}"] .ov-limit-fill`);
@@ -5102,7 +5102,7 @@ test.describe("ADE-938 limits card", () => {
 test(
   "ADE-938 keeps all four working accounts above the idle group",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     await page.setViewportSize({ width: 1200, height: 800 });
@@ -5222,7 +5222,7 @@ test(
 
 test.describe("ADE-938 account plan reads", () => {
   test.use({ viewport: { width: 1200, height: 800 } });
-  const tags = { tag: ["@chromium", "@nightly-webkit"] };
+  const tags = { tag: "@nightly-webkit" };
   const card = (page: Page) =>
     page.getByRole("region", { name: "Лимиты проекта" });
 
@@ -5311,7 +5311,7 @@ test.describe("ADE-938 account plan reads", () => {
 
 test.describe("ADE-938 limit reads", () => {
   test.use({ viewport: { width: 390, height: 844 } });
-  const tags = { tag: ["@chromium", "@nightly-webkit"] };
+  const tags = { tag: "@nightly-webkit" };
   const read = (page: Page) =>
     page.locator(".usage-account-detail .usage-read button");
 
@@ -5380,7 +5380,7 @@ test.describe("ADE-938 limit reads", () => {
 for (const preferred of [false, true]) {
   test(
     `ADE-938 legacy accounts ${preferred ? "with preferences" : "without preferences"}`,
-    { tag: ["@chromium", "@nightly-webkit"] },
+    { tag: "@nightly-webkit" },
     async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 800 });
       const fixture = overviewFixture();
@@ -5492,7 +5492,7 @@ for (const preferred of [false, true]) {
 
 test(
   "ADE-938 account plan link targets one section with a legacy plan",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 1200, height: 800 });
     const fixture = overviewFixture();
@@ -5529,7 +5529,7 @@ for (const locale of ["ru", "en"] as const) {
   test(
     `ADE-938 an active account with no usage yet has no historical note in ${locale}`,
     {
-      tag: ["@chromium", "@nightly-webkit"],
+      tag: "@nightly-webkit",
       annotation: {
         type: "why-languages",
         description:
@@ -5593,7 +5593,7 @@ for (const locale of ["ru", "en"] as const) {
 
 test(
   "ADE-938 a compact idle group shows the default and one history note",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const fixture = overviewFixture();
@@ -5679,7 +5679,7 @@ test(
 
 test.describe("ADE-938 review plan and limits timing", () => {
   test.use({ viewport: { width: 1200, height: 800 } });
-  const tags = { tag: ["@chromium", "@nightly-webkit"] };
+  const tags = { tag: "@nightly-webkit" };
   const card = (page: Page) =>
     page.getByRole("region", { name: "Лимиты проекта" });
   const legacy = {

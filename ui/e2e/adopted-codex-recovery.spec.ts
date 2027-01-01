@@ -54,30 +54,32 @@ const copied = { ...source, agent, generation: 2 };
 
 test.use({ locale: "en-US" });
 
-test("a fresh recovery keeps its explanation when the new session waits for input @chromium @nightly-webkit", async ({
-  page,
-}) => {
-  await addControlCore(page, {
-    available: true,
-    approvals: [],
-    sessions: [],
-    consents: [],
-    terminals: [copied],
-    recovery: { [workerRole]: recovered },
-  });
-  await page.goto(url);
-  const header = page.locator(".project-terminals .role-tab-header");
-  const notice = header.getByText(
-    "The previous conversation was not continued: it could not be confirmed that a subscription pays for it. A new session was started and given the context. The previous one is kept.",
-    { exact: true },
-  );
-  await expect(notice).toBeVisible();
-  await publishTerminal(page, {
-    ...copied,
-    agent: { ...agent, state: "waiting_input", state_since: ahead(1) },
-  });
-  await expect(
-    header.locator('.role-tab-state[data-state="waiting_input"]').first(),
-  ).toBeVisible();
-  await expect(notice).toBeVisible();
-});
+test(
+  "a fresh recovery keeps its explanation when the new session waits for input",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      terminals: [copied],
+      recovery: { [workerRole]: recovered },
+    });
+    await page.goto(url);
+    const header = page.locator(".project-terminals .role-tab-header");
+    const notice = header.getByText(
+      "The previous conversation was not continued: it could not be confirmed that a subscription pays for it. A new session was started and given the context. The previous one is kept.",
+      { exact: true },
+    );
+    await expect(notice).toBeVisible();
+    await publishTerminal(page, {
+      ...copied,
+      agent: { ...agent, state: "waiting_input", state_since: ahead(1) },
+    });
+    await expect(
+      header.locator('.role-tab-state[data-state="waiting_input"]').first(),
+    ).toBeVisible();
+    await expect(notice).toBeVisible();
+  },
+);

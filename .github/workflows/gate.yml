@@ -52,7 +52,7 @@ on:
         description: One shard of a browser job, or the whole job
         type: choice
         default: all
-        options: [all, "1", "2", "3", "4", "5", "6", "7"]
+        options: [all, "1", "2", "3", "4", "5", "6", "7", "8"]
       # GitHub can drop a scheduled run when it is busy. This input starts the
       # same run by hand; scripts/ci/lane.mjs takes it on main only.
       night:
@@ -237,7 +237,7 @@ jobs:
   # whole job takes every shard, as the full lane does: one job with all the
   # cases does not end within a shard's limit. A capture stays one job.
   browser-webkit:
-    name: Browser e2e (WebKit)${{ matrix.shard != 'all' && format(' shard {0}/7', matrix.shard) || '' }}
+    name: Browser e2e (WebKit)${{ matrix.shard != 'all' && format(' shard {0}/8', matrix.shard) || '' }}
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
@@ -252,10 +252,10 @@ jobs:
         shard: >-
           ${{ fromJSON((needs.plan.outputs.lane == 'full' ||
           (needs.plan.outputs.job == 'browser-webkit' && needs.plan.outputs.shards == '["all"]')) &&
-          '["1","2","3","4","5","6","7"]' || needs.plan.outputs.shards) }}
+          '["1","2","3","4","5","6","7","8"]' || needs.plan.outputs.shards) }}
     env:
       PLAYWRIGHT_PROJECT: webkit
-      ADE_BROWSER_SHARD_TOTAL: "7"
+      ADE_BROWSER_SHARD_TOTAL: "8"
       ADE_BROWSER_MINUTES: "15"
       # The pinned Playwright container, as on the maintainers' machines, under Docker here.
       ADE_PLAYWRIGHT_CONTAINER: "1"

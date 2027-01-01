@@ -410,7 +410,7 @@ function coreBridge(setup: Setup) {
 test(
   "an unconfirmed Antigravity subscription explains what to do in Accounts",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });

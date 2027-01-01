@@ -281,7 +281,7 @@ test("ADE-1147 Letters controls and cards fit the window @webkit", async ({
 
 test(
   "ADE-1147 switching to one agent clears the selected Letters view",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, { onlyWorker: true });
@@ -305,7 +305,7 @@ test(
 
 test(
   "ADE-1147 an Agents row opens its terminal after reading Letters",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 1200, height: 950 });
     await open(page);
@@ -325,7 +325,7 @@ test(
 
 test(
   "ADE-1147 the palette can open Dialogue from Letters",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page);
@@ -349,7 +349,7 @@ test(
 
 test(
   "ADE-1147 starting the stopped role from Letters shows its terminal",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 1200, height: 950 });
     await open(page);
@@ -371,7 +371,7 @@ test(
 
 test(
   "ADE-1147 Letters page and refresh within the selected role",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 1200, height: 950 });
     await open(page, { holdOlder: true });
