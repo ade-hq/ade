@@ -923,6 +923,66 @@ async fn a_paused_project_keeps_the_held_task_and_starts_it_after_the_pause() {
     assert_no_child_task(launches.try_iter());
 }
 
+/// Event: an editor empties the policy file and fills it again in place while a Codex start is
+/// held. The start waits with the reason shown, starts nothing while the file cannot be read, and
+/// goes on by itself once it can (ADE-1230).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_file_that_cannot_be_read_keeps_the_held_task_and_starts_it_once_it_can() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (launches, questions) = hook_program(&core, 0);
+    let service = core.service();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let (task, mut args) = start_request(&mut owner, &project, &account).await;
+    args["by_plan"] = json!(true);
+    args.as_object_mut().unwrap().remove("account_id");
+    let op = Uuid::now_v7();
+    let before = task_assignments(&mut owner, &task).await;
+    assert_hold(&owner.mutation("agent.start", args, op).await);
+    core.write_pick_policy("");
+    let blocker = wait_blocker(&core, op, "invalid_pick_policy").await;
+    assert_eq!(blocker["retryable"], true, "{blocker}");
+    assert_ne!(held_starts(&mut owner).await[0]["state"], "reorder");
+    assert_eq!(task_assignments(&mut owner, &task).await, before);
+    assert_no_child_task(launches.try_iter());
+    let (first_pass, next) = service.pty.test_codex_task_attempt(op).unwrap();
+    assert!(
+        next.unwrap()
+            .saturating_duration_since(std::time::Instant::now())
+            > Duration::from_secs(25)
+    );
+
+    // The file stays broken for another look: the same reason, and still nothing starts.
+    save_hook_approval(&account, CURRENT_HASH, true);
+    service.pty.test_retry_codex_task_start(op);
+    wait(
+        "the held order looks at the broken file again and schedules the next look",
+        || {
+            let (passes, next) = service.pty.test_codex_task_attempt(op)?;
+            (passes > first_pass && next.is_some()).then_some(())
+        },
+    )
+    .await;
+    let blocker = wait_blocker(&core, op, "invalid_pick_policy").await;
+    assert_eq!(blocker["retryable"], true, "{blocker}");
+    assert_ne!(held_starts(&mut owner).await[0]["state"], "reorder");
+    assert_eq!(questions.load(Ordering::SeqCst), 0);
+    assert_eq!(task_assignments(&mut owner, &task).await, before);
+    assert_no_child_task(launches.try_iter());
+
+    let release = crate::pick::ActivePolicy::release();
+    core.write_pick_policy(&serde_json::to_string(&*release).unwrap());
+    service.pty.test_retry_codex_task_start(op);
+    wait("the held task starts once the file can be read", || {
+        launches.try_iter().find(task_launch)
+    })
+    .await;
+    assert_eq!(held_starts(&mut owner).await, json!([]));
+    assert_no_child_task(launches.try_iter());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_account_on_hold_keeps_its_order_without_a_hook_question() {
     let core = Core::start(FakeContainment::Cgroup);

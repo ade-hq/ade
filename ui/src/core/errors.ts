@@ -317,6 +317,15 @@ export type ErrorTexts = (
   details: Record<string, unknown>,
 ) => string | undefined;
 
+/**
+ * The words of a held Codex start's own row for its blocker (ADE-1230). They say that the start
+ * waits, so a refused first Start never gets them.
+ */
+export const heldStartText: ErrorTexts = (_code, details) =>
+  details.reason === "invalid_pick_policy"
+    ? strings.waiting.codexStarts.policyUnread
+    : undefined;
+
 export function describeError(
   error: unknown,
   plain = false,

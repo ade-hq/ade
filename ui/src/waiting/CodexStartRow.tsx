@@ -1,4 +1,5 @@
 import { Show, createSignal } from "solid-js";
+import { heldStartText } from "../core/errors";
 import { ErrorMessage } from "../core/parts";
 import { CoreError, prepareOperation } from "../ipc/client";
 import { ShieldIcon } from "../shell/icons";
@@ -147,7 +148,13 @@ export function CodexStartActions(props: {
     >
       <Show when={note()}>{(said) => <p>{said()}</p>}</Show>
       <Show when={otherBlocker()}>
-        {(cause) => <ErrorMessage error={new CoreError(cause())} plain />}
+        {(cause) => (
+          <ErrorMessage
+            error={new CoreError(cause())}
+            plain
+            texts={reordering() ? undefined : heldStartText}
+          />
+        )}
       </Show>
       <Show when={reordering() && paymentChanged()}>
         <p>{text.reorderPayment}</p>

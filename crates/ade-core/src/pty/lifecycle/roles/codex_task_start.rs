@@ -404,6 +404,8 @@ impl ReleaseRetry {
     fn for_failure(cause: &Failure, account: Option<&str>) -> Option<Self> {
         match cause.details.get("reason").and_then(Value::as_str) {
             Some(super::super::managed_plan::PAUSED | "account_held") => Some(Self::WhileHeld),
+            // A policy file caught half saved reads again on the next look (ADE-1230).
+            Some(crate::pick::PolicyError::CODE) => Some(Self::WhileHeld),
             Some("codex_hook_payment_changed" | "unknown_limit_offer_changed") => None,
             Some("sign_in_check") => Some(Self::LimitReading),
             Some(reason) if unread_limit(reason) => Some(Self::LimitReading),
