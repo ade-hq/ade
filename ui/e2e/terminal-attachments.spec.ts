@@ -20,6 +20,7 @@ type Setup = FixtureBuild & {
   roles: typeof roles;
   epoch: string;
   screenLabel?: string;
+  attachments?: boolean;
 };
 
 function bridge(setup: Setup) {
@@ -214,7 +215,11 @@ function bridge(setup: Setup) {
             protocol: 1,
             core,
             limits,
-            features: ["agents", "accounts", "attachments"],
+            features: [
+              "agents",
+              "accounts",
+              ...(setup.attachments === false ? [] : ["attachments"]),
+            ],
             principal: { kind: "owner", via: "peer" },
             grants: [{ ops: ["*"], scope: { kind: "all" } }],
           });
@@ -344,6 +349,7 @@ async function open(
   page: Page,
   language: "en" | "ru",
   mode: "codex" | "claude_code" | "shell" | "managed" = "codex",
+  attachments = true,
 ) {
   const base = terminals[0]!;
   const client = mode === "codex" ? "codex" : "claude_code";
@@ -355,6 +361,7 @@ async function open(
   await addCoreBridge(page, bridge, {
     project: teamProject,
     epoch,
+    attachments,
     terminal: {
       ...base,
       state: "running",
@@ -765,4 +772,38 @@ test("Claude Code terminal inserts a photo into the draft @webkit", async ({
       await page.close();
     });
   }
+});
+
+test("an idle Claude Code tab keeps its terminal height when Attach is offered", async ({
+  context,
+}) => {
+  const heights: Record<"plain" | "offered", Record<string, number>> = {
+    plain: {},
+    offered: {},
+  };
+  for (const [width, height] of [
+    [800, 600],
+    [1440, 900],
+  ] as const) {
+    for (const state of ["plain", "offered"] as const) {
+      const page = await context.newPage();
+      await page.setViewportSize({ width, height });
+      await open(page, "en", "claude_code", state === "offered");
+      const attach = page.getByRole("button", {
+        name: copy.en.attach,
+        exact: true,
+      });
+      if (state === "offered") await expect(attach).toBeEnabled();
+      else await expect(attach).toHaveCount(0);
+      await page.evaluate(() => document.fonts.ready);
+      const box = await page
+        .locator(".project-terminals .terminal-screen")
+        .boundingBox();
+      if (!box) throw new Error("Missing terminal box");
+      heights[state][`${width}x${height}`] = box.height;
+      await page.close();
+    }
+  }
+  console.log(`ADE-1206 terminal heights: ${JSON.stringify(heights)}`);
+  expect(heights.offered).toEqual(heights.plain);
 });
