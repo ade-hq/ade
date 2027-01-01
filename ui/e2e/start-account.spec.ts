@@ -7397,6 +7397,7 @@ test(
   "ADE-1092 a stopped role keeps Start fixed as its limit appears and resets at 390",
   { annotation: stoppedPayerEngines },
   async ({ page }) => {
+    await addLateAnswers(page);
     const { active, spare } = moveCheckReviewScene();
     const current = { ...active, label: own.label, limits: null };
     const terminal = legacyStopped(true);

@@ -2586,9 +2586,15 @@ test.describe("role menu during a state change", () => {
     },
   ] as const;
 
-  for (const width of [390, 1440]) {
+  for (const { width, terminals } of [
+    { width: 390, terminals: false },
+    { width: 1440, terminals: false },
+    { width: 390, terminals: true },
+  ]) {
     for (const scenario of scenarios) {
-      test(`${scenario.name} at ${width}px`, async ({ page }, info) => {
+      if (terminals && scenario.outcome !== "disclose") continue;
+      const view = terminals ? " on the Terminals tab" : "";
+      test(`${scenario.name} at ${width}px${view}`, async ({ page }, info) => {
         await page.setViewportSize({
           width,
           height: width === 390 ? 844 : 900,
@@ -2603,10 +2609,15 @@ test.describe("role menu during a state change", () => {
             ? { accounts: [subscription], resolvesDefault: true }
             : {}),
         });
-        await page.goto(`/?project=${projectId}`);
-        const header = page
-          .getByRole("region", { name: "Агент проекта" })
-          .getByRole("region", { name: "Агент", exact: true });
+        const tab = terminals ? `&tab=terminals&terminal=${terminalId}` : "";
+        await page.goto(`/?project=${projectId}${tab}`);
+        const agent = terminals
+          ? page
+          : page.getByRole("region", { name: "Агент проекта" });
+        const header = agent.getByRole("region", {
+          name: "Агент",
+          exact: true,
+        });
         const more = header.getByRole("button", { name: "Ещё действия" });
         const menu = header.getByRole("group", { name: "Ещё действия" });
         const resume = menu.getByRole("button", {
@@ -2727,7 +2738,8 @@ test.describe("role menu during a state change", () => {
           scenario.outcome === "disabled" ? "true" : "false",
         );
         if (scenario.outcome === "disclose") {
-          const start = header.getByRole("button", {
+          const card = terminals ? page.locator(".stopped-role") : header;
+          const start = card.getByRole("button", {
             name: "Перезапустить с новой сессией",
             exact: true,
           });

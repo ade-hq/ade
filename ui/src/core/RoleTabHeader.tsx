@@ -841,7 +841,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
     confirmationBlock() === "checking" &&
     (confirmFocused() || (!checkingPayer() && !confirmationBusy()));
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
-    if (confirmationBlock()) return;
+    if (blurredPress() || confirmationBlock()) return;
     if (action.here?.() === false) {
       setPending(undefined);
       return;
@@ -3867,11 +3867,12 @@ function createRoleTab(props: RoleTabHeaderProps) {
             onFocus={() => setConfirmFocused(true)}
             onBlur={() => setConfirmFocused(false)}
             onKeyDown={(event) => {
-              if (
-                keepConfirmFocus() &&
-                (event.key === "Enter" || event.key === " ")
-              )
-                event.preventDefault();
+              if (keepConfirmFocus()) {
+                if (event.key === "Enter" || event.key === " ")
+                  event.preventDefault();
+              } else {
+                press.key(event);
+              }
             }}
             onClick={() => confirm(action())}
           >
@@ -3923,16 +3924,48 @@ function createRoleTab(props: RoleTabHeaderProps) {
     (session === "resume" ? resumeReason() : busyReason()) ??
     naming(session, true) ??
     (awaitingAccount(session) ? strings.accounts.plan.checking : undefined);
-  const focusStoppedStart = (session: LaunchSession) => {
+  const showStoppedStart = (session: LaunchSession) => {
     setPaletteStart({
       terminal: props.terminal.id,
       generation: props.terminal.generation,
       session,
     });
     if (!props.single && !props.stoppedStartMount) props.onScreen?.();
+  };
+  const focusStoppedStart = (session: LaunchSession) => {
+    showStoppedStart(session);
     const active = expectArrival({ target: () => startButton });
     onSettled(() => {
       if (active()) focusQuietly(startButton, { preventScroll: true });
+    });
+  };
+  let menuFocus: AbortController | undefined;
+  onCleanup(() => menuFocus?.abort());
+  const focusStartAfterMenu = (session: LaunchSession) => {
+    menuFocus?.abort();
+    const focus = new AbortController();
+    menuFocus = focus;
+    const cancel = () => focus.abort();
+    window.addEventListener("pointerdown", cancel, {
+      capture: true,
+      signal: focus.signal,
+    });
+    window.addEventListener("keydown", cancel, {
+      capture: true,
+      signal: focus.signal,
+    });
+    window.addEventListener("blur", cancel, { signal: focus.signal });
+    closeMenu();
+    showStoppedStart(session);
+    onSettled(() => {
+      if (focus.signal.aborted) return;
+      focus.abort();
+      if (
+        !menuOpen() &&
+        paletteSession() === session &&
+        startButton?.isConnected
+      )
+        focusQuietly(startButton, { preventScroll: true });
     });
   };
   const runMenuStart = (
@@ -3957,8 +3990,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
       const wasRunning =
         pressed?.running ?? (gesture.opening === menu() && gesture.running);
       if (wasRunning && (!pressed?.account || !pressed.payer)) {
-        closeMenu();
-        focusStoppedStart(session);
+        focusStartAfterMenu(session);
         return;
       }
       const sameTerms = pressed
@@ -3985,8 +4017,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
           pressed.payer === requestedAccount;
       }
       if (!disclosed) {
-        closeMenu();
-        focusStoppedStart(session);
+        focusStartAfterMenu(session);
         return;
       }
     }
