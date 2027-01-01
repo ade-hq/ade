@@ -791,6 +791,66 @@ impl Manager {
         self.choose_at_boundary(service, store, terminal_id, generation, boundary, false)
     }
 
+    /// Automatic work waits at the start bound for this generation of an idle agent. Where the project
+    /// moves and the plan names another account now, the agent's gates are checked with the word
+    /// that the gate may stop it at rest; the gate's own move follows the stop. With no account the
+    /// agent stays up and the work waits.
+    pub(super) fn move_off_start_bound(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        (role, generation): (&str, u64),
+    ) {
+        let look = || -> Result<Option<(String, String)>> {
+            let (plan, role, row, source) = {
+                let db = store.lock().expect("store poisoned");
+                let role = live_role(&db, role)?;
+                let row = role_terminal(&db, &role)?;
+                if row.generation != generation || row.closed_at.is_some() {
+                    return Ok(None);
+                }
+                let Some(plan) = managed_plan::read_for_move(&db, &role.project_id)?
+                    .filter(|plan| plan.plan.auto_move)
+                else {
+                    return Ok(None);
+                };
+                let Some(source) = db
+                    .claude_account(&row.id, generation)
+                    .map_err(store_failure)?
+                else {
+                    return Ok(None);
+                };
+                (plan, role, row, source)
+            };
+            let from = source.account_id.as_str();
+            managed_plan::at_limit(service, store, &plan, &role, source.client, from)?.look(
+                service,
+                store,
+                plan,
+                row.cwd_canonical.as_path(),
+                from,
+            )?;
+            Ok(Some((row.id, source.account_id)))
+        };
+        match look() {
+            Ok(Some((tab, account))) => {
+                let Some(process) = self
+                    .get(&tab)
+                    .and_then(|session| session.running())
+                    .filter(|process| process.generation == generation)
+                else {
+                    return;
+                };
+                process
+                    .start_bound_move
+                    .store(true, std::sync::atomic::Ordering::Release);
+                self.check_gates(service, super::gates::GateScope::Account(account));
+            }
+            Ok(None) => {}
+            Err(_) => service.trace("account.start_bound_successor_unavailable"),
+        }
+    }
+
     pub(crate) fn move_after_gate_restart(
         &self,
         service: &Arc<Service>,
@@ -878,6 +938,7 @@ impl Manager {
             let mut plan = managed_plan::read(&db, &role.project_id)?;
             if at_limit
                 && (recorded == Some(LimitGateKind::ProjectThreshold)
+                    || recorded == Some(LimitGateKind::StartBound)
                     || recorded == Some(LimitGateKind::VendorLimit) && plan.is_none())
             {
                 plan = managed_plan::read_for_move(&db, &role.project_id)?;
@@ -921,34 +982,41 @@ impl Manager {
         if at_limit {
             excluded.insert(source.account_id.clone());
         }
-        let trust_pending: BTreeSet<_> = managed_plan::needing_person(service, store, &plan)?
-            .into_iter()
-            .collect();
-        excluded.extend(trust_pending.iter().cloned());
-        let (kind, review) = managed_plan::active_route(store, &role)?;
-        let (asked, mut request) = {
-            let db = store.lock().expect("store poisoned");
-            let from = source.account_id.as_str();
-            let mut request = match &boundary {
-                ManagedBoundary::Gate(_) => managed_plan::successor(&db, &role, kind, from)?,
-                ManagedBoundary::Failback { checked_return, .. } => {
-                    let to = (checked_return.account.as_str(), checked_return.left);
-                    let back = managed_plan::failback(&db, &plan, &role, kind, from, to)?;
-                    let Some((request, others)) = back else {
-                        return Ok(false);
-                    };
-                    excluded.extend(others);
-                    request
-                }
-            };
-            if plan.source == crate::store::account_plan::AccountPlanSource::Legacy
-                && let crate::pick::Intent::Successor(successor) = &mut request.intent
-            {
-                successor.client = Some(binding.client);
+        let from = source.account_id.as_str();
+        let (trust_pending, review, asked, mut request) = match &boundary {
+            ManagedBoundary::Gate(_) => {
+                let question =
+                    managed_plan::at_limit(service, store, &plan, &role, binding.client, from)?;
+                (
+                    question.trust_pending,
+                    question.review,
+                    question.asked,
+                    question.request,
+                )
             }
-            let asked = managed_plan::history::Asked::core(&db, &role)?;
-            (asked, request)
+            ManagedBoundary::Failback { checked_return, .. } => {
+                let trust_pending: BTreeSet<_> =
+                    managed_plan::needing_person(service, store, &plan)?
+                        .into_iter()
+                        .collect();
+                let (kind, review) = managed_plan::active_route(store, &role)?;
+                let db = store.lock().expect("store poisoned");
+                let to = (checked_return.account.as_str(), checked_return.left);
+                let back = managed_plan::failback(&db, &plan, &role, kind, from, to)?;
+                let Some((mut request, others)) = back else {
+                    return Ok(false);
+                };
+                excluded.extend(others);
+                if plan.source == crate::store::account_plan::AccountPlanSource::Legacy
+                    && let crate::pick::Intent::Successor(successor) = &mut request.intent
+                {
+                    successor.client = Some(binding.client);
+                }
+                let asked = managed_plan::history::Asked::core(&db, &role)?;
+                (trust_pending, review, asked, request)
+            }
         };
+        excluded.extend(trust_pending.iter().cloned());
         // Left out after the choice, since the client did not say who is signed in. `true`: it gets
         // no more than one further question.
         let mut silent = BTreeMap::new();

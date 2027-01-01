@@ -235,7 +235,10 @@ fn recover_one(
             let label = label.as_deref();
             let why = match stop {
                 GateContinuationStop::Limit(stop) => {
-                    let percent = if stop.gate == LimitGateKind::ProjectThreshold {
+                    let percent = if matches!(
+                        stop.gate,
+                        LimitGateKind::ProjectThreshold | LimitGateKind::StartBound
+                    ) {
                         stop.percent.unwrap_or(stop.limit_percent)
                     } else {
                         stop.limit_percent

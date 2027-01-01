@@ -299,12 +299,11 @@ impl Terminal {
     }
 
     pub(crate) fn stopped_at_limit_with(&self, binding: &super::agents::AdapterBinding) -> bool {
-        use super::accounts::LimitGateKind::{ProjectThreshold, VendorLimit};
+        use super::accounts::LimitGateKind::{ProjectThreshold, StartBound, VendorLimit};
         matches!(self.state, State::Exited | State::Lost)
-            && binding
-                .gate_stop
-                .as_ref()
-                .is_some_and(|stop| matches!(stop.gate, VendorLimit | ProjectThreshold))
+            && binding.gate_stop.as_ref().is_some_and(|stop| {
+                matches!(stop.gate, VendorLimit | ProjectThreshold | StartBound)
+            })
     }
 }
 

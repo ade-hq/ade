@@ -261,9 +261,17 @@ impl Manager {
                             again_at: tried_at + retry(ROOM_AGAIN_AFTER[step]),
                         },
                     );
+                    let at_start_bound = entry.idle_input.is_some() && held_at_start_bound(&error);
                     let mut store = shared.lock().expect("store poisoned");
                     if wait_for_room(service, &mut store, &entry, error).is_err() {
                         service.trace("dispatch_queue.settlement_failed");
+                    }
+                    drop(store);
+                    // A project that moves moves first: the idle agent goes to another account of
+                    // the plan, and the entry follows it there.
+                    if at_start_bound {
+                        let agent = (entry.view.target_role_id.as_str(), entry.target_generation);
+                        self.move_off_start_bound(service, &shared, agent);
                     }
                     continue;
                 }
@@ -1079,6 +1087,31 @@ fn held_by_limit(entry: &QueuedDispatch, error: &tasks::TaskFault) -> bool {
                 .is_some_and(|reason| {
                     reason == start_bound::REACHED || reason == "project_threshold_reached"
                 })
+}
+
+fn held_at_start_bound(error: &tasks::TaskFault) -> bool {
+    error.code == ErrorCode::AccountUnusable
+        && error.details.get("reason").and_then(Value::as_str) == Some(start_bound::REACHED)
+}
+
+/// Whether automatic work waits in the queue at the start bound for this generation of the role,
+/// which stood idle when the work was given.
+pub(super) fn waits_at_start_bound(store: &Store, role: &str, generation: u64) -> Result<bool> {
+    for id in store.queued_dispatch_ids().map_err(store_failure)? {
+        let Some(entry) = store.queued_dispatch(&id).map_err(store_failure)? else {
+            continue;
+        };
+        if entry.view.target_role_id == role
+            && entry.target_generation == generation
+            && entry.idle_input.is_some()
+            && entry.view.reason != Some(TaskDispatchQueueReason::StoppedByPerson)
+            && automatic_work(&entry) == StartBound::AutomaticWork
+            && entry.view.error.as_ref().is_some_and(held_at_start_bound)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the entry keeps the start bound: a person's own dispatch goes on to the vendor's stop.

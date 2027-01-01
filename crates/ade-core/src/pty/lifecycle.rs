@@ -1312,6 +1312,7 @@ impl Manager {
             mail_wake: Default::default(),
             payer: Default::default(),
             gate_pending: false.into(),
+            start_bound_move: false.into(),
             returns: Mutex::default(),
             end_started: false.into(),
             ending: Mutex::default(),

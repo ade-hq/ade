@@ -249,6 +249,7 @@ impl Check {
             (GateKind::ProjectThreshold, LimitGateState::At) => Some("project_threshold_reached"),
             (GateKind::VendorLimit, LimitGateState::At) => Some("vendor_limit_reached"),
             (GateKind::VendorLimit, LimitGateState::Unknown) => Some(VENDOR_UNKNOWN),
+            (GateKind::StartBound, LimitGateState::At) => Some(start_bound::REACHED),
             _ => None,
         }
     }

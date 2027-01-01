@@ -1013,6 +1013,27 @@ impl Manager {
                 // move and the response to the person even if the last numeric reading was lower.
                 checks.retain(|check| check.kind != LimitGateKind::ProjectThreshold);
             }
+            // The queue has found another account for automatic work that waits at the start bound
+            // for this agent. A command of the agent's own holds the stop, so the move says nothing.
+            if process
+                .start_bound_move
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+                && !removed
+                && let Some(row) = &account
+                && let Some(held) = gate::start_bound::held(service, row, at)
+                && super::queued_dispatch::waits_at_start_bound(&store, &role, target.generation)?
+                && super::managed_plan::read_for_move(&store, &target.project)?
+                    .is_some_and(|plan| plan.plan.auto_move)
+                && adapter.as_ref().is_some_and(|adapter| {
+                    process.work_since(service, adapter, &session.id).is_none()
+                })
+            {
+                checks.push(gate::Check {
+                    kind: LimitGateKind::StartBound,
+                    limit: held.limit,
+                    gate: held.gate,
+                });
+            }
             let threshold = checks
                 .iter()
                 .find(|check| check.kind == LimitGateKind::ProjectThreshold)
@@ -1136,7 +1157,7 @@ impl Manager {
                                 .store(true, std::sync::atomic::Ordering::Release);
                         }
                         let move_plan = match check.as_ref().map(|check| check.kind) {
-                            Some(LimitGateKind::ProjectThreshold) => {
+                            Some(LimitGateKind::ProjectThreshold | LimitGateKind::StartBound) => {
                                 super::managed_plan::read_for_move(&store, &target.project)?
                             }
                             Some(LimitGateKind::VendorLimit) if plan.is_none() => {

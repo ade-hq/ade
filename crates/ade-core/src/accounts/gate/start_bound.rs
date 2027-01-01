@@ -10,6 +10,7 @@ use super::{
     threshold, timestamp, unmeasured, used_up,
 };
 use crate::{
+    accounts::limits::Policy,
     ipc::error,
     pick::Purpose,
     supervisor::Service,
@@ -41,6 +42,11 @@ pub(crate) struct Held {
 /// `Room` decides with the proof of this very moment that the vendor charges no extra, and the
 /// bound on the record is the one it decided by.
 pub(crate) fn held(service: &Service, row: &AccountRecord, at: i64) -> Option<Held> {
+    held_under(&service.accounts.limits, row, at)
+}
+
+/// The same by the settings alone, for a reader that has no service at hand.
+pub(crate) fn held_under(limits: &Policy, row: &AccountRecord, at: i64) -> Option<Held> {
     let account = &row.account;
     if account.kind != AccountKind::Subscription
         || account.payer() == Payer::Key
@@ -49,7 +55,6 @@ pub(crate) fn held(service: &Service, row: &AccountRecord, at: i64) -> Option<He
     {
         return None;
     }
-    let limits = &service.accounts.limits;
     let reading = account
         .limits
         .as_ref()

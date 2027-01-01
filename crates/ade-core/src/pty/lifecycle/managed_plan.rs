@@ -167,7 +167,7 @@ pub(super) fn source_blocked(
     {
         return Ok(true);
     }
-    if stop_stands(store, project, stop, &row, service.accounts.limits.fresh_ms)? {
+    if stop_stands(store, project, stop, &row, &service.accounts.limits)? {
         return Ok(true);
     }
     let fresh_ms = service.accounts.limits.fresh_ms;
@@ -182,8 +182,9 @@ fn stop_stands(
     project: &str,
     (terminal, generation): (&str, u64),
     row: &AccountRecord,
-    fresh_ms: i64,
+    limits: &crate::accounts::limits::Policy,
 ) -> Result<bool> {
+    let fresh_ms = limits.fresh_ms;
     let adapter = store
         .claude_generation(terminal, generation)
         .map_err(store_failure)?;
@@ -195,12 +196,38 @@ fn stop_stands(
             .map(|check| check.is_some())
             .map_err(store_failure);
     }
+    // The start bound is asked again, with the proof of this moment that lifts or keeps it.
+    if stop.gate == gate::GateKind::StartBound {
+        return Ok(gate::start_bound::held_under(limits, row, now()).is_some());
+    }
     let reset = stop.resets_at.as_deref().and_then(parse_limit_timestamp);
     if reset.is_none_or(|reset| reset <= now()) {
         return Ok(false);
     }
     let since = since_stop(store, project, (terminal, generation), &stop, row);
     Ok(since.map_err(store_failure)? == SinceStop::Nothing)
+}
+
+/// Whether the account of an agent stopped at the start bound was asked after its stop, at `ended`,
+/// and stands below the bound now.
+pub(crate) fn room_at_start_bound(
+    service: &Service,
+    store: &Store,
+    ended: Option<i64>,
+    account: &str,
+) -> std::result::Result<bool, StoreError> {
+    let Some(row) = store.account(account)? else {
+        return Ok(false);
+    };
+    let Some(reading) = &row.account.limits else {
+        return Ok(false);
+    };
+    let asked = store.limit_evidence_at(account, reading)?;
+    if asked.zip(ended).is_none_or(|(asked, ended)| asked <= ended) {
+        return Ok(false);
+    }
+    let at = now();
+    Ok(gate::used_up(&row, at).is_none() && gate::start_bound::held(service, &row, at).is_none())
 }
 
 /// What has come since a stop that could lift its limit before the reset.
@@ -1630,6 +1657,68 @@ pub(super) fn active_route(
 
 /// The plan's accounts an unattended change of account passes over: the new session would stop at
 /// Codex's question, or run unseen, with nobody there.
+/// What a limit asks the plan for the agent that it holds on an account: a permitted account with
+/// room under the move bound and a known payer. The stop at a gate and the look before a stop at
+/// the start bound build the question here, so both ask the same.
+pub(super) struct AtLimit {
+    /// Accounts that wait for a person's word, which no choice of adehq's own takes.
+    pub(super) trust_pending: BTreeSet<String>,
+    pub(super) review: Option<pick::ReviewInput>,
+    pub(super) request: pick::Request,
+    pub(super) asked: Asked,
+}
+
+pub(super) fn at_limit(
+    service: &Service,
+    db: &SharedStore,
+    plan: &EffectiveAccountPlan,
+    role: &AdapterRole,
+    client: AccountClient,
+    from: &str,
+) -> Result<AtLimit> {
+    let trust_pending = needing_person(service, db, plan)?.into_iter().collect();
+    let (kind, review) = active_route(db, role)?;
+    let store = db.lock().expect("store poisoned");
+    let mut request = successor(&store, role, kind, from)?;
+    if plan.source == AccountPlanSource::Legacy
+        && let pick::Intent::Successor(successor) = &mut request.intent
+    {
+        successor.client = Some(client);
+    }
+    let asked = Asked::core(&store, role)?;
+    Ok(AtLimit {
+        trust_pending,
+        review,
+        request,
+        asked,
+    })
+}
+
+impl AtLimit {
+    /// The plan's first choice, with nothing stopped and nothing moved.
+    pub(super) fn look(
+        self,
+        service: &Service,
+        db: &SharedStore,
+        plan: EffectiveAccountPlan,
+        cwd: &Path,
+        from: &str,
+    ) -> Result<Pick> {
+        let mut excluded = self.trust_pending;
+        excluded.insert(from.to_owned());
+        let mut billing = MoveBilling::new();
+        choose(
+            service,
+            db,
+            plan,
+            self.request,
+            self.review,
+            cwd,
+            (excluded, Some(self.asked), &mut billing),
+        )
+    }
+}
+
 pub(super) fn needing_person(
     service: &Service,
     db: &SharedStore,

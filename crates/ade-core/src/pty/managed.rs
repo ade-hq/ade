@@ -831,6 +831,7 @@ mod tests {
             mail_wake: Default::default(),
             payer: Default::default(),
             gate_pending: false.into(),
+            start_bound_move: false.into(),
             end_started: false.into(),
             returns: Mutex::default(),
             ending: Mutex::default(),
