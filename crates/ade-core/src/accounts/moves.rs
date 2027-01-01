@@ -1036,6 +1036,22 @@ impl Service {
         .map(|plan| (live, plan))
     }
 
+    /// Check the static route without pre-judging the charge question on this press.
+    pub(crate) fn pressed_codex_billing_verified(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+    ) -> bool {
+        let mut route = row.clone();
+        route.account.overage = AccountOverage::None;
+        let billing = BillingCheck {
+            env,
+            codex_openai_thread: true,
+        };
+        self.move_billing_verified(&route, cwd, billing)
+    }
+
     /// Prove the Codex payer before the gate checks charges. The result says whether the payer
     /// was already the saved one when the question began, even if the answer just replaced it.
     pub(crate) fn check_pressed_own_codex_payer(
@@ -1045,14 +1061,7 @@ impl Service {
         env: &Environment,
         until: Instant,
     ) -> std::result::Result<bool, RouteFailure> {
-        // Check the static route without pre-judging the charge question on this press.
-        let mut route = row.clone();
-        route.account.overage = AccountOverage::None;
-        let billing = BillingCheck {
-            env,
-            codex_openai_thread: true,
-        };
-        if !self.move_billing_verified(&route, cwd, billing) {
+        if !self.pressed_codex_billing_verified(row, cwd, env) {
             return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
         }
         let live = self

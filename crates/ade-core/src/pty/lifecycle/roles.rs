@@ -2075,7 +2075,11 @@ impl Manager {
                     }
                     loop {
                         unchecked = unchecked_account(&store)?;
-                        if asker != super::managed_plan::Asker::Person {
+                        // Confirmations check the shown account and payer in plan_launch
+                        // before asking its limits.
+                        if gates.confirmation_pointer().is_some()
+                            || asker != super::managed_plan::Asker::Person
+                        {
                             break;
                         }
                         let Some(target) = pressed_charges.unchecked_target(

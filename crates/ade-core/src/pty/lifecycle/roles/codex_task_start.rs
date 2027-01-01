@@ -349,6 +349,12 @@ fn check_live_payment(
         let proof = route::ConfirmedPayer::new(&db, row.clone());
         (row, cwd, proof)
     };
+    if start.args.confirm_full_limit.is_some() || start.args.confirm_unknown_limit.is_some() {
+        let env = super::super::moves::billing_environment(service, AccountClient::Codex)?;
+        if !service.pressed_codex_billing_verified(&row, cwd.as_path(), &env) {
+            return Err(payment_changed(Some(account)));
+        }
+    }
     let answer = service.held_codex_payer_matches(&row, cwd.as_path());
     let db = store.lock().expect("store poisoned");
     check_payment(service, &db, start)?;
