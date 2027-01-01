@@ -3104,7 +3104,6 @@ enum ConsentChange {
     Plan,
     Key,
     Silent,
-    AlreadySaved,
 }
 
 async fn refuse_codex_yes(
@@ -3116,7 +3115,7 @@ async fn refuse_codex_yes(
     let offer = case.offer(&offered, limit);
     let yes = case.yes(limit, &offer);
     match change {
-        ConsentChange::Identity | ConsentChange::AlreadySaved => {
+        ConsentChange::Identity => {
             consent_codex_sign_in(&case.account, CONSENT_OTHER, "plus");
         }
         ConsentChange::Plan => consent_codex_sign_in(&case.account, CONSENT_ORIGINAL, "pro"),
@@ -3126,15 +3125,6 @@ async fn refuse_codex_yes(
         )
         .unwrap(),
         ConsentChange::Silent => fs::write(case.account.home.join(TELLS_NO_PAYER), []).unwrap(),
-    }
-    if matches!(change, ConsentChange::AlreadySaved) {
-        case.check_sign_in(CONSENT_OTHER).await;
-        assert!(
-            full_yes_account(&case.core, &case.account)
-                .account
-                .limits
-                .is_none()
-        );
     }
     let (payer, quota) = case.requests();
     let refused = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
@@ -3156,12 +3146,10 @@ async fn refuse_codex_yes(
     assert_eq!(error["code"], code, "{refused}");
     assert_eq!(details["reason"], reason, "{refused}");
     assert_eq!(case.requests().1, quota, "quota reads on the old yes");
-    if !matches!(change, ConsentChange::AlreadySaved) {
-        assert_eq!(case.requests().0 - payer, 1, "payer checks on the old yes");
-    }
+    assert_eq!(case.requests().0 - payer, 1, "payer checks on the old yes");
     let row = full_yes_account(&case.core, &case.account);
     match change {
-        ConsentChange::Identity | ConsentChange::AlreadySaved => {
+        ConsentChange::Identity => {
             assert_eq!(row.account.sign_in.identity.as_deref(), Some(CONSENT_OTHER));
             assert!(
                 row.account.limits.is_none(),
@@ -3195,6 +3183,61 @@ async fn refuse_codex_yes(
         }
     }
     offer
+}
+
+async fn already_saved_codex_yes(road: ConsentRoad, limit: ConsentLimit) {
+    let mut case = ConsentCase::codex(road, limit).await;
+    let offered = case.plain_press().await;
+    let offer = case.offer(&offered, limit);
+    let yes = case.yes(limit, &offer);
+
+    consent_codex_sign_in(&case.account, CONSENT_OTHER, "plus");
+    case.check_sign_in(CONSENT_OTHER).await;
+    assert!(
+        full_yes_account(&case.core, &case.account)
+            .account
+            .limits
+            .is_none()
+    );
+
+    let (payer_before, quota_before) = case.requests();
+    let refused = case.owner.mutation(case.op, yes, Uuid::now_v7()).await;
+    let (payer_after, quota_after) = case.requests();
+    let details = &refused["error"]["details"];
+    let replacement = &details[limit.field()];
+    eprintln!(
+        "change_already_saved {}: {}",
+        limit.field(),
+        json!({
+            "old": {
+                "read_at": offer["read_at"], "offer_id": offer["offer_id"],
+                "may_charge_extra": offer["may_charge_extra"],
+            },
+            "new": {
+                "read_at": replacement["read_at"], "offer_id": replacement["offer_id"],
+                "may_charge_extra": replacement["may_charge_extra"],
+            },
+            "payer_reads": payer_after - payer_before,
+            "quota_reads": quota_after - quota_before,
+        })
+    );
+
+    let replacement = case.offer(&refused, limit);
+    assert_eq!(refused["error"]["code"], "account_unusable", "{refused}");
+    let reason = match limit {
+        ConsentLimit::Full => "vendor_limit_reached",
+        ConsentLimit::Unknown => "vendor_limit_unknown",
+    };
+    assert_eq!(details["reason"], reason, "{refused}");
+    assert_eq!(replacement["may_charge_extra"], true, "{refused}");
+    assert_ne!(
+        replacement[limit.evidence()],
+        offer[limit.evidence()],
+        "the old yes must receive a different question: {refused}"
+    );
+    assert_eq!(quota_after - quota_before, 0, "quota reads on the old yes");
+    let row = full_yes_account(&case.core, &case.account);
+    assert_eq!(row.account.sign_in.identity.as_deref(), Some(CONSENT_OTHER));
 }
 
 async fn unchanged_codex_yes(road: ConsentRoad, limit: ConsentLimit) {
@@ -3260,8 +3303,7 @@ async fn consent_plan_codex_full_yes_checks_the_same_payer_once() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn consent_plan_codex_full_yes_refuses_a_change_already_saved() {
-    let mut case = ConsentCase::codex(ConsentRoad::Plan, ConsentLimit::Full).await;
-    refuse_codex_yes(&mut case, ConsentLimit::Full, ConsentChange::AlreadySaved).await;
+    already_saved_codex_yes(ConsentRoad::Plan, ConsentLimit::Full).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3498,13 +3540,7 @@ async fn consent_claude_full_yes_refuses_a_live_key() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn consent_saved_codex_unknown_yes_refuses_a_change_already_saved() {
-    let mut case = ConsentCase::codex(ConsentRoad::SavedChoice, ConsentLimit::Unknown).await;
-    refuse_codex_yes(
-        &mut case,
-        ConsentLimit::Unknown,
-        ConsentChange::AlreadySaved,
-    )
-    .await;
+    already_saved_codex_yes(ConsentRoad::SavedChoice, ConsentLimit::Unknown).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
