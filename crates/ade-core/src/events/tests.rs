@@ -160,6 +160,68 @@ fn an_event_of_a_start_bound_stop_reaches_each_page_with_a_kind_it_knows() {
     assert_eq!(sent, [stop.clone(), threshold, stop, Value::Null]);
 }
 
+/// ADE-1143: the first answer of a subscription brings the tabs as they stand. A stop at the start
+/// bound in it reaches each page with a kind it knows, as the event after it does.
+#[test]
+fn a_first_snapshot_with_a_start_bound_stop_reaches_each_page_with_a_kind_it_knows() {
+    let examples: Value = serde_json::from_str(include_str!(
+        "../../../../contracts/core-ipc/events.valid.json"
+    ))
+    .unwrap();
+    let example = examples["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == START_BOUND_STOP)
+        .expect("the contract's example of a stop at the start bound")["message"]
+        .clone();
+    let stop = example["data"]["terminal"]["agent"]["gate_stop"].clone();
+    assert_eq!(stop["gate"], "start_bound", "{example}");
+    let tab: Terminal = serde_json::from_value(example["data"]["terminal"].clone()).unwrap();
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    let asked = [(true, true), (true, false), (false, true), (false, false)];
+    let sent = asked.map(|(limit_policy, start_bound)| {
+        let (page, _) = hub.attach_with_features(true, true);
+        if limit_policy {
+            hub.enable_account_limit_policy(page);
+        }
+        if start_bound {
+            hub.enable_start_bound(page);
+        }
+        let terminals = SubscribeArgs {
+            topics: vec![Topic::Terminals],
+            cursor: None,
+            project_id: tab.project_id.clone(),
+            snapshot: Some(true),
+        };
+        let snapshot = SubscriptionSnapshot {
+            core: None,
+            machine_load: None,
+            projects: None,
+            worktrees: None,
+            terminals: Some(vec![tab.clone()]),
+            operations: None,
+            accounts: None,
+        };
+        hub.subscribe(page, 1, terminals, Some(snapshot)).unwrap();
+        let answer = next(&hub, page);
+        let tabs = answer["result"]["snapshot"]["terminals"]
+            .as_array()
+            .expect("the tabs of the first answer")
+            .clone();
+        assert_eq!(tabs.len(), 1, "{answer}");
+        tabs[0].clone()
+    });
+    assert_eq!(
+        sent[0], example["data"]["terminal"],
+        "the page that asked for both kinds"
+    );
+    let sent = sent.map(|tab| tab["agent"]["gate_stop"].clone());
+    let mut threshold = stop.clone();
+    threshold["gate"] = json!("project_threshold");
+    assert_eq!(sent, [stop.clone(), threshold, stop, Value::Null]);
+}
+
 #[test]
 fn a_stopped_limit_snapshot_is_the_first_answer_after_a_restart() {
     let tab = stopped_limit_tab();

@@ -1238,6 +1238,260 @@ async fn a_queued_task_keeps_its_place_when_the_move_for_it_gives_up() {
     assert_eq!(moved[0].state, MoveState::Failed, "{moved:?}");
 }
 
+impl QueuedTask {
+    /// The move that the queue made for the task has given up, the worker stays stopped, and the
+    /// task keeps its place bound to it. The queue's next try waits at the gate that is returned.
+    async fn kept_after_the_move_gave_up() -> (Self, Arc<Gate>) {
+        let (mut queued, check) =
+            Self::prepared_with((true, 98, false), "move_confirm_ms = 300\n", |scene| {
+                scene.core.service().pty.park_check_of(scene.id())
+            })
+            .await;
+        queued.moved_silently().await;
+        assert!(
+            check.parks_within(BOUND),
+            "the move never came to look at its new generation"
+        );
+        let task = queued.task.as_str().unwrap().to_owned();
+        let service = queued.scene.core.service();
+        let retry = service.pty.park_before_dispatch_pass(&task);
+        check.open();
+        wait("the move to give up", || {
+            let moved = queued.scene.moves();
+            (moved.len() == 1 && moved[0].state == MoveState::Failed).then_some(moved)
+        })
+        .await;
+        assert!(
+            retry.parks_within(BOUND),
+            "the queue dropped the task of the stopped worker"
+        );
+        let entry = queued.entry().await;
+        assert_eq!(entry["state"], "queued", "{entry}");
+        queued.holds(&entry, 98);
+        assert_no_launch(&queued.scene.core);
+        assert_eq!(queued.scene.generations(), [1, 2]);
+        (queued, retry)
+    }
+
+    /// The queue gave the task back: nothing started, no brief went out, and the one who gave the
+    /// task was told once.
+    async fn refused_once(&mut self) {
+        let began = Instant::now();
+        let entry = loop {
+            if let Ok(launch) = self.scene.core.launches.try_recv() {
+                panic!(
+                    "the task started the worker on an account that it may not use: {:?}",
+                    launch.args
+                );
+            }
+            let entry = self.entry().await;
+            if entry["state"] != "queued" {
+                break entry;
+            }
+            assert!(
+                began.elapsed() < BOUND,
+                "the task was neither given back nor started: {entry}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(entry["state"], "refused", "{entry}");
+        assert!(entry.get("assignment_id").is_none(), "{entry}");
+        // The queue is looked through twice a second.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_no_launch(&self.scene.core);
+        assert_eq!(self.scene.generations(), [1, 2]);
+        let scene = &mut self.scene;
+        let detail = scene
+            .owner
+            .req("task.get", json!({"task":{"task_id":self.task}}))
+            .await;
+        let assignments = ok(&detail)["task"]["assignments"].as_array().unwrap();
+        let work = assignments.iter().filter(|one| one["purpose"] == "work");
+        assert_eq!(work.count(), 0, "{detail}");
+        let giver = json!({"kind":"role", "role_id": entry["dispatcher"]["role_id"]});
+        let mail = scene
+            .owner
+            .req(
+                "mail.list",
+                json!({"project_id": scene.pair.project, "holder": giver}),
+            )
+            .await;
+        let told = ok(&mail)["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|message| message.get("notice"))
+            .filter(|notice| {
+                notice["event"] == "dispatch_settled" && notice["queued_dispatch_id"] == self.op
+            })
+            .count();
+        assert_eq!(told, 1, "{mail}");
+    }
+}
+
+/// ADE-1143: the task kept its place after the move for it gave up, and the account that the move
+/// had taken the worker to has left the project's plan since. The queue's own start would take the
+/// session up there. It starts nobody: the task is given back, and its giver is told once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_kept_after_a_failed_move_starts_nobody_on_an_account_that_left_the_plan() {
+    let (mut queued, retry) = QueuedTask::kept_after_the_move_gave_up().await;
+    let scene = &queued.scene;
+    plan(
+        &scene.core,
+        &scene.pair.project,
+        &[(&scene.pair.first, None)],
+        &[],
+        true,
+    );
+    retry.open();
+    queued.refused_once().await;
+}
+
+/// ADE-1143: the same where that account stays in the plan and may charge extra by now, which the
+/// plan does not let automatic work do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_kept_after_a_failed_move_starts_nobody_on_an_account_that_may_charge_by_now() {
+    let (mut queued, retry) = QueuedTask::kept_after_the_move_gave_up().await;
+    let scene = &mut queued.scene;
+    let charges = json!({"account_id": scene.pair.second.id, "overage": "unknown"});
+    ok(&scene.owner.req("account.update", charges).await);
+    let second = store(&scene.core)
+        .lock()
+        .unwrap()
+        .account(&scene.pair.second.id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        crate::accounts::moves::metered_refusal(&second).is_some(),
+        "the scene's account that may charge"
+    );
+    retry.open();
+    queued.refused_once().await;
+}
+
+/// ADE-1143: the core ends after the move for the task has started the worker on the other account
+/// and before that move is done. The start after it settles the move as interrupted, and nothing
+/// of the started worker is left. The task is not given back for that: it keeps its place with the
+/// limit and its time, and goes out once where its account has room again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_task_keeps_its_place_when_the_core_ends_during_the_move_for_it() {
+    let mut queued = QueuedTask::given(true, 98).await;
+    queued.moved_silently().await;
+    let running = queued.scene.moves();
+    assert_eq!(running.len(), 1, "{running:?}");
+    assert!(running[0].finished_at.is_none(), "{running:?}");
+    queued.scene.core.restart();
+    // The endpoint binds before the store opens: the owner's hello waits for the start's recovery.
+    queued.scene.owner = queued.scene.core.owner().await;
+    let moved = queued.scene.moves();
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert_eq!(moved[0].state, MoveState::Failed, "{moved:?}");
+    assert!(moved[0].op_id.is_none(), "{moved:?}");
+    assert!(moved[0].outcome.is_none(), "{moved:?}");
+    let failure = moved[0]
+        .failure
+        .as_ref()
+        .map(|failure| failure.code.as_str());
+    assert_eq!(failure, Some("interrupted"), "{moved:?}");
+
+    // Several looks of the queue, which comes by twice a second.
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(1500) {
+        let entry = queued.entry().await;
+        assert_eq!(
+            entry["state"], "queued",
+            "the task was given back after the core ended during its move: {entry}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let entry = queued.entry().await;
+    queued.holds(&entry, 98);
+    assert_no_launch(&queued.scene.core);
+    assert_eq!(queued.scene.generations(), [1, 2]);
+
+    // The interrupted move kept the session on the account it came from, and room returns there.
+    let scene = &queued.scene;
+    scene.pair.first.reading(&scene.core, 20, scene.reset);
+    let launch = queued.starts().await;
+    let scene = &queued.scene;
+    assert_resume(&launch, &scene.pair.first, &scene.role.launch);
+    assert!(
+        launch.args.last().unwrap().contains(BOUND_BRIEF),
+        "{:?}",
+        launch.args
+    );
+    queued.admitted_once().await;
+    assert_eq!(queued.scene.generations(), [1, 2, 3]);
+}
+
+/// ADE-1143: the tab of a worker stopped at the start bound says that its limit has room only on a
+/// positive answer: a reading asked after the stop that measured the window below the bound. A
+/// later answer without a window measured nothing and is no room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_at_the_bound_shows_room_only_where_a_later_reading_measures_it() {
+    let mut queued = QueuedTask::stopped_without_room().await;
+    // The queue's next try at the task waits, so the worker stays stopped while its tab is read.
+    let task = queued.task.as_str().unwrap().to_owned();
+    let service = queued.scene.core.service();
+    let retry = service.pty.park_before_dispatch_pass(&task);
+    let scene = &queued.scene;
+    let features: Vec<_> = FEATURES.iter().copied().chain(["limit_goes_on"]).collect();
+    let (mut window, welcome) = scene
+        .core
+        .hello(scene.core.owner_pid, None, &features)
+        .await;
+    let offered = welcome["features"].as_array().unwrap();
+    assert!(offered.contains(&json!("limit_goes_on")), "{welcome}");
+    let tab = |listed: &Value| {
+        ok(listed)["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| tab["id"] == scene.role.terminal["id"])
+            .expect("the worker's tab")
+            .clone()
+    };
+    let project = json!({"project_id": scene.pair.project});
+    let stopped = tab(&window.req("terminal.list", project.clone()).await);
+    assert_eq!(stopped["limit_goes_on"], false, "{stopped}");
+    assert!(
+        stopped.get("limit_room").is_none(),
+        "the reading that stopped the worker: {stopped}"
+    );
+
+    // Asked after the stop, and the vendor gave no window.
+    std::thread::sleep(Duration::from_millis(2));
+    under_lock(&scene.core, || {
+        let at = now();
+        let reading = json!({
+            "source": "claude_usage_control", "read_at": timestamp(at), "asked_at": at,
+            "verdict": "unknown", "windows": [],
+        });
+        scene
+            .core
+            .db()
+            .execute(
+                "UPDATE account_readings SET reading = ?2, read_at = ?3 WHERE account_id = ?1",
+                params![scene.pair.first.id, reading.to_string(), at],
+            )
+            .unwrap();
+    });
+    let unmeasured = tab(&window.req("terminal.list", project.clone()).await);
+    assert!(
+        unmeasured.get("limit_room").is_none(),
+        "a reading without a window measured no room: {unmeasured}"
+    );
+
+    // Asked after the stop, and the window stands below the bound.
+    std::thread::sleep(Duration::from_millis(2));
+    scene.pair.first.reading(&scene.core, 20, scene.reset);
+    let measured = tab(&window.req("terminal.list", project).await);
+    assert_eq!(measured["limit_room"], true, "{measured}");
+
+    retry.open();
+    queued.goes_out_on_its_own_account().await;
+}
+
 /// ADE-1143: the start bound holds work that waits in the queue, not an agent that stands idle with
 /// nothing to do. At 98 percent such an agent is neither stopped nor moved where the project moves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
