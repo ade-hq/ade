@@ -184,7 +184,12 @@ function Line(props: {
         keepRow(event.currentTarget);
         const { task, terminal } = line();
         if (task) props.open.task(props.projectId, task.key);
-        else props.open.terminal(props.projectId, terminal.id);
+        else
+          props.open.terminal(
+            props.projectId,
+            terminal.id,
+            action() === strings.overview.waiting.openTerminal,
+          );
       }}
     >
       <span class="state-dot" aria-hidden="true" />
