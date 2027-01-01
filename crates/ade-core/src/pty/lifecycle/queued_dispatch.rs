@@ -59,9 +59,9 @@ pub(in crate::pty) struct Unanswered {
     at_limit: usize,
     tried_at: Instant,
     again_at: Instant,
-    /// The revision of the project's account plan at that try, for a task that a limit holds.
-    /// A plan saved since then, the yes to a copy of the conversation included, may open
-    /// another account for the work.
+    /// The revision of the project's account plan as it was saved right before that try, for a
+    /// task that a limit holds. A plan saved since then, the yes to a copy of the conversation
+    /// included, may open another account for the work.
     plan: Option<i64>,
 }
 
@@ -254,6 +254,9 @@ impl Manager {
             let limit_retry_due = early.is_none() && asked.is_some_and(|asked| asked.at_limit > 0);
             #[cfg(test)]
             self.pass_gate(&format!("{}/dispatch-before", entry.view.task_id));
+            // Read before the try, which reads the plan itself: a plan saved while the try runs
+            // is newer than this and brings the next one forward, whether this try saw it or not.
+            let plan = plan_revision(&shared, &entry);
             if let Err(error) =
                 self.resume_dispatch(service, &shared, &entry, first, limit_retry_due)
             {
@@ -283,7 +286,7 @@ impl Manager {
                             at_limit,
                             tried_at,
                             again_at: tried_at + retry(ROOM_AGAIN_AFTER[step]),
-                            plan: plan_revision(&shared, &entry),
+                            plan,
                         },
                     );
                     let at_start_bound = entry.idle_input.is_some() && held_at_start_bound(&error);
