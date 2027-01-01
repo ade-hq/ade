@@ -90,9 +90,24 @@ impl Worker {
         .await;
         if stop_free {
             self.idle_before_stop().await;
-        } else {
-            self.claude_idle_report().await;
+            let terminal = self.terminal();
+            // The ordinary stop clears idle before committing the generation's end.
+            return wait("the client's end of the turn to be observed", || {
+                let (idle, closed): (bool, bool) = core
+                    .db()
+                    .query_row(
+                        "SELECT json_type(launch, '$.adapter.binding.idle_confirmed_at') IS 'text',
+                                end_reason IS 'closed'
+                         FROM generations WHERE terminal_id = ?1 AND n = ?2",
+                        rusqlite::params![terminal["id"].as_str(), terminal["generation"].as_i64()],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .unwrap();
+                (idle || closed).then_some(idle)
+            })
+            .await;
         }
+        self.claude_idle_report().await;
         adapter(core, self.terminal()).unwrap_or_default()["binding"]["idle_confirmed_at"]
             .is_string()
     }
