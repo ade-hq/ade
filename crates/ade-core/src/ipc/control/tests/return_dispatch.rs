@@ -883,3 +883,248 @@ async fn a_queued_dispatch_starts_nobody_in_a_paused_project() {
         "a paused project started"
     );
 }
+
+/// ADE-1143: a task sent back to a worker whose account stands at the start bound, below the
+/// project's own threshold.
+mod at_the_bound {
+    use super::super::account_plan::{
+        Pair, SAFE_CLAUDE_MANAGED_SETTINGS, approve_claude_copy, assert_home,
+    };
+    use super::*;
+    use std::time::Instant;
+
+    const AGAIN: &str = "Count the rows again at the bound";
+    const USED: u8 = 98;
+
+    /// A stored reading of the account's five-hour window, in the shape the account fixture
+    /// writes, under the store's own lock.
+    fn reading(core: &Core, account: &str, percent: u8, reset: i64) {
+        let store = core.service().store_handle().unwrap();
+        let _held = store.lock().unwrap();
+        let at = now();
+        let reading = json!({
+            "source": "claude_usage_control", "read_at": crate::supervisor::timestamp(at),
+            "asked_at": at, "verdict": "room",
+            "windows": [{"name":"five_hour", "used_percent":percent,
+                         "resets_at":crate::supervisor::timestamp(reset),
+                         "window_minutes":300, "reached":false}],
+        });
+        core.db()
+            .execute(
+                "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(account_id) DO UPDATE SET reading=excluded.reading,
+                 read_at=excluded.read_at",
+                rusqlite::params![account, reading.to_string(), at],
+            )
+            .unwrap();
+    }
+
+    /// The project's own threshold stays at 99 %, and the project waits for the reset there.
+    async fn waits_for_the_reset(core: &Core, project: &str) {
+        let features: Vec<_> = FEATURES
+            .iter()
+            .copied()
+            .chain(["account_limit_policy"])
+            .collect();
+        let (mut owner, _) = core.hello(core.owner_pid, None, &features).await;
+        let saved = owner
+            .req("account.limit_policy.get", json!({"project_id": project}))
+            .await;
+        let set = owner
+            .req(
+                "account.limit_policy.set",
+                json!({"project_id": project, "expected_revision": ok(&saved)["revision"],
+                       "policy": {"used_percent": 99, "action": "wait_for_reset"}}),
+            )
+            .await;
+        ok(&set);
+    }
+
+    struct Returned {
+        core: Core,
+        owner: Client,
+        pair: Pair,
+        planner: Planner,
+        work: ReturnedWork,
+        op: Uuid,
+        reset: i64,
+    }
+
+    impl Returned {
+        /// The worker has handed in, the lead has sent the task back while the worker's turn
+        /// still runs, and the worker's account reads 98 % when that turn ends.
+        async fn at_the_bound(moves: bool) -> Self {
+            // A minute of the queue lasts 600 ms here.
+            let core = Core::start_fixture(
+                FakeContainment::Cgroup,
+                "recovery_retry_ms = 100\n",
+                Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+            );
+            let mut owner = core.owner().await;
+            let pair = Pair::claude(&core, &mut owner, false).await;
+            approve_claude_copy(&core, &pair.project, &[&pair.second]);
+            if !moves {
+                waits_for_the_reset(&core, &pair.project).await;
+            }
+            let mut planner = Planner::with_account(
+                &core,
+                &mut owner,
+                pair.project.clone(),
+                pair.first.id.clone(),
+            )
+            .await;
+            let mut work = planner.returned_worker(&core, &mut owner, "worker").await;
+            let op = Uuid::now_v7();
+            work.queue(&mut planner.lead_client, op, AGAIN).await;
+            let reset = (now() / 1000 + 3600) * 1000;
+            reading(&core, &pair.first.id, USED, reset);
+            work.end_turn().await;
+            Self {
+                core,
+                owner,
+                pair,
+                planner,
+                work,
+                op,
+                reset,
+            }
+        }
+
+        /// Gives the person's yes where the core asks one for this dispatch.
+        async fn approve_if_asked(&mut self) {
+            let list = self
+                .owner
+                .req(
+                    "control.approval.list",
+                    json!({"project_id":self.planner.project}),
+                )
+                .await;
+            let card = ok(&list)["approvals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["state"] == "pending" && item["op"] == "task.dispatch")
+                .map(|card| card["id"].clone());
+            if let Some(card) = card {
+                decide_dispatch(&mut self.owner, &card, "approve").await;
+            }
+        }
+
+        /// The start that the queue makes for the task, with the person's yes where one is asked.
+        async fn starts(&mut self) -> Launch {
+            let began = Instant::now();
+            loop {
+                if let Ok(launch) = self.core.launches.try_recv() {
+                    return launch;
+                }
+                self.approve_if_asked().await;
+                assert!(began.elapsed() < BOUND, "the returned task never started");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        fn dispatch_notices(messages: &Value, op: Uuid) -> usize {
+            messages
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|message| message.get("notice"))
+                .filter(|notice| {
+                    notice["event"] == "dispatch_settled"
+                        && notice["queued_dispatch_id"] == op.to_string()
+                })
+                .count()
+        }
+    }
+
+    /// Where the project moves and another subscription has room, the return takes the move the
+    /// threshold takes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_return_at_the_bound_moves_where_the_project_moves() {
+        let mut scene = Returned::at_the_bound(true).await;
+        let resumed = scene.starts().await;
+        assert_home(&resumed, &scene.pair.second);
+        assert_resume(&scene.work.launch, &resumed, AGAIN);
+        let task = settled(&mut scene.owner, &scene.work.task, scene.op, "admitted").await;
+        assert_eq!(work_assignments(&task).len(), 2);
+        assert!(
+            scene.core.launches.try_recv().is_err(),
+            "the return started twice"
+        );
+    }
+
+    /// A project that waits, waits: the return stays in the queue with the limit and its time,
+    /// and goes out on the same account once a newer reading shows room.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_return_at_the_bound_waits_where_the_project_waits() {
+        let mut scene = Returned::at_the_bound(false).await;
+        let began = Instant::now();
+        let entry = loop {
+            if let Ok(launch) = scene.core.launches.try_recv() {
+                panic!(
+                    "the return began a turn where the project waits: {:?}",
+                    launch.args
+                );
+            }
+            scene.approve_if_asked().await;
+            let task = detail(&mut scene.owner, &scene.work.task).await;
+            let entry = queue_entry(&task, scene.op).clone();
+            assert_eq!(
+                entry["state"], "queued",
+                "the return must wait for room in the queue: {entry}"
+            );
+            if entry["error"].is_object() {
+                break entry;
+            }
+            assert!(
+                began.elapsed() < BOUND,
+                "the queue never said what the return waits for: {entry}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert!(entry.get("assignment_id").is_none(), "{entry}");
+        assert_eq!(entry["error"]["code"], "account_unusable", "{entry}");
+        let details = &entry["error"]["details"];
+        assert_eq!(details["account_id"], scene.pair.first.id, "{entry}");
+        assert_eq!(details["limit_percent"], USED, "{entry}");
+        assert_eq!(details["percent"], USED, "{entry}");
+        assert_eq!(details["window"], "five_hour", "{entry}");
+        assert_eq!(
+            details["resets_at"],
+            crate::supervisor::timestamp(scene.reset),
+            "{entry}"
+        );
+        for offer in ["confirm_full_limit", "confirm_unknown_limit"] {
+            assert!(details[offer].is_null(), "nobody is asked here: {entry}");
+        }
+
+        // A newer reading of the same account shows room.
+        reading(&scene.core, &scene.pair.first.id, 20, scene.reset);
+        let resumed = scene.starts().await;
+        assert_home(&resumed, &scene.pair.first);
+        assert_resume(&scene.work.launch, &resumed, AGAIN);
+        let task = settled(&mut scene.owner, &scene.work.task, scene.op, "admitted").await;
+        assert_eq!(work_assignments(&task).len(), 2);
+        // The queue is looked through twice a second.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(
+            scene.core.launches.try_recv().is_err(),
+            "the return started twice"
+        );
+        let mail = scene
+            .owner
+            .req(
+                "mail.list",
+                json!({
+                    "project_id":scene.planner.project,
+                    "holder":{"kind":"role","role_id":scene.planner.lead["role"]["id"]},
+                }),
+            )
+            .await;
+        assert_eq!(
+            Returned::dispatch_notices(&ok(&mail)["messages"], scene.op),
+            1,
+            "the lead hears of the one admission: {mail}"
+        );
+    }
+}

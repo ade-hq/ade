@@ -517,3 +517,237 @@ async fn window_close_skips_a_retained_end_before_retry_and_restart_moves_once()
     scene.stays(&[1, 2]).await;
     assert_eq!(scene.moves(), moved);
 }
+
+const BOUND_BRIEF: &str = "Count the rows that came in at the bound";
+
+/// ADE-1143: a task that a lead gives to the idle worker of the first account. A person's own
+/// dispatch is not held at the start bound, so the giver here is an agent.
+struct QueuedTask {
+    scene: Scene,
+    /// Answers the queue's own questions where the project waits. A moving project keeps the
+    /// stored readings alone, so nothing tells the other account's room anew.
+    vendor: Option<Arc<Vendor>>,
+    task: Value,
+    op: Value,
+}
+
+impl QueuedTask {
+    /// The worker rests after one turn while its account reads `used` percent of the window that
+    /// ends at the scene's reset. The other account keeps its room.
+    async fn given(moves: bool, used: u8) -> Self {
+        // A minute of the queue lasts 600 ms here.
+        let mut core = looks_often("recovery_retry_ms = 100\n");
+        let vendor = (!moves).then(|| with_readings(&mut core));
+        let mut scene = Scene::with_core(core).await;
+        if !moves {
+            scene.automatic(false);
+        }
+        let (_, lead) = scene
+            .core
+            .launch(
+                &mut scene.owner,
+                &scene.pair.project,
+                &scene.pair.second.id,
+                "lead",
+                "lead",
+            )
+            .await;
+        let (mut lead, welcome) = scene.core.capability(&lead).await;
+        assert_eq!(welcome["principal"]["kind"], "role");
+        scene
+            .role
+            .reports("UserPromptSubmit", json!({"prompt":"Count"}))
+            .await;
+        scene.role.reports("Stop", json!({})).await;
+        scene.at_ceiling(used).await;
+        if let Some(vendor) = &vendor {
+            // A question of the queue's own gets the same figures as the stored reading.
+            vendor.says(used, scene.reset);
+        }
+
+        let created = lead
+            .mutation(
+                "task.create",
+                json!({"project_id": scene.pair.project, "kind":"research", "title":"Count the rows"}),
+                Uuid::now_v7(),
+            )
+            .await;
+        let task = ok(&created)["task"]["id"].clone();
+        let given = lead
+            .mutation(
+                "task.dispatch",
+                json!({"task_id": task, "to":{"kind":"role","role_id":scene.role.id},
+                "purpose":"work", "note":BOUND_BRIEF}),
+                Uuid::now_v7(),
+            )
+            .await;
+        let op = given["result"]["queued_dispatch"]["op_id"].clone();
+        assert!(op.is_string(), "the task did not enter the queue: {given}");
+        Self {
+            scene,
+            vendor,
+            task,
+            op,
+        }
+    }
+
+    async fn entry(&mut self) -> Value {
+        let detail = self
+            .scene
+            .owner
+            .req("task.get", json!({"task":{"task_id":self.task}}))
+            .await;
+        let entry = ok(&detail)["task"]["queued_dispatches"][0].clone();
+        assert_eq!(entry["op_id"], self.op, "{detail}");
+        entry
+    }
+
+    /// The task stays in the queue and says for what: the refusal of the start, with the account,
+    /// the bound that held and the reset. Nothing starts meanwhile, and the worker lives on.
+    async fn waits_at(&mut self, bound: u8) {
+        let began = Instant::now();
+        let entry = loop {
+            if let Ok(launch) = self.scene.core.launches.try_recv() {
+                panic!(
+                    "the task began a turn where the project waits: {:?}",
+                    launch.args
+                );
+            }
+            let entry = self.entry().await;
+            assert_eq!(
+                entry["state"], "queued",
+                "the task must wait for room in the queue: {entry}"
+            );
+            if entry["error"].is_object() {
+                break entry;
+            }
+            assert!(
+                began.elapsed() < BOUND,
+                "the queue never said what the task waits for: {entry}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert!(entry["reason"].is_null(), "{entry}");
+        assert!(entry.get("assignment_id").is_none(), "{entry}");
+        assert_eq!(entry["error"]["code"], "account_unusable", "{entry}");
+        let details = &entry["error"]["details"];
+        assert_eq!(details["account_id"], self.scene.pair.first.id, "{entry}");
+        assert_eq!(details["limit_percent"], bound, "{entry}");
+        assert_eq!(details["percent"], bound, "{entry}");
+        assert_eq!(details["window"], "five_hour", "{entry}");
+        assert_eq!(details["resets_at"], timestamp(self.scene.reset), "{entry}");
+        for offer in ["confirm_full_limit", "confirm_unknown_limit"] {
+            assert!(details[offer].is_null(), "nobody is asked here: {entry}");
+        }
+        assert!(self.scene.moves().is_empty());
+        assert_no_launch(&self.scene.core);
+        // No stop at the gate here: the queue shows the reason, and the idle worker stays.
+        assert_eq!(self.scene.generations(), [1]);
+        assert!(
+            terminal_generation(&self.scene.core, &self.scene.role.terminal, 1).is_some(),
+            "the idle worker was stopped: {entry}"
+        );
+    }
+
+    /// A newer reading of the same account shows room, and the task goes out there by itself, once.
+    async fn goes_out_once_with_room(&mut self) {
+        let scene = &self.scene;
+        let vendor = self.vendor.as_ref().expect("a project that waits");
+        vendor.says(20, scene.reset);
+        scene.pair.first.reading(&scene.core, 20, scene.reset);
+        let launch = scene
+            .core
+            .launches
+            .recv_timeout(BOUND)
+            .expect("the task waits on after a reading with room");
+        assert_resume(&launch, &scene.pair.first, &scene.role.launch);
+        assert!(
+            launch.args.last().unwrap().contains(BOUND_BRIEF),
+            "{:?}",
+            launch.args
+        );
+        wait("the waiting task starts generation 2", || {
+            terminal_generation(&scene.core, &scene.role.terminal, 2)
+        })
+        .await;
+        self.admitted_once().await;
+        assert!(self.scene.moves().is_empty());
+    }
+
+    /// The queue admitted the task with one assignment, and no second start follows it.
+    async fn admitted_once(&mut self) {
+        let began = Instant::now();
+        let entry = loop {
+            let entry = self.entry().await;
+            if entry["state"] != "queued" {
+                break entry;
+            }
+            assert!(began.elapsed() < BOUND, "never admitted: {entry}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(entry["state"], "admitted", "{entry}");
+        assert!(entry["error"].is_null(), "{entry}");
+        let detail = self
+            .scene
+            .owner
+            .req("task.get", json!({"task":{"task_id":self.task}}))
+            .await;
+        let assignments = ok(&detail)["task"]["assignments"].as_array().unwrap();
+        let given = assignments
+            .iter()
+            .filter(|one| one["id"] == entry["assignment_id"]);
+        assert_eq!(given.count(), 1, "{detail}");
+        assert_eq!(assignments.len(), 1, "{detail}");
+        // The queue is looked through twice a second.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_no_launch(&self.scene.core);
+    }
+}
+
+/// ADE-1143: between the start bound and the project's threshold a task from the queue takes the
+/// move that the threshold takes, where the project moves and another account has room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_task_at_the_bound_moves_where_the_project_moves() {
+    let mut queued = QueuedTask::given(true, 98).await;
+    let launch = queued
+        .scene
+        .core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the queued task starts its worker");
+    assert_resume(
+        &launch,
+        &queued.scene.pair.second,
+        &queued.scene.role.launch,
+    );
+    assert!(
+        launch.args.last().unwrap().contains(BOUND_BRIEF),
+        "{:?}",
+        launch.args
+    );
+    let peer = arrives(&queued.scene.core, &queued.scene.role, &launch).await;
+    queued.admitted_once().await;
+    let moved = queued.scene.moves();
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert_eq!(moved[0].state, MoveState::Done, "{moved:?}");
+    assert_eq!(queued.scene.generations(), [1, 2]);
+    drop(peer);
+}
+
+/// ADE-1143: a project that waits, waits. The task stays in the queue with the limit and its time,
+/// and goes out on the same account once a newer reading shows room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_task_at_the_bound_waits_where_the_project_waits() {
+    let mut queued = QueuedTask::given(false, 98).await;
+    queued.waits_at(98).await;
+    queued.goes_out_once_with_room().await;
+}
+
+/// ADE-1143: the project's own threshold holds the task in the queue as well. The person chose to
+/// wait for the reset, so the task is not refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_task_at_the_threshold_waits_where_the_project_waits() {
+    let mut queued = QueuedTask::given(false, 99).await;
+    queued.waits_at(99).await;
+    queued.goes_out_once_with_room().await;
+}
