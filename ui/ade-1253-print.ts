@@ -52,6 +52,10 @@ function observeOpening() {
       header: box(document.querySelector(".role-tab-header")),
       fact: box(document.querySelector(".role-tab-account")),
       fonts: document.fonts.status,
+      buttons: Array.from(card.querySelectorAll("button"), (button) => [
+        button.textContent,
+        box(button),
+      ]),
       rows: Array.from(
         document.querySelectorAll(
           ".role-tab-who, .role-tab-title, .role-tab-facts, .role-tab-facts > div, .role-tab-metadata > *, .role-tab-who > *",
@@ -89,15 +93,7 @@ function observeOpening() {
 
 test.beforeEach(async ({ page }, info) => {
   const label = `${info.repeatEachIndex} ${info.parallelIndex} ${info.title.slice(-6)}`;
-  let releaseFont!: () => void;
-  const opening = new Promise<void>((resolve) => (releaseFont = resolve));
-  await page.route("**/fonts/inter-*.woff2", async (route) => {
-    await opening;
-    await route.continue();
-  });
   page.on("console", (message) => {
-    if (message.text().includes('"event":"after","target":"div.stopped-role"'))
-      releaseFont();
     if (message.type() === "log" && message.text().startsWith("opening ")) {
       console.log(`ADE1253 ${label} ${message.text().slice(8)}`);
     }
