@@ -35,6 +35,8 @@ export function TaskStrictnessPart(props: {
   const notice = useNotice();
   const away = useAway();
   const [picked, setPicked] = createSignal<PickerChoice>();
+  // The choice the core took; the task is read again a moment later.
+  const [applied, setApplied] = createSignal<PickerChoice>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   const answer = createAnswerView(error, busy);
@@ -50,7 +52,8 @@ export function TaskStrictnessPart(props: {
       ? props.held.picker
       : undefined;
   const shown = () => picked() ?? stored();
-  const pending = () => picked() !== undefined && picked() !== stored();
+  const pending = () =>
+    picked() !== undefined && picked() !== stored() && picked() !== applied();
   const now = () => {
     const held = counts();
     return held
@@ -71,7 +74,7 @@ export function TaskStrictnessPart(props: {
         choice === "inherit" ? null : choice,
       );
       if (named) notice.say(text.said(props.task.id, choiceLabel(named)));
-      setPicked(undefined);
+      setApplied(choice);
     } catch (cause) {
       setError({ cause });
     } finally {
@@ -110,6 +113,7 @@ export function TaskStrictnessPart(props: {
               busy={busy()}
               onChange={(choice) => {
                 setError(null);
+                setApplied(undefined);
                 setPicked(choice);
               }}
             />
