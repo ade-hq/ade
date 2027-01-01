@@ -1271,6 +1271,63 @@ fn existing_worker_receives_review_strictness_and_keeps_its_set() {
     );
 }
 
+/// Event: the person tells the PM that one task may go fast, and the PM names it by its key.
+#[test]
+fn a_pm_proposes_the_step_of_one_task_by_its_key() {
+    if !delegated("task_commands::a_pm_proposes_the_step_of_one_task_by_its_key") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, _) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    tab_json(
+        &root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--title",
+            "Fix the label",
+            "--kind",
+            "research",
+            "--key",
+            "ALPHA-1",
+        ],
+        0,
+    );
+
+    send(
+        &root,
+        "pm",
+        &[
+            "strictness",
+            "set",
+            "fast",
+            "--task",
+            "ALPHA-1",
+            "--why",
+            "This one may go fast.",
+            "--timeout",
+            "30",
+        ],
+    );
+    let card = pending(&mut owner, &project);
+    assert_eq!(card["op"], "strictness.set");
+    let terms = &card["subject"]["terms"]["strictness"];
+    assert_eq!(terms["step"], "fast", "{card}");
+    assert_eq!(terms["task"]["key"], "ALPHA-1", "{card}");
+    assert_eq!(card["subject"]["text"], "This one may go fast.");
+    decision(&mut owner, &card["id"], "approve");
+    let set = answer(&root, "pm");
+    assert_eq!(set["status"], 0, "{set}");
+
+    let shown = tab_json(&root, "pm", &["task", "show", "ALPHA-1"], 0);
+    assert_eq!(shown["task"]["strictness"]["step"], "fast", "{shown}");
+    assert_eq!(shown["task"]["strictness"]["source"], "task", "{shown}");
+}
+
 #[test]
 fn report_review_and_commit_merge_commands() {
     if !delegated("task_commands::report_review_and_commit_merge_commands") {

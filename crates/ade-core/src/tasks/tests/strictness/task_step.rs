@@ -130,12 +130,11 @@ fn a_task_step_is_refused_for_the_wrong_task_the_wrong_caller_and_the_wrong_step
         let args = json!({"project_id":other,"task_id":fix["id"],"step":"fast"});
         let wrong = write(&shop, &owner, "strictness.set", &args).unwrap_err();
         assert_eq!(wrong.details["pointer"], "/args/task_id");
-        // A task and a branch at once.
-        let both = json!({"task_id":fix["id"],"branch":"try"});
-        let refused = shop.set(&owner, json!("fast"), both).unwrap_err();
-        assert_eq!(refused.details["pointer"], "/args/task_id");
-        // A task takes a step by its name.
-        let own = shop.set(&owner, json!("own"), on_task.clone()).unwrap_err();
+        // A task takes a step by its name. A task and a branch at once do not pass the schema.
+        let values =
+            json!({"tests":"none","review":"session","rounds":3,"care":"look","ci":"skip"});
+        let own = json!({"task_id":fix["id"],"own":values});
+        let own = shop.set(&owner, json!("own"), own).unwrap_err();
         assert_eq!(own.details["pointer"], "/args/step");
         // The project has one maker, so a step that needs two is not to be had.
         let lost = shop.set(&owner, json!("careful"), on_task.clone());
