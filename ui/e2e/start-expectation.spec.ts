@@ -4,6 +4,7 @@ import type { Result } from "../src/ipc/wire";
 import type { Common_Account } from "../src/ipc/wire.generated";
 import {
   accounts,
+  addAccount,
   addControlCore,
   controlRequests,
   teamId,
@@ -29,6 +30,8 @@ const startOp = "agent.start";
 const choose = ru.accounts.extraCharges.unchosen;
 const main = { ...accounts[0]!, overage: "none" as const };
 const other = { ...accounts[1]!, overage: "none" as const };
+/** An account of another client: the form's own client has none. */
+const codexKey = accounts[2]!;
 
 const engines = {
   type: "why-engines",
@@ -210,6 +213,51 @@ test.describe("ADE-1096 the role form sends the account of its launch order", ()
       },
     );
   }
+
+  test(
+    "a press without any account of the client offers to add one, and the added account starts by one press, 390",
+    { annotation: engines },
+    async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 900 });
+      await addLateAnswers(page);
+      await setup(page, { accounts: [codexKey] });
+      await page.goto(`/?project=${teamId}&tab=agents`);
+      await page
+        .getByRole("button", { name: ru.team.roster.add, exact: true })
+        .click();
+      const form = page.getByRole("form", { name: ru.team.roleForm.title });
+      await form
+        .getByRole("textbox", { name: ru.team.roleForm.name, exact: true })
+        .fill("Штатный агент");
+      const start = form.locator('button[type="submit"]');
+      await expect(start).toBeEnabled({ timeout: 6_500 });
+      const asked = await sentTimes(page, resolveOp);
+      await start.click();
+      await expectNoStart(page);
+      await expect.poll(() => sentTimes(page, resolveOp)).toBe(asked + 1);
+      const offer = page.locator(".core-role-account").getByRole("button");
+      await expect(offer).toBeVisible({ timeout: 6_500 });
+      await expect(offer).toBeInViewport();
+      await expect(
+        page.getByRole("button", { name: choose, exact: true }),
+        "There is no account to choose, so no line asks to choose one",
+      ).toHaveCount(0);
+      await expectNoStart(page);
+
+      // The account news: the person added an account, and the core names it.
+      await answerWith(page, resolveOp, launchOrder(main));
+      await addAccount(page, main);
+      await expect(offer).toHaveCount(0);
+      await expect(
+        form.getByRole("combobox", { name: ru.terminal.single.account }),
+      ).toContainText(main.label);
+      await expect(start).toBeEnabled();
+      await expectNoStart(page);
+      const args = await expectOneStart(start);
+      expect(args).toMatchObject({ expect_account_id: main.id });
+      expect(args).not.toHaveProperty("account_id");
+    },
+  );
 
   for (const outcome of ["silent", "refused"] as const) {
     test(
