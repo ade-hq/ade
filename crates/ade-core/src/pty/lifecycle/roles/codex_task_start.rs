@@ -122,8 +122,9 @@ pub(super) struct Retry {
     scoped: bool,
     staged_role: bool,
     without_trust: bool,
-    /// The plan chose the account, so a later look may find another one.
-    by_plan: bool,
+    /// The plan chose the account and the order waits for room there, so this look may find
+    /// another account of the plan.
+    may_move: bool,
     pub(super) confirmed_payer: Option<route::ConfirmedPayer>,
 }
 
@@ -158,9 +159,9 @@ pub(super) fn check(
     let gated = launch.task_start.is_some()
         && launch.role.client == AccountClient::Codex
         && generation.binding.session_mode == AdapterSessionMode::New;
-    // The plan gives its own order to another account when the first has no room and another has.
-    // Nothing that was proved or allowed for the first folder holds there.
-    let moved = retry.is_some_and(|retry| retry.by_plan && retry.account.as_ref() != account);
+    // The plan gives its own order that waits for room to another account that has it. Nothing
+    // that was proved or allowed for the first folder holds there.
+    let moved = retry.is_some_and(|retry| retry.may_move && retry.account.as_ref() != account);
     if let Some(retry) = retry {
         let same_folder = retry.account.as_ref() == account
             && Path::new(&retry.home) == home.as_path()
@@ -827,6 +828,7 @@ impl Manager {
             order.passes += 1;
         }
         let mut args = start.args.clone();
+        let waits_for_room = order.room_wait.is_some();
         let approval_id = order.approval_id.clone();
         let mut last_answered = order.last_answered.clone();
         if start.prompt_source == PromptSource::Memory {
@@ -974,7 +976,7 @@ impl Manager {
                     scoped: start.scoped,
                     staged_role: start.staged_role,
                     without_trust,
-                    by_plan: start.uses_plan,
+                    may_move: start.uses_plan && waits_for_room,
                     confirmed_payer,
                 }),
             )
