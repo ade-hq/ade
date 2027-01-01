@@ -1,0 +1,190 @@
+# ADE-1206, issue 74. A probe for the branch real/ade-1206-native-drop only, never for main.
+#
+# Does a real file dragged onto the adehq window arrive as a native event, and does the page get
+# a drop with the file? On Linux under X11, on macOS and on Windows, each with the current
+# setting (arm B) and with dragDropEnabled false (arm C), after the system's own control (arm A)
+# has shown that the runner carries a real drop at all. The drivers are in scripts/ci/native-drop.
+# Hosted runners and a read-only token; the workflow reads nothing kept in the repository's
+# settings.
+name: ADE-1206 native file drop
+on:
+  push:
+    branches: [real/ade-1206-native-drop]
+permissions:
+  contents: read
+concurrency:
+  group: ade-1206-native-drop
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  compile:
+    name: Compile the probe and read its scripts
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      # First, before the policy check below, which quotes what it refuses.
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun and the build libraries
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build
+      - &cargo
+        name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - &assets
+        name: Build the web assets the window embeds
+        shell: bash
+        run: |
+          set -eu
+          bun install --frozen-lockfile
+          bun run build
+      - name: Workflow policy check
+        shell: bash
+        run: node scripts/check-policy.mjs workflows
+      - name: Read the scripts without running them
+        shell: bash
+        run: |
+          set -eu
+          cd scripts/ci/native-drop
+          bash -n linux-x11.sh
+          node --check page.js
+          node --check macos.mjs
+          python3 -m py_compile drag-source.py
+          pwsh -NoProfile -Command '
+            $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path windows.ps1), [ref] $null, [ref] $errors)
+            $errors | ForEach-Object { Write-Host $_ }
+            if ($errors) { exit 1 }'
+      - name: Clippy on the window with the probe's print
+        shell: bash
+        run: cargo clippy --locked -p ade-desktop --features e2e -- -D warnings
+
+  linux-x11:
+    name: Linux X11
+    needs: compile
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      FEATURES: ade-desktop/e2e,ade-core/test-loopback,ade-core/sandbox
+      EXE: ""
+    steps:
+      - *checkout
+      - *node
+      - name: Install pinned Bun, the build libraries, Xvfb, xdotool and GTK for Python
+        shell: bash
+        run: |
+          set -eu
+          bash scripts/ci/hosted-setup.sh bun build display
+          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0 xxd
+      - *cargo
+      - *assets
+      - &build
+        name: Build the window with the current setting and with dragDropEnabled false
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p drop-bin
+          cargo build --locked -p ade-desktop -p ade-core --features "$FEATURES"
+          cp "target/debug/ade-desktop$EXE" "drop-bin/ade-desktop-b$EXE"
+          cp "target/debug/ade-core$EXE" "drop-bin/ade-core$EXE"
+          node -e '
+            const { readFileSync, writeFileSync } = require("node:fs");
+            const [file] = process.argv.slice(1);
+            const config = JSON.parse(readFileSync(file, "utf8"));
+            if ("dragDropEnabled" in config.app.windows[0]) throw new Error("already set");
+            config.app.windows[0].dragDropEnabled = false;
+            writeFileSync(file, JSON.stringify(config, null, 2) + "\n");
+          ' app/src-tauri/tauri.conf.json
+          git diff --stat
+          cargo build --locked -p ade-desktop -p ade-core --features "$FEATURES"
+          cp "target/debug/ade-desktop$EXE" "drop-bin/ade-desktop-c$EXE"
+          if cmp -s "drop-bin/ade-desktop-b$EXE" "drop-bin/ade-desktop-c$EXE"; then
+            echo "The second build is the first one again: the setting did not reach it" >&2
+            exit 1
+          fi
+      - name: Drop a file on the control and on both windows
+        timeout-minutes: 10
+        shell: bash
+        run: bash scripts/ci/native-drop/linux-x11.sh drop-bin/ade-desktop-b drop-bin/ade-desktop-c drop-bin/ade-core
+      - &upload
+        name: Keep the logs and pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1206-native-drop-${{ github.job }}
+          path: artifacts/native-drop/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # One macOS job with every arm, and only after the same arms ran on Linux.
+  macos:
+    name: macOS
+    needs: linux-x11
+    if: github.repository == 'ade-hq/ade'
+    runs-on: macos-15
+    timeout-minutes: 55
+    env:
+      FEATURES: ade-desktop/e2e,ade-core/test-loopback
+      EXE: ""
+    steps:
+      - *checkout
+      - *node
+      - &bun
+        name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+      - *cargo
+      - *assets
+      - *build
+      - name: Drop a file on the control and on both windows
+        timeout-minutes: 10
+        shell: bash
+        run: exec node scripts/ci/native-drop/macos.mjs drop-bin/ade-desktop-b drop-bin/ade-desktop-c drop-bin/ade-core
+      - *upload
+
+  windows:
+    name: Windows
+    needs: compile
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 55
+    env:
+      FEATURES: ade-desktop/e2e,ade-core/test-loopback
+      EXE: .exe
+    steps:
+      - name: Keep line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+      - *checkout
+      - *node
+      - *bun
+      - *cargo
+      - *assets
+      - *build
+      - name: Drop a file on the control and on both windows
+        timeout-minutes: 10
+        shell: pwsh
+        run: scripts/ci/native-drop/windows.ps1 -DesktopB drop-bin/ade-desktop-b.exe -DesktopC drop-bin/ade-desktop-c.exe -Core drop-bin/ade-core.exe
+      - *upload
