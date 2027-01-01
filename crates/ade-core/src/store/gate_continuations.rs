@@ -64,8 +64,9 @@ impl Store {
     }
 
     /// A v47 receipt is evidence only if admission followed this generation's completed gate stop.
-    /// Returns the stops that it brought in. Each had no continuation of its own, so the core that
-    /// stopped the agent told the person then.
+    /// Returns the stops whose automatic move the core's end cut short and that have no
+    /// continuation. Nothing is written for them here: a close before the claim leaves nothing, and
+    /// the next start proves them again.
     pub(crate) fn import_interrupted_gate_moves(
         &self,
         at: Millis,
@@ -147,7 +148,6 @@ impl Store {
                     }
             });
             if proved {
-                record(&self.connection, &terminal, generation)?;
                 imported.push((terminal, generation));
             }
         }
@@ -168,6 +168,19 @@ impl Store {
         Ok(self.connection.execute(
             "UPDATE gate_continuations SET state = 'claimed'
              WHERE terminal_id = ?1 AND generation = ?2 AND state = 'pending'",
+            params![terminal, sqlite_integer(generation)?],
+        )? == 1)
+    }
+
+    /// The claim of a stop that `import_interrupted_gate_moves` returned: its first row.
+    pub(crate) fn claim_gate_retry(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.execute(
+            "INSERT INTO gate_continuations (terminal_id, generation, state)
+             VALUES (?1, ?2, 'claimed') ON CONFLICT DO NOTHING",
             params![terminal, sqlite_integer(generation)?],
         )? == 1)
     }

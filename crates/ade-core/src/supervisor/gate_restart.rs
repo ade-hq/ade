@@ -15,12 +15,13 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(super) enum Work {
     Decide,
-    /// A stop that the person has heard of, claimed at start-up: only the automatic move that the
-    /// core's end cut short is tried once more.
+    /// A stop without a continuation of its own, with an automatic move that the core's end cut
+    /// short: the move is tried once more, and no notice is added. Nothing is stored for it until
+    /// the claim.
     Retry,
     Finish {
         none_free: bool,
-        told: bool,
+        retry: bool,
     },
     Drain,
 }
@@ -58,18 +59,15 @@ impl Service {
 }
 
 pub(super) fn prepare(service: &Service, store: &Store) -> Result<bool, StoreError> {
-    let told = store.import_interrupted_gate_moves(now())?;
     let mut held = BTreeMap::new();
+    for key in store.import_interrupted_gate_moves(now())? {
+        if store.gate_notice_source(&key.0, key.1)?.is_some() {
+            held.insert(key, Work::Retry);
+        }
+    }
     for (terminal, generation) in store.pending_gate_continuations()? {
         if store.gate_notice_source(&terminal, generation)?.is_some() {
-            let key = (terminal, generation);
-            // Claimed here, so that no later core takes it for a stop that nobody has told.
-            let work = if told.contains(&key) && store.claim_gate_continuation(&key.0, key.1)? {
-                Work::Retry
-            } else {
-                Work::Decide
-            };
-            held.insert(key, work);
+            held.insert((terminal, generation), Work::Decide);
         } else {
             store.finish_gate_continuation(&terminal, generation, false)?;
         }
@@ -159,9 +157,9 @@ fn recover_one(
     work: Work,
 ) -> Result<(), StoreError> {
     let (terminal, generation) = (&key.0, key.1);
-    let (none_free, told) = match work {
+    let (none_free, retry) = match work {
         Work::Decide | Work::Retry => {
-            let told = matches!(work, Work::Retry);
+            let retry = matches!(work, Work::Retry);
             let (claimed, eligible, mut none_free) = {
                 let db = store.lock().expect("store poisoned");
                 let (eligible, recorded) = match db.gate_notice_source(terminal, generation)? {
@@ -180,8 +178,8 @@ fn recover_one(
                 if !ready(service) {
                     return Ok(());
                 }
-                let claimed = if told {
-                    db.gate_continuation_claimed(terminal, generation)?
+                let claimed = if retry {
+                    db.claim_gate_retry(terminal, generation)?
                 } else {
                     db.claim_gate_continuation(terminal, generation)?
                 };
@@ -200,10 +198,10 @@ fn recover_one(
                 .gate_restarts
                 .lock()
                 .expect("gate restart holds poisoned")
-                .insert(key.clone(), Work::Finish { none_free, told });
-            (none_free, told)
+                .insert(key.clone(), Work::Finish { none_free, retry });
+            (none_free, retry)
         }
-        Work::Finish { none_free, told } => (none_free, told),
+        Work::Finish { none_free, retry } => (none_free, retry),
         Work::Drain => (false, false),
     };
     let mut db = store.lock().expect("store poisoned");
@@ -227,7 +225,7 @@ fn recover_one(
     };
     if !matches!(work, Work::Drain) {
         let notice = if role.is_some()
-            && !told
+            && !retry
             && db.gate_continuation_claimed(terminal, generation)?
             && let Some((role, stop)) = db.gate_notice_source(terminal, generation)?
             && let Some(project) = db.project(&role.project_id)?
