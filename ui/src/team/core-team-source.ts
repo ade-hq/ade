@@ -878,7 +878,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
    * old. One that a page shows is read again with its merge conditions. One
    * that is only kept is not, since a merge check can cost a dozen calls to
    * GitHub: it is read when a page shows it again. The task whose own step
-   * changed, and the tasks above it, are read here as well and not at its
+   * changed, and the open tasks above it, are read here as well and not at its
    * `task.updated`: the core sends this event after every journal row that
    * names the step alone, and an idle pacer would start a read at each of
    * the two.
@@ -944,20 +944,26 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       // says so.
       if (feed.raised.has(summary.id)) void refreshQuestions(feed);
       // A row of the task's own step and nothing else: `strictness.updated`
-      // follows from the same change, and `stepsChanged` reads this task and
-      // the ones above it once.
+      // follows from the same change, and `stepsChanged` reads the open
+      // tasks once, this one and the ones above it among them. A task that
+      // is not open is none of its, and is read here.
       const fields = journal?.kind === "updated" ? journal.data.fields : null;
       const stepAlone = fields?.length === 1 && fields[0] === "strictness";
-      if (!stepAlone) {
-        if (feed.opened.has(summary.id)) refreshDetail(feed, summary.id);
-        // An open task whose stack holds this one shows its merge conditions:
-        // it reads them again (tasks.md 5.4).
-        for (const id of feed.opened)
-          if (id !== summary.id && below(feed, id).includes(summary.id)) {
-            changed(feed, id);
-            refreshDetail(feed, id);
-          }
-      }
+      const readLater = (id: string) =>
+        stepAlone && feed.byId.get(id)?.state === "open";
+      if (feed.opened.has(summary.id) && !readLater(summary.id))
+        refreshDetail(feed, summary.id);
+      // An open task whose stack holds this one shows its merge conditions:
+      // it reads them again (tasks.md 5.4).
+      for (const id of feed.opened)
+        if (
+          id !== summary.id &&
+          below(feed, id).includes(summary.id) &&
+          !readLater(id)
+        ) {
+          changed(feed, id);
+          refreshDetail(feed, id);
+        }
       // A holder started after the board loaded is new to the window.
       const holder = summary.holder?.holder;
       if (holder?.kind === "role" && !feed.named.has(holder.role_id))
