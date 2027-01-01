@@ -2272,6 +2272,8 @@ type Arrival = {
   choose: (palette: Locator, page: Page) => Promise<void>;
   /** What the core does once the palette has closed, and what it got. */
   after?: (page: Page) => Promise<void>;
+  /** A fresh press after the destination's focus and layout checks. */
+  afterLanding?: (page: Page) => Promise<void>;
   to: { project: string; tab: string };
   /** The control that ends with the focus. */
   focus?: string;
@@ -3164,6 +3166,21 @@ const roleArrivals: Arrival[] = [
     agents: "hold",
     choose: (palette) => step(palette, "Запустить агента", "Ревьюер"),
     after: async (page) => {
+      const card = page.locator(".project-terminals .stopped-role");
+      const start = card.getByRole("button", {
+        name: "Перезапустить с новой сессией",
+        exact: true,
+      });
+      await expect(start).toBeFocused();
+      await expect(
+        card.getByText("Аккаунт может быть платным.", { exact: true }),
+      ).toBeVisible();
+      expect(
+        await page.evaluate(() => window.adePaletteRun.agents),
+      ).toHaveLength(0);
+    },
+    afterLanding: async (page) => {
+      await page.keyboard.press("Enter");
       await reached(page, "agents");
       expect(
         await page.evaluate(() => window.adePaletteRun.agents[0]?.op),
@@ -3508,6 +3525,7 @@ for (const width of [390, 800]) {
             );
           else expect(await layout(page)).toEqual(kept ?? before);
           expect(await landed(page, focus, anywhere)).toBe(true);
+          await row.afterLanding?.(page);
         } catch (error) {
           failed = true;
           throw error;
