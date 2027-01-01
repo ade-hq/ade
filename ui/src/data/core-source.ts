@@ -46,6 +46,7 @@ import {
   type Worktree,
 } from "./projects-source";
 import { CoreNotReady, startReason } from "./start-reason";
+import { probe, timed } from "../ade-1238";
 import {
   ownerStandingMail,
   ownerTerminalMail,
@@ -135,6 +136,45 @@ export function projectWorktrees(
         locationOrder[a.location] - locationOrder[b.location] ||
         (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
     );
+}
+
+/** Every field of a row, so that a new one cannot be left out of the comparison. */
+const worktreeFields = Object.keys({
+  id: 0,
+  project_id: 0,
+  path: 0,
+  location: 0,
+  task: 0,
+  branch: 0,
+  head: 0,
+  state: 0,
+  pinned: 0,
+  created_at: 0,
+} satisfies Record<keyof Worktree, 0>) as (keyof Worktree)[];
+
+/**
+ * `next` with the objects of `before`: a row that says what it said is the
+ * object it was, and a list in which nothing changed is `before` itself
+ * (ADE-1238). What reads a row then runs again only when that row changed,
+ * whichever core sent the list and however often it was asked.
+ */
+export function keptWorktrees(
+  before: readonly Worktree[] | undefined,
+  next: readonly Worktree[],
+): readonly Worktree[] {
+  if (!before) return next;
+  const known = new Map(before.map((item) => [item.id, item]));
+  let same = before.length === next.length;
+  const list = next.map((item, index) => {
+    const was = known.get(item.id);
+    const kept =
+      was && worktreeFields.every((field) => was[field] === item[field])
+        ? was
+        : item;
+    if (kept !== before[index]) same = false;
+    return kept;
+  });
+  return same ? before : list;
 }
 
 /** Projects in the order the owner reads them: by name, then path. */
@@ -881,6 +921,21 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
    * does not follow the connection: the open page hangs on this list, and its
    * forms would ask again the moment the connection ends (ADE-658).
    */
+  // ADE-1238: each project's list as it was read last, and the store's list it
+  // was made from. The same store list gives the same answer without work.
+  const lists = new Map<
+    string,
+    { of: readonly Common_Worktree[]; list: readonly Worktree[] }
+  >();
+  function worktreesOf(projectId: string): readonly Worktree[] {
+    const of = store.worktrees();
+    const last = lists.get(projectId);
+    if (last?.of === of) return last.list;
+    const list = keptWorktrees(last?.list, projectWorktrees(of, projectId));
+    lists.set(projectId, { of, list });
+    return list;
+  }
+
   function whenLive<T>(read: () => T): Promise<T> {
     const value = read();
     snapshotKnown();
@@ -1617,7 +1672,13 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       return worktrees;
     },
     worktrees: (projectId) =>
-      snapshotKnown() ? projectWorktrees(store.worktrees(), projectId) : null,
+      snapshotKnown()
+        ? timed("lists", () =>
+            probe.repair
+              ? worktreesOf(projectId)
+              : projectWorktrees(store.worktrees(), projectId),
+          )
+        : null,
     terminalClient: shown,
     cleanupPass: (projectId) => store.cleanupPasses().get(projectId),
     dialogueUpdates: store.dialogueUpdates,

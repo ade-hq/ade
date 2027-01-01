@@ -22,6 +22,7 @@ import { terminalName } from "../terminal/agents";
 import { useControlActions } from "./ApprovalRows";
 import { rosterTone } from "./CoreRoster";
 import { roleStateLabel } from "./RoleTabHeader";
+import { timed } from "../ade-1238";
 import {
   byFolder,
   folderLast,
@@ -118,14 +119,16 @@ export function createFolderPeople(
       setHolders(new Map(worktrees.map((item) => [item.id, item.holders])));
     },
     now: (id: string) =>
-      folderNow(
-        core.terminalClient() !== undefined,
-        present().get(id) ?? [],
-        holders().get(id) ?? [],
-        (terminalId) => {
-          const found = core.terminal(terminalId);
-          return found?.project_id === projectId() ? undefined : found;
-        },
+      timed("people", () =>
+        folderNow(
+          core.terminalClient() !== undefined,
+          present().get(id) ?? [],
+          holders().get(id) ?? [],
+          (terminalId) => {
+            const found = core.terminal(terminalId);
+            return found?.project_id === projectId() ? undefined : found;
+          },
+        ),
       ),
     last: (id: string) =>
       folderLast(present().get(id) ?? [], closed().get(id) ?? []),

@@ -1,20 +1,21 @@
 // ADE-1238, a measurement and no more: what the page costs after a restart of
-// the core with 1,084 worktrees in the open project, in four builds of the
-// same page that `ui/src/ade-1238.ts` switches:
+// the core with 1,084 worktrees in the open project, in two builds of the same
+// page that `ui/src/ade-1238.ts` switches:
 // - V0: the page as it is;
-// - V1: the rows of the «Worktree» tab are not built while the tab is hidden;
-// - V2: the options of a dropdown are not built while it is closed;
-// - V3: both.
-// Each case measures in the page itself, so the numbers come from the engine
-// and not from the test driver:
+// - R: the repair, in which an unchanged worktree keeps its object and an
+//   unchanged list its array, and the rows of «Worktree» are built when the
+//   tab is first shown.
+// Each build meets the restart twice: with «Терминалы» shown, and with
+// «Worktree» shown. Each case measures in the page itself, so the numbers come
+// from the engine and not from the test driver:
 // - to live: from the moment the new core's snapshot is given to the page to
 //   the first frame that has no banner of a stopped or connecting core;
 // - the longest stretch without a frame, and the longest delay of a 50 ms
 //   timer, from that same moment until a second after the last event;
-// - what the page spent building the rows and the options in that time;
-// - what the core sent, so that the four builds can be seen to get the same.
-// V0 and V3 also measure two things a person does every day: opening the
-// project from the list, and a press on the «Worktree» tab until its rows
+// - what the page spent in the marked pieces of its work in that time;
+// - what the core sent, so that the builds can be seen to get the same.
+// Each case also measures the first opening of the project from the list
+// after the window's start, and a press on the «Worktree» tab until its rows
 // stand.
 // The scene is the one that was seen: the tab of a role in «Терминалы», seven
 // terminals, two tasks, and 60 `terminal.updated` in the six seconds after the
@@ -27,8 +28,6 @@ import type { Common_Terminal } from "../src/ipc/wire.generated";
 import {
   addControlCore,
   epoch,
-  singleId,
-  singleProject,
   teamId,
   teamProject,
   terminals,
@@ -36,13 +35,15 @@ import {
 } from "./support/control-core";
 import { everythingWaits, nothingWaits } from "./support/waiting-core";
 
-/** The builds of the page; `daily` adds the two things of every day. */
+/** The builds of the page, and what is shown when the core restarts. */
 const variants = [
-  { name: "V0", lazyRows: false, lazyOptions: false, daily: true },
-  { name: "V1", lazyRows: true, lazyOptions: false, daily: false },
-  { name: "V2", lazyRows: false, lazyOptions: true, daily: false },
-  { name: "V3", lazyRows: true, lazyOptions: true, daily: true },
-];
+  // The page as it is, and with the repair. In each, the restart is met with
+  // «Терминалы» shown, and with «Worktree» shown.
+  { name: "V0", repair: false, shown: "terminals" },
+  { name: "V0", repair: false, shown: "worktree" },
+  { name: "R", repair: true, shown: "terminals" },
+  { name: "R", repair: true, shown: "worktree" },
+] as const;
 /** How many worktrees the open project has. */
 const worktrees = 1084;
 /** The core that comes after the first one. */
@@ -53,8 +54,7 @@ type Scene = {
   next: string;
   project: string;
   worktrees: number;
-  lazyRows: boolean;
-  lazyOptions: boolean;
+  repair: boolean;
   /** The tabs whose `terminal.updated` the new core sends, in turn. */
   terminals: Common_Terminal[];
   events: number;
@@ -68,6 +68,15 @@ type Built = {
   rows: number;
   optionsMs: number;
   options: number;
+  /** Reads of a project's list of worktrees. */
+  listsMs: number;
+  lists: number;
+  /** Who is in a folder now, asked by a row. */
+  peopleMs: number;
+  people: number;
+  /** One folder's count of unsaved files written for all rows. */
+  unsavedMs: number;
+  unsaved: number;
 };
 
 type LongFrame = {
@@ -145,27 +154,31 @@ function measured(scene: Scene) {
     scripts: { duration: number }[];
   };
   // What `ui/src/ade-1238.ts` reads when the page loads.
-  const probe = {
-    lazyRows: scene.lazyRows,
-    lazyOptions: scene.lazyOptions,
+  const counted: Built = {
     rowsMs: 0,
     rows: 0,
     optionsMs: 0,
     options: 0,
+    listsMs: 0,
+    lists: 0,
+    peopleMs: 0,
+    people: 0,
+    unsavedMs: 0,
+    unsaved: 0,
   };
+  const probe = { repair: scene.repair, ...counted };
   Object.assign(window, { ADE_1238: probe });
-  const built = (): Built => ({
-    rowsMs: probe.rowsMs,
-    rows: probe.rows,
-    optionsMs: probe.optionsMs,
-    options: probe.options,
-  });
-  const since = (then: Built): Built => ({
-    rowsMs: probe.rowsMs - then.rowsMs,
-    rows: probe.rows - then.rows,
-    optionsMs: probe.optionsMs - then.optionsMs,
-    options: probe.options - then.options,
-  });
+  const kinds = Object.keys(counted) as (keyof Built)[];
+  const built = (): Built => {
+    const now = { ...counted };
+    for (const kind of kinds) now[kind] = Math.round(probe[kind]);
+    return now;
+  };
+  const since = (then: Built): Built => {
+    const now = built();
+    for (const kind of kinds) now[kind] -= then[kind];
+    return now;
+  };
   const bridge = (
     window as unknown as {
       __TAURI_INTERNALS__: {
@@ -517,7 +530,7 @@ function seven(): Common_Terminal[] {
 test.use({ viewport: { width: 1440, height: 900 } });
 
 for (const variant of variants)
-  test(`a restart of the core, ${variant.name}`, async ({
+  test(`a restart of the core, ${variant.name}, ${variant.shown} shown`, async ({
     page,
     browserName,
   }, info) => {
@@ -546,13 +559,60 @@ for (const variant of variants)
       next,
       project: teamId,
       worktrees,
-      lazyRows: variant.lazyRows,
-      lazyOptions: variant.lazyOptions,
+      repair: variant.repair,
       terminals: tabs,
       events: 60,
       everyMs: 100,
       quietMs: 1_000,
     } satisfies Scene);
+    const live = page.locator(".system-state:visible");
+    const head = page.locator(".project-head");
+    const tablist = page.getByRole("tablist", { name: "Разделы проекта" });
+    const folders = () =>
+      pressed(
+        page,
+        () =>
+          tablist.getByRole("tab", { name: "Worktree", exact: true }).click(),
+        ".core-worktree-list .wt-item",
+        worktrees - 1,
+      );
+    const failed = (error: unknown) => ({
+      error: error instanceof Error ? error.message : String(error),
+    });
+
+    // The first opening of the project after the window's start. What goes
+    // wrong here is written down and loses no number from below.
+    type First = {
+      /** What the window showed before the press, if a project at all. */
+      before: string | null;
+      open: Pressed | null;
+      openedTab: string | null;
+    };
+    let first: First | { error: string };
+    try {
+      await page.goto("/");
+      await expect(page.locator("[data-ui-ready]")).toBeVisible();
+      // The card is there once the core's snapshot is.
+      const card = page.locator(`.project-item[data-project-id="${teamId}"]`);
+      await expect(card).toBeVisible({ timeout: 60_000 });
+      const before =
+        (await head.count()) > 0 ? await head.first().textContent() : null;
+      const open = await pressed(
+        page,
+        () => card.click(),
+        ".project-head",
+        1,
+        teamProject.name,
+      );
+      const openedTab = await tablist
+        .locator('[role="tab"][aria-selected="true"]')
+        .textContent({ timeout: 60_000 });
+      first = { before, open, openedTab };
+    } catch (error) {
+      first = failed(error);
+    }
+
+    // The window starts again, on the tab of the role in «Терминалы».
     await page.goto(
       `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
     );
@@ -560,9 +620,16 @@ for (const variant of variants)
     await expect(
       page.locator(".project-terminals .role-tab-header"),
     ).toBeVisible();
-    await expect(page.locator(".system-state:visible")).toHaveText(
-      "Ядро: работает",
-    );
+    await expect(live).toHaveText("Ядро: работает");
+
+    // A press on «Worktree» until its rows stand: before the restart where the
+    // restart is to find the tab shown, after it otherwise.
+    let rows: Pressed | null | { error: string } = null;
+    if (variant.shown === "worktree") {
+      rows = await folders();
+      // What the first showing started has ended before the core stops.
+      await page.waitForTimeout(2_000);
+    }
 
     const stopped = page.locator('[data-core="failed"]');
     await page.evaluate(() =>
@@ -573,69 +640,24 @@ for (const variant of variants)
     await expect(stopped).toHaveAttribute("data-trying", "");
 
     const numbers = await measure(page);
-    await expect(page.locator(".system-state:visible")).toHaveText(
-      "Ядро: работает",
-    );
+    await expect(live).toHaveText("Ядро: работает");
 
-    // The two things of every day, after the restart and with the new core.
-    // What goes wrong here is written down and loses no number from above.
-    type Daily = {
-      open: Pressed | null;
-      openedTab: string | null;
-      rows: Pressed | null;
-    };
-    let daily: Daily | { error: string } | null = null;
-    if (variant.daily)
+    if (variant.shown === "terminals")
       try {
-        const card = (id: string) =>
-          page.locator(`.project-item[data-project-id="${id}"]`);
-        const head = page.locator(".project-head");
-        const tablist = page.getByRole("tablist", { name: "Разделы проекта" });
-        const overview = tablist.getByRole("tab", {
-          name: "Обзор",
-          exact: true,
-        });
-        // Another project first, so that this one is opened and not just shown.
-        await card(singleId).click();
-        await expect(head).toContainText(singleProject.name, {
-          timeout: 60_000,
-        });
-        const open = await pressed(
-          page,
-          () => card(teamId).click(),
-          ".project-head",
-          1,
-          teamProject.name,
-        );
-        const openedTab = await tablist
-          .locator('[role="tab"][aria-selected="true"]')
-          .textContent({ timeout: 60_000 });
-        // A tab other than «Worktree» is shown, so its rows are behind a press.
-        await overview.click();
-        await expect(overview).toHaveAttribute("aria-selected", "true", {
-          timeout: 60_000,
-        });
-        const rows = await pressed(
-          page,
-          () =>
-            tablist.getByRole("tab", { name: "Worktree", exact: true }).click(),
-          ".core-worktree-list .wt-item",
-          worktrees - 1,
-        );
-        daily = { open, openedTab, rows };
+        rows = await folders();
       } catch (error) {
-        daily = {
-          error: error instanceof Error ? error.message : String(error),
-        };
+        rows = failed(error);
       }
 
     const metrics = {
       engine: browserName,
       variant: variant.name,
+      shown: variant.shown,
       worktrees,
       run: info.repeatEachIndex,
       ...numbers,
-      daily,
+      first,
+      rows,
     };
     await writeFile(
       info.outputPath("metrics.json"),

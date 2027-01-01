@@ -6,6 +6,7 @@ import { folderName } from "../format";
 import type { CoreClient } from "../ipc/client";
 import { folderAccess } from "../overview/folder-changes";
 import { strings } from "../strings";
+import { timed } from "../ade-1238";
 import type { Task } from "../team/team-source";
 
 /** Folders asked at the same time; the core reads four at once for everybody. */
@@ -127,7 +128,9 @@ export function createUnsaved(
       if (times === 0 || !client) return;
       const folders = byMade(core.worktrees(project) ?? []);
       const say = (id: string, answer: Unsaved) => {
-        setAnswers((all) => new Map(all).set(id, answer));
+        timed("unsaved", () =>
+          setAnswers((all) => new Map(all).set(id, answer)),
+        );
       };
       const readable = folderAccess(client, project) === undefined;
       const ready = folders.filter(

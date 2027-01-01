@@ -872,6 +872,12 @@ export function CoreWorktreeTab(props: {
     },
   });
   const unsaved = createUnsaved(props.core, projectId, listed);
+  // ADE-1238: the rows are built when the tab is first shown, and stay after
+  // it with what a person left open in them. Before that nobody sees them, and
+  // a thousand of them kept the page busy on every picture of the core.
+  const shownOf = createMemo<string | null>((was) =>
+    props.open || was === props.project.id ? props.project.id : null,
+  );
   // ADE-685: until the next removal, or until the tab is left.
   const [kept, setKept] = createSignal<KeptBranch | null>(null);
   createEffect(
@@ -916,7 +922,13 @@ export function CoreWorktreeTab(props: {
           </div>
         )}
       </Show>
-      <Show when={!probe.lazyRows || props.open}>
+      <Show
+        when={
+          probe.repair
+            ? shownOf() === props.project.id
+            : !probe.lazyRows || props.open
+        }
+      >
         <WorktreeList
           core={props.core}
           projectId={props.project.id}
