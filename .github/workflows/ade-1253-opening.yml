@@ -57,11 +57,14 @@ jobs:
           # Load the print hook only in this checkout, after the original cases.
           echo 'import "../ade-1253-print";' >> "$SPEC"
           head -n -1 "$SPEC" | cmp - <(git show "$BASE:$SPEC")
-          bun run e2e:browser "$SPEC:235" --project=chromium --workers=4 \
-            --grep 'a stopped agent says it once, of the next start, (ru|en)-390$' \
-            --repeat-each=24 --retries=0 --max-failures=1 --reporter=list \
+          # H2 timing rows 525–532: router-import and team-tasks ran alongside
+          # the failed opening. Include those pages as load in the same pool.
+          bun run e2e:browser "$SPEC:235" ui/e2e/router-import.spec.ts:1164 ui/e2e/team-tasks.spec.ts:218 \
+            --project=chromium --workers=4 \
+            --grep 'a stopped agent says it once, of the next start, (ru|en)-390$|the role key is as wide as the lists beside it at 390$|Task parts at 390px the board and a task in each status$' \
+            --repeat-each=16 --retries=0 --max-failures=1 --reporter=list \
             --trace=retain-on-failure |& tee artifacts/ade-1253/opening.log
-          grep -F '48 passed' artifacts/ade-1253/opening.log
+          grep -F '64 passed' artifacts/ade-1253/opening.log
           for language in ru en; do
             grep -q "ADE1253 .* $language-390 .*\"event\":\"before\"" artifacts/ade-1253/opening.log
           done
