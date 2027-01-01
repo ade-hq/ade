@@ -349,12 +349,16 @@ fn refused(response: &Value, expected: &str) {
 }
 
 async fn stage(owner: &mut Client, tab: &Tab, name: &str, bytes: &[u8]) -> Value {
-    let started = call(
+    stage_upload(
         owner,
-        OP,
         tab.begin(json!([{"name":name,"size":bytes.len()}])),
+        bytes,
     )
-    .await;
+    .await
+}
+
+async fn stage_upload(owner: &mut Client, begin: Value, bytes: &[u8]) -> Value {
+    let started = call(owner, OP, begin).await;
     let upload = ok(&started)["upload_id"].clone();
     let part = call(
         owner,
@@ -531,6 +535,232 @@ async fn a_claude_code_draft_gets_a_raw_photo_path_or_a_fenced_literal_path() {
         assert_eq!(current["id"], tab.terminal["id"]);
         assert_eq!(current["unsent_line"], true);
         tab.no_input();
+    }
+}
+
+mod hand_started {
+    use ade_platform::{
+        Delivery, ForegroundClient, ForegroundSession, LaunchSpec, PtyChild, PtyControl, PtyInput,
+        PtyOutput, PtySize, PtySystem, StopReport, TerminalState,
+    };
+
+    use super::*;
+
+    struct HandStartedPty {
+        delegate: Arc<dyn PtySystem>,
+        foreground: Arc<Mutex<ForegroundClient>>,
+        written: mpsc::Sender<usize>,
+    }
+
+    impl PtySystem for HandStartedPty {
+        fn has_cgroup_containment(&self) -> bool {
+            self.delegate.has_cgroup_containment()
+        }
+
+        fn spawn(
+            &self,
+            spec: &LaunchSpec,
+            size: PtySize,
+            output: Arc<dyn PtyOutput>,
+        ) -> Result<PtyChild, PlatformError> {
+            let child = self.delegate.spawn(spec, size, output)?;
+            Ok(PtyChild {
+                control: Box::new(HandStartedControl {
+                    delegate: child.control,
+                    foreground: self.foreground.clone(),
+                    cwd: spec.cwd.clone(),
+                }),
+                input: Box::new(RecordingInput {
+                    delegate: child.input,
+                    written: self.written.clone(),
+                }),
+                tree: child.tree,
+            })
+        }
+    }
+
+    struct HandStartedControl {
+        delegate: Box<dyn PtyControl>,
+        foreground: Arc<Mutex<ForegroundClient>>,
+        cwd: PathBuf,
+    }
+
+    impl PtyControl for HandStartedControl {
+        fn foreground_session(&self) -> Option<ForegroundSession> {
+            let client = *self.foreground.lock().unwrap();
+            Some(ForegroundSession {
+                client,
+                pid: match client {
+                    ForegroundClient::ClaudeCode => 101,
+                    ForegroundClient::Codex => 102,
+                },
+                started_ms: 0,
+                cwd: self.cwd.clone(),
+                home: None,
+            })
+        }
+
+        fn resize(&self, size: PtySize) -> Result<(), PlatformError> {
+            self.delegate.resize(size)
+        }
+
+        fn size(&self) -> PtySize {
+            self.delegate.size()
+        }
+
+        fn interrupt_foreground(&self) -> Result<Delivery, PlatformError> {
+            self.delegate.interrupt_foreground()
+        }
+
+        fn close(&self, grace: Duration) -> Result<StopReport, PlatformError> {
+            self.delegate.close(grace)
+        }
+
+        fn detach_output(&self) {
+            self.delegate.detach_output();
+        }
+
+        fn state(&self) -> TerminalState {
+            self.delegate.state()
+        }
+    }
+
+    struct RecordingInput {
+        delegate: Box<dyn PtyInput>,
+        written: mpsc::Sender<usize>,
+    }
+
+    impl PtyInput for RecordingInput {
+        fn write(&mut self, bytes: &[u8], wait: Duration) -> Result<usize, PlatformError> {
+            let written = self.delegate.write(bytes, wait)?;
+            let _ = self.written.send(written);
+            Ok(written)
+        }
+    }
+
+    async fn observe(owner: &mut Client, terminal: &Value, client: &str) {
+        tokio::time::timeout(BOUND, async {
+            loop {
+                let listed = owner.req("terminal.list", json!({})).await;
+                let current = &ok(&listed)["terminals"][0];
+                if current["hand_session"]["client"] == client {
+                    assert_eq!(current["id"], terminal["id"]);
+                    assert_eq!(current["generation"], terminal["generation"]);
+                    assert!(current["agent"].is_null());
+                    assert!(current["hand_session"]["session_id"].is_null());
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("shell did not observe {client} in the foreground"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_upload_refuses_a_different_foreground_client_in_the_same_shell() {
+        let mut core = Core::start(FakeContainment::Cgroup);
+        drop(core.owner().await);
+        assert_eq!(core.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
+        core.thread.take().unwrap().join().unwrap().unwrap();
+
+        let bin = core.root.path().canonicalize().unwrap().join("bin");
+        let bash = bin.join("bash");
+        fs::write(&bash, "fixture shell executable").unwrap();
+        core.machine.register_program(
+            bash,
+            Arc::new(|ctx, _| {
+                while matches!(
+                    ctx.next_event(true, BOUND),
+                    Ok(Event::Tick | Event::Resize(_) | Event::Input(_))
+                ) {}
+            }),
+        );
+        let foreground = Arc::new(Mutex::new(ForegroundClient::ClaudeCode));
+        let (written, writes) = mpsc::channel();
+        let mut platform = core.machine.another_instance();
+        platform.pty = Arc::new(HandStartedPty {
+            delegate: platform.pty,
+            foreground: foreground.clone(),
+            written,
+        });
+        let (service, thread) = Core::serve(platform, &bin, None, false, None);
+        core.service = service;
+        core.thread = Some(thread);
+        drop(core.owner().await);
+        git(&core, None);
+        let project = core.project("team");
+        let mut owner = window(&core).await;
+        let created = owner
+            .mutation(
+                "terminal.create",
+                json!({"cwd":{"kind":"project","project_id":project}}),
+                Uuid::now_v7(),
+            )
+            .await;
+        let terminal = &ok(&created)["terminal"];
+        let attached = call(
+            &mut owner,
+            "terminal.attach",
+            json!({"terminal_id":terminal["id"],"mode":"control"}),
+        )
+        .await;
+        let stream = &ok(&attached)["stream"];
+
+        let mut outcomes = Vec::new();
+        for (from, to, next) in [
+            ("claude_code", "codex", ForegroundClient::Codex),
+            ("codex", "claude_code", ForegroundClient::ClaudeCode),
+        ] {
+            observe(&mut owner, terminal, from).await;
+            let note = b"draft attachment";
+            let upload = stage_upload(
+                &mut owner,
+                json!({"action":"begin","project_id":project,"terminal_id":terminal["id"],
+                    "expect_generation":terminal["generation"],"surface":"terminal",
+                    "files":[{"name":"note.txt","size":note.len()}]}),
+                note,
+            )
+            .await;
+            ok(&finish(&mut owner, &upload).await);
+            assert_eq!(writes.try_iter().sum::<usize>(), 0);
+            *foreground.lock().unwrap() = next;
+            observe(&mut owner, terminal, to).await;
+            let reply = call(
+                &mut owner,
+                OP,
+                json!({"action":"insert","upload_id":upload,"index":0,"stream":stream,
+                    "expect_generation":terminal["generation"],"explicit":true,"path_only":false}),
+            )
+            .await;
+            outcomes.push((
+                from,
+                to,
+                reply["ok"].clone(),
+                reply["error"]["details"]["reason"].clone(),
+                writes.try_iter().sum::<usize>(),
+            ));
+        }
+        assert_eq!(
+            outcomes,
+            [
+                (
+                    "claude_code",
+                    "codex",
+                    json!(false),
+                    json!("attachment_generation"),
+                    0
+                ),
+                (
+                    "codex",
+                    "claude_code",
+                    json!(false),
+                    json!("attachment_generation"),
+                    0
+                ),
+            ],
+            "both client changes must refuse the previous client's attachment without writing input"
+        );
     }
 }
 
