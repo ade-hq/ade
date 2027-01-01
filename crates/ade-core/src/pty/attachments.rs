@@ -36,6 +36,7 @@ pub(crate) struct Draft {
     pub checkout: Checkout,
     pub role: Option<String>,
     pub session: Option<String>,
+    client: Option<AccountClient>,
     submissions: u64,
     process: Weak<super::Running>,
 }
@@ -156,6 +157,7 @@ impl Draft {
                 .as_ref()
                 .and_then(|agent| agent.binding.session.id.clone())
                 .or_else(|| tab.hand_session.as_ref()?.session_id.clone()),
+            client: attachment_client(tab),
             submissions: process.writer.owner_input().submissions,
             process: Arc::downgrade(process),
         }
@@ -164,6 +166,7 @@ impl Draft {
     pub(crate) fn check(&self, current: &Self) -> Result<()> {
         if !Weak::ptr_eq(&self.process, &current.process)
             || self.role != current.role
+            || self.client != current.client
             || (self.session.is_some() && self.session != current.session)
         {
             return Err(restart());
