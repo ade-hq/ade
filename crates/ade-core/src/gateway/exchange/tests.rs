@@ -236,7 +236,7 @@ async fn exact_count_keeps_rendered_input_and_commits_the_full_hold_before_egres
 async fn dollar_limit_or_a_count_above_the_ceiling_never_sends_an_inference_request() {
     for (count, limit, reason) in [
         (272_001, 2000, Failure::TooLarge),
-        (272_000, 799, Failure::Limit),
+        (272_000, 799, Failure::TooSmall),
     ] {
         let fixture = Fixture::new();
         fixture
@@ -270,6 +270,57 @@ async fn dollar_limit_or_a_count_above_the_ceiling_never_sends_an_inference_requ
         server.await.unwrap();
         assert_eq!(accounting(&fixture.store), (0, 0, 0));
     }
+}
+
+#[tokio::test]
+async fn an_amount_that_fits_the_limit_but_not_what_is_left_sends_no_inference_request() {
+    let fixture = Fixture::new();
+    // The limit holds the 800 cents of one full request, and only one.
+    fixture
+        .store
+        .lock()
+        .unwrap()
+        .connection()
+        .execute("UPDATE account_spending SET limit_minor = 900", [])
+        .unwrap();
+    let (listener, upstream) = server().await;
+    let server = tokio::spawn(async move {
+        let count = r#"{"object":"response.input_tokens","input_tokens":272000}"#;
+        let (socket, path, _) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses/input_tokens");
+        answer(socket, "application/json", "identity", count).await;
+        let (socket, path, _) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses");
+        let final_event = json!({"type":"response.completed","response":final_response()});
+        answer(
+            socket,
+            "text/event-stream",
+            "identity",
+            &format!("data: {final_event}\n\n"),
+        )
+        .await;
+        // The second request is counted once and goes no further.
+        let (socket, path, _) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses/input_tokens");
+        answer(socket, "application/json", "identity", count).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), listener.accept())
+                .await
+                .is_err()
+        );
+    });
+    assert_eq!(
+        fixture.forward(&upstream, opaque_request()).await,
+        Ok(Outcome::Settled)
+    );
+    // The first answer cost $1.23, so $7.77 of the $9.00 is left.
+    assert_eq!(accounting(&fixture.store), (0, 123, 0));
+    assert_eq!(
+        fixture.forward(&upstream, opaque_request()).await,
+        Err(Failure::Limit)
+    );
+    server.await.unwrap();
+    assert_eq!(accounting(&fixture.store), (0, 123, 0));
 }
 
 #[tokio::test]
